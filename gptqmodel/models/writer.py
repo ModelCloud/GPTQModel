@@ -48,6 +48,7 @@ from ..quantization.config import (
     META_FIELD_JOINTQ_ENABLED,
     META_FIELD_MAGR_ENABLED,
     META_FIELD_MSE,
+    META_FIELD_QRONOS_ENABLED,
     META_FIELD_QUANTIZER,
     META_FIELD_RESCOMP_ENABLED,
     META_FIELD_STATIC_GROUPS,
@@ -167,6 +168,9 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "kronq_gid",
     "kronq_input_mul",
     "kronq_output_mul",
+    "recast_codes",
+    "recast_scales",
+    "recast_zeros",
 )
 
 
@@ -632,6 +636,7 @@ def _gptq_explicit_quantized_modules(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
@@ -722,6 +727,7 @@ def _gptq_block_name_to_quantize(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
@@ -972,6 +978,10 @@ def _magr_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
 
+def _qronos_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
 # Save-only config fields, in their historical write order. `meta` is
 # serialized in insertion order, so the table order is part of the checkpoint
 # contract.
@@ -985,6 +995,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
     (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
+    (META_FIELD_QRONOS_ENABLED, lambda cfg: _qronos_meta(getattr(cfg, "qronos", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
     (META_FIELD_RESCOMP_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "rescomp", None), "alpha", "beta")),
 )
@@ -2954,6 +2965,15 @@ def ModelWriter(cls):
                 kronq_group_size=str(quantize_config.group_size),
                 kronq_rotation=str(quantize_config.rotation),
                 kronq_seed=str(quantize_config.seed),
+            )
+        elif quant_method == METHOD.RECAST:
+            metadata_dict.update(
+                quant_method=METHOD.RECAST.value,
+                checkpoint_format=FORMAT.RECAST.value,
+                layout_version=quantize_config.layout_version,
+                recast_bits=str(quantize_config.bits),
+                recast_group_size=str(quantize_config.group_size),
+                recast_mode=quantize_config.recast_mode,
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

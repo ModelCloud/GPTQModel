@@ -78,8 +78,7 @@ def _normalize_method(quant_method: Optional[Union[str, METHOD]]) -> METHOD:
     # QuantEase exports ordinary GPTQ-packed tensors as well.
     if method == METHOD.QUANTEASE:
         return METHOD.GPTQ
-    # VQRound hardens its VQ rounding and exports ordinary GPTQ-packed tensors.
-    if method == METHOD.VQROUND:
+    if method in (METHOD.SIGNROUND, METHOD.VQROUND):
         return METHOD.GPTQ
     # OSTQuant fuses its transforms before the GPTQ solve and exports the same
     # packed layout.

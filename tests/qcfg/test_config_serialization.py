@@ -32,6 +32,7 @@ from gptqmodel.quantization.config import (
     QQQConfig,
     QuantEaseConfig,
     QuantizeConfig,
+    ReCastConfig,
     RTNConfig,
     TelemetryConfig,
     TSGOConfig,
@@ -58,6 +59,7 @@ CONFIG_CLASSES = (
     GGUFConfig,
     CDQuantConfig,
     KronQConfig,
+    ReCastConfig,
     VQRoundConfig,
 )
 

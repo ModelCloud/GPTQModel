@@ -3,6 +3,14 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Autocast, Hessian resumption and per-device reductions
 
+## Revising a cached prefix
+
+When quantization updates a prefix block's grids, refresh the cached inputs of
+every subsequent block in the active window before advancing it. Test with a
+window wider than one block and verify the next window's cached anchor against
+an independent forward through the updated packed prefix. Checking only the
+current block input leaves stale intermediate inputs undetected.
+
 ## Ambient autocast during capture and solve
 
 Autocast can narrow a matrix product even with FP32 inputs and FP32 storage.

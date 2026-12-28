@@ -71,11 +71,16 @@ class Wav2Vec2FeatureEncoder(nn.Module):
 
 
 class Wav2Vec2FeatureProjection(nn.Module):
+    project_equal_width = True
+
     def __init__(self, config):
         super().__init__()
         channels = config.conv_dim[-1]
         self.layernorm = nn.LayerNorm(channels, eps=config.layer_norm_eps) if config.feat_proj_layer_norm else nn.Identity()
-        self.projection = nn.Linear(channels, config.hidden_size)
+        self.projection = (
+            nn.Linear(channels, config.hidden_size)
+            if self.project_equal_width or channels != config.hidden_size else nn.Identity()
+        )
         self.dropout = nn.Dropout(config.feat_proj_dropout)
 
     def forward(self, state):
@@ -87,11 +92,11 @@ class Wav2Vec2PositionEmbedding(nn.Module):
         "conv.bias", "conv.parametrizations.weight.original0", "conv.parametrizations.weight.original1",
     )
 
-    def __init__(self, config):
+    def __init__(self, config, *, stride=1):
         super().__init__()
         width, kernel = config.hidden_size, config.position_kernel
         self.conv = nn.utils.parametrizations.weight_norm(
-            nn.Conv1d(width, width, kernel, padding=kernel // 2, groups=config.position_groups),
+            nn.Conv1d(width, width, kernel, stride=stride, padding=kernel // 2, groups=config.position_groups),
             dim=2,
         )
         self.trim = 1 - kernel % 2
@@ -160,6 +165,13 @@ class Wav2Vec2Encoder(TypedModelBase):
     def _attention_inputs(self, state, attention_mask):
         return {"attention_mask": create_bidirectional_mask(self.config, state, attention_mask)}
 
+    def _encode_layers(self, state, attention_inputs, **kwargs):
+        for layer in self.layers:
+            if self.training and self.config.layerdrop and torch.rand((), device=state.device) < self.config.layerdrop:
+                continue
+            state = layer(state, **attention_inputs, **kwargs)
+        return state
+
     @merge_with_config_defaults
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, state, attention_mask=None, **kwargs):
@@ -170,10 +182,7 @@ class Wav2Vec2Encoder(TypedModelBase):
         if not self.config.do_stable_layer_norm:
             state = self.layernorm(state)
         state = self.dropout(state)
-        for layer in self.layers:
-            if self.training and self.config.layerdrop and torch.rand((), device=state.device) < self.config.layerdrop:
-                continue
-            state = layer(state, **attention_inputs, **kwargs)
+        state = self._encode_layers(state, attention_inputs, **kwargs)
         if self.config.do_stable_layer_norm:
             state = self.layernorm(state)
         return BaseModelOutput(last_hidden_state=state)
@@ -191,13 +200,14 @@ class Wav2Vec2MaskEmbedding(nn.Module):
 class Wav2Vec2Model(TypedModelBase):
     config_class = Wav2Vec2Config
     encoder_class = Wav2Vec2Encoder
+    feature_projection_class = Wav2Vec2FeatureProjection
     _supports_sdpa = True
     main_input_name = "input_values"
 
     def __init__(self, config):
         super().__init__(config)
         self.feature_encoder = Wav2Vec2FeatureEncoder(config)
-        self.feature_projection = Wav2Vec2FeatureProjection(config)
+        self.feature_projection = self.feature_projection_class(config)
         self.encoder = self.encoder_class(config)
         self.mask_embedding = (
             Wav2Vec2MaskEmbedding(config.hidden_size) if config.mask_time_prob or config.mask_feature_prob else None

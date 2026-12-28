@@ -340,6 +340,8 @@ def module_constructor_config(
         options = {
             "rotation": getattr(module, "rotation", "hadamard"),
         }
+    elif quant_type == "recast":
+        options = {"recast_mode": module.recast_mode}
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":

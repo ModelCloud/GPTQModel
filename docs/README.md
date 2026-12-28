@@ -24,6 +24,7 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Quantization and calibration
 
 - [ADMM-Q weight quantization](admmq.md)
+- [SignRound weight quantization](signround.md)
 - [QuantEase weight quantization](quantease.md)
 - [VQRound weight quantization](vqround.md)
 - [OSTQuant weight quantization](ostquant.md)
@@ -81,6 +82,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [ResComp compensation-aware error](rescomp.md)
 - [JointQ joint scale-and-integer refinement](jointq.md)
 - [MagR weight-magnitude preprocessing](magr.md)
+- [Qronos first-code and damped-tail rounding](qronos.md)
 - [Layer-type replay masks](layer-type-replay-masks.md)
 - [Quantized-checkpoint redirect](loader-quantized-redirect.md)
 - [MACaQ (MXFP4 W4A4)](macaq.md)
@@ -111,6 +113,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FITQ trellis quantization](fitq.md)
 - [CDQuant affine group-grid quantization](cdquant.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
+- [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)
 - [VPTQ (Vector Post-Training Quantization)](vptq.md)

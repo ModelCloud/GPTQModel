@@ -744,6 +744,7 @@ def configure_native_floatx_source_quantization(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.TSGO,
         METHOD.AWQ,
@@ -3699,7 +3700,7 @@ def ModelLoader(cls):
                 model._model_init_kwargs = shell_model_init_kwargs
                 _maybe_print_module_tree(model=model)
                 checkpoint_source = CheckpointSource.load(
-                    src=model_local_path,
+                    src=checkpoint_dir,
                     config=config if mimo_source else model.config,
                     dtype=dtype,
                     module_tree=copy.deepcopy(getattr(cls, "module_tree", None)),
@@ -3714,7 +3715,7 @@ def ModelLoader(cls):
 
                 if checkpoint_source is None:
                     raise RuntimeError(
-                        f"Loader: can't open model path `{model_local_path}` for offload_to_disk."
+                        f"Loader: can't open model path `{checkpoint_dir}` for offload_to_disk."
                     )
 
                 log.info(
@@ -4553,6 +4554,7 @@ def ModelLoader(cls):
             from ..nn_modules.qlinear.fitq import FITQLinear
             from ..nn_modules.qlinear.fp8 import TorchFP8Linear
             from ..nn_modules.qlinear.kronq import KronQLinear
+            from ..nn_modules.qlinear.recast import ReCastLinear
             from ..nn_modules.qlinear.tetra_torch import TetraLinear
             from ..nn_modules.qlinear.vptq_torch import VPTQLinear
 
@@ -4570,7 +4572,7 @@ def ModelLoader(cls):
                 if getattr(module, "bias", None) is not None and (
                     getattr(module, "weight_scale_inv", None) is not None
                     or hasattr(module, "gguf_tensor_qtype")
-                    or isinstance(module, (VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, KronQLinear, AllSparkLinear, AllSparkAwqLinear))
+                    or isinstance(module, (VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, KronQLinear, ReCastLinear, AllSparkLinear, AllSparkAwqLinear))
                 ):
                     keep_in_fp32_modules.append(f"{prefix}bias")
                     is_gguf_linear = False
@@ -4578,7 +4580,7 @@ def ModelLoader(cls):
                         from ..nn_modules.qlinear.gguf import GGUFTorchLinear
 
                         is_gguf_linear = isinstance(module, GGUFTorchLinear)
-                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, KronQLinear,
+                    if is_gguf_linear or isinstance(module, (TorchFP8Linear, VPTQLinear, TetraLinear, FITQLinear, CDQuantLinear, KronQLinear, ReCastLinear,
                                                              AllSparkLinear, AllSparkAwqLinear)):
                         fp32_bf16_buffer_names.append(f"{prefix}bias")
             load_weights(

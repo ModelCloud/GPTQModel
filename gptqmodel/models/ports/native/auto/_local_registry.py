@@ -36,6 +36,7 @@ _FAMILIES = {
     "blip_2_qformer": "blip2.configuration.Blip2QFormer",
     "blip_2_vision_model": "blip2.configuration.Blip2Vision",
     "instructblip": "instructblip.configuration.InstructBlip",
+    "instructblipvideo": "instructblip.configuration.InstructBlipVideo",
     "instructblip_qformer": "instructblip.configuration.InstructBlipQFormer",
     "instructblip_vision_model": "instructblip.configuration.InstructBlipVision",
     "blip_text_model": "blip.configuration.BlipText",
@@ -145,6 +146,7 @@ CONFIG = vendored.CONFIG | _entries({
     "lasr_encoder": "lasr.configuration.LasrEncoderConfig",
     "wav2vec2-bert": "wav2vec2_bert.configuration.Wav2Vec2BertConfig",
     "wav2vec2-conformer": "wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
+    "sew": "sew.configuration.SEWConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
     "t5": "t5.configuration.T5Config",
     "udop": "udop.configuration.UdopConfig",
@@ -325,6 +327,7 @@ _CONDITIONAL = _entries({
     "pp_formulanet": "pp_formulanet.modeling.PPFormulaNetForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
     "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
+    "instructblipvideo": "instructblip.modeling.InstructBlipVideoForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
     "donut": "donut.modeling.DonutForConditionalGeneration",
     "idefics": "idefics.modeling.IdeficsForVisionText2Text",
@@ -364,6 +367,7 @@ CTC = _entries({
     "lasr_ctc": "lasr.modeling.LasrForCTC",
     "wav2vec2-bert": "wav2vec2_bert.modeling.Wav2Vec2BertForCTC",
     "wav2vec2-conformer": "wav2vec2_conformer.modeling.Wav2Vec2ConformerForCTC",
+    "sew": "sew.modeling.SEWForCTC",
     "wavlm": "wavlm.modeling.WavLMForCTC",
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
@@ -380,6 +384,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
     "instructblip": "instructblip.processing.InstructBlipProcessor",
+    "instructblipvideo": "instructblip.processing.InstructBlipVideoProcessor",
     "idefics": "idefics.processing.IdeficsProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
@@ -396,6 +401,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "wav2vec2-conformer": "wav2vec2_conformer.processing.Wav2Vec2ConformerProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructProcessor",
     "donut": "donut.processing.DonutProcessor",
+    "sew": "sew.processing.SEWProcessor",
     "wavlm": "wavlm.processing.WavLMProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
@@ -423,11 +429,14 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
-    "apertus1p5", "canary", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
+    "apertus1p5", "canary", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
+    "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_formulanet",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "trocr_vision", "udop", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
+    "instructblip": "instructblip.processing.InstructBlipVideoVideoProcessor",
+    "instructblipvideo": "instructblip.processing.InstructBlipVideoVideoProcessor",
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
     "hy_v4_vl": "hy_v4_vl.processing.HYV4VLVideoProcessor",
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5VideoProcessor",
@@ -452,6 +461,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
     "instructblip": "blip2.processing.Blip2ImageProcessor",
+    "instructblipvideo": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
     "donut": "donut.processing.DonutImageProcessor",
     "idefics": "idefics.processing.IdeficsImageProcessor",
@@ -481,6 +491,7 @@ FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "lasr_ctc": "lasr.processing.LasrFeatureExtractor",
     "wav2vec2-bert": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",
     "wav2vec2-conformer": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
+    "sew": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wavlm": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
     "omniasr": "omniasr.OmniASRFeatureExtractor",

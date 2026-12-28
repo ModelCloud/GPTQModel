@@ -104,6 +104,8 @@ class BACKEND(str, Enum):
     CDQUANT_TORCH = "cdquant_torch"
     # KronQ bidirectional incoherence affine decoder
     KRONQ_TORCH = "kronq_torch"
+    # ReCast uniform group-grid decoder
+    RECAST_TORCH = "recast_torch"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
@@ -220,6 +222,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "kronq": {
         BACKEND.TORCH: BACKEND.KRONQ_TORCH,
+    },
+    "recast": {
+        BACKEND.TORCH: BACKEND.RECAST_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "mdbf": {

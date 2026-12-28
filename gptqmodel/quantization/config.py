@@ -44,6 +44,13 @@ from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_cod
 from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
 from .nvfp4 import _validate_half_window
+from .recast_codec import (
+    RECAST_LAYOUT_VERSION,
+    recast_mode_for,
+)
+from .recast_codec import (
+    SUPPORTED_BITS as RECAST_SUPPORTED_BITS,
+)
 
 
 log = setup_logger()
@@ -152,6 +159,7 @@ META_FIELD_RESCOMP_ENABLED = "rescomp"
 META_FIELD_G2PTQ_ENABLED = "g2ptq"
 META_FIELD_JOINTQ_ENABLED = "jointq"
 META_FIELD_MAGR_ENABLED = "magr"
+META_FIELD_QRONOS_ENABLED = "qronos"
 
 # GPTQModel <= 5.4.x stored the GPTAQ switch as a bare boolean in `meta.gptaq`
 # and kept its coefficient/device in these sibling keys. 5.x replaced the
@@ -192,6 +200,8 @@ class FORMAT(str, Enum):
     CDQUANT = "cdquant"
     # KronQ bidirectional incoherence + GPTAQ drift layout (kronq-v1).
     KRONQ = "kronq"
+    # ReCast uniform group grid (layout recast-uniform-v1).
+    RECAST = "recast"
     FTQ = "ftq"
     MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -237,6 +247,9 @@ class METHOD(str, Enum):
     # QuantEase: cyclic coordinate descent over the GPTQ grid. It exports the
     # ordinary GPTQ packing.
     QUANTEASE = "quantease"
+    # SignRound: learned rounding/clipping trained with SignSGD. It exports the
+    # ordinary GPTQ_V2 affine packing.
+    SIGNROUND = "signround"
     # VQRound: vector-quantized adaptive rounding over the GPTQ affine grid.
     VQROUND = "vqround"
     # OSTQuant: a calibration-time orthogonal/scaling transformation stage
@@ -261,6 +274,8 @@ class METHOD(str, Enum):
     CDQUANT = "cdquant"
     # KronQ: bidirectional incoherence processing with drift feedback.
     KRONQ = "kronq"
+    # ReCast: block-level weight shaping with fixed-grid rounding.
+    RECAST = "recast"
     FTQ = "ftq"
     MDBF = "mdbf"
     MACAQ = "macaq"
@@ -319,6 +334,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.ADMMQ: (3, 4, 5, 6, 7, 8),
     # QuantEase is a GPTQ-family coordinate-descent solver over the same grids.
     METHOD.QUANTEASE: (2, 3, 4, 5, 6, 7, 8),
+    # SignRound trains rounding/clipping over GPTQ_V2 affine grids.
+    METHOD.SIGNROUND: (2, 3, 4, 5, 6, 7, 8),
     # VQRound is a GPTQ-family adaptive-rounding solver over the same grids.
     METHOD.VQROUND: (2, 3, 4, 5, 6, 7, 8),
     # TSGO shares GPTQ's 2-8 bit affine grids and packing.
@@ -356,6 +373,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.CDQUANT: (2, 3, 4),
     # KronQ stores packed 2/4-bit affine codes with FP16 grid and multipliers.
     METHOD.KRONQ: (2, 4),
+    # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
+    METHOD.RECAST: (2, 3, 4),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
@@ -1531,6 +1550,8 @@ def resolve_quant_format(
         return FORMAT.CDQUANT
     if method == METHOD.KRONQ:
         return FORMAT.KRONQ
+    if method == METHOD.RECAST:
+        return FORMAT.RECAST
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -2867,6 +2888,58 @@ class GPTAQConfig:
             raise ValueError("GPTAQConfig: `device` must be a string or torch.device.")
 
 
+@dataclass
+class QronosConfig:
+    r"""Configuration for the Qronos rounding solver.
+
+    Qronos (arXiv:2505.11695) alternates an optimal first-code choice with a
+    damped least-squares update of the remaining weights.  It keeps the
+    ordinary GPTQ checkpoint layout and kernels; this object only selects the
+    solver and its damping policy.
+
+    Args:
+        damp_alpha: Spectral damping coefficient.  When set, the Hessian
+            damping is ``damp_alpha * sigma_1(H)`` (estimated by power
+            iteration).  ``None`` falls back to the GPTQConfig
+            ``damp_percent`` convention (a fraction of the mean diagonal).
+        power_iterations: Number of deterministic power-iteration steps used
+            to estimate ``sigma_1(H)`` when ``damp_alpha`` is set.
+        device: Device used to stage the paired native calibration inputs.
+            ``"auto"`` follows the native capture default.
+    """
+
+    damp_alpha: Optional[float] = field(default=1e-5)
+    power_iterations: int = field(default=30)
+    device: Union[str, torch.device] = field(default="auto")
+
+    def meta_payload(self) -> Dict[str, Any]:
+        """Return the ``meta.qronos`` mapping written into checkpoints."""
+
+        device = self.device
+        return {
+            "damp_alpha": self.damp_alpha,
+            "power_iterations": self.power_iterations,
+            "device": device if isinstance(device, str) else str(device),
+        }
+
+    def __post_init__(self):
+        if self.damp_alpha is not None:
+            self.damp_alpha = _validate_finite_float(
+                "QronosConfig", "damp_alpha", self.damp_alpha, minimum=0.0
+            )
+        if (
+            isinstance(self.power_iterations, bool)
+            or not isinstance(self.power_iterations, int)
+            or self.power_iterations < 1
+        ):
+            raise ValueError("QronosConfig: `power_iterations` must be an integer >= 1.")
+        if isinstance(self.device, str):
+            if not self.device:
+                raise ValueError("QronosConfig: `device` must be a non-empty string or torch.device.")
+        elif not isinstance(self.device, torch.device):
+            raise ValueError("QronosConfig: `device` must be a string or torch.device.")
+
+
 def _validate_propagation_options(config) -> None:
     owner = type(config).__name__
     config.perccorr = _validate_finite_float(owner, "perccorr", config.perccorr, minimum=0.0)
@@ -3565,6 +3638,13 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.MARLIN,
         FORMAT.BITBLAS,
     },
+    METHOD.SIGNROUND: {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    },
     METHOD.VQROUND: {
         FORMAT.GPTQ,
         FORMAT.GPTQ_V2,
@@ -3634,6 +3714,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     },
     METHOD.KRONQ: {
         FORMAT.KRONQ,
+    },
+    METHOD.RECAST: {
+        FORMAT.RECAST,
     },
     METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MDBF: {FORMAT.MDBF},
@@ -3716,6 +3799,9 @@ CDQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 KRONQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.KRONQ,
 )
+RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.RECAST,
+)
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 MACAQ_ROUNDING_MODES: Tuple[str, ...] = ("reference", "rne")
@@ -3779,6 +3865,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.FITQ: METHOD.FITQ,
     FORMAT.CDQUANT: METHOD.CDQUANT,
     FORMAT.KRONQ: METHOD.KRONQ,
+    FORMAT.RECAST: METHOD.RECAST,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -5278,6 +5365,7 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     GPTAQ and FOEM consume captured module inputs only when their effective
     ``alpha`` is nonzero: at ``alpha == 0`` the correction term is zero, so the
     native pass and its ``dXXT`` product cannot change a packed code (#8286).
+    Qronos always consumes the paired native inputs when enabled.
     The global options decide most runs, but a ``dynamic`` rule can enable the
     correction for only some projections; the capture pass runs for the whole
     model, so one such rule is enough to require it (#5762).
@@ -5297,6 +5385,8 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
         return True
     foem = getattr(config, "foem", None)
     if foem is not None and getattr(foem, "alpha", 0.0) > 0:
+        return True
+    if getattr(config, "qronos", None) is not None:
         return True
     if _rescomp_active_from_override(getattr(config, "rescomp", None)):
         return True
@@ -5329,7 +5419,10 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
             )
             if alpha is not None and float(alpha) > 0:
                 return True
-        if not pattern.startswith("-") and _rescomp_active_from_override(values.get("rescomp")):
+        if not pattern.startswith("-") and (
+            values.get("qronos") not in (None, False)
+            or _rescomp_active_from_override(values.get("rescomp"))
+        ):
             return True
     return False
 
@@ -5337,15 +5430,15 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
 def native_correction_config_for_module(
     config: "BaseQuantizeConfig", module_name: str, *, residual_path=None
 ) -> Tuple[
-    Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig, ResCompConfig, "TSGOConfig"]],
+    Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig, QronosConfig, ResCompConfig, "TSGOConfig"]],
     Optional[Union[str, torch.device]],
 ]:
     """Return the native-input consumer and its staging device override.
 
     Follow the task precedence of `GPTQProcessor.preprocess`: QEP/LPCD, GPTAQ,
-    G2PTQ, FOEM, ResComp, then TSGO. Zero-coefficient corrections and excluded
-    modules consume no native inputs. A rule that does not name a device
-    retains the capture pass's global staging policy.
+    G2PTQ, Qronos, FOEM, ResComp, then TSGO. Zero-coefficient corrections and
+    excluded modules consume no native inputs. A rule that does not name a
+    device retains the capture pass's global staging policy.
     """
 
     resolved = config.resolve_module_config(module_name)
@@ -5361,9 +5454,10 @@ def native_correction_config_for_module(
     def setting(key, normalizer, cls):
         global_config = getattr(config, key, None)
         inherited_device = global_config.device if global_config is not None else None
-        override = resolved.get(key, None)
-        if override is None:
+        overrides = resolved.overrides
+        if key not in overrides:
             return global_config, inherited_device
+        override = overrides[key]
         value = normalizer(override)
         if isinstance(override, dict):
             device = override.get("device")
@@ -5382,6 +5476,9 @@ def native_correction_config_for_module(
     g2ptq = resolved.get("g2ptq", None)
     if (getattr(config, "g2ptq", None) if g2ptq is None else _normalize_g2ptq(g2ptq)) is not None:
         return None, None
+    qronos, device = setting("qronos", _normalize_qronos, QronosConfig)
+    if qronos is not None:
+        return qronos, qronos.device if device is None else device
     foem, device = setting("foem", _normalize_foem, FOEMConfig)
     if foem is not None and foem.alpha > 0:
         return foem, device
@@ -5664,11 +5761,17 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
     if act_group_aware is not None:
         config.act_group_aware = act_group_aware
     # Dynamic integer validation accepts integer strings and integral floats.
-    # QuantEase needs the converted count for range() in the coordinate sweep.
-    for field_name in (*_ADMMQ_SOLVER_FIELDS, *_QUANTEASE_SOLVER_FIELDS):
+    # QuantEase/SignRound need converted counts for loops and sampling.
+    for field_name in (*_ADMMQ_SOLVER_FIELDS, *_QUANTEASE_SOLVER_FIELDS, *_SIGNROUND_META_KEYS):
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
-            setattr(config, field_name, int(value) if field_name == "rounds" else value)
+            setattr(
+                config,
+                field_name,
+                int(value)
+                if field_name in ("rounds", "iters", "batch_size", "seed", "calibration_rows")
+                else value,
+            )
     for field_name in _TSGO_META_KEYS:
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
@@ -5732,6 +5835,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
         "gptaq": _normalize_gptaq,
+        "qronos": _normalize_qronos,
         "rescomp": _normalize_rescomp,
         "gsq": normalize_gsq_config,
         "hessian": _normalize_hessian,
@@ -5744,7 +5848,7 @@ def apply_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: ResolvedM
             # the same way the numeric validators already read it. Applying it
             # overwrote the clone with `None` and the next `__post_init__` died
             # with a bare TypeError (#5659).
-            if canonical in ("gsq", "jointq", "magr"):
+            if canonical in ("gsq", "jointq", "magr", "qronos"):
                 # These refinements use an explicit None to disable the
                 # run-level setting for the matched module.
                 setattr(config, canonical, None)
@@ -5940,6 +6044,26 @@ def _normalize_magr(
     if not isinstance(magr, MagRConfig):
         raise ValueError("QuantizeConfig: `magr` must be a MagRConfig, dict, boolean, or None.")
     return magr
+
+
+def _normalize_qronos(
+    qronos: Optional[Union[QronosConfig, Dict[str, Any], bool]],
+) -> Optional[QronosConfig]:
+    """Normalize the nested ``qronos`` solver option.
+
+    ``True`` enables the solver defaults and ``False``/``None`` disable it,
+    matching the sibling GPTQ solver options.
+    """
+
+    if qronos is None:
+        return None
+    if isinstance(qronos, bool):
+        return QronosConfig() if qronos else None
+    if isinstance(qronos, dict):
+        return QronosConfig(**qronos)
+    if not isinstance(qronos, QronosConfig):
+        raise ValueError("QuantizeConfig: `qronos` must be a QronosConfig, dict, boolean, or None.")
+    return qronos
 
 
 def _normalize_dense_vram_strategy(value: Union[str, VramStrategy]) -> VramStrategy:
@@ -6305,6 +6429,7 @@ _DYNAMIC_NUMERIC_BOUNDS: Dict[str, Tuple[float, Optional[float], bool, bool, str
     "opt_sgd_dampening": (0.0, None, True, True, "non-negative"),
     "opt_channel_scale_clamp_min": (0.0, None, False, True, "positive"),
     "opt_channel_scale_clamp_max": (0.0, None, False, True, "positive"),
+    "learning_rate": (0.0, None, False, True, "positive"),
     "ridge": (0.0, None, True, True, "non-negative"),
     "pre_alpha": (0.0, 1.0, True, True, "between 0 and 1"),
     # ADMM-Q solver schedule.
@@ -6336,6 +6461,11 @@ _DYNAMIC_INTEGER_BOUNDS: Dict[str, Tuple[int, Optional[int], bool, bool, str]] =
     "pairswap_pairs": (1, None, True, True, "a positive integer"),
     "pairswap_batch": (1, None, True, True, "a positive integer"),
     "pairswap_seed": (0, None, True, True, "a non-negative integer"),
+    # SignRound training schedule.
+    "iters": (1, None, True, True, "a positive integer"),
+    "batch_size": (1, None, True, True, "a positive integer"),
+    "seed": (0, 2**64 - 1, True, True, "an unsigned 64-bit integer"),
+    "calibration_rows": (1, None, True, True, "a positive integer"),
     # QuantEase coordinate-descent round count.
     "rounds": (1, None, True, True, "a positive integer"),
     # VQRound codebook geometry and k-means iteration count.
@@ -6402,6 +6532,7 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         "g2ptq": _normalize_g2ptq,
         "jointq": _normalize_jointq,
         "magr": _normalize_magr,
+        "qronos": _normalize_qronos,
         "rescomp": _normalize_rescomp,
         "hessian": _normalize_hessian,
     }
@@ -6479,7 +6610,7 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         number = _validate_finite_float(owner_name, label, value)
         if (
             canonical == "damp_percent"
-            and getattr(owner, "method", None) in (METHOD.QUANTEASE, METHOD.VQROUND)
+            and getattr(owner, "method", None) in (METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND)
             and number == 0.0
         ):
             # QuantEase and VQRound allow an explicit unregularized Hessian.
@@ -6517,7 +6648,7 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO):
+    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -6525,6 +6656,10 @@ def _default_damp_percent(method: METHOD) -> float:
     if method == METHOD.QUANTEASE:
         # QuantEase's coordinate updates use the unregularized calibration
         # Gram, as defined by the paper; damping is opt-in.
+        return 0.0
+    if method == METHOD.SIGNROUND:
+        # SignRound trains directly against captured outputs; it has no
+        # Hessian damping step.
         return 0.0
     if method in (METHOD.KRONQ, METHOD.VQROUND):
         # VQRound uses this damping for Hessian-aware residual initialization.
@@ -6536,7 +6671,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
     if method == METHOD.KRONQ:
         # The paper fixes one damping pass; recovery is opt-in.
         return 0.0
-    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.VQROUND, METHOD.TSGO):
+    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND, METHOD.TSGO, METHOD.RECAST):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
         # would only be persisted in the checkpoint (#5583).
@@ -6816,6 +6951,16 @@ _QUANTEASE_SOLVER_FIELDS = (
     "rounds",
     "relax_projection",
 )
+# SignRound training controls. They only change calibration math and are
+# restored from `meta` on reload.
+_SIGNROUND_META_KEYS = (
+    "iters",
+    "batch_size",
+    "learning_rate",
+    "seed",
+    "use_best_mse",
+    "calibration_rows",
+)
 # VQRound vector-quantization and hardening controls. They only change
 # calibration math, so they are persisted under `meta` and lifted back on
 # reload.
@@ -6882,6 +7027,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "g2ptq",
     "jointq",
     "magr",
+    "qronos",
     "moequant",
     "weight_only",
     "preprocessors",
@@ -6908,6 +7054,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "scale_search_chunked_activations",
     *_ADMMQ_SOLVER_FIELDS,
     *_QUANTEASE_SOLVER_FIELDS,
+    *_SIGNROUND_META_KEYS,
     *_VQROUND_META_KEYS,
     *_TSGO_META_KEYS,
     # OSTQuant transformation schedule. These are calibration settings: the
@@ -7146,6 +7293,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
@@ -7157,6 +7305,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.LLVQ,
         METHOD.CDQUANT,
         METHOD.KRONQ,
+        METHOD.RECAST,
         METHOD.MACAQ,
         METHOD.TWLA,
         METHOD.EXL3,
@@ -7170,6 +7319,7 @@ _FALLBACK_SMOOTHER_METHODS = frozenset(
         METHOD.GPTQ,
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
@@ -7485,6 +7635,109 @@ _UNAPPLIED_OPTION_RULES = (
         "leave `damp_auto_increment=0` (the default).",
     ),
     (
+        METHOD.SIGNROUND,
+        "sym",
+        lambda value: value is True,
+        "SignRound uses an asymmetric grid; leave `sym=False`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "SignRound does not run GPTQ's incremental damp-recovery grid; "
+        "leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "damp_percent",
+        lambda value: value not in (None, 0, 0.0),
+        "SignRound has no Hessian damping step; leave `damp_percent=0`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "desc_act",
+        lambda value: value is True,
+        "SignRound keeps input-column groups in order; leave `desc_act=False`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "static_groups",
+        lambda value: value is True,
+        "SignRound fits every group independently; leave `static_groups=False`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "act_group_aware",
+        lambda value: value is True,
+        "SignRound has no activation-group-aware calibration; leave `act_group_aware=False`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "mock_quantization",
+        lambda value: value is True,
+        "SignRound does not support mock quantization; remove `mock_quantization`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "activation",
+        lambda value: value is not None,
+        "SignRound is weight-only; remove `activation`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "gptaq",
+        lambda value: value is not None,
+        "SignRound does not run GPTAQ; remove `gptaq`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "foem",
+        lambda value: value is not None,
+        "SignRound does not run FOEM; remove `foem`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "g2ptq",
+        lambda value: value is not None and value is not False,
+        "SignRound does not run G2PTQ; remove `g2ptq`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "jointq",
+        lambda value: value is not None and value is not False,
+        "SignRound does not run JointQ; remove `jointq`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "moequant",
+        lambda value: value is not None,
+        "SignRound does not run MoEQuant; remove `moequant`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "qep",
+        lambda value: value is not None,
+        "SignRound does not run QEP; remove `qep`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "lpcd",
+        lambda value: value is not None,
+        "SignRound does not run LPCD; remove `lpcd`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "gsq",
+        _option_enabled,
+        "SignRound does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.SIGNROUND,
+        "gsq_training",
+        _option_enabled,
+        "SignRound does not run staged GSQ; remove `gsq_training`.",
+    ),
+    (
         METHOD.TSGO,
         "desc_act",
         lambda value: value is True,
@@ -7760,6 +8013,60 @@ _UNAPPLIED_OPTION_RULES = (
         lambda value: value not in (None, False),
         "KronQ does not run GSQ; remove `gsq`.",
     ),
+    (
+        METHOD.RECAST,
+        "static_groups",
+        lambda value: value is True,
+        "ReCast uses one group grid per row; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.RECAST,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "ReCast uses one configured Hessian damping value; leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.RECAST,
+        "act_group_aware",
+        lambda value: value is True,
+        "ReCast has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.RECAST,
+        "gptaq",
+        lambda value: value is not None,
+        "ReCast does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "foem",
+        lambda value: value is not None,
+        "ReCast does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "g2ptq",
+        lambda value: value is not None,
+        "ReCast does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "jointq",
+        lambda value: value is not None,
+        "ReCast does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "moequant",
+        lambda value: value is not None,
+        "ReCast does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "gsq",
+        lambda value: value not in (None, False),
+        "ReCast does not run GSQ; remove `gsq`.",
+    ),
 )
 
 
@@ -7831,6 +8138,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     if layer_dict.get("magr") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.magr` requires method `gptq` with calibration.")
+    if layer_dict.get("qronos") not in (None, False):
+        if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.qronos` requires method `gptq` with calibration.")
 
     rules = [(f"{label}.{key}", remedy) for key, remedy in _unapplied_options(method, layer_dict.get)]
     # Raise order: the AWQ rule, `mse`, the ADMM-Q incompatibility list, then
@@ -7848,7 +8158,7 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
                 field_prefix=f"{label}.mse",
             )
 
-    if method in (METHOD.ADMMQ, METHOD.QUANTEASE):
+    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.SIGNROUND):
         incompatible = [
             key for key in ("activation", "gptaq", "foem")
             if layer_dict.get(key) is not None
@@ -7867,7 +8177,11 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
                 incompatible.append(key)
         if incompatible:
             options = ", ".join(f"`{label}.{key}`" for key in incompatible)
-            method_label = "ADMM-Q" if method is METHOD.ADMMQ else "QuantEase"
+            method_label = {
+                METHOD.ADMMQ: "ADMM-Q",
+                METHOD.QUANTEASE: "QuantEase",
+                METHOD.SIGNROUND: "SignRound",
+            }.get(method, "QuantEase")
             raise ValueError(f"{owner_name}: {method_label} does not support {options}.")
 
     if method is METHOD.TSGO:
@@ -8752,7 +9066,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                     {
                         key: value
                         for key, value in layer_dict.items()
-                        if value is not None or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr")
+                        if value is not None
+                        or QUANT_CONFIG_ARG_SYNONYMS.get(key, key) in ("gsq", "jointq", "magr", "qronos")
                     }
                     if isinstance(layer_dict, dict)
                     else layer_dict
@@ -8776,6 +9091,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 METHOD.GPTQ,
                 METHOD.ADMMQ,
                 METHOD.QUANTEASE,
+                METHOD.SIGNROUND,
                 METHOD.VQROUND,
                 METHOD.OSTQUANT,
                 METHOD.TSGO,
@@ -9284,6 +9600,8 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             normalized["jointq"] = _normalize_jointq(normalized["jointq"])
         if isinstance(normalized.get("magr"), bool):
             normalized["magr"] = _normalize_magr(normalized["magr"])
+        if isinstance(normalized.get("qronos"), bool):
+            normalized["qronos"] = _normalize_qronos(normalized["qronos"])
 
         # `format` defaults to GPTQ above for legacy payloads. Weight-only
         # methods have their own defaults, and forcing FORMAT.GPTQ would make
@@ -9656,6 +9974,7 @@ class GPTQConfig(PreProcessorConfig):
     g2ptq: Optional[G2PTQConfig] = field(default=None)
     jointq: Optional[JointQConfig] = field(default=None)
     magr: Optional[MagRConfig] = field(default=None)
+    qronos: Optional[QronosConfig] = field(default=None)
     moequant: Optional[MoEQuantConfig] = field(default=None)
     gsq: Optional[GSQConfig] = field(default=None)
     gsq_training: Optional[GSQTrainingConfig] = field(default=None)
@@ -9681,7 +10000,7 @@ class GPTQConfig(PreProcessorConfig):
         if not (
             (0 < self.damp_percent < 1)
             or (
-                self.method in (METHOD.QUANTEASE, METHOD.VQROUND)
+                self.method in (METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND)
                 and self.damp_percent == 0.0
             )
         ):
@@ -9708,6 +10027,7 @@ class GPTQConfig(PreProcessorConfig):
         self.g2ptq = _normalize_g2ptq(self.g2ptq)
         self.jointq = _normalize_jointq(self.jointq)
         self.magr = _normalize_magr(self.magr)
+        self.qronos = _normalize_qronos(self.qronos)
         self.moequant = _normalize_moequant(self.moequant)
         self.gsq = normalize_gsq_config(self.gsq)
         if isinstance(self.gsq_training, dict):
@@ -9717,6 +10037,7 @@ class GPTQConfig(PreProcessorConfig):
         self.validate_gsq()
         self.validate_jointq()
         self.validate_magr()
+        self.validate_qronos()
         self._validate_moequant()
         self.validate_rescomp()
         self.validate_propagation()
@@ -9858,6 +10179,7 @@ class GPTQConfig(PreProcessorConfig):
             ("foem", self.foem),
             ("g2ptq", self.g2ptq),
             ("jointq", self.jointq),
+            ("qronos", self.qronos),
             ("rescomp", self.rescomp),
             ("moequant", self.moequant),
         ):
@@ -9876,6 +10198,42 @@ class GPTQConfig(PreProcessorConfig):
                 raise ValueError("GPTQConfig: `magr.solver='rtn'` does not support `static_groups=True`.")
             if self.act_group_aware:
                 raise ValueError("GPTQConfig: `magr.solver='rtn'` does not support `act_group_aware=True`.")
+
+    def validate_qronos(self) -> None:
+        """Reject configurations the Qronos solver cannot honor.
+
+        Qronos keeps the ordinary GPTQ checkpoint layout and kernels, but it
+        requires a paired native-input capture and cannot compose with another
+        GPTQ solver refinement or a weight-only lifecycle.
+        """
+
+        if self.qronos is None:
+            return
+        if self.method != METHOD.GPTQ:
+            raise ValueError(
+                f"GPTQConfig: `qronos` requires method `gptq`; got `{self.method.value}`."
+            )
+        for name, value in (
+            ("gptaq", self.gptaq),
+            ("qep", self.qep),
+            ("lpcd", self.lpcd),
+            ("foem", self.foem),
+            ("g2ptq", self.g2ptq),
+            ("jointq", self.jointq),
+            ("magr", self.magr),
+            ("rescomp", self.rescomp),
+            ("moequant", self.moequant),
+        ):
+            if value is not None:
+                raise ValueError(f"GPTQConfig: `qronos` cannot be combined with `{name}`.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("GPTQConfig: `qronos` cannot be combined with GSQ.")
+        if self.mock_quantization:
+            raise ValueError("GPTQConfig: `qronos` is incompatible with mock quantization.")
+        if self.activation is not None:
+            raise ValueError("GPTQConfig: `qronos` does not support the W4A activation stream.")
 
     def _validate_moequant(self) -> None:
         """Reject MoEQuant combinations whose calibration semantics conflict."""
@@ -10039,6 +10397,8 @@ class GPTQConfig(PreProcessorConfig):
             meta_payload["jointq"] = self.jointq.meta_payload()
         if self.magr is not None:
             meta_payload["magr"] = self.magr.meta_payload()
+        if self.qronos is not None:
+            meta_payload["qronos"] = self.qronos.meta_payload()
         meta_payload["moequant"] = (
             self.moequant.to_dict() if self.moequant is not None else None
         )
@@ -10500,6 +10860,72 @@ class QuantEaseConfig(GPTQConfig):
             raise ValueError(
                 f"QuantEaseConfig: `rounds` must be a positive integer, got {self.rounds!r}."
             )
+
+
+@dataclass
+class SignRoundConfig(GPTQConfig):
+    """Configuration for the SignRound rounding/clipping training solver.
+
+    SignRound (arXiv:2309.05516v5) learns a per-weight rounding offset and
+    per-group clipping multipliers by descending the sign of the
+    reconstruction-loss gradient.  Exported tensors use the ordinary GPTQ_V2
+    affine packing, so checkpoints publish ``quant_method: gptq`` while
+    keeping ``method: signround`` and the training controls in ``meta``.
+    """
+
+    method: METHOD = field(default=METHOD.SIGNROUND)
+    format: FORMAT = field(default=FORMAT.GPTQ)
+    sym: bool = field(default=False)
+    iters: int = field(default=200)
+    batch_size: int = field(default=8)
+    learning_rate: float = field(default=0.005)
+    seed: int = field(default=42)
+    use_best_mse: bool = field(default=True)
+    calibration_rows: int = field(default=2048)
+
+    _METHOD = METHOD.SIGNROUND
+    _META_FIELDS = _SIGNROUND_META_KEYS
+
+    def export_quant_method(self) -> METHOD:
+        return METHOD.GPTQ
+
+    def __post_init__(self):
+        super().__post_init__()
+        owner = "SignRoundConfig"
+        if self.activation is not None:
+            raise ValueError(f"{owner}: activation stream quantization is not supported.")
+        if self.mock_quantization:
+            raise ValueError(f"{owner}: `mock_quantization` is not supported.")
+        for name in ("gptaq", "foem", "g2ptq", "jointq", "moequant", "qep", "lpcd"):
+            if getattr(self, name, None) is not None:
+                raise ValueError(f"{owner}: `{name}` is not supported.")
+        if self.gsq is not None and self.gsq.enabled:
+            raise ValueError(f"{owner}: per-linear GSQ is not supported.")
+        if self.gsq_training is not None and self.gsq_training.enabled:
+            raise ValueError(f"{owner}: staged GSQ is not supported.")
+        if self.static_groups:
+            raise ValueError(f"{owner}: `static_groups` is not supported.")
+        if self.act_group_aware:
+            raise ValueError(f"{owner}: `act_group_aware` is not supported.")
+        if self.desc_act:
+            raise ValueError(f"{owner}: activation ordering (`desc_act=True`) is not supported.")
+        if self.damp_percent != 0.0:
+            raise ValueError(f"{owner}: SignRound has no Hessian damping step; leave `damp_percent=0`.")
+        if self.damp_auto_increment != 0.0:
+            raise ValueError(f"{owner}: SignRound does not run damp recovery; leave `damp_auto_increment=0`.")
+        for name, minimum in (
+            ("iters", 1),
+            ("batch_size", 1),
+            ("calibration_rows", 1),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise ValueError(f"{owner}: `{name}` must be an integer >= {minimum}, got {value!r}.")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int) or not 0 <= self.seed < 2**64:
+            raise ValueError(f"{owner}: `seed` must be an unsigned 64-bit integer, got {self.seed!r}.")
+        self.learning_rate = _validate_finite_float(owner, "learning_rate", self.learning_rate, minimum=0.0)
+        if self.learning_rate <= 0.0:
+            raise ValueError(f"{owner}: `learning_rate` must be greater than 0, got {self.learning_rate!r}.")
 
 
 @dataclass
@@ -12423,6 +12849,191 @@ class CDQuantConfig(GPTQConfig):
 
     def quant_linear_init_kwargs(self) -> Dict[str, Any]:
         return {"kernel": resolve_kernel_config(self)}
+
+
+RECAST_VALID_BITS: Tuple[int, ...] = tuple(RECAST_SUPPORTED_BITS)
+RECAST_QUANTIZERS: Tuple[str, ...] = ("gptq", "rtn")
+
+
+@dataclass
+class ReCastConfig(GPTQConfig):
+    """Configuration for ReCast block-level weight shaping and prefix rescaling.
+
+    ReCast (arXiv:2612.19368v1) optimizes a float copy of a decoder block
+    together with the fixed-code scale/zero grids of the preceding blocks, then
+    rounds the shaped weights on the chosen group grid. The checkpoint layout
+    ``recast-uniform-v1`` stores packed uniform codes plus FP16 scales and, for
+    asymmetric mode, FP16 zero points.
+    """
+
+    method: METHOD = field(default=METHOD.RECAST)
+    format: FORMAT = field(default=FORMAT.RECAST)
+    bits: int = field(default=2, metadata={"choices": list(RECAST_VALID_BITS)})
+    group_size: int = field(default=128)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=True)
+    ternary: bool = field(default=False)
+    quantizer: str = field(default="gptq", metadata={"choices": list(RECAST_QUANTIZERS)})
+    steps: int = field(default=1000)
+    prefix_width: int = field(default=2)
+    micro_batch: int = field(default=2)
+    learning_rate: float = field(default=2e-5)
+    token_floor: float = field(default=1e-8)
+    clip_min: float = field(default=0.35)
+    clip_max: float = field(default=1.0)
+    clip_step: float = field(default=0.05)
+    layout_version: str = field(default=RECAST_LAYOUT_VERSION)
+    recast_mode: Optional[str] = field(default=None)
+
+    _METHOD = METHOD.RECAST
+    _EXPORT_FORMATS = RECAST_EXPORT_FORMATS
+    _FACTORY_FORMATS = RECAST_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "ternary",
+        "quantizer",
+        "steps",
+        "prefix_width",
+        "micro_batch",
+        "learning_rate",
+        "token_floor",
+        "clip_min",
+        "clip_max",
+        "clip_step",
+        "layout_version",
+        "recast_mode",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        if not isinstance(self.ternary, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `ternary` must be a bool, "
+                f"got {type(self.ternary).__name__} ({self.ternary!r})."
+            )
+        super().__post_init__()
+        if self.bits not in RECAST_VALID_BITS:
+            raise ValueError(
+                f"ReCastConfig: `bits` must be one of {list(RECAST_VALID_BITS)}, got {self.bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("ReCastConfig: `desc_act` is not supported; use desc_act=False.")
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int):
+            raise ValueError(
+                f"ReCastConfig: `group_size` must be -1 or a positive integer, got {self.group_size!r}."
+            )
+        if self.group_size == 0 or self.group_size < -1:
+            raise ValueError(
+                f"ReCastConfig: `group_size` must be -1 or a positive integer, got {self.group_size!r}."
+            )
+        if self.ternary and (not self.sym or self.bits != 2):
+            raise ValueError(
+                "ReCastConfig: ternary mode requires `sym=True` and `bits=2`."
+            )
+        mode = recast_mode_for(sym=self.sym, ternary=self.ternary, bits=self.bits)
+        if self.recast_mode is None:
+            self.recast_mode = mode
+        elif self.recast_mode != mode:
+            raise ValueError(
+                f"ReCastConfig: `recast_mode={self.recast_mode!r}` conflicts with "
+                f"sym={self.sym!r}, ternary={self.ternary!r}, bits={self.bits!r} "
+                f"(resolved mode {mode!r})."
+            )
+        if self.quantizer not in RECAST_QUANTIZERS:
+            raise ValueError(
+                f"ReCastConfig: `quantizer` must be one of {RECAST_QUANTIZERS}, "
+                f"got {self.quantizer!r}."
+            )
+        if self.layout_version != RECAST_LAYOUT_VERSION:
+            raise ValueError(
+                f"ReCastConfig: `layout_version` must be {RECAST_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        for name, minimum in (
+            ("steps", 0),
+            ("prefix_width", 0),
+            ("micro_batch", 1),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"ReCastConfig: `{name}` must be an integer, got {value!r}."
+                )
+            if value < minimum:
+                raise ValueError(
+                    f"ReCastConfig: `{name}` must be >= {minimum}, got {value!r}."
+                )
+        for name in ("learning_rate", "token_floor", "clip_min", "clip_max", "clip_step"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) <= 0
+            ):
+                raise ValueError(
+                    f"ReCastConfig: `{name}` must be a finite positive number, got {value!r}."
+                )
+        if self.clip_min > self.clip_max:
+            raise ValueError(
+                "ReCastConfig: `clip_min` must not exceed `clip_max`."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "ReCastConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
+            )
+        if self.offload_to_disk:
+            log.warn(
+                "ReCastConfig: block-level prefix optimization requires resident "
+                "modules; disabling `offload_to_disk`."
+            )
+            self.offload_to_disk = False
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return RECAST_VALID_BITS
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"ReCastConfig: dynamic overrides for layer {layer_name!r} may only set `bits` "
+                f"(got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+            if self.ternary and layer_dict["bits"] != 2:
+                raise ValueError(
+                    f"ReCastConfig: dynamic overrides for layer {layer_name!r} "
+                    "cannot change ternary mode away from bits=2."
+                )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "recast_mode": recast_mode_for(
+                sym=self.sym, ternary=self.ternary, bits=self.bits
+            ),
+        }
 
 
 @dataclass
@@ -14401,6 +15012,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (METHOD.CDQUANT, FORMAT.CDQUANT, CDQuantConfig),
     (METHOD.KRONQ, FORMAT.KRONQ, KronQConfig),
+    (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
@@ -14413,6 +15025,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.TWLA, FORMAT.TWLA, TWLAConfig),
     (METHOD.ADMMQ, None, ADMMQConfig),
     (METHOD.QUANTEASE, None, QuantEaseConfig),
+    (METHOD.SIGNROUND, None, SignRoundConfig),
     (METHOD.VQROUND, None, VQRoundConfig),
     (METHOD.TSGO, None, TSGOConfig),
     (METHOD.OSTQUANT, None, OstQuantConfig),
@@ -14508,8 +15121,8 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, QuantEaseConfig, VQRoundConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
+    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

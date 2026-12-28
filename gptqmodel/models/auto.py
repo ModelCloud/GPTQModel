@@ -384,7 +384,7 @@ from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.florence2 import Florence2QModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
-from .definitions.instructblip import InstructBlipQModel  # noqa: E402
+from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
 from .definitions.hy_v4 import HYV4QModel  # noqa: E402
@@ -404,6 +404,7 @@ from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
 from .definitions.hubert import HubertCTCQModel  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
+from .definitions.sew import SEWCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
 from .definitions.lasr import LasrCTCQModel  # noqa: E402
@@ -513,6 +514,7 @@ MODEL_MAP = {
     "pp_formulanet": PPFormulaNetQModel,
     "blip-2": Blip2QModel,
     "instructblip": InstructBlipQModel,
+    "instructblipvideo": InstructBlipVideoQModel,
     "got_ocr2": GotOcr2QModel,
     "gpt-sw3": GPT2QModel,
     "gpt_neox_japanese": GPTNeoXJapaneseQModel,
@@ -549,6 +551,7 @@ MODEL_MAP = {
     "lasr_ctc": LasrCTCQModel,
     "wav2vec2-bert": Wav2Vec2BertCTCQModel,
     "wav2vec2-conformer": Wav2Vec2ConformerCTCQModel,
+    "sew": SEWCTCQModel,
     "wavlm": WavLMCTCQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
     "musicgen": MusicgenCompositeQModel,
@@ -899,6 +902,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.GPTQ,
     METHOD.ADMMQ,
     METHOD.QUANTEASE,
+    METHOD.SIGNROUND,
     METHOD.VQROUND,
     METHOD.OSTQUANT,
     METHOD.TSGO,
@@ -914,6 +918,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.FITQ,
     METHOD.CDQUANT,
     METHOD.KRONQ,
+    METHOD.RECAST,
     METHOD.FTQ,
     METHOD.MDBF,
     METHOD.MACAQ,

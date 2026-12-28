@@ -31,6 +31,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
 | [InstructBLIP FLAN-T5 XL](#instructblip-flan-t5-xl) | `instructblip` |
+| [InstructBLIPVideo](#instructblipvideo) | `instructblipvideo` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -215,6 +216,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
+| [SEW CTC](#sew-ctc) | `sew` |
 | [WavLM CTC](#wavlm-ctc) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
@@ -981,6 +983,47 @@ caption. For calibration, pass processed image-instruction pairs with target
 `labels` or explicit `decoder_input_ids`. Saved checkpoints include the
 language tokenizer and the separate `qformer_tokenizer/` assets.
 
+### InstructBLIPVideo
+
+The released InstructBLIP FLAN-T5 XL checkpoint includes distinct image and
+video prompt tokens. Load it directly and pass a list of decoded frames as
+`videos`. Four frames follow the published usage recipe. Batched clips need
+equal frame counts and one instruction per clip. [Released checkpoint](https://huggingface.co/Salesforce/instructblip-flan-t5-xl/tree/bf9bd58cb3bb06e88c03b80f9cc346b90094bc6d)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", device="cuda:0")
+frames = [Image.open(f"frame-{index}.jpg").convert("RGB") for index in range(4)]
+inputs = model.processor(
+    videos=frames, text="What happens in the clip?", return_tensors="pt",
+).to("cuda:0")
+ids = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Use processor outputs and target `labels` or `decoder_input_ids` for
+activation calibration. GPTQ and plain AWQ pack the 264 FLAN-T5 decoder
+projections. The vision and instruction towers, T5 encoder, token table and
+output head keep floating-point weights. The `instructblipvideo` model type
+supports the FLAN-T5 checkpoint layout. Vicuna uses a separate text decoder.
+
+```mermaid
+flowchart LR
+    Clip[Decoded frames] --> P[InstructBlipVideoVideoProcessor]
+    P --> V[InstructBlipVisionModel]
+    Text[Instruction] --> T[Tokenicer]
+    T --> Q[Repeat Q-Former tokens across frames]
+    V --> F[InstructBlipQFormerModel and language projection]
+    Q --> F
+    F --> B[Regroup frame queries into video prefixes]
+    T --> S[Video slots and language prompt]
+    B --> E[FLAN-T5 encoder]
+    S --> E
+    E --> D[FLAN-T5 decoder and cache]
+```
+
 
 ### PaliGemma and PaliGemma 2
 
@@ -1494,6 +1537,26 @@ The Base checkpoint uses group normalization in the waveform frontend and
 omits a padding mask by default. Large uses layer normalization and a padding
 mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
 positional convolution, and CTC head stay dense.
+
+### SEW CTC
+
+Load the Tiny LibriSpeech CTC checkpoint and pass 16 kHz mono waveforms to
+the processor. Tokenicer decodes the greedy CTC frame IDs. The published
+group-normalized frontend omits the padding mask by default. Pass
+`return_attention_mask=True` to use valid-length masks for a right-padded batch.
+[SEW Tiny checkpoint](https://huggingface.co/asapp/sew-tiny-100k-ft-ls100h/tree/282405e252aa2b62852aaee7c3f62b2ada94a36f)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("asapp/sew-tiny-100k-ft-ls100h")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+GPTQ and plain AWQ pack six linears per acoustic Transformer layer. The
+waveform frontend, strided position convolution, upsampling projection, and
+CTC head stay dense. Supply processor batches as calibration rows.
 
 ### WavLM CTC
 
