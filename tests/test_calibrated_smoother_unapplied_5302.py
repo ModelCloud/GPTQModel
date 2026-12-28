@@ -45,6 +45,7 @@ from gptqmodel.quantization.rtn import RTN
 
 CALIBRATED_UNSUPPORTED = [
     ("gptq", partial(GPTQConfig, bits=4, group_size=128)),
+    ("tsgo", partial(C.TSGOConfig, bits=4, group_size=128)),
     ("qqq", partial(QQQConfig, bits=4, group_size=128)),
     ("awq", partial(AWQConfig, bits=4, group_size=128)),
     ("paro", partial(ParoConfig, bits=4, group_size=128)),
@@ -313,6 +314,7 @@ def test_calibration_config_is_untouched():
 SMOOTHER_MATRIX = {
     "GPTQConfig": (True, False),
     "ADMMQConfig": (True, False),
+    "TSGOConfig": (True, False),
     "QQQConfig": (True, False),
     "AWQConfig": (True, True),
     "ParoConfig": (True, True),

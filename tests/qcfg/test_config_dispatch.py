@@ -468,6 +468,7 @@ def test_canonical_format_wins_legacy_version_regardless_of_key_order(
 _FACTORY_CONTRACT = {
     "GPTQConfig": (METHOD.GPTQ, None, (), None),
     "ADMMQConfig": (METHOD.ADMMQ, None, (), None),
+    "TSGOConfig": (METHOD.TSGO, None, (), None),
     "AWQConfig": (METHOD.AWQ, None, (), None),
     "CPTCConfig": (METHOD.CPTC, None, (), None),
     "ParoConfig": (METHOD.PARO, FORMAT.PARO, (), None),
@@ -479,6 +480,7 @@ _FACTORY_CONTRACT = {
     "NF12Config": (METHOD.NF12, FORMAT.NF12, (), None),
     "TTBlockfloatConfig": (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, (), None),
     "EXL3Config": (METHOD.EXL3, FORMAT.EXL3, (), None),
+    "MDBFConfig": (METHOD.MDBF, FORMAT.MDBF, (), None),
     "MacaqConfig": (METHOD.MACAQ, FORMAT.MXFP4_MACAQ, (FORMAT.MXFP4,), None),
     "FP8Config": (METHOD.FP8, None, (), ("_normalize_fp8_kwargs", {"format": "e5m2", "weight_block_size": [128, 128]})),
     "BitsAndBytesConfig": (METHOD.BITSANDBYTES, None, (), ("_normalize_bitsandbytes_kwargs", {"bits": 4, "format": "fp4"})),
@@ -533,6 +535,7 @@ _GPTQ_FORMATS = (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.MARLIN, FORM
 _DECLARED_CONTRACT = {
     "GPTQConfig": (METHOD.GPTQ, _GPTQ_FORMATS, False, False, False),
     "ADMMQConfig": (METHOD.ADMMQ, _GPTQ_FORMATS, False, False, False),
+    "TSGOConfig": (METHOD.TSGO, _GPTQ_FORMATS, False, False, False),
     "OstQuantConfig": (METHOD.OSTQUANT, _GPTQ_FORMATS, False, False, False),
     "AWQConfig": (
         METHOD.AWQ,
@@ -547,6 +550,7 @@ _DECLARED_CONTRACT = {
     "LLVQConfig": (METHOD.LLVQ, (FORMAT.LLVQ,), False, False, False),
     "FITQConfig": (METHOD.FITQ, (FORMAT.FITQ,), False, False, False),
     "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
+    "MDBFConfig": (METHOD.MDBF, (FORMAT.MDBF,), False, True, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
     "NVFP4Config": (METHOD.NVFP4, (FORMAT.NVFP4,), False, False, False),
     "FP8Config": (METHOD.FP8, (FORMAT.FP8,), False, True, True),
@@ -631,6 +635,7 @@ _RESOLUTION_ORDER = (
     ("tt-blockfloat", "tt_blockfloat", "TTBlockfloatConfig"),
     ("qqq", "qqq", "QQQConfig"),
     ("admmq", None, "ADMMQConfig"),
+    ("tsgo", None, "TSGOConfig"),
     ("awq", None, "AWQConfig"),
 )
 # Every earlier row's format paired with every later row's method.
@@ -647,6 +652,7 @@ _RESOLUTION_CASES = [
     _RESOLUTION_CASES
     + [
         ({"method": "admmq", "format": "gemm"}, "ADMMQConfig"),
+        ({"method": "tsgo", "format": "gemm"}, "TSGOConfig"),
         ({"method": "awq", "format": "gptq"}, "AWQConfig"),
         ({"method": "gptq", "format": "gemv"}, "AWQConfig"),
         ({"method": "macaq", "format": "exl3"}, "MacaqConfig"),

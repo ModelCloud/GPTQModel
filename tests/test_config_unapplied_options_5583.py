@@ -38,6 +38,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     RTNConfig,
     TetraConfig,
+    TSGOConfig,
 )
 
 
@@ -391,6 +392,7 @@ def test_mse_is_a_real_weight_transform_where_it_is_accepted():
 OPTION_MATRIX = [
     (AWQConfig, "desc_act", True, False),
     (ADMMQConfig, "damp_auto_increment", 0.01, 0.0),
+    (TSGOConfig, "damp_auto_increment", 0.01, 0.0),
     (QQQConfig, "gptaq", {"alpha": 0.25}, None),
     (QQQConfig, "act_group_aware", True, False),
     (TetraConfig, "static_groups", True, False),
