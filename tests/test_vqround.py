@@ -429,6 +429,19 @@ def test_kmeans_centroids_rejects_invalid_inputs(vectors, kwargs):
         kmeans_centroids(vectors, **kwargs)
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_vqround_half_tie_hardens_up(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    half = torch.tensor(0.5, dtype=dtype, device=device)
+    residual = torch.stack((half.nextafter(half - 1), half, half.nextafter(half + 1)))
+    result = vector_quantize_rounding(
+        residual, vector_dim=3, codebook_size=1, kmeans_iters=1
+    )
+    assert harden_rounding(result.alpha).tolist() == [0, 1, 1]
+
+
 def test_vector_quantize_rounding_preserves_shape_and_padding():
     residual = torch.tensor([[0.0, 0.5, 1.0], [0.25, 0.75, 0.4]], dtype=torch.float32)
     result = vector_quantize_rounding(

@@ -101,7 +101,12 @@ def inverse_rectified_sigmoid(
     value = value.to(dtype=_work_dtype(value))
     lower = value.new_tensor(math.log(-gamma))
     upper = value.new_tensor(math.log(zeta - 1.0))
-    return torch.logaddexp(value.log(), lower) - torch.logaddexp(torch.log1p(-value), upper)
+    alpha = torch.logaddexp(value.log(), lower) - torch.logaddexp(torch.log1p(-value), upper)
+    # With symmetric bounds, zeta - 1 can differ from -gamma by an ulp.
+    # Keep the exact half tie at zero without snapping adjacent residuals.
+    if zeta == 1.0 - gamma:
+        alpha.masked_fill_(value == 0.5, 0.0)
+    return alpha
 
 
 def _row_tensor(
