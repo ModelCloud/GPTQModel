@@ -14,10 +14,8 @@ from .gemma4 import _Norm
 from .nn import rotate_half
 
 
-def _vision_attention(module, q, k, v, mask, scaling, **kwargs):
-    k = k.repeat_interleave(module.num_key_value_groups, dim=1)
-    v = v.repeat_interleave(module.num_key_value_groups, dim=1)
-    out = _gemma_attention(q, k, v, mask, scaling)
+def _vision_attention(module, q, k, v, mask, scaling, dropout=0.0, **kwargs):
+    out = _gemma_attention(q, k, v, mask, scaling, causal=module.is_causal, dropout=dropout)
     return out.transpose(1, 2).contiguous(), None
 
 
