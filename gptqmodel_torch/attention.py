@@ -38,6 +38,18 @@ def normalize_empty_attention_queries(query, mask, *, empty=None):
     return query.masked_fill(empty, 0), mask.masked_fill(empty, 0)
 
 
+def image_attention_bias(visibility, patches, dtype, *, unmask_empty_queries=False):
+    """Expand per-slot visibility to patch bias and return the visible query rows."""
+    allowed = visibility.unsqueeze(1).bool()
+    visible_rows = allowed.any(dim=-1, keepdim=True)
+    if unmask_empty_queries:
+        allowed = allowed | ~visible_rows
+    # Apply the bias per slot before expanding the patch dimension.
+    zero = torch.zeros((), dtype=dtype, device=allowed.device)
+    bias = torch.where(allowed, zero, torch.finfo(dtype).min)
+    return bias.repeat_interleave(patches, dim=-1), visible_rows
+
+
 def split_heads(projected, head_dim):
     """Split the final projection dimension into heads and channels."""
     return projected.unflatten(-1, (-1, head_dim))

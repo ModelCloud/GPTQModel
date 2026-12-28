@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 from .attention import eager_gqa
-from .checkpoint import rename_checkpoint_prefixes
+from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .conditional_dispatch import _CrossAttentionCache
 from .llama import _AppendCache, _Layer, _RMSNorm, _StandaloneDecoder
 from .llama_layers import GatedMLP
@@ -153,16 +153,25 @@ class StandaloneMllama(_ImageTokenDecoder):
         self.cross_layers = self._text_forward.__self__.cross_layers
 
     def normalize_checkpoint_index(self, index):
-        return rename_checkpoint_prefixes(
+        index = rename_checkpoint_prefixes(
             index,
             (
                 ("language_model.model.", "model.language_model."),
                 ("language_model.lm_head.", "lm_head."),
+                ("language_model.", "model.language_model."),
                 ("vision_model.", "model.vision_model."),
                 ("multi_modal_projector.", "model.multi_modal_projector."),
             ),
             "Mllama",
         )
+
+        def vision_mlp_name(name):
+            if name.startswith("model.vision_model."):
+                # Native vision exports use the canonical dense projection names.
+                return name.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
+            return name
+
+        return rename_checkpoint_keys(index, vision_mlp_name, "Mllama vision MLP")
 
     def continuous_dispatch(self, **kwargs):
         dispatch = super().continuous_dispatch(**kwargs)
