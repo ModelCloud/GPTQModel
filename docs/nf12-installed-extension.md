@@ -29,7 +29,9 @@ flowchart TD
 activations. It decodes bounded weight fragments in registers. Selected output
 rows use a short-K tiled kernel; small full projections use the general packed
 projection. Large input batches use a call-local decode and cuBLAS projection;
-the temporary dense weight is released after that call. No path retains a
+the temporary dense weight is released after that call. That decode uses the
+fused FP32 decoder (`nf12::decode_fp32`), so it does not materialize a
+transient dense BF16 copy alongside the FP32 GEMM operand. No path retains a
 dense weight between calls. `NF12Weight.narrow_rows`
 views a 16-row-aligned packed range and shares the original escape table.
 `linear_bf16_fp32` uses packed BF16 Tensor Core tiles with FP32 output for
