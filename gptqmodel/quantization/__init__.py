@@ -30,6 +30,8 @@ from .config import (
                      CPTCConfig,
                      CPTCodebookConfig,
                      CDQuantConfig,
+                     KronQConfig,
+                     ReCastConfig,
                      EBSSConfig,
                      EXL3Config,
                      Fallback,
@@ -57,7 +59,9 @@ from .config import (
                      PreProcessorCode,
                      PreProcessorConfig,
                      QQQConfig,
+                     QronosConfig,
                      QuantEaseConfig,
+                     SignRoundConfig,
                      QuantBits,
                      QuantizeConfig,
                      ResCompConfig,
@@ -96,11 +100,13 @@ from .config import (
 )
 from .admmq import ADMMQ
 from .quantease import QuantEase
+from .signround import SignRound
 from .vqround import VQRound
 from .foem import FOEM
 from .g2ptq import G2PTQ
 from .gptaq import GPTAQ
 from .gptq import GPTQ
+from .qronos import Qronos
 from .rescomp import ResComp
 from .twla import TWLA
 from .tsgo import TSGO
@@ -136,3 +142,4 @@ from .quantizer import Quantizer, quantize
 from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant
+from .kronq import KronQ

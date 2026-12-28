@@ -86,11 +86,11 @@ def test_named_module_names_a_parameterless_module():
 
 def test_tiny_nemotron_h_rtn_quantize_completes(tmp_path):
     """The issue's regression: RTN on a non-latent Nemotron-H MoE layer."""
-    nemotron = pytest.importorskip("transformers.models.nemotron_h")
     tokenizers = pytest.importorskip("tokenizers")
-    transformers = pytest.importorskip("transformers")
+    from gptqmodel.models.ports.nemotron_h import NemotronHConfig, NemotronHForCausalLM
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
-    config = nemotron.NemotronHConfig(
+    config = NemotronHConfig(
         vocab_size=64,
         hidden_size=32,
         intermediate_size=64,
@@ -110,7 +110,7 @@ def test_tiny_nemotron_h_rtn_quantize_completes(tmp_path):
         expand=2,
         tie_word_embeddings=False,
     )
-    model = nemotron.NemotronHForCausalLM(config).eval()
+    model = NemotronHForCausalLM(config).eval()
     # The non-latent layout is the one that builds `nn.Identity` placeholders.
     moe = model.model.layers[1].mixer
     assert isinstance(moe.fc1_latent_proj, nn.Identity)
@@ -121,9 +121,9 @@ def test_tiny_nemotron_h_rtn_quantize_completes(tmp_path):
         tokenizers.models.WordLevel(vocab=vocabulary, unk_token="[UNK]")
     )
     backend.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
-    transformers.PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[UNK]", eos_token="[UNK]"
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
 
     from gptqmodel import GPTQModel
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear

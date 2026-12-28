@@ -32,6 +32,8 @@ from transformers import LlamaConfig, LlamaForCausalLM
 import gptqmodel.utils.model as gm
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
+from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from tests.log_capture import capture_log
 
 
@@ -262,11 +264,12 @@ def test_fp8_load_writes_no_remap_copy(tmp_path, monkeypatch):
     source = load_file(os.path.join(str(directory), "model.safetensors"))
     state = model.model.state_dict()
     for name, _module in modules:
+        source_name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
         assert state[f"{name}.weight"].dtype == torch.float8_e4m3fn
-        _assert_same(state[f"{name}.weight"].cpu(), source[f"{name}.weight"])
+        _assert_same(state[f"{name}.weight"].cpu(), source[f"{source_name}.weight"])
         _assert_same(
             state[f"{name}.weight_scale_inv"].cpu(),
-            source[f"{name}.weight_scale_inv"],
+            source[f"{source_name}.weight_scale_inv"],
         )
 
     _forward(model)

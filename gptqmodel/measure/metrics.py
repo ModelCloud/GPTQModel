@@ -200,22 +200,24 @@ def mean_negative_log_likelihood(
     return float(total), int(count)
 
 
-def _kl_per_position(
+# Eight simultaneous FP32 temporaries per KL tile cover the log-softmax pair,
+# probabilities, differences, masks and selected terms. Bounding the tile keeps
+# the full-vocabulary workspace independent of the batch and sequence lengths.
+_KL_FP32_TILE_BYTES = 32 * 1024 * 1024
+
+
+def _kl_tile_rows(vocab: int) -> int:
+    """Rows per KL tile, bounded by the FP32 temporaries it creates."""
+
+    return max(1, _KL_FP32_TILE_BYTES // (8 * max(1, vocab) * 4))
+
+
+def _kl_tile_per_position(
     reference_logits: torch.Tensor,
     candidate_logits: torch.Tensor,
     *,
     temperature: float,
 ) -> torch.Tensor:
-    _require_logits(reference_logits, "reference_logits")
-    _require_logits(candidate_logits, "candidate_logits")
-    if reference_logits.shape != candidate_logits.shape:
-        raise ValueError(
-            f"logit shapes differ: {tuple(reference_logits.shape)} vs "
-            f"{tuple(candidate_logits.shape)}"
-        )
-    if temperature <= 0:
-        raise ValueError(f"temperature must be positive, got {temperature}")
-
     reference = F.log_softmax(reference_logits.float() / temperature, dim=-1)
     candidate = F.log_softmax(candidate_logits.float() / temperature, dim=-1)
 
@@ -238,6 +240,47 @@ def _kl_per_position(
     # invalid distribution does not disappear.
     terms = torch.where(reference == -torch.inf, torch.zeros_like(terms), terms)
     return terms.sum(dim=-1)
+
+
+# Both callers return Python scalars. Keep autograd from retaining earlier
+# tiles when logits come from a forward with gradients enabled.
+@torch.no_grad()
+def _kl_per_position(
+    reference_logits: torch.Tensor,
+    candidate_logits: torch.Tensor,
+    *,
+    temperature: float,
+) -> torch.Tensor:
+    _require_logits(reference_logits, "reference_logits")
+    _require_logits(candidate_logits, "candidate_logits")
+    if reference_logits.shape != candidate_logits.shape:
+        raise ValueError(
+            f"logit shapes differ: {tuple(reference_logits.shape)} vs "
+            f"{tuple(candidate_logits.shape)}"
+        )
+    if temperature <= 0:
+        raise ValueError(f"temperature must be positive, got {temperature}")
+
+    batch, sequence, vocab = reference_logits.shape
+    row_budget = _kl_tile_rows(vocab)
+    batch_step = min(batch, row_budget)
+    sequence_step = max(1, row_budget // batch_step)
+
+    per_position = torch.empty(
+        (batch, sequence), dtype=torch.float32, device=reference_logits.device
+    )
+    for batch_start in range(0, batch, batch_step):
+        batch_end = min(batch_start + batch_step, batch)
+        for sequence_start in range(0, sequence, sequence_step):
+            sequence_end = min(sequence_start + sequence_step, sequence)
+            per_position[
+                batch_start:batch_end, sequence_start:sequence_end
+            ] = _kl_tile_per_position(
+                reference_logits[batch_start:batch_end, sequence_start:sequence_end],
+                candidate_logits[batch_start:batch_end, sequence_start:sequence_end],
+                temperature=temperature,
+            )
+    return per_position
 
 
 def kl_divergence(

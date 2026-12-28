@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **396 registered model types**: **75 qualified** and **321 not
+accounts for all **400 registered model types**: **75 qualified** and **325 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -309,6 +309,7 @@ layout alone does not authorize it.
 | `inkling_text` | `InklingTextQModel` | Definition does not opt this model type into projection fusion. |
 | `instella` | `InstellaQModel` | Package-owned Instella implementation; full-width Q/K normalization and projection fusion have not been qualified. |
 | `instructblip` | `InstructBlipQModel` | InstructBLIP FLAN-T5 decoder fusion with instruction-conditioned image features remains unqualified. |
+| `instructblipvideo` | `InstructBlipVideoQModel` | InstructBLIPVideo FLAN-T5 decoder fusion with frame-conditioned features remains unqualified. |
 | `intern_s2_preview` | `InternS2PreviewQModel` | Package-owned Intern-S2 Preview hybrid attention/MoE port; fusion executor has not been qualified. |
 | `internlm` | `InternLMQModel` | Package-owned InternLM 1 port; fusion executor has not been qualified. |
 | `internlm2` | `InternLM2QModel` | Package-owned InternLM2/2.5 packed KV-group-interleaved QKV; fusion executor has not been qualified. |
@@ -338,6 +339,7 @@ layout alone does not authorize it.
 | `laguna` | `LagunaQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `lara_mini` | `LaraMiniQModel` | Definition does not opt this model type into projection fusion. |
 | `lasr_ctc` | `LasrCTCQModel` | LASR CTC uses split rotary attention in a bidirectional acoustic encoder. |
+| `led` | `LEDQModel` | LED decoder fusion with distinct self-attention and sparse-encoder cross-attention branches remains unqualified. |
 | `lfm2_moe` | `LFM2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `lfm3` | `LFM3QModel` | Native Transformers 5 LFM3 hybrid short-convolution/gated-attention; fusion executor has not been qualified. |
 | `lfm3_omni` | `LFM3OmniQModel` | Package-owned LFM3 Omni hybrid multimodal wrapper; fusion executor has not been qualified. |
@@ -428,6 +430,7 @@ layout alone does not authorize it.
 | `pix2struct` | `Pix2StructQModel` | The text decoder keeps split projections for its unscaled T5 attention, learned relative bias, and image memory. |
 | `plamo3` | `Plamo3QModel` | Package-owned PLaMo 3 offset-norm hybrid sliding/full decoder; fusion executor has not been qualified. |
 | `plbart` | `PLBartQModel` | Definition does not opt this model type into projection fusion. |
+| `pp_chart2table` | `PPChart2TableQModel` | PP-Chart2Table's media-conditioned projection fusion remains unqualified. |
 | `pp_formulanet` | `PPFormulaNetQModel` | PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified. |
 | `prophetnet` | `ProphetNetQModel` | Definition does not opt this model type into projection fusion. |
 | `qwen` | `QwenQModel` | Package-owned original Qwen fused-QKV decoder with cache-owned NTK/logn attention; fusion executor has not been qualified. |
@@ -461,6 +464,7 @@ layout alone does not authorize it.
 | `seamless_m4t` | `SeamlessM4TQModel` | SeamlessM4T decoder fusion remains unqualified for the speech cross-attention path. |
 | `seamless_m4t_v2` | `SeamlessM4Tv2QModel` | SeamlessM4T v2 keeps separate decoder projections for speech cross-attention. |
 | `sensenova_loop` | `SenseNovaLoopQModel` | Custom/remote looped implementation: the mHC decoder layer runs the remote forward, so QKV and gate/up fusion needs its own native-forward qualification. |
+| `sew` | `SEWCTCQModel` | Projection fusion has not been qualified for SEW's pooled acoustic encoder. |
 | `solar_open2` | `SolarOpen2QModel` | Package-owned Solar-Open2 hybrid GQA/KDA MoE with vector-decay recurrent state; fusion executor has not been qualified. |
 | `spark2_5` | `Spark2_5QModel` | Package-owned Spark2.5 packed-QKV/head-gated hybrid decoder; fusion executor has not been qualified. |
 | `speech_to_text` | `Speech2TextQModel` | Projection fusion has not been qualified for the Speech2Text cross-attention decoder. |

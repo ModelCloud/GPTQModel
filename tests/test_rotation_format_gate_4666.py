@@ -18,11 +18,13 @@ from pathlib import Path
 import pytest
 import torch
 from tokenizers import Tokenizer, models
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig
 from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization import FORMAT
 from gptqmodel.quantization.config import (
     AWQConfig,
@@ -117,9 +119,9 @@ def _build_qmodel(tmp_path: Path, quantize_config) -> LlamaQModel:
     )
     config._attn_implementation = "eager"
     model = LlamaForCausalLM(config).eval()
-    model.save_pretrained(source)
+    model.save(source)
 
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(
             models.WordLevel({"[PAD]": 0, "[UNK]": 1, "a": 2}, unk_token="[UNK]")
         ),

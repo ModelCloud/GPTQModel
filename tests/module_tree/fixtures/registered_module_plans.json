@@ -4,9 +4,11 @@
     "kosmos-2": "Kosmos2QModel",
     "kosmos-2.5": "Kosmos25QModel",
     "florence2": "Florence2QModel",
+    "pp_chart2table": "PPChart2TableQModel",
     "pp_formulanet": "PPFormulaNetQModel",
     "blip-2": "Blip2QModel",
     "instructblip": "InstructBlipQModel",
+    "instructblipvideo": "InstructBlipVideoQModel",
     "moss_transcribe_diarize": "MossTranscribeDiarizeQModel",
     "blt": "BltQModel",
     "xlnet": "XLNetDecoderQModel",
@@ -57,6 +59,7 @@
     "mt5": "MT5QModel",
     "umt5": "UMT5QModel",
     "longt5": "LongT5QModel",
+    "led": "LEDQModel",
     "m2m_100": "M2M100QModel",
     "trocr": "TrOCRQModel",
     "trocr_vision": "TrOCRVisionQModel",
@@ -274,6 +277,7 @@
     "unispeech-sat": "UniSpeechSatCTCQModel",
     "hubert": "HubertCTCQModel",
     "unispeech": "UniSpeechCTCQModel",
+    "sew": "SEWCTCQModel",
     "wavlm": "WavLMCTCQModel",
     "wav2vec2": "Wav2Vec2CTCQModel",
     "wav2vec2-bert": "Wav2Vec2BertCTCQModel",
@@ -864,6 +868,17 @@
         ["output.down"]
       ]
     },
+    "PPChart2TableQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "GotOcr2QModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
@@ -1145,6 +1160,21 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "LEDQModel/gptq": {
+      "layers": ["model.decoder.layers"],
+      "blocks": [
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["self_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
       ]
     },
     "PPFormulaNetQModel/gptq": {
@@ -1571,6 +1601,21 @@
         [
           "mlp.down"
         ]
+      ]
+    },
+    "InstructBlipVideoQModel/gptq": {
+      "layers": ["language_model.decoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "T5QModel/gptq": {
@@ -5061,6 +5106,17 @@
     },
     "UniSpeechCTCQModel/gptq": {
       "layers": ["unispeech.encoder.layers"],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["final_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SEWCTCQModel/gptq": {
+      "layers": ["sew.encoder.layers"],
       "blocks": [
         ["self_attn_layer_norm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

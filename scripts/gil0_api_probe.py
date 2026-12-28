@@ -1097,6 +1097,35 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             result = quantease_solve(weight, x.T @ x, grids, rounds=1, relax_projection=False)
             torch.testing.assert_close(result.cpu(), expected, rtol=0, atol=0)
 
+    signround_indices = iter(range(THREADS * ITERS))
+    signround_lock = threading.Lock()
+
+    def signround_autograd() -> None:
+        """Train independent SignRound layers on overlapping worker streams."""
+        from gptqmodel.quantization.signround import signround_train
+
+        with signround_lock:
+            index = next(signround_indices)
+        device = torch.device("cuda", index % 2)
+        torch.cuda.set_device(device)
+        stream = torch.cuda.Stream(device=device)
+        with torch.cuda.stream(stream):
+            weight = torch.tensor([[-1.0, 0.25, 14.0]], device=device)
+            x = torch.eye(3, device=device)
+            result = signround_train(
+                weight, x, group_size=-1, iters=4, batch_size=3,
+                learning_rate=0.2, use_best_mse=False,
+            )
+            # With an integer unit scale the sign update drives the middle
+            # offset while either exact endpoint starts with zero error.
+            if result.steps != 4 or not (0.0 < result.v[0, 1].item() <= 0.5):
+                raise AssertionError("SignRound did not learn the expected rounding direction")
+            reconstructed = (result.codes.float() - result.zeros) * result.scales
+            torch.testing.assert_close(result.quantized_weight, reconstructed, rtol=0, atol=0)
+            observed_loss = (x.double() @ (reconstructed.double() - weight.double()).T).square().mean()
+            if not math.isclose(result.best_loss, observed_loss.item(), rel_tol=1e-6):
+                raise AssertionError("SignRound reported a different loss from its decoded grid")
+
     svd_thread = threading.local()
     svd_device_lock = threading.Lock()
     svd_worker_count = 0
@@ -1943,6 +1972,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
         "MagR eigensolve and grouped prox": magr_eigensolve_and_prox,
         "QuantEase coordinate sweep": quantease_coordinate_sweep,
+        "SignRound autograd": signround_autograd,
         "Native GPU eigh": native_gpu_eigh,
         "Native CUDA/HIP LU": native_linalg_lu,
         "Native GPU SVD and pinv": native_gpu_svd_and_pinv,
@@ -2082,6 +2112,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "ADMM-Q eigensolve and rank update",
                 "MagR eigensolve and grouped prox",
                 "QuantEase coordinate sweep",
+                "SignRound autograd",
                 "Native GPU eigh",
                 "Native CUDA/HIP LU",
                 "Native GPU SVD and pinv",
@@ -2133,6 +2164,7 @@ def run_child(name: str) -> int:
         "ADMM-Q eigensolve and rank update",
         "MagR eigensolve and grouped prox",
         "QuantEase coordinate sweep",
+        "SignRound autograd",
         "Native GPU eigh",
         "CUDA/HIP Cholesky inverse out",
         "VQRound vector codebook",
@@ -2150,7 +2182,7 @@ def run_child(name: str) -> int:
         print(json.dumps({"status": "SKIP", "detail": "needs PYTHON_GIL=0"}))
         return 0
     try:
-        if name == "QuantEase coordinate sweep":
+        if name in {"QuantEase coordinate sweep", "SignRound autograd"}:
             torch.cuda.init()
         if name == "Native GPU eigh":
             from gptqmodel_torch.linalg._gpu_bridge import load_kernel, supported_device

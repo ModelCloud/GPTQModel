@@ -31,6 +31,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
 | [InstructBLIP FLAN-T5 XL](#instructblip-flan-t5-xl) | `instructblip` |
+| [InstructBLIPVideo](#instructblipvideo) | `instructblipvideo` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -173,6 +174,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
 | PaddleOCR-VL | `paddleocr_vl` |
+| [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
@@ -215,12 +217,14 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
+| [SEW CTC](#sew-ctc) | `sew` |
 | [WavLM CTC](#wavlm-ctc) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
 | LongT5 Local and Transient-Global | `longt5` |
+| [LED long-document summarization](#led-long-document-summarization) | `led` |
 | M2M100 and dense NLLB | `m2m_100` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
@@ -727,6 +731,32 @@ image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
 
+### PP-Chart2Table
+
+Load the published [PaddlePaddle PP-Chart2Table safetensors](https://huggingface.co/PaddlePaddle/PP-Chart2Table_safetensors)
+to extract table text from Chinese and English charts. The checkpoint's template supplies
+the chart instruction and image placeholders. Tokenicer renders the template and decodes
+the generated text.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-Chart2Table_safetensors", device="cuda:0")
+with Image.open("chart.png") as image:
+    prompt = [{"role": "user", "content": [{"type": "image", "image": image}]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=256, do_sample=False)
+tables = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+Pass a list of prompts with `processor_kwargs={"padding": True}` to batch charts. Use processor-shaped
+rows containing `input_ids`, `attention_mask` and `pixel_values` for calibration.
+GPTQ and plain AWQ pack the language decoder's seven attention and MLP projections
+per layer. The image tower, projector, and tied embedding and output weights stay dense.
+
 ### PP-FormulaNet
 
 The PaddlePaddle PP-FormulaNet L and Plus L safetensors checkpoints recognize
@@ -980,6 +1010,47 @@ Use the processor with an empty instruction string to request an unprompted
 caption. For calibration, pass processed image-instruction pairs with target
 `labels` or explicit `decoder_input_ids`. Saved checkpoints include the
 language tokenizer and the separate `qformer_tokenizer/` assets.
+
+### InstructBLIPVideo
+
+The released InstructBLIP FLAN-T5 XL checkpoint includes distinct image and
+video prompt tokens. Load it directly and pass a list of decoded frames as
+`videos`. Four frames follow the published usage recipe. Batched clips need
+equal frame counts and one instruction per clip. [Released checkpoint](https://huggingface.co/Salesforce/instructblip-flan-t5-xl/tree/bf9bd58cb3bb06e88c03b80f9cc346b90094bc6d)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", device="cuda:0")
+frames = [Image.open(f"frame-{index}.jpg").convert("RGB") for index in range(4)]
+inputs = model.processor(
+    videos=frames, text="What happens in the clip?", return_tensors="pt",
+).to("cuda:0")
+ids = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Use processor outputs and target `labels` or `decoder_input_ids` for
+activation calibration. GPTQ and plain AWQ pack the 264 FLAN-T5 decoder
+projections. The vision and instruction towers, T5 encoder, token table and
+output head keep floating-point weights. The `instructblipvideo` model type
+supports the FLAN-T5 checkpoint layout. Vicuna uses a separate text decoder.
+
+```mermaid
+flowchart LR
+    Clip[Decoded frames] --> P[InstructBlipVideoVideoProcessor]
+    P --> V[InstructBlipVisionModel]
+    Text[Instruction] --> T[Tokenicer]
+    T --> Q[Repeat Q-Former tokens across frames]
+    V --> F[InstructBlipQFormerModel and language projection]
+    Q --> F
+    F --> B[Regroup frame queries into video prefixes]
+    T --> S[Video slots and language prompt]
+    B --> E[FLAN-T5 encoder]
+    S --> E
+    E --> D[FLAN-T5 decoder and cache]
+```
 
 
 ### PaliGemma and PaliGemma 2
@@ -1495,6 +1566,26 @@ omits a padding mask by default. Large uses layer normalization and a padding
 mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
 positional convolution, and CTC head stay dense.
 
+### SEW CTC
+
+Load the Tiny LibriSpeech CTC checkpoint and pass 16 kHz mono waveforms to
+the processor. Tokenicer decodes the greedy CTC frame IDs. The published
+group-normalized frontend omits the padding mask by default. Pass
+`return_attention_mask=True` to use valid-length masks for a right-padded batch.
+[SEW Tiny checkpoint](https://huggingface.co/asapp/sew-tiny-100k-ft-ls100h/tree/282405e252aa2b62852aaee7c3f62b2ada94a36f)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("asapp/sew-tiny-100k-ft-ls100h")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+GPTQ and plain AWQ pack six linears per acoustic Transformer layer. The
+waveform frontend, strided position convolution, upsampling projection, and
+CTC head stay dense. Supply processor batches as calibration rows.
+
 ### WavLM CTC
 
 The Base and Base Plus LibriSpeech checkpoints publish PyTorch ZIP weights.
@@ -1675,6 +1766,35 @@ flowchart LR
 For releases that publish pre-ZIP PyTorch weights, such as the original
 `Helsinki-NLP/opus-mt-en-de`, provide a safetensors export of the same
 checkpoint and its tokenizer assets.
+
+### LED long-document summarization
+
+Load the [AllenAI LED Base MS² safetensors](https://huggingface.co/allenai/led-base-16384-ms2)
+or [LED Base Book Summary](https://huggingface.co/pszemraj/led-base-book-summary)
+for encoder-decoder summarization. The encoder attends to nearby tokens in
+blocks and has separate projections for selected global queries. These
+releases support up to 16,384 source tokens. Tokenicer loads the checkpoint
+tokenizer.
+
+```python
+import torch
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("allenai/led-base-16384-ms2", device="cuda:0")
+batch = model.tokenizer("The council approved funds to repair the bridge.", return_tensors="pt").to("cuda:0")
+batch["global_attention_mask"] = torch.zeros_like(batch["attention_mask"])
+batch["global_attention_mask"][:, 0] = 1
+tokens = model.generate(**batch, max_new_tokens=32)
+summaries = model.tokenizer.batch_decode(tokens, skip_special_tokens=True)
+```
+
+Keep `global_attention_mask` aligned with the source rows. A value of one
+selects a global token, and a zero in `attention_mask` excludes padding
+from both attention branches. For calibration, supply Tokenicer source tensors
+with `labels` or `decoder_input_ids`.
+GPTQ and plain AWQ quantize the decoder's self-attention, cross-attention,
+and MLP projections. The sparse encoder, tied embeddings, and output head
+stay dense.
 
 ### mBART translation
 

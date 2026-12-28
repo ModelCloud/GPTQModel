@@ -219,7 +219,7 @@ class MimoV2QModel(BaseQModel):
                 config=modeling.mimo_mask_config(self.model.config),
                 inputs_embeds=layer_input[0],
                 attention_mask=nested_move_to(raw_mask, device=target_device),
-                past_key_values=None,
+                cache=None,
                 position_ids=prepared.get("position_ids"),
             )
         prepared["attention_mask"] = nested_move_to(attention_mask, device=target_device)

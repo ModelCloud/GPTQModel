@@ -6,6 +6,10 @@ SPDX-License-Identifier: Apache-2.0 -->
 - For [scale searches](../../gptqmodel-quantization-quality/references/storage.md#scale-candidates-and-checkpoint-storage),
   check whether every scoring branch excludes a winning fit whose scale
   fails the packer's storage requirements.
+- For stochastic calibration solvers, compare saved candidates on identical
+  rows and recompute the returned weight's reported loss on the declared score
+  set. Replay the same row stream with different batch boundaries when capture
+  promises uniform reservoir sampling.
 - For [router precision](../../gptqmodel-regression-test-design/references/arithmetic.md#router-precision),
   check that rounding would erase a gap across the selection boundary and
   that the test observes probabilities even if the selected ID survives.

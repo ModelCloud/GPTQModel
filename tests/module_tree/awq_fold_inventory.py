@@ -101,10 +101,18 @@ _STEP5_VL_OVERRIDES = {
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "blip-2": {"flan-t5-xl": _released("blip2/flan_t5_xl_config.json")},
     "instructblip": {"default": _released("instructblip/flan_t5_xl_config.json")},
+    "instructblipvideo": {"default": {
+        **_released("instructblip/flan_t5_xl_config.json"),
+        "overrides": {
+            "model_type": "instructblipvideo",
+            "architectures": ["InstructBlipVideoForConditionalGeneration"],
+        },
+    }},
     "idefics": {"default": _released("idefics/9b_instruct_config.json")},
     "wav2vec2-bert": {"adapter": {"overrides": {"add_adapter": True}}},
     "wav2vec2-conformer": {"rotary": {"overrides": {"position_embeddings_type": "rotary"}}},
     "t5": {"gated": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": False}}},
+    "led": {"default": _released("led/base_16384_ms2_config.json")},
     "longt5": {
         "local_gated": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": False}},
         "transient_global_gated": {"overrides": {

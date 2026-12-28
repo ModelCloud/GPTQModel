@@ -1882,7 +1882,11 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         if not getattr(processor, "reuses_native_capture", False):
             return None
         qcfg = self.gptq_model.quantize_config
-        if all(
+        native_pairing = (
+            getattr(qcfg, "method", None) == METHOD.KRONQ
+            and float(getattr(qcfg, "alpha", 0.0) or 0.0) > 0.0
+        )
+        if not native_pairing and all(
             getattr(qcfg, name, None) is None
             for name in ("gptaq", "foem", "rescomp", "qep", "lpcd")
         ):

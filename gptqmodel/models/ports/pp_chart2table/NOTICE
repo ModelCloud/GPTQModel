@@ -1,0 +1,6 @@
+PP-Chart2Table model support is implemented in GPT-QModel using its existing
+GOT-OCR2 modeling, image preprocessing, and Tokenicer integration.
+
+Behavior and checkpoint schema were validated against PaddlePaddle's
+PP-Chart2Table_safetensors revision 13f9fa591480881e8eba90080dee5f82020007b2
+and the Transformers 5.26.0 PP-Chart2Table processor and GOT-OCR2 model.
