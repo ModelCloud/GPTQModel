@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.attention import eager_grouped_attention
 
+from ..ctc import greedy_ctc_output
 from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -23,7 +24,6 @@ from ..runtime import (
 )
 from ..runtime.loss import ForCTCLoss
 from ..speech_to_text.modeling import Speech2TextMLP
-from ..wav2vec2.modeling import Wav2Vec2CTCOutput
 from .checkpoint import conditioning_owner, normalize_checkpoint
 from .configuration import GraniteSpeech5CTCConfig, GraniteSpeech5EncoderConfig
 
@@ -64,17 +64,20 @@ class GraniteSpeech5Attention(nn.Module):
 
         q, k, v = (blocks(projection) for projection in (self.q, self.k, self.v))
         positions = torch.arange(window, device=q.device)
-        relative_ids = positions[:, None] - positions + self.config.relative_position_limit
-        relative = self.relative_key_embedding(relative_ids) * self.scaling
+        offsets = torch.arange(1 - window, window, device=q.device)
+        relative_keys = self.relative_key_embedding(offsets + self.config.relative_position_limit) * self.scaling
+        # Each query needs a shifted view of the same distance table. Reverse
+        # the resulting key axis to index query position minus key position.
+        relative_windows = relative_keys.unfold(0, window, 1)
         positions_first = q.permute(2, 0, 1, 3).flatten(1, 2)
-        bias = (positions_first @ relative.transpose(1, 2)).reshape(
+        bias = (positions_first @ relative_windows).reshape(
             window, q.shape[0], self.config.attention_heads, window,
-        ).permute(1, 2, 0, 3).contiguous()
+        ).permute(1, 2, 0, 3).index_select(-1, positions.flip(0))
         if keep is not None or pad:
             if keep is None:
                 keep = torch.ones((batch, frames), dtype=torch.bool, device=q.device)
             keys = F.pad(keep, (0, pad), value=False).reshape(-1, 1, 1, window)
-            bias = bias.masked_fill(~keys, torch.finfo(bias.dtype).min)
+            bias.masked_fill_(~keys, torch.finfo(bias.dtype).min)
 
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attention)
         context, _ = attend(
@@ -255,10 +258,7 @@ class GraniteSpeech5ForCTC(TypedModelBase, GenerationMixin):
         call = self if compile_config is None else self.get_compiled_call(compile_config)
         output = call(input_features if inputs is None else inputs, attention_mask=attention_mask, return_dict=True,
                       **kwargs)
-        tokens = output.logits.argmax(-1)
-        if attention_mask is not None:
-            keep = self.encoder.feature_mask(attention_mask.to(tokens.device), tokens.size(1))
-            tokens = tokens.masked_fill(~keep, self.config.pad_token_id)
-        if return_dict_in_generate:
-            return Wav2Vec2CTCOutput(tokens, output.logits, output.attentions, output.hidden_states)
-        return tokens
+        return greedy_ctc_output(
+            output, attention_mask, self.encoder.feature_mask, self.config.pad_token_id,
+            return_dict_in_generate=return_dict_in_generate,
+        )

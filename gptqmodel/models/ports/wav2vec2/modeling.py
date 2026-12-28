@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native Wav2Vec2 CTC with convolutional audio input and greedy frame decoding."""
 
-from dataclasses import dataclass
-
 import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..ctc import Wav2Vec2CTCOutput as Wav2Vec2CTCOutput
+from ..ctc import greedy_ctc_output
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartAttention
 from ..runtime import (
@@ -16,7 +16,6 @@ from ..runtime import (
     CausalLMOutput,
     GenerationMixin,
     GradientCheckpointingLayer,
-    ModelOutput,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
@@ -245,14 +244,6 @@ class Wav2Vec2Model(TypedModelBase):
         return self.encoder(state, attention_mask=mask, **kwargs)
 
 
-@dataclass
-class Wav2Vec2CTCOutput(ModelOutput):
-    sequences: torch.LongTensor
-    logits: torch.Tensor | None = None
-    attentions: tuple[torch.Tensor, ...] | None = None
-    hidden_states: tuple[torch.Tensor, ...] | None = None
-
-
 class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
     config_class = Wav2Vec2Config
     base_model_prefix = "wav2vec2"
@@ -302,10 +293,7 @@ class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
         if input_values is None:
             raise ValueError("CTC inference requires input_values")
         output = self(input_values, attention_mask=attention_mask, return_dict=True, **kwargs)
-        tokens = output.logits.argmax(-1)
-        if attention_mask is not None:
-            keep = self.base_model.feature_mask(attention_mask.to(tokens.device), tokens.size(1))
-            tokens = tokens.masked_fill(~keep, self.config.pad_token_id)
-        if return_dict_in_generate:
-            return Wav2Vec2CTCOutput(tokens, output.logits, output.attentions, output.hidden_states)
-        return tokens
+        return greedy_ctc_output(
+            output, attention_mask, self.base_model.feature_mask, self.config.pad_token_id,
+            return_dict_in_generate=return_dict_in_generate,
+        )
