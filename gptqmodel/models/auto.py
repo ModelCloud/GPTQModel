@@ -317,6 +317,7 @@ from .definitions.step3p7 import Step3p7QModel  # noqa: E402
 from .definitions.step5 import Step5TextQModel, Step5VLQModel  # noqa: E402
 from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
 from .definitions.led import LEDQModel  # noqa: E402
+from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
 from .definitions.longt5 import LongT5QModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
 from .definitions.t5 import MT5QModel, T5QModel, UMT5QModel  # noqa: E402
@@ -570,6 +571,7 @@ MODEL_MAP = {
     "nemotron": NemotronQModel,
     "openai-gpt": OpenAIGPTQModel,
     "pegasus": PegasusQModel,
+    "pegasus_x": PegasusXQModel,
     "persimmon": PersimmonQModel,
     "phi4_multimodal": Phi4MultimodalQModel,
     "plbart": PLBartQModel,

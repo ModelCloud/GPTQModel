@@ -85,7 +85,9 @@ conflicting declarations.
 LED encoder attention uses `q_global`, `k_global`, and `v_global` for its
 distinct full-source branch when querying a globally attending source token.
 Regular queries use the ordinary `q`, `k`, and `v` projections, including
-when attending to global source positions.
+when attending to global source positions. Pegasus-X instead represents its
+learned global stream with `global_embedding` and applies
+`global_input_layernorm` before the same attention projections used for text.
 
 ## Config and checkpoint boundaries
 

@@ -700,6 +700,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pangu_alpha.GPTPanguConfig": [
         "gpt_pangu"
     ],
+    "gptqmodel.models.ports.pegasus_x.configuration.PegasusXConfig": [
+        "pegasus_x"
+    ],
     "gptqmodel.models.ports.persimmon.PersimmonConfig": [
         "persimmon"
     ],

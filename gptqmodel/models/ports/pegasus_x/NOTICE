@@ -1,0 +1,5 @@
+Pegasus-X model support is independently implemented in GPT-QModel.
+Architecture reference: https://arxiv.org/abs/2208.04347
+Behavioral reference: Transformers 5.26.0, transformers.models.pegasus_x.
+Checkpoint references: google/pegasus-x-base (cd8a69a4c88a469312423199b8dcd331f6af8b08)
+and google/pegasus-x-base-arxiv (de6e9b0a9ad4f1a2745abb4aed230445940db7b2).
