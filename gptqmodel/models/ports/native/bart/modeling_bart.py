@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 from ...runtime import DynamicCache, EncoderDecoderCache
 from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask, create_causal_mask
+from ...runtime import create_bidirectional_padding_mask, create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attention as _eager_attention
@@ -226,7 +226,9 @@ class BartEncoder(_BartStack):
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, **kwargs):
         state = self.input_states(input_ids, inputs_embeds)
-        mask = create_bidirectional_mask(config=self.config, inputs_embeds=state, attention_mask=attention_mask)
+        # A decoder hint forwarded through BartModel must not hide source tokens.
+        kwargs["is_causal"] = False
+        mask = create_bidirectional_padding_mask(self.config, state, attention_mask)
         for layer in self.active_layers():
             state = layer(state, attention_mask=mask, **kwargs)
         return BaseModelOutput(last_hidden_state=state)
@@ -252,8 +254,9 @@ class BartDecoder(_BartStack):
                 cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
         state = self.input_states(input_ids, inputs_embeds, cache.get_seq_length() if cache is not None else 0)
         mask = create_causal_mask(config=self.config, inputs_embeds=state, attention_mask=attention_mask, cache=cache)
-        cross_mask = create_bidirectional_mask(config=self.config, inputs_embeds=state, attention_mask=encoder_attention_mask,
-                                               encoder_hidden_states=encoder_hidden_states)
+        cross_mask = create_bidirectional_padding_mask(
+            self.config, state, encoder_attention_mask, encoder_hidden_states=encoder_hidden_states,
+        )
         for layer in self.active_layers():
             state = layer(state, attention_mask=mask, encoder_hidden_states=encoder_hidden_states,
                           encoder_attention_mask=cross_mask, cache=cache, use_cache=use_cache, **kwargs)

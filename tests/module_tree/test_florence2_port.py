@@ -165,3 +165,60 @@ def test_location_postprocessing_uses_the_original_image_dimensions(source):
         "</s><s>parrot<loc_100><loc_200><loc_980><loc_990></s>", task="<OD>", image_size=(1024, 768),
     )
     assert result == {"<OD>": {"bboxes": [[102, 153, 1004, 760]], "labels": ["parrot"]}}
+
+
+@torch.no_grad()
+def test_florence_encoder_keeps_full_image_context_with_decoder_causality():
+    model = Florence2ForConditionalGeneration(Florence2Config(**_settings(), attn_implementation="sdpa")).eval()
+    pixels = torch.randn(2, 3, 13, 17)
+    ids = torch.tensor([[4] * 21 + [0, 12, 2], [4] * 21 + [0, 16, 2]])
+    decoder = torch.tensor([[2, 0, 30], [2, 0, 22]])
+    inputs = {"input_ids": ids, "pixel_values": pixels, "use_cache": False}
+    full = model(**inputs, decoder_input_ids=decoder)
+    causal = model(**inputs, decoder_input_ids=decoder, is_causal=True)
+    torch.testing.assert_close(causal.encoder_last_hidden_state, full.encoder_last_hidden_state)
+    torch.testing.assert_close(causal.logits, full.logits)
+    prefix = model(**inputs, decoder_input_ids=decoder[:, :2], is_causal=True)
+    torch.testing.assert_close(prefix.logits, full.logits[:, :2])
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@torch.no_grad()
+def test_bart_broadcasts_source_padding_in_both_stacks(backend):
+    model = Florence2ForConditionalGeneration(Florence2Config(**_settings(), attn_implementation=backend)).eval()
+    ids = torch.tensor([[0, 7, 2, 1, 1], [0, 12, 13, 2, 1]])
+    decoder = torch.tensor([[2, 0, 30], [2, 0, 22]])
+    shapes = []
+
+    def record_mask(module, args, kwargs):
+        shapes.append(kwargs["attention_mask"].shape)
+
+    layers = [model.get_encoder().layers[0].self_attn, model.get_decoder().layers[0].cross_attn]
+    hooks = [layer.register_forward_pre_hook(record_mask, with_kwargs=True) for layer in layers]
+    try:
+        result = model(input_ids=ids, attention_mask=ids.ne(1), decoder_input_ids=decoder, use_cache=True)
+    finally:
+        for hook in hooks:
+            hook.remove()
+    assert shapes == [(2, 1, 1, 5), (2, 1, 1, 5)]
+    for row, length in enumerate((3, 4)):
+        trimmed = model(input_ids=ids[row:row + 1, :length], decoder_input_ids=decoder[row:row + 1], use_cache=False)
+        torch.testing.assert_close(result.logits[row], trimmed.logits[0])
+
+
+@torch.no_grad()
+def test_florence_modality_access_and_label_scoring():
+    model = Florence2ForConditionalGeneration(Florence2Config(**_settings())).eval()
+    pixels = torch.randn(2, 3, 13, 17)
+    assert model.get_encoder("image") is model.model.vision_tower
+    image = model.get_encoder("image")(pixels)
+    torch.testing.assert_close(image, model.get_image_features(pixels).last_hidden_state)
+    ids = torch.tensor([[0, 14, 2], [0, 11, 2]])
+    labels = torch.tensor([[0, 10, 2], [0, 2, -100]])
+    memory = model.get_encoder()(input_ids=ids).last_hidden_state
+    decoder = model.get_decoder()
+    decoded = decoder(model.prepare_decoder_input_ids_from_labels(labels), encoder_hidden_states=memory, use_cache=False)
+    expected = model.lm_head(decoded.last_hidden_state)
+    actual = model(input_ids=ids, labels=labels, logits_to_keep=1)
+    torch.testing.assert_close(actual.logits, expected)
+    torch.testing.assert_close(actual.loss, torch.nn.functional.cross_entropy(expected.transpose(1, 2), labels))
