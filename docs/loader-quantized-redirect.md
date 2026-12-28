@@ -140,7 +140,8 @@ flowchart LR
 
 Use `cache` for generation and model outputs. Request a cache with
 `use_cache=True` on Agnes, Apertus, Apertus 1.5, Baichuan, Bailing MoE,
-Brumby, ChatGLM, Clover MoE, DeciLM, EXAONE, EXAONE 4, GRIN-MoE, Hymba, Instella,
+Brumby, ChatGLM, Clover MoE, DeciLM, DeepSeek V2, DeepSeek V3, DeepSeek VL2,
+EXAONE, EXAONE 4, GRIN-MoE, Hymba, Instella,
 InternLM, InternLM2, Intern-S2 Preview, Klear, LLaDA2, LLaVA-Qwen2,
 LongLLaMA, MobileLLM, MOSS, Nanbeige, Nemotron-H, Nemotron-H Puzzle, Ouro,
 Ovis, PanGu-Alpha, Qwen, Ricursive, Solar Open2, Spark 2.5, TeleChat2, Xing 4.0,
