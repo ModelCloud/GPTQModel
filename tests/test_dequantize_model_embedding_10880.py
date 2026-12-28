@@ -229,8 +229,10 @@ def test_dequantize_cpu_backend_model_with_quantized_embedding(kernel_cls, dequa
         embedding_source[ids].to(torch.bfloat16), linear_source.to(torch.bfloat16)
     )
 
-    dequantize(model)
+    container = nn.ModuleList([model, embedding])
+    dequantize(container)
 
+    assert container[1] is model[0]
     assert type(model[0]) is nn.Embedding
     assert type(model[1]) is nn.Linear
     torch.testing.assert_close(model(ids), expected, rtol=0, atol=0)
