@@ -8,6 +8,8 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 
+from gptqmodel_torch.vision_windows import decomposed_relative_position, partition_vision_windows, restore_vision_windows
+
 from ...runtime import (
     BaseModelOutputWithPooling,
     GenerationMixin,
@@ -71,33 +73,13 @@ class GotOcr2VisionAttention(nn.Module):
         self.rel_pos_h = nn.Parameter(torch.zeros(2 * size - 1, self.head_dim)) if config.use_rel_pos else None
         self.rel_pos_w = nn.Parameter(torch.zeros(2 * size - 1, self.head_dim)) if config.use_rel_pos else None
 
-    def get_rel_pos(self, q_size, k_size, rel_pos):
-        size = 2 * max(q_size, k_size) - 1
-        table = (
-            rel_pos
-            if size == rel_pos.size(0)
-            else F.interpolate(rel_pos.T.unsqueeze(0), size=size, mode="linear", align_corners=False)[0].T
-        )
-        q = torch.arange(q_size, device=table.device) * max(k_size / q_size, 1.0)
-        k = torch.arange(k_size, device=table.device) * max(q_size / k_size, 1.0)
-        return table[(q[:, None] - k + (k_size - 1) * max(q_size / k_size, 1.0)).long()]
-
-    def get_decomposed_rel_pos(self, query, rel_pos_h, rel_pos_w, q_size, k_size):
-        h, w = q_size
-        patches = query.reshape(-1, h, w, self.head_dim)
-        rh = self.get_rel_pos(h, k_size[0], rel_pos_h)
-        rw = self.get_rel_pos(w, k_size[1], rel_pos_w)
-        y = torch.einsum("bhwd,hkd->bhwk", patches, rh)
-        x = torch.einsum("bhwd,wkd->bhwk", patches, rw)
-        return (y[..., None] + x[..., None, :]).reshape(-1, h * w, k_size[0] * k_size[1])
-
     def forward(self, hidden_states, output_attentions=None):
         b, h, w, d = hidden_states.shape
         qkv = self.fused_qkv(hidden_states).reshape(b, h * w, 3, self.heads, self.head_dim).permute(2, 0, 3, 1, 4)
         q, k, v = qkv.reshape(3, b * self.heads, h * w, self.head_dim).unbind()
         bias = None
         if self.rel_pos_h is not None:
-            bias = self.get_decomposed_rel_pos(q, self.rel_pos_h, self.rel_pos_w, (h, w), (h, w))
+            bias = decomposed_relative_position(q, self.rel_pos_h, self.rel_pos_w, (h, w), (h, w))
         if self.dispatch_sdpa:
             values = F.scaled_dot_product_attention(
                 q.view(b, self.heads, h * w, -1),
@@ -125,26 +107,13 @@ class GotOcr2VisionLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = GotOcr2MLPBlock(config)
 
-    def window_partition(self, hidden_states, window_size):
-        b, h, w, d = hidden_states.shape
-        ph, pw = (-h) % window_size, (-w) % window_size
-        padded = F.pad(hidden_states, (0, 0, 0, pw, 0, ph))
-        tiles = padded.reshape(b, (h + ph) // window_size, window_size, (w + pw) // window_size, window_size, d)
-        return tiles.transpose(2, 3).reshape(-1, window_size, window_size, d), (h + ph, w + pw)
-
-    def window_unpartition(self, windows, window_size, pad_height_width, height_width):
-        hp, wp = pad_height_width
-        h, w = height_width
-        x = windows.reshape(-1, hp // window_size, wp // window_size, window_size, window_size, windows.size(-1))
-        return x.transpose(2, 3).reshape(-1, hp, wp, windows.size(-1))[:, :h, :w]
-
     def forward(self, hidden_states):
         x = self.input_layernorm(hidden_states)
         if self.window_size:
-            x, padded = self.window_partition(x, self.window_size)
+            x, padded = partition_vision_windows(x, self.window_size)
         x, _ = self.self_attn(x)
         if self.window_size:
-            x = self.window_unpartition(x, self.window_size, padded, hidden_states.shape[1:3])
+            x = restore_vision_windows(x, self.window_size, padded, hidden_states.shape[1:3])
         x = hidden_states + x
         return x + self.mlp(self.post_attention_layernorm(x))
 

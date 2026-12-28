@@ -21,7 +21,6 @@ from ..runtime import (
     Unpack,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from .configuration_locateanything import normalize_block_config
@@ -74,7 +73,6 @@ class LocateAnythingGenerationMixin:
     def set_decoder(self, decoder: nn.Module) -> None:
         self.model = decoder
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,
@@ -156,7 +154,6 @@ class LocateAnythingQwen2Model(Qwen2Model):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -172,7 +169,7 @@ class LocateAnythingQwen2Model(Qwen2Model):
         if input_ids is not None and inputs_embeds is not None:
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
-            raise ValueError("LocateAnything supports past_key_values as a DynamicCache only")
+            raise ValueError("LocateAnything requires a DynamicCache")
         inputs_embeds = _embed(self, input_ids, inputs_embeds, visual_features, image_token_index)
 
         if use_cache and cache is None:
@@ -201,7 +198,7 @@ class LocateAnythingQwen2Model(Qwen2Model):
         hidden_states = self.norm(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache if use_cache else None,
+            cache=cache if use_cache else None,
         )
 
 
@@ -214,7 +211,6 @@ class LocateAnythingQwen2ForCausalLM(LocateAnythingGenerationMixin, Qwen2ForCaus
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -250,7 +246,6 @@ class LocateAnythingQwen3ForCausalLM(LocateAnythingGenerationMixin, Qwen3ForCaus
     """Native Qwen3 causal LM; only image injection is added (SPEC 6.6)."""
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,

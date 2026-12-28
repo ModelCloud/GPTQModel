@@ -237,11 +237,11 @@ def test_openvla_cache_generation_safetensors_and_assignment(tmp_path, fused, dt
     with torch.inference_mode():
         expected = model(ids, pixel_values=pixels, attention_mask=mask).logits
         prefix = model(ids[:, :1], pixel_values=pixels, attention_mask=mask[:, :1], use_cache=True)
-        assert prefix.past_key_values.get_seq_length() == 5
-        second = model(ids[:, 1:5], past_key_values=prefix.past_key_values,
+        assert prefix.cache.get_seq_length() == 5
+        second = model(ids[:, 1:5], cache=prefix.cache,
                        attention_mask=mask[:, :5], use_cache=True)
-        assert second.past_key_values.get_seq_length() == 9
-        third = model(ids[:, 5:], past_key_values=second.past_key_values,
+        assert second.cache.get_seq_length() == 9
+        third = model(ids[:, 5:], cache=second.cache,
                       attention_mask=mask, use_cache=True)
         torch.testing.assert_close(second.logits, expected[:, 5:9], atol=atol, rtol=atol)
         torch.testing.assert_close(third.logits, expected[:, 9:], atol=atol, rtol=atol)
@@ -308,14 +308,14 @@ def test_openvla_labels_tuple_outputs_causality_and_failure_retry():
         with pytest.raises(ValueError, match="attention mask"):
             model(ids, pixel_values=pixels, attention_mask=torch.ones(1, 3))
         with pytest.raises(ValueError, match="DynamicCache"):
-            model(ids, past_key_values=((torch.zeros(1), torch.zeros(1)),))
+            model(ids, cache=((torch.zeros(1), torch.zeros(1)),))
         torch.testing.assert_close(model(ids, pixel_values=pixels).logits, output.logits)
-        cached = model(ids[:, :2], pixel_values=pixels).past_key_values
+        cached = model(ids[:, :2], pixel_values=pixels).cache
         before = cached.get_seq_length()
         with pytest.raises(ValueError, match="cached attention mask"):
-            model(ids[:, 2:], past_key_values=cached, attention_mask=torch.ones(1, 3))
+            model(ids[:, 2:], cache=cached, attention_mask=torch.ones(1, 3))
         assert cached.get_seq_length() == before
-        retry = model(ids[:, 2:], past_key_values=cached, attention_mask=torch.ones_like(ids))
+        retry = model(ids[:, 2:], cache=cached, attention_mask=torch.ones_like(ids))
         torch.testing.assert_close(retry.logits, output.logits[:, -2:], atol=3e-7, rtol=2e-5)
 
 
@@ -475,12 +475,12 @@ def test_openvla_generation_cache_retains_visual_mask_coordinates():
     pixels = _pixels(model.config)
     with torch.inference_mode():
         generated = model.generate(ids, pixel_values=pixels, max_new_tokens=2, return_dict_in_generate=True)
-        assert generated.past_key_values.get_seq_length() == 9
-        last = model(generated.sequences[:, -1:], past_key_values=generated.past_key_values,
+        assert generated.cache.get_seq_length() == 9
+        last = model(generated.sequences[:, -1:], cache=generated.cache,
                      attention_mask=torch.ones_like(generated.sequences)).logits
         expected = model(generated.sequences, pixel_values=pixels, use_cache=False).logits[:, -1:]
         torch.testing.assert_close(last, expected, atol=3e-7, rtol=2e-5)
-        text_cache = model(ids, use_cache=True).past_key_values
+        text_cache = model(ids, use_cache=True).cache
         assert getattr(text_cache, "prismatic_patch_count", 0) == 0
 
 

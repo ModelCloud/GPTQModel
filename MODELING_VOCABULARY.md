@@ -692,6 +692,7 @@ buffer, scaling, or phase plumbing.
 | Moonshine `fused_gate_up` | The fused decoder input projection stores up rows first and gate rows second. Apply the activation to the gate half before multiplying. |
 | Moonshine Streaming `frame_length` | Samples in each input waveform frame before the two stride-two convolutions. |
 | Moonshine Streaming `sliding_windows` | Left and right encoder attention bounds in downsampled waveform frames. Zero right excludes future frames. |
+| `layout_bias`, `x_position_embedding`, `y_position_embedding` | UDOP horizontal and vertical attention bias tables and absolute coordinate embeddings for the four edges of each document token or image patch. |
 | `encoder_position_embedding`, `encoder_projection` | Learned audio-frame positions added to Moonshine Streaming encoder states, then the optional linear map from encoder width to decoder cross-attention width. |
 | `position_depth`, `position_kernel`, `position_groups` | Acoustic positional convolution count, kernel width in downsampled frames, and channel groups. |
 | `feature_norm_eps` | Epsilon in the waveform feature encoder normalization. The projected features and Transformer blocks use their own layer-normalization epsilon. |

@@ -42,14 +42,16 @@ def _processor_assets(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast, Qwen2VLImageProcessorPil
+
+    from gptqmodel.models.ports.native.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
              **{str(i): i for i in range(4, 60)}, "<|image_pad|>": 60, "<|video_pad|>": 61,
              "<|vision_start|>": 62, "<|vision_end|>": 63}
     backend = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", eos_token="[EOS]",
+    tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", eos_token="[EOS]",
                                        bos_token="[BOS]", unk_token="[UNK]",
                                        additional_special_tokens=list(vocab)[-4:])
     tokenizer.chat_template = ("{% for message in messages %}{% if message['content'] is string %}"
@@ -57,10 +59,10 @@ def _processor_assets(path):
                                "{% if item['type'] == 'image' %}<|vision_start|><|image_pad|><|vision_end|>"
                                "{% elif item['type'] == 'video' %}<|vision_start|><|video_pad|><|vision_end|>"
                                "{% else %}{{ item['text'] }}{% endif %}{% endfor %}{% endif %}{% endfor %}")
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
     image = Qwen2VLImageProcessorPil(patch_size=2, temporal_patch_size=1, merge_size=2,
                                     min_pixels=16, max_pixels=64)
-    image.save_pretrained(path)
+    image.save(path)
     (path / "video_preprocessor_config.json").write_text(json.dumps({"max_frames": 7}))
     return tokenizer
 
@@ -221,11 +223,11 @@ def test_multimodal_native_decoder_cache_and_safetensors(tmp_path, dtype, heads,
         actual = model(**inputs, use_cache=False).logits
         torch.testing.assert_close(actual, expected, atol=tolerance, rtol=tolerance)
         prefix = dict(inputs, input_ids=ids[:, :-2])
-        cache = model(**prefix, use_cache=True).past_key_values
-        tail = model(ids[:, -2:], past_key_values=cache, attention_mask=torch.ones_like(ids), use_cache=True)
+        cache = model(**prefix, use_cache=True).cache
+        tail = model(ids[:, -2:], cache=cache, attention_mask=torch.ones_like(ids), use_cache=True)
         torch.testing.assert_close(tail.logits, actual[:, -2:], atol=tolerance, rtol=tolerance)
-        first = model(**prefix, use_cache=True).past_key_values
-        no_mask = model(ids[:, -2:], past_key_values=first, use_cache=True)
+        first = model(**prefix, use_cache=True).cache
+        no_mask = model(ids[:, -2:], cache=first, use_cache=True)
         torch.testing.assert_close(no_mask.logits, actual[:, -2:], atol=tolerance, rtol=tolerance)
         model.save(tmp_path)
         assert list(tmp_path.glob("*.safetensors"))
@@ -259,13 +261,13 @@ def test_image_video_generation_causality_and_bad_visual_retry():
                 logits = model(**dict(inputs, input_ids=greedy), use_cache=False).logits
                 greedy = torch.cat((greedy, logits[:, -1].argmax(-1, keepdim=True)), -1)
             assert torch.equal(generated, greedy)
-            cache = model(ids[:, :1], use_cache=True).past_key_values
-            broken = dict(inputs, input_ids=ids[:, 1:].clone(), past_key_values=cache)
+            cache = model(ids[:, :1], use_cache=True).cache
+            broken = dict(inputs, input_ids=ids[:, 1:].clone(), cache=cache)
             broken["input_ids"][broken["input_ids"] == (61 if video else 60)] = 9
             with pytest.raises(ValueError, match="features and .*tokens do not match"):
                 model(**broken)
             assert cache.get_seq_length() == 1
-            repaired = model(**dict(inputs, input_ids=ids[:, 1:], past_key_values=cache)).logits
+            repaired = model(**dict(inputs, input_ids=ids[:, 1:], cache=cache)).logits
             torch.testing.assert_close(repaired, actual[:, 1:], atol=4e-6, rtol=2e-5)
 
 

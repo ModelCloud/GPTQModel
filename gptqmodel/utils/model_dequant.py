@@ -1989,7 +1989,13 @@ def _dequantize_awq_gemm(qweight, qzeros, scales, bits: int) -> torch.Tensor:
 
     # AWQ packs along the output axis with the 4-bit `[0, 2, 4, 6, 1, 3, 5, 7]`
     # interleave; wider widths are a contiguous little-endian stream.
-    unpacked_weight, unpacked_zeros = unpack_awq(qweight, qzeros, bits)
+    # The packed words can include padding beyond the logical output width.
+    # ``scales`` keeps the logical width in its last dimension, matching the
+    # runtime decoder, so truncate the unpacked codes to that width.
+    logical_out_features = scales.shape[-1]
+    unpacked_weight, unpacked_zeros = unpack_awq(
+        qweight, qzeros, bits, count=logical_out_features
+    )
     unpacked_weight, unpacked_zeros = reverse_awq_order(
         unpacked_weight, unpacked_zeros, bits
     )

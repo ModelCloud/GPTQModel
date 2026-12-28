@@ -48,16 +48,18 @@ def test_released_checkpoint_inventory():
     assert LasrCTCQModel.awq_fold_declarations(None, block) == []
 
 
-@pytest.mark.parametrize("attention_backend", ["eager", "sdpa"])
+@pytest.mark.parametrize(("attention_backend", "training"), [("eager", False), ("sdpa", False), ("eager", True)])
 @torch.no_grad()
-def test_dense_feature_and_model_parity(attention_backend):
+def test_dense_feature_and_model_parity(attention_backend, training):
     ref = pytest.importorskip("transformers")
-    ref_config = ref.LasrCTCConfig(**options())
+    settings = options()
+    settings["encoder_config"]["dropout_positions"] = 0.25
+    ref_config = ref.LasrCTCConfig(**settings)
     ref_config._attn_implementation = attention_backend
-    reference = ref.LasrForCTC(ref_config).eval()
-    config = LasrCTCConfig(**options())
+    reference = ref.LasrForCTC(ref_config).train(training)
+    config = LasrCTCConfig(**settings)
     config._attn_implementation = attention_backend
-    model = LasrForCTC(config).eval()
+    model = LasrForCTC(config).train(training)
     translated = {checkpoint_key(key): tensor for key, tensor in reference.state_dict().items()}
     assert len(translated) == len(reference.state_dict())
     model.load_state_dict(translated, strict=True)
@@ -72,14 +74,30 @@ def test_dense_feature_and_model_parity(attention_backend):
 
     labels = torch.tensor([[4, 5], [5, -100]])
     report = {"output_attentions": attention_backend == "eager", "output_hidden_states": True}
-    actual = model(**batch, labels=labels, **report)
-    expected = reference(**ref_batch, labels=labels, **report)
+    layer_masks = []
+
+    def record_mask(_module, _args, kwargs):
+        layer_masks.append(kwargs["attention_mask"])
+
+    hook = model.encoder.layers[0].register_forward_pre_hook(record_mask, with_kwargs=True)
+    try:
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(84)
+            actual = model(**batch, labels=labels, **report)
+            torch.random.default_generator.manual_seed(84)
+            expected = reference(**ref_batch, labels=labels, **report)
+    finally:
+        hook.remove()
     torch.testing.assert_close(actual.logits, expected.logits)
     torch.testing.assert_close(actual.loss, expected.loss)
     torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
     torch.testing.assert_close(actual.attentions, expected.attentions)
-    assert torch.equal(model.generate(**batch), reference.generate(**ref_batch))
-    assert model.generate(**batch)[1, -1] == config.pad_token_id
+    (layer_mask,) = layer_masks
+    assert layer_mask.shape == (actual.logits.size(0), 1, 1, actual.logits.size(1))
+    assert layer_mask.untyped_storage().nbytes() == layer_mask.numel() * layer_mask.element_size()
+    if not training:
+        assert torch.equal(model.generate(**batch), reference.generate(**ref_batch))
+        assert model.generate(**batch)[1, -1] == config.pad_token_id
 
 
 def make_checkpoint(path, hop_length=160, first_piece="A"):
