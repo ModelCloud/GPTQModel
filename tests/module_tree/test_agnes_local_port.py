@@ -180,7 +180,7 @@ def test_awq_scaled_quantization_covers_every_declared_linear(parallel, monkeypa
 
     def record_layer(index):
         def hook(module, args, kwargs):
-            captured[index] = {k: v for k, v in kwargs.items() if k != "past_key_values"}
+            captured[index] = {k: v for k, v in kwargs.items() if k != "cache"}
         return hook
 
     def record(index, name):

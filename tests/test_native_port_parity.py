@@ -1125,8 +1125,8 @@ def test_interleaved_dense_and_moe_cached_decode(families):
         ref_output = reference(**inputs, use_cache=True)
         local_output = local(**inputs, use_cache=True)
         torch.testing.assert_close(local_output.logits, ref_output.logits, rtol=0, atol=0)
-        pending.append((reference, local, _next_steps(inputs, ref_output, reference.config, "past_key_values"),
-                        _next_steps(inputs, local_output, local.config, "past_key_values")))
+        pending.append((reference, local, _next_steps(inputs, ref_output, reference.config, "cache"),
+                        _next_steps(inputs, local_output, local.config, "cache")))
     for reference, local, ref_step, local_step in pending:
         # The cached step concatenates the cache differently in the two trees, so
         # the same logits come out with a different reduction order.

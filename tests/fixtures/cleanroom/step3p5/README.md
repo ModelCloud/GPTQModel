@@ -2,7 +2,7 @@
 
 Reference GPT-QModel ba2d8c384ae8381aaa4b5e92c275582935612ef9, matching release stepfun-ai/Step-3.5-Flash ab446a3de5e171ea341227e24bb1f090e1b771f7. These are synthetic pre-rewrite observations. No publisher weights or publisher execution. See versions.json. CPU FP32 eager attention, evaluation and inference mode, deterministic algorithms enabled, one intra-op and one inter-op thread. Model seed 271. Torch build 2.15.0+cu132. No CUDA computation.
 
-Each case has constructor fields in JSON. Hybrid uses bias and sigmoid, dense disables routing, softmax has no router bias. Load weights strictly by canonical name or translate the equivalent released layout. Both files describe the same parameters. Inputs and expected observations are separate safetensors. A second interpreter built fresh models and loaded the canonical files. All 126 output tensors matched bit for bit. The second pass used the runtime's deprecated past_key_values output alias to inspect cache, equivalent to cache.
+Each case has constructor fields in JSON. Hybrid uses bias and sigmoid, dense disables routing, softmax has no router bias. Load weights strictly by canonical name or translate the equivalent released layout. Both files describe the same parameters. Inputs and expected observations are separate safetensors. A second interpreter built fresh models and loaded the canonical files. All 126 output tensors matched bit for bit. The second pass inspected the returned cache.
 
 ## Independent calls
 

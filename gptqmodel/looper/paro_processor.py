@@ -1214,7 +1214,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
             if cached_prepared is not None:
                 return dict(cached_prepared)
 
-        skip_kwargs = {"cache", "past_key_values", "past_key_value"}
+        skip_kwargs = {"cache"}
 
         if cache:
             kwargs_cache = getattr(self, "_group_forward_kwargs_cache", None)

@@ -17,7 +17,7 @@ Introduced by the fix for issue #4660.
 ```python
 hidden_states = block(
     hidden_states,
-    past_key_values if not (self.gradient_checkpointing and self.training) else None,
+    cache if not (self.gradient_checkpointing and self.training) else None,
     causal_mask,            # args[2] -> attention_mask
     encoder_hidden_states,  # args[3]
     encoder_attention_mask=encoder_attention_mask,
@@ -33,7 +33,7 @@ hidden_states = block(
 
 ```mermaid
 flowchart TD
-    A["GPT2Model.forward"] -->|"block(hidden_states, past_key_values, causal_mask, ...)"| B["GPT2Block call"]
+    A["GPT2Model.forward"] -->|"block(hidden_states, cache, causal_mask, ...)"| B["GPT2Block call"]
     B --> C["StageInputsCapture capture hook"]
     C --> D{"read attention_mask from"}
     D -->|"BEFORE: kwargs only"| E["None"]

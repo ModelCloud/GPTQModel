@@ -4,10 +4,6 @@
 
 import torch
 from torch import nn
-from ...residual_paths import lpcd_gqa
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -16,18 +12,22 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb_cast as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...residual_paths import lpcd_gqa
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GenericForSequenceClassification,
     GradientCheckpointingLayer,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
-from ..causal_lm_forward import SlicedCausalLMForward528
+from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import PostNormDecoderForward
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import DenseDecoderMLP
@@ -112,7 +112,6 @@ class Olmo3Model(Olmo3ModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
@@ -140,7 +139,7 @@ class Olmo3Model(Olmo3ModelBase):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class Olmo3ForCausalLM(SlicedCausalLMForward528, Olmo3ModelBase, GenerationMixin):
+class Olmo3ForCausalLM(SlicedCausalLMForward, Olmo3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}

@@ -950,7 +950,7 @@ def _rotary_sequence_length(position_ids, seq_len: Optional[int]) -> Optional[in
 def _forward_accepts_var_kwargs(module: nn.Module) -> bool:
     """Whether ``module.forward`` collects unknown keywords into ``**kwargs``.
 
-    A forward declared as ``(hidden_states, past_key_value=None, **kwargs)``
+    A forward declared as ``(hidden_states, cache=None, **kwargs)``
     reads its real inputs out of the catch-all: Hymba's ``HymbaBlock`` takes
     ``attention_mask``, ``position_ids``, ``kv_last_layer`` and ``use_swa``
     that way (#4891). Every name-based signature filter therefore has to treat

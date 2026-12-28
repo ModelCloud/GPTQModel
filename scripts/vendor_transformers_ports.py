@@ -554,7 +554,7 @@ RUNTIME_MOVES = {
     "transformers.utils.type_validators": (None, "runtime"),
     "transformers.utils.chat_template_utils": (None, "runtime"),
     "transformers.utils.logging": (None, "runtime"),
-    "transformers.utils.deprecation": ({"deprecate_attr", "deprecate_kwarg"}, "runtime"),
+    "transformers.utils.deprecation": ({"deprecate_attr"}, "runtime"),
     "transformers.utils.import_utils": (
         {
             "is_mistral_common_available",

@@ -88,7 +88,6 @@ class DispatchModel:
     parameters: frozenset
     variadic: bool
     family: str
-    cache_keyword: str
     replay_prefix: bool
     independent_prefix_replay: bool
     model_masks: bool
@@ -135,9 +134,9 @@ class DispatchModel:
             if cache.get_seq_length():
                 for i in range(len(self.model.backbone.blocks)):
                     states[i] = tuple(cache.get_recurrent_state(i, j) for j in range(3))
-            kwargs[self.cache_keyword] = SimpleNamespace(rnn_state=states, seqlen_offset=cache.get_seq_length())
+            kwargs["cache"] = SimpleNamespace(rnn_state=states, seqlen_offset=cache.get_seq_length())
         else:
-            kwargs[self.cache_keyword] = cache
+            kwargs["cache"] = cache
         if not self.variadic:
             kwargs = {k: v for k, v in kwargs.items() if k in self.parameters}
         if getattr(self.model.config, "return_dict", True) is False and (
@@ -184,15 +183,14 @@ def resolve_dispatch_model(model, *, forward=None):
         return None
     if any(
         p.default is Parameter.empty
-        and p.name not in {"input_ids", "past_key_values", "cache", "attention_mask", "use_cache"}
+        and p.name not in {"input_ids", "cache", "attention_mask", "use_cache"}
         and p.kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
         for p in params.values()
     ):
         return None
     variadic = any(p.kind is Parameter.VAR_KEYWORD for p in params.values())
-    keyword = "past_key_values" if "past_key_values" in params and "cache" not in params else "cache"
     replay = family in _PREFIX_MODELS
-    if not replay and family not in {"rwkv", "xlnet"} and keyword not in params and not variadic:
+    if not replay and family not in {"rwkv", "xlnet"} and "cache" not in params and not variadic:
         return None
     full_prefill = (
         family.lower()
@@ -226,7 +224,6 @@ def resolve_dispatch_model(model, *, forward=None):
         frozenset(params),
         variadic,
         family,
-        keyword,
         replay,
         family == "blt",
         not mixed,

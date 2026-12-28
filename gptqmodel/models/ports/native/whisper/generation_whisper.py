@@ -34,7 +34,6 @@ from ...runtime import (
     SuppressTokensLogitsProcessor,
     WhisperNoSpeechDetection,
     WhisperTimeStampLogitsProcessor,
-    deprecate_kwarg,
     logging,
 )
 from .tokenization_whisper import TASK_IDS, TO_LANGUAGE_CODE
@@ -383,7 +382,6 @@ class WhisperGenerationMixin(GenerationMixin):
 
         return timestamps
 
-    @deprecate_kwarg("past_key_values", "6.0.0", new_name="cache")
     def generate(
         self,
         input_features: torch.Tensor | None = None,

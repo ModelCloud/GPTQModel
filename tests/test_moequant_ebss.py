@@ -214,14 +214,14 @@ class _FixedLogitMoE(torch.nn.Module):
         self.embedding = torch.nn.Embedding(3, 1)
         self.router = _FixedRouter()
 
-    def forward(self, input_ids, use_cache, past_key_values=None):
+    def forward(self, input_ids, use_cache, cache=None):
         assert use_cache
         # The uniform first token always uses expert 0. Tokens 0 and 1
         # thereafter have similar likelihoods but route to different experts.
-        self.router(torch.zeros_like(input_ids) if past_key_values is None else input_ids)
+        self.router(torch.zeros_like(input_ids) if cache is None else input_ids)
         return SimpleNamespace(
             logits=torch.tensor([[[4.0, 3.95, -5.0]]]),
-            past_key_values=SimpleNamespace(),
+            cache=SimpleNamespace(),
         )
 
 
@@ -234,12 +234,12 @@ class _UniformLogitMoE(torch.nn.Module):
         self.embedding = torch.nn.Embedding(3, 1)
         self.router = _FixedRouter()
 
-    def forward(self, input_ids, use_cache, past_key_values=None):
+    def forward(self, input_ids, use_cache, cache=None):
         assert use_cache
         self.router(torch.zeros_like(input_ids))
         return SimpleNamespace(
             logits=torch.zeros((input_ids.shape[0], 1, 3)),
-            past_key_values=SimpleNamespace(),
+            cache=SimpleNamespace(),
         )
 
 

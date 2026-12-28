@@ -194,7 +194,7 @@ def test_qwen2_vl_run_input_capture_merges_image_features_before_language_model(
             image_grid_thw,
             video_grid_thw,
             attention_mask,
-            past_key_values,
+            cache,
             mm_token_type_ids,
         ):
             calls["position_inputs_embeds"] = inputs_embeds.clone()
@@ -203,7 +203,7 @@ def test_qwen2_vl_run_input_capture_merges_image_features_before_language_model(
             calls["position_attention_mask"] = attention_mask
             calls["position_image_grid_thw"] = image_grid_thw
             calls["position_video_grid_thw"] = video_grid_thw
-            calls["position_past_key_values"] = past_key_values
+            calls["position_cache"] = cache
             return expected_position_ids
 
     instance = object.__new__(base_qwen2_vl.BaseQwen2VLGPTQ)
@@ -233,7 +233,7 @@ def test_qwen2_vl_run_input_capture_merges_image_features_before_language_model(
     assert torch.equal(calls["position_attention_mask"], example["attention_mask"])
     assert torch.equal(calls["position_image_grid_thw"], example["image_grid_thw"])
     assert calls["position_video_grid_thw"] is None
-    assert calls["position_past_key_values"] is None
+    assert calls["position_cache"] is None
 
     assert torch.equal(calls["rotary_hidden_states"], expected_inputs)
     assert torch.equal(calls["rotary_position_ids"], expected_position_ids)

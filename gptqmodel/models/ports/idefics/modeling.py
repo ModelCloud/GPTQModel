@@ -28,7 +28,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -126,7 +125,6 @@ class IdeficsDecoderLayer(LlamaDecoderLayer):
         self.gated_cross_attn = IdeficsGatedCrossAttention(config) if layer_idx % config.cross_layer_interval == 0 else None
         self.dropout = nn.Dropout(config.dropout)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=None,
                 position_embeddings=None, image_states=None, image_attention_mask=None, image_query_mask=None, **kwargs):
         if self.gated_cross_attn is not None:
@@ -244,7 +242,6 @@ class IdeficsModel(IdeficsModelBase):
         resampled = features.unflatten(0, (batch, images)) if self.perceiver_resampler is not None else None
         return image_states, additive, image_query_mask, image_outputs, resampled
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
@@ -299,7 +296,6 @@ class IdeficsForVisionText2Text(IdeficsModelBase, GenerationMixin):
             }
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
                 pixel_values=None, image_attention_mask=None, image_encoder_embeddings=None, perceiver_embeddings=None,

@@ -157,7 +157,7 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
         assert expected.std() > 0.01
         torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
         prefill = loaded(ids[:, :3], use_cache=True)
-        continued = loaded(ids[:, 3:], past_key_values=prefill.past_key_values, use_cache=True)
+        continued = loaded(ids[:, 3:], cache=prefill.cache, use_cache=True)
         torch.testing.assert_close(continued.logits, expected[:, 3:], rtol=1e-5, atol=1e-6)
         cached = loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=True, eos_token_id=None)
         uncached = loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=False, eos_token_id=None)

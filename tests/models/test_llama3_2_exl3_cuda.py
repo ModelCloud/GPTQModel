@@ -159,7 +159,7 @@ def _cached_wikitext_probe(model, tokens, device):
         ids = torch.tensor([tokens[start:start + context + 1]], dtype=torch.long, device=device)
         prefill = model(input_ids=ids[:, :-1], use_cache=True)
         total_nll += _summed_nll(prefill.logits, ids[:, 1:])
-        step = model(input_ids=ids[:, -1:], past_key_values=prefill.past_key_values, use_cache=True)
+        step = model(input_ids=ids[:, -1:], cache=prefill.cache, use_cache=True)
         decode_logits.append(step.logits[0, 0].float().cpu())
     return math.exp(total_nll / (len(starts) * context)), torch.stack(decode_logits)
 

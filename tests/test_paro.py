@@ -5564,7 +5564,7 @@ def test_paro_processor_streamed_group_forward_kwargs_skip_redundant_moves(monke
     assert kwargs["position_ids"] is position_ids
 
 
-def test_paro_processor_group_forward_kwargs_drop_past_key_values():
+def test_paro_processor_group_forward_kwargs_drop_cache():
     """Layer-scope replay must mirror the normal forward executor and omit KV-cache objects."""
 
     class _ToyLayer(torch.nn.Module):
@@ -5577,11 +5577,10 @@ def test_paro_processor_group_forward_kwargs_drop_past_key_values():
             x,
             attention_mask=None,
             position_ids=None,
-            past_key_values=None,
-            past_key_value=None,
+            cache=None,
             use_cache=False,
         ):
-            del attention_mask, position_ids, past_key_values, past_key_value, use_cache
+            del attention_mask, position_ids, cache, use_cache
             return self.linear(x)
 
     processor = object.__new__(ParoProcessor)
@@ -5593,8 +5592,7 @@ def test_paro_processor_group_forward_kwargs_drop_past_key_values():
         layer,
         x=torch.randn(2, 4),
         input_kwargs={
-            "past_key_values": object(),
-            "past_key_value": object(),
+            "cache": object(),
             "cache_position": torch.arange(2),
         },
         attention_mask=torch.ones(1, 2),
@@ -5602,8 +5600,7 @@ def test_paro_processor_group_forward_kwargs_drop_past_key_values():
         cache=False,
     )
 
-    assert "past_key_values" not in kwargs
-    assert "past_key_value" not in kwargs
+    assert "cache" not in kwargs
     assert "cache_position" in kwargs
 
 

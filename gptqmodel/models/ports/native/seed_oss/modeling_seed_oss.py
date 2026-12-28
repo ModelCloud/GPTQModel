@@ -4,10 +4,15 @@
 
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import GenerationMixin
-from ...runtime import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GenerationMixin,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward
@@ -35,7 +40,6 @@ class SeedOssAttention(nn.Module):
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.out = nn.Linear(query_width, config.hidden_size, bias=config.attention_out_bias)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
 
@@ -71,7 +75,6 @@ class SeedOssDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = SeedOssRMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = SeedOssRMSNorm(self.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(
         self,
         hidden_states,

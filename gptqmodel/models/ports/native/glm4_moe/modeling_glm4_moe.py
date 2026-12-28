@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder, deprecate_kwarg
+from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 from ..llama.modeling_llama import eager_attention_forward
@@ -37,7 +37,6 @@ class Glm4MoeAttention(nn.Module):
             self.q_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
             self.k_norm = Glm4MoeRMSNorm(self.head_dim, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
 

@@ -76,7 +76,7 @@ def test_text_alias_is_exact_native_headless_backbone_and_root_tree():
     assert output.last_hidden_state.shape == (1, 4, 32)
     assert not hasattr(model, "lm_head") and model.get_output_embeddings() is None
     assert not model.can_generate() and not hasattr(model, "generate")
-    assert output.past_key_values.get_seq_length() == 4
+    assert output.cache.get_seq_length() == 4
     tree = Qwen2_5_VLTextQModel._resolve_effective_module_tree(model, None)
     with Qwen2_5_VLTextQModel._module_tree_context(tree):
         assert Qwen2_5_VLTextQModel.extract_layers_node() == ["layers"]
@@ -177,18 +177,18 @@ def test_text_matches_native_composite_decoder_hidden_states_and_cache(dtype, im
             suffix,
             attention_mask=continued_mask,
             position_ids=continued_positions,
-            past_key_values=expected.past_key_values,
+            cache=expected.cache,
             use_cache=True,
         )
         actual_next = text(
             suffix,
             attention_mask=continued_mask,
             position_ids=continued_positions,
-            past_key_values=actual.past_key_values,
+            cache=actual.cache,
             use_cache=True,
         )
         torch.testing.assert_close(actual_next.last_hidden_state, expected_next.last_hidden_state, atol=0, rtol=0)
-        assert actual_next.past_key_values.get_seq_length() == 7
+        assert actual_next.cache.get_seq_length() == 7
         assert not text.can_generate()
 
 

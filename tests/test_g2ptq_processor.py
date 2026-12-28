@@ -531,7 +531,7 @@ def test_replay_kwargs_drop_keys_the_replay_target_cannot_accept():
     processor = _processor(gptq_model=ModelDouble())
     captured = {
         "position_embeddings": (torch.zeros(2, 2), torch.zeros(2, 2)),
-        "past_key_values": object(),
+        "cache": object(),
         "use_cache": True,
     }
 

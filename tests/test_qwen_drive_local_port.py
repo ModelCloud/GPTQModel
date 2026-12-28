@@ -176,8 +176,8 @@ def test_native_exact_owner_and_forward_cache(layout, kv_heads, bias):
             return
         cache = None
         for start, end in [(0, 1), (1, 5), (5, 6)]:
-            output = model(ids[:, start:end], past_key_values=cache, use_cache=True)
-            cache = output.past_key_values
+            output = model(ids[:, start:end], cache=cache, use_cache=True)
+            cache = output.cache
             torch.testing.assert_close(output.logits, full[:, start:end], rtol=1e-4, atol=2e-6)
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
@@ -207,8 +207,8 @@ def test_media_native_parity_cache_and_greedy_beam(dtype, attention, kind):
             torch.testing.assert_close(model.generate(**inputs, **options), reference.generate(**inputs, **options))
         continuation = torch.tensor([[12]])
         torch.testing.assert_close(
-            model(continuation, past_key_values=actual.past_key_values, use_cache=True).logits,
-            reference(continuation, past_key_values=expected.past_key_values, use_cache=True).logits,
+            model(continuation, cache=actual.cache, use_cache=True).logits,
+            reference(continuation, cache=expected.cache, use_cache=True).logits,
             rtol=0, atol=0,
         )
 

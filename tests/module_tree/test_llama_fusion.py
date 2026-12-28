@@ -14,11 +14,12 @@ from functools import wraps
 import pytest
 import torch
 from torch.utils.cpp_extension import CUDA_HOME
-from transformers import DynamicCache, PreTrainedModel
+from transformers import PreTrainedModel
 
 import gptqmodel.models.fusion as fusion
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.fusable import LlamaFusableConfig
+from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -202,11 +203,11 @@ def test_real_llama_fusion_oracle_logits_and_generation(method, dtype, device):
         torch.testing.assert_close(model.model(ids).logits, baseline, rtol=0, atol=0)
 
 
-def test_fused_llama_attention_preserves_deprecated_cache_keyword():
-    model, _ = _wrapper()
+def test_fused_llama_attention_updates_cache():
+    model, _ = _wrapper(native_port=True)
     attention = model.model.model.layers[0].self_attn
     original = attention.forward
-    x = torch.randn(1, 3, 64, dtype=torch.float16)
+    x = torch.randn(1, 3, model.model.config.hidden_size, dtype=torch.float16)
     cos = torch.ones(1, 3, attention.head_dim, dtype=x.dtype)
     rope = (cos, torch.zeros_like(cos))
     config = model.model.config
@@ -217,20 +218,12 @@ def test_fused_llama_attention_preserves_deprecated_cache_keyword():
         plan = model.fuse()
         group = next(group for group in plan.groups if group.parent is attention)
         assert inspect.signature(attention.forward) == inspect.signature(original)
+        assert attention.forward.lpcd_gqa is original.lpcd_gqa
         cache = DynamicCache(config=config)
-        with torch.inference_mode(), pytest.warns(FutureWarning, match="past_key_values.*cache") as warnings:
-            actual = attention(x, rope, past_key_values=cache)[0]
-        assert len(warnings) == 1
+        with torch.inference_mode():
+            actual = attention(x, rope, cache=cache)[0]
         assert group.calls == 1
         assert cache.get_seq_length() == baseline_cache.get_seq_length() == x.shape[1]
-        torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
-        ignored_cache = DynamicCache(config=config)
-        cache = DynamicCache(config=config)
-        with torch.inference_mode(), pytest.warns(FutureWarning, match="Both.*past_key_values.*cache"):
-            actual = attention(x, rope, past_key_values=ignored_cache, cache=cache)[0]
-        assert group.calls == 2
-        assert ignored_cache.get_seq_length() == 0
-        assert cache.get_seq_length() == x.shape[1]
         torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
     finally:
         model.fuse(False)

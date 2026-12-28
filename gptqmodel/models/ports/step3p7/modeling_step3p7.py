@@ -36,7 +36,6 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -491,7 +490,6 @@ class Step3p7TextModel(Step3p7TextModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -962,7 +960,6 @@ class Step3p7Model(TypedModelBase):
         features = torch.cat(chunks, dim=0)
         return features.to(dtype=hidden_dtype)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -1135,7 +1132,6 @@ class Step3p7ForConditionalGeneration(TypedModelBase, GenerationMixin):
         return result
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,

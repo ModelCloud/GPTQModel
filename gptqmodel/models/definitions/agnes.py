@@ -140,7 +140,7 @@ class AgnesQModel(BaseQModel):
             config=layer_config,
             inputs_embeds=hidden_states,
             attention_mask=padding_mask,
-            past_key_values=additional_inputs.get("past_key_values"),
+            cache=additional_inputs.get("cache"),
             position_ids=additional_inputs.get("position_ids"),
             layer_idx=getattr(global_attn, "layer_idx", None),
         )

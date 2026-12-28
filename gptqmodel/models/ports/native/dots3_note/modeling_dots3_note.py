@@ -5,10 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import use_experts_implementation
-from ...runtime import create_causal_mask, create_compression_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -16,15 +12,20 @@ from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
     MoeModelOutputWithPast,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_compression_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
+    use_experts_implementation,
 )
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..deepseek_v32 import modeling_deepseek_v32 as indexed
@@ -181,7 +182,6 @@ class Dots3NoteTextModel(Dots3NoteModelBase, mla.DeepseekV3Model):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -568,7 +568,6 @@ class Dots3NoteModel(Dots3NoteModelBase):
         return selected.unsqueeze(-1).expand_as(inputs_embeds)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -624,7 +623,6 @@ class Dots3NoteForConditionalGeneration(Dots3NoteModelBase, GenerationMixin):
         return self.model.get_audio_features(input_features, chunk_sample_lengths, **kwargs)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,

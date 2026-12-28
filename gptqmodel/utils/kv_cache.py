@@ -934,7 +934,7 @@ def _estimate_for_stack(
     partial: list[str] = [partial_note] if partial_note else []
     for index in range(layer_count):
         # Gemma 3n/4 reuse an earlier layer's K/V for the tail; transformers does
-        # not call ``past_key_values.update`` for them, so they add no bytes.
+        # not call ``cache.update`` for them, so they add no bytes.
         if index >= shared_from:
             resolved.append(LayerCache(kind="shared"))
             continue

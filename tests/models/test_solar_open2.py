@@ -71,7 +71,7 @@ def test_solar_open2_replay_rebuilds_full_and_linear_attention_masks():
         "config": model.config,
         "inputs_embeds": hidden_states,
         "attention_mask": padding_mask,
-        "past_key_values": None,
+        "cache": None,
         "position_ids": None,
     }
     captured_full_mask = create_causal_mask(
@@ -89,7 +89,7 @@ def test_solar_open2_replay_rebuilds_full_and_linear_attention_masks():
     wrapper.end_input_capture_example()
     base_inputs = {
         "attention_mask": captured_full_mask,
-        "past_key_values": None,
+        "cache": None,
         **captured_kwargs,
     }
 

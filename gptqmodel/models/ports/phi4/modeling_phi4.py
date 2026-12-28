@@ -11,7 +11,6 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..native.phi4_multimodal import modeling_phi4_multimodal as native
-from ..runtime import deprecate_kwarg
 from .configuration_phi4 import Phi4MMConfig
 
 
@@ -111,7 +110,7 @@ class Phi4MMDecoderLayer(native.Phi4MultimodalDecoderLayer):
         hidden_states,
         attention_mask=None,
         position_ids=None,
-        past_key_values=None,
+        cache=None,
         use_cache=False,
         position_embeddings=None,
         input_mode=0,
@@ -123,7 +122,7 @@ class Phi4MMDecoderLayer(native.Phi4MultimodalDecoderLayer):
                 hidden_states,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                cache=cache,
                 use_cache=use_cache,
                 position_embeddings=position_embeddings,
                 **kwargs,
@@ -351,7 +350,6 @@ class Phi4MMForCausalLM(native.Phi4MultimodalForCausalLM):
         self.model.embed_tokens_extend = FeatureEmbedding(self.model.embed_tokens_extend)
         self.model.rotary_emb = RotaryEmbedding(config)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -395,7 +393,7 @@ class Phi4MMForCausalLM(native.Phi4MultimodalForCausalLM):
                 input_ids=input_ids,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 inputs_embeds=inputs_embeds,
                 image_pixel_values=input_image_embeds,
                 image_sizes=image_sizes,
@@ -413,12 +411,11 @@ class Phi4MMForCausalLM(native.Phi4MultimodalForCausalLM):
             _INPUT_MODE.reset(token)
             _SEQUENCE_LENGTH.reset(sequence_token)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self, input_ids, cache=None, input_mode=0, input_image_embeds=None, input_audio_embeds=None, **kwargs
     ):
         result = super().prepare_inputs_for_generation(
-            input_ids, past_key_values=cache, input_mode=input_mode, **kwargs
+            input_ids, cache=cache, input_mode=input_mode, **kwargs
         )
         result["input_image_embeds"] = input_image_embeds
         result["input_audio_embeds"] = input_audio_embeds

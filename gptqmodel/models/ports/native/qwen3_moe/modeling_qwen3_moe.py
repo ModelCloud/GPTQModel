@@ -28,7 +28,6 @@ from ...runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     use_experts_implementation,
 )
@@ -170,7 +169,6 @@ class Qwen3MoeModel(Qwen3MoeModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,

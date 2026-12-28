@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import torch
 
-from ...runtime import GenerationMixin, ModelOutput, StoppingCriteria, deprecate_kwarg
+from ...runtime import GenerationMixin, ModelOutput, StoppingCriteria
 
 
 class ParakeetRNNTDecoderCache:
@@ -248,7 +248,6 @@ class ParakeetRNNTGenerationMixin(GenerationMixin):
 
         return model_inputs
 
-    @deprecate_kwarg("past_key_values", "6.0.0", new_name="cache")
     def generate(self, inputs=None, generation_config=None, **kwargs):
         # TODO @eustlb: this is temporary — we're going to modularize generate to allow doing this cleanly.
         self._encoder_finished = None

@@ -24,7 +24,7 @@ from ..native.minimax.modeling_minimax import (
     MiniMaxRMSNorm,
     MiniMaxRotaryEmbedding,
 )
-from ..runtime import ALL_ATTENTION_FUNCTIONS, deprecate_kwarg
+from ..runtime import ALL_ATTENTION_FUNCTIONS
 from ..runtime import initialization as init
 from .configuration_minimax import MiniMaxText01Config
 
@@ -205,7 +205,6 @@ class MiniMaxText01Model(MiniMaxModel):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,

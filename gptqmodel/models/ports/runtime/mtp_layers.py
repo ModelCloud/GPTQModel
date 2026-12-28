@@ -30,7 +30,6 @@ from .checkpoint_io import (
     _resolve_checkpoint_files,
 )
 from .conversion_mapping import get_model_conversion_mapping
-from .decorators import deprecate_kwarg
 from .masking import LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING, create_causal_mask
 from .model_base import ModelBase
 
@@ -61,7 +60,6 @@ class MtpLayerHC(nn.Module):
         self.mtp_block = decoder_layer_cls(config, layer_idx)
         self.hyper_connection_mixer = mixer_cls(config, use_combine=False)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         inputs_embeds: torch.Tensor,
@@ -108,7 +106,6 @@ class MtpLayer(nn.Module):
         self.mtp_block = decoder_layer_cls(config, layer_idx)
         self.post_norm = norm_cls(config.hidden_size, eps=config.rms_norm_eps) if use_post_norm else None
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         inputs_embeds: torch.Tensor,

@@ -19,7 +19,6 @@ from ...runtime import (
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
-    deprecate_kwarg,
 )
 from ...runtime import initialization as init
 from ..auto import NativeModelBase
@@ -55,7 +54,6 @@ class GemmaAttention(DenseGqaAttention):
         super().__init__(config, layer_idx)
         self.is_causal = not config.use_bidirectional_attention
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @lpcd_gqa()
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
@@ -85,7 +83,6 @@ class GemmaDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @lpcd_residual_paths(sequential_residual_paths)
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):

@@ -6,26 +6,25 @@ import math
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
+    GenerationMixin,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb, eager_attention_forward
 from ..lfm2.modeling_lfm2 import Lfm2MLP, Lfm2RMSNorm
 from ..lfm3.modeling_lfm3 import Lfm3Model
 from .configuration_lfm3_vl import Lfm3VlConfig, Lfm3VlVisionConfig
-from ...runtime import initialization as init
 
 
 def patch_coordinates(grid, merge, device):
@@ -255,7 +254,6 @@ class Lfm3VlModel(Lfm3VlModelBase):
             masks.append(mask)
         return tuple(masks)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,
@@ -315,7 +313,6 @@ class Lfm3VlForConditionalGeneration(Lfm3VlModelBase, GenerationMixin):
     def get_video_features(self, pixel_values_videos, video_grid_thw=None, **kwargs):
         return self.model.get_video_features(pixel_values_videos, video_grid_thw, **kwargs)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

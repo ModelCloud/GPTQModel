@@ -21,7 +21,6 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
@@ -167,7 +166,6 @@ class CohereModel(CohereModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -218,7 +216,6 @@ class CohereForCausalLM(CohereModelBase, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,

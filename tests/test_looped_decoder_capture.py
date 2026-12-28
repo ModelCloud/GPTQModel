@@ -329,7 +329,7 @@ class _LoopedTextModel(nn.Module):
             config=self.config,
             inputs_embeds=hidden_states,
             attention_mask=attention_mask,
-            past_key_values=None,
+            cache=None,
             position_ids=text_position_ids,
         )
         for index in self.execution_plan():
@@ -338,7 +338,7 @@ class _LoopedTextModel(nn.Module):
                 position_embeddings=position_embeddings,
                 attention_mask=causal_mask,
                 position_ids=text_position_ids,
-                past_key_values=None,
+                cache=None,
                 use_cache=False,
             )
         return self.norm(hidden_states)

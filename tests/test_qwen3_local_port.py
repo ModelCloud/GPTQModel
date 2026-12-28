@@ -489,8 +489,8 @@ def test_native_cache_continuation_assignment_and_safetensors_cycles(tmp_path, d
         cache = None
         offset = 0
         for chunk in [1, 4, 1]:
-            output = model(ids[:, offset : offset + chunk], past_key_values=cache, use_cache=True)
-            cache = output.past_key_values
+            output = model(ids[:, offset : offset + chunk], cache=cache, use_cache=True)
+            cache = output.cache
             torch.testing.assert_close(output.logits, full[:, offset : offset + chunk], rtol=0, atol=tolerance)
             offset += chunk
         changed = ids.clone()

@@ -26,7 +26,6 @@ from ...runtime import (
     create_causal_mask,
     create_masks_for_generate,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -69,7 +68,6 @@ class Gemma3Attention(DenseGqaAttention):
         self.q_norm = Gemma3RMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = Gemma3RMSNorm(self.head_dim, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         def project(linear):
@@ -148,7 +146,6 @@ class Gemma3TextModel(Gemma3ModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
@@ -272,7 +269,6 @@ class Gemma3Model(Gemma3ModelBase):
             raise ValueError("Image features and image token count differ")
         return mask.unsqueeze(-1)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(self, input_ids=None, pixel_values=None, attention_mask=None, position_ids=None, cache=None,
                 token_type_ids=None, inputs_embeds=None, labels=None, use_cache=None, mm_encoder_outputs=None, **kwargs):
@@ -314,7 +310,6 @@ class Gemma3ForConditionalGeneration(Gemma3ModelBase, GenerationMixin):
     def get_image_features(self, pixel_values, **kwargs):
         return self.model.get_image_features(pixel_values, **kwargs)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(self, input_ids=None, pixel_values=None, attention_mask=None, position_ids=None, cache=None,
                 token_type_ids=None, inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0,

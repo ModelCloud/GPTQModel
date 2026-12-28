@@ -50,7 +50,7 @@ from .loop_processor import (
 
 log = setup_logger()
 
-_REPLAY_KWARG_BLOCKLIST = frozenset({"cache", "past_key_values", "past_key_value"})
+_REPLAY_KWARG_BLOCKLIST = frozenset({"cache"})
 _REPLAY_MANAGED_KWARGS = frozenset({"attention_mask", "position_ids", "use_cache"})
 
 

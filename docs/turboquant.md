@@ -151,7 +151,7 @@ flowchart TD
     K -->|false| C
     K -->|enabled| D{"supported generation options"}
     D -->|no| E["raise ValueError"]
-    D -->|yes| F{"past_key_values supplied"}
+    D -->|yes| F{"cache supplied"}
     F -->|no| G["build TurboQuantDynamicCache"]
     F -->|yes| H{"TurboQuantDynamicCache with matching policy"}
     H -->|no| E
@@ -243,7 +243,7 @@ The implementation fails closed instead of silently degrading:
   leave compilation off.
 - Assistant decoding, prompt lookup, early-exit decoding, multi-token
   prediction and custom generation callbacks are rejected.
-- A caller-provided `past_key_values` must be a `TurboQuantDynamicCache`.
+- A caller-provided `cache` must be a `TurboQuantDynamicCache`.
   `cache_implementation="dynamic"` selects the TurboQuant cache when enabled.
 - `crop`/rollback, offloading and starting from prepopulated dense cache
   data are rejected. Beam reorder, batch selection and explicit batch repeats

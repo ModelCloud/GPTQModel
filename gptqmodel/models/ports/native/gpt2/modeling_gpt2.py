@@ -7,11 +7,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache, EncoderDecoderCache
-from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask, create_causal_mask
-from ...runtime import Conv1D
-from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -20,14 +15,20 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
+    Conv1D,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
+    ModelOutput,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_bidirectional_mask,
+    create_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -181,7 +182,6 @@ class GPT2Model(GPT2ModelBase):
     def set_input_embeddings(self, value):
         self.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -238,7 +238,6 @@ class GPT2LMHeadModel(GPT2ModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

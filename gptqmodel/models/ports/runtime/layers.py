@@ -13,7 +13,7 @@ from typing import Unpack
 import torch
 from torch import nn
 
-from .decorators import can_return_tuple, deprecate_kwarg
+from .decorators import can_return_tuple
 from .kwargs import TransformersKwargs
 from .outputs import QuestionAnsweringModelOutput, SequenceClassifierOutputWithPast, TokenClassifierOutput
 
@@ -97,7 +97,6 @@ class GenericForSequenceClassification(_TaskHead):
         self.score = nn.Linear(config.get_text_config().hidden_size, self.num_labels, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @can_return_tuple
     def forward(
         self,
@@ -170,7 +169,6 @@ class GenericForTokenClassification(_TaskHead):
         )
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @can_return_tuple
     def forward(
         self,
@@ -222,7 +220,6 @@ class GenericForQuestionAnswering(_TaskHead):
     def set_input_embeddings(self, value):
         self.base_model.set_input_embeddings(value)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @can_return_tuple
     def forward(
         self,

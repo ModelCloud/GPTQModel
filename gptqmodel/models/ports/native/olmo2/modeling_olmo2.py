@@ -4,9 +4,6 @@
 
 import torch
 from torch import nn
-from ...residual_paths import lpcd_gqa
-from ...runtime import GenerationMixin
-from ...runtime import GenericForSequenceClassification
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -15,10 +12,16 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb_cast as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...residual_paths import lpcd_gqa
 from ...rope_parameters import dynamic_rope_update
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GenerationMixin,
+    GenericForSequenceClassification,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativeModelBase
-from ..causal_lm_forward import SlicedCausalLMForward528
+from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward528, PostNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
 from ..dense_attention import DenseGqaAttention
@@ -108,7 +111,7 @@ class Olmo2Model(CausalMaskDecoderForward528, Olmo2ModelBase):
         self.post_init()
 
 
-class Olmo2ForCausalLM(SlicedCausalLMForward528, Olmo2ModelBase, GenerationMixin):
+class Olmo2ForCausalLM(SlicedCausalLMForward, Olmo2ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}

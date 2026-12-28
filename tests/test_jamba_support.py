@@ -249,7 +249,7 @@ def test_jamba_replay_rebuilds_causal_mask_for_attention_layers():
         config=config,
         inputs_embeds=hidden_states,
         attention_mask=padding_mask,
-        past_key_values=None,
+        cache=None,
         position_ids=position_ids,
     )
     assert attention_inputs["attention_mask"].dtype == torch.bool
@@ -289,14 +289,14 @@ def test_jamba_replay_mask_is_causal_not_bidirectional():
             hidden_states,
             attention_mask=rebuilt,
             position_ids=None,
-            past_key_values=None,
+            cache=None,
             use_cache=False,
         )
         bidirectional_output = attention_layer(
             hidden_states,
             attention_mask=padding_mask,
             position_ids=None,
-            past_key_values=None,
+            cache=None,
             use_cache=False,
         )
 

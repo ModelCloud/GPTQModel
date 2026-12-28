@@ -26,7 +26,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -696,7 +695,6 @@ class Phi3SmallModel(Phi3SmallModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -836,7 +834,6 @@ class Phi3SmallForCausalLM(Phi3SmallModelBase, GenerationMixin):
         self.model = inherit_module_node(self.model, decoder)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,

@@ -229,11 +229,11 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         language_model,
         inputs_embeds: torch.Tensor,
         position_ids: Optional[torch.Tensor],
-        past_key_values: Any,
+        cache: Any,
     ) -> tuple[torch.Tensor, Optional[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]:
         layer_position_ids = position_ids
         if layer_position_ids is None:
-            past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
             layer_position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
             layer_position_ids = layer_position_ids.view(1, 1, -1).expand(3, inputs_embeds.shape[0], -1)
         elif layer_position_ids.ndim == 2:
@@ -271,7 +271,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
 
         attention_mask = example.get("attention_mask")
         position_ids = example.get("position_ids")
-        past_key_values = example.get("past_key_values")
+        cache = example.get("cache")
         image_grid_thw = example.get("image_grid_thw")
         video_grid_thw = example.get("video_grid_thw")
         mm_token_type_ids = example.get("mm_token_type_ids")
@@ -320,7 +320,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
                 image_grid_thw=image_grid_thw,
                 video_grid_thw=video_grid_thw,
                 attention_mask=attention_mask,
-                past_key_values=past_key_values,
+                cache=cache,
                 mm_token_type_ids=mm_token_type_ids,
             )
 
@@ -329,7 +329,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             "input_ids",
             "attention_mask",
             "position_ids",
-            "past_key_values",
+            "cache",
             "pixel_values",
             "pixel_values_videos",
             "image_grid_thw",
@@ -346,13 +346,13 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             language_model=language_model,
             inputs_embeds=inputs_embeds,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
         )
         causal_mask = create_causal_mask(
             config=language_model.config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            cache=cache,
             position_ids=text_position_ids,
         )
 
@@ -361,7 +361,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             attention_mask=causal_mask,
             position_ids=layer_position_ids,
             moe_mm_token_type_ids=moe_mm_token_type_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             position_embeddings=position_embeddings,
             **passthrough_kwargs,
         )

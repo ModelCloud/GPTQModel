@@ -4,15 +4,19 @@
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GenerationMixin,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
-from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
+from ..decoder_forward import DenseDecoderForward, PreNormDecoderForward
 from ..helium.modeling_helium import apply_rotary_pos_emb
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from ..phi.modeling_phi import PhiRotaryEmbedding
@@ -58,7 +62,6 @@ class GlmAttention(nn.Module):
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.out = nn.Linear(query_width, config.hidden_size, bias=False)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
 
@@ -88,7 +91,7 @@ class GlmAttention(nn.Module):
         return self.out(context.reshape(batch, length, -1)), weights
 
 
-class GlmDecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
+class GlmDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size

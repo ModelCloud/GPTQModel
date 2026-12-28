@@ -115,7 +115,7 @@ class LFM2VLQModel(BaseQModel):
             config=layer_config,
             inputs_embeds=layer_input[0],
             attention_mask=attention_mask,
-            past_key_values=additional_inputs.get("past_key_values"),
+            cache=additional_inputs.get("cache"),
             position_ids=additional_inputs.get("position_ids"),
         )
         return additional_inputs

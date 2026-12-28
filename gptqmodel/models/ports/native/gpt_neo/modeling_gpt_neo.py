@@ -4,17 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask
-from ...runtime import (
-    GenericForQuestionAnswering,
-    GenericForSequenceClassification,
-    GenericForTokenClassification,
-    can_return_tuple,
-    deprecate_kwarg,
-    merge_with_config_defaults,
-)
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -22,7 +11,15 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
     GradientCheckpointingLayer,
+    can_return_tuple,
+    create_causal_mask,
+    merge_with_config_defaults,
     slice_logits_to_keep,
 )
 from ..auto import NativeModelBase
@@ -168,7 +165,6 @@ class GPTNeoModel(GPTNeoModelBase):
     def set_input_embeddings(self, value):
         self.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @can_return_tuple
     def forward(
@@ -227,7 +223,6 @@ class GPTNeoForCausalLM(GPTNeoModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

@@ -3,15 +3,18 @@
 """Native PyTorch decoder and prediction heads for HunYuanDenseV1 checkpoints."""
 
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import GenericForSequenceClassification, deprecate_kwarg
 
 from gptqmodel_torch.hunyuan_layers import hunyuan_position_qk
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GenerationMixin,
+    GenericForSequenceClassification,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
-from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
+from ..decoder_forward import DenseDecoderForward, PreNormDecoderForward
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import DenseDecoderMLP
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanDenseV1RMSNorm
@@ -32,7 +35,6 @@ class HunYuanDenseV1Attention(DenseGqaAttention):
         self.query_layernorm = self.norm_class(self.head_dim, config.rms_norm_eps)
         self.key_layernorm = self.norm_class(self.head_dim, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
 
@@ -61,7 +63,7 @@ class HunYuanDenseV1Attention(DenseGqaAttention):
         return self.out(context.reshape(batch, length, -1)), weights
 
 
-class HunYuanDenseV1DecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
+class HunYuanDenseV1DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     attention_class = HunYuanDenseV1Attention
     mlp_class = HunYuanDenseV1MLP
     norm_class = HunYuanDenseV1RMSNorm
