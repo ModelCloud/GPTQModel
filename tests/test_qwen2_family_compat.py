@@ -4,7 +4,6 @@
 
 import threading
 import types
-import warnings
 
 import pytest
 import torch
@@ -13,10 +12,10 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from torch import nn
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions import base_qwen2_5_omni, base_qwen2_vl
-from gptqmodel.utils.hf import load_hf_tokenizer, load_tokenizer
+from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.hf import load_hf_tokenizer
 from gptqmodel.weight_loader import translate as translate_module
 from gptqmodel_torch.tokenization import Tokenicer
 
@@ -344,7 +343,7 @@ def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
     instance = object.__new__(base_qwen2_5_omni.BaseQwen2_5_OmniGPTQ)
     instance.model_local_path = "/tmp/qwen2_5_omni"
     instance.model = types.SimpleNamespace(
-        load_speakers=lambda path: loaded_speakers.append(path),
+        load_speakers=lambda src: loaded_speakers.append(src),
         thinker=_Thinker(),
     )
     instance.quantize_config = types.SimpleNamespace(
@@ -365,7 +364,7 @@ def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
 def test_tokenicer_load_uses_text_config_for_qwen2_5_omni_style_composite_configs():
     backend = Tokenizer(WordLevel({"<pad>": 0, "<eos>": 1, "hello": 2}, unk_token="<pad>"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", eos_token="<eos>")
+    tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="<pad>", eos_token="<eos>")
 
     text_config = types.SimpleNamespace(
         model_type="qwen2_5_omni_text",
@@ -384,25 +383,6 @@ def test_tokenicer_load_uses_text_config_for_qwen2_5_omni_style_composite_config
     assert wrapped.eos_token_id == tokenizer.eos_token_id
     assert text_config.pad_token_id == tokenizer.pad_token_id
     assert text_config.eos_token_id == tokenizer.eos_token_id
-
-
-def test_load_tokenizer_deprecated_shim_forwards_to_tokenicer():
-    backend = Tokenizer(WordLevel({"<pad>": 0, "<eos>": 1}, unk_token="<pad>"))
-    backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", eos_token="<eos>")
-
-    text_config = types.SimpleNamespace(model_type="qwen2_5_omni_text", pad_token_id=None, eos_token_id=None)
-
-    class _CompositeConfig:
-        def get_text_config(self):
-            return text_config
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        wrapped = load_tokenizer(tokenizer, model_config=_CompositeConfig())
-
-    assert any(item.category is DeprecationWarning for item in caught)
-    assert wrapped.model_config is text_config
 
 
 @pytest.mark.parametrize("bypass", [False, True])
