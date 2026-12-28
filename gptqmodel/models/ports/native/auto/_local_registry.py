@@ -30,6 +30,9 @@ _FAMILIES = {
     "blip-2": "blip2.configuration.Blip2",
     "blip_2_qformer": "blip2.configuration.Blip2QFormer",
     "blip_2_vision_model": "blip2.configuration.Blip2Vision",
+    "instructblip": "instructblip.configuration.InstructBlip",
+    "instructblip_qformer": "instructblip.configuration.InstructBlipQFormer",
+    "instructblip_vision_model": "instructblip.configuration.InstructBlipVision",
     "blip_text_model": "blip.configuration.BlipText",
     "blip_vision_model": "blip.configuration.BlipVision",
     "dory": "dory.Dory",
@@ -301,6 +304,7 @@ _CONDITIONAL = _entries({
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
+    "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
     "donut": "donut.modeling.DonutForConditionalGeneration",
     "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
@@ -347,6 +351,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "kosmos-2.5": "kosmos25.processing.Kosmos25Processor",
     "blip": "blip.processing.BlipProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
+    "instructblip": "instructblip.processing.InstructBlipProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
@@ -388,7 +393,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
-    "apertus1p5", "donut", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
+    "apertus1p5", "donut", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
     "kosmos-2", "kosmos-2.5", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "video_llava",
 )}
@@ -412,6 +417,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",
     "blip": "blip.processing.BlipImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
+    "instructblip": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
     "donut": "donut.processing.DonutImageProcessor",
     "idefics3": "idefics3.processing.Idefics3ImageProcessor",
