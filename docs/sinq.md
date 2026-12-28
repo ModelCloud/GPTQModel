@@ -450,8 +450,8 @@ instead of `in_features * out_features`.
 | --- | --- | --- |
 | Weight materialization | One full `[in, out]` FP32 decode per forward | One `[in, tile]` FP32 decode per tile, released after its reduction |
 | Column scale | Folded into the full weight by `effective_weight` | Folded into each tile; a 2D tile crossing a row block applies each block's row |
-| Reduction | `linear_wide_bias` over the full weight | `torch.mm` per tile, products concatenated |
-| Bias and rounding | Bias added in FP32, one cast to the activation dtype | Unchanged: bias added once to the completed reduction, one cast |
+| Reduction | `linear_wide_bias` over the full weight | `torch.mm` per tile; the inference path writes each tile into the visible output |
+| Bias and rounding | Bias added in FP32, one cast to the activation dtype | Bias and rounding stay in the compute dtype per tile on the inference path; autograd concatenates first and adds the bias once |
 
 Old flow:
 
@@ -471,12 +471,16 @@ flowchart LR
     A["SinqLinear.forward, 2d or codebook"] --> B["_decode_tile_cols: DECODE_TILE_VALUES / in_features"]
     B --> C{"more output columns?"}
     C -- "yes" --> D["_decode_weight_tile: unpack only start to stop"]
-    D --> E["apply scales, zeros and codebook levels"]
+    D --> E["fold zeros, scales and codebook levels in place"]
     E --> F["_apply_column_scale: 1D or per row block"]
     F --> G["torch.mm; release the tile"]
-    G --> C
-    C -- "no" --> H["add stored bias once in FP32 or FP64"]
-    H --> I["round once to the activation dtype"]
+    G --> H{"autograd tracked?"}
+    H -- "yes" --> I["append the wide product"]
+    H -- "no" --> J["add bias slice; copy to visible output"]
+    I --> C
+    J --> C
+    C -- "no" --> K["grad path: concat products, add bias once, round once"]
+    K --> L["return the activation-dtype output"]
 ```
 
 #### Apple Silicon MLX/Metal

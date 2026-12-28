@@ -1080,6 +1080,84 @@ grids, both rotations, and mixed-width Hadamard transforms; an independent
 dense Torch oracle also agrees within the `2e-3` inference tolerance.
 [Tests](../tests/kernels/test_kronq_forward_scratch.py)
 
+## SINQ tiled forward scratch
+
+`SinqLinear._forward_tiled` decodes bounded output-column tiles for 2D tiling
+and the NF4/NF3 codebook paths. Each tile product used to be appended to a
+Python list and concatenated in the compute dtype before the visible output
+was rounded, so one call held two full compute-dtype outputs (the tile list and
+the `torch.cat` result) plus the activation-dtype result. The tile decoder also
+built separate full-tile intermediates for the gathered zero points, the
+difference, the gathered scales and the product.
+
+Inference now allocates only the visible activation-dtype output. Each tile
+product is rounded and copied straight into its output columns; the bias slice
+is added in the compute dtype before that copy. The autograd path keeps the
+concatenation because an in-place copy from a differentiable product would not
+track a gradient with respect to the input. The tile decoder folds zero-point
+subtraction and scale multiplication in place and uses INT64 indices directly
+for the codebook gather; INT32 indexing would widen internally and allocate a
+second index copy.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: tile list then concatenation"]
+        T1["decode tile 1"] --> P1["wide mm result 1"]
+        T2["decode tile 2"] --> P2["wide mm result 2"]
+        P1 --> L["pieces list<br/>full compute-dtype output"]
+        P2 --> L
+        L --> C["torch.cat<br/>second full compute-dtype output"]
+        C --> R["round to activation dtype<br/>third full output"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: write the visible output per tile"]
+        D["_decode_weight_tile<br/>in-place zero and scale fold"] --> M["wide mm for one tile"]
+        M --> B{"stored bias?"}
+        B -- "yes" --> A["add bias slice in compute dtype"]
+        B -- "no" --> W["copy tile into visible output"]
+        A --> W
+        W --> N{"more tiles?"}
+        N -- "yes" --> D
+        N -- "no" --> O["activation-dtype output"]
+    end
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Tile products | Accumulated in a list, then `torch.cat` | Written into the preallocated visible output |
+| Bias and rounding | One full-output add and cast after concatenation | Per-tile slice add and cast before the copy |
+| Tile zero/scale fold | Separate gathered zero, difference, gathered scale and product tensors | In-place subtraction and multiplication on the FP32 tile |
+| Codebook indices | INT64 conversion, then indexing | INT64 conversion once, with the gather and scale fold in place |
+| Autograd | Concatenated products, bias added once, one cast | Unchanged |
+
+Measured with `scripts/bench_sinq_tiled_scratch.py` on an RTX 4090 (SM89) and
+an RTX 5090 (SM120), torch 2.15.0+cu132, Triton 3.9.0. Each case is one
+4096x4096, 4-bit, group-128, BF16 layer; peak is the
+`torch.cuda.max_memory_allocated` delta around the forward and latency is the
+median of ten synchronized calls after three warmups.
+
+| Case | Before peak | After peak | Before median | After median |
+| --- | ---: | ---: | ---: | ---: |
+| 2D uniform, M=2048 (4090) | 112.16 MiB | 62.28 MiB | 3.061 ms | 3.003 ms |
+| 2D NF4, M=2048 (4090) | 112.03 MiB | 62.16 MiB | 3.650 ms | 3.610 ms |
+| 2D uniform, M=1 (4090) | 16.25 MiB | 12.31 MiB | 1.438 ms | 1.482 ms |
+| 2D NF4, M=1 (4090) | 21.09 MiB | 12.18 MiB | 1.705 ms | 1.730 ms |
+| 2D uniform, M=2048 (5090) | 112.16 MiB | 62.28 MiB | 3.058 ms | 3.019 ms |
+| 2D NF4, M=2048 (5090) | 112.03 MiB | 62.16 MiB | 3.660 ms | 3.654 ms |
+| 2D uniform, M=1 (5090) | 16.25 MiB | 12.31 MiB | 1.460 ms | 1.471 ms |
+| 2D NF4, M=1 (5090) | 21.09 MiB | 12.18 MiB | 1.739 ms | 1.767 ms |
+
+An in-process alternating A/B run on the RTX 4090 gave 3.279 ms to 3.223 ms
+for uniform M=2048 and 3.668 ms to 3.665 ms for NF4 M=2048, inside the
+measured 2-4% run-to-run noise. Outputs are bitwise identical to the previous
+tiled forward for BF16, FP16, FP32 and FP64 activations, with and without bias
+and autograd. The uniform 1D path still delegates its dense fallback to the
+shared Torch decoder; that path was not changed here.
+[Tests](../tests/kernels/test_sinq_tiled_scratch.py)
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -1102,6 +1180,10 @@ dense Torch oracle also agrees within the `2e-3` inference tolerance.
   on the module.
 - BitBLAS forward staging casts and bias additions are local to the call; the
   adapter path still receives `x` in the module dtype.
+- SINQ's tiled inference forward writes each rounded tile into the visible
+  output; it does not retain a full compute-dtype output or a tile cache. The
+  autograd path keeps the concatenated reduction. The tile decoder keeps only
+  one bounded tile of zero-point and scale scratch.
 - An EXL3 quantization stream is process-wide per device. The tile scratch is
   keyed by that stream, so one device never holds more than one scratch pair.
 - A caller-stream tensor that EXL3 quantization reads on its own stream is
