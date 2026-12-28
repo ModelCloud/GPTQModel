@@ -584,7 +584,9 @@ def test_qronos_cuda_hessian_oom_retries_on_host(monkeypatch):
 def test_qronos_permutation_oom_retries_on_host(monkeypatch, ordering):
     native = torch.randn((12, 8), generator=torch.Generator().manual_seed(909))
     options = {"group_size": 4, ordering: True}
-    expected, _ = _run_qronos_task(native=native, damp_alpha=0.0, **options)
+    expected, _ = _run_qronos_task(
+        native=native, damp_alpha=0.0, capture_device="cuda:0", **options
+    )
     gather = gptq_mod.gather_symmetric_permutation
     accelerator_gathers = 0
 
