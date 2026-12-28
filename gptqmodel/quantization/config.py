@@ -6228,7 +6228,7 @@ _DYNAMIC_INTEGER_BOUNDS: Dict[str, Tuple[int, Optional[int], bool, bool, str]] =
     # SignRound training schedule.
     "iters": (1, None, True, True, "a positive integer"),
     "batch_size": (1, None, True, True, "a positive integer"),
-    "seed": (0, None, True, True, "a non-negative integer"),
+    "seed": (0, 2**64 - 1, True, True, "an unsigned 64-bit integer"),
     "calibration_rows": (1, None, True, True, "a positive integer"),
     # QuantEase coordinate-descent round count.
     "rounds": (1, None, True, True, "a positive integer"),
@@ -10303,12 +10303,13 @@ class SignRoundConfig(GPTQConfig):
         for name, minimum in (
             ("iters", 1),
             ("batch_size", 1),
-            ("seed", 0),
             ("calibration_rows", 1),
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
                 raise ValueError(f"{owner}: `{name}` must be an integer >= {minimum}, got {value!r}.")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int) or not 0 <= self.seed < 2**64:
+            raise ValueError(f"{owner}: `seed` must be an unsigned 64-bit integer, got {self.seed!r}.")
         self.learning_rate = _validate_finite_float(owner, "learning_rate", self.learning_rate, minimum=0.0)
         if self.learning_rate <= 0.0:
             raise ValueError(f"{owner}: `learning_rate` must be greater than 0, got {self.learning_rate!r}.")

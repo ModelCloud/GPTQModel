@@ -81,11 +81,19 @@ def test_signround_config_rejects_unapplied_options(kwargs):
         {"learning_rate": float("nan")},
         {"calibration_rows": 0},
         {"seed": -1},
+        {"seed": 2**64},
+        {"dynamic": {"proj": {"seed": 2**64}}},
     ],
 )
 def test_signround_config_rejects_invalid_values(kwargs):
     with pytest.raises(ValueError):
         SignRoundConfig(**kwargs)
+
+
+def test_signround_max_seed_trains():
+    cfg = SignRoundConfig(seed=2**64 - 1)
+    result = signround_train(torch.ones(1, 2), torch.eye(2), seed=cfg.seed, batch_size=1, iters=1)
+    assert result.steps == 1
 
 
 def test_qdq_rounding_order_and_zero_point():
