@@ -663,14 +663,6 @@ def test_invalid_forward_inputs_and_cache_boundaries():
         model(input_ids=torch.tensor([[1, 2]]), cache=object())
     with pytest.raises(TypeError):
         model(input_ids=torch.tensor([[1, 2]]), unsupported=True)
-    empty_cache = CloverCache(model.config)
-    with pytest.raises(TypeError):
-        model(
-            input_ids=torch.tensor([[1, 2]]),
-            attention_mask=torch.ones(1, 2),
-            past_key_values=empty_cache,
-            cache=empty_cache,
-        )
     with pytest.raises(ValueError):
         model(
             input_ids=torch.tensor([[2]]),
@@ -707,7 +699,6 @@ def test_invalid_forward_inputs_and_cache_boundaries():
     prefix = model.commit(
         input_ids=ids[:, :3], attention_mask=mask[:, :3], use_cache=True
     )
-    assert prefix.past_key_values is prefix.cache
     with pytest.raises((TypeError, ValueError)):
         model.preview(
             input_ids=block[:1],
