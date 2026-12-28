@@ -6,7 +6,6 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_masked_grouped_attention, split_heads
@@ -32,9 +31,10 @@ from ..runtime import (
     create_bidirectional_padding_mask,
     create_causal_mask,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
+from ..runtime.loss import seq2seq_logits_and_loss
+from ..runtime.outputs import SpeechEncoderOutput
 from .checkpoint import normalize_checkpoint_state_dict
 from .configuration import CanaryConfig, CanaryDecoderConfig
 
@@ -193,6 +193,8 @@ class CanaryModel(CanaryModelBase):
                 use_cache=None, **kwargs):
         if encoder_outputs is None:
             encoder_outputs = self.encoder(input_features, attention_mask, **kwargs)
+        elif isinstance(encoder_outputs, (list, tuple)):
+            encoder_outputs = SpeechEncoderOutput.from_tuple(encoder_outputs)
         memory = encoder_outputs.last_hidden_state
         keep = encoder_outputs.get("attention_mask")
         if keep is None and attention_mask is not None:
@@ -248,8 +250,7 @@ class CanaryForConditionalGeneration(CanaryModelBase, GenerationMixin):
             encoder_outputs=encoder_outputs, cache=cache, decoder_inputs_embeds=decoder_inputs_embeds,
             decoder_position_ids=decoder_position_ids, use_cache=use_cache, **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(output.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.lm_head, output.last_hidden_state, labels, logits_to_keep)
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=output.cache, decoder_hidden_states=output.decoder_hidden_states,
             decoder_attentions=output.decoder_attentions, cross_attentions=output.cross_attentions,

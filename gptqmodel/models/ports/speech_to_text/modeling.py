@@ -3,7 +3,6 @@
 """Speech2Text with gated temporal subsampling and a pre-norm text decoder."""
 
 import math
-from dataclasses import dataclass
 
 import torch
 from torch import nn
@@ -15,7 +14,6 @@ from gptqmodel_torch.trocr_positions import TokenPositions
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding, shift_tokens_right
 from ..runtime import (
-    BaseModelOutput,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
     EncoderDecoderCache,
@@ -30,6 +28,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from ..runtime.loss import seq2seq_logits_and_loss
+from ..runtime.outputs import SpeechEncoderOutput
 from .configuration import Speech2TextConfig, Speech2TextStackConfig
 
 
@@ -132,24 +131,8 @@ class Speech2TextStack(TypedModelBase):
         return self.final_layernorm(hidden)
 
 
-@dataclass
-class Speech2TextEncoderOutput(BaseModelOutput):
-    attention_mask: torch.Tensor | None = None
-
-    @classmethod
-    def from_tuple(cls, values):
-        memory, *traces = values
-        # Native outputs insert the frame mask before the optional recording
-        # hooks append their traces. Standard encoder tuples omit the mask.
-        mask = None
-        if traces and torch.is_tensor(traces[0]) and traces[0].ndim == 2:
-            mask = traces.pop(0)
-        # When only attentions were requested, no hidden-state slot is present.
-        if traces and isinstance(traces[0], tuple):
-            first = traces[0]
-            if not first or (torch.is_tensor(first[0]) and first[0].ndim == 4):
-                traces.insert(0, None)
-        return cls(memory, *traces[:2], attention_mask=mask)
+class Speech2TextEncoderOutput(SpeechEncoderOutput):
+    pass
 
 
 class Speech2TextEncoder(Speech2TextStack):
