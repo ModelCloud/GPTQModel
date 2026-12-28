@@ -97,7 +97,10 @@ gradient. No persistent expanded weight cache is created.
 
 `AwqGemmTritonFn` has its own backward and uses the legacy or selected AWQ
 plan. A biased fused call requests an FP32 result from `awq_gemm_triton`, adds
-the bias in FP32, then rounds once to FP16. This also applies when a caller
+the bias in place on that product buffer, then rounds once to FP16. An FP64
+product widens every floating bias dtype exactly in-register, so no explicit
+bias cast copy is needed; the one exception is an FP64 stored bias added to an
+FP32 product, which keeps its out-of-place promotion. This also applies when a caller
 sets `fp32_accum=False`: bias correctness requires a wide accumulation target.
 A biased dense call passes the temporary dequantized weight and bias to
 `matmul_fp32_reduce`. Unbiased calls retain their existing output paths. The
@@ -115,7 +118,7 @@ flowchart TD
     E --> F{"plan.fused?"}
     F -- "Yes" --> G{"Bias present?"}
     G -- "Yes" --> H["awq_gemm_triton FP32 output"]
-    H --> I["Add bias in FP32"]
+    H --> I["Add bias in place on the FP32 product buffer"]
     I --> J["Cast once to FP16"]
     G -- "No" --> Z["awq_gemm_triton FP16 output"]
     F -- "No" --> L{"Bias present?"}
@@ -269,6 +272,13 @@ the FP16 or BF16 output cast. `QuantLinearFunction.backward` returns one
 gradient slot per supplied argument, including an FP32-reduced bias gradient.
 The eight-argument direct-call form still works without bias. Training mode
 continues to use `TorchLinear.forward`.
+
+For an unbiased CUDA FP16/BF16 eval forward, `quant_matmul` now releases the
+temporary dequantized weight as soon as the FP32-output `torch.mm` finishes and
+before rounding the result to the activation dtype. The dequantized matrix,
+the FP32 product, and the activation-dtype output no longer coexist at peak.
+The word layout and arithmetic are unchanged; the dense fallback still
+dequantizes into the activation dtype and keeps the FP32 reduction.
 
 ```mermaid
 flowchart TD
