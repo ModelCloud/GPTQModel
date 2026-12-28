@@ -9,8 +9,6 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import ShardConfig
-
 
 @pytest.fixture(
     scope="module",
@@ -23,7 +21,7 @@ from gptqmodel import ShardConfig
     ids=lambda case: "-".join(case),
 )
 def packed(tmp_path_factory, request):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
     from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLTextConfig
     from gptqmodel.models.ports.native.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLTextModel
     from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLTextConfig
