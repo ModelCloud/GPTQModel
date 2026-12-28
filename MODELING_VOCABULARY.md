@@ -570,6 +570,7 @@ external spelling.
 | `repeat_kv` | Repeat KV heads for grouped-query attention. Use the existing expansion helpers where their layout contract applies. |
 | `attention_mask`, `scores`, `weights`, `context` | Attention visibility or additive bias, pre-softmax scores, normalized attention weights, and the weighted sum of V. Document boolean mask polarity and tensor axis order at each operator boundary. |
 | `relative_buckets`, `relative_attention_bias` | Integer bucket indices derived from query and key positions, and the learned table that maps each bucket to per-head logits. UMT5 owns a separate table in each self-attention layer. |
+| `relative_position_embedding`, `relative_position_limit`, `relative_keys` | SpeechT5 learns a key vector per clipped signed offset in acoustic frames. The dot product of a scaled query and its relative key adds a content-dependent attention score. |
 | `attend`, `project_output` | Calculate attention context and apply the attention output projection, respectively. |
 | `sliding_attention` | Geometry specific to sliding-window attention. `sliding_window` counts tokens in the window. |
 | `local_radius`, `global_block_size` | For LongT5, the maximum token distance in local attention and the number of tokens in each transient-global encoder block. |

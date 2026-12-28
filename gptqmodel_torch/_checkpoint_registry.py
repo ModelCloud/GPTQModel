@@ -857,6 +857,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.speech_to_text.configuration.Speech2TextConfig": [
         "speech_to_text"
     ],
+    "gptqmodel.models.ports.speecht5.configuration.SpeechT5Config": [
+        "speecht5"
+    ],
     "gptqmodel.models.ports.step3p5.configuration_step3p5.Step3p5Config": [
         "step3p5"
     ],

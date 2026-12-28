@@ -1,0 +1,11 @@
+SpeechT5 ASR checkpoint schema and behavior references
+
+- microsoft/speecht5_asr release and configuration:
+  https://huggingface.co/microsoft/speecht5_asr
+- SpeechT5: Unified-Modal Encoder-Decoder Pre-Training for Spoken Language Processing:
+  https://arxiv.org/abs/2110.07205
+- Transformers v5.26.0 behavioral reference:
+  src/transformers/models/speecht5/configuration_speecht5.py
+  src/transformers/models/speecht5/modeling_speecht5.py
+  src/transformers/models/speecht5/processing_speecht5.py
+  src/transformers/models/speecht5/feature_extraction_speecht5.py

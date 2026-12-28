@@ -159,6 +159,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [NVIDIA Canary 1B v2](#nvidia-canary-1b-v2) | `canary` |
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
+| [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
 | [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
@@ -1661,6 +1662,29 @@ Acoustic attention permits valid frames in the current chunk and configured
 preceding chunks. This matches the default SDPA path in Transformers 5.26.
 Its eager backend adds the Boolean mask to attention logits, so padded or
 multi-chunk input can produce different tokens there.
+
+### SpeechT5 ASR
+
+Load `microsoft/speecht5_asr` with `GPTQModel.load` and set
+`convert_bin=True` to convert the released PyTorch ZIP weights
+once with DataShoal. The processor prepares 16 kHz mono waveforms and
+uses Tokenicer's SentencePiece character tokenizer for the transcript.
+SpeechT5 uses eager attention to compute content-dependent relative-key scores.
+[SpeechT5 ASR checkpoint](https://huggingface.co/microsoft/speecht5_asr)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/speecht5_asr", convert_bin=True)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+ids = model.generate(**inputs, max_new_tokens=80)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack ten linears per text decoder block. The waveform
+frontend, acoustic encoder, and tied token embedding and output head stay
+in floating point. Calibrate with one waveform and `text_target` transcript
+per row, or provide `decoder_input_ids` with processor-prepared waveforms.
 
 <a id="wav2vec2-ctc"></a>
 

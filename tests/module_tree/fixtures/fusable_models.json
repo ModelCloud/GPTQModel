@@ -3525,6 +3525,10 @@
       "definition": "SeamlessM4Tv2QModel",
       "reason": "SeamlessM4T v2 keeps separate decoder projections for speech cross-attention."
     },
+    "speecht5": {
+      "definition": "SpeechT5QModel",
+      "reason": "Projection fusion has not been qualified for the SpeechT5 ASR cross-attention decoder."
+    },
     "speech_to_text": {
       "definition": "Speech2TextQModel",
       "reason": "Projection fusion has not been qualified for the Speech2Text cross-attention decoder."

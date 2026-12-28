@@ -3060,6 +3060,15 @@
       }
     }
   },
+  "speecht5": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "speech_to_text": {
     "default": {
       "layers": {
