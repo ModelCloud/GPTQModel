@@ -66,7 +66,7 @@ class BartLearnedPositionalEmbedding(nn.Embedding):
 
 class BartAttention(nn.Module):
     def __init__(self, embed_dim, num_heads, dropout=0.0, is_decoder=False, bias=True, is_causal=False,
-                 config=None, layer_idx=None):
+                 config=None, layer_idx=None, context_layer_norm_eps=None):
         super().__init__()
         self.embed_dim = embed_dim
         self.num_heads = num_heads
@@ -83,6 +83,9 @@ class BartAttention(nn.Module):
         self.v = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.q = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.out = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.context_layernorm = (
+            nn.Identity() if context_layer_norm_eps is None else nn.LayerNorm(embed_dim, eps=context_layer_norm_eps)
+        )
 
     def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, **kwargs):
         def split_heads(projected):
@@ -107,7 +110,8 @@ class BartAttention(nn.Module):
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   dropout=self.dropout if self.training else 0.0, **kwargs)
-        return self.out(context.reshape_as(hidden_states)), weights
+        context = self.context_layernorm(context.reshape_as(hidden_states))
+        return self.out(context), weights
 
 
 class BartEncoderLayer(GradientCheckpointingLayer):

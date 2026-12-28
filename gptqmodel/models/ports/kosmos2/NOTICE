@@ -1,0 +1,5 @@
+Kosmos-2 is independently implemented in GPT-QModel and reuses its native
+CLIP vision encoder and cache-capable attention.
+Reference behavior: Transformers 5.26.0 Kosmos2ForConditionalGeneration
+and Kosmos2Processor. Released tensor inventory and assets:
+  microsoft/kosmos-2-patch14-224 at e91cfbcb4ce051b6a55bfb5f96165a3bbf5eb82c (MIT).

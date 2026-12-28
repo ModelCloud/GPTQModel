@@ -374,6 +374,7 @@ from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
 from .definitions.fuyu import FuyuQModel  # noqa: E402
 from .definitions.git import GitQModel  # noqa: E402
 from .definitions.blip import BlipQModel  # noqa: E402
+from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
 from .definitions.hy_v4 import HYV4QModel  # noqa: E402
@@ -492,6 +493,7 @@ MODEL_MAP = {
     "fuyu": FuyuQModel,
     "git": GitQModel,
     "blip": BlipQModel,
+    "kosmos-2": Kosmos2QModel,
     "got_ocr2": GotOcr2QModel,
     "gpt-sw3": GPT2QModel,
     "gpt_neox_japanese": GPTNeoXJapaneseQModel,
