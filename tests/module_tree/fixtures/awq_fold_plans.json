@@ -246,6 +246,15 @@
       }
     }
   },
+  "florence2": {
+    "default": {
+      "layers": {
+        "model.language_model.decoder.layers": [
+          {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "kosmos-2.5": {
     "default": {
       "layers": {

@@ -27,6 +27,8 @@ def _entries(names):
 _FAMILIES = {
     "beam": "beam.Beam",
     "blip": "blip.configuration.Blip",
+    "florence2": "florence2.configuration.Florence2",
+    "florence_vision": "florence2.configuration.Florence2Vision",
     "blip-2": "blip2.configuration.Blip2",
     "blip_2_qformer": "blip2.configuration.Blip2QFormer",
     "blip_2_vision_model": "blip2.configuration.Blip2Vision",
@@ -305,6 +307,7 @@ _CONDITIONAL = _entries({
     "blip": "blip.modeling.BlipForConditionalGeneration",
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
     "kosmos-2.5": "kosmos25.modeling.Kosmos25ForConditionalGeneration",
+    "florence2": "florence2.modeling.Florence2ForConditionalGeneration",
     "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
     "instructblip": "instructblip.modeling.InstructBlipForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
@@ -353,6 +356,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25Processor",
     "blip": "blip.processing.BlipProcessor",
+    "florence2": "florence2.processing.Florence2Processor",
     "blip-2": "blip2.processing.Blip2Processor",
     "instructblip": "instructblip.processing.InstructBlipProcessor",
     "idefics2": "idefics2.processing.Idefics2Processor",
@@ -397,7 +401,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
-    "apertus1p5", "donut", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
+    "apertus1p5", "donut", "florence2", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "video_llava",
 )}
@@ -420,6 +424,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "kosmos-2": "native.clip.image_processing_clip.CLIPImageProcessor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",
     "blip": "blip.processing.BlipImageProcessor",
+    "florence2": "florence2.processing.Florence2ImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
     "instructblip": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",

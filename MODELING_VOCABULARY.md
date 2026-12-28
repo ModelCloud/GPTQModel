@@ -540,6 +540,7 @@ that knows the family's external field names.
 | `patches` | `edge`, `pooling_kernel`, `positions` |
 | `patch_embedding` | `embedding_dim`, `positions` |
 | `patch_grid` | `patch_edge`, `merge_edge`, `frames_per_patch`, `max_image_edge` |
+| `stage_widths`, `stage_heads`, `stage_groups` | Florence-2 DaViT channel width, spatial attention head count and channel attention group count per stage. |
 | `attention_window` | Window geometry used by vision or audio attention |
 | `audio_window`, `streaming_audio_window` | Audio chunk and streaming-cache window geometry |
 | `relative_position` | `buckets`, `max_distance` |
