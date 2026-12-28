@@ -24,6 +24,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BioGPT | `biogpt` |
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
+| [BLIP image captioning](#blip-image-captioning) | `blip` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -561,6 +562,29 @@ Use `return_format="transcription_only"` to remove the language prefix.
 For GPTQ or AWQ, use processor batches with representative speech and
 decoder prompts. GPT-QModel quantizes the Qwen3 decoder projections and
 keeps the audio tower in floating point.
+
+### BLIP image captioning
+
+Load either Salesforce captioning checkpoint with `GPTQModel.load`. The
+original Base release uses PyTorch ZIP weights. Set
+`auto_bin_to_safetensor=True` on its first load to convert and cache the
+safetensors through DataShoal. [Base checkpoint](https://huggingface.co/Salesforce/blip-image-captioning-base) · [Large checkpoint](https://huggingface.co/Salesforce/blip-image-captioning-large)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/blip-image-captioning-large", device="cuda:0")
+with Image.open("photo.jpg") as image:
+    inputs = model.processor(images=image, text="a photograph of", return_tensors="pt")
+ids = model.generate(**inputs.to("cuda:0"), max_new_tokens=24)
+caption = model.processor.batch_decode(ids, skip_special_tokens=True)[0]
+```
+
+Omit `text` for image-only captioning. For quantization, pass processor-prepared
+image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
+plain AWQ quantize the text decoder's attention and MLP projections. The
+image encoder and caption output head remain dense.
 
 ### PaliGemma and PaliGemma 2
 

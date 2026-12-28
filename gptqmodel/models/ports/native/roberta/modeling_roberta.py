@@ -70,7 +70,7 @@ class RobertaEmbeddings(nn.Module):
 
 
 class _ProjectedAttention(nn.Module):
-    def __init__(self, config, is_causal=False, layer_idx=None):
+    def __init__(self, config, is_causal=False, layer_idx=None, *, source_width=None):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
@@ -79,8 +79,10 @@ class _ProjectedAttention(nn.Module):
         self.is_causal = is_causal
         self.scaling = self.head_dim**-0.5
         self.attention_head_size = self.head_dim
-        for name in ("q", "k", "v"):
-            setattr(self, name, nn.Linear(config.hidden_size, config.hidden_size))
+        source_width = config.hidden_size if source_width is None else source_width
+        self.q = nn.Linear(config.hidden_size, config.hidden_size)
+        self.k = nn.Linear(source_width, config.hidden_size)
+        self.v = nn.Linear(source_width, config.hidden_size)
         self.dropout = nn.Dropout(config.attention_probs_dropout_prob)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, encoder_hidden_states=None, **kwargs):
@@ -146,10 +148,10 @@ class RobertaFFNOutput(RobertaOutput):
 
 
 class RobertaAttention(nn.Module):
-    def __init__(self, config, is_causal=False, layer_idx=None, is_cross_attention=False):
+    def __init__(self, config, is_causal=False, layer_idx=None, is_cross_attention=False, *, source_width=None):
         super().__init__()
         kind = RobertaCrossAttention if is_cross_attention else RobertaSelfAttention
-        self.self = kind(config, is_causal=is_causal, layer_idx=layer_idx)
+        self.self = kind(config, is_causal=is_causal, layer_idx=layer_idx, source_width=source_width)
         self.output = RobertaOutput(config, config.hidden_size)
 
     def forward(

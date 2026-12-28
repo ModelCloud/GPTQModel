@@ -96,6 +96,10 @@
       "definition": "BailingMoeQModel",
       "reason": "Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor."
     },
+    "blip": {
+      "definition": "BlipQModel",
+      "reason": "BLIP caption decoder self-attention and image-conditioned cross-attention projection fusion remain unqualified."
+    },
     "bloom": {
       "definition": "BloomQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
