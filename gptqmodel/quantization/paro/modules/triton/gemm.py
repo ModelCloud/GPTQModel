@@ -341,7 +341,17 @@ def paro_dequantize_triton(
     qzeros: torch.Tensor,
     block_size_x: int = 32,
     block_size_y: int = 32,
+    dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
+    """Reconstruct the dense AWQ weight, optionally in ``dtype``.
+
+    The kernel accumulates the affine decode in registers and casts once at
+    the store.  When the caller needs a narrower activation dtype than the
+    stored scales (for example FP32 scales with an FP16 activation), writing
+    the narrower dtype directly avoids materializing a full-width weight copy
+    before the cast.
+    """
+
     K = qweight.shape[0]
     N = scales.shape[1]
     group_size = qweight.shape[0] // qzeros.shape[0]
@@ -361,7 +371,7 @@ def paro_dequantize_triton(
         qweight.shape[0],
         qweight.shape[1] * 8,
         device=qweight.device,
-        dtype=scales.dtype,
+        dtype=scales.dtype if dtype is None else dtype,
     )
 
     y = qweight.shape[0]
