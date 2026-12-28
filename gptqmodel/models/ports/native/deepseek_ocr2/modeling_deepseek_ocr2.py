@@ -83,7 +83,8 @@ class DeepseekOcr2SamVisionEncoder(GotOcr2VisionEncoder):
     @merge_with_config_defaults
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, pixel_values, **kwargs):
-        return BaseModelOutput(last_hidden_state=self.proj(self.encode(pixel_values)))
+        record = kwargs.get("output_attentions", self.config.output_attentions)
+        return BaseModelOutput(last_hidden_state=self.proj(self.encode(pixel_values, output_attentions=record)))
 
 
 class DeepseekOcr2VisionEncoder(NativeModelBase):
