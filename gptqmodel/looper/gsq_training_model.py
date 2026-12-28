@@ -679,7 +679,7 @@ def quantize_llama_gsq_public(wrapper, *, calibration, tokenizer, backend, unsup
     # only dynamic override this path can honor: it changes widths alone, and
     # the staged exporter publishes the same assignment back as `dynamic`.
     layer_bits = dynamic_layer_bits(qcfg)
-    for name in ('rotation', 'adapter', 'gptaq', 'foem', 'mock_quantization',
+    for name in ('rotation', 'adapter', 'gptaq', 'foem', 'rescomp', 'mock_quantization',
                  'static_groups', 'adjacent_model', 'adaptive_clipping', 'lm_head', 'preprocessors',
                  'smoother', 'offload_to_disk'):
         if getattr(qcfg, name, None):
