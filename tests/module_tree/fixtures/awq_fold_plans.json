@@ -1932,16 +1932,7 @@
         ]
       }
     },
-    "qianfan_ocr": {
-    "default": {
-      "layers": {
-        "model.language_model.layers": [
-        {"layers": "0-31", "groups": []}
-        ]
-      }
-    }
-  },
-  "qwen2": {
+    "qwen2": {
       "spec": {"overrides": {"text_config": {"model_type": "qwen2"}}},
       "layers": {
         "model.layers": [
@@ -3019,6 +3010,15 @@
       "layers": {
         "model.language_model.layers": [
           {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
+  "qianfan_ocr": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-31", "groups": []}
         ]
       }
     }
