@@ -479,6 +479,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [SeamlessM4T v1 speech-to-text](docs/supported-models.md#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](docs/supported-models.md#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | [Wav2Vec2 and HuBERT CTC](docs/supported-models.md#wav2vec2-and-hubert-ctc) | `wav2vec2`, `hubert` |
+| [LASR CTC](docs/supported-models.md#lasr-ctc) | `lasr_ctc` |
 | [Wav2Vec2-BERT CTC](docs/supported-models.md#wav2vec2-bert-ctc) | `wav2vec2-bert` |
 | [Wav2Vec2-Conformer CTC](docs/supported-models.md#wav2vec2-conformer-ctc) | `wav2vec2-conformer` |
 | [Data2Vec Audio CTC](docs/supported-models.md#data2vec-audio-ctc) | `data2vec-audio` |

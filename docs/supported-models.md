@@ -148,6 +148,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| [LASR CTC](#lasr-ctc) | `lasr_ctc` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
@@ -1174,6 +1175,25 @@ GPTQ and plain AWQ pack six linears per acoustic encoder block. The
 waveform frontend, position convolution, and CTC head stay in floating
 point by default. Calibrate with one processed waveform per row.
 Processor calls also accept `text` to prepare labels for CTC loss.
+
+### LASR CTC
+
+LASR CTC accepts 16 kHz mono audio. The processor computes log-mel frames
+and uses Tokenicer for text. GPTQ and plain AWQ pack eight projections per
+encoder block. The convolutional subsampler, depthwise convolutions and CTC
+head retain their dense weights.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("samwell/medasr-ghana")
+inputs = model.processor(audio=waveform, sampling_rate=16000).to(model.device)
+ids = model.generate(**inputs)
+text = model.processor.batch_decode(ids, skip_special_tokens=True)
+```
+
+The public Ghana and Ghana v2 checkpoints both use safetensors.
+[Ghana](https://huggingface.co/samwell/medasr-ghana) · [Ghana v2](https://huggingface.co/samwell/medasr-ghana-v2)
 
 ### Wav2Vec2-BERT CTC
 

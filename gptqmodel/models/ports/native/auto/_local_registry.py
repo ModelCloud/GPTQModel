@@ -131,6 +131,8 @@ CONFIG = vendored.CONFIG | _entries({
     "hubert": "hubert.configuration.HubertConfig",
     "unispeech": "unispeech.configuration.UniSpeechConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
+    "lasr_ctc": "lasr.configuration.LasrCTCConfig",
+    "lasr_encoder": "lasr.configuration.LasrEncoderConfig",
     "wav2vec2-bert": "wav2vec2_bert.configuration.Wav2Vec2BertConfig",
     "wav2vec2-conformer": "wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
@@ -339,6 +341,7 @@ CTC = _entries({
     "hubert": "hubert.modeling.HubertForCTC",
     "unispeech": "unispeech.modeling.UniSpeechForCTC",
     "wav2vec2": "wav2vec2.modeling.Wav2Vec2ForCTC",
+    "lasr_ctc": "lasr.modeling.LasrForCTC",
     "wav2vec2-bert": "wav2vec2_bert.modeling.Wav2Vec2BertForCTC",
     "wav2vec2-conformer": "wav2vec2_conformer.modeling.Wav2Vec2ConformerForCTC",
     "wavlm": "wavlm.modeling.WavLMForCTC",
@@ -362,6 +365,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "hubert": "hubert.processing.HubertProcessor",
     "unispeech": "unispeech.processing.UniSpeechProcessor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2Processor",
+    "lasr_ctc": "lasr.processing.LasrProcessor",
     "wav2vec2-bert": "wav2vec2_bert.processing.Wav2Vec2BertProcessor",
     "wav2vec2-conformer": "wav2vec2_conformer.processing.Wav2Vec2ConformerProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructProcessor",
@@ -395,7 +399,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "donut", "granite_docling", "hy_v4_vl", "instructblip", "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct",
-    "kosmos-2", "kosmos-2.5", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "video_llava",
+    "kosmos-2", "kosmos-2.5", "lasr_ctc", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -442,6 +446,7 @@ FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "hubert": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "unispeech": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
+    "lasr_ctc": "lasr.processing.LasrFeatureExtractor",
     "wav2vec2-bert": "seamless_m4t.processing.SeamlessM4TFeatureExtractor",
     "wav2vec2-conformer": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wavlm": "wav2vec2.processing.Wav2Vec2FeatureExtractor",

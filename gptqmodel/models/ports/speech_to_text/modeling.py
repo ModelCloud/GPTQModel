@@ -59,11 +59,11 @@ class SpeechSubsampler(nn.Module):
 
 
 class Speech2TextMLP(nn.Module):
-    def __init__(self, config, activation_function=None, *, hidden_size=None):
+    def __init__(self, config, activation_function=None, *, hidden_size=None, bias=True):
         super().__init__()
         width = config.hidden_size if hidden_size is None else hidden_size
-        self.up = nn.Linear(width, config.intermediate_size)
-        self.down = nn.Linear(config.intermediate_size, width)
+        self.up = nn.Linear(width, config.intermediate_size, bias=bias)
+        self.down = nn.Linear(config.intermediate_size, width, bias=bias)
         self.activation = ACT2FN[config.activation_function if activation_function is None else activation_function]
         self.dropout = nn.Dropout(config.activation_dropout)
 

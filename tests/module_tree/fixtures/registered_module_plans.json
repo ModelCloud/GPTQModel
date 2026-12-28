@@ -205,6 +205,7 @@
     "kimi_k25": "KimiK25QModel",
     "kimi_vl": "KimiVLQModel",
     "klear": "KlearQModel",
+    "lasr_ctc": "LasrCTCQModel",
     "laguna": "LagunaQModel",
     "lfm2": "LFM2QModel",
     "lfm2_moe": "LFM2MoeQModel",
@@ -2029,6 +2030,23 @@
         ["mlp.shared_experts.down"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "LasrCTCQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["mlp_before_layernorm:!"],
+        ["mlp_before.up"],
+        ["mlp_before.down"],
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["conv_layernorm:!"],
+        ["conv.up_conv:!", "conv.depth_conv:!", "conv.batchnorm:!", "conv.down_conv:!"],
+        ["mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
       ]
     },
     "LagunaQModel/gptq": {

@@ -837,6 +837,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config": [
         "wav2vec2"
     ],
+    "gptqmodel.models.ports.lasr.configuration.LasrCTCConfig": [
+        "lasr_ctc"
+    ],
     "gptqmodel.models.ports.wav2vec2_bert.configuration.Wav2Vec2BertConfig": [
         "wav2vec2-bert"
     ],
