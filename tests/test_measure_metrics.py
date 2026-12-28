@@ -19,6 +19,7 @@ import pcre
 import pytest
 import torch
 import torch.nn.functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.measure.metrics as metrics_module
 from gptqmodel.measure import (
@@ -208,6 +209,59 @@ def test_kl_divergence_propagates_invalid_distributions():
     assert kl_divergence(masked, masked) == 0.0
 
 
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required"))],
+)
+def test_kl_divergence_near_identical_sweep_is_non_negative_and_accurate(device):
+    reference = torch.zeros(1, 1, 2, device=device)
+    for index in range(1, 201):
+        candidate = torch.tensor([[[index / 1_000_000, 0.0]]], device=device)
+        actual = kl_divergence(reference, candidate)
+        expected = math.log1p(2 * math.sinh(index / 4_000_000) ** 2)
+        assert actual >= 0.0, f"negative KL {actual} at index={index} on {device}"
+        assert actual == pytest.approx(expected, rel=1e-7)
+
+
+def test_kl_divergence_masked_reference_against_unmasked_candidate():
+    reference = torch.tensor([[[0.0, -float("inf")]]])
+    candidate = torch.tensor([[[0.0, 0.0]]])
+
+    assert kl_divergence(reference, candidate) == pytest.approx(math.log(2.0), rel=1e-12)
+
+
+def test_kl_divergence_keeps_infinite_divergence_when_fp64_reference_mass_underflows():
+    reference = torch.tensor([[[0.0, -1000.0]]])
+    candidate = torch.tensor([[[0.0, -float("inf")]]])
+
+    assert kl_divergence(reference, candidate) == math.inf
+
+
+@pytest.mark.parametrize(
+    "device",
+    [pytest.param("cpu"), pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="CUDA or ROCm required"
+    ))],
+)
+def test_kl_divergence_subnormal_tails_do_not_contribute_negative_terms(device):
+    reference = torch.tensor([[[0.0, -738.3933933933933]]], dtype=torch.float64, device=device)
+    candidate = torch.tensor([[[0.0, -738.3921933933933]]], dtype=torch.float64, device=device)
+
+    # The true tail term is positive and smaller than half of the least
+    # positive FP64 subnormal, so the correctly rounded result is zero.
+    assert kl_divergence(reference, candidate) == 0.0
+
+
+def test_kl_divergence_retains_finite_tail_contribution_after_probability_underflow():
+    reference = torch.tensor([[[0.0, -750.0]]], dtype=torch.float64)
+    candidate = torch.tensor([[[0.0, -1e100]]], dtype=torch.float64)
+
+    # The reference probability underflows, but the dominant KL term
+    # exp(-750) * 1e100 is representable after applying the log ratio.
+    expected = math.exp(-750.0 + math.log(1e100))
+    assert kl_divergence(reference, candidate) == pytest.approx(expected, rel=1e-12, abs=0)
+
+
 def test_kl_divergence_preserves_empty_vocabulary_reduction():
     logits = torch.empty(2, 3, 0)
 
@@ -215,11 +269,44 @@ def test_kl_divergence_preserves_empty_vocabulary_reduction():
     assert kl_divergence_sum(logits, logits) == (0.0, 6)
 
 
+def test_kl_divergence_tiles_strided_inputs_without_full_copy(monkeypatch):
+    reference = _logits(batch=2, sequence=6, vocab=16, seed=21)[:, :-1]
+    candidate = _logits(batch=2, sequence=6, vocab=16, seed=22)[:, :-1]
+    temperature = 1.25
+    ref_log = (reference.double() / temperature).log_softmax(dim=-1)
+    cand_log = (candidate.double() / temperature).log_softmax(dim=-1)
+    expected = (ref_log.exp() * (ref_log - cand_log)).sum().item()
+
+    class RecordAllocations(TorchDispatchMode):
+        def __init__(self):
+            self.copies = []
+            self.normalized_rows = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if func == torch.ops.aten.clone.default:
+                self.copies.append(result.numel())
+            elif func == torch.ops.aten._log_softmax.default:
+                self.normalized_rows.append(result.numel() // result.shape[-1])
+            return result
+
+    # A tile fits three FP64 rows including its vocabulary-sized work buffers.
+    monkeypatch.setattr(metrics_module, "_KL_TILE_BYTES", 3 * 16 * 8 * 12)
+    recorder = RecordAllocations()
+    with recorder:
+        total, count = kl_divergence_sum(reference, candidate, temperature=temperature)
+
+    assert count == 10
+    assert total == pytest.approx(expected, rel=1e-12)
+    assert max(recorder.copies, default=0) <= 3 * 16
+    assert recorder.normalized_rows == [3, 3, 2, 2, 3, 3, 2, 2]
+
+
 def test_kl_divergence_does_not_save_tiles_for_backward(monkeypatch):
     reference = _logits(seed=21).requires_grad_()
     candidate = _logits(seed=22).requires_grad_()
     expected = kl_divergence_sum(reference.detach(), candidate.detach())
-    monkeypatch.setattr(metrics_module, "_KL_FP32_TILE_BYTES", 1536)
+    monkeypatch.setattr(metrics_module, "_KL_TILE_BYTES", 1536)
 
     saved = []
 
@@ -245,7 +332,7 @@ def test_kl_divergence_tiles_are_bounded(monkeypatch):
         calls.append(tuple(input.shape))
         return real_log_softmax(input, dim=dim)
 
-    monkeypatch.setattr(metrics_module, "_KL_FP32_TILE_BYTES", 1536, raising=False)
+    monkeypatch.setattr(metrics_module, "_KL_TILE_BYTES", 3 * 16 * 8 * 12)
     monkeypatch.setattr(metrics_module, "F", SimpleNamespace(log_softmax=spy))
 
     total, count = kl_divergence_sum(reference, candidate)
@@ -270,7 +357,7 @@ def test_kl_divergence_tiles_match_direct_fp64_oracle(monkeypatch):
     candidate_fp64 = F.log_softmax(candidate.double(), dim=-1)
     expected = (reference_fp64.exp() * (reference_fp64 - candidate_fp64)).sum(dim=-1)
 
-    monkeypatch.setattr(metrics_module, "_KL_FP32_TILE_BYTES", 1536, raising=False)
+    monkeypatch.setattr(metrics_module, "_KL_TILE_BYTES", 3 * 16 * 8 * 12)
     actual = metrics_module._kl_per_position(reference, candidate, temperature=1.0)
 
     assert actual == pytest.approx(expected, rel=1e-5, abs=1e-6)
