@@ -394,6 +394,7 @@ from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E40
 from .definitions.moshi import MoshiQModel  # noqa: E402
 from .definitions.moonshine import MoonshineQModel  # noqa: E402
 from .definitions.moonshine_streaming import MoonshineStreamingQModel  # noqa: E402
+from .definitions.canary import CanaryQModel  # noqa: E402
 from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
 from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
 from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
@@ -534,6 +535,7 @@ MODEL_MAP = {
     "moonshine": MoonshineQModel,
     "moonshine_streaming": MoonshineStreamingQModel,
     "speech_to_text": Speech2TextQModel,
+    "canary": CanaryQModel,
     "seamless_m4t": SeamlessM4TQModel,
     "seamless_m4t_v2": SeamlessM4Tv2QModel,
     "data2vec-audio": Data2VecAudioCTCQModel,

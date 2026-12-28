@@ -335,6 +335,15 @@
       }
     }
   },
+  "canary": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-7", "groups": []}
+        ]
+      }
+    }
+  },
   "chatglm": {
     "default": {
       "layers": {
