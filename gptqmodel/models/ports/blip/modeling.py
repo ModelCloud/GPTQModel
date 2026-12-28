@@ -27,9 +27,10 @@ from ..runtime import (
     ModelOutput,
     can_return_tuple,
     capture_outputs,
-    create_bidirectional_mask,
+    create_bidirectional_padding_mask,
     create_causal_mask,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
 from .configuration import BlipConfig, BlipTextConfig, BlipVisionConfig
@@ -111,6 +112,7 @@ class BlipVisionModel(TypedModelBase):
     @merge_with_config_defaults
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, pixel_values, interpolate_pos_encoding=False, **kwargs):
+        kwargs["is_causal"] = False
         patches = self.embeddings(pixel_values, interpolate_pos_encoding)
         hidden_states = self.final_layernorm(self.encoder(patches, **kwargs).last_hidden_state)
         return BaseModelOutputWithPooling(
@@ -129,29 +131,42 @@ class BlipTextEmbeddings(CLIPTextEmbeddings):
         return self.dropout(self.LayerNorm(super().forward(input_ids, position_ids, inputs_embeds)))
 
 
-class BlipTextLayer(GradientCheckpointingLayer):
-    def __init__(self, config, layer_idx):
+class BlipMultimodalLayer(GradientCheckpointingLayer):
+    """Attention and feed-forward weights shared by caption and query blocks."""
+
+    def __init__(self, config, *, is_causal, cross_attention, layer_idx=None):
         super().__init__()
-        self.self_attn = RobertaAttention(config, is_causal=True, layer_idx=layer_idx)
-        self.cross_attn = RobertaAttention(
-            config, layer_idx=layer_idx, is_cross_attention=True, source_width=config.encoder_hidden_size,
-        )
+        self.self_attn = RobertaAttention(config, is_causal=is_causal, layer_idx=layer_idx)
+        self.cross_attn = None
+        if cross_attention:
+            self.cross_attn = RobertaAttention(
+                config, layer_idx=layer_idx, is_cross_attention=True, source_width=config.encoder_hidden_size,
+            )
         self.mlp = TwoProjectionMLP(config.hidden_size, config.intermediate_size, bias=True, linear=nn.Linear)
         self.mlp.act_fn = ACT2FN[config.hidden_act]
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+
+    def _update_queries(self, hidden_states, image_states, image_attention_mask, **kwargs):
+        if self.cross_attn is not None and image_states is not None:
+            # Text decoder causality does not apply to image keys.
+            kwargs["is_causal"] = False
+            hidden_states = self.cross_attn(
+                hidden_states, encoder_hidden_states=image_states, encoder_attention_mask=image_attention_mask, **kwargs,
+            )
+        return self.final_layernorm(hidden_states + self.dropout(self.mlp(hidden_states)))
+
+
+class BlipTextLayer(BlipMultimodalLayer):
+    def __init__(self, config, layer_idx):
+        super().__init__(config, is_causal=True, cross_attention=True, layer_idx=layer_idx)
 
     def forward(
         self, hidden_states, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
         cache=None, **kwargs,
     ):
         hidden_states = self.self_attn(hidden_states, attention_mask=attention_mask, cache=cache, **kwargs)
-        if encoder_hidden_states is not None:
-            hidden_states = self.cross_attn(
-                hidden_states, encoder_hidden_states=encoder_hidden_states, encoder_attention_mask=encoder_attention_mask,
-                cache=cache, **kwargs,
-            )
-        return self.final_layernorm(hidden_states + self.dropout(self.mlp(hidden_states)))
+        return self._update_queries(hidden_states, encoder_hidden_states, encoder_attention_mask, cache=cache, **kwargs)
 
 
 class BlipTextDecoder(TypedModelBase, GenerationMixin):
@@ -194,7 +209,7 @@ class BlipTextDecoder(TypedModelBase, GenerationMixin):
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None, inputs_embeds=None,
         encoder_hidden_states=None, encoder_attention_mask=None, labels=None, cache=None,
-        use_cache=None, logits_to_keep=0, **kwargs,
+        use_cache=None, logits_to_keep=0, shift_labels=None, reduction="mean", **kwargs,
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply one BLIP text representation")
@@ -211,7 +226,7 @@ class BlipTextDecoder(TypedModelBase, GenerationMixin):
         hidden_states = self.embeddings(input_ids, position_ids, inputs_embeds)
         mask = create_causal_mask(self.config, hidden_states, attention_mask, cache, position_ids)
         if encoder_attention_mask is not None:
-            encoder_attention_mask = create_bidirectional_mask(
+            encoder_attention_mask = create_bidirectional_padding_mask(
                 self.config, hidden_states, encoder_attention_mask, encoder_hidden_states=encoder_hidden_states,
             )
         for layer in self.layers:
@@ -219,13 +234,21 @@ class BlipTextDecoder(TypedModelBase, GenerationMixin):
                 hidden_states, attention_mask=mask, encoder_hidden_states=encoder_hidden_states,
                 encoder_attention_mask=encoder_attention_mask, cache=cache, **kwargs,
             )
-        selection = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        logits = self.lm_head(self.prediction_transform(hidden_states[:, selection]))
+        selected = slice_logits_to_keep(hidden_states, logits_to_keep)
+        logits = self.lm_head(self.prediction_transform(selected))
         loss = None
         if labels is not None:
-            shifted_labels = labels[:, 1:].reshape(-1).to(logits.device)
-            loss = F.cross_entropy(logits[:, :-1].reshape(-1, self.config.vocab), shifted_labels,
-                                   label_smoothing=self.config.label_smoothing)
+            # A caller can align targets before sharding or selecting positions.
+            if shift_labels is None:
+                scores, targets = logits[:, :-1], labels[:, 1:]
+            else:
+                scores, targets = logits, shift_labels
+            loss = F.cross_entropy(
+                scores.reshape(-1, self.config.vocab), targets.reshape(-1).to(logits.device),
+                reduction=reduction, label_smoothing=self.config.label_smoothing,
+            )
+            if reduction == "none":
+                loss = loss.view(logits.size(0), -1).sum(1)
         return CausalLMOutputWithCrossAttentions(loss=loss, logits=logits, cache=cache)
 
 

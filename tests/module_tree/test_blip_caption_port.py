@@ -168,3 +168,74 @@ def test_quantized_caption_round_trip_with_checkpoint_aliases(checkpoint, tmp_pa
         tokens = packed.generate(**rows[0], max_new_tokens=3, num_beams=2)
     assert torch.isfinite(logits).all()
     assert tokens.shape[0] == 1
+
+
+@pytest.mark.parametrize("reduction", ["mean", "none", "sum"])
+def test_caption_targets_and_reduction_match_shifted_cross_entropy(reduction):
+    options = tiny_config()
+    options["text_config"]["label_smoothing"] = 0.15
+    decoder = BlipForConditionalGeneration(BlipConfig(**options)).eval().text_decoder
+    tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 3, 0]])
+    targets = torch.tensor([[11, 13, 3, 42], [19, 3, -100, -100]])
+    result = decoder(tokens, labels=tokens, shift_labels=targets, reduction=reduction)
+    expected = torch.nn.functional.cross_entropy(
+        result.logits.transpose(1, 2), targets, label_smoothing=0.15, reduction=reduction,
+    )
+    if reduction == "none":
+        expected = expected.sum(1)
+    torch.testing.assert_close(result.loss, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(result.loss.sum(), result.logits)[0],
+        torch.autograd.grad(expected.sum(), result.logits)[0],
+    )
+
+
+@torch.no_grad()
+def test_caption_selection_keeps_positions_within_each_prompt():
+    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config())).eval().text_decoder
+    tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 3, 0]])
+    full = decoder(tokens).logits
+    columns = torch.tensor([[1, 2], [2, 0]])
+    expected = torch.stack([full[i, row] for i, row in enumerate(columns)])
+    actual = decoder(tokens, logits_to_keep=columns).logits
+    torch.testing.assert_close(actual, expected)
+    valid = tokens.ne(0)
+    torch.testing.assert_close(decoder(tokens, logits_to_keep=valid).logits, full[valid])
+    targets = torch.tensor([[13, 3], [-100, 19]])
+    scored = decoder(tokens, labels=tokens, shift_labels=targets, logits_to_keep=columns)
+    torch.testing.assert_close(scored.loss, torch.nn.functional.cross_entropy(expected.transpose(1, 2), targets))
+
+
+@torch.no_grad()
+def test_caption_cross_attention_retains_all_image_keys_with_causal_decoder():
+    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config(attn_implementation="sdpa"))).eval().text_decoder
+    tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 7, 3]])
+    features = torch.randn(2, 8, 48)
+    full = decoder(tokens, encoder_hidden_states=features, use_cache=False)
+    causal = decoder(tokens, encoder_hidden_states=features, use_cache=False, is_causal=True)
+    torch.testing.assert_close(causal.logits, full.logits)
+    changed = tokens.clone()
+    changed[:, -1] = 9
+    prefix = decoder(changed, encoder_hidden_states=features, use_cache=False, is_causal=True)
+    torch.testing.assert_close(prefix.logits[:, :-1], full.logits[:, :-1])
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@torch.no_grad()
+def test_caption_cross_padding_shares_one_row_and_ignores_padded_features(backend):
+    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config(attn_implementation=backend))).eval().text_decoder
+    tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 7, 3]])
+    features = torch.randn(2, 8, 48)
+    valid = torch.arange(8)[None] < torch.tensor([[5], [7]])
+    shapes = []
+    hook = decoder.layers[0].cross_attn.self.register_forward_pre_hook(
+        lambda module, args, kwargs: shapes.append(kwargs["attention_mask"].shape), with_kwargs=True,
+    )
+    try:
+        padded = decoder(tokens, encoder_hidden_states=features, encoder_attention_mask=valid).logits
+    finally:
+        hook.remove()
+    assert shapes == [(2, 1, 1, 8)]
+    for row, length in enumerate((5, 7)):
+        trimmed = decoder(tokens[row:row + 1], encoder_hidden_states=features[row:row + 1, :length]).logits
+        torch.testing.assert_close(padded[row], trimmed[0])
