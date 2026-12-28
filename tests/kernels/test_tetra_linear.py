@@ -9,12 +9,16 @@ the forward-dtype contract, the FP32 bias epilogue, the checkpoint buffer
 set, and the absence of a persistent decoded cache.
 """
 
+import math
+import weakref
+
 import pytest
 import torch
 import torch.nn as nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.models._const import DEVICE
-from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear
+from gptqmodel.nn_modules.qlinear.tetra_torch import TetraLinear, _wht
 from gptqmodel.quantization.config import METHOD, TetraConfig
 from gptqmodel.quantization.tetra import Tetra, TetraQuantResult
 from gptqmodel.utils.backend import BACKEND
@@ -425,3 +429,127 @@ def test_validate_rejects_an_oversized_odd_rotation_factor():
     module = TetraLinear(bits=2, in_features=255, out_features=2, bias=False)
     assert module.rotation_k == 255
     assert module.rotation_small.shape == (255, 255)
+
+
+def _iter_tensors(value):
+    if torch.is_tensor(value):
+        yield value
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_tensors(item)
+
+
+class _LiveStorageBytes(TorchDispatchMode):
+    def __init__(self):
+        self.storages = {}
+        self.peak = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        output = func(*args, **(kwargs or {}))
+        for tensor in _iter_tensors(output):
+            try:
+                storage = tensor.untyped_storage()
+            except (AttributeError, RuntimeError):
+                continue
+            key = (storage.data_ptr(), storage.nbytes())
+            self.storages.setdefault(key, []).append(weakref.ref(tensor))
+        for key, refs in list(self.storages.items()):
+            alive = [ref for ref in refs if ref() is not None]
+            if alive:
+                self.storages[key] = alive
+            else:
+                del self.storages[key]
+        self.peak = max(self.peak, sum(size for _, size in self.storages))
+        return output
+
+
+def _dense_hadamard(dim):
+    matrix = torch.ones(1, 1, dtype=torch.float64)
+    while matrix.shape[0] < dim:
+        matrix = torch.cat(
+            (
+                torch.cat((matrix, matrix), dim=1),
+                torch.cat((matrix, -matrix), dim=1),
+            ),
+            dim=0,
+        )
+    return matrix
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
+def test_wht_matches_dense_oracle_and_keeps_input(dtype):
+    generator = torch.Generator().manual_seed(41)
+    for dim in (1, 2, 4, 8, 16, 128):
+        x = torch.randn(2, 3, dim, generator=generator, dtype=dtype)
+        expected = (x.double() @ _dense_hadamard(dim).t()) / math.sqrt(dim)
+        original = x.clone()
+        actual = _wht(x)
+        torch.testing.assert_close(actual.double(), expected, rtol=1e-5, atol=1e-5)
+        assert torch.equal(x, original)
+
+    strided = torch.randn(4, 32, generator=generator, dtype=dtype)[:, ::2]
+    expected = (strided.double() @ _dense_hadamard(16).t()) / math.sqrt(16)
+    original = strided.clone()
+    torch.testing.assert_close(_wht(strided).double(), expected, rtol=1e-5, atol=1e-5)
+    assert torch.equal(strided, original)
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float64))
+def test_wht_inplace_matches_oracle(dtype):
+    generator = torch.Generator().manual_seed(43)
+    for dim in (1, 2, 4, 8, 16, 128):
+        x = torch.randn(2, 3, dim, generator=generator, dtype=dtype)
+        expected = (x.double() @ _dense_hadamard(dim).t()) / math.sqrt(dim)
+        owned = x.clone()
+        actual = _wht(owned, inplace=True)
+        torch.testing.assert_close(actual.double(), expected, rtol=1e-5, atol=1e-5)
+
+    strided = torch.randn(4, 32, generator=generator, dtype=dtype)[:, ::2]
+    expected = (strided.double() @ _dense_hadamard(16).t()) / math.sqrt(16)
+    original = strided.clone()
+    torch.testing.assert_close(_wht(strided, inplace=True).double(), expected, rtol=1e-5, atol=1e-5)
+    assert torch.equal(strided, original)
+
+
+def test_wht_keeps_the_autograd_path():
+    x = torch.randn(2, 16, requires_grad=True)
+    original = x.detach().clone()
+    y = _wht(x, inplace=True)
+    assert y.requires_grad
+    assert torch.equal(x.detach(), original)
+    y.sum().backward()
+    assert x.grad is not None and torch.isfinite(x.grad).all()
+    assert torch.equal(x.detach(), original)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_forward_wht_scratch_is_bounded(device):
+    torch.manual_seed(7)
+    in_features, out_features, rows = 1024, 8, 128
+    module = TetraLinear(
+        bits=2,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        register_buffers=True,
+        backend=BACKEND.TETRA_TORCH,
+    ).to(torch.device(device))
+    with torch.no_grad():
+        module.codes.random_(0, 256)
+        module.row_scales.fill_(0.5)
+        module.gain_centroids.fill_(1.0)
+        module.rotation_signs.copy_(
+            torch.where(torch.rand(in_features, device=device) > 0.5, 1.0, -1.0)
+        )
+        module.rotation_small.copy_(torch.eye(module.rotation_k, device=device))
+    x = torch.randn(rows, in_features, device=device)
+    tracker = _LiveStorageBytes()
+    with torch.no_grad(), tracker:
+        out = module(x)
+    assert out.shape == (rows, out_features)
+    assert torch.isfinite(out).all()
+    activation_bytes = x.numel() * x.element_size()
+    # The previous butterfly materialized a sum, difference and stacked output
+    # per stage (4x activation bytes live with the input). Two ping-pong
+    # buffers with the input reused as scratch stay below 3x.
+    assert tracker.peak <= 3 * activation_bytes
