@@ -250,8 +250,8 @@ def test_cache_chunks_causality_padding_and_greedy_beam(layout, dtype, implement
         expected = model(tokens, use_cache=False).logits
         cache = None
         for start, end in [(0, 1), (1, 5), (5, 6)]:
-            actual = model(tokens[:, start:end], past_key_values=cache)
-            cache = actual.past_key_values
+            actual = model(tokens[:, start:end], cache=cache)
+            cache = actual.cache
             assert cache.get_seq_length() == end
             torch.testing.assert_close(actual.logits, expected[:, start:end], atol=tol, rtol=tol)
             for layer_idx, is_linear in enumerate(cache.is_linear):
@@ -320,23 +320,23 @@ def _cache_tensors(cache):
 
 
 def test_invalid_mask_and_foreign_cache_fail_before_mutation_then_retry():
-    from transformers.cache_utils import DynamicCache
+    from gptqmodel.models.ports.runtime import DynamicCache
 
     model = _model()
     ids = torch.tensor([[1, 7, 5]])
     with torch.no_grad():
-        cache = model(ids[:, :2]).past_key_values
+        cache = model(ids[:, :2]).cache
         before = copy.deepcopy(cache)
         with pytest.raises(ValueError, match="complete cached key sequence"):
-            model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(1, 1))
+            model(ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 1))
         assert cache.get_seq_length() == 2
         for a, b in zip(_cache_tensors(cache), _cache_tensors(before), strict=True):
             assert torch.equal(a, b)
         with pytest.raises(TypeError, match="hybrid"):
-            model(ids, past_key_values=DynamicCache())
-        readonly = model(ids[:, 2:], past_key_values=cache, use_cache=False)
+            model(ids, cache=DynamicCache())
+        readonly = model(ids[:, 2:], cache=cache, use_cache=False)
         assert cache.get_seq_length() == 2
-        retried = model(ids[:, 2:], past_key_values=cache)
+        retried = model(ids[:, 2:], cache=cache)
         torch.testing.assert_close(retried.logits, readonly.logits)
         torch.testing.assert_close(retried.logits, model(ids).logits[:, 2:], atol=3e-6, rtol=1e-5)
 
@@ -348,20 +348,21 @@ def test_kernel_one_recurrent_only_layout_has_empty_conv_history():
     ids = torch.tensor([[1, 7, 5]])
     with torch.no_grad():
         prefix = model(ids[:, :1])
-        assert prefix.past_key_values.get_conv_state(0).shape[-1] == 0
-        actual = model(ids[:, 1:], past_key_values=prefix.past_key_values)
+        assert prefix.cache.get_conv_state(0).shape[-1] == 0
+        actual = model(ids[:, 1:], cache=prefix.cache)
         torch.testing.assert_close(actual.logits, model(ids).logits[:, 1:], atol=3e-6, rtol=1e-5)
 
 
 def _write_tokenizer(path):
     from tokenizers import Tokenizer, models, pre_tokenizers
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     backend = Tokenizer(
         models.WordLevel({"<pad>": 0, "<unk>": 1, **{f"t{i}": i for i in range(2, 64)}}, unk_token="<unk>")
     )
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", unk_token="<unk>").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=backend, pad_token="<pad>", unk_token="<unk>").save(path)
 
 
 def _hostile(path):
@@ -713,9 +714,9 @@ def test_cache_reorder_and_reset_are_equivalent_to_fresh_sequences(layout):
     ids = torch.tensor([[1, 7, 3], [2, 9, 4]])
     indices = torch.tensor([1, 1, 0])
     with torch.no_grad():
-        cache = model(ids[:, :2]).past_key_values
+        cache = model(ids[:, :2]).cache
         cache.reorder_cache(indices)
-        actual = model(ids[indices, 2:], past_key_values=cache)
+        actual = model(ids[indices, 2:], cache=cache)
         expected = model(ids[indices])
         torch.testing.assert_close(actual.logits, expected.logits[:, 2:], atol=3e-6, rtol=1e-5)
         cache.reset()
@@ -726,7 +727,7 @@ def test_cache_reorder_and_reset_are_equivalent_to_fresh_sequences(layout):
                 assert cache.get_conv_state(layer_idx) is None and cache.get_recurrent_state(layer_idx) is None
             else:
                 assert layer.get_seq_length() == 0
-        torch.testing.assert_close(model(ids, past_key_values=cache).logits, model(ids).logits)
+        torch.testing.assert_close(model(ids, cache=cache).logits, model(ids).logits)
 
 
 def test_optional_outputs_embeddings_loss_and_selected_logits():
@@ -745,7 +746,7 @@ def test_optional_outputs_embeddings_loss_and_selected_logits():
 
 
 def test_saved_generation_sampling_presence_and_multiple_eos_policies(tmp_path):
-    from transformers import GenerationConfig
+    from gptqmodel.models.ports.runtime import GenerationConfig
 
     model = _model()
     ids = torch.tensor([[1, 7, 5]])
@@ -847,7 +848,7 @@ def test_cache_is_native_cache_and_incremental_greedy_matches_full_forward(layou
     ids = torch.tensor([[1, 7, 5, 9]])
     with torch.no_grad():
         out = model(ids, output_hidden_states=True)
-        cache = out.past_key_values
+        cache = out.cache
         assert isinstance(cache, Raon1MiniDynamicCache) and isinstance(cache, Cache)
         assert cache.get_seq_length() == ids.shape[1]
         assert not hasattr(cache, "_seen_tokens")

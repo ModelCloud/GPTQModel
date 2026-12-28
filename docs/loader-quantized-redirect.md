@@ -145,13 +145,18 @@ EXAONE, EXAONE 4, GRIN-MoE, Hymba, Inkling, Inkling2 Loop, Instella, InternLM, I
 Intern-S1, Intern-S2 Preview, K2 Horizon, Klear, LLaDA2, LLaVA-Qwen2, LocateAnything,
 LongLLaMA, MAGE-VL, MiMo, MiMo V2, MiniCPM, MiniCPM-SALA, MiniCPM-V,
 MobileLLM, MOSS, Nanbeige, Nemotron-H, Nemotron-H Puzzle,
-OpenVLA, Ouro, Ovis, PanGu-Alpha, Qwen, Ricursive, Solar Open2, Spark 2.5, TeleChat2,
+OpenVLA, Ouro, Ovis, PanGu-Alpha, Qwen, Raon1 Mini, Ricursive, Solar Open2, Spark 2.5, TeleChat2,
 Xing 4.0, XVERSE and ZDTaichu5. For original Qwen, reuse the returned `QWenCache`
 so the rotary scaling factors stay with their corresponding keys and values.
 
 Pass `cache=output.cache` and only the new tokens on the next forward call.
 If you supply an attention mask, cover both the cached prefix and the new
 tokens. Count expanded image tokens when sizing a multimodal mask.
+
+Nemotron Labs Diffusion reads the prefix during denoising. Use
+`cache=output.cache` with `use_cache=True` on the pass that commits
+the completed block. Raon1 Mini returns a hybrid cache that also holds
+convolution and recurrent state. Reuse it across chunks of the same request.
 
 ## Generation settings during checkpoint loading
 
