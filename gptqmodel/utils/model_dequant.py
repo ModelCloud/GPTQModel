@@ -28,11 +28,13 @@ from .._quant_methods import SINQ_EXPORT_QUANT_METHOD
 from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
 from ..quantization.config import (
     FORMAT,
+    META_FIELD_EMBEDDING_MODULES,
     METHOD,
     QUANT_CONFIG_FILENAME_COMPAT,
     MacaqConfig,
     QuantizeConfig,
     dynamic_get,
+    dynamic_matching_pattern,
     quant_bits_width,
 )
 from ..quantization.dtype import (
@@ -125,7 +127,7 @@ def write_json(path: Path, payload: dict) -> None:
 _RESUME_MANIFEST_VERSION = 2
 # Bump when published keys or tensor layouts change so resume=True rebuilds
 # shards from older exports (#8125, #8135, #8137, #8148, #10430, #10477).
-_DENSE_EXPORT_KEY_VOCABULARY = "published_v5"
+_DENSE_EXPORT_KEY_VOCABULARY = "published_v7"
 
 
 def _canonical_decode_config(value: Any, *, preserve_mapping_order: bool = False) -> Any:
@@ -260,12 +262,9 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
         )
         return set()
     if payload.get("export_key_vocabulary") != identity.get("export_key_vocabulary"):
-        # Shards written before the published-key vocabulary existed carry
-        # canonical runtime names. Reusing them would mix two spellings in one
-        # export, so rebuild instead.
         LOG.warning(
-            "Resume manifest at `%s` was written with a different checkpoint key "
-            "vocabulary; rebuilding the export.",
+            "Resume manifest at `%s` was written with a different checkpoint layout; "
+            "rebuilding the export.",
             output_path / _RESUME_MANIFEST_NAME,
         )
         return set()
@@ -2763,6 +2762,8 @@ def convert_gptq_file(
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
     sinq: bool = False,
     transpose_weight: Callable[[str], bool] | None = None,
+    embedding_prefix: Callable[[str], bool] | None = None,
+    embedding_key_for_load: Callable[[str], str] | None = None,
     fold_online_rotation: Callable[[str, torch.Tensor], torch.Tensor] | None = None,
 ) -> Dict[str, torch.Tensor]:
     def _sinq_codebook_name() -> str:
@@ -2826,7 +2827,24 @@ def convert_gptq_file(
         scales = buf["scales"]
         g_idx = buf["g_idx"].to(torch.long)
 
-        bits = _gptq_module_int(config, prefix, "bits", quant_bits_width(config.get("bits", 4)))
+        name = f"{prefix}.weight"
+        is_embedding = embedding_prefix is not None and embedding_prefix(prefix)
+        default_bits = quant_bits_width(config.get("bits", 4))
+        bits_prefix = prefix
+        dynamic = config.get("dynamic")
+        if is_embedding and dynamic:
+            from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+            runtime_key = embedding_key_for_load(name) if embedding_key_for_load is not None else name
+            canonical_prefix = canonicalize_checkpoint_leaf(runtime_key).removesuffix(".weight")
+            # Both names identify one table. A later catch-all matching the
+            # published name must not override an earlier runtime rule.
+            matches = {
+                dynamic_matching_pattern(dynamic, alias): alias
+                for alias in (prefix, canonical_prefix)
+            }
+            bits_prefix = next((matches[rule] for rule in dynamic if rule in matches), prefix)
+        bits = _gptq_module_int(config, bits_prefix, "bits", default_bits)
         format_value = str(
             config.get("checkpoint_format") or config.get("format") or ""
         ).strip().lower()
@@ -2837,7 +2855,7 @@ def convert_gptq_file(
             qzeros = _correct_gptq_v1_qzeros(qzeros, bits, planar=planar)
         weight_int = unpack_rows(qweight, bits, planar=planar)
         zeros = unpack_cols(qzeros, bits, planar=planar)
-        if sinq:
+        if sinq or is_embedding:
             # Group indices and affine scales describe the logical dimensions.
             # Unpacking the last word can expose padding on both matrix axes.
             weight_int = weight_int[:g_idx.numel()]
@@ -2888,8 +2906,11 @@ def convert_gptq_file(
                     )
         if fold_online_rotation is not None:
             weight = fold_online_rotation(prefix, weight)
-        name = f"{prefix}.weight"
-        tensors[name] = _finalize_decoded_weight(name, weight.t(), target_dtype, transpose_weight)
+        if is_embedding:
+            # Embeddings publish the decoded ``[vocab, hidden]`` rows directly.
+            tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, None)
+        else:
+            tensors[name] = _finalize_decoded_weight(name, weight.t(), target_dtype, transpose_weight)
         LOG.debug(
             "Dequantized GPTQ module '%s' with %d-bit groups to dtype %s",
             prefix,
@@ -3277,6 +3298,96 @@ def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str]
     return lambda name: bool(hook(name))
 
 
+_EMBEDDING_MODULE_LEAVES = (
+    "embed_tokens",
+    "wte",
+    "word_embeddings",
+    "word_embedding",
+    "tok_embeddings",
+    "embed_in",
+    "token_embedding",
+    "token_embeddings",
+    "tok_embedding",
+    "embedding",
+    "embeddings",
+    "embedding_tokens",
+)
+
+
+def _declared_gptq_embedding_prefixes(quant_cfg: dict) -> set[str] | None:
+    meta = quant_cfg.get("meta")
+    if not isinstance(meta, dict) or META_FIELD_EMBEDDING_MODULES not in meta:
+        return None
+    value = meta[META_FIELD_EMBEDDING_MODULES]
+    if not isinstance(value, (list, tuple)) or not all(
+        isinstance(item, str) and item.strip() for item in value
+    ):
+        raise ValueError(
+            f"quantization_config.meta.{META_FIELD_EMBEDDING_MODULES} "
+            "must be a list of non-empty module prefixes"
+        )
+    return {item.strip() for item in value}
+
+
+def _gptq_embedding_model_definition(config: Dict[str, Any]):
+    model_type = config.get("model_type")
+    if not model_type:
+        return None
+    try:
+        from ..models.auto import MODEL_MAP_CASEFOLD
+
+        return MODEL_MAP_CASEFOLD.get(str(model_type).lower())
+    except Exception:
+        return None
+
+
+def _resolve_legacy_dense_export_embedding_fn(
+    qmodel_cls: type | None, export_key: Callable[[str], str],
+) -> Callable[[str], bool]:
+    """Match token tables from checkpoints written before embedding metadata."""
+
+    layer_paths: list[str] = []
+    if qmodel_cls is not None:
+        extract = getattr(qmodel_cls, "extract_layers_node", None)
+        if callable(extract):
+            try:
+                paths = extract()
+            except Exception:
+                paths = ()
+            if isinstance(paths, str):
+                paths = [paths]
+            layer_paths = [str(path) for path in (paths or ()) if str(path)]
+
+    ancestors = {""}
+    for path in layer_paths:
+        parts = path.split(".")
+        for end in range(len(parts) - 1, -1, -1):
+            ancestors.add(".".join(parts[:end]))
+
+    # Some token tables live inside an embedding container or a sibling
+    # encoder, rather than directly beside the decoder layer stack.
+    relatives = {*_EMBEDDING_MODULE_LEAVES, "shared"}
+    relatives.update(
+        f"{container}.{leaf}"
+        for container in ("embedding", "embeddings", "encoder", "local_encoder")
+        for leaf in _EMBEDDING_MODULE_LEAVES
+    )
+    candidates = {
+        f"{ancestor}.{relative}" if ancestor else relative
+        for ancestor in ancestors
+        for relative in relatives
+    }
+    published = {export_key(f"{prefix}.weight").removesuffix(".weight") for prefix in candidates}
+    candidates.update(published)
+
+    def _is_embedding(prefix: str) -> bool:
+        if prefix in candidates:
+            return True
+        return not layer_paths and prefix.rsplit(".", 1)[-1] in _EMBEDDING_MODULE_LEAVES
+
+    return _is_embedding
+
+
 def _collect_source_file_keys(
     model_path: Path, files: Sequence[str], export_key_fn: Callable[[str], str]
 ) -> Dict[str, set[str]]:
@@ -3555,6 +3666,9 @@ def dequantize_model(
             "GPTQModel, or export a format that has a dense decoder (GPTQ, AWQ, "
             "FP8, NVFP4/MXFP4, MACaQ, BitsAndBytes, compressed-tensors)."
         )
+    declared_embedding_prefixes = (
+        _declared_gptq_embedding_prefixes(quant_cfg) if fmt == "gptq" else None
+    )
     # Only mutate the filesystem once the checkpoint is known to be convertible.
     dst.mkdir(parents=True, exist_ok=resume)
     if dtype is None:
@@ -3639,6 +3753,16 @@ def dequantize_model(
         return export_transpose_fn is not None and export_transpose_fn(export_key_fn(name))
 
     transpose_weight = transpose_published_weight if export_transpose_fn is not None else None
+    embedding_prefix = None
+    embedding_key_for_load = None
+    if fmt == "gptq":
+        qmodel_cls = _gptq_embedding_model_definition(config)
+        if isinstance(inspect.getattr_static(qmodel_cls, "checkpoint_key_for_load", None), (classmethod, staticmethod)):
+            embedding_key_for_load = qmodel_cls.checkpoint_key_for_load
+        if declared_embedding_prefixes is None:
+            embedding_prefix = _resolve_legacy_dense_export_embedding_fn(qmodel_cls, export_key_fn)
+        else:
+            embedding_prefix = declared_embedding_prefixes.__contains__
 
     # A resume continues only the export this directory already holds. The
     # manifest binds it to the source checkpoint, the shard layout, the
@@ -3650,6 +3774,11 @@ def dequantize_model(
         decode_config=config,
         format_name=fmt,
     )
+    if fmt == "gptq":
+        # Metadata-only edits can change the embedding role or its mixed-bit
+        # decode. Retain the order of first-match dynamic rules in the hash.
+        metadata = json.dumps([config.get("model_type"), quant_cfg]).encode("utf-8")
+        resume_identity["source"]["gptq_metadata_sha256"] = hashlib.sha256(metadata).hexdigest()
     if rotation_fold is not None:
         # Exports written before rotation folding must not be resumed as dense.
         resume_identity["source"]["online_hadamard_fold"] = "v2" if dtype == torch.float64 else "v1"
@@ -3832,6 +3961,8 @@ def dequantize_model(
                     open_device,
                     ignored_layers=ignored_layers,
                     transpose_weight=transpose_weight,
+                    embedding_prefix=embedding_prefix,
+                    embedding_key_for_load=embedding_key_for_load,
                     tensor_lookup=tensor_lookup,
                     sinq=fmt == "sinq",
                     fold_online_rotation=rotation_fold,

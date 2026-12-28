@@ -19,7 +19,9 @@ def chatglm_checkpoint_key_for_load(name):
 
 
 def chatglm_checkpoint_key_for_save(name):
-    return name.replace(CHATGLM_FUSED_GATE_UP, CHATGLM_FUSED_GATE_UP_ALIASES[0])
+    return name.replace(
+        "transformer.embedding.token_embedding.", "transformer.embedding.word_embeddings."
+    ).replace(CHATGLM_FUSED_GATE_UP, CHATGLM_FUSED_GATE_UP_ALIASES[0])
 
 
 # Tied BART-family exports may retain either stack's token table.

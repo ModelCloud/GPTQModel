@@ -10,16 +10,23 @@ compare the dense weights against an independent fp64 oracle.
 """
 
 import json
+import math
 from pathlib import Path
 
 import pytest
 import torch
 from safetensors.torch import save_file
+from torch import nn
 from transformers import AutoConfig, AutoModelForCausalLM
 
+from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
+from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.model_dequant import (
+    _RESUME_MANIFEST_NAME,
+    _gptq_embedding_model_definition,
     _resolve_dense_export_key_fn,
     _resolve_dense_export_transpose_fn,
+    _resolve_legacy_dense_export_embedding_fn,
     copy_aux_files,
     dequantize_model,
     detect_format,
@@ -88,6 +95,58 @@ def _packed_module(prefix, bits, in_features, out_features, group_size, seed):
         f"{prefix}.g_idx": g_idx,
     }
     return tensors, _oracle_weight(codes, zeros, scales, group_size)
+
+
+def _packed_embedding(
+    prefix,
+    *,
+    bits,
+    vocab,
+    hidden,
+    group_size,
+    seed,
+    fmt=FORMAT.GPTQ_V2,
+):
+    """Pack a real ``nn.Embedding`` through ``TorchQuantEmbeddings.pack_original``.
+
+    The source rows are exact integers inside the symmetric code range with
+    unit scales, so the independent oracle is the source weight itself.
+    """
+
+    generator = torch.Generator().manual_seed(seed)
+    zero = 1 << (bits - 1)
+    high = (1 << bits) - 1 - zero
+    source = torch.randint(
+        -zero, high + 1, (vocab, hidden), generator=generator, dtype=torch.int32
+    ).to(torch.float32)
+    embedding = nn.Embedding(vocab, hidden)
+    with torch.no_grad():
+        embedding.weight.copy_(source)
+
+    groups = math.ceil(vocab / group_size)
+    module = TorchQuantEmbeddings(
+        bits=bits,
+        group_size=group_size,
+        sym=True,
+        desc_act=False,
+        in_features=vocab,
+        out_features=hidden,
+        pack_dtype=torch.int32,
+        bias=False,
+        format=fmt,
+    )
+    module.pack_original(
+        embedding,
+        scales=torch.ones(hidden, groups, dtype=torch.float32),
+        zeros=torch.full((hidden, groups), zero, dtype=torch.int32),
+        g_idx=torch.arange(vocab, dtype=torch.int32) // group_size,
+    )
+    state = {
+        name: tensor.contiguous()
+        for name, tensor in module.state_dict().items()
+        if name != "qzeros_format"
+    }
+    return {f"{prefix}.{name}": tensor for name, tensor in state.items()}, source
 
 
 def _write_sharded_checkpoint(path: Path, config: dict, shards: list[dict[str, torch.Tensor]]) -> None:
@@ -334,7 +393,15 @@ def _tiny_llama_checkpoint(path: Path, *, bits: int, lm_head_bits: int, legacy_c
     else:
         config["quantization_config"] = quantize_config
 
-    embed, embed_expected = _packed_module("model.embed_tokens", bits, hidden, vocab, 32, 1)
+    embed, embed_expected = _packed_embedding(
+        "model.embed_tokens",
+        bits=bits,
+        vocab=vocab,
+        hidden=hidden,
+        group_size=32,
+        seed=1,
+    )
+    embed_expected = embed_expected.to(torch.float64)
     q_proj, q_proj_expected = _packed_module(
         "model.layers.0.self_attn.q_proj", bits, hidden, hidden, 32, 2
     )
@@ -402,6 +469,241 @@ def test_dequantize_model_quantized_embeddings_and_dynamic_bits(tmp_path, bits, 
             torch.testing.assert_close(
                 reader.get_tensor(key).to(torch.float64), oracle, rtol=1e-2, atol=2e-2
             )
+
+
+def _write_embedding_checkpoint(
+    path: Path,
+    *,
+    prefix: str,
+    vocab: int,
+    hidden: int,
+    bits: int = 4,
+    group_size: int = 32,
+    fmt: FORMAT = FORMAT.GPTQ_V2,
+    metadata: dict | None = None,
+    model_type: str = "llama",
+):
+    tensors, expected = _packed_embedding(
+        prefix,
+        bits=bits,
+        vocab=vocab,
+        hidden=hidden,
+        group_size=group_size,
+        seed=vocab * 1000 + hidden * 10 + bits,
+        fmt=fmt,
+    )
+    quantization_config = {
+        "quant_method": "gptq",
+        "checkpoint_format": fmt.value,
+        "bits": bits,
+        "group_size": group_size,
+        "sym": True,
+        "desc_act": False,
+    }
+    if metadata is not None:
+        quantization_config["meta"] = metadata
+    config = {
+        "architectures": ["LlamaForCausalLM"],
+        "model_type": model_type,
+        "hidden_size": hidden,
+        "vocab_size": vocab,
+        "quantization_config": quantization_config,
+    }
+    path.mkdir()
+    (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    save_file(tensors, str(path / "model.safetensors"))
+    return expected
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="accelerator required"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("vocab", "hidden", "bits", "fmt"),
+    [
+        (17, 32, 4, FORMAT.GPTQ_V2),
+        (32, 32, 4, FORMAT.GPTQ_V2),
+        (64, 32, 4, FORMAT.GPTQ_V2),
+        (17, 36, 4, FORMAT.GPTQ_V2),
+        (17, 36, 4, FORMAT.GPTQ),
+        (17, 32, 2, FORMAT.GPTQ_V2),
+        (17, 32, 8, FORMAT.GPTQ_V2),
+        (32, 32, 4, FORMAT.GPTQ_P),
+        (64, 32, 4, FORMAT.GPTQ_P),
+        (64, 32, 5, FORMAT.GPTQ_P),
+    ],
+)
+def test_dequantize_model_preserves_quantized_embedding_layout(
+    tmp_path, device, vocab, hidden, bits, fmt
+):
+    """A packed embedding exports ``[vocab, hidden]`` with its padding trimmed."""
+
+    from safetensors.torch import load_file
+
+    prefix = "model.embed_tokens"
+    source = tmp_path / "source"
+    expected = _write_embedding_checkpoint(
+        source,
+        prefix=prefix,
+        vocab=vocab,
+        hidden=hidden,
+        bits=bits,
+        fmt=fmt,
+    )
+
+    out = tmp_path / "dense"
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device=device)
+
+    exported = load_file(str(out / "model.safetensors"))
+    weight = exported[f"{prefix}.weight"]
+    assert tuple(weight.shape) == (vocab, hidden)
+    torch.testing.assert_close(weight, expected, rtol=0, atol=0)
+
+
+def test_dequantize_model_reads_declared_embedding_modules(tmp_path):
+    """Checkpoint metadata carries the embedding role for a custom module name."""
+
+    from safetensors.torch import load_file
+
+    prefix = "custom.token_table"
+    source = tmp_path / "source"
+    expected = _write_embedding_checkpoint(
+        source,
+        prefix=prefix,
+        vocab=17,
+        hidden=32,
+        metadata={"embedding_modules": [prefix]},
+    )
+
+    out = tmp_path / "dense"
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu")
+
+    exported = load_file(str(out / "model.safetensors"))
+    weight = exported[f"{prefix}.weight"]
+    assert tuple(weight.shape) == (17, 32)
+    torch.testing.assert_close(weight, expected, rtol=0, atol=0)
+
+
+def test_dense_export_rejects_invalid_embedding_metadata_before_creating_output(tmp_path):
+    source = tmp_path / "source"
+    _write_embedding_checkpoint(
+        source, prefix="model.embed_tokens", vocab=32, hidden=32,
+        metadata={"embedding_modules": "model.embed_tokens"},
+    )
+    out = tmp_path / "dense"
+    with pytest.raises(ValueError, match="embedding_modules must be a list"):
+        dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu")
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("model_type", "runtime_prefix"),
+    [("llama", "model.token_embedding"), ("qwen2_vl", "model.language_model.token_embedding")],
+)
+@pytest.mark.parametrize("use_runtime_name", [True, False])
+def test_dense_export_uses_dynamic_embedding_bits_with_published_key(
+    tmp_path, model_type, runtime_prefix, use_runtime_name,
+):
+    from safetensors.torch import load_file
+
+    prefix = "model.embed_tokens"
+    source = tmp_path / "source"
+    expected = _write_embedding_checkpoint(
+        source, prefix=prefix, vocab=32, hidden=32, bits=8,
+        metadata={"embedding_modules": [prefix]}, model_type=model_type,
+    )
+    config_path = source / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["quantization_config"].update(
+        bits=4, dynamic={(runtime_prefix if use_runtime_name else prefix): {"bits": 8}, ".*": {"bits": 4}},
+    )
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    out = tmp_path / "dense"
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu")
+    exported = load_file(str(out / "model.safetensors"))
+    torch.testing.assert_close(exported[f"{prefix}.weight"], expected, rtol=0, atol=0)
+
+
+def test_dense_export_respects_empty_embedding_module_list(tmp_path):
+    from safetensors.torch import load_file
+
+    prefix = "model.embedding"
+    source = tmp_path / "source"
+    expected = _write_embedding_checkpoint(
+        source, prefix=prefix, vocab=32, hidden=32,
+        metadata={"embedding_modules": []},
+    )
+    out = tmp_path / "dense"
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu")
+    exported = load_file(str(out / "model.safetensors"))
+    torch.testing.assert_close(exported[f"{prefix}.weight"], expected.T, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    ("model_type", "prefix", "published"),
+    [
+        ("chatglm", "transformer.embedding.word_embeddings", "transformer.embedding.word_embeddings"),
+        ("chatglm", "transformer.embedding.token_embedding", "transformer.embedding.word_embeddings"),
+        ("modernbert-decoder", "model.embeddings.token_embedding", "model.embeddings.tok_embeddings"),
+        ("xlnet", "transformer.word_embedding", "transformer.word_embedding"),
+    ],
+)
+def test_dequantize_legacy_nested_embeddings(tmp_path, model_type, prefix, published):
+    from safetensors.torch import load_file
+
+    source = tmp_path / "source"
+    # Use a square, non-symmetric table so transposing it survives a shape check.
+    expected = _write_embedding_checkpoint(
+        source, prefix=prefix, vocab=32, hidden=32, model_type=model_type,
+    )
+
+    out = tmp_path / "dense"
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu")
+    exported = load_file(str(out / "model.safetensors"))
+    torch.testing.assert_close(exported[f"{published}.weight"], expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("change", ["exporter", "metadata"])
+def test_dense_embedding_resume_rebuilds_stale_orientation(tmp_path, change):
+    from safetensors.torch import load_file
+
+    prefix = "custom.token_table"
+    name = f"{prefix}.weight"
+    source = tmp_path / "source"
+    expected = _write_embedding_checkpoint(source, prefix=prefix, vocab=32, hidden=32)
+    out = tmp_path / "dense"
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu")
+
+    shard = out / "model.safetensors"
+    torch.testing.assert_close(load_file(str(shard))[name], expected.T, rtol=0, atol=0)
+
+    config_path = source / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["quantization_config"]["meta"] = {"embedding_modules": [prefix]}
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    if change == "exporter":
+        # Start with the current source identity, but substitute a completed
+        # shard in the layout and manifest version used by the previous exporter.
+        dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu", resume=True)
+        save_file({name: expected.T.contiguous()}, str(shard))
+        manifest = out / _RESUME_MANIFEST_NAME
+        identity = json.loads(manifest.read_text(encoding="utf-8"))
+        identity["export_key_vocabulary"] = "published_v5"
+        manifest.write_text(json.dumps(identity), encoding="utf-8")
+
+    dequantize_model(src=source, dst=out, dtype=torch.float32, device="cpu", resume=True)
+    torch.testing.assert_close(load_file(str(shard))[name], expected, rtol=0, atol=0)
 
 
 def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
@@ -776,6 +1078,25 @@ def test_resolve_dense_export_key_fn_uses_published_decoder_layouts():
         assert export_key(published) == published, model_type
 
 
+def test_legacy_dense_export_accepts_published_embedding_prefixes():
+    """Embedding detection covers runtime and published checkpoint module keys."""
+    config = {"model_type": "qwen2_vl"}
+    qwen2_vl = _resolve_legacy_dense_export_embedding_fn(
+        _gptq_embedding_model_definition(config), _resolve_dense_export_key_fn(config)
+    )
+    assert qwen2_vl("model.language_model.embed_tokens")
+    assert qwen2_vl("model.embed_tokens")
+    assert not qwen2_vl("model.language_model.layers.0.self_attn.q_proj")
+
+    config = {"model_type": "gpt_oss"}
+    gpt_oss = _resolve_legacy_dense_export_embedding_fn(
+        _gptq_embedding_model_definition(config), _resolve_dense_export_key_fn(config)
+    )
+    assert gpt_oss("model.token_embedding")
+    assert gpt_oss("model.embed_tokens")
+    assert not gpt_oss("model.layers.0.self_attn.q_proj")
+
+
 def test_resolve_dense_export_transpose_fn_marks_gpt2_conv1d_weights():
     """GPT-2's published Conv1D matrices are transposed from canonical linear weights."""
     transpose = _resolve_dense_export_transpose_fn({"model_type": "gpt2"})
@@ -844,7 +1165,7 @@ def test_resume_rebuilds_when_the_export_key_vocabulary_changes(tmp_path):
     assert _reusable_resume_shards(out, identity) == set()
 
     # Previous family mappings and Conv1D layout rules must invalidate resumes.
-    for vocabulary in ("published_v2", "published_v3", "published_v4"):
+    for vocabulary in ("published_v2", "published_v3", "published_v4", "published_v5"):
         older_identity = {**identity, "export_key_vocabulary": vocabulary}
         _write_resume_manifest(out, older_identity, ["model.safetensors"])
         assert _reusable_resume_shards(out, identity) == set()

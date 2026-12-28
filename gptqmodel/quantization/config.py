@@ -126,6 +126,9 @@ META_FIELD_DAMP_AUTO_INCREMENT = "damp_auto_increment"
 
 META_FIELD_STATIC_GROUPS = "static_groups"
 META_FIELD_TRUE_SEQUENTIAL = "true_sequential"
+# Checkpoint module prefixes stored as ``TorchQuantEmbeddings``. Their dense
+# export keeps the ``[vocab, hidden]`` axis order and trims packed padding.
+META_FIELD_EMBEDDING_MODULES = "embedding_modules"
 
 META_FIELD_MSE = "mse"
 META_FIELD_ACT_GROUP_AWARE = "act_group_aware"
