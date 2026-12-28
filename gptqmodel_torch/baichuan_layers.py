@@ -86,7 +86,7 @@ class Attention(nn.Module):
             self.rotary_emb = RotaryEmbedding(config)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None,
-                past_key_values=None, output_attentions=False, use_cache=False, rotary_seq_len=None, **kwargs):
+                cache=None, output_attentions=False, use_cache=False, rotary_seq_len=None, **kwargs):
         batch, length, width = hidden_states.shape
         # Checkpoint rows are contiguous Q, K, V, each head-major (not QKV
         # interleaved per head, and not a Llama split-projection checkpoint).
@@ -94,11 +94,11 @@ class Attention(nn.Module):
                    for x in self.fused_qkv(hidden_states).chunk(3, dim=-1)]
         if self.has_rotary:
             if rotary_seq_len is None:
-                past_length = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
+                past_length = cache.get_seq_length(self.layer_idx) if cache is not None else 0
                 rotary_seq_len = past_length + length
             q, k = self.rotary_emb(q, k, position_ids, seq_len=rotary_seq_len)
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(self.head_dim)
         if attention_mask is not None:
             scores = (scores + attention_mask).clamp_min(torch.finfo(scores.dtype).min)

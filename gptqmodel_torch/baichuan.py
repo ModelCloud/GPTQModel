@@ -23,7 +23,7 @@ class _BaichuanAttention(Attention):
             heads = self.num_heads if self.config.position_embedding_type == "alibi" else None
             mask = attention_bias(x, keep, heads)
         output, _ = super().forward(
-            x, attention_mask=mask, position_ids=positions, past_key_values=cache, rotary_seq_len=mask.size(-1)
+            x, attention_mask=mask, position_ids=positions, cache=cache, rotary_seq_len=mask.size(-1)
         )
         return output
 

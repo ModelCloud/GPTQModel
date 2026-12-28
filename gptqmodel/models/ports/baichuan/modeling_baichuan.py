@@ -32,7 +32,6 @@ from ..runtime import (
     CausalLMOutputWithPast,
     DynamicCache,
     GenerationMixin,
-    deprecate_kwarg,
 )
 from ..runtime import initialization as init
 from .configuration_baichuan import BaichuanConfig
@@ -59,11 +58,11 @@ class DecoderLayer(nn.Module):
         self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None,
-                past_key_values=None, output_attentions=False, use_cache=False, **kwargs):
+                cache=None, output_attentions=False, use_cache=False, **kwargs):
         residual = hidden_states
         attention, weights = self.self_attn(
             self.input_layernorm(hidden_states), attention_mask=attention_mask,
-            position_ids=position_ids, past_key_values=past_key_values,
+            position_ids=position_ids, cache=cache,
             output_attentions=output_attentions, use_cache=use_cache,
         )
         hidden_states = residual + attention
@@ -93,7 +92,6 @@ class BaichuanModel(BaichuanModelBase):
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None,
                 cache=None, inputs_embeds=None, use_cache=None,
                 output_attentions=None, output_hidden_states=None, return_dict=None, **kwargs):
@@ -104,11 +102,11 @@ class BaichuanModel(BaichuanModelBase):
         output_hidden_states = self.config.output_hidden_states if output_hidden_states is None else output_hidden_states
         return_dict = self.config.return_dict if return_dict is None else return_dict
         if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
-            raise TypeError("Baichuan Transformers 5 expects a Cache, not legacy tuple past_key_values")
+            raise TypeError("Baichuan Transformers 5 expects a Cache, not legacy tuple cache")
         if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise TypeError("Baichuan currently supports DynamicCache only")
         if not use_cache and cache is not None:
-            raise ValueError("past_key_values requires use_cache=True")
+            raise ValueError("cache requires use_cache=True")
         hidden_states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         batch, length, _ = hidden_states.shape
         past = cache.get_seq_length() if cache is not None else 0
@@ -130,14 +128,14 @@ class BaichuanModel(BaichuanModelBase):
             if output_hidden_states:
                 all_hidden += (hidden_states,)
             hidden_states, attn = layer(hidden_states, attention_mask=mask, position_ids=position_ids,
-                                        past_key_values=active_cache, use_cache=use_cache,
+                                        cache=active_cache, use_cache=use_cache,
                                         output_attentions=output_attentions)
             if output_attentions:
                 all_attn += (attn,)
         hidden_states = self.norm(hidden_states)
         if output_hidden_states:
             all_hidden += (hidden_states,)
-        output = BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=active_cache,
+        output = BaseModelOutputWithPast(last_hidden_state=hidden_states, cache=active_cache,
                                         hidden_states=all_hidden, attentions=all_attn)
         return output if return_dict else output.to_tuple()
 
@@ -152,14 +150,13 @@ class BaichuanForCausalLM(BaichuanModelBase, GenerationMixin):
         self.lm_head = head(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None,
                 cache=None, inputs_embeds=None, labels=None, use_cache=None,
                 output_attentions=None, output_hidden_states=None, return_dict=None,
                 logits_to_keep=0, **kwargs):
         return_dict = self.config.return_dict if return_dict is None else return_dict
         outputs = self.model(input_ids=input_ids, attention_mask=attention_mask,
-                             position_ids=position_ids, past_key_values=cache,
+                             position_ids=position_ids, cache=cache,
                              inputs_embeds=inputs_embeds, use_cache=use_cache,
                              output_attentions=output_attentions, output_hidden_states=output_hidden_states,
                              return_dict=True, **kwargs)
@@ -172,7 +169,7 @@ class BaichuanForCausalLM(BaichuanModelBase, GenerationMixin):
             shifted = logits[:, :-1].contiguous().view(-1, self.config.vocab)
             loss = F.cross_entropy(shifted, labels[:, 1:].contiguous().view(-1).to(logits.device))
             loss = loss + self.config.z_loss_weight * shifted.max(-1).values.square().mean()
-        output = CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values,
+        output = CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache,
                                        hidden_states=outputs.hidden_states, attentions=outputs.attentions)
         return output if return_dict else output.to_tuple()
 
