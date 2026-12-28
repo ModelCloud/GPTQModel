@@ -3,7 +3,6 @@
 """Multilingual translation over the package's pre-norm Fairseq layers."""
 
 from torch import nn
-from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartScaledWordEmbedding, shift_tokens_right
@@ -15,8 +14,8 @@ from ..runtime import (
     capture_outputs,
     create_bidirectional_mask,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
+from ..runtime.loss import seq2seq_logits_and_loss
 from ..speech_to_text.modeling import Speech2TextDecoder, Speech2TextStack
 from .configuration import M2M100Config, M2M100StackConfig
 
@@ -117,8 +116,9 @@ class M2M100ForConditionalGeneration(TypedModelBase, GenerationMixin):
             memory_attention_mask=attention_mask, cache=cache, inputs_embeds=decoder_inputs_embeds,
             use_cache=use_cache, **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(decoded.last_hidden_state, logits_to_keep if labels is None else 0))
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(
+            self.lm_head, decoded.last_hidden_state, labels, logits_to_keep,
+        )
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
             decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,

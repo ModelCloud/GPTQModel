@@ -28,8 +28,8 @@ from ..runtime import (
     create_bidirectional_padding_mask,
     create_causal_mask,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
+from ..runtime.loss import seq2seq_logits_and_loss
 from .configuration import Speech2TextConfig, Speech2TextStackConfig
 
 
@@ -135,6 +135,21 @@ class Speech2TextStack(TypedModelBase):
 @dataclass
 class Speech2TextEncoderOutput(BaseModelOutput):
     attention_mask: torch.Tensor | None = None
+
+    @classmethod
+    def from_tuple(cls, values):
+        memory, *traces = values
+        # Native outputs insert the frame mask before the optional recording
+        # hooks append their traces. Standard encoder tuples omit the mask.
+        mask = None
+        if traces and torch.is_tensor(traces[0]) and traces[0].ndim == 2:
+            mask = traces.pop(0)
+        # When only attentions were requested, no hidden-state slot is present.
+        if traces and isinstance(traces[0], tuple):
+            first = traces[0]
+            if not first or (torch.is_tensor(first[0]) and first[0].ndim == 4):
+                traces.insert(0, None)
+        return cls(memory, *traces[:2], attention_mask=mask)
 
 
 class Speech2TextEncoder(Speech2TextStack):
@@ -246,6 +261,8 @@ class Speech2TextForConditionalGeneration(TypedModelBase, GenerationMixin):
                 decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
         if encoder_outputs is None:
             encoder_outputs = self.model.encoder(input_features, attention_mask, **kwargs)
+        elif isinstance(encoder_outputs, (list, tuple)):
+            encoder_outputs = Speech2TextEncoderOutput.from_tuple(encoder_outputs)
         memory = encoder_outputs.last_hidden_state
         keep = encoder_outputs.get("attention_mask")
         if keep is None and attention_mask is not None:
@@ -254,8 +271,9 @@ class Speech2TextForConditionalGeneration(TypedModelBase, GenerationMixin):
             decoder_input_ids, decoder_attention_mask, memory=memory, memory_attention_mask=keep, cache=cache,
             inputs_embeds=decoder_inputs_embeds, use_cache=use_cache, **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(decoded.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(
+            self.lm_head, decoded.last_hidden_state, labels, logits_to_keep,
+        )
         return Seq2SeqLMOutput(loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
                               decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,
                               encoder_last_hidden_state=memory, encoder_hidden_states=encoder_outputs.hidden_states,
