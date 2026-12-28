@@ -218,12 +218,15 @@ def test_internlm_invalid_mask_does_not_poison_cache_retry():
 def _write_tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "[EOS]": 2,
                                    **{str(i): i for i in range(3, 37)}}, unk_token="[UNK]"))
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]",
-                                       unk_token="[UNK]", eos_token="[EOS]")
-    tokenizer.save_pretrained(path)
+    tokenizer = TokenizersBackend(
+        tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]",
+    )
+    tokenizer.save(dst=path)
 
 
 def _write_release_tokenizer(path):

@@ -491,12 +491,13 @@ def test_22_delete_split_tracking_final_round_and_loop_escape(monkeypatch):
 
 def write_tokenizer(path):
     from tokenizers import Tokenizer, models, pre_tokenizers
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {"[PAD]": 0, "[UNK]": 1, **{f"t{i}": i for i in range(2, 37)}}
     tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]").save(dst=path)
 
 
 @pytest.mark.parametrize(

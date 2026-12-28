@@ -228,7 +228,8 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     torch.manual_seed(943)
     config = tiny_config(layout)
@@ -237,9 +238,10 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                     **{f"t{i}": i for i in range(4, 64)}}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
-                                       eos_token="[EOS]", unk_token="[UNK]")
-    tokenizer.save_pretrained(path)
+    tokenizer = TokenizersBackend(
+        tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
+    )
+    tokenizer.save(dst=path)
     payload = json.loads((path / "config.json").read_text())
     if model_type and model_type != "falcon":
         payload["model_type"] = model_type
