@@ -87,7 +87,7 @@ def test_cache_type_and_feature_mismatch_leave_cache_untouched():
     model = load("qwen2_gqa", "sdpa")
     lm = model.language_model
     ids = torch.tensor([[1, 59, 59, 7]])
-    with pytest.raises(ValueError, match="DynamicCache only"):
+    with pytest.raises(ValueError, match="LocateAnything requires a DynamicCache"):
         lm(input_ids=ids, cache=(), use_cache=True)
     cache = DynamicCache()
     with pytest.raises(ValueError, match="Image placeholder count does not match visual features"):
