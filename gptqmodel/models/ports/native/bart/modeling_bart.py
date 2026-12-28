@@ -94,6 +94,9 @@ class BartAttention(nn.Module):
             return projected.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
 
         cross = key_value_states is not None
+        if cross:
+            # Decoder defaults apply to self-attention. Every target can see the full source.
+            kwargs["is_causal"] = False
         source = key_value_states if cross else hidden_states
         query = split_heads(self.q(hidden_states))
         bank = cache
