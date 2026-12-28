@@ -1315,6 +1315,77 @@ independent dequantized oracle cases in `tests/kernels/test_humming.py` still
 pass. [Memory regressions](../tests/kernels/test_humming_memory.py) and
 [benchmark](../scripts/bench_humming_memory.py).
 
+## MACaQ Torch fallback scratch
+
+The portable `MacaqLinear` Torch fallback decodes the packed weight and, for
+W4A4, quantizes the activation on every forward. Both helpers previously
+materialized several full-matrix planes: `dequantize_mxfp4` widened packed
+nibbles through int64 low/high and code planes before a FP32 magnitude and
+sign product, and `macaq_quantize_activations` held full FP32 work, rotation
+and a discarded `scale_element` plane. The implementation now processes
+bounded row tiles (`_MACAQ_TILE_ELEMENTS` is 4M elements) and decodes each
+packed byte through one 256-entry E2M1 pair table. A nibble lookup packs
+signed indices directly, and
+`mxfp4_rtn_signed_index(..., return_scale_element=False)` lets activation
+packing skip the full `[rows, in_features]` FP32 scale plane.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-matrix transient planes"]
+        D0["packed W"] --> D1["int64 low and high planes"]
+        D1 --> D2["int64 code plane"]
+        D2 --> D3["FP32 magnitude and sign"]
+        D3 --> D4["FP32 values times scale"]
+        D4 --> D5["cast to weight dtype"]
+        A0["activation x"] --> A1["FP32 work times pre_scale"]
+        A1 --> A2["BF16 round and FP32 rotation"]
+        A2 --> A3["FP32 work and int32 signed index"]
+        A3 --> A4["discarded FP32 scale_element"]
+        A3 --> A5["packed and full dequantize"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: row-tiled scratch and lookup decode"]
+        D0["packed W"] --> D1["row tile: int32 byte codes"]
+        D1 --> D2["256x2 E2M1 pair table to FP32"]
+        D2 --> D3["scale multiply in place and copy_ cast"]
+        D3 --> D4["weight output"]
+        A0["activation x"] --> A1["row tile: owned FP32 work"]
+        A1 --> A2["BF16 round, rotation, BF16 round"]
+        A2 --> A3["signed index without scale_element"]
+        A3 --> A4["packed and tiled dequantize"]
+        A4 --> A5["activation output"]
+    end
+```
+
+Each row tile is independent, so every element follows the same arithmetic
+sequence and final dtype cast as before; the downstream GEMM still performs
+one reduction over the full weight. No scratch is retained after the forward:
+the dense weight and quantized activation are still per-call temporaries, and
+the packed `W_packed`/`W_scales` plus transform buffers remain the only
+retained layer state.
+
+Measured on an RTX 4090 and RTX 5090 (torch 2.15.0+cu132, Triton 3.9.0).
+Peak live bytes are from the regression probe; the forward row is
+`torch.cuda.max_memory_allocated` delta with
+`scripts/bench_macaq_memory.py`.
+
+| Measurement | Before | After |
+| --- | --- | --- |
+| `dequantize_mxfp4` 4096x4096 BF16 peak live bytes | 578.0 MiB | 58.0 MiB |
+| `macaq_quantize_activations` 2048x4096 BF16 with D1 + BH peak live bytes | 422.2 MiB | 62.0 MiB |
+| `MacaqLinear` Torch forward 2048x4096, M=128, BF16 peak | 289.0 MiB | 57.0 MiB |
+| Same forward median latency | 1.56 ms | 0.70 ms |
+| CPU forward 2048x4096, M=8 peak / median latency | 289.0 MiB / 81.5 ms | 41.0 MiB / 15.3 ms |
+
+On the RTX 5090 the forward peaks were 289.0 -> 57.0 MiB at M=128 and
+438.25 -> 96.02 MiB at M=2048; median latency changed from 1.08 to 0.70 ms
+and from 2.22 to 1.36 ms. The W4A16 Torch path at M=128 dropped from 0.67 to
+0.19 ms, and the Triton paths are untouched.
+[Tests](../tests/kernels/test_macaq_memory_scratch.py)
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -1359,3 +1430,6 @@ pass. [Memory regressions](../tests/kernels/test_humming_memory.py) and
 - FP4/NVFP4 activation encoding and wide fallbacks keep bounded row chunks or
   output-channel tiles; no temporary dense weight or packed activation scratch
   survives the call.
+- MACaQ Torch fallback weight decode and activation quantization run in bounded
+  row tiles and release their dense temporaries after each forward; the packed
+  weights, scales and transform buffers are the only retained state.
