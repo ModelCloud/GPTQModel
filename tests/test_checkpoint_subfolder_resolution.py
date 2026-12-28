@@ -244,7 +244,7 @@ def test_config_load_kwargs_forward_subfolder_and_revision():
     assert auto._get_config_load_kwargs({"subfolder": ""}) == {"subfolder": ""}
     # The GGUF selector keeps working alongside the checkpoint selectors.
     assert auto._get_config_load_kwargs(
-        {loader_module.INTERNAL_HF_GGUF_FILE_KWARG: "m.gguf", "subfolder": "nested"}
+        {loader_module.INTERNAL_GGUF_FILE_KWARG: "m.gguf", "subfolder": "nested"}
     ) == {"subfolder": "nested", "gguf_file": "m.gguf"}
 
 

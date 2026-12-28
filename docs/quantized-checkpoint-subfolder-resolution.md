@@ -89,7 +89,7 @@ flowchart TD
 | `quantization/config.py:4776` adapter provenance | `(abspath(save_dir), manifest)` | `(abspath(checkpoint_dir), manifest)` |
 | `models/auto.py:628` `_get_config_load_kwargs` | Returned only the GGUF selector, so `{"subfolder": "nested"}` produced `{}` and detection read the root config | Forwards the validated config-selection options |
 | `models/loader.py:1684` `_get_tokenizer_load_kwargs` | Returned only the GGUF selector | Forwards the validated config-selection options |
-| `models/loader.py:1899` tokenizer load in `_load_quantized` | Received only `hf_gguf_load_kwargs`, so a nested checkpoint used the root tokenizer | Receives the resolved subfolder/revision selection |
+| `models/loader.py:1899` tokenizer load in `_load_quantized` | Received only `gguf_load_kwargs`, so a nested checkpoint used the root tokenizer | Receives the resolved subfolder/revision selection |
 
 ## Failure and ambiguity contract
 

@@ -6,7 +6,7 @@
 
 When ``quantize_config`` is supplied the loader builds the model from a config
 object instead of going through ``from_pretrained``, so transformers never
-applies the checkpoint's ``generation_config.json``. ``autofix_hf_model_config``
+applies the checkpoint's ``generation_config.json``. ``autofix_model_config``
 then migrated the id derived from ``config.pad_token_id`` over the file's value,
 which silently rewrote a pinned generation policy (and, after ``quantize()`` and
 ``save()``, the published artifact).

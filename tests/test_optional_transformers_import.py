@@ -720,13 +720,13 @@ def test_generation_config_autofix_without_transformers():
         config = GenerationConfig(max_new_tokens=4, do_sample=False)
         assert hf._is_standard_generation_config(config) is True
         model = SimpleNamespace(generation_config=config, can_generate=lambda: True)
-        hf.autofix_hf_model_config(model)
+        hf.autofix_model_config(model)
         assert model.generation_config is config
 
         specialized = SpecializedGenerationConfig()
         assert hf._is_standard_generation_config(specialized) is False
         model = SimpleNamespace(generation_config=specialized, can_generate=lambda: True)
-        hf.autofix_hf_model_config(model)
+        hf.autofix_model_config(model)
         assert model.generation_config is specialized
         assert not any(
             name == "transformers" or name.startswith("transformers.") for name in sys.modules

@@ -13,7 +13,7 @@ from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
 from gptqmodel.utils import BACKEND, PROFILE
 from gptqmodel.utils import model as model_utils
-from gptqmodel.utils.hf import INTERNAL_HF_GGUF_FILE_KWARG
+from gptqmodel.utils.hf import INTERNAL_GGUF_FILE_KWARG
 from gptqmodel.weight_loader.source import CheckpointSource
 
 
@@ -299,7 +299,7 @@ def test_gptqmodel_load_normalizes_direct_gguf_path_for_config_probe(monkeypatch
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     class Definition:
@@ -331,7 +331,7 @@ def test_gptqmodel_load_normalizes_direct_gguf_path_for_config_probe(monkeypatch
 
     assert result is sentinel
     assert captured["path"] == "/tmp/fake-model"
-    assert captured["kwargs"][INTERNAL_HF_GGUF_FILE_KWARG] == "bonsai.gguf"
+    assert captured["kwargs"][INTERNAL_GGUF_FILE_KWARG] == "bonsai.gguf"
     assert "gguf_file" not in captured["kwargs"]
     assert config_calls[0]["gguf_file"] == "bonsai.gguf"
 
@@ -601,7 +601,7 @@ def test_gptqmodel_source_load_normalizes_direct_gguf_path(monkeypatch, tmp_path
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", str(tmp_path)}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return str(tmp_path)
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False, **kw: trust_remote_code)
@@ -622,7 +622,7 @@ def test_gptqmodel_source_load_normalizes_direct_gguf_path(monkeypatch, tmp_path
     assert result is sentinel
     assert captured["path"] == str(tmp_path)
     assert config_calls[0]["gguf_file"] == "bonsai.gguf"
-    assert captured["kwargs"][INTERNAL_HF_GGUF_FILE_KWARG] == "bonsai.gguf"
+    assert captured["kwargs"][INTERNAL_GGUF_FILE_KWARG] == "bonsai.gguf"
     assert "gguf_file" not in captured["kwargs"]
 
 
@@ -936,7 +936,7 @@ def test_model_loader_source_normalizes_direct_gguf_path(monkeypatch):
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     class FakeInnerLoader:
@@ -1027,7 +1027,7 @@ def test_model_loader_source_native_bonsai_fast_profiles_use_dense_path(monkeypa
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     @loader.ModelLoader
@@ -1137,7 +1137,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     @loader.ModelLoader
@@ -1238,7 +1238,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
     )
 
     def fake_normalize(src, kwargs, *, api_name):
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     @loader.ModelLoader
@@ -1340,7 +1340,7 @@ def test_model_loader_source_native_bonsai_low_memory_redirects_with_backend(mon
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     @loader.ModelLoader
@@ -1396,7 +1396,7 @@ def test_model_loader_source_native_bonsai_low_memory_redirects_with_backend(mon
     assert config_calls[0]["gguf_file"] == "bonsai.gguf"
     assert tokenizer_calls[0]["gguf_file"] == "bonsai.gguf"
     assert captured["path"] == "/tmp/fake-model"
-    assert captured["kwargs"][INTERNAL_HF_GGUF_FILE_KWARG] == "bonsai.gguf"
+    assert captured["kwargs"][INTERNAL_GGUF_FILE_KWARG] == "bonsai.gguf"
     assert captured["kwargs"]["backend"] == expected_backend
     assert captured["kwargs"]["dtype"] is torch.bfloat16
 

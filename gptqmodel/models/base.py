@@ -129,7 +129,7 @@ from ..utils.device_telemetry import emit_device_telemetry, with_quantization_de
 from ..utils.fd_limit import ensure_nofile_limit
 from ..utils.hf import (
     CheckpointSelection,
-    autofix_hf_model_config,
+    autofix_model_config,
     get_config_selection_kwargs,
     load_explicit_tokenizer,
     load_model_config,
@@ -2332,7 +2332,7 @@ class BaseQModel(nn.Module):
 
         # auto-fix model config erors
         if _is_model_object(self.model):
-            autofix_hf_model_config(self.model, path=self.model_local_path)
+            autofix_model_config(self.model, path=self.model_local_path)
         # `generation_config.pad_token_id` is part of the checkpoint's own
         # generation policy and is deliberately left alone here: an explicit id
         # must survive the load, and `None` means "no pad token", not "inherit

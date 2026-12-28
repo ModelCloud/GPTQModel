@@ -19,7 +19,7 @@ from gptqmodel.models.definitions.diffusion_gemma import (
 )
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-from gptqmodel.utils.hf import autofix_hf_model_config
+from gptqmodel.utils.hf import autofix_model_config
 from gptqmodel.utils.model import MODALITY
 from gptqmodel.weight_loader import init_empty_weights
 from gptqmodel.weight_loader.source import CheckpointSource
@@ -513,7 +513,7 @@ def test_diffusion_gemma_specialized_generation_config_is_preserved():
         can_generate=lambda: True,
     )
 
-    autofix_hf_model_config(model, path=MODEL_PATH)
+    autofix_model_config(model, path=MODEL_PATH)
 
     assert model.generation_config is generation_config
     assert isinstance(model.generation_config, DiffusionGemmaGenerationConfig)
