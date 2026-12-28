@@ -27,6 +27,9 @@ def _entries(names):
 _FAMILIES = {
     "beam": "beam.Beam",
     "blip": "blip.configuration.Blip",
+    "blip-2": "blip2.configuration.Blip2",
+    "blip_2_qformer": "blip2.configuration.Blip2QFormer",
+    "blip_2_vision_model": "blip2.configuration.Blip2Vision",
     "blip_text_model": "blip.configuration.BlipText",
     "blip_vision_model": "blip.configuration.BlipVision",
     "dory": "dory.Dory",
@@ -294,6 +297,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
 _CONDITIONAL = _entries({
     "blip": "blip.modeling.BlipForConditionalGeneration",
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
+    "blip-2": "blip2.modeling.Blip2ForConditionalGeneration",
     "pix2struct": "pix2struct.modeling.Pix2StructForConditionalGeneration",
     "donut": "donut.modeling.DonutForConditionalGeneration",
     "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
@@ -337,6 +341,7 @@ TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 PROCESSOR = vendored.PROCESSOR | _entries({
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
     "blip": "blip.processing.BlipProcessor",
+    "blip-2": "blip2.processing.Blip2Processor",
     "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
@@ -399,6 +404,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "kosmos-2": "native.clip.image_processing_clip.CLIPImageProcessor",
     "blip": "blip.processing.BlipImageProcessor",
+    "blip-2": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
     "donut": "donut.processing.DonutImageProcessor",
     "idefics3": "idefics3.processing.Idefics3ImageProcessor",

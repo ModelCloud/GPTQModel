@@ -49,6 +49,7 @@ class BlipVisionConfig(ModelingConfig):
     patch_size: int = 16
     hidden_act: str = "gelu"
     attention_dropout: float = 0.0
+    qkv_bias: bool = True
     layer_norm_eps: float = 1e-5
     initializer_range: float = 1e-10
 

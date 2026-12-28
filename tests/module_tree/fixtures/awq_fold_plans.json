@@ -255,6 +255,15 @@
       }
     }
   },
+  "blip-2": {
+    "default": {
+      "layers": {
+        "language_model.model.decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "bloom": {
     "default": {
       "layers": {

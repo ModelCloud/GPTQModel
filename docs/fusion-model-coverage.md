@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **383 registered model types**: **75 qualified** and **308 not
+accounts for all **385 registered model types**: **75 qualified** and **310 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -209,6 +209,7 @@ layout alone does not authorize it.
 | `blenderbot` | `BlenderbotQModel` | Definition does not opt this model type into projection fusion. |
 | `blenderbot-small` | `BlenderbotSmallQModel` | Definition does not opt this model type into projection fusion. |
 | `blip` | `BlipQModel` | BLIP caption decoder self-attention and image-conditioned cross-attention projection fusion remain unqualified. |
+| `blip-2` | `Blip2QModel` | BLIP-2 OPT decoder fusion with image-conditioned input remains unqualified. |
 | `bloom` | `BloomQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `blt` | `BltQModel` | Definition does not opt this model type into projection fusion. |
 | `brumby` | `BrumbyQModel` | Package-owned power-retention implementation; fusion executor and retention replay remain unqualified. |
@@ -236,11 +237,11 @@ layout alone does not authorize it.
 | `deepseek_vl_v2` | `DeepSeekVLV2QModel` | Dense/MLA attention and routed/shared-expert native fusion are not independently qualified; fusion remains disabled. |
 | `diffllama` | `DiffLlamaQModel` | Definition does not opt this model type into projection fusion. |
 | `doge` | `DogeQModel` | Definition does not opt this model type into projection fusion. |
+| `donut` | `DonutQModel` | Donut keeps separate mBART decoder projections for self-attention, visual memory and the MLP. Projection fusion has not been qualified. |
 | `dory` | `DoryQModel` | Definition does not opt this model type into projection fusion. |
 | `dots3_note` | `Dots3NoteQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
 | `dots3_note_text` | `Dots3NoteTextQModel` | Definition does not opt this model type into projection fusion. |
 | `dots_ocr` | `DotsOCRQModel` | Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified. |
-| `donut` | `DonutQModel` | Donut keeps separate mBART decoder projections for self-attention, visual memory and the MLP. Projection fusion has not been qualified. |
 | `dream` | `DreamQModel` | Bidirectional diffusion attention and gated MLP have no qualified fused executor. |
 | `electra` | `ElectraDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `emu3_text_model` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |

@@ -85,6 +85,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.blip.configuration.BlipConfig": [
         "blip"
     ],
+    "gptqmodel.models.ports.blip2.configuration.Blip2Config": [
+        "blip-2"
+    ],
     "gptqmodel.models.ports.blt.BltConfig": [
         "blt"
     ],
