@@ -63,6 +63,8 @@ def test_ctc_spacing_and_confidence_after_processor_round_trip(tmp_path):
     processor = PPOCRV5MobileRecImageProcessor(character_list=_CHARACTERS)
     prediction = _predictions()
     processor.save(tmp_path)
+    assert [path.name for path in tmp_path.iterdir()] == ["preprocessor_config.json"]
+    assert json.loads((tmp_path / "preprocessor_config.json").read_text())["character_list"] == _CHARACTERS
     restored = PPOCRV5MobileRecImageProcessor.load(tmp_path, local_files_only=True)
     for provider in (processor, restored):
         text, blank = provider.post_process_text_recognition(prediction)

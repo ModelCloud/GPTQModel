@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Resize cropped text lines and pass CTC predictions to Tokenicer."""
 
+import json
 from functools import lru_cache
 from math import ceil
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import torch
-from tokenizers import Tokenizer, decoders, models
 
 from ..native.parakeet.tokenization_parakeet import ParakeetTokenizer
 from ..runtime import BatchFeature, ProcessorMixin, TorchvisionBackend
@@ -24,11 +26,21 @@ class PPOCRV5MobileRecImageKwargs(ImagesKwargs, total=False):
 def _character_provider(characters):
     if not characters or characters[0] != "blank" or len(set(characters)) != len(characters):
         raise ValueError("PP-OCRv5 requires a unique character list beginning with its CTC blank token")
-    backend = Tokenizer(models.WordLevel({char: index for index, char in enumerate(characters)}, unk_token=characters[0]))
-    backend.decoder = decoders.Fuse()
-    return ParakeetTokenizer(
-        tokenizer_object=backend, pad_token=characters[0], clean_up_tokenization_spaces=False,
-    )
+    tokenizer_spec = {
+        "version": "1.0",
+        "decoder": {"type": "Fuse"},
+        "model": {
+            "type": "WordLevel",
+            "vocab": {char: index for index, char in enumerate(characters)},
+            "unk_token": characters[0],
+        },
+    }
+    with TemporaryDirectory(prefix="gptqmodel-ppocr-") as directory:
+        tokenizer_file = Path(directory) / "tokenizer.json"
+        tokenizer_file.write_text(json.dumps(tokenizer_spec, ensure_ascii=False), encoding="utf-8")
+        return ParakeetTokenizer(
+            tokenizer_file=str(tokenizer_file), pad_token=characters[0], clean_up_tokenization_spaces=False,
+        )
 
 
 class PPOCRV5MobileRecImageProcessor(TorchvisionBackend):
