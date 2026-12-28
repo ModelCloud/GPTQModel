@@ -17,17 +17,20 @@
 
 import numpy as np
 
-from ...runtime import AudioInput, make_audio_chat_template_content, make_list_of_audio_chat_template
-from ...runtime import BatchFeature
-from ...runtime import ProcessorMixin
-from ...runtime import ProcessingKwargs
-from ...runtime import Unpack
-from ...runtime import TextInput
-from ...runtime import is_torch_available
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-from ...runtime import requires
+from ...runtime import (
+    AudioInput,
+    BatchFeature,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    auto_docstring,
+    is_torch_available,
+    logging,
+    make_audio_chat_template_content,
+    make_list_of_audio_chat_template,
+    requires,
+)
 
 
 if is_torch_available():
@@ -307,7 +310,5 @@ class GlmAsrProcessor(ProcessorMixin):
 
         return stripped
 
-
-__getattr__ = deprecate_attr(__name__, rename={"GlmAsrProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["GlmAsrProcessor"]

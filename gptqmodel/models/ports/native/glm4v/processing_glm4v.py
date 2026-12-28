@@ -16,11 +16,7 @@
 
 import numpy as np
 
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
+from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, logging
 
 
 logger = logging.get_logger(__name__)
@@ -183,7 +179,5 @@ class Glm4vProcessor(ProcessorMixin):
     def replace_frame_token_id(self, timestamp_sec, num_image_tokens: int = 1):
         return f"<|begin_of_image|>{self.image_token * num_image_tokens}<|end_of_image|>{int(timestamp_sec)}"
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Glm4vProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Glm4vProcessor"]

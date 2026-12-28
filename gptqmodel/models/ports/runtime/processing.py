@@ -167,8 +167,6 @@ class TextKwargs(TypedDict, total=False):
     return_length: bool | None
     verbose: bool | None
     padding_side: Literal["left", "right"] | None
-    return_mm_token_type_ids: bool | None
-    return_text_replacement_offsets: bool | None
     sanitize_control_tokens: bool | None
     return_tensors: Annotated[str | TensorType | None, tensor_type_validator()]
 

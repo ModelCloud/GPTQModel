@@ -100,19 +100,18 @@
          blank_mask = tokens == self.config.blank_token_id
 --- a/parakeet/processing_parakeet.py
 +++ b/parakeet/processing_parakeet.py
-@@ -15,13 +15,20 @@
+@@ -15,13 +15,19 @@
  # limitations under the License.
  
  
 -from tokenizers.decoders import DecodeStream
--
++from tokenicer.compat.native.tokenization_parakeet import iter_decoded_chunks
+ 
 -from ...runtime import AudioInput, make_list_of_audio
 -from ...runtime import ProcessingKwargs, ProcessorMixin, Unpack
 -from ...runtime import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
--from ...runtime import deprecate_attr
-+from tokenicer.compat.native.tokenization_parakeet import iter_decoded_chunks
-+
+-from transformers.utils.deprecation import deprecate_attr
 +from ...runtime import (
 +    AudioInput,
 +    PreTokenizedInput,
@@ -121,14 +120,13 @@
 +    TextInput,
 +    Unpack,
 +    auto_docstring,
-+    deprecate_attr,
 +    logging,
 +    make_list_of_audio,
 +)
  
  
  logger = logging.get_logger(__name__)
-@@ -154,24 +161,19 @@
+@@ -154,24 +160,19 @@
              skip_ids = {self.tokenizer.pad_token_id, self.blank_token_id}
              proc_timestamps = []
              for batch_ids, batch_timestamps, batch_durations in zip(token_ids, timestamps, durations):
@@ -165,3 +163,10 @@
                  proc_timestamps.append(self._refine_timestamps(timestamp_dict, frame_rate))
  
              return decoded, proc_timestamps
+@@ -195,6 +196,4 @@
+         return char_offsets
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"ParakeetProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["ParakeetProcessor"]

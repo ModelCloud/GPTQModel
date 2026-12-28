@@ -109,19 +109,24 @@
  logger = logging.get_logger(__name__)
 --- a/glm4v/processing_glm4v.py
 +++ b/glm4v/processing_glm4v.py
-@@ -16,8 +16,10 @@
+@@ -16,9 +16,7 @@
  
  import numpy as np
  
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
-+from ...runtime import auto_docstring
-+from ...runtime import logging
- from ...runtime import deprecate_attr
+-from transformers.utils.deprecation import deprecate_attr
++from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, logging
  
  
+ logger = logging.get_logger(__name__)
+@@ -182,6 +180,4 @@
+         return f"<|begin_of_image|>{self.image_token * num_image_tokens}<|end_of_image|>{int(timestamp_sec)}"
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Glm4vProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Glm4vProcessor"]
 --- a/glm4v/video_processing_glm4v.py
 +++ b/glm4v/video_processing_glm4v.py
 @@ -21,9 +21,14 @@

@@ -119,7 +119,6 @@ from .decorators import (
     add_start_docstrings,
     auto_docstring,
     can_return_tuple,
-    deprecate_attr,
     merge_with_config_defaults,
 )
 from .distributed import DistributedConfig, DistributedDeviceMesh, prepare_distribute_model
@@ -483,7 +482,6 @@ __all__ = [
     "accepts_precomputed_kwargs",
     "auto_docstring",
     "can_return_tuple",
-    "deprecate_attr",
     "merge_with_config_defaults",
     "ExplicitEnum",
     "GeneralInterface",

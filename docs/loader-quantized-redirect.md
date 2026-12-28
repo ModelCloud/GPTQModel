@@ -90,6 +90,25 @@ config.save(dst=output)
 processor.save(dst=output)
 ```
 
+### Processor options
+
+Pass processor controls directly to the processor. For example,
+`processor(text=prompt, images=image, return_mm_token_type_ids=True, text_kwargs={"padding": True})`
+requests multimodal token types and enables tokenizer padding.
+
+| Scope | Options |
+| --- | --- |
+| Shared processor controls | `return_mm_token_type_ids`, `return_text_replacement_offsets` |
+| Qwen Omni | `load_audio_from_video`, `seconds_per_chunk`, `position_id_per_seconds` |
+| Qwen3 Omni | `n_window` controls audio encoding and token counting |
+| GOT-OCR2 | `format`, `box`, `color`, `num_image_tokens`, `multi_page` |
+| LFM2-VL | `use_image_special_tokens` |
+| MiniCPM-V 4.6 | `use_image_id` |
+
+Use `text_kwargs`, `images_kwargs`, `audio_kwargs` and `videos_kwargs` for
+options specific to each component. Native processor implementations use
+`ProcessingKwargs` for shared fields and extend it for model-specific controls.
+
 ### Constructing a model from a configuration
 
 Use `ModelConfig.build(model_type, **settings)` to create a configuration

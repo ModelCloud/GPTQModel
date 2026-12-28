@@ -246,7 +246,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
             tokenizer = load_hf_tokenizer(
                 src, config=config, model_config=config, trust_remote_code=False, **kwargs
             )
-        components = []
+        components = {"tokenizer": tokenizer}
         for name, component_class in (
             ("image_processor", Lfm3VlImageProcessor),
             ("feature_extractor", Lfm3OmniFeatureExtractor),
@@ -257,12 +257,10 @@ class Lfm3OmniProcessor(ProcessorMixin):
                 values = {key: value for key, value in values.items() if key not in (
                     "auto_map", "processor_class", f"{name}_type",
                 )}
-                components.append(component_class(**values))
+                components[name] = component_class(**values)
             else:
-                components.append(component_class.load(src, **kwargs))
-        processor = cls.from_args_and_dict(
-            [components[0], components[1], tokenizer, components[2]], processor_dict, **options
-        )
+                components[name] = component_class.load(src, **kwargs)
+        processor = cls.from_dict(processor_dict, **{**options, **components})
         if audio_tokenizer is not None:
             processor.audio_tokenizer = audio_tokenizer
         return processor

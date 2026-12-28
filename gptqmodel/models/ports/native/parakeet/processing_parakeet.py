@@ -25,7 +25,6 @@ from ...runtime import (
     TextInput,
     Unpack,
     auto_docstring,
-    deprecate_attr,
     logging,
     make_list_of_audio,
 )
@@ -196,7 +195,5 @@ class ParakeetProcessor(ProcessorMixin):
 
         return char_offsets
 
-
-__getattr__ = deprecate_attr(__name__, rename={"ParakeetProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["ParakeetProcessor"]

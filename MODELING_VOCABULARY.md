@@ -160,7 +160,7 @@ Modeling code imports framework primitives from
 | `runtime.outputs` | output dataclasses (`BaseModelOutput*`, `CausalLMOutput*`, `Moe*Output*`, multimodal, classification and seq2seq outputs) |
 | `runtime.generation_outputs` | package-owned generate output dataclasses (`GenerateDecoderOnlyOutput`, `GenerateEncoderDecoderOutput`, `GenerateBeamDecoderOnlyOutput`, `GenerateBeamEncoderDecoderOutput`) and the `GenerateOutput` union |
 | `runtime.base` | `ModelBase` re-export, `AudioTokenizerBase`, `load_checkpoint` |
-| `runtime.decorators` | `auto_docstring`, `add_start_docstrings`, `can_return_tuple`, `merge_with_config_defaults`, `deprecate_attr`, `forward_wrapper_callback` (fusion decorator unwrapping) |
+| `runtime.decorators` | `auto_docstring`, `add_start_docstrings`, `can_return_tuple`, `merge_with_config_defaults`, `forward_wrapper_callback` (fusion decorator unwrapping) |
 | `runtime.output_capturing` | `capture_outputs`, `OutputRecorder`, hidden-state selection |
 | `runtime.generic` | `ExplicitEnum`, `GeneralInterface`, `TensorType`, `PaddingStrategy`, `is_flash_attention_requested`, `maybe_autocast`, `to_numpy`, `to_py_obj`, torch/numpy type predicates |
 | `runtime.import_utils` | optional-dependency availability checks (`is_torch_available`, `is_vision_available`, `is_torchvision_available`, `is_rocm_platform`, ...), `transformers_version`, torch/torchvision/torchcodec version comparisons, `requires`, `requires_backends` |

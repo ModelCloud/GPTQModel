@@ -70,13 +70,21 @@
  class Siglip2ImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/siglip2/processing_siglip2.py
 +++ b/siglip2/processing_siglip2.py
-@@ -17,7 +17,8 @@
+@@ -17,9 +17,7 @@
  Image/Text processor class for SigLIP2.
  """
  
 -from ...runtime import ProcessingKwargs, ProcessorMixin
-+from ...runtime import ProcessorMixin
-+from ...runtime import ProcessingKwargs
- from ...runtime import auto_docstring
- from ...runtime import deprecate_attr
+-from ...runtime import auto_docstring
+-from transformers.utils.deprecation import deprecate_attr
++from ...runtime import ProcessorMixin, auto_docstring
  
+ 
+ @auto_docstring
+@@ -38,6 +36,4 @@
+         super().__init__(image_processor, tokenizer)
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Siglip2ProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Siglip2Processor"]

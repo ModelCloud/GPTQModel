@@ -13,10 +13,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
+from ...runtime import MultiModalData, ProcessorMixin, auto_docstring
 
 
 @auto_docstring
@@ -153,7 +150,5 @@ class MiniMaxM3VLProcessor(ProcessorMixin):
     def unused_input_names(self):
         return ["num_chunks_per_video"]
 
-
-__getattr__ = deprecate_attr(__name__, rename={"MiniMaxM3VLProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["MiniMaxM3VLProcessor"]

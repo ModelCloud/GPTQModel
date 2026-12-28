@@ -19,20 +19,11 @@ Processor class for Pixtral.
 
 import numpy as np
 
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import is_vision_available
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-from ...runtime import requires
+from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, is_vision_available, requires
 
 
 if is_vision_available():
     from .image_processing_pixtral import get_resize_output_image_size
-
-
-logger = logging.get_logger(__name__)
 
 
 @auto_docstring
@@ -142,7 +133,5 @@ class PixtralProcessor(ProcessorMixin):
         image_processor_input_names = self.image_processor.model_input_names
         return tokenizer_input_names + image_processor_input_names + ["image_sizes"]
 
-
-__getattr__ = deprecate_attr(__name__, rename={"PixtralProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["PixtralProcessor"]

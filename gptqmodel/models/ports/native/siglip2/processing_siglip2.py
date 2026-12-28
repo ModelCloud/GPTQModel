@@ -17,10 +17,7 @@
 Image/Text processor class for SigLIP2.
 """
 
-from ...runtime import ProcessorMixin
-from ...runtime import ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
+from ...runtime import ProcessorMixin, auto_docstring
 
 
 @auto_docstring
@@ -38,7 +35,5 @@ class Siglip2Processor(ProcessorMixin):
     def __init__(self, image_processor, tokenizer):
         super().__init__(image_processor, tokenizer)
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Siglip2ProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Siglip2Processor"]

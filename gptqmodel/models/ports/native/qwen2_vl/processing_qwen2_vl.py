@@ -22,14 +22,7 @@
 Processor class for Qwen2-VL.
 """
 
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-
-
-logger = logging.get_logger(__name__)
+from ...runtime import MultiModalData, ProcessorMixin, auto_docstring
 
 
 @auto_docstring
@@ -133,7 +126,5 @@ class Qwen2VLProcessor(ProcessorMixin):
     def model_input_names(self):
         return super().model_input_names + ["mm_token_type_ids"]
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Qwen2VLProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Qwen2VLProcessor"]

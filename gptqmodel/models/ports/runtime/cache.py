@@ -2910,9 +2910,6 @@ class EncoderDecoderCache(Cache):
         return self.self_attention_cache.get_recurrent_states_to_keep(layer_idx)
 
 
-# Deprecated alias: SlidingWindowCache was removed in transformers v5. StaticCache is the replacement.
-SlidingWindowCache = StaticCache
-
 
 class MtpCache(DynamicCache):
     def get_query_offset(self, layer_idx: int = 0):

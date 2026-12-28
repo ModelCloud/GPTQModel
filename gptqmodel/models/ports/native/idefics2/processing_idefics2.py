@@ -32,19 +32,14 @@ from ...runtime import (
     TextInput,
     Unpack,
     auto_docstring,
-    deprecate_attr,
     is_valid_image,
     load_image,
-    logging,
 )
 from ...runtime.image_utils import is_pil_image, make_nested_list_of_images
 
 
 if TYPE_CHECKING:
     from ...runtime import PreTokenizedInput
-
-
-logger = logging.get_logger(__name__)
 
 
 def is_url(val) -> bool:
@@ -188,7 +183,5 @@ class Idefics2Processor(ProcessorMixin):
 
         return MultiModalData(**vision_data)
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Idefics2ProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Idefics2Processor"]

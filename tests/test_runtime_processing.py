@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The package-owned processor kwargs and validators match the framework behavior."""
+"""Native processor controls and shared modality validators."""
 
 import ast
 from pathlib import Path
@@ -30,9 +30,8 @@ from gptqmodel.models.ports.runtime import type_validators as ours_validators
 from gptqmodel.models.ports.runtime.chat_templates import _CONTROL_TOKEN_END, _CONTROL_TOKEN_START
 
 
-def test_processor_kwargs_annotations_match_the_framework():
+def test_processor_and_modality_keyword_schemas():
     pairs = (
-        (TextKwargs, framework.TextKwargs),
         (ImagesKwargs, framework.ImagesKwargs),
         (VideosKwargs, framework.VideosKwargs),
         (AudioKwargs, framework.AudioKwargs),
@@ -43,6 +42,10 @@ def test_processor_kwargs_annotations_match_the_framework():
         assert list(ours.__annotations__) == list(theirs.__annotations__)
         assert set(ours.__required_keys__) == set(theirs.__required_keys__)
         assert set(ours.__optional_keys__) == set(theirs.__optional_keys__)
+    processor_flags = {"return_mm_token_type_ids", "return_text_replacement_offsets"}
+    assert processor_flags <= ProcessingKwargs.__optional_keys__
+    assert TextKwargs.__optional_keys__ == framework.TextKwargs.__optional_keys__ - processor_flags
+    assert TextKwargs.__required_keys__ == framework.TextKwargs.__required_keys__
     assert ProcessingKwargs._defaults == framework.ProcessingKwargs._defaults == {}
     assert _UNMARKED == framework._UNMARKED
 
@@ -294,9 +297,34 @@ def test_merge_kwargs_matches_the_framework():
         "text_kwargs": {"truncation": True},
         "images_kwargs": {"do_resize": False},
         "common_kwargs": {"return_tensors": "np"},
-        "return_mm_token_type_ids": True,
     }
     assert ours._merge_kwargs(**kwargs) == theirs._merge_kwargs(**kwargs)
+    merged = ours._merge_kwargs(**kwargs, return_mm_token_type_ids=True, return_text_replacement_offsets=True)
+    assert merged["return_mm_token_type_ids"] is True
+    assert merged["return_text_replacement_offsets"] is True
+    assert merged["text_kwargs"] == {"padding": "do_not_pad", "truncation": True, "return_tensors": "np"}
+
+
+def test_omni_audio_window_controls_token_count():
+    from gptqmodel.models.ports.native.qwen3_omni_moe.processing_qwen3_omni_moe import Qwen3OmniMoeProcessor
+
+    class Extractor:
+        hop_length = 160
+
+        def __call__(self, audio, **kwargs):
+            assert "n_window" not in kwargs
+            return {"attention_mask": np.ones((len(audio), 20), dtype=np.int64)}
+
+    processor = _uninitialized(Qwen3OmniMoeProcessor)
+    processor.feature_extractor = Extractor()
+    processor.audio_token = "<audio>"
+    for window, count in ((5, 26), (50, 3)):
+        result = processor._get_num_multimodal_tokens(audio_lengths=[3200], n_window=window)
+        assert result.num_audio_tokens == [count]
+        merged = processor._merge_kwargs(n_window=window)
+        encoded, replacements = processor._process_audio([np.zeros(3200)], **merged["audio_kwargs"])
+        assert encoded["num_audio_tokens"].tolist() == [count]
+        assert replacements == ["<audio>" * count]
 
 
 def test_processor_call_handles_multimodal_inputs():
