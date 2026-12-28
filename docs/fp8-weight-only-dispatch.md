@@ -46,18 +46,19 @@ flowchart TD
 ## New flow
 
 The default module never quantizes activations. The W8A8 opt-in is a separate,
-explicit request, and it always uses per-token scales.
+explicit request, and every inference fallback keeps its per-token activation
+quantization. Autograd stays on the differentiable W8A16 fallback.
 
 ```mermaid
 flowchart TD
     A["TorchFP8Linear.forward"] --> B{"_can_use_scaled_mm"}
-    B -- "activation_quant_method == none<br/>default" --> F["_forward_dequant_matmul W8A16"]
+    B -- "activation_quant_method == none<br/>default, or autograd" --> F["_forward_dequant_matmul W8A16"]
     B -- "activation_quant_method == per_token<br/>and tensor or row weight scales" --> C["_forward_scaled_mm"]
     C --> D["_quantize_input_for_scaled_mm<br/>one amax per token"]
     D --> E["torch._scaled_mm rowwise W8A8"]
-    B -- "block scales, empty input,<br/>autograd, or biased HIP module" --> F
+    B -- "per_token inference fallback:<br/>block scales, padded shape, biased HIP" --> G["_forward_dequant_matmul<br/>per-token activation quantization"]
     E -- "kernel rejects the format" --> H["one-time warning<br/>_scaled_mm_hard_disabled = True"]
-    H --> F
+    H --> G
     classDef failure fill:#fdd,stroke:#c00,color:#000
     class H failure
 ```
@@ -85,10 +86,11 @@ callers that want W8A8 and accept its accuracy contract.
 | --- | --- | --- |
 | Default tensorwise FP8 on GPU | W8A8 with a per-tensor activation scale | W8A16; `_can_use_scaled_mm` returns `False` |
 | `activation_quant_method="per_token"`, e4m3, bias-free | not expressible | W8A8 with per-token scales |
-| `activation_quant_method="per_token"`, e5m2 | e5m2 W8A8 on ROCm; unsupported on CUDA | `_scaled_mm` rejects it, one warning, W8A16 fallback |
-| `activation_quant_method="per_token"`, HIP with bias | fp32 bias epilogue unavailable | stays on W8A16, because hipBLASLt rowwise emits BF16 only and the bias would round after the reduction |
+| `activation_quant_method="per_token"`, e5m2 | e5m2 W8A8 on ROCm; unsupported on CUDA | `_scaled_mm` rejects it, one warning, per-token quantized fallback |
+| `activation_quant_method="per_token"`, padded width or HIP with bias | fallback did not quantize activations | per-token quantized fallback; HIP adds the bias after the wide reduction |
+| `activation_quant_method="per_token"`, `float8_e8m0fnu` | silently ran W8A16 | `ValueError` at construction or `set_activation_quant_method` |
 | Unknown `activation_quant_method` | silently per-tensor W8A8 | `ValueError` at construction or `set_activation_quant_method` |
-| Autograd or empty input | dequant fallback | unchanged: dequant fallback |
+| Autograd or empty input | dequant fallback | unchanged: dequant fallback (empty input stays empty) |
 
 ## Hardware support for the W8A8 opt-in
 
@@ -97,8 +99,10 @@ callers that want W8A8 and accept its accuracy contract.
 | CUDA (RTX 4090, torch 2.16+cu130) | FP16, BF16, and FP32 output | rejected by cuBLASLt |
 | ROCm (R9700/gfx1201, torch 2.16+rocm10.1) | BF16 output only | rejected by hipBLASLt |
 
-Unsupported combinations degrade to the W8A16 dequant path with one warning;
-they never fall back to a per-tensor activation scale.
+Inference fallbacks for unsupported `_scaled_mm` combinations keep the explicit
+W8A8 request by quantizing activations per token before the dequantize + matmul
+fallback. They never switch silently to W8A16 or to a per-tensor activation
+scale. Autograd stays on the differentiable W8A16 fallback.
 
 ## Validation
 
@@ -109,5 +113,8 @@ they never fall back to a per-tensor activation scale.
 | `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_is_opt_in_and_uses_per_token_scales` | W8A8 is reachable only through the explicit method, `scale_a` is `(tokens, 1)`, and per-row codes/scales are bitwise independent of neighbours |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_forward_is_batch_invariant` | The explicit W8A8 path is batch-invariant too |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_forward_matches_dequantized_reference` | The shipped default path is tested without disabling `_scaled_mm` |
+| `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_per_token_fallback_quantizes_activations` | Padded widths and a zero bias keep the same per-token quantized projection on CPU and GPU |
+| `tests/kernels/test_fp8_kernel.py::test_fp8_w8a16_default_does_not_quantize_activations` | The default W8A16 path keeps activations wide |
+| `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_per_token_rejects_unsigned_e8m0_format` | `per_token` rejects the unsigned E8M0 weight format |
 
-Introduced for issue #4177.
+Introduced for issue #4177; fallback consistency fixed for issue #10895.

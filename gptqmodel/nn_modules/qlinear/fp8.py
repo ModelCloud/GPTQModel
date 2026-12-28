@@ -354,6 +354,14 @@ def _normalize_fp8_activation_quant_method(value: Optional[str]) -> str:
     return normalized
 
 
+def _validate_fp8_activation_quant_format(fmt: str, method: str) -> None:
+    if method == "per_token" and fmt == "float8_e8m0fnu":
+        raise ValueError(
+            "FP8 `per_token` activation quantization requires a signed FP8 format; "
+            "`float8_e8m0fnu` is unsigned."
+        )
+
+
 def _normalize_linear_scale_semantics(value: Optional[str]) -> str:
     """Normalize a loaded checkpoint's ``weight_scale_inv`` convention.
 
@@ -464,6 +472,7 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         self.activation_quant_method = _normalize_fp8_activation_quant_method(
             activation_quant_method
         )
+        _validate_fp8_activation_quant_format(self.fp8_format, self.activation_quant_method)
         self._scaled_mm_hard_disabled = False
         # Set when a HIP build cannot cast this format natively, so later forwards
         # go straight to the validated CPU path instead of retrying the GPU cast.
@@ -644,7 +653,9 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         own scale before ``torch._scaled_mm``.
         """
 
-        self.activation_quant_method = _normalize_fp8_activation_quant_method(method)
+        normalized = _normalize_fp8_activation_quant_method(method)
+        _validate_fp8_activation_quant_format(self.fp8_format, normalized)
+        self.activation_quant_method = normalized
         self._scaled_mm_hard_disabled = False
         # The documented W8A8 opt-in: measure the contract now, while the caller
         # is in plain eager code, so a later capture/trace keeps the fast path
@@ -863,6 +874,18 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         scale_inv = _compute_scale_inv(x_work.abs().amax(dim=1, keepdim=True), fp8_max)
         x_q = torch.clamp(x_work * scale_inv, min=-fp8_max, max=fp8_max).to(self.fp8_dtype)
         return x_q, torch.reciprocal(scale_inv).to(torch.float32)
+
+    def _quantize_fallback_activations(self, x_flat: torch.Tensor) -> torch.Tensor:
+        """Round activations to FP8 per token before a non-native W8A8 matmul.
+
+        ``_scaled_mm`` quantizes activations, so every fallback for a
+        ``per_token`` layer must apply the same per-token quantization. The
+        round-trip uses FP32 for the token scale before returning to the input
+        dtype; applying the scale in the narrow dtype can underflow small rows.
+        """
+
+        x_q, scale_a = self._quantize_input_for_scaled_mm(x_flat)
+        return (x_q.to(torch.float32) * scale_a).to(x_flat.dtype)
 
     def _scaled_mm_out_dtype(self, x_flat: torch.Tensor) -> torch.dtype:
         """Output dtype ``_forward_scaled_mm`` requests, and the probe's key.
@@ -1485,6 +1508,15 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
     ) -> torch.Tensor:
+        if self.activation_quant_method == "per_token" and not (
+            torch.is_grad_enabled()
+            and (
+                x_flat.requires_grad
+                or self.weight.requires_grad
+                or self.weight_scale_inv.requires_grad
+            )
+        ):
+            x_flat = self._quantize_fallback_activations(x_flat)
         # Block scales cannot move into an output epilogue, so a block-scaled
         # payload takes a fused product (no decoded temporary at all) or the
         # single-pass Triton decode here. Each checks its range before

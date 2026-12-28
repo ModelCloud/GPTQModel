@@ -524,6 +524,123 @@ def test_fp8_per_token_forward_matches_the_dense_contract(dtype, weight_scale_me
     torch.testing.assert_close(out, dense, rtol=5e-2, atol=5e-2)
 
 
+def _per_token_projection_kernel(
+    in_features: int, *, bias: bool
+) -> fp8_module.TorchFP8Linear:
+    """Weights read only channel 1; the projection is the quantized channel 1."""
+
+    kernel = fp8_module.TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        in_features=in_features,
+        out_features=16,
+        bias=bias,
+        format="float8_e4m3fn",
+        weight_scale_method="tensor",
+        weight_scale_semantics="inverse",
+        activation_quant_method="per_token",
+    )
+    weight = torch.zeros((16, in_features), dtype=torch.float32)
+    weight[:, 1] = 1.0
+    state = {
+        "weight": weight.to(torch.float8_e4m3fn),
+        "weight_scale_inv": torch.ones((), dtype=torch.float32),
+    }
+    if bias:
+        state["bias"] = torch.zeros(16, dtype=torch.float32)
+    kernel.load_state_dict(state)
+    kernel._scaled_mm_hard_disabled = False
+    return kernel.eval()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="GPU required"
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("in_features", [64, 65])
+@pytest.mark.parametrize(
+    "bias",
+    [pytest.param(False, id="no_bias"), pytest.param(True, id="zero_bias")],
+)
+def test_fp8_w8a8_per_token_fallback_quantizes_activations(
+    dtype, device, in_features, bias
+):
+    """Shape padding and a zero bias must not switch W8A8 back to W8A16.
+
+    Row ``[448, 17, 0, ...]`` quantizes channel 1 to 16 (17 is the E4M3
+    midpoint between 16 and 18, round-to-even). Weights read only channel 1,
+    so every path must return 16 whether or not ``_scaled_mm`` can serve it.
+    """
+
+    kernel = _per_token_projection_kernel(in_features, bias=bias).to(device)
+    x = torch.zeros((1, in_features), device=device, dtype=dtype)
+    x[0, 0] = 448.0
+    x[0, 1] = 17.0
+
+    with torch.inference_mode():
+        output = kernel(x)
+
+    expected = torch.full((1, 16), 16.0, device=device, dtype=dtype)
+    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_fp8_w8a16_default_does_not_quantize_activations(dtype):
+    """The W8A8 fallback fix must leave the default W8A16 path wide."""
+
+    kernel = _per_token_projection_kernel(65, bias=False).to("cpu")
+    kernel.set_activation_quant_method("none")
+    x = torch.zeros((1, 65), dtype=dtype)
+    x[0, 0] = 448.0
+    x[0, 1] = 17.0
+
+    with torch.inference_mode():
+        output = kernel(x)
+
+    expected = torch.full((1, 16), 17.0, dtype=dtype)
+    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(
+    not hasattr(torch, "float8_e8m0fnu"), reason="float8_e8m0fnu unavailable"
+)
+def test_fp8_w8a8_per_token_rejects_unsigned_e8m0_format():
+    with pytest.raises(ValueError, match="e8m0"):
+        fp8_module.TorchFP8Linear(
+            bits=8,
+            group_size=-1,
+            desc_act=False,
+            sym=True,
+            in_features=64,
+            out_features=16,
+            format="float8_e8m0fnu",
+            activation_quant_method="per_token",
+        )
+
+    kernel = fp8_module.TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        desc_act=False,
+        sym=True,
+        in_features=64,
+        out_features=16,
+        format="float8_e8m0fnu",
+    )
+    with pytest.raises(ValueError, match="e8m0"):
+        kernel.set_activation_quant_method("per_token")
+
+
 @pytest.mark.parametrize("weight_scale_method", ["tensor", "row"])
 @pytest.mark.parametrize("case", ["decoded_weight", "autocast", "bias"])
 @pytest.mark.parametrize("device", [
