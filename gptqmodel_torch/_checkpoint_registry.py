@@ -740,6 +740,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.seamless_m4t.configuration.SeamlessM4TConfig": [
         "seamless_m4t"
     ],
+    "gptqmodel.models.ports.seamless_m4t_v2.configuration.SeamlessM4Tv2Config": [
+        "seamless_m4t_v2"
+    ],
     "gptqmodel.models.ports.sensenova_loop.SenseNovaLoopConfig": [
         "sensenova_loop"
     ],

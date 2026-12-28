@@ -142,6 +142,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
+| [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
 | Wav2Vec2-BERT CTC | `wav2vec2-bert` |
 | Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
@@ -1011,6 +1012,42 @@ calibration, use one processed waveform per row and set
 tgt_lang="fra", return_tensors="pt").input_ids`. The target language must
 match the translation in each row. The packed checkpoint contains the
 speech-to-text path.
+
+### SeamlessM4T v2 speech-to-text
+
+The Large release supports 16 kHz mono speech recognition and
+speech-to-text translation. It ships two safetensors shards under CC BY-NC 4.0.
+Target the spoken language for recognition or another supported language for
+translation. [Large checkpoint](https://huggingface.co/facebook/seamless-m4t-v2-large)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/seamless-m4t-v2-large")
+inputs = model.processor(waveform, sampling_rate=16_000).to(model.model.device)
+ids = model.generate(**inputs, tgt_lang="fra", max_new_tokens=80)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    Waveform["16 kHz waveform"] --> Features["Stacked log-mel features"]
+    Features --> Acoustic["Chunked Conformer"] --> Adapter["Downsampling adapter"]
+    Adapter --> Decoder["Text decoder"] --> Text["Tokenicer text"]
+```
+
+GPTQ and plain AWQ pack 240 linears across the 24 text decoder blocks.
+The acoustic encoder and downsampling adapter run in floating point. Supply
+one processed waveform per calibration row and set `decoder_input_ids` from
+`model.processor.tokenizer(text_target=translation, tgt_lang="fra", return_tensors="pt").input_ids`.
+The packed checkpoint contains the speech encoder and the text decoder with its
+tied output embedding. The original release also contains 386 text encoder,
+210 text-to-unit, and 207 vocoder tensors for its other tasks.
+
+Acoustic attention permits valid frames in the current chunk and configured
+preceding chunks. This matches the default SDPA path in Transformers 5.26.
+Its eager backend adds the Boolean mask to attention logits, so padded or
+multi-chunk input can produce different tokens there.
 
 <a id="wav2vec2-ctc"></a>
 

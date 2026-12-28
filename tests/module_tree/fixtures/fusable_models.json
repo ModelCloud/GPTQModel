@@ -3441,6 +3441,10 @@
       "definition": "SeamlessM4TQModel",
       "reason": "SeamlessM4T decoder fusion remains unqualified for the speech cross-attention path."
     },
+    "seamless_m4t_v2": {
+      "definition": "SeamlessM4Tv2QModel",
+      "reason": "SeamlessM4T v2 keeps separate decoder projections for speech cross-attention."
+    },
     "speech_to_text": {
       "definition": "Speech2TextQModel",
       "reason": "Projection fusion has not been qualified for the Speech2Text cross-attention decoder."
