@@ -950,10 +950,10 @@ class TorchLinear(PackableQuantLinear):
                 x, self.qweight, self.scales, self.qzeros, self.g_idx,
                 out_dtype=out_dtype, bits=self.bits, input_scale=input_scale,
             )
-            out = self._apply_fused_bias(out, x, wide=out_dtype is not None).reshape(out_shape)
-            if self.adapter:
-                out = self.adapter.apply(x=x, out=out)
-            return out
+            out = self._apply_fused_bias(
+                out, x, wide=out_dtype is not None, round_to_x=self.adapter is None
+            ).reshape(out_shape)
+            return self._apply_adapter(x, out)
 
         if self._can_use_rocm_gemm(x):
             from ..triton_utils.gptq_gemm import gptq_gemm, launch_config, split_k_for
@@ -970,10 +970,10 @@ class TorchLinear(PackableQuantLinear):
                 uniform_group=self._gptq_gemm_uniform_group_for_current_g_idx(),
                 split_k=split_k, input_scale=input_scale,
             )
-            out = self._apply_fused_bias(out, x, wide=out_dtype is not None).reshape(out_shape)
-            if self.adapter:
-                out = self.adapter.apply(x=x, out=out)
-            return out
+            out = self._apply_fused_bias(
+                out, x, wide=out_dtype is not None, round_to_x=self.adapter is None
+            ).reshape(out_shape)
+            return self._apply_adapter(x, out)
 
         return None
 
@@ -1007,6 +1007,10 @@ class TorchLinear(PackableQuantLinear):
 
     def _forward_dequantized(self, x: torch.Tensor, out_shape, input_scale):
         num_itr = self.g_idx.shape[0] // x.shape[-1]
+        adapter_wide = (
+            self.adapter is not None and x.dtype in (torch.float16, torch.bfloat16)
+        )
+        out_dtype = torch.float32 if adapter_wide else x.dtype
         if input_scale is not None:
             # Fold the column factor before narrowing. Either factor can be
             # outside the activation dtype's range while their product fits.
@@ -1038,8 +1042,15 @@ class TorchLinear(PackableQuantLinear):
             # the sibling dense fallbacks use.
             if weights.device != x.device:
                 weights = weights.to(device=x.device)
-            out = linear_wide_bias(x, weights.t(), bias).reshape(out_shape)
-        elif x.device.type == "cpu" and x.dtype in (torch.float16, torch.bfloat16) and bias is not None:
+            out = linear_wide_bias(
+                x, weights.t(), bias, out_dtype=out_dtype
+            ).reshape(out_shape)
+        elif (
+            not adapter_wide
+            and x.device.type == "cpu"
+            and x.dtype in (torch.float16, torch.bfloat16)
+            and bias is not None
+        ):
             weights = weights.to(device=x.device)
             bias = bias.to(device=x.device)
             # CPU matmul rounds the product before a separate bias addition.
@@ -1078,31 +1089,43 @@ class TorchLinear(PackableQuantLinear):
                 # Ambient autocast can narrow a fixed-precision activation
                 # or change the output dtype even without a bias epilogue.
                 with fp32_epilogue_context(x.device.type):
-                    out = matmul_fp32_reduce(x, weights, bias=bias)
+                    out = matmul_fp32_reduce(
+                        x, weights, bias=bias, out_dtype=out_dtype
+                    )
             else:
-                out = matmul_fp32_reduce(x, weights, bias=bias)
+                out = matmul_fp32_reduce(
+                    x, weights, bias=bias, out_dtype=out_dtype
+                )
             out = out.reshape(out_shape)
         del weights
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return self._apply_adapter(x, out)
 
     def _fused_bias_out_dtype(self, x: torch.Tensor):
-        """Request a wide fused-kernel output when a bias must be added first.
+        """Request a wide fused-kernel output when a bias or adapter follows.
 
         ``gptq_gemv``/``gptq_gemm`` store into the output tensor's dtype, so a
         bias that cancels a large partial sum has to be applied to an FP32
         output: adding it after the FP16/BF16 store rounds (and can overflow)
         the partial sum first. CUDA autocast leaves the raw Triton launch
-        operands alone, so the wide output applies in that context too.
+        operands alone, so the wide output applies in that context too. A LoRA
+        delta can cancel the same partial sum, so the adapter keeps the base
+        wide too.
         """
-        if self.bias is None or x.dtype not in (torch.float16, torch.bfloat16):
+        if x.dtype not in (torch.float16, torch.bfloat16):
+            return None
+        if self.bias is None and self.adapter is None:
             return None
         return torch.float32
 
-    def _apply_fused_bias(self, out: torch.Tensor, x: torch.Tensor, *, wide: bool) -> torch.Tensor:
+    def _apply_fused_bias(
+        self,
+        out: torch.Tensor,
+        x: torch.Tensor,
+        *,
+        wide: bool,
+        round_to_x: bool = True,
+    ) -> torch.Tensor:
         """Add the bias to a fused-kernel output, keeping a wide partial sum."""
         bias = self.bias
         if bias is None:
@@ -1115,7 +1138,17 @@ class TorchLinear(PackableQuantLinear):
             return (out + bias).to(out.dtype)
         # ``out`` is FP32 for a wide epilogue; an FP16/BF16/FP32 bias widens
         # in-register instead of copying a full FP32 bias every forward.
-        return (out + fp32_bias_operand(bias)).to(x.dtype)
+        result = out + fp32_bias_operand(bias)
+        return result.to(x.dtype) if round_to_x else result
+
+    def _apply_adapter(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
+        """Apply the adapter and return the module's activation dtype."""
+        if self.adapter is None:
+            return out
+        out = self.adapter.apply(x=x, out=out)
+        if out.dtype != x.dtype:
+            out = out.to(dtype=x.dtype)
+        return out
 
     def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
         if not self._rocm_gemv_enabled:
@@ -1370,7 +1403,11 @@ class TorchLinear(PackableQuantLinear):
             else _decode_248_work_dtype(self.scales.dtype, self._forward_decode_dtype(x.dtype))
         )
 
-        out = torch.empty((x.shape[0], self.out_features), dtype=x.dtype, device=device)
+        adapter_wide = (
+            self.adapter is not None and x.dtype in (torch.float16, torch.bfloat16)
+        )
+        out_dtype = torch.float32 if adapter_wide else x.dtype
+        out = torch.empty((x.shape[0], self.out_features), dtype=out_dtype, device=device)
         buffers = self._stream_get_workspace(device=device, dtype=x.dtype, tile=tile)
         widths = [0 for _ in range(self._stream_double_buffers)]
 
@@ -1378,7 +1415,7 @@ class TorchLinear(PackableQuantLinear):
         bias = self.bias
         # Keep a wider stored bias in the wide reduction, as in eager.
         wide_bias = linear_needs_wide_bias(x, bias)
-        wide_epilogue = _wants_fp32_reduce(x) or wide_bias
+        wide_epilogue = _wants_fp32_reduce(x) or wide_bias or adapter_wide
         if (
             not wide_epilogue
             and bias is not None
@@ -1438,7 +1475,11 @@ class TorchLinear(PackableQuantLinear):
             weight_tile = buffers[buffer_idx].narrow(1, 0, width)
             tile_bias = bias.narrow(0, start, width) if bias is not None else None
             if wide_epilogue:
-                out_slice.copy_(matmul_fp32_reduce(x, weight_tile, bias=tile_bias))
+                out_slice.copy_(
+                    matmul_fp32_reduce(
+                        x, weight_tile, bias=tile_bias, out_dtype=out_dtype
+                    )
+                )
             elif tile_bias is not None:
                 # addmm(out=...) bypasses autocast and adds the bias before rounding.
                 torch.addmm(tile_bias, x, weight_tile, beta=1.0, alpha=1.0, out=out_slice)
@@ -1456,10 +1497,7 @@ class TorchLinear(PackableQuantLinear):
         buffers.clear()
         out = out.reshape(out_shape)
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return self._apply_adapter(x, out)
 
     def _stream_dequantize_tile(
         self,
