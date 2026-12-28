@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 
-from gptqmodel_torch.vision_windows import decomposed_relative_position, partition_vision_windows, restore_vision_windows
+from gptqmodel_torch.vision_windows import grid_attention, partition_vision_windows, restore_vision_windows
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -73,29 +73,13 @@ class GotOcr2VisionAttention(nn.Module):
         self.rel_pos_h = nn.Parameter(torch.zeros(2 * size - 1, self.head_dim)) if config.use_rel_pos else None
         self.rel_pos_w = nn.Parameter(torch.zeros(2 * size - 1, self.head_dim)) if config.use_rel_pos else None
 
-    def forward(self, hidden_states, output_attentions=None):
-        b, h, w, d = hidden_states.shape
-        qkv = self.fused_qkv(hidden_states).reshape(b, h * w, 3, self.heads, self.head_dim).permute(2, 0, 3, 1, 4)
-        q, k, v = qkv.reshape(3, b * self.heads, h * w, self.head_dim).unbind()
-        bias = None
-        if self.rel_pos_h is not None:
-            bias = decomposed_relative_position(q, self.rel_pos_h, self.rel_pos_w, (h, w), (h, w))
-        if self.dispatch_sdpa:
-            values = F.scaled_dot_product_attention(
-                q.view(b, self.heads, h * w, -1),
-                k.view(b, self.heads, h * w, -1),
-                v.view(b, self.heads, h * w, -1),
-                attn_mask=None if bias is None else bias.view(b, self.heads, h * w, h * w),
-            )
-            weights = None
-        else:
-            scores = (q * (self.head_dim**-0.5)) @ k.transpose(-1, -2)
-            if bias is not None:
-                scores = scores + bias
-            weights = scores.softmax(-1)
-            values = F.dropout(weights, p=self.config.attention_dropout, training=self.training) @ v
-        out = values.reshape(b, self.heads, h, w, self.head_dim).permute(0, 2, 3, 1, 4).reshape(b, h, w, d)
-        return self.proj(out), weights
+    def forward(self, hidden_states, output_attentions=True):
+        context, weights = grid_attention(
+            self.fused_qkv(hidden_states), self.heads, self.rel_pos_h, self.rel_pos_w,
+            dropout=self.config.attention_dropout if self.training else 0.0,
+            output_attentions=output_attentions, sdpa=self.dispatch_sdpa,
+        )
+        return self.proj(context), weights
 
 
 class GotOcr2VisionLayer(GradientCheckpointingLayer):
@@ -107,11 +91,11 @@ class GotOcr2VisionLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = GotOcr2MLPBlock(config)
 
-    def forward(self, hidden_states):
+    def forward(self, hidden_states, output_attentions=False):
         x = self.input_layernorm(hidden_states)
         if self.window_size:
             x, padded = partition_vision_windows(x, self.window_size)
-        x, _ = self.self_attn(x)
+        x, _ = self.self_attn(x, output_attentions=output_attentions)
         if self.window_size:
             x = restore_vision_windows(x, self.window_size, padded, hidden_states.shape[1:3])
         x = hidden_states + x
@@ -173,7 +157,7 @@ class GotOcr2VisionEncoder(GotOcr2ModelBase):
     def get_input_embeddings(self):
         return self.patch_embed
 
-    def encode(self, pixel_values):
+    def encode(self, pixel_values, output_attentions=False):
         x = self.patch_embed(pixel_values)
         if self.pos_embed is not None:
             pos = self.pos_embed
@@ -188,13 +172,14 @@ class GotOcr2VisionEncoder(GotOcr2ModelBase):
                 )
             x = x + pos
         for layer in self.layers:
-            x = layer(x)
+            x = layer(x, output_attentions=output_attentions)
         return self.neck(x)
 
     @merge_with_config_defaults
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, pixel_values, **kwargs):
-        return GotOcr2VisionEncoderOutput(last_hidden_state=self.encode(pixel_values))
+        record = kwargs.get("output_attentions", self.config.output_attentions)
+        return GotOcr2VisionEncoderOutput(last_hidden_state=self.encode(pixel_values, output_attentions=record))
 
 
 class GotOcr2MultiModalProjector(nn.Module):
