@@ -37,7 +37,7 @@ from gptqmodel_torch.activations import GELUTanh as PytorchGELUTanh
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
 from ..native.llava.modeling_llava import LlavaCausalLMOutputWithPast
-from ..runtime import GenerationMixin, can_return_tuple, deprecate_kwarg
+from ..runtime import GenerationMixin, can_return_tuple
 from ..runtime import initialization as init
 from .checkpoint import KimiCheckpointMixin
 from .configuration_kimi_k3 import KimiK3Config
@@ -757,7 +757,7 @@ class KimiK3ModelBase(KimiCheckpointMixin, TypedModelBase):
         "PatchMergerMLP",
         "PatchMergerMLPV2",
     ]
-    _skip_keys_device_placement = "past_key_values"
+    _skip_keys_device_placement = "cache"
     _supports_flash_attn = False
     _supports_sdpa = False
 
@@ -996,7 +996,6 @@ class KimiK3ForConditionalGeneration(KimiK3ModelBase, GenerationMixin):
         return image_features
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -1076,20 +1075,20 @@ class KimiK3ForConditionalGeneration(KimiK3ModelBase, GenerationMixin):
                     labels,
                 )
 
-            # In case input_ids.shape[1] == 1 & pixel_values==None & past_key_values != None, we are in the case of
+            # In case input_ids.shape[1] == 1 & pixel_values==None & cache != None, we are in the case of
             # generation with cache
 
         outputs = self.language_model(
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             return_dict=True,
         )
 
         logits = outputs.logits
-        returned_cache = outputs.past_key_values
+        returned_cache = outputs.cache
         if input_mask is not None and returned_cache is not None:
             returned_cache.multimodal_attention_mask = attention_mask.clone()
             returned_cache.multimodal_input_mask = input_mask.clone()
@@ -1111,9 +1110,8 @@ class KimiK3ForConditionalGeneration(KimiK3ModelBase, GenerationMixin):
                 shift_labels.view(-1).to(shift_logits.device),
             )
 
-        return LlavaCausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values)
+        return LlavaCausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,

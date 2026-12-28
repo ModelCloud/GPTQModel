@@ -228,7 +228,7 @@ def test_published_padded_a_log_first_load_and_two_safetensors_roundtrips(tmp_pa
         with torch.no_grad():
             logits = restored(ids, use_cache=False).logits
             prefix = restored(ids[:, :2], use_cache=True)
-            continuation = restored(ids[:, 2:], past_key_values=prefix.past_key_values).logits
+            continuation = restored(ids[:, 2:], cache=prefix.cache).logits
         torch.testing.assert_close(continuation, logits[:, 2:], atol=0.003, rtol=0.003)
         saved = tmp_path / f"normalized-{iteration}"
         restored.save(saved)
@@ -540,11 +540,11 @@ def test_multimodal_bad_cached_mask_is_transactional_and_retry_matches_full(mask
     media = {"pixel_values": torch.randn(20, 3, 2, 2), "grid_thws": torch.tensor([[1, 4, 4], [1, 2, 2]])}
     with torch.no_grad():
         prefix = model(ids, attention_mask=mask, **media, use_cache=True, return_dict=return_dict)
-        cache = prefix.past_key_values if return_dict else prefix[1]
+        cache = prefix.cache if return_dict else prefix[1]
         before = copy.deepcopy(cache)
         tokens = torch.tensor([[5, 9], [6, 10]])
         with pytest.raises(ValueError, match="cached prefix"):
-            model(tokens, past_key_values=cache, attention_mask=torch.ones(2, 2))
+            model(tokens, cache=cache, attention_mask=torch.ones(2, 2))
         assert cache.get_seq_length() == before.get_seq_length() == 7
         torch.testing.assert_close(cache.multimodal_attention_mask, before.multimodal_attention_mask)
         for actual, expected in zip(cache.layers, before.layers):
@@ -561,7 +561,7 @@ def test_multimodal_bad_cached_mask_is_transactional_and_retry_matches_full(mask
         expanded = F.pad(before.multimodal_attention_mask, (0, 2), value=1)
         full = model(torch.cat((ids, tokens), -1), attention_mask=raw, **media, use_cache=False).logits
         attention = {"raw": raw, "expanded": expanded, "none": None}[mask_kind]
-        result = model(tokens, past_key_values=cache, attention_mask=attention).logits
+        result = model(tokens, cache=cache, attention_mask=attention).logits
         torch.testing.assert_close(result, full[:, -2:], atol=2e-6, rtol=2e-6)
         assert cache.get_seq_length() == 9
         torch.testing.assert_close(cache.multimodal_attention_mask, expanded)
@@ -767,12 +767,12 @@ def test_real_forward_cache_chunks_generation_and_mask_retry(mode, dtype):
         full = model(ids, use_cache=False).logits
         assert torch.isfinite(full).all() and full.dtype == dtype
         prefix = model(ids[:, :2], use_cache=True)
-        cache = prefix.past_key_values
+        cache = prefix.cache
         before = copy.deepcopy(cache)
         with pytest.raises(ValueError, match="cached prefix"):
-            model(ids[:, 2:3], past_key_values=cache, attention_mask=torch.ones(2, 1))
+            model(ids[:, 2:3], cache=cache, attention_mask=torch.ones(2, 1))
         assert cache.get_seq_length() == before.get_seq_length() == 2
-        suffix = model(ids[:, 2:], past_key_values=cache).logits
+        suffix = model(ids[:, 2:], cache=cache).logits
         tolerance = 2e-6 if dtype == torch.float32 else 0.002
         torch.testing.assert_close(suffix, full[:, 2:], rtol=tolerance, atol=tolerance)
         assert cache.get_seq_length() == ids.shape[1]
@@ -794,13 +794,13 @@ def test_left_padded_batch_cache_and_beam_reorder(mode):
         batched = model(ids, attention_mask=mask, use_cache=True)
         single = model(ids[:1, 2:], use_cache=False).logits
         torch.testing.assert_close(batched.logits[:1, 2:], single, rtol=2e-5, atol=2e-6)
-        cache = batched.past_key_values
+        cache = batched.cache
         index = torch.tensor([1, 0, 1])
         cache.reorder_cache(index)
         next_ids = torch.tensor([[11], [12], [13]])
         continued = model(
             next_ids,
-            past_key_values=cache,
+            cache=cache,
             attention_mask=torch.cat((mask[index], torch.ones(3, 1, dtype=torch.long)), 1),
         ).logits
         full = model(
@@ -1019,14 +1019,14 @@ def test_processor_real_pixels_multimodal_forward_cache_and_safetensors(tmp_path
         result = model(ids, **media, use_cache=True)
         assert result.logits.shape == (1, 6, 32)
         assert torch.isfinite(result.logits).all()
-        assert result.past_key_values.get_seq_length() == 6
+        assert result.cache.get_seq_length() == 6
         features = model.mm_projector(model._extract_image_features(**media))
         embedding = model.get_input_embeddings()(ids)
         merged = torch.cat((embedding[:, :1], features[0][None], embedding[:, 2:]), 1)
         oracle = model.language_model(inputs_embeds=merged, use_cache=False).logits
         torch.testing.assert_close(result.logits, oracle)
         token = torch.tensor([[5]])
-        suffix = model(token, past_key_values=result.past_key_values).logits
+        suffix = model(token, cache=result.cache).logits
         full = model(torch.cat((ids, token), 1), **media, use_cache=False).logits
         torch.testing.assert_close(suffix[:, -1], full[:, -1], rtol=2e-5, atol=2e-6)
         generated = model.generate(
@@ -1132,8 +1132,8 @@ def test_delta_attention_gate_layouts_are_checkpoint_exact_and_roundtrip(tmp_pat
     assert ("g_a_proj.weight" in keys and "g_b_proj.weight" in keys) == (not gate_rank)
     ids = torch.tensor([[1, 7, 8, 9]])
     full = model(ids, use_cache=False).logits
-    cache = model(ids[:, :2], use_cache=True).past_key_values
-    torch.testing.assert_close(model(ids[:, 2:], past_key_values=cache).logits, full[:, 2:], rtol=2e-5, atol=2e-6)
+    cache = model(ids[:, :2], use_cache=True).cache
+    torch.testing.assert_close(model(ids[:, 2:], cache=cache).logits, full[:, 2:], rtol=2e-5, atol=2e-6)
     model.save(tmp_path)
     loaded = KimiLinearQModel.loader.load(tmp_path, local_files_only=True)
     torch.testing.assert_close(loaded(ids, use_cache=False).logits, full)
@@ -1162,7 +1162,7 @@ def test_foreign_cache_and_ambiguous_inputs_fail_before_state_mutation():
     model = KimiLinearForCausalLM(tiny_config()).eval()
     ids = torch.tensor([[1, 4, 8]])
     with pytest.raises(ValueError, match="KimiDynamicCache"):
-        model(ids, past_key_values=DynamicCache())
+        model(ids, cache=DynamicCache())
     with pytest.raises(ValueError, match="exactly one"):
         model(ids, inputs_embeds=model.get_input_embeddings()(ids))
     assert torch.isfinite(model(ids).logits).all()
@@ -1246,7 +1246,7 @@ def test_tf5_output_contract_logits_to_keep_and_mask_sizes(monkeypatch):
             as_tuple = model(ids, use_cache=False, return_dict=False)
         assert isinstance(as_tuple, tuple)
         torch.testing.assert_close(as_tuple[0], full.logits, rtol=0, atol=0)
-        assert full.past_key_values.get_mask_sizes(3, 0) == (ids.shape[1] + 3, 0)
+        assert full.cache.get_mask_sizes(3, 0) == (ids.shape[1] + 3, 0)
     with torch.no_grad():
         last = model.language_model(ids, use_cache=False, logits_to_keep=1).logits
     assert last.shape[1] == 1
@@ -1263,7 +1263,7 @@ def test_cache_is_native_cache_and_incremental_greedy_matches_full_forward(mode)
     with torch.no_grad():
         generated = model.generate(ids, max_new_tokens=4, do_sample=False, eos_token_id=None,
                                    output_logits=True, return_dict_in_generate=True)
-        cache = generated.past_key_values
+        cache = generated.cache
         assert isinstance(cache, KimiDynamicCache) and isinstance(cache, Cache)
         assert all(isinstance(layer, KimiDeltaCacheLayer if model.config.is_kda_layer(index) else DynamicLayer)
                    for index, layer in enumerate(cache.layers))
@@ -1380,6 +1380,6 @@ def test_unequal_image_expansions_respect_batch_padding(mode, padding_side):
         inputs_embeds=expected_embeddings, attention_mask=expected_mask, position_ids=expected_positions, use_cache=True,
     )
     actual = model(ids, attention_mask=mask, pixel_values=pixels, grid_thws=grids, use_cache=True)
-    torch.testing.assert_close(actual.past_key_values.multimodal_attention_mask, expected_mask, rtol=0, atol=0)
+    torch.testing.assert_close(actual.cache.multimodal_attention_mask, expected_mask, rtol=0, atol=0)
     active = expected_mask.bool()
     torch.testing.assert_close(actual.logits[active], reference.logits[active], rtol=0, atol=0)
