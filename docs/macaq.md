@@ -206,6 +206,17 @@ before the final checkpoint module is created.
 | Numerics | Both modes normalize by multiplying by the exact FP32 inverse power of two, including `2**127` for scale byte 0. RNE extracts the exact peak exponent and uses nearest-even midpoint comparisons. Reference mode uses the floored log2 of the peak and rounds midpoint magnitudes up. Exact-zero groups use scale byte 85 for RNE and 58 for reference. Non-finite groups use byte 255. |
 | Execution | All launches use the operand device and its current stream. The rounding mode is a compile-time specialization of the Triton packers. Warmed kernels support graph capture. |
 
+### Torch fallback scratch
+
+The portable Torch fallback decodes the packed weight and quantizes W4A4
+activations in bounded row tiles. A 256-entry pair table decodes both nibbles
+of a packed byte without the int64 low/high/code planes, and activation
+quantization skips the discarded full `[rows, in_features]` FP32 scale plane.
+The dense weight and quantized activation remain per-forward temporaries; only
+the packed weights, scales and transform buffers are retained. See
+[MACaQ Torch fallback scratch](kernel-scratch-lifecycle.md#macaq-torch-fallback-scratch)
+for the flow diagram and before/after measurements.
+
 ### Activation row offsets are 64-bit
 
 `_quant_mxfp4_kernel`, `_rot_scale_quant_kernel`, and
