@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
+from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_split_rotary
 from gptqmodel_torch.nn import inverse_rms
 
@@ -100,6 +101,8 @@ class Xing4_0MLP(DeepseekV3MLP):
 class Xing4_0TopkRouter(DeepseekV3TopkRouter):
     """Native sigmoid/noaux_tc router; the release uses one group (n_group=topk_group=1)."""
 
+    inactive_router_score = -torch.inf
+
     def __init__(self, config):
         super().__init__(config)
         self.weight = nn.Parameter(self.weight.to(dtype=torch.get_default_dtype()))
@@ -129,22 +132,9 @@ class Xing4_0MoE(nn.Module):
         )
 
     def moe(self, hidden_states: torch.Tensor, topk_indices: torch.Tensor, topk_weights: torch.Tensor):
-        final_hidden_states = torch.zeros_like(hidden_states, dtype=topk_weights.dtype)
-        expert_mask = torch.nn.functional.one_hot(topk_indices, num_classes=len(self.experts))
-        expert_mask = expert_mask.permute(2, 0, 1)
-
-        for expert_idx in range(len(self.experts)):
-            expert = self.experts[expert_idx]
-            mask = expert_mask[expert_idx]
-            token_indices, weight_indices = torch.where(mask)
-
-            if token_indices.numel() > 0:
-                expert_weights = topk_weights[token_indices, weight_indices]
-                expert_input = hidden_states[token_indices]
-                expert_output = expert(expert_input)
-                weighted_output = expert_output * expert_weights.unsqueeze(-1)
-                final_hidden_states.index_add_(0, token_indices, weighted_output)
-        return final_hidden_states.type(hidden_states.dtype)
+        return apply_experts(
+            hidden_states, self.experts, topk_indices, topk_weights, accumulation_dtype=topk_weights.dtype
+        ).to(hidden_states.dtype)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         residuals = hidden_states

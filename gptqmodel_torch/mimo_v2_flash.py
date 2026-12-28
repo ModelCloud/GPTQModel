@@ -11,7 +11,7 @@ from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttention
 from .deepseek import _fp32_router_keys, _GroupedExpertDecoder, _RoutedMLP
 from .llama import _FixedRowRMSNorm, _Layer
 from .mimo_v2_config import mimo_v2_config
-from .mla import deepseek_v3_topk
+from .mla import mimo_v2_topk
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
@@ -47,13 +47,7 @@ class _MiMoV2Experts(_RoutedMLP):
         return fixed_row_projection(tokens, super().router_logits, CUDA_PROJECTION_TILE_ROWS)
 
     def route(self, logits):
-        config = self.config
-        top_k = config["experts_per_token"]
-        return deepseek_v3_topk(
-            logits, self.router.e_score_correction_bias, config["n_group"], config["topk_group"], top_k,
-            top_k > 1 and config["norm_topk_prob"], config["routed_scaling_factor"],
-            stable=True, inactive_score=float("-inf"),
-        )
+        return mimo_v2_topk(logits, self.router.e_score_correction_bias, *self.selection.routing_args())
 
 
 class _MiMoV2Layer(_Layer):

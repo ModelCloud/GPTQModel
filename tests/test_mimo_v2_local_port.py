@@ -630,3 +630,22 @@ def test_transformers5_rotary_buffers_default_routing_group_and_split_unit():
     with torch.inference_mode():
         torch.testing.assert_close(model(ids).logits, grouped(ids).logits, atol=0, rtol=0)
     assert type(model)._no_split_modules == ["MiMoV2DecoderLayer"]
+
+
+def test_reject_single_expert_groups_before_forward():
+    with pytest.raises(ValueError, match="expert group sizes"):
+        make_model(n_group=4, topk_group=1, num_experts_per_tok=1)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_router_ties_keep_first_expert_without_top1_renormalization(device):
+    model = make_model(n_group=1, topk_group=1, num_experts_per_tok=1)
+    router = model.model.layers[1].mlp.router.to(device)
+    router.weight.zero_()
+    router.e_score_correction_bias.zero_()
+    indices, weights = router(torch.ones(2, 3, 32, device=device))
+    assert torch.equal(indices, torch.zeros_like(indices))
+    torch.testing.assert_close(weights, torch.full_like(weights, 0.65))
