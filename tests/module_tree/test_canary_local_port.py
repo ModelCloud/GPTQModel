@@ -90,8 +90,17 @@ def test_reference_parity_and_cross_attention_cache(implementation):
                  "decoder_attentions", "cross_attentions"):
         torch.testing.assert_close(actual[slot] if slot in actual else None, expected[slot] if slot in expected else None)
 
-    encoded = model.get_encoder()(**features)
+    encoded = model.get_encoder()(**features, **report)
     assert encoded.attention_mask.sum(-1).tolist() == [3, 5]
+    replay = model(encoder_outputs=encoded.to_tuple(), decoder_input_ids=ids, decoder_position_ids=positions,
+                   logits_to_keep=1, use_cache=False)
+    torch.testing.assert_close(replay.logits, expected.logits[:, -1:])
+    torch.testing.assert_close(replay.encoder_hidden_states, encoded.hidden_states)
+    torch.testing.assert_close(replay.encoder_attentions, encoded.attentions)
+    labeled = model(encoder_outputs=encoded, decoder_input_ids=ids, decoder_position_ids=positions,
+                    labels=ids, logits_to_keep=1, use_cache=False)
+    torch.testing.assert_close(labeled.logits, expected.logits)
+    torch.testing.assert_close(labeled.loss, torch.nn.functional.cross_entropy(expected.logits.transpose(1, 2), ids))
     first = model(encoder_outputs=encoded, decoder_input_ids=ids[:, :-1], decoder_position_ids=positions[:, :-1])
     cross_keys = first.cache.cross_attention_cache.layers[0].keys
     step = model(encoder_outputs=encoded, decoder_input_ids=ids[:, -1:], decoder_position_ids=positions[:, -1:],

@@ -119,6 +119,11 @@ def test_frame_boundaries_attention_windows_and_cached_generation(tmp_path, chec
     expected = source(**audio, decoder_input_ids=ids, use_cache=False)
     dense = model(encoder_outputs=encoded, decoder_input_ids=ids, use_cache=False)
     torch.testing.assert_close(dense.logits, expected.logits)
+    labeled = model(encoder_outputs=encoded, decoder_input_ids=ids, labels=ids, logits_to_keep=1, use_cache=False)
+    torch.testing.assert_close(labeled.logits, dense.logits)
+    torch.testing.assert_close(labeled.loss, torch.nn.functional.cross_entropy(dense.logits.transpose(1, 2), ids))
+    replay = model(encoder_outputs=encoded.to_tuple(), decoder_input_ids=ids, use_cache=False, logits_to_keep=1)
+    torch.testing.assert_close(replay.logits, dense.logits[:, -1:])
     prefill = model(encoder_outputs=encoded, decoder_input_ids=ids[:, :-1], use_cache=True)
     cross = prefill.cache.cross_attention_cache.layers[0].keys
     step = model(encoder_outputs=encoded, decoder_input_ids=ids[:, -1:], cache=prefill.cache, use_cache=True)
