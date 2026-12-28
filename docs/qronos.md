@@ -112,8 +112,11 @@ transposes the captured matrix before using it as `D`.
 The paired cross term moves to the finalized Hessian's device before dead
 columns are neutralized. After factorization the solver retains the first
 diagonal entry for the first-code solve and releases the full Hessian. It
-releases the cross term after the block pass. The checkpoint uses the same
-packed tensor fields as GPTQ.
+releases the cross term after the block pass. The first-column solve applies
+its tail update to independent output-row tiles in the working weight. This
+bounds temporary storage during the initial solve and avoids keeping a second
+full tail through the remaining blocks. The checkpoint uses the same packed
+tensor fields as GPTQ.
 
 Qronos inherits GPTAQ's batch-normalized Hessian capture, so its reported
 average loss uses the same token-normalized conversion as GPTAQ before it is
@@ -147,7 +150,7 @@ flowchart TD
     E --> F["Qronos.quantize -> GPTQ._quantize_impl"]
     F --> G["hessian_inverse: spectral damping and inverse-Cholesky factor"]
     G -->|"paired native inputs"| H["_solve_first_column"]
-    H --> I["round q0 and solve the change to the tail"]
+    H --> I["round q0 and apply the tail update in row tiles"]
     I --> J["GPTQ error diffusion"]
     G -->|"no paired native inputs"| J
     J --> K["packed GPTQ checkpoint"]

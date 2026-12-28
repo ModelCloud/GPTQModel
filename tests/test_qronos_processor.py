@@ -17,6 +17,7 @@ from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY, NativeProcessor
 from gptqmodel.models.quantization_run_plan import ProcessorStep, QuantizationRunPlan
 from gptqmodel.quantization import gptq as gptq_mod
+from gptqmodel.quantization import qronos as qronos_mod
 from gptqmodel.quantization.config import (
     FORMAT,
     CalibrationConfig,
@@ -332,7 +333,7 @@ def test_qronos_task_uses_transposed_native_cross_term():
 
 
 @pytest.mark.parametrize("blocksize", [1, 2, 3, 4, 8, 16])
-def test_qronos_task_is_block_size_invariant(blocksize):
+def test_qronos_task_is_block_size_invariant(blocksize, monkeypatch):
     generator = torch.Generator().manual_seed(505)
     native = torch.randn((12, 8), generator=generator, dtype=torch.float32)
 
@@ -342,6 +343,8 @@ def test_qronos_task_is_block_size_invariant(blocksize):
         )[0]
 
     baseline = run(4)
+    # Force multiple output-row tiles even for the tiny calibration layer.
+    monkeypatch.setattr(qronos_mod, "_TAIL_TILE_ELEMENTS", 10)
     result = run(blocksize)
     for index in (0, 1, 2, 3):
         assert torch.equal(result[index], baseline[index])
@@ -577,6 +580,30 @@ def test_qronos_cuda_hessian_oom_retries_on_host(monkeypatch):
     assert state["failed"] is True
     for index in (0, 1, 2, 3):
         assert torch.equal(result[index].cpu(), reference[index].cpu())
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator required")
+def test_qronos_tail_retry_restores_partially_updated_weight(monkeypatch):
+    native = torch.randn((12, 8), generator=torch.Generator().manual_seed(909))
+    expected, _ = _run_qronos_task(native=native, damp_alpha=0.0)
+    correct_tail = qronos_mod._correct_tail
+    cuda_tiles = 0
+
+    def fail_second_tile(weight, error, delta, factor):
+        nonlocal cuda_tiles
+        if weight.is_cuda:
+            cuda_tiles += 1
+            if cuda_tiles == 2:
+                raise torch.OutOfMemoryError("injected Qronos tail update OOM")
+        return correct_tail(weight, error, delta, factor)
+
+    monkeypatch.setattr(qronos_mod, "_TAIL_TILE_ELEMENTS", 10)
+    monkeypatch.setattr(qronos_mod, "_correct_tail", fail_second_tile)
+    actual, _ = _run_qronos_task(native=native, device="cuda:0", damp_alpha=0.0)
+
+    assert cuda_tiles == 2
+    for actual_tensor, expected_tensor in zip(actual[:4], expected[:4]):
+        torch.testing.assert_close(actual_tensor.cpu(), expected_tensor, atol=0, rtol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator required")
