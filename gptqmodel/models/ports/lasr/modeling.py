@@ -20,7 +20,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     OutputRecorder,
     capture_outputs,
-    create_bidirectional_mask,
+    create_bidirectional_padding_mask,
     merge_with_config_defaults,
 )
 from ..speech_to_text.modeling import Speech2TextMLP
@@ -162,10 +162,11 @@ class LasrEncoder(TypedModelBase):
             raise ValueError(f"LASR requires [batch, frames, channels] features with at least {minimum} frames")
         state = self.subsampler(input_features)
         positions = torch.arange(state.size(1), device=state.device)[None]
-        tables = tuple(self.position_dropout(table) for table in self.rotary_emb(state, positions))
-        keep = None if attention_mask is None else self.feature_mask(attention_mask, state.size(1))
-        bias = create_bidirectional_mask(self.config, state, keep)
+        cos, sin = self.rotary_emb(state, positions)
         state = self.dropout(state)
+        tables = self.position_dropout(cos), self.position_dropout(sin)
+        keep = None if attention_mask is None else self.feature_mask(attention_mask, state.size(1))
+        bias = create_bidirectional_padding_mask(self.config, state, keep)
         for layer in self.layers:
             if self.training and self.config.layerdrop > 0 and torch.rand(()) < self.config.layerdrop:
                 continue

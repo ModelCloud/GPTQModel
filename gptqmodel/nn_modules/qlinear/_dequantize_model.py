@@ -34,9 +34,10 @@ def dequantize_quantized_model(
         if target_dtype is None:
             target_dtype = resolve_dequantize_dtype(model, module, dtype)
 
-        # Preserve the quantized layer's device. The meta shell avoids
-        # allocating dense parameters that are immediately replaced below.
-        device = module.qweight.device
+        # If the packed buffer has been released, keep the decoded device.
+        qweight = getattr(module, "qweight", None)
+        device = qweight.device if isinstance(qweight, torch.Tensor) else None
+        # The meta shell avoids allocating dense parameters twice.
         if is_embedding:
             module_dtype = dtype if dtype is not None else module.embedding_output_dtype()
             new_module = nn.Embedding(module.in_features, module.out_features, device="meta")
@@ -52,13 +53,10 @@ def dequantize_quantized_model(
                 device="meta",
             )
             weight = decode_weight(module, module_dtype).T
-            new_module.bias = (
-                nn.Parameter(module.bias.detach().to(device=device, dtype=module_dtype))
-                if module.bias is not None
-                else None
-            )
         new_module.weight = nn.Parameter(weight.detach().to(device=device, dtype=module_dtype))
         del weight
+        if not is_embedding and module.bias is not None:
+            new_module.bias = nn.Parameter(module.bias.detach().to(device=new_module.weight.device, dtype=module_dtype))
 
         if "." in name:
             parent_name, module_name = name.rsplit(".", 1)

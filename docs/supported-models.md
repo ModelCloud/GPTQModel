@@ -27,6 +27,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [BLIP image captioning](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
 | [Florence-2](#florence-2) | `florence2` |
+| [UDOP](#udop) | `udop` |
 | [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
 | [InstructBLIP FLAN-T5 XL](#instructblip-flan-t5-xl) | `instructblip` |
@@ -146,6 +147,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Tiny and Base | `moonshine` |
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
+| [NVIDIA Canary 1B v2](#nvidia-canary-1b-v2) | `canary` |
 | [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
@@ -638,6 +640,39 @@ or `labels` containing target token IDs. Decode caption and OCR output as
 text. Object detection returns image coordinates using the original image
 dimensions.
 
+### UDOP
+
+UDOP reads page images with word-level bounding boxes and generates answers
+to document questions. Large uses a 224-pixel canvas and Large-512 uses a
+512-pixel canvas. Tokenicer aligns OCR words and boxes to input tokens and
+decodes generated tokens. GPTQ and AWQ quantize ten T5 decoder projections
+per layer while the document encoder runs in floating point.
+[UDOP Large](https://huggingface.co/microsoft/udop-large) · [UDOP Large-512](https://huggingface.co/microsoft/udop-large-512)
+
+```python
+from gptqmodel import GPTQModel
+from PIL import Image
+
+model = GPTQModel.load("microsoft/udop-large", device="cuda:0")
+image = Image.open("invoice.png").convert("RGB")
+batch = model.processor(
+    images=image,
+    text="Question answering. What is the total due?",
+    text_pair=words,
+    boxes=boxes,
+    apply_ocr=False,
+).to(model.model.device)
+ids = model.generate(**batch, max_new_tokens=32)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Provide one `[left, top, right, bottom]` box per OCR word, with each
+coordinate normalized to 0–1000 against the original page dimensions.
+With the optional `pytesseract` package and Tesseract executable installed,
+omit `text_pair`, `boxes` and `apply_ocr` to recognize words from the image.
+For calibration, pass processor-prepared rows with `decoder_input_ids` or
+`labels` containing target token IDs.
+
 ### Kosmos-2.5 OCR and Markdown
 
 Load the official sharded safetensors checkpoint with `GPTQModel.load`. Use
@@ -689,6 +724,29 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+### PP-FormulaNet
+
+The PaddlePaddle PP-FormulaNet L and Plus L safetensors checkpoints recognize
+LaTeX formulas from images. Load the released checkpoints through `GPTQModel.load`.
+[L](https://huggingface.co/PaddlePaddle/PP-FormulaNet-L_safetensors) · [Plus L](https://huggingface.co/PaddlePaddle/PP-FormulaNet_plus-L_safetensors)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-FormulaNet_plus-L_safetensors", device="cuda:0")
+with Image.open("equation.png") as image:
+    batch = model.processor(images=image)
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=128)
+latex = model.processor.batch_decode(ids, skip_special_tokens=True)
+```
+
+`batch_decode` returns the original Tokenicer-decoded LaTeX, including its
+spacing. Build calibration rows from processor `pixel_values` and Tokenicer
+`labels` or `decoder_input_ids`. GPTQ and plain AWQ pack ten attention and
+feed-forward projections per decoder layer. The image encoder, token
+embedding and language-model head use dense weights.
 
 ### TrOCR line OCR
 
@@ -1137,6 +1195,30 @@ waveform and target transcript or translation per calibration row.
 The original Large LibriSpeech and MuST-C releases ship pickle weights.
 Use a safetensors copy with the same tensor names and processor assets
 for loading those checkpoints.
+
+### NVIDIA Canary 1B v2
+
+Canary transcribes and translates 16 kHz mono speech. Request transcription
+with `source_language`, or supply `target_language` for translation. The
+processor uses the checkpoint's language prompt template with Tokenicer.
+The same processor works for the released safetensors and for GPT-QModel
+checkpoints. [NVIDIA Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("nvidia/canary-1b-v2")
+inputs = model.processor.apply_transcription_request(
+    waveform, source_language="en", target_language="fr",
+).to(model.model.device)
+ids = model.generate(**inputs, max_new_tokens=100)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack the 80 attention and MLP projections in the text
+decoder. The FastConformer audio encoder, decoder embedding and tied language
+head use floating-point weights. Use one waveform and its prompted transcript
+or translation per calibration row.
 
 ### SeamlessM4T v1 speech-to-text
 

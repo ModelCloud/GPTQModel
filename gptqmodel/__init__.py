@@ -500,6 +500,7 @@ from .quantization import (
     QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
+    ResCompConfig,
     RTNConfig,
     SinkTokenPolicy,
     SINQConfig,
