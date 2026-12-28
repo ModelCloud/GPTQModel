@@ -71,7 +71,7 @@ class Glm4MoeRMSNorm(core.DeepseekV3RMSNorm):
 
 
 class Glm4MoeTopkRouter(core.DeepseekV3TopkRouter):
-    pass
+    inactive_router_score = float("-inf")
 
 
 class Glm4MoeExperts(core.DeepseekV3Experts):

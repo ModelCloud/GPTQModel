@@ -171,6 +171,10 @@ class _RoutedMLP(nn.Module):
         return result if self.shared_experts is None else result + self.shared_experts(hidden)
 
 
+class _GlmRoutedMLP(_RoutedMLP):
+    inactive_router_score = float("-inf")
+
+
 def _fp32_router_keys(model, *, layers="model.layers"):
     return {"e_score_correction_bias"} | {
         f"{layers}.{i}.mlp.router.weight" for i, layer in enumerate(model.get_submodule(layers))

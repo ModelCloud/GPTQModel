@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView, auxiliary_checkpoint_keys, rename_checkpoint_keys, split_checkpoint_rows
 from .compressed_cache import update_dense_compressed_states
-from .deepseek import _fp32_router_keys, _RoutedMLP
+from .deepseek import _fp32_router_keys, _GlmRoutedMLP
 from .deepseek_config import _validate_groups, expert_layer_config
 from .deepseek_v4_ops import DeepseekV4HyperConnection
 from .deepseek_v32 import _indexer_schedule, _IndexSelection
@@ -107,11 +107,10 @@ class _Glm5SharedMLP(_Glm5MLP):
         super().__init__(config, None)
 
 
-class _Glm5RoutedMLP(_RoutedMLP):
+class _Glm5RoutedMLP(_GlmRoutedMLP):
     expert_class = _Glm5MLP
     shared_expert_class = _Glm5SharedMLP
     stable_routing = True
-    inactive_router_score = float("-inf")
 
 
 class _Glm5Layer(nn.Module):

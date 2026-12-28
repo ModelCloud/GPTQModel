@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM-5 sparse MLA with full or shared indexers."""
 
-from .deepseek import _RoutedMLP
+from .deepseek import _GlmRoutedMLP
 from .deepseek_v32 import (
     StandaloneDeepseekV32,
     _fp32_indexed_router_keys,
@@ -27,10 +27,6 @@ class _GlmAttention(_IndexedAttention):
             config, index, heads, kv_heads, head_dim, group,
             full_indexer=config["indexer_types"][index] == "full",
         )
-
-
-class _GlmRoutedMLP(_RoutedMLP):
-    inactive_router_score = float("-inf")
 
 
 class _GlmLayer(_IndexedLayer):

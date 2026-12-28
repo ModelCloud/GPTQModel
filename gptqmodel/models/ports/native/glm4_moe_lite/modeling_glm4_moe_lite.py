@@ -20,7 +20,7 @@ class Glm4MoeLiteRotaryEmbedding(core.DeepseekV3RotaryEmbedding):
 
 
 class Glm4MoeLiteTopkRouter(core.DeepseekV3TopkRouter):
-    pass
+    inactive_router_score = float("-inf")
 
 
 class Glm4MoeLiteExperts(core.DeepseekV3Experts):

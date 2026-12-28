@@ -107,20 +107,6 @@ class DefusedQwenMoe(nn.Module):
         return output.reshape(shape)
 
 
-def router_logits_from_output(router_output):
-    """Return raw router logits from a router tensor or the Transformers 5.22 tuple.
-
-    Transformers 5.22 routers return ``(router_logits, topk_weights,
-    topk_indices)``. Defuser keeps its own grouped top-k selection, so it only
-    needs the raw logits; the router's precomputed top-k is intentionally
-    discarded so the routing math stays byte-identical across Transformers
-    versions.
-    """
-    if isinstance(router_output, tuple):
-        return router_output[0]
-    return router_output
-
-
 def run_routed_experts(
     experts: nn.ModuleList,
     hidden_states: torch.Tensor,
@@ -136,10 +122,33 @@ def run_routed_experts(
     return final_hidden_states
 
 
-class DefusedGroupedSigmoidRouting:
-    """Grouped sigmoid routing shared by the GLM4 MoE and GLM4-MoE-Lite blocks."""
+class DefusedGlmMoe(nn.Module):
+    """Share GLM routing and shared experts while keeping family-specific accumulation."""
 
-    def route_tokens_to_experts(self, router_logits):
-        """Keep the released Defuser grouped selection mask for the routed block."""
-        weights, indices = self.gate.select(router_logits_from_output(router_logits), inactive_score=0)
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.num_experts = self.n_routed_experts = config.n_routed_experts
+        self.experts = nn.ModuleList(
+            DefusedGatedMLP(config, config.moe_intermediate_size) for _ in range(self.num_experts)
+        )
+        self.gate = DefusedSigmoidRouter(config)
+        self.shared_experts = DefusedGatedMLP(config, config.moe_intermediate_size * config.n_shared_experts)
+        self.n_group = config.n_group
+        self.topk_group = config.topk_group
+        self.norm_topk_prob = config.norm_topk_prob
+        self.routed_scaling_factor = config.routed_scaling_factor
+        self.top_k = config.num_experts_per_tok
+
+    def route_tokens_to_experts(self, router_output):
+        if isinstance(router_output, tuple):
+            _, weights, indices = router_output
+        else:
+            weights, indices = self.gate.select(router_output, inactive_score=-torch.inf)
         return indices, weights
+
+    def forward(self, hidden_states):
+        indices, weights = self.route_tokens_to_experts(self.gate(hidden_states))
+        tokens = hidden_states.reshape(-1, hidden_states.size(-1))
+        routed = self.experts_forward(tokens, indices, weights)
+        return routed.reshape_as(hidden_states) + self.shared_experts(hidden_states)
