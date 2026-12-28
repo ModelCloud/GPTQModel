@@ -228,6 +228,8 @@ class METHOD(str, Enum):
     # OSTQuant: a calibration-time orthogonal/scaling transformation stage
     # applied before the ordinary GPTQ weight solve. It exports GPTQ packing.
     OSTQUANT = "ostquant"
+    # TSGO: two-stage grid optimization over a GPTQ-family affine grid.
+    TSGO = "tsgo"
     GGUF = "gguf"
     FP8 = "fp8"
     BITSANDBYTES = "bitsandbytes"
@@ -299,6 +301,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.ADMMQ: (3, 4, 5, 6, 7, 8),
     # QuantEase is a GPTQ-family coordinate-descent solver over the same grids.
     METHOD.QUANTEASE: (2, 3, 4, 5, 6, 7, 8),
+    # TSGO shares GPTQ's 2-8 bit affine grids and packing.
+    METHOD.TSGO: (2, 3, 4, 5, 6, 7, 8),
     # OSTQuant is a GPTQ-family pre-transform: it produces the same packed
     # tensors. Pure weight-only 2-bit is not a usable quality point, so it is
     # rejected like ADMM-Q instead of being advertised.
@@ -3425,6 +3429,13 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.MARLIN,
         FORMAT.BITBLAS,
     },
+    METHOD.TSGO: {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    },
     # OSTQuant fuses its transforms before the GPTQ solve, so the exported
     # checkpoint is an ordinary GPTQ layout.
     METHOD.OSTQUANT: {
@@ -5117,6 +5128,16 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     foem = getattr(config, "foem", None)
     if foem is not None and getattr(foem, "alpha", 0.0) > 0:
         return True
+    if config.method == METHOD.TSGO:
+        if config.stage2 and config.use_drift:
+            return True
+        return any(
+            isinstance(values, dict)
+            and not pattern.startswith("-:")
+            and (config.stage2 if values.get("stage2") is None else values["stage2"])
+            and (config.use_drift if values.get("use_drift") is None else values["use_drift"])
+            for pattern, values in (config.dynamic or {}).items()
+        )
 
     dynamic = getattr(config, "dynamic", None)
     if not dynamic:
@@ -5142,7 +5163,7 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
 
 def native_correction_config_for_module(
     config: "BaseQuantizeConfig", module_name: str, *, residual_path=None
-) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig]], Optional[Union[str, torch.device]]]:
+) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig, "TSGOConfig"]], Optional[Union[str, torch.device]]]:
     """Return the native-input consumer and its staging device override.
 
     Follow the task precedence of `GPTQProcessor.preprocess`: GPTAQ, G2PTQ, then FOEM. Zero-alpha
@@ -5181,6 +5202,11 @@ def native_correction_config_for_module(
     foem, device = setting("foem", _normalize_foem, FOEMConfig)
     if foem is not None and foem.alpha > 0:
         return foem, device
+    if getattr(config, "method", None) == METHOD.TSGO:
+        if not resolved.get("stage2", config.stage2) or not resolved.get("use_drift", config.use_drift):
+            return None, None
+        device = resolved.get("drift_device", getattr(config, "drift_device", "cpu"))
+        return config, device
     return None, None
 
 
@@ -5457,6 +5483,10 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
         value = resolved_cfg.get(field_name, None)
         if value is not None and hasattr(config, field_name):
             setattr(config, field_name, int(value) if field_name == "rounds" else value)
+    for field_name in _TSGO_META_KEYS:
+        value = resolved_cfg.get(field_name, None)
+        if value is not None and hasattr(config, field_name):
+            setattr(config, field_name, value)
     config._resolve_activation_ordering(desc_act, act_group_aware)
 
 
@@ -6077,6 +6107,9 @@ _DYNAMIC_INTEGER_BOUNDS: Dict[str, Tuple[int, Optional[int], bool, bool, str]] =
     "pairswap_seed": (0, None, True, True, "a non-negative integer"),
     # QuantEase coordinate-descent round count.
     "rounds": (1, None, True, True, "a positive integer"),
+    # TSGO grid and refinement controls.
+    "beta_steps": (1, 100, True, True, "an integer between 1 and 100"),
+    "sweeps": (1, 100, True, True, "an integer between 1 and 100"),
 }
 
 
@@ -6248,7 +6281,7 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method == METHOD.ADMMQ:
+    if method in (METHOD.ADMMQ, METHOD.TSGO):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -6261,7 +6294,7 @@ def _default_damp_percent(method: METHOD) -> float:
 
 
 def _default_damp_auto_increment(method: METHOD) -> float:
-    if method in (METHOD.ADMMQ, METHOD.QUANTEASE):
+    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.TSGO):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
         # would only be persisted in the checkpoint (#5583).
@@ -6539,6 +6572,17 @@ _QUANTEASE_SOLVER_FIELDS = (
     "rounds",
     "relax_projection",
 )
+# TSGO grid/solver settings. They only change calibration math, so they are
+# persisted under `meta` and lifted back on reload.
+_TSGO_META_KEYS = (
+    "beta_steps",
+    "sweeps",
+    "literal",
+    "use_drift",
+    "stage1",
+    "stage2",
+    "drift_device",
+)
 # OSTQuant teacher top-k cache placement. The cache only changes calibration
 # time and host/device memory, so it is runtime-only and is not serialized.
 OST_TEACHER_CACHE_MODES = ("auto", "cpu", "device", "none")
@@ -6607,6 +6651,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "scale_search_chunked_activations",
     *_ADMMQ_SOLVER_FIELDS,
     *_QUANTEASE_SOLVER_FIELDS,
+    *_TSGO_META_KEYS,
     # OSTQuant transformation schedule. These are calibration settings: the
     # exported tensors are already fused, so they never change inference.
     *_OST_META_KEYS,
@@ -6839,6 +6884,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.ADMMQ,
         METHOD.QUANTEASE,
         METHOD.OSTQUANT,
+        METHOD.TSGO,
         METHOD.QQQ,
         METHOD.AWQ,
         METHOD.PARO,
@@ -6854,7 +6900,7 @@ _CALIBRATED_METHODS = frozenset(
 #: Calibrated methods whose fallback path does read a smoother. The others
 #: have no smoothing step anywhere, so pointing at `fallback` would be wrong.
 _FALLBACK_SMOOTHER_METHODS = frozenset(
-    {METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT, METHOD.QQQ}
+    {METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT, METHOD.TSGO, METHOD.QQQ}
 )
 
 #: Weight-only methods whose packing path never applies a top-level `smooth`.
@@ -7130,6 +7176,14 @@ def _ignored_mse_components(method: METHOD, mse: Any) -> Tuple[str, ...]:
     )
 
 
+def _option_enabled(value: Any) -> bool:
+    if value is None or value is False:
+        return False
+    if isinstance(value, Mapping):
+        return bool(value.get("enabled", False))
+    return bool(getattr(value, "enabled", False))
+
+
 #: ``(method, key, requested, remedy)``: shared options ``method``'s quantizer
 #: never reads (#5583), in raise order. ``mse`` is checked per component by
 #: ``_ignored_mse_components``. Read by construction, ``dynamic`` validation and
@@ -7154,6 +7208,84 @@ _UNAPPLIED_OPTION_RULES = (
         _damp_auto_increment_requested,
         "QuantEase does not run GPTQ's incremental damp-recovery grid; "
         "leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.TSGO,
+        "desc_act",
+        lambda value: value is True,
+        "TSGO keeps static groups in input-column order; leave `desc_act=False`.",
+    ),
+    (
+        METHOD.TSGO,
+        "static_groups",
+        lambda value: value is True,
+        "TSGO refits every group at its own boundary; leave `static_groups=False`.",
+    ),
+    (
+        METHOD.TSGO,
+        "act_group_aware",
+        lambda value: value is True,
+        "TSGO does not permute activation groups; leave `act_group_aware=False`.",
+    ),
+    (
+        METHOD.TSGO,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "TSGO uses one configured Hessian damping value; leave `damp_auto_increment=0`.",
+    ),
+    (
+        METHOD.TSGO,
+        "mock_quantization",
+        lambda value: value is True,
+        "TSGO does not support mock quantization; remove `mock_quantization`.",
+    ),
+    (
+        METHOD.TSGO,
+        "activation",
+        lambda value: value is not None,
+        "TSGO is weight-only; remove `activation`.",
+    ),
+    (
+        METHOD.TSGO,
+        "gptaq",
+        lambda value: value is not None,
+        "TSGO does not run GPTAQ; remove `gptaq`.",
+    ),
+    (
+        METHOD.TSGO,
+        "foem",
+        lambda value: value is not None,
+        "TSGO does not run FOEM; remove `foem`.",
+    ),
+    (
+        METHOD.TSGO,
+        "g2ptq",
+        lambda value: value is not None and value is not False,
+        "TSGO does not run G2PTQ; remove `g2ptq`.",
+    ),
+    (
+        METHOD.TSGO,
+        "jointq",
+        lambda value: value is not None and value is not False,
+        "TSGO does not run JointQ; remove `jointq`.",
+    ),
+    (
+        METHOD.TSGO,
+        "moequant",
+        lambda value: value is not None,
+        "TSGO does not run MoEQuant; remove `moequant`.",
+    ),
+    (
+        METHOD.TSGO,
+        "gsq",
+        _option_enabled,
+        "TSGO does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.TSGO,
+        "gsq_training",
+        _option_enabled,
+        "TSGO does not run staged GSQ; remove `gsq_training`.",
     ),
     (
         METHOD.QQQ,
@@ -7288,6 +7420,35 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
             options = ", ".join(f"`{label}.{key}`" for key in incompatible)
             method_label = "ADMM-Q" if method is METHOD.ADMMQ else "QuantEase"
             raise ValueError(f"{owner_name}: {method_label} does not support {options}.")
+
+    if method is METHOD.TSGO:
+        if "drift_device" in layer_dict:
+            drift_device = layer_dict.get("drift_device")
+            if drift_device is None:
+                pass
+            elif isinstance(drift_device, torch.device):
+                pass
+            elif not isinstance(drift_device, str) or not drift_device:
+                raise ValueError(
+                    f"{owner_name}: `{label}.drift_device` must be a non-empty device string."
+                )
+            elif drift_device not in ("auto", "cpu"):
+                try:
+                    torch.device(drift_device)
+                except (RuntimeError, ValueError) as exc:
+                    raise ValueError(
+                        f"{owner_name}: `{label}.drift_device` is not a valid device: {drift_device!r}."
+                    ) from exc
+        effective_literal = layer_dict.get("literal")
+        if effective_literal is None:
+            effective_literal = getattr(owner, "literal", False)
+        effective_sym = layer_dict.get("sym")
+        if effective_sym is None:
+            effective_sym = getattr(owner, "sym", False)
+        if effective_literal is True and effective_sym is True:
+            raise ValueError(
+                f"{owner_name}: `{label}.literal=True` requires `sym=False`."
+            )
 
     if rules:
         raise _unapplied_option_error(owner_name, method, *rules[0])
@@ -8125,7 +8286,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 if not layer.startswith('-')
             )
         if (
-            self.method in (METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT)
+            self.method in (METHOD.GPTQ, METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.OSTQUANT, METHOD.TSGO)
             and format_family in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
             and planar_only_bits
         ):
@@ -9725,6 +9886,96 @@ class QuantEaseConfig(GPTQConfig):
             raise ValueError(
                 f"QuantEaseConfig: `rounds` must be a positive integer, got {self.rounds!r}."
             )
+
+
+@dataclass
+class TSGOConfig(GPTQConfig):
+    """Configuration for the two-stage grid optimization (TSGO) solver.
+
+    TSGO (arXiv:2602.02126) chooses a per-row, per-group affine grid on a coarse
+    beta ladder, freezes that grid while running GPTQ error feedback, and then
+    refines each group's scale against the Hessian objective.  Optional input
+    drift measurements from the full-precision pass add the second-order cross
+    term used by the paper.  Exported tensors use the ordinary GPTQ packing
+    contract, so checkpoints publish ``quant_method: gptq`` and keep
+    ``method: tsgo`` plus the solver settings under ``meta``.
+    """
+
+    method: METHOD = field(default=METHOD.TSGO)
+    format: FORMAT = field(default=FORMAT.GPTQ)
+    sym: bool = field(default=False)
+
+    # Coarse beta ladder: beta = 1 - j / 100 for j = 0 .. beta_steps - 1.
+    beta_steps: int = field(default=50)
+    # Left-to-right scale refinement sweeps after the frozen-grid GPTQ pass.
+    sweeps: int = field(default=1)
+    # Literal paper domain [0, 2^b - 1] with zero point 0, no affine offset.
+    literal: bool = field(default=False)
+    # Use the measured (X - F) X^T drift term in the scale objective.
+    use_drift: bool = field(default=True)
+    # Ablation switches for the two optimization stages.
+    stage1: bool = field(default=True)
+    stage2: bool = field(default=True)
+    # Staging device for the full-precision native inputs used by drift.
+    drift_device: Union[str, torch.device] = field(default="cpu")
+
+    _METHOD = METHOD.TSGO
+    _EXPORT_FORMATS = GPTQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _META_FIELDS = _TSGO_META_KEYS
+
+    def export_quant_method(self) -> METHOD:
+        return METHOD.GPTQ
+
+    def __post_init__(self):
+        if isinstance(self.drift_device, torch.device):
+            self.drift_device = str(self.drift_device)
+        elif not isinstance(self.drift_device, str):
+            raise ValueError(
+                "TSGOConfig: `drift_device` must be a device string or torch.device."
+            )
+        if not self.drift_device:
+            raise ValueError("TSGOConfig: `drift_device` must not be empty.")
+        if self.drift_device not in ("auto", "cpu"):
+            try:
+                torch.device(self.drift_device)
+            except (RuntimeError, ValueError) as exc:
+                raise ValueError(
+                    f"TSGOConfig: `drift_device` is not a valid device: {self.drift_device!r}."
+                ) from exc
+
+        for name, maximum in (("beta_steps", 100), ("sweeps", 100)):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not 1 <= value <= maximum
+            ):
+                raise ValueError(
+                    f"TSGOConfig: `{name}` must be an integer between 1 and {maximum}."
+                )
+        if self.literal and self.sym:
+            raise ValueError("TSGOConfig: `literal=True` requires `sym=False`.")
+
+        super().__post_init__()
+
+        if self.desc_act:
+            raise ValueError("TSGOConfig: activation ordering (`desc_act=True`) is not supported.")
+        if self.static_groups:
+            raise ValueError("TSGOConfig: `static_groups=True` is not supported.")
+        if self.act_group_aware:
+            raise ValueError("TSGOConfig: `act_group_aware=True` is not supported.")
+        if self.mock_quantization:
+            raise ValueError("TSGOConfig: `mock_quantization=True` is not supported.")
+        if self.activation is not None:
+            raise ValueError("TSGOConfig: activation quantization is not supported.")
+        for name in ("gptaq", "foem", "g2ptq", "jointq", "moequant"):
+            if getattr(self, name) is not None:
+                raise ValueError(f"TSGOConfig: `{name}` is not supported.")
+        if self.gsq is not None and self.gsq.enabled:
+            raise ValueError("TSGOConfig: GSQ is not supported.")
+        if self.gsq_training is not None and self.gsq_training.enabled:
+            raise ValueError("TSGOConfig: staged GSQ is not supported.")
 
 
 @dataclass
@@ -13128,6 +13379,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.TWLA, FORMAT.TWLA, TWLAConfig),
     (METHOD.ADMMQ, None, ADMMQConfig),
     (METHOD.QUANTEASE, None, QuantEaseConfig),
+    (METHOD.TSGO, None, TSGOConfig),
     (METHOD.OSTQUANT, None, OstQuantConfig),
     (METHOD.AWQ, None, AWQConfig),
 )
@@ -13221,7 +13473,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, QuantEaseConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
+    GPTQConfig, ADMMQConfig, QuantEaseConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
     TetraConfig, LLVQConfig, FITQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,

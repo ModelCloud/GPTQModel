@@ -32,6 +32,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     RTNConfig,
     TelemetryConfig,
+    TSGOConfig,
     TTBlockfloatConfig,
     VPTQConfig,
 )
@@ -39,6 +40,7 @@ from gptqmodel.quantization.config import (
 
 CONFIG_CLASSES = (
     GPTQConfig,
+    TSGOConfig,
     AWQConfig,
     ParoConfig,
     QQQConfig,

@@ -104,6 +104,14 @@ just above the dtype maximum can still round to a finite endpoint.
 See the [affine grid](../../../../tests/test_awq_affine_range.py) and
 [endpoint](../../../../tests/test_standalone_awq_codec.py) fixtures.
 
+#### GPTQ feedback across a block boundary
+
+Use a non-unit inverse-Hessian pivot and a nonzero off-block factor.
+Place the next block's first weight close enough to a code midpoint that
+propagating the raw residual instead of the pivot-normalized error selects
+a different code. Compare single-column and multi-column blocks with an
+independent sequential Torch oracle on the same frozen grid.
+
 #### Asymmetric GPTQ scale storage
 
 Pair two INT4 grids with zero point 0 that round to the same FP16 scale, 4368.

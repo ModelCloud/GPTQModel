@@ -469,6 +469,7 @@ _FACTORY_CONTRACT = {
     "GPTQConfig": (METHOD.GPTQ, None, (), None),
     "ADMMQConfig": (METHOD.ADMMQ, None, (), None),
     "QuantEaseConfig": (METHOD.QUANTEASE, None, (), None),
+    "TSGOConfig": (METHOD.TSGO, None, (), None),
     "AWQConfig": (METHOD.AWQ, None, (), None),
     "CPTCConfig": (METHOD.CPTC, None, (), None),
     "ParoConfig": (METHOD.PARO, FORMAT.PARO, (), None),
@@ -480,6 +481,7 @@ _FACTORY_CONTRACT = {
     "NF12Config": (METHOD.NF12, FORMAT.NF12, (), None),
     "TTBlockfloatConfig": (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, (), None),
     "EXL3Config": (METHOD.EXL3, FORMAT.EXL3, (), None),
+    "MDBFConfig": (METHOD.MDBF, FORMAT.MDBF, (), None),
     "MacaqConfig": (METHOD.MACAQ, FORMAT.MXFP4_MACAQ, (FORMAT.MXFP4,), None),
     "FP8Config": (METHOD.FP8, None, (), ("_normalize_fp8_kwargs", {"format": "e5m2", "weight_block_size": [128, 128]})),
     "BitsAndBytesConfig": (METHOD.BITSANDBYTES, None, (), ("_normalize_bitsandbytes_kwargs", {"bits": 4, "format": "fp4"})),
@@ -535,6 +537,7 @@ _DECLARED_CONTRACT = {
     "GPTQConfig": (METHOD.GPTQ, _GPTQ_FORMATS, False, False, False),
     "ADMMQConfig": (METHOD.ADMMQ, _GPTQ_FORMATS, False, False, False),
     "QuantEaseConfig": (METHOD.QUANTEASE, _GPTQ_FORMATS, False, False, False),
+    "TSGOConfig": (METHOD.TSGO, _GPTQ_FORMATS, False, False, False),
     "OstQuantConfig": (METHOD.OSTQUANT, _GPTQ_FORMATS, False, False, False),
     "AWQConfig": (
         METHOD.AWQ,
@@ -635,6 +638,7 @@ _RESOLUTION_ORDER = (
     ("qqq", "qqq", "QQQConfig"),
     ("admmq", None, "ADMMQConfig"),
     ("quantease", None, "QuantEaseConfig"),
+    ("tsgo", None, "TSGOConfig"),
     ("awq", None, "AWQConfig"),
 )
 # Every earlier row's format paired with every later row's method.
@@ -653,6 +657,7 @@ _RESOLUTION_CASES = [
         ({"method": "admmq", "format": "gemm"}, "ADMMQConfig"),
         ({"method": "quantease", "format": "gemm"}, "QuantEaseConfig"),
         ({"method": "quantease", "format": "gptq"}, "QuantEaseConfig"),
+        ({"method": "tsgo", "format": "gemm"}, "TSGOConfig"),
         ({"method": "awq", "format": "gptq"}, "AWQConfig"),
         ({"method": "gptq", "format": "gemv"}, "AWQConfig"),
         ({"method": "macaq", "format": "exl3"}, "MacaqConfig"),
