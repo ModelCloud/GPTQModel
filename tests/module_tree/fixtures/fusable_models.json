@@ -1799,6 +1799,10 @@
         "qkv"
       ]
     },
+    "granite_speech5_ctc": {
+      "definition": "GraniteSpeech5CTCQModel",
+      "reason": "Projection fusion has not been qualified for audio subsampling and CTC self-conditioning."
+    },
     "granite_speech_plus": {
       "definition": "GraniteSpeechPlusQModel",
       "reason": "Projection fusion has not been qualified for Granite Speech Plus."

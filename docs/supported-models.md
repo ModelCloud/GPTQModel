@@ -218,6 +218,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
+| [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
 | [WavLM CTC](#wavlm-ctc) | `wavlm` |
@@ -1600,6 +1601,27 @@ The Base checkpoint uses group normalization in the waveform frontend and
 omits a padding mask by default. Large uses layer normalization and a padding
 mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
 positional convolution, and CTC head stay dense.
+
+### Granite Speech 5.0 TurboCTC
+
+Run multilingual CTC transcription with the IBM Granite Speech 5.0 470M
+TurboCTC safetensors release. The processor takes 16 kHz waveform arrays
+and applies the checkpoint's waveform padding, log-mel and delta features.
+Tokenicer decodes the greedy frame IDs.
+[Granite Speech 5.0 470M TurboCTC](https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc/tree/b8e0718e5b6d70b2e079add8a07c7689c95b89f1)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("ibm-granite/granite-speech-5.0-470m-turboctc", device="cuda:0")
+inputs = model.processor(audio=waveform, sampling_rate=16_000, return_tensors="pt").to("cuda:0")
+frame_ids = model.generate(**inputs)
+print(model.processor.batch_decode(frame_ids, skip_special_tokens=True))
+```
+
+Use processor batches as calibration rows. GPTQ and plain AWQ pack eight
+projections per acoustic block. The frontend, relative key tables,
+convolutional branches, self-conditioning and tied CTC head stay dense.
 
 ### SEW CTC
 

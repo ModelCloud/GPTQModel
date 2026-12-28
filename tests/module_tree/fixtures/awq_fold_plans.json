@@ -1377,6 +1377,15 @@
       }
     }
   },
+  "granite_speech5_ctc": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-15", "groups": []}
+        ]
+      }
+    }
+  },
   "granite_speech_plus": {
     "default": {
       "layers": {

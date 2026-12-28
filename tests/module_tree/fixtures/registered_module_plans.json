@@ -215,6 +215,7 @@
     "kimi_k25": "KimiK25QModel",
     "kimi_vl": "KimiVLQModel",
     "klear": "KlearQModel",
+    "granite_speech5_ctc": "GraniteSpeech5CTCQModel",
     "lasr_ctc": "LasrCTCQModel",
     "laguna": "LagunaQModel",
     "lfm2": "LFM2QModel",
@@ -2170,6 +2171,27 @@
         ["mlp.shared_experts.down"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "GraniteSpeech5CTCQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["self_conditioning:!"],
+        ["self_conditioning.ctc_head:!", "self_conditioning.feedback:!"],
+        ["mlp_before_layernorm:!"],
+        ["mlp_before.up"],
+        ["mlp_before.down"],
+        ["self_attn_layer_norm:!"],
+        ["self_attn.relative_key_embedding:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["conv_layernorm:!"],
+        ["conv:!"],
+        ["conv.up:!", "conv.depth_conv:!", "conv.batchnorm:!", "conv.down:!"],
+        ["mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
       ]
     },
     "LasrCTCQModel/gptq": {
