@@ -226,4 +226,3 @@ def test_tsgo_literal_mode_roundtrip(tmp_path: Path):
     )
     assert reloaded.quantize_config.literal is True
     assert "lm_head.qweight" in _packed(output)
-
