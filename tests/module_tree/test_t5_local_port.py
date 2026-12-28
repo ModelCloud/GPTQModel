@@ -98,6 +98,23 @@ def test_relative_bias_buckets_are_directional_and_logarithmic():
             )
 
 
+@pytest.mark.parametrize("causal", [True, False])
+@pytest.mark.parametrize("length, keys, seen, start", [(512, 512, 0, 0), (3, 17, 19, 5), (1, 32, 7, 0), (0, 0, 0, 0)])
+def test_t5_diagonal_bias_matches_pairwise_positions_and_gradients(causal, length, keys, seen, start):
+    table = T5RelativeAttentionBias(T5StackConfig(is_causal=causal, num_attention_heads=3)).double()
+    queries = torch.arange(length) + seen
+    positions = torch.arange(keys) + start
+    buckets = table.sequence_buckets(queries, positions)
+    assert buckets.shape == (1, max(0, length + keys - 1))
+    expected = table(queries, positions)
+    actual = table(queries, positions, consecutive=True)
+    assert actual.is_contiguous()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    upstream = torch.randn_like(actual)
+    grad = torch.autograd.grad(actual, table.weight, upstream)[0]
+    torch.testing.assert_close(grad, torch.autograd.grad(expected, table.weight, upstream)[0])
+
+
 @pytest.mark.parametrize("branch", ["self_attn", "cross_attn", "mlp"])
 @torch.no_grad()
 def test_t5_handles_overflow_in_fp16_residuals(branch):

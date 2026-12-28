@@ -120,7 +120,7 @@ class UdopEncoder(T5Encoder):
         sequence_bias = self.layers[0].self_attn.relative_attention_bias
         indices = torch.arange(hidden.shape[1], device=sequence_bias.weight.device)
         horizontal, vertical = self.layout_bias(bbox)
-        bias = vertical + (horizontal + sequence_bias(indices, indices).to(horizontal))
+        bias = vertical + (horizontal + sequence_bias(indices, indices, consecutive=True).to(horizontal))
         hidden = self.dropout(hidden)
         for layer in self.layers:
             hidden = layer(hidden, attention_mask=mask, relative_bias=bias, **kwargs)

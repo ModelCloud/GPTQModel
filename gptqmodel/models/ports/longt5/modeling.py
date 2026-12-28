@@ -70,7 +70,7 @@ class LongT5EncoderAttention(T5Attention):
         within_radius = (query_positions[:, None] - key_positions).abs() < block
         visible = query_mask.unsqueeze(-1) & key_mask.unsqueeze(-2) & within_radius
         fully_masked = ~visible.any(dim=-1)
-        local_bias = self.relative_attention_bias(query_positions, key_positions)
+        local_bias = self.relative_attention_bias(query_positions, key_positions, consecutive=True)
         bias = local_bias.unsqueeze(1) + (~visible.unsqueeze(2)) * _MASK_PENALTY
         last_slot = None
         if self.transient_global:
