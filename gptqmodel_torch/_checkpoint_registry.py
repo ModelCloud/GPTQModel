@@ -285,6 +285,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.internvl_chat.configuration_internvl_chat.InternVLChatConfig": [
         "internvl_chat"
     ],
+    "gptqmodel.models.ports.iquest_q1.IQuestQ1Config": [
+        "iquest_q1"
+    ],
     "gptqmodel.models.ports.iquestloopcoder.IQuestLoopCoderConfig": [
         "iquestloopcoder"
     ],

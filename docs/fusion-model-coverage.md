@@ -312,6 +312,7 @@ layout alone does not authorize it.
 | `interns1` | `InternS1QModel` | Package-owned Intern-S1 dense/MoE multimodal implementation; fusion executor has not been qualified. |
 | `interns2_mobius` | `InternS2MobiusQModel` | Package-owned Intern-S2-Mobius hybrid multimodal MoE. Projection fusion qualification is pending for the shared routed banks and layer-local experts. |
 | `internvl_chat` | `InternVLChatQModel` | Package-owned legacy wrapper; decoder-specific fusion execution is unqualified. |
+| `iquest_q1` | `IQuestQ1QModel` | Package-owned hybrid full/sliding attention with learned sink, sandwich norms and dense/MoE layers; fusion executor has not been qualified. |
 | `iquestcoder` | `IQuestCoderQModel` | Definition does not opt this model type into projection fusion. |
 | `iquestloopcoder` | `IQuestLoopCoderQModel` | Package-owned IQuest two-pass looped decoder with a per-head query gate and cross-pass global/local attention; fusion executor has not been qualified. |
 | `jais2` | `Jais2QModel` | Definition does not opt this model type into projection fusion. |

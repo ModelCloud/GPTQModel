@@ -74,6 +74,7 @@ from .interns2_mobius import InternS2MobiusQModel
 from .interns1 import InternS1QModel
 from .internvl import InternVLQModel
 from .iquestloopcoder import IQuestLoopCoderQModel
+from .iquest_q1 import IQuestQ1QModel
 from .internvl_chat import InternVLChatQModel
 from .k2_horizon import K2HorizonGPTQ, K2HorizonQModel
 from .kimi_k3 import KimiK3QModel, KimiLinearQModel

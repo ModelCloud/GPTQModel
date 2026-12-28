@@ -1,0 +1,16 @@
+{
+  "license": "Modified MIT, Copyright (c) 2026 IQuest Research; commercial UI must display IQuest-Q1",
+  "model_id": "IQuestLab/IQuest-Q1",
+  "reference_primary": "vllm-iquest-q1==0.1.1 with vllm==0.30.0",
+  "reference_secondary": "SGLang commit 286042aafb91db688e226d264a2781d3927d56d0",
+  "release_config": "release_config.json",
+  "release_generation": "release_generation.json",
+  "release_index": "release_index.json",
+  "revision": "5c21b0630586ef77d38cff1094b8cf37a417fcd8",
+  "tokenizer_assets": {
+    "chat_template.jinja": "chat_template.jinja",
+    "special_tokens_map.json": "special_tokens_map.json",
+    "tokenizer.json": "tokenizer.json",
+    "tokenizer_config.json": "tokenizer_config.json"
+  }
+}

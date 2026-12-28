@@ -771,7 +771,7 @@ _CALIBRATION_PLANS["apertus1p5"] = replace(
     _TWO_PROJECTION, layers="model.language_model.layers",
     extra_embeddings=("model.vision_tokenizer", "model.audio_tokenizer"), prepared_media=True,
 )
-_CALIBRATION_PLANS.update(dict.fromkeys(("mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
+_CALIBRATION_PLANS.update(dict.fromkeys(("iquest_q1", "mimo_v2_flash", "mixtral", "olmoe", "phimoe", "qwen3_moe"), _ROUTED_GATED))
 _CALIBRATION_PLANS["dbrx"] = _RoutedGatedPlan(
     (("norm_attn_norm.self_attn.fused_qkv",), ("norm_attn_norm.self_attn.out",)),
     layers="transformer.blocks", routed_path="ffn", expert_path="experts", expert_groups=(("gate", "up"), ("down",)),

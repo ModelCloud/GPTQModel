@@ -1739,6 +1739,16 @@
       }
     }
   },
+  "iquest_q1": {
+    "default": {
+      "spec": {"fixture": "fixtures/cleanroom/iquest_q1/config.json"},
+      "layers": {
+        "model.layers": [
+        {"layers": "0-4", "groups": []}
+        ]
+      }
+    }
+  },
   "iquestcoder": {
     "default": {
       "layers": {

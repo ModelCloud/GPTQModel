@@ -60,6 +60,15 @@ def test_adjacent_jinja_string_literals_are_accepted():
     )
 
 
+def test_fromjson_filter_is_accepted():
+    validate_chat_template("{{ value | fromjson }}", "fromjson filter")
+
+
+def test_unknown_filter_is_rejected():
+    with pytest.raises(UnsafeModelArtifactError, match="cannot parse template"):
+        validate_chat_template("{{ value | unknownfilter }}", "unknown filter")
+
+
 def test_adjacent_jinja_string_literals_are_inspected_as_one_value():
     with pytest.raises(UnsafeModelArtifactError, match="instruction override"):
         validate_chat_template("{{ '[SYSTEM ' 'DIRECTIVE]' }}", "adjacent literals")

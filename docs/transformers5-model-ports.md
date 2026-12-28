@@ -732,6 +732,7 @@ flowchart LR
 | `DreamQModel` / `dream` | Pinned Dream source and Apache license, diffusion flow | No trained 7B evaluation, GPU, FlashAttention or sliding-window qualification; uncached Hub/tokenizer loading unverified |
 | `ChatGLMQModel` / `chatglm` | GLM2/3/4 pinned sources and licenses, selection/cache coverage | No trained-checkpoint quality, GPU or long-context qualification; GLM2 rotary uses GLM3-style FP32 frequencies; static/sliding caches and tokenizer-specific chat helpers unsupported; ChatGLM1 rejected |
 | `CloverMoeQModel` / `clover_moe` | Clean-room Apache-2.0 preview/commit block diffusion, hybrid linear/full attention and MoE; the released shard index resolves right convolution taps and block-softmax scalars | Released tokenizer and tiny checkpoint replay verified; AWQ uses plain packing only; trained-checkpoint quality, performance and fusion remain unqualified |
+| `IQuestQ1QModel` / `iquest_q1` | Clean-room hybrid full/sliding GQA, learned sink keys, sandwich norms and routed experts (see [port NOTICE](../gptqmodel/models/ports/iquest_q1/NOTICE)) | Released tokenizer/chat template and tiny BF16 prefill/generation fixtures verified; AWQ uses plain quantization only; trained-checkpoint quality, GPU kernels and fusion remain unqualified |
 | `CodeGenQModel` / `codegen` | CodeGen/CodeGen2 partition and checkpoint provenance; native four partitions, package-owned eight partitions | No trained multi-GB/GPU accuracy, packed quantized reload or multi-GPU concurrency qualification; ambiguous legacy metadata requires explicit `qkv_layout` |
 | `DbrxQModel` / `dbrx` | Native fused QKV and expert banks with built-in defusion | GPTQ and AWQ public quantization and reload in `tests/test_dbrx_local_port.py` |
 | `Ernie4_5_MoeQModel` / `ernie4_5_moe` | Native Transformers 5.23 selection and checkpoint ownership | Native MTP remains excluded; no GPU, trained 21B, non-dynamic cache or fusion qualification |
@@ -779,6 +780,34 @@ flowchart LR
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
+
+## IQuest-Q1 hybrid attention and retained cache
+
+IQuest-Q1 follows the released schedule for full and sliding attention. Its
+default cache retains key positions through crop, batch select, batch repeat
+and reset. A caller-provided sliding `DynamicCache` supplies the retained
+prefix offset used to align the keys and padding mask. The sliding visibility
+rule is `q - k < sliding_window`. Two-dimensional padding masks cover the
+cached prefix and current tokens. Four-dimensional masks compose with causal
+and sliding visibility. A learned key per KV head contributes an FP32 sink
+weight with zero sink value. Fully masked rows produce zero context.
+
+| Stage | Initial port | Current port |
+| --- | --- | --- |
+| Eager attention | Allocated scores for every query at once and expanded K and V to all query heads. | Evaluates query tiles against grouped K and V. Explicit diagnostic and attention-weight requests still materialize the full attention matrix. |
+| Sliding cache supplied by a caller | Constructed key positions for the entire prefix. | Uses `DynamicCache.get_mask_sizes` to align the retained prefix and mask. |
+| Logit selection | Projected all tokens before slicing. | Projects the requested hidden-state rows. Loss and diagnostics use the full projection. |
+
+```mermaid
+flowchart TD
+    A["IQuestQ1Attention.forward"] --> B["Align cached K/V, positions and mask"]
+    B --> C{"Attention weights or diagnostics requested?"}
+    C -->|Yes| D["Compute full scores and reported tensors"]
+    C -->|No| E["attention_context uses grouped K/V and query tiles"]
+    F["StandaloneIQuestQ1.forward"] --> E
+    D --> G["Output projection"]
+    E --> G
+```
 
 ## Step-3.5-Flash attention and routed experts
 
