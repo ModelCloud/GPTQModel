@@ -1,0 +1,11 @@
+GPT-QModel independently implements NAVER CLOVA Donut, reusing its native
+mBART decoder and package-owned visual and generation primitives.
+
+Architecture:
+  OCR-free Document Understanding Transformer, https://arxiv.org/abs/2111.15664
+  Swin Transformer, https://arxiv.org/abs/2103.14030
+
+Released checkpoints used as behavior and layout references:
+  naver-clova-ix/donut-base-finetuned-cord-v2 at 8003d433113256b4ce3a0f5bf604b29ff78a7451
+  naver-clova-ix/donut-base-finetuned-docvqa at b19d2e332684b0e2d35d9144ce34047767335cf8
+  Transformers 5.26.0 Donut, Swin, mBART and vision encoder-decoder on these releases

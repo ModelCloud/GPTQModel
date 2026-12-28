@@ -164,6 +164,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | PaddleOCR-VL | `paddleocr_vl` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
+| [Donut CORD and DocVQA](#donut) | `donut` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
@@ -624,6 +625,43 @@ Omit `text` for image-only captioning. For quantization, pass processor-prepared
 image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
 plain AWQ quantize the text decoder's attention and MLP projections. The
 image encoder and caption output head remain dense.
+
+### Donut
+
+Load the released CORD v2 receipt parser or DocVQA checkpoint with
+`GPTQModel.load(..., auto_bin_to_safetensor=True)`. DataShoal converts the
+original PyTorch ZIP weights once, and later loads reuse the safetensors.
+The registry key `donut` selects the published `vision-encoder-decoder`
+composition when its submodels are Donut Swin and mBART.
+[CORD v2](https://huggingface.co/naver-clova-ix/donut-base-finetuned-cord-v2) · [DocVQA](https://huggingface.co/naver-clova-ix/donut-base-finetuned-docvqa)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("naver-clova-ix/donut-base-finetuned-docvqa", auto_bin_to_safetensor=True)
+prompt = "<s_docvqa><s_question>What is the total?</s_question><s_answer>"
+with Image.open("invoice.png") as image:
+    inputs = model.processor(images=image).to(model.model.device)
+ids = model.tokenizer(prompt, add_special_tokens=False, return_tensors="pt").input_ids.to(model.model.device)
+result = model.generate(**inputs, decoder_input_ids=ids, max_new_tokens=24)
+print(model.processor.decode(result[0]))
+```
+
+Use `<s_cord-v2>` as the CORD decoder prompt. `model.processor.token2json`
+parses a decoded sequence containing document field tags. To calibrate a
+4-bit GPTQ or plain AWQ checkpoint, supply rows with `pixel_values` and task
+`decoder_input_ids`. The quantizer covers ten linear projections per mBART
+decoder block and keeps the Swin encoder and relative-position tables dense.
+
+```mermaid
+flowchart LR
+    I[Document image] --> P[DonutImageProcessor]
+    P --> E[DonutVisionEncoder]
+    T[Tokenicer task token IDs] --> D[MBartDecoder]
+    E --> D
+    D --> H[Language modeling head]
+```
 
 ### Pix2Struct
 

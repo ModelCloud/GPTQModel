@@ -568,6 +568,10 @@ flowchart TD
     I --> J
 ```
 
+Native checkpoint-backed shells consume model geometry and execution options
+from the resolved config. Hub selection options such as `local_files_only`,
+`revision`, and `subfolder` stay on the checkpoint and processor lookup path.
+
 ## Canonical names after native checkpoint conversion
 
 Native model loads match the instantiated parameter tree after the framework's

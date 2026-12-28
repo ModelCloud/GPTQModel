@@ -1663,6 +1663,9 @@ def build_shell_model(
 
     if isinstance(loader, LocalModelLoader):
         trust_remote_code = False
+        # The caller keeps checkpoint selection for assets. A meta shell only builds topology.
+        for key in CONFIG_SELECTION_KWARGS:
+            init_kwargs.pop(key, None)
     else:
         require_remote_code_permission(trust_remote_code)
 
