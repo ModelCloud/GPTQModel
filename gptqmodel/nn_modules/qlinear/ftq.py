@@ -48,6 +48,17 @@ def _align(value: int, block: int) -> int:
     return (value + block - 1) // block * block
 
 
+def _pad_to_fp32(tensor: torch.Tensor, columns: int) -> torch.Tensor:
+    width = tensor.shape[-1]
+    if tensor.dtype == torch.float32 and width == columns and tensor.is_contiguous():
+        return tensor
+    padded = torch.empty((*tensor.shape[:-1], columns), dtype=torch.float32, device=tensor.device)
+    padded[..., :width].copy_(tensor)
+    if width < columns:
+        padded[..., width:].zero_()
+    return padded
+
+
 def _check_tensor(tensor, shape, dtype, name):
     if not isinstance(tensor, torch.Tensor) or tensor.shape != shape or tensor.dtype != dtype:
         raise ValueError(f"FTQ {name} must have shape {shape} and dtype {dtype}")
@@ -309,16 +320,21 @@ def _iter_stored_rows(payload, scales, lut, rate, fine_delta, padded_cols, bands
         row = end
 
 
-def _linear_columns(activation, stored_rows, columns):
+def _linear_columns(activation, stored_rows, columns, *, out=None, bias=None):
     """Project decoded row chunks into one logical-width output tensor."""
-    output = activation.new_empty((*activation.shape[:-1], columns))
+    output = activation.new_empty((*activation.shape[:-1], columns)) if out is None else out
     offset = 0
     for rows in stored_rows:
         if offset >= columns:
             break
         chunk = F.linear(activation, rows)
         take = min(chunk.shape[-1], columns - offset)
-        output[..., offset : offset + take].copy_(chunk[..., :take])
+        projected = chunk[..., :take]
+        destination = output[..., offset : offset + take]
+        if bias is not None:
+            torch.add(projected, bias[offset : offset + take], out=destination)
+        else:
+            destination.copy_(projected)
         offset += take
     if offset != columns:
         raise RuntimeError("FTQ packed rows did not cover the logical output width")
@@ -410,8 +426,15 @@ class _FTQExecution:
         with fp32_epilogue_context(x.device.type):
             activation = x
             if self.signs_in is not None:
-                activation = F.pad(x.float(), (0, self._padded_cols - self.in_features))
-                activation = hadamard_blocks(activation * _signs(self.signs_in), 128)
+                padded = _pad_to_fp32(x, self._padded_cols)
+                signs = _signs(self.signs_in)
+                if padded is x:
+                    activation = padded * signs
+                else:
+                    padded.mul_(signs)
+                    activation = padded
+                del padded, signs
+                activation = hadamard_blocks(activation, 128)
             if native is not None and self._bands is None:
                 rotated = self.signs_out is not None
                 output = native.project(
@@ -428,9 +451,14 @@ class _FTQExecution:
                 if not rotated:
                     return output
             else:
-                activation = F.pad(activation.float(), (0, self._padded_cols - activation.shape[-1]))
-                columns = self._padded_rows if self.signs_out is not None else self.out_features
-                output = _linear_columns(activation, self._stored_rows(), columns)
+                activation = _pad_to_fp32(activation, self._padded_cols)
+                if self.signs_out is None:
+                    output = x.new_empty((*x.shape[:-1], self.out_features))
+                    _linear_columns(
+                        activation, self._stored_rows(), self.out_features, out=output, bias=self.bias
+                    )
+                    return output
+                output = _linear_columns(activation, self._stored_rows(), self._padded_rows)
             if self.signs_out is not None:
                 output = hadamard_blocks(output, 128) * _signs(self.signs_out)
             output = output[..., : self.out_features]
@@ -834,8 +862,15 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
             weight = weight.to(device=device)
         generator = torch.Generator(device="cpu").manual_seed(0x465451)
         signs = torch.randint(256, (self._padded_cols // 8,), generator=generator, dtype=torch.uint8, device="cpu")
-        rotated = F.pad(weight.float(), (0, self._padded_cols - self.in_features))
-        rotated = hadamard_blocks(rotated * _signs(signs.to(weight.device)), 128)
+        padded = _pad_to_fp32(weight, self._padded_cols)
+        sign_values = _signs(signs.to(weight.device))
+        if padded is weight:
+            rotated = padded * sign_values
+        else:
+            padded.mul_(sign_values)
+            rotated = padded
+        del padded, sign_values
+        rotated = hadamard_blocks(rotated, 128)
         payload, scales, _, _ = _encode_weight(
             rotated,
             self._rate,
@@ -1016,10 +1051,11 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
         ):
             raise ValueError("All FTQ grouped buffers must reside on the same device")
 
-    def _project_fallback(self, bank, tokens, scales, lut):
+    def _project_fallback(self, bank, tokens, scales, lut, *, out=None):
         with fp32_epilogue_context(tokens.device.type):
-            activation = F.pad(tokens, (0, self._padded_cols - tokens.shape[-1]))
-            output = _linear_columns(
+            activation = _pad_to_fp32(tokens, self._padded_cols)
+            bias = None if self.bias is None else self.bias[bank]
+            return _linear_columns(
                 activation,
                 _iter_stored_rows(
                     self.payload[bank],
@@ -1030,10 +1066,9 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
                     self._padded_cols,
                 ),
                 self.out_features,
+                out=out,
+                bias=bias,
             )
-            if self.bias is not None:
-                output = output + self.bias[bank].float()
-        return output
 
     @torch.no_grad()
     def forward(self, x: torch.Tensor, tokens_per_expert: Sequence[int]) -> torch.Tensor:
@@ -1058,8 +1093,15 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
         lut = self._lut_wire.view(torch.float16) if self._lut_kind >= 2 else self._lut_wire
         native = _native_backend(x.device, self._ftq_backend)
         if self.signs_in is not None:
-            padded = F.pad(x.float(), (0, self.signs_in.numel() * 8 - self.in_features))
-            activation = hadamard_blocks(padded * _signs(self.signs_in), 128)
+            padded = _pad_to_fp32(x, self.signs_in.numel() * 8)
+            signs = _signs(self.signs_in)
+            if padded is x:
+                activation = padded * signs
+            else:
+                padded.mul_(signs)
+                activation = padded
+            del padded, signs
+            activation = hadamard_blocks(activation, 128)
         else:
             activation = x
         if native is not None:
@@ -1077,12 +1119,20 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
                 gated=self._gated,
             )
 
-        result = []
+        output = x.new_empty((x.shape[0], self.out_features))
+        start = 0
         for expert, tokens in enumerate(activation.split(counts)):
-            if tokens.shape[0]:
-                wide = tokens.float()
-                gate = self._project_fallback(expert, wide, scales, lut)
+            count = tokens.shape[0]
+            if count:
                 if self._gated:
-                    gate = F.silu(gate) * self._project_fallback(expert + self._experts, wide, scales, lut)
-                result.append(gate)
-        return torch.cat(result).to(x.dtype)
+                    gate = self._project_fallback(expert, tokens, scales, lut)
+                    up = self._project_fallback(expert + self._experts, tokens, scales, lut)
+                    F.silu(gate, inplace=True)
+                    gate.mul_(up)
+                    output[start : start + count].copy_(gate)
+                else:
+                    self._project_fallback(
+                        expert, tokens, scales, lut, out=output[start : start + count]
+                    )
+            start += count
+        return output

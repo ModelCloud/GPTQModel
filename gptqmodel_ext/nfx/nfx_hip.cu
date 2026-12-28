@@ -173,7 +173,7 @@ inline int64_t ceil_div(int64_t a, int64_t b) { return a / b + (a % b != 0); }
 // Decode: one thread per eight-value group.  A group index is exactly the
 // output offset in eight-value units, so no row/column division is needed.
 
-__global__ void decode28_kernel(const uint8_t* __restrict__ packed,
+__global__ void cutlass_decode28_kernel(const uint8_t* __restrict__ packed,
                                 NfxEscapes<uint32_t> escapes, uint32_t exp_base,
                                 int64_t groups, float* __restrict__ out) {
   const int64_t gid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -187,7 +187,7 @@ __global__ void decode28_kernel(const uint8_t* __restrict__ packed,
                        __uint_as_float(bits[6]), __uint_as_float(bits[7]));
 }
 
-__global__ void decode57_kernel(const uint8_t* __restrict__ packed,
+__global__ void cutlass_decode57_kernel(const uint8_t* __restrict__ packed,
                                 NfxEscapes<uint64_t> escapes, uint32_t exp_base,
                                 int64_t total_bytes, int64_t groups,
                                 uint64_t* __restrict__ out) {
@@ -209,7 +209,7 @@ __global__ void decode57_kernel(const uint8_t* __restrict__ packed,
 // Linear: four wavefronts split the K axis of one output column.
 
 template <int MT>
-__global__ void linear28_kernel(const float* __restrict__ x, const uint8_t* __restrict__ packed,
+__global__ void cutlass_linear28_kernel(const float* __restrict__ x, const uint8_t* __restrict__ packed,
                                 NfxEscapes<uint32_t> escapes, uint32_t exp_base,
                                 const float* __restrict__ bias, int64_t m_rows, int64_t n_cols,
                                 int64_t k, float* __restrict__ out) {
@@ -289,7 +289,7 @@ __global__ void linear28_kernel(const float* __restrict__ x, const uint8_t* __re
 // NF57 linear, native double.
 
 template <int MT>
-__global__ void linear57_native_kernel(const double* __restrict__ x,
+__global__ void cutlass_linear57_native_kernel(const double* __restrict__ x,
                                        const uint8_t* __restrict__ packed,
                                        NfxEscapes<uint64_t> escapes, uint32_t exp_base,
                                        int64_t total_bytes, const double* __restrict__ bias,
@@ -367,7 +367,7 @@ __global__ void linear57_native_kernel(const double* __restrict__ x,
 // NF57 linear, two-limb / three-product double-double emulation.
 
 template <int MT>
-__global__ void linear57_dd_kernel(const double* __restrict__ x,
+__global__ void cutlass_linear57_dd_kernel(const double* __restrict__ x,
                                    const uint8_t* __restrict__ packed,
                                    NfxEscapes<uint64_t> escapes, uint32_t exp_base,
                                    int64_t total_bytes, const double* __restrict__ bias,
@@ -454,7 +454,7 @@ void launch_linear57_native(const double* x, const uint8_t* packed, NfxEscapes<u
                             uint32_t exp_base, int64_t total_bytes, const double* bias,
                             int64_t m_rows, int64_t n_cols, int64_t k, double* out) {
   const int64_t blocks = ceil_div(m_rows, MT) * n_cols;
-  linear57_native_kernel<MT><<<checked_blocks(blocks), kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(x, packed, escapes, exp_base,
+  cutlass_linear57_native_kernel<MT><<<checked_blocks(blocks), kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(x, packed, escapes, exp_base,
                                                         total_bytes, bias, m_rows, n_cols, k, out);
 }
 
@@ -463,7 +463,7 @@ void launch_linear57_dd(const double* x, const uint8_t* packed, NfxEscapes<uint6
                         uint32_t exp_base, int64_t total_bytes, const double* bias,
                         int64_t m_rows, int64_t n_cols, int64_t k, double* out) {
   const int64_t blocks = ceil_div(m_rows, MT) * n_cols;
-  linear57_dd_kernel<MT><<<checked_blocks(blocks), kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(x, packed, escapes, exp_base,
+  cutlass_linear57_dd_kernel<MT><<<checked_blocks(blocks), kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(x, packed, escapes, exp_base,
                                                     total_bytes, bias, m_rows, n_cols, k, out);
 }
 template <int MT>
@@ -471,7 +471,7 @@ void launch_linear28(const float* x, const uint8_t* packed, NfxEscapes<uint32_t>
                      uint32_t exp_base, const float* bias, int64_t m_rows, int64_t n_cols,
                      int64_t k, float* out) {
   const int64_t blocks = ceil_div(m_rows, MT) * n_cols;
-  linear28_kernel<MT><<<checked_blocks(blocks), kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(x, packed, escapes, exp_base, bias, m_rows,
+  cutlass_linear28_kernel<MT><<<checked_blocks(blocks), kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(x, packed, escapes, exp_base, bias, m_rows,
                                                  n_cols, k, out);
 }
 
@@ -485,7 +485,7 @@ torch::Tensor nfx_decode28(torch::Tensor packed, torch::Tensor escapes, int64_t 
   const int64_t groups = n * (k / NFX_GROUP);
   if (groups == 0) return out;
   const int blocks = checked_blocks(ceil_div(groups, kThreads));
-  decode28_kernel<<<blocks, kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
+  cutlass_decode28_kernel<<<blocks, kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
       packed.data_ptr<uint8_t>(), NfxEscapes<uint32_t>{reinterpret_cast<const uint32_t*>(escapes.data_ptr<int32_t>()), escapes.size(0)},
       (uint32_t)exp_base, groups, out.data_ptr<float>());
   NFX_HIP_CHECK(hipGetLastError());
@@ -500,7 +500,7 @@ torch::Tensor nfx_decode57_bits(torch::Tensor packed, torch::Tensor escapes, int
   const int64_t groups = n * (k / NFX_GROUP);
   if (groups == 0) return out;
   const int blocks = checked_blocks(ceil_div(groups, kThreads));
-  decode57_kernel<<<blocks, kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
+  cutlass_decode57_kernel<<<blocks, kThreads, 0, c10::cuda::getCurrentCUDAStream().stream()>>>(
       packed.data_ptr<uint8_t>(), NfxEscapes<uint64_t>{reinterpret_cast<const uint64_t*>(escapes.data_ptr<int64_t>()), escapes.size(0)},
       (uint32_t)exp_base, packed.numel(), groups,
       reinterpret_cast<uint64_t*>(out.data_ptr<int64_t>()));

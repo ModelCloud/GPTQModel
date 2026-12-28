@@ -74,7 +74,7 @@ constexpr bool kDeviceHasClusters = false;
 
 template <WeightSource S, int MT, int WARPS, int kStages, int KP>
 __global__ void __launch_bounds__(WARPS * 32, moe_small_threads_per_sm(MT) / (WARPS * 32))
-    moe_small_kernel(const MoeSmallParams p) {
+    cutlass_moe_small_kernel(const MoeSmallParams p) {
   // K parts substitute for cluster K splits below SM90.
   if constexpr (KP > 1 && kDeviceHasClusters) {
     __trap();
@@ -201,18 +201,18 @@ template <WeightSource S, int MT, int kStages>
 KernelFn kernel_warps(int warps, int kp) {
   if (kp == 1) {
     switch (warps) {
-      case 4: return moe_small_kernel<S, MT, 4, kStages, 1>;
-      case 8: return moe_small_kernel<S, MT, 8, kStages, 1>;
+      case 4: return cutlass_moe_small_kernel<S, MT, 4, kStages, 1>;
+      case 8: return cutlass_moe_small_kernel<S, MT, 8, kStages, 1>;
       default: return nullptr;
     }
   }
   if constexpr (kStages == 0) {
     switch (warps * 16 + kp) {
-      case 4 * 16 + 2: return moe_small_kernel<S, MT, 4, 0, 2>;
-      case 4 * 16 + 4: return moe_small_kernel<S, MT, 4, 0, 4>;
-      case 8 * 16 + 2: return moe_small_kernel<S, MT, 8, 0, 2>;
-      case 8 * 16 + 4: return moe_small_kernel<S, MT, 8, 0, 4>;
-      case 8 * 16 + 8: return moe_small_kernel<S, MT, 8, 0, 8>;
+      case 4 * 16 + 2: return cutlass_moe_small_kernel<S, MT, 4, 0, 2>;
+      case 4 * 16 + 4: return cutlass_moe_small_kernel<S, MT, 4, 0, 4>;
+      case 8 * 16 + 2: return cutlass_moe_small_kernel<S, MT, 8, 0, 2>;
+      case 8 * 16 + 4: return cutlass_moe_small_kernel<S, MT, 8, 0, 4>;
+      case 8 * 16 + 8: return cutlass_moe_small_kernel<S, MT, 8, 0, 8>;
       default: return nullptr;
     }
   }

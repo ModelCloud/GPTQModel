@@ -150,7 +150,7 @@ __device__ __forceinline__ void dequant_pair(uint32_t w0, uint32_t w1,
 // fragment is reused across the row tiles (larger M amortises the weight read
 // and the dequantisation work).
 template <typename FType, bool HAS_ZP, int MTILE>
-__global__ __launch_bounds__(kBlock) void allspark_w8a16_kernel(
+__global__ __launch_bounds__(kBlock) void cutlass_allspark_w8a16_kernel(
     SM8x_GEMM_W8A16_Splitk_Params<FType, uint8_t> p, uint32_t* ran) {
   static_assert(MTILE == 16 || MTILE == 32 || MTILE == 64,
                 "MTILE must be 16, 32 or 64");
@@ -372,7 +372,7 @@ __global__ __launch_bounds__(kBlock) void allspark_w8a16_kernel(
 // Split-K reduce (fp32 partials -> FType)
 // ---------------------------------------------------------------------------
 template <typename OType>
-__global__ void splitk_reduce_kernel(const float* __restrict__ csplit,
+__global__ void cutlass_splitk_reduce_kernel(const float* __restrict__ csplit,
                                      OType* __restrict__ c, int total,
                                      int splitk, int plane, int n,
                                      const void* bias, int bias32) {
@@ -400,7 +400,7 @@ __global__ void splitk_reduce_kernel(const float* __restrict__ csplit,
 //     base + lane*16 + q*8 + j  =  B[(kt*16 + (lane/16)*8 + j) * N
 //                                    + (p*32 + q*16 + lane%16)]
 // i.e. lane l reads 16 contiguous bytes: 8 for column tile 2p, 8 for 2p+1.
-__global__ void repack_kernel(const uint8_t* __restrict__ B,
+__global__ void cutlass_repack_kernel(const uint8_t* __restrict__ B,
                               uint8_t* __restrict__ Bout, int K, int N, int N32,
                               int kt_total) {
   const int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -432,7 +432,7 @@ __global__ void repack_kernel(const uint8_t* __restrict__ B,
 }
 
 template <typename FType>
-__global__ void pad_scale_kernel(const FType* __restrict__ src,
+__global__ void cutlass_pad_scale_kernel(const FType* __restrict__ src,
                                  FType* __restrict__ dst, int N, int N32,
                                  int groups, FType pad) {
   const int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -448,7 +448,7 @@ __global__ void pad_scale_kernel(const FType* __restrict__ src,
 // The result is a per-call temporary in Python; it is never cached.
 // ---------------------------------------------------------------------------
 template <typename FType>
-__global__ void unpack_kernel(const uint8_t* __restrict__ Bq,
+__global__ void cutlass_unpack_kernel(const uint8_t* __restrict__ Bq,
                               const FType* __restrict__ Bs,
                               const FType* __restrict__ Bz, FType* __restrict__ B,
                               int K, int N, int N32, int kt_total,
@@ -557,19 +557,19 @@ void allspark_hip_launch(const void* A, const void* Bq, const void* Bs,
     if (dtype == 0) {                                                         \
       ALLSPARK_FILL(pf, f16_t);                                               \
       if (Bz == nullptr) {                                                    \
-        allspark_w8a16_kernel<f16_t, false, MT>                               \
+        cutlass_allspark_w8a16_kernel<f16_t, false, MT>                               \
             <<<grid, kBlock, 0, s>>>(pf, ran);                                \
       } else {                                                                \
-        allspark_w8a16_kernel<f16_t, true, MT>                                \
+        cutlass_allspark_w8a16_kernel<f16_t, true, MT>                                \
             <<<grid, kBlock, 0, s>>>(pf, ran);                                \
       }                                                                       \
     } else {                                                                  \
       ALLSPARK_FILL(pb, __bf16);                                              \
       if (Bz == nullptr) {                                                    \
-        allspark_w8a16_kernel<__bf16, false, MT>                              \
+        cutlass_allspark_w8a16_kernel<__bf16, false, MT>                              \
             <<<grid, kBlock, 0, s>>>(pb, ran);                                \
       } else {                                                                \
-        allspark_w8a16_kernel<__bf16, true, MT>                               \
+        cutlass_allspark_w8a16_kernel<__bf16, true, MT>                               \
             <<<grid, kBlock, 0, s>>>(pb, ran);                                \
       }                                                                       \
     }                                                                         \
@@ -589,15 +589,15 @@ void allspark_hip_launch(const void* A, const void* Bq, const void* Bs,
     const int block = 256;
     const int rgrid = (total + block - 1) / block;
     if (out_fp32) {
-      splitk_reduce_kernel<float><<<rgrid, block, 0, s>>>(
+      cutlass_splitk_reduce_kernel<float><<<rgrid, block, 0, s>>>(
           reinterpret_cast<const float*>(ws), reinterpret_cast<float*>(C), total,
           grid_z, total, N, bias, bias32);
     } else if (dtype == 0) {
-      splitk_reduce_kernel<f16_t><<<rgrid, block, 0, s>>>(
+      cutlass_splitk_reduce_kernel<f16_t><<<rgrid, block, 0, s>>>(
           reinterpret_cast<const float*>(ws), reinterpret_cast<f16_t*>(C), total,
           grid_z, total, N, bias, bias32);
     } else {
-      splitk_reduce_kernel<__bf16><<<rgrid, block, 0, s>>>(
+      cutlass_splitk_reduce_kernel<__bf16><<<rgrid, block, 0, s>>>(
           reinterpret_cast<const float*>(ws), reinterpret_cast<__bf16*>(C),
           total, grid_z, total, N, bias, bias32);
     }
@@ -615,7 +615,7 @@ void allspark_hip_launch_repack(const void* B, const void* Bs, const void* Bz,
   const int grid = static_cast<int>((total + block - 1) / block);
   const int sgrid = (groups * N32 + block - 1) / block;
 
-  repack_kernel<<<grid, block, 0, s>>>(reinterpret_cast<const uint8_t*>(B),
+  cutlass_repack_kernel<<<grid, block, 0, s>>>(reinterpret_cast<const uint8_t*>(B),
                                        reinterpret_cast<uint8_t*>(Bq_out), K, N,
                                        N32, kt_total);
 
@@ -623,21 +623,21 @@ void allspark_hip_launch_repack(const void* B, const void* Bs, const void* Bz,
   // a full 32-column pair without branching. One row per N: AWQ -1 has a single
   // group over all of K, and GPTQ 8-bit is per-channel.
   if (dtype == 0) {
-    pad_scale_kernel<f16_t><<<sgrid, block, 0, s>>>(
+    cutlass_pad_scale_kernel<f16_t><<<sgrid, block, 0, s>>>(
         reinterpret_cast<const f16_t*>(Bs), reinterpret_cast<f16_t*>(Bs_out),
         N, N32, groups, f16_t(1.0f));
     if (Bz != nullptr) {
-      pad_scale_kernel<f16_t><<<sgrid, block, 0, s>>>(
+      cutlass_pad_scale_kernel<f16_t><<<sgrid, block, 0, s>>>(
           reinterpret_cast<const f16_t*>(Bz), reinterpret_cast<f16_t*>(Bz_out),
           N, N32, groups, f16_t(0.0f));
     }
   } else {
-    pad_scale_kernel<__bf16><<<sgrid, block, 0, s>>>(
+    cutlass_pad_scale_kernel<__bf16><<<sgrid, block, 0, s>>>(
         reinterpret_cast<const __bf16*>(Bs),
         reinterpret_cast<__bf16*>(Bs_out), N, N32, groups,
         static_cast<__bf16>(1.0f));
     if (Bz != nullptr) {
-      pad_scale_kernel<__bf16><<<sgrid, block, 0, s>>>(
+      cutlass_pad_scale_kernel<__bf16><<<sgrid, block, 0, s>>>(
           reinterpret_cast<const __bf16*>(Bz),
           reinterpret_cast<__bf16*>(Bz_out), N, N32, groups,
           static_cast<__bf16>(0.0f));
@@ -654,12 +654,12 @@ void allspark_hip_launch_unpack(const void* Bq, const void* Bs, const void* Bz,
   const int block = 256;
   const int grid = static_cast<int>((total + block - 1) / block);
   if (dtype == 0) {
-    unpack_kernel<f16_t><<<grid, block, 0, s>>>(
+    cutlass_unpack_kernel<f16_t><<<grid, block, 0, s>>>(
         reinterpret_cast<const uint8_t*>(Bq), reinterpret_cast<const f16_t*>(Bs),
         reinterpret_cast<const f16_t*>(Bz), reinterpret_cast<f16_t*>(B), K, N, N32,
         kt_total, group_size);
   } else {
-    unpack_kernel<__bf16><<<grid, block, 0, s>>>(
+    cutlass_unpack_kernel<__bf16><<<grid, block, 0, s>>>(
         reinterpret_cast<const uint8_t*>(Bq), reinterpret_cast<const __bf16*>(Bs),
         reinterpret_cast<const __bf16*>(Bz), reinterpret_cast<__bf16*>(B), K,
         N, N32, kt_total, group_size);

@@ -13,7 +13,10 @@ cd "$(dirname "$0")/.." || exit 1
 
 # Keep the version in lockstep with pyproject.toml's `quality` extra. Installing
 # here keeps the gate usable in a bare CI checkout and is a no-op locally.
-pip install --disable-pip-version-check --quiet ruff==0.14.2
+pip install --disable-pip-version-check --quiet ruff==0.14.2 'pypcre>=0.9.2'
+
+# Keep the native and standalone GPU entry names aligned with the package JIT.
+python scripts/prefix_kernels.py
 
 ruff --version
 

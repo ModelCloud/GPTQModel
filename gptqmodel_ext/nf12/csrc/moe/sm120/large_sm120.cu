@@ -226,7 +226,7 @@ class MoeProblem {
 
 // The probe's static shared memory identifies images carrying the SM120 body.
 // Production kernels keep none so dynamic shared memory starts 1024-byte aligned.
-__global__ void moe_large_sm120_probe(int* out) {
+__global__ void cutlass_moe_large_sm120_probe(int* out) {
 #if defined(NF12_SM120_DEVICE)
   __shared__ volatile int marker[32];  // volatile: must survive optimization
   marker[threadIdx.x % 32] = static_cast<int>(threadIdx.x);
@@ -254,7 +254,7 @@ template <int BN, int BM, int WN, int SX, WeightSource S>
 cudaError_t launch(const MoeLinearArgs& a) {
   using Prob = MoeProblem<BM>;
   using C = sm120k::Cfg<BN, BM, WN, SX, S, Prob::kExtraBytes>;
-  auto kernel = sm120k::large_m_sm120_kernel<BN, BM, WN, SX, S, Prob>;
+  auto kernel = sm120k::cutlass_large_m_sm120_kernel<BN, BM, WN, SX, S, Prob>;
   if (static_cast<size_t>(C::kSmemBytes) > a.dev->smem_optin_bytes) return cudaErrorNotSupported;
   const int64_t n_tiles = (a.n + BN - 1) / BN;
   const int64_t bound = moe_max_mtiles(a.max_assignments, a.num_experts, BM) * n_tiles;
@@ -416,7 +416,7 @@ bool moe_large_sm120_supported(const DeviceInfo& dev, int64_t num_experts) {
   }
   cudaFuncAttributes attr{};
   bool ok = false;
-  if (cudaFuncGetAttributes(&attr, moe_large_sm120_probe) == cudaSuccess)
+  if (cudaFuncGetAttributes(&attr, cutlass_moe_large_sm120_probe) == cudaSuccess)
     ok = attr.binaryVersion == dev.sm_arch && attr.sharedSizeBytes > 0;
   else
     cudaGetLastError();  // clear the non-sticky lookup error we caused

@@ -319,7 +319,7 @@ __device__ int beam_step(const EncParams& p, int step, int n_surv, uint32_t* sur
 }
 
 template <int THREADS, int FAMILY>
-__global__ __launch_bounds__(THREADS) void fitq_encode_kernel(const float* __restrict__ targets, int32_t* __restrict__ words_out,
+__global__ __launch_bounds__(THREADS) void cutlass_fitq_encode_kernel(const float* __restrict__ targets, int32_t* __restrict__ words_out,
                                    uint8_t* __restrict__ q_out, uint32_t* __restrict__ backptr,
                                    EncParams p) {
   extern __shared__ unsigned char smem[];
@@ -522,12 +522,12 @@ std::tuple<at::Tensor, at::Tensor> fitq_encode(const at::Tensor& targets, int64_
     }
   };
   switch ((wide ? 3 : 0) + p.family) {
-    case 0: launch(fitq_encode_kernel<kThreads, 0>, kThreads); break;
-    case 1: launch(fitq_encode_kernel<kThreads, 1>, kThreads); break;
-    case 2: launch(fitq_encode_kernel<kThreads, 2>, kThreads); break;
-    case 3: launch(fitq_encode_kernel<1024, 0>, 1024); break;
-    case 4: launch(fitq_encode_kernel<1024, 1>, 1024); break;
-    default: launch(fitq_encode_kernel<1024, 2>, 1024); break;
+    case 0: launch(cutlass_fitq_encode_kernel<kThreads, 0>, kThreads); break;
+    case 1: launch(cutlass_fitq_encode_kernel<kThreads, 1>, kThreads); break;
+    case 2: launch(cutlass_fitq_encode_kernel<kThreads, 2>, kThreads); break;
+    case 3: launch(cutlass_fitq_encode_kernel<1024, 0>, 1024); break;
+    case 4: launch(cutlass_fitq_encode_kernel<1024, 1>, 1024); break;
+    default: launch(cutlass_fitq_encode_kernel<1024, 2>, 1024); break;
   }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return {words, q};

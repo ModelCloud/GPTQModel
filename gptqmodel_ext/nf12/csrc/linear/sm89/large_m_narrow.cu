@@ -36,7 +36,7 @@ struct NarrowParams {
 // activation rings allow warp-local waits until the final CTA FP32 reduction.
 // No persistent state or workspace.
 template <int BM, int SPLITS, WeightSource S, int SLOTS = 2>
-__global__ void __launch_bounds__(32 * SPLITS) narrow_kernel(NarrowParams p) {
+__global__ void __launch_bounds__(32 * SPLITS) cutlass_narrow_kernel(NarrowParams p) {
   using WT = WeightTraits<S>;
   constexpr int XB = BM * 128;
   constexpr int TF = BM / 8;
@@ -123,13 +123,13 @@ cudaError_t launch(const LinearArgs& a, const NarrowParams& p) {
   const dim3 grid(a.n / 16, (a.m + BM - 1) / BM);
   constexpr int bytes = SPLITS * SLOTS * BM * 128 + SPLITS * (BM / 8) * 32 * sizeof(float4);
   if (a.source == WeightSource::kNF12) {
-    constexpr auto kernel = narrow_kernel<BM, SPLITS, WeightSource::kNF12, SLOTS>;
+    constexpr auto kernel = cutlass_narrow_kernel<BM, SPLITS, WeightSource::kNF12, SLOTS>;
     static std::atomic<int> granted[64];
     auto err = mma::ensure_smem(reinterpret_cast<const void*>(kernel), granted, a.dev->device, bytes);
     if (err != cudaSuccess) return err;
     kernel<<<grid, 32 * SPLITS, bytes, a.stream>>>(p);
   } else {
-    constexpr auto kernel = narrow_kernel<BM, SPLITS, WeightSource::kBF16T, SLOTS>;
+    constexpr auto kernel = cutlass_narrow_kernel<BM, SPLITS, WeightSource::kBF16T, SLOTS>;
     static std::atomic<int> granted[64];
     auto err = mma::ensure_smem(reinterpret_cast<const void*>(kernel), granted, a.dev->device, bytes);
     if (err != cudaSuccess) return err;

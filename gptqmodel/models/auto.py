@@ -1622,19 +1622,21 @@ class GPTQModel:
         @classmethod
         def generate(
             cls,
-            # eora adapter generation needs config Lora(rank=1, path='lora.safetensors')
-            adapter: Adapter,
-            src: str, # native model
-            quantized_src: str, # gptqmodel quantized model
-            calibration: CalibrationConfig,
+            src: str | os.PathLike[str],
             *,
+            packed: str | os.PathLike[str],
+            adapter: Lora,
+            calibration: CalibrationConfig,
+            auth: Optional[str] = None,
             tokenizer: Optional[TokenizerBase] = None,
             # pass-through vars for load()
             trust_remote_code: bool = False,
             dtype: Optional[Union[str, torch.dtype]] = None,
             device: Optional[Union[str, torch.device]] = None,
         ):
-            if not adapter or not isinstance(adapter, Lora):
+            """Generate and save a LoRA correction from reference and packed checkpoints."""
+            validate_checkpoint_auth(auth)
+            if not isinstance(adapter, Lora):
                 raise ValueError(f"Adapter: expected `adapter` type to be `Lora`: actual = `{adapter}`.")
             if not isinstance(calibration, CalibrationConfig):
                 raise TypeError(
@@ -1644,38 +1646,29 @@ class GPTQModel:
 
             adapter.validate_path(local=True)
 
-            log.info("Model: Quant Model Loading...")
-            quantized_model = GPTQModel.load(
-                src=quantized_src,
-                backend=BACKEND.GPTQ_TORCH,
-                device=device,
-                trust_remote_code=trust_remote_code,
-                dtype=dtype,
-            )
-
-            qcfg = quantized_model.quantize_config
             from ..nn_modules.qlinear.torch import TorchLinear
 
-            qModules: Dict[str, TorchLinear] = find_modules(module=quantized_model.model, layers=[TorchLinear])
-            # for name, module in qModules.items():
-            #     quantized_weights[name] = module.dequantize_weight()
-            del quantized_model
+            options = {
+                "auth": auth,
+                "backend": BACKEND.GPTQ_TORCH,
+                "device": device,
+                "trust_remote_code": trust_remote_code,
+                "dtype": dtype,
+            }
+            log.info("Model: Loading packed checkpoint")
+            packed_model = GPTQModel.load(src=packed, **options)
+            qcfg = packed_model.quantize_config
+            packed_modules = find_modules(module=packed_model.model, layers=[TorchLinear])
+            del packed_model
             torch_empty_cache()
 
-            log.info("Model: Native Model Loading...")
-            model = GPTQModel.load(
-                src=src,
-                quant=qcfg,
-                backend=BACKEND.GPTQ_TORCH,
-                trust_remote_code=trust_remote_code,
-                dtype=dtype,
-                device=device,
-            )
+            log.info("Model: Loading reference checkpoint")
+            model = GPTQModel.load(src=src, quant=qcfg, **options)
 
             log.info("Model: Adapter generation started")
             model._eora_generate(
                 adapter=adapter,
-                quantized_modules=qModules,
+                quantized_modules=packed_modules,
                 calibration=calibration,
                 tokenizer=tokenizer,
             )

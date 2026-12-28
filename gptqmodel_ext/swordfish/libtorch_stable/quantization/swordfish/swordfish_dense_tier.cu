@@ -43,7 +43,7 @@ namespace {
 // 2(T%4) + {0, 1, 8, 9}.
 template <aphrodite::ScalarTypeId type_id, bool W8, bool HAS_ZP,
           bool TRANSPOSED = false>
-__global__ void swordfish_dequant_dense_kernel(
+__global__ void cutlass_swordfish_dequant_dense_kernel(
     const int32_t* __restrict__ B,
     const typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ S,
     const typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ Z,
@@ -182,7 +182,7 @@ void swordfish_dense_tier_mm(const void* a, const int32_t* b, const void* s,
   const auto run = [&](auto tid, auto w8c, auto zpc) {
     constexpr aphrodite::ScalarTypeId kTid = decltype(tid)::value;
     using scalar_t = typename marlin::MarlinScalarType<kTid>::scalar_t;
-    swordfish_dequant_dense_kernel<kTid, decltype(w8c)::value,
+    cutlass_swordfish_dequant_dense_kernel<kTid, decltype(w8c)::value,
                                    decltype(zpc)::value>
         <<<grid, 128, 0, stream>>>(b, reinterpret_cast<const scalar_t*>(s),
                                    reinterpret_cast<const scalar_t*>(z), perm,
@@ -269,7 +269,7 @@ torch::stable::Tensor swordfish_dequant_dense(
   const auto run = [&](auto tid, auto w8c, auto zpc, auto trc) {
     constexpr aphrodite::ScalarTypeId kTid = decltype(tid)::value;
     using scalar_t = typename marlin::MarlinScalarType<kTid>::scalar_t;
-    swordfish_dequant_dense_kernel<kTid, decltype(w8c)::value,
+    cutlass_swordfish_dequant_dense_kernel<kTid, decltype(w8c)::value,
                                    decltype(zpc)::value, decltype(trc)::value>
         <<<grid, 128, 0, stream>>>(b, reinterpret_cast<const scalar_t*>(sp),
                                    reinterpret_cast<const scalar_t*>(zp),

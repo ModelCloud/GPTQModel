@@ -227,6 +227,8 @@ native FP8 or FP4 GEMM and return the model dtype. Carriers also retain a
 wider reference value for residual arithmetic and normalization. `q_proj`,
 `k_proj`, and `v_proj` share one encoded RMSNorm output; `gate_proj` and
 `up_proj` share another. The saved INT32-packed GPTQ weights are unchanged.
+Transient scratch and boundary lifetimes are documented in the
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#w4a-encoded-activation-stream-scratch).
 
 | Selected Llama 3.2 decoder boundary | Activation handed to next module |
 | --- | --- |

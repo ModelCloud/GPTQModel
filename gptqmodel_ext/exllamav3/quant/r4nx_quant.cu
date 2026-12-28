@@ -232,7 +232,7 @@ __device__ Key beam_cutoff(const Key (&keys)[count])
 }
 
 template <int KV, int beam>
-__global__ void __launch_bounds__(threads) quantize_kernel(
+__global__ void __launch_bounds__(threads) cutlass_quantize_kernel(
     const float* input, float* output, int16_t* suffixes, uint32_t* history)
 {
     constexpr int class_count = 1 << (32 - 2 * KV);
@@ -470,7 +470,7 @@ __global__ void __launch_bounds__(threads) quantize_kernel(
 template <int KV, int beam>
 void launch(const float* in, float* out, int16_t* codes, uint32_t* back, int64_t tiles, cudaStream_t stream)
 {
-    quantize_kernel<KV, beam><<<static_cast<unsigned>(tiles), threads, 0, stream>>>(in, out, codes, back);
+    cutlass_quantize_kernel<KV, beam><<<static_cast<unsigned>(tiles), threads, 0, stream>>>(in, out, codes, back);
 }
 
 void quantize_tiles(const at::Tensor& input, at::Tensor& output, at::Tensor& suffixes, int64_t kv, bool scale_search)

@@ -25,9 +25,9 @@ python docs/eora/eora_generation.py meta-llama/Llama-3.2-3B --bits 4 \
 Below is an example of using C4 as calibration data for generating EoRA of rank 64 given a 4-bits GPTQ quantized meta-llama/Llama-3.2-3B. To further improve the accuracy on MMLU, set mmlu for eora_dataset.
 ```shell
 python docs/eora/post_quant_eora_generation.py meta-llama/Llama-3.2-3B c4 \
-    --quantized_model sliuau/Llama-3.2-3B_4bits_128group_size \
-    --eora_save_path docs/eora/Llama-3.2-3B-4bits-eora_rank64_c4 \
-    --eora_rank 64
+    --packed sliuau/Llama-3.2-3B_4bits_128group_size \
+    --dst docs/eora/Llama-3.2-3B-4bits-eora_rank64_c4 \
+    --rank 64
 ```
 
 ## EoRA Evaluation

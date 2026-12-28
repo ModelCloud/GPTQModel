@@ -142,7 +142,7 @@ def _get_gate_view(weight: NF12Weight):
 
 
 @_jit
-def _linear_fp32_gate_planes(
+def cutlass_linear_fp32_gate_planes(
     x_ptr, meta_ptr, low_ptr, escapes_ptr, bias_ptr, out_ptr,
     n: tl.constexpr, exp_base: tl.constexpr, has_bias: tl.constexpr, m: tl.constexpr,
     block_k: tl.constexpr,
@@ -200,7 +200,7 @@ def _linear_fp32_gate_planes(
 
 
 @_gluon_jit
-def _gate_rows_x(ptr, row, m, full_tiles: gl.constexpr):
+def cutlass_gate_rows_x(ptr, row, m, full_tiles: gl.constexpr):
     # When full_tiles, every row of every tile exists: skip the mask and its
     # zero-fill. The loaded values (and therefore the bits) are the same.
     if full_tiles:
@@ -210,7 +210,7 @@ def _gate_rows_x(ptr, row, m, full_tiles: gl.constexpr):
 
 
 @_gluon_jit
-def _gate_rows_step(
+def cutlass_gate_rows_step(
     x_row, meta_ptr, low_ptr, low_u32, escapes_ptr, gate, cols, block,
     acc0, acc1, acc2, acc3, acc4, acc5,
     m, base_m, exp_base: gl.constexpr, rows_m: gl.constexpr,
@@ -232,28 +232,28 @@ def _gate_rows_step(
     escaped = gl.load(escapes_ptr + index * 8 + slot, escape, other=0).to(gl.uint16, bitcast=True)
     bits = gl.where(escape, escaped.to(gl.uint32), (high << 8) | low)
     w = (bits << 16).to(gl.float32, bitcast=True)
-    x0 = _gate_rows_x(x_row + col, base_m, m, full_tiles)
+    x0 = cutlass_gate_rows_x(x_row + col, base_m, m, full_tiles)
     acc0 = gl.fma(gl.expand_dims(x0, 0), w, acc0)
     if rows_m > 1:
-        x1 = _gate_rows_x(x_row + 5120 + col, base_m + 1, m, full_tiles)
+        x1 = cutlass_gate_rows_x(x_row + 5120 + col, base_m + 1, m, full_tiles)
         acc1 = gl.fma(gl.expand_dims(x1, 0), w, acc1)
     if rows_m > 2:
-        x2 = _gate_rows_x(x_row + 10240 + col, base_m + 2, m, full_tiles)
+        x2 = cutlass_gate_rows_x(x_row + 10240 + col, base_m + 2, m, full_tiles)
         acc2 = gl.fma(gl.expand_dims(x2, 0), w, acc2)
     if rows_m > 3:
-        x3 = _gate_rows_x(x_row + 15360 + col, base_m + 3, m, full_tiles)
+        x3 = cutlass_gate_rows_x(x_row + 15360 + col, base_m + 3, m, full_tiles)
         acc3 = gl.fma(gl.expand_dims(x3, 0), w, acc3)
     if rows_m > 4:
-        x4 = _gate_rows_x(x_row + 20480 + col, base_m + 4, m, full_tiles)
+        x4 = cutlass_gate_rows_x(x_row + 20480 + col, base_m + 4, m, full_tiles)
         acc4 = gl.fma(gl.expand_dims(x4, 0), w, acc4)
     if rows_m > 5:
-        x5 = _gate_rows_x(x_row + 25600 + col, base_m + 5, m, full_tiles)
+        x5 = cutlass_gate_rows_x(x_row + 25600 + col, base_m + 5, m, full_tiles)
         acc5 = gl.fma(gl.expand_dims(x5, 0), w, acc5)
     return acc0, acc1, acc2, acc3, acc4, acc5
 
 
 @_gluon_jit(do_not_specialize=["m"])
-def _linear_fp32_gate_planes_rows(
+def cutlass_linear_fp32_gate_planes_rows(
     x_ptr, meta_ptr, low_ptr, escapes_ptr, bias_ptr, out_ptr,
     m, n: gl.constexpr, exp_base: gl.constexpr, has_bias: gl.constexpr,
     rows_n: gl.constexpr, rows_m: gl.constexpr, unroll: gl.constexpr,
@@ -266,13 +266,13 @@ def _linear_fp32_gate_planes_rows(
     (``prepare_fp32_gate``); ``out`` contiguous FP32 ``[m, n]``. Grid
     ``(n // rows_n, cdiv(m, rows_m))``, ``num_warps=4``.
 
-    ``_linear_fp32_gate_planes`` gives every CTA one gate row and re-reads all
+    ``cutlass_linear_fp32_gate_planes`` gives every CTA one gate row and re-reads all
     activation rows per CTA, so an M=6 call moves 384 x 120 KiB of activations
     through L2/L1 for 2.9 MB of packed weight. Here one CTA decodes ``rows_n``
     gate rows per K step and applies them to ``rows_m`` activation rows held in
     registers, dividing that traffic by ``rows_n``.
 
-    Arithmetic contract (bit-identical to ``_linear_fp32_gate_planes`` per
+    Arithmetic contract (bit-identical to ``cutlass_linear_fp32_gate_planes`` per
     output, for every ``m``, ``rows_n``, ``rows_m`` and ``unroll``): the
     accumulator is ``[rows_n, 1024]`` in BlockedLayout([1, 8], [1, 32],
     [1, 4]), i.e. each gate row's lane axis has exactly the 1-D plane kernel's
@@ -306,13 +306,13 @@ def _linear_fp32_gate_planes_rows(
     x_row = x_ptr + base_m * 5120
     if unroll:
         for block in gl.static_range(5120 // block_k):
-            acc0, acc1, acc2, acc3, acc4, acc5 = _gate_rows_step(
+            acc0, acc1, acc2, acc3, acc4, acc5 = cutlass_gate_rows_step(
                 x_row, meta_ptr, low_ptr, low_u32, escapes_ptr, gate, cols, block,
                 acc0, acc1, acc2, acc3, acc4, acc5, m, base_m, exp_base, rows_m,
                 full_tiles, block_k)
     else:
         for block in range(5120 // block_k):
-            acc0, acc1, acc2, acc3, acc4, acc5 = _gate_rows_step(
+            acc0, acc1, acc2, acc3, acc4, acc5 = cutlass_gate_rows_step(
                 x_row, meta_ptr, low_ptr, low_u32, escapes_ptr, gate, cols, block,
                 acc0, acc1, acc2, acc3, acc4, acc5, m, base_m, exp_base, rows_m,
                 full_tiles, block_k)
@@ -335,7 +335,7 @@ def _linear_fp32_gate_planes_rows(
 
 
 @_jit(do_not_specialize=["m"])
-def _linear_fp32(
+def cutlass_linear_fp32(
     x_ptr, packed_ptr, escapes_ptr, bias_ptr, rows_ptr, out_ptr,
     n: tl.constexpr, output_n: tl.constexpr, k: tl.constexpr, m,
     exp_base: tl.constexpr, block_m: tl.constexpr, block_k: tl.constexpr,
@@ -403,7 +403,7 @@ def _linear_fp32(
 
 
 @_jit
-def _linear_fp32_six_b1(
+def cutlass_linear_fp32_six_b1(
     x_ptr, packed_ptr, escapes_ptr, bias_ptr, out_ptr,
     n: tl.constexpr, k: tl.constexpr, exp_base: tl.constexpr,
     has_bias: tl.constexpr,
@@ -466,7 +466,7 @@ def _linear_fp32_six_b1(
 
 
 @_jit
-def _linear_fp32_short(
+def cutlass_linear_fp32_short(
     x_ptr, packed_ptr, escapes_ptr, bias_ptr, rows_ptr, out_ptr,
     n: tl.constexpr, output_n: tl.constexpr, k: tl.constexpr,
     exp_base: tl.constexpr, block_n: tl.constexpr, block_k: tl.constexpr,
@@ -510,7 +510,7 @@ def _linear_fp32_short(
 
 
 @_jit(do_not_specialize=["m"])
-def _linear_bf16_fp32_tc(
+def cutlass_linear_bf16_fp32_tc(
     x_ptr, packed_ptr, escapes_ptr, bias_ptr, out_ptr,
     n: tl.constexpr, k: tl.constexpr, m,
     exp_base: tl.constexpr, block_n: tl.constexpr, block_k: tl.constexpr,
@@ -580,7 +580,7 @@ def linear_bf16_fp32(x: torch.Tensor, weight: NF12Weight,
         return linear_fp32(x.float(), weight, bias)
     out = torch.empty((*x.shape[:-1], n), dtype=torch.float32, device=x.device)
     if m:
-        _linear_bf16_fp32_tc[(triton.cdiv(n, 16), triton.cdiv(m, 16))](
+        cutlass_linear_bf16_fp32_tc[(triton.cdiv(n, 16), triton.cdiv(m, 16))](
             x2, weight.packed, weight.escapes, bias if bias is not None else x2,
             out, n, k, m, weight.exp_base, 16, triton.next_power_of_2(k),
             bias is not None, num_warps=8,
@@ -589,7 +589,7 @@ def linear_bf16_fp32(x: torch.Tensor, weight: NF12Weight,
 
 
 @_jit(do_not_specialize=["m"])
-def _linear_fp32_prefill_gate_tc(
+def cutlass_linear_fp32_prefill_gate_tc(
     x_ptr, weight_ptr, bias_ptr, out_ptr,
     m, n: tl.constexpr, k: tl.constexpr,
     has_bias: tl.constexpr,
@@ -647,7 +647,7 @@ def _linear_fp32_prefill_gate(x: torch.Tensor, weight: NF12Weight,
     out = torch.empty((*x.shape[:-1], n), dtype=torch.float32, device=x.device)
     dense = weight.decode()
     try:
-        _linear_fp32_prefill_gate_tc[(triton.cdiv(m, 32), triton.cdiv(n, 64))](
+        cutlass_linear_fp32_prefill_gate_tc[(triton.cdiv(m, 32), triton.cdiv(n, 64))](
             x, dense, bias if bias is not None else x, out,
             m, n, k, bias is not None, 32, 64, 64,
             num_warps=4, num_stages=3,
@@ -705,7 +705,7 @@ def linear_fp32(x: torch.Tensor, weight: NF12Weight,
                      and (m == 1 or (m == 6 and _staged_b1)) else None)
         if gate_view is not None:
             meta, low, escapes = gate_view
-            _linear_fp32_gate_planes[(n,)](
+            cutlass_linear_fp32_gate_planes[(n,)](
                 x2, meta, low, escapes, bias if bias is not None else x2,
                 out, n, weight.exp_base, bias is not None, m, 1024, num_warps=4,
             )
@@ -713,7 +713,7 @@ def linear_fp32(x: torch.Tensor, weight: NF12Weight,
             # Full short-K heads benefit from eight output rows per CTA;
             # indexed shortlists retain four to limit irregular gathers.
             block_n = 4 if rows is not None else 8
-            _linear_fp32_short[(triton.cdiv(output_n, block_n), m)](
+            cutlass_linear_fp32_short[(triton.cdiv(output_n, block_n), m)](
                 x2, weight.packed, weight.escapes, bias if bias is not None else x2,
                 rows if rows is not None else x2, out,
                 n, output_n, k, weight.exp_base, block_n, triton.next_power_of_2(k),
@@ -722,13 +722,13 @@ def linear_fp32(x: torch.Tensor, weight: NF12Weight,
             )
         else:
             if _staged_b1 and m == 6 and k > 512:
-                _linear_fp32_six_b1[(n,)](
+                cutlass_linear_fp32_six_b1[(n,)](
                     x2, weight.packed, weight.escapes, bias if bias is not None else x2,
                     out, n, k, weight.exp_base, bias is not None, num_warps=4,
                 )
             else:
                 block_m = 1 if _staged_b1 else min(triton.next_power_of_2(m), 8)
-                _linear_fp32[(output_n, triton.cdiv(m, block_m))](
+                cutlass_linear_fp32[(output_n, triton.cdiv(m, block_m))](
                     x2, weight.packed, weight.escapes, bias if bias is not None else x2,
                     rows if rows is not None else x2, out,
                     n, output_n, k, m, weight.exp_base, block_m, 256,
@@ -793,7 +793,7 @@ def linear_fp32_gate_rows(x: torch.Tensor, weight: NF12Weight,
         raise ValueError("out must be a contiguous FP32 [..., out_features] tensor on the activation device")
     if m:
         meta, low, escapes = view
-        _linear_fp32_gate_planes_rows[(n // rows_n, triton.cdiv(m, rows_m))](
+        cutlass_linear_fp32_gate_planes_rows[(n // rows_n, triton.cdiv(m, rows_m))](
             x2, meta, low, escapes, bias if bias is not None else x2, out,
             m, n, weight.exp_base, bias is not None, rows_n, rows_m, bool(unroll),
             m % rows_m == 0,

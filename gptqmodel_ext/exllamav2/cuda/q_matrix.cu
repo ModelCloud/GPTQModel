@@ -18,7 +18,7 @@
 
 // Shuffle quantized data on load
 
-__global__ void shuffle_kernel
+__global__ void cutlass_shuffle_kernel
 (
     uint32_t* __restrict__ b_q_weight,
     const int size_k,
@@ -147,7 +147,7 @@ QMatrix::QMatrix
     gridDim.y = 1;
 
     if (!already_shuffled)
-        shuffle_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>(cuda_q_weight, height, width, rows_8, rows_6, rows_5, rows_4, rows_3, rows_2);
+        cutlass_shuffle_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>(cuda_q_weight, height, width, rows_8, rows_6, rows_5, rows_4, rows_3, rows_2);
 }
 
 QMatrix::~QMatrix()
@@ -156,7 +156,7 @@ QMatrix::~QMatrix()
 
 // Reconstruct b[k,n] (GPTQ)
 
-__global__ void reconstruct_gptq_kernel
+__global__ void cutlass_reconstruct_gptq_kernel
 (
     const uint32_t* __restrict__ b_q_weight,
     const uint16_t* __restrict__ b_q_perm,
@@ -282,7 +282,7 @@ __global__ void reconstruct_gptq_kernel
 
 // Reconstruct b[k,n]
 
-__global__ void reconstruct_kernel
+__global__ void cutlass_reconstruct_kernel
 (
     const uint32_t* __restrict__ b_q_weight,
     const uint16_t* __restrict__ b_q_perm,
@@ -460,7 +460,7 @@ void QMatrix::reconstruct(half* out)
     if (!is_gptq)
     {
         gridDim.x = DIVIDE(width, BLOCK_KN_SIZE);
-        reconstruct_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>
+        cutlass_reconstruct_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>
         (
             cuda_q_weight,
             cuda_q_perm,
@@ -483,7 +483,7 @@ void QMatrix::reconstruct(half* out)
     else
     {
         gridDim.x = DIVIDE(width, BLOCK_KN_SIZE * 4);
-        reconstruct_gptq_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>
+        cutlass_reconstruct_gptq_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>
         (
             cuda_q_weight,
             cuda_q_perm,
@@ -500,7 +500,7 @@ void QMatrix::reconstruct(half* out)
     }
 }
 
-__global__ void make_sequential_kernel
+__global__ void cutlass_make_sequential_kernel
 (
     const uint32_t* __restrict__ w,
     uint32_t* __restrict__ w_new,
@@ -637,7 +637,7 @@ bool QMatrix::make_sequential(const uint32_t* cpu_g_idx)
 
     if (err == cudaSuccess)
     {
-        make_sequential_kernel<<<gridDim, blockDim, 0, stream>>>(
+        cutlass_make_sequential_kernel<<<gridDim, blockDim, 0, stream>>>(
             cuda_q_weight, cuda_new_qweight, cuda_q_perm, height / 8, width);
         err = cudaGetLastError();
     }

@@ -11,10 +11,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import tiled_eager_grouped_attention
+from gptqmodel_torch.llama_layers import GatedMLP, TwoProjectionMLP
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     Cache,
     DynamicCache,
@@ -53,27 +57,18 @@ class PaddleOCRVLRMSNorm(nn.Module):
         return self.weight * values.to(source_dtype)
 
 
-class PaddleOCRVLMLP(nn.Module):
+class PaddleOCRVLMLP(GatedMLP):
     def __init__(self, config: PaddleOCRVLConfig):
-        super().__init__()
-        self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.use_bias)
-        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=config.use_bias)
-        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=config.use_bias)
+        super().__init__(
+            config.hidden_size,
+            config.intermediate_size,
+            bias=config.use_bias,
+            linear=nn.Linear,
+        )
+        self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self.down(F.silu(self.gate(hidden_states)) * self.up(hidden_states))
-
-
-def _apply_attention_mask(scores: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
-    if mask is None:
-        return scores
-    floor = torch.finfo(scores.dtype).min
-    if mask.dtype == torch.bool:
-        return torch.where(mask, scores, torch.full_like(scores, floor))
-    additive = mask.to(dtype=scores.dtype)
-    allowed = torch.isfinite(additive) & (additive > -1e8)
-    masked_scores = scores + additive
-    return torch.where(allowed, masked_scores, torch.full_like(scores, floor))
+        return super().forward(hidden_states, self.act_fn)
 
 
 class PaddleOCRVLAttention(nn.Module):
@@ -85,6 +80,8 @@ class PaddleOCRVLAttention(nn.Module):
         self.num_key_value_heads = config.key_value_heads
         self.head_dim = config.head_dim
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
+        self.is_causal = True
+        self.attention_dropout = 0.0
         self.scaling = self.head_dim**-0.5
         self.q = nn.Linear(config.hidden_size, self.num_heads * self.head_dim, bias=config.use_bias)
         self.k = nn.Linear(config.hidden_size, self.num_key_value_heads * self.head_dim, bias=config.use_bias)
@@ -114,17 +111,23 @@ class PaddleOCRVLAttention(nn.Module):
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
 
-        if self.num_key_value_groups > 1:
-            key = key.repeat_interleave(self.num_key_value_groups, dim=1)
-            value = value.repeat_interleave(self.num_key_value_groups, dim=1)
-
-        scores = torch.matmul(query, key.transpose(-1, -2)) * self.scaling
-        scores = _apply_attention_mask(scores, attention_mask)
-        probabilities = torch.softmax(scores, dim=-1)
-        context = torch.matmul(probabilities, value)
-        context = context.transpose(1, 2).reshape(batch, length, self.num_heads * self.head_dim)
-        output = self.out(context)
-        return output, probabilities if output_attentions else None
+        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, tiled_eager_grouped_attention
+        )
+        kwargs.setdefault("is_causal", self.is_causal)
+        context, weights = attention_interface(
+            self,
+            query,
+            key,
+            value,
+            attention_mask,
+            scaling=self.scaling,
+            dropout=self.attention_dropout if self.training else 0.0,
+            output_attentions=output_attentions,
+            **kwargs,
+        )
+        output = self.out(context.reshape(batch, length, -1).contiguous())
+        return output, weights if output_attentions else None
 
 
 class PaddleOCRVLDecoderLayer(GradientCheckpointingLayer):
@@ -199,7 +202,7 @@ class PaddleOCRVLTextModel(nn.Module):
                 use_cache=use_cache,
                 output_attentions=output_attentions,
             )
-            if attention_layers is not None:
+            if attention_layers is not None and weights is not None:
                 attention_layers.append(weights)
             if hidden_layers is not None and index < last_index:
                 hidden_layers.append(hidden_states)
@@ -249,8 +252,9 @@ def _interpolate_position_embedding(
 
 
 def _vision_rope_angles(height: int, width: int, head_dim: int, device: torch.device) -> torch.Tensor:
-    quarter = head_dim // 4
-    inverse = 10000.0 ** (-4.0 * torch.arange(quarter, dtype=torch.float32, device=device) / head_dim)
+    spatial_dim = head_dim // 2
+    exponents = torch.arange(0, spatial_dim, 2, dtype=torch.float32, device=device) / spatial_dim
+    inverse = 1.0 / (10000.0 ** exponents)
     rows = torch.arange(height, dtype=torch.float32, device=device).repeat_interleave(width)
     cols = torch.arange(width, dtype=torch.float32, device=device).repeat(height)
     return torch.cat((rows[:, None] * inverse[None, :], cols[:, None] * inverse[None, :]), dim=-1)
@@ -262,6 +266,9 @@ class PaddleOCRVisionAttention(nn.Module):
         self.config = config
         self.num_heads = config.attention_heads
         self.head_dim = config.hidden_size // config.attention_heads
+        self.num_key_value_groups = 1
+        self.is_causal = False
+        self.attention_dropout = config.attention_dropout
         self.scaling = self.head_dim**-0.5
         self.q = nn.Linear(config.hidden_size, config.hidden_size, bias=True)
         self.k = nn.Linear(config.hidden_size, config.hidden_size, bias=True)
@@ -274,29 +281,42 @@ class PaddleOCRVisionAttention(nn.Module):
         key = self.k(hidden_states).view(length, self.num_heads, self.head_dim)
         value = self.v(hidden_states).view(length, self.num_heads, self.head_dim)
 
-        angles = _vision_rope_angles(height, width, self.head_dim, hidden_states.device).to(dtype=hidden_states.dtype)
+        angles = _vision_rope_angles(height, width, self.head_dim, hidden_states.device)
         cos = angles.cos().unsqueeze(1)
         sin = angles.sin().unsqueeze(1)
-        query = _split_half_rope(query, cos, sin)
-        key = _split_half_rope(key, cos, sin)
+        query_dtype, key_dtype = query.dtype, key.dtype
+        query = _split_half_rope(query.float(), cos, sin).to(dtype=query_dtype)
+        key = _split_half_rope(key.float(), cos, sin).to(dtype=key_dtype)
 
-        query = query.transpose(0, 1)
-        key = key.transpose(0, 1)
-        value = value.transpose(0, 1)
-        scores = torch.matmul(query, key.transpose(-1, -2)) * self.scaling
-        probabilities = torch.softmax(scores, dim=-1)
-        context = torch.matmul(probabilities, value).transpose(0, 1).reshape(length, self.config.hidden_size)
+        query = query.transpose(0, 1).unsqueeze(0)
+        key = key.transpose(0, 1).unsqueeze(0)
+        value = value.transpose(0, 1).unsqueeze(0)
+        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, tiled_eager_grouped_attention
+        )
+        context, _ = attention_interface(
+            self,
+            query,
+            key,
+            value,
+            None,
+            scaling=self.scaling,
+            dropout=self.attention_dropout if self.training else 0.0,
+            is_causal=False,
+        )
+        context = context.reshape(length, -1).contiguous()
         return self.out(context)
 
 
-class PaddleOCRVisionMLP(nn.Module):
+class PaddleOCRVisionMLP(TwoProjectionMLP):
     def __init__(self, config):
-        super().__init__()
-        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=True)
-        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=True)
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self.down(F.gelu(self.up(hidden_states), approximate="tanh"))
+        super().__init__(
+            config.hidden_size,
+            config.intermediate_size,
+            bias=True,
+            linear=nn.Linear,
+        )
+        self.act_fn = ACT2FN[config.hidden_act]
 
 
 class PaddleOCRVisionEncoderLayer(nn.Module):
@@ -518,7 +538,7 @@ def _prepare_attention_mask(
     past_length: int,
     cache: Cache | None,
     device,
-) -> torch.Tensor:
+) -> torch.Tensor | None:
     prefix_length = past_length + query_length
     key_length, key_offset = cache.get_mask_sizes(query_length, 0) if cache is not None else (prefix_length, 0)
     if attention_mask is not None and attention_mask.ndim == 4:
@@ -543,10 +563,25 @@ def _prepare_attention_mask(
             raise ValueError(
                 f"2D attention_mask must have shape {(batch, prefix_length)}, got {tuple(attention_mask.shape)}"
             )
+        if (
+            past_length == 0
+            and key_length == query_length
+            and key_offset == 0
+            and not torch.compiler.is_compiling()
+            and bool((attention_mask.to(device=device) != 0).all())
+        ):
+            return None
         valid_keys = attention_mask.to(device=device) != 0
         end = key_offset + key_length
         valid_keys = F.pad(valid_keys, (0, max(0, end - prefix_length)))[:, key_offset:end]
     else:
+        if (
+            attention_mask is None
+            and past_length == 0
+            and key_length == query_length
+            and key_offset == 0
+        ):
+            return None
         valid_keys = torch.ones((batch, key_length), dtype=torch.bool, device=device)
 
     query_positions = torch.arange(past_length, prefix_length, device=device)
@@ -654,10 +689,10 @@ class PaddleOCRVLModelBase(TypedModelBase):
     supports_gradient_checkpointing = True
     _no_split_modules = ["PaddleOCRVLDecoderLayer"]
     _skip_keys_device_placement = "cache"
-    _supports_sdpa = False
+    _supports_sdpa = True
     _supports_flash_attn = False
     _supports_flex_attn = False
-    _supports_attention_backend = False
+    _supports_attention_backend = True
 
 
 class PaddleOCRVLForConditionalGeneration(PaddleOCRVLModelBase, GenerationMixin):

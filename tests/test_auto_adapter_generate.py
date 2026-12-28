@@ -1,6 +1,8 @@
 # GPU=-1
 from types import SimpleNamespace
 
+import pytest
+
 from gptqmodel import CalibrationConfig
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.models import auto
@@ -14,7 +16,7 @@ class _FakeNativeModel:
         self.generate_calls.append(kwargs)
 
 
-def _run_adapter_generate(tmp_path, monkeypatch, *, device):
+def _run_adapter_generate(tmp_path, monkeypatch, *, device, auth=None):
     load_calls = []
     find_modules_calls = []
 
@@ -40,14 +42,14 @@ def _run_adapter_generate(tmp_path, monkeypatch, *, device):
     adapter = Lora(path=str(tmp_path / "adapter"), rank=8)
     kwargs = {
         "adapter": adapter,
-        "src": "native",
-        "quantized_src": "quantized",
+        "auth": auth,
+        "packed": "quantized",
         "calibration": CalibrationConfig(dataset=["sample"]),
     }
     if device is not None:
         kwargs["device"] = device
 
-    auto.GPTQModel.adapter.generate(**kwargs)
+    auto.GPTQModel.adapter.generate("native", **kwargs)
 
     return load_calls, find_modules_calls, native_model.generate_calls
 
@@ -69,6 +71,27 @@ def test_adapter_generate_forwards_explicit_device(tmp_path, monkeypatch):
         tmp_path,
         monkeypatch,
         device="cuda:2",
+        auth="test-credential",
     )
 
+    assert [src for src, _ in load_calls] == ["quantized", "native"]
+    assert [kwargs["auth"] for _, kwargs in load_calls] == ["test-credential"] * 2
+    assert "quant" not in load_calls[0][1]
+    assert load_calls[1][1]["quant"] == "qcfg"
     assert [kwargs["device"] for _, kwargs in load_calls] == ["cuda:2", "cuda:2"]
+
+
+@pytest.mark.parametrize(("auth", "error"), [(True, TypeError), (False, TypeError), (" ", ValueError)])
+def test_adapter_generate_validates_auth_before_loading(tmp_path, monkeypatch, auth, error):
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("Invalid credentials must fail before loading either checkpoint")
+
+    monkeypatch.setattr(auto.GPTQModel, "load", unexpected_load)
+    with pytest.raises(error, match="auth"):
+        auto.GPTQModel.adapter.generate(
+            tmp_path / "reference",
+            packed=tmp_path / "packed",
+            adapter=Lora(path=str(tmp_path / "adapter"), rank=8),
+            calibration=CalibrationConfig(dataset=["sample"]),
+            auth=auth,
+        )

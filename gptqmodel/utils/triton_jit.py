@@ -52,6 +52,17 @@ def jit_function_class():
     class GPTQModelJITFunction(JITFunction):
         """``JITFunction`` whose cold compiles are single-flight and serialized."""
 
+        def repr(self, specialization):
+            """Prefix the emitted entry point without changing the Python callable."""
+            # Triton can return a qualified name and emits only its last component.
+            name = super().repr(specialization).rsplit(".", 1)[-1]
+            return name if name.startswith("cutlass_") else "cutlass_" + name.lstrip("_")
+
+        @property
+        def cache_key(self):
+            # Triton's source hash does not include repr. Never reuse an old binary.
+            return "cutlass_entry_" + super().cache_key
+
         def _do_compile(self, key, *args, **kwargs):
             device = kwargs.get("device")
             if device is None and len(args) > 1:

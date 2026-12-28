@@ -211,13 +211,13 @@ size_t config_smem(int64_t num_experts) {
 template <class C, Loop L, WeightSource S>
 constexpr auto kernel_of() {
   if constexpr (L == Loop::kStream)
-    return &mma::large_m_stream_kernel<C, S, MoeProblem>;
+    return &mma::cutlass_large_m_stream_kernel<C, S, MoeProblem>;
   else if constexpr (L == Loop::kRing)
-    return &mma::large_m_ring_kernel<C, S, MoeProblem>;
+    return &mma::cutlass_large_m_ring_kernel<C, S, MoeProblem>;
   else if constexpr (L == Loop::kBudget)
-    return &mma::large_m_budget_kernel<C, S, MoeProblem>;
+    return &mma::cutlass_large_m_budget_kernel<C, S, MoeProblem>;
   else
-    return &mma::large_m_staged_kernel<C, S, MoeProblem>;
+    return &mma::cutlass_large_m_staged_kernel<C, S, MoeProblem>;
 }
 
 template <class C, Loop L, WeightSource S>

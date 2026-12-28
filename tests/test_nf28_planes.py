@@ -44,7 +44,7 @@ def test_gfx12_split_k_guards_and_applies_bias_once():
     if torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName.split(":")[0] not in ("gfx1200", "gfx1201"):
         pytest.skip("requires RDNA4")
     pytest.importorskip("triton")
-    from gptqmodel_nfx._nf28_splitk import _partial, _row_flags
+    from gptqmodel_nfx._nf28_splitk import cutlass_partial, cutlass_row_flags
     from gptqmodel_nfx._nf28_triton import try_linear
 
     weight = torch.ones((64, 256), device="cuda")
@@ -65,9 +65,9 @@ def test_gfx12_split_k_guards_and_applies_bias_once():
     x[-1] = torch.linspace(0.1, 1.2, 256, device=x.device)
     flags = torch.empty(65, dtype=torch.int32, device=x.device)
     limbs = torch.empty_like(x, dtype=torch.uint32)
-    _row_flags[(65,)](x, flags, 256, 256, limbs)
+    cutlass_row_flags[(65,)](x, flags, 256, 256, limbs)
     direct = torch.empty_like(y)
-    _partial[(2, 1, 1)](
+    cutlass_partial[(2, 1, 1)](
         x, planes.high, planes.mid, planes.tail, planes.outliers, flags, direct,
         65, 64, 256, planes.exp_base, planes.tag, 64, 64, 32, 1, planes.weight_scale,
         Limbs=limbs, DirectBias=bias, num_warps=4, num_stages=1,

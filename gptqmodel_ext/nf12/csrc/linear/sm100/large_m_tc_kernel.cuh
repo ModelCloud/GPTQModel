@@ -314,7 +314,7 @@ inline constexpr int kXGatherWarps = 2;
 
 template <class Prob, WeightSource kSrc, APath kPath>
 __global__ void __launch_bounds__(kThreads, 1)
-    tc_gemm_kernel(const __grid_constant__ CUtensorMap xmap, const __grid_constant__ CUtensorMap wmap,
+    cutlass_tc_gemm_kernel(const __grid_constant__ CUtensorMap xmap, const __grid_constant__ CUtensorMap wmap,
                    const __grid_constant__ typename Prob::Params p) {
   // Row-mapped (MoE) problems have neither split-K partials nor a bias.
   static_assert(!Prob::kRowMaps || (!Prob::kStreamK && !Prob::kClusterSplit && !Prob::kBias),

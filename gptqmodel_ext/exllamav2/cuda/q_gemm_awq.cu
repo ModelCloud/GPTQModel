@@ -30,7 +30,7 @@
 // Fused split reduction + FP32->FP16 conversion. Each K split wrote a private
 // partial-sum slice, so this single launch replaces both the atomic contention
 // and the separate conversion pass.
-__global__ void c_reduce_splits_to_half_kernel
+__global__ void cutlass_c_reduce_splits_to_half_kernel
 (
     const float* __restrict__ partials,
     half* __restrict__ out,
@@ -52,11 +52,11 @@ static void c_reduce_splits_to_half(const float* partials, half* out, int64_t sp
 {
     const int threads = 256;
     const int64_t blocks = DIVIDE(count, threads);
-    c_reduce_splits_to_half_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>
+    cutlass_c_reduce_splits_to_half_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>
         (partials, out, split_stride, splits, count);
 }
 
-__global__ void c_reduce_splits_to_float_kernel
+__global__ void cutlass_c_reduce_splits_to_float_kernel
 (
     const float* __restrict__ partials,
     float* __restrict__ out,
@@ -78,7 +78,7 @@ static void c_reduce_splits_to_float(const float* partials, float* out, int64_t 
 {
     const int threads = 256;
     const int64_t blocks = DIVIDE(count, threads);
-    c_reduce_splits_to_float_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>
+    cutlass_c_reduce_splits_to_float_kernel<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>
         (partials, out, split_stride, splits, count);
 }
 
@@ -311,7 +311,7 @@ void gemm_half_q_half_cuda
 
 }
 
-__global__ void clear_kernel
+__global__ void cutlass_clear_kernel
 (
     half* __restrict__ c,
     const int size_m,
@@ -338,5 +338,5 @@ void clear_tensor_cuda
     blockDim.y = 1;
     gridDim.x = DIVIDE(size_n / 8, CLEAR_N_SIZE);
     gridDim.y = size_m;
-    clear_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>(c, size_m, size_n);
+    cutlass_clear_kernel<<<gridDim, blockDim, 0, at::cuda::getCurrentCUDAStream()>>>(c, size_m, size_n);
 }

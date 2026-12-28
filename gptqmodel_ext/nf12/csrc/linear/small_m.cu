@@ -69,7 +69,7 @@ constexpr bool kDeviceIsSM103 = false;
 constexpr bool kDeviceHasKParts = !kDeviceHasClusters || kDeviceIsSM103;
 
 template <WeightSource S, int MT, int WARPS, int kStages, int KP, bool Retain = false, bool SingleCTA = false>
-__global__ void __launch_bounds__(WARPS * 32) small_m_kernel(const SmallMParams p) {
+__global__ void __launch_bounds__(WARPS * 32) cutlass_small_m_kernel(const SmallMParams p) {
   // Intra-CTA K splitting is supported on SM8x and SM103.
   if constexpr ((SingleCTA && !kDeviceIsSM103) ||
                 (KP > 1 && !kDeviceHasKParts) || (WARPS > 8 && kDeviceHasClusters)) {
@@ -143,7 +143,7 @@ __global__ void __launch_bounds__(WARPS * 32) small_m_kernel(const SmallMParams 
 // ranks 0..kc-1 + bias), four columns per thread. SM89 uses pairwise
 // association because it lowered measured Llama logits drift; other SM8x
 // images retain rank order. SM90+ images carry no code for it.
-__global__ void small_m_split_reduce_kernel(const float* __restrict__ partials, int kc, int m, int n,
+__global__ void cutlass_small_m_split_reduce_kernel(const float* __restrict__ partials, int kc, int m, int n,
                                             const __nv_bfloat16* __restrict__ bias, __nv_bfloat16* y, int64_t ldy) {
   if constexpr (kDeviceHasClusters) {
     __trap();
@@ -234,22 +234,22 @@ template <WeightSource S, int MT, int kStages, bool Retain = false, bool SingleC
 KernelFn kernel_warps(int warps, int kp) {
   if (kp == 1) {
     switch (warps) {
-      case 4: return small_m_kernel<S, MT, 4, kStages, 1, Retain, SingleCTA>;
-      case 8: return small_m_kernel<S, MT, 8, kStages, 1, Retain, SingleCTA>;
+      case 4: return cutlass_small_m_kernel<S, MT, 4, kStages, 1, Retain, SingleCTA>;
+      case 8: return cutlass_small_m_kernel<S, MT, 8, kStages, 1, Retain, SingleCTA>;
       default: break;
     }
   }
   if constexpr (kStages == 0) {
     switch (warps * 16 + kp) {
-      case 4 * 16 + 2: return small_m_kernel<S, MT, 4, 0, 2, Retain, SingleCTA>;
-      case 4 * 16 + 4: return small_m_kernel<S, MT, 4, 0, 4, Retain, SingleCTA>;
-      case 8 * 16 + 2: return small_m_kernel<S, MT, 8, 0, 2, Retain, SingleCTA>;
-      case 8 * 16 + 4: return small_m_kernel<S, MT, 8, 0, 4, Retain, SingleCTA>;
-      case 8 * 16 + 8: return small_m_kernel<S, MT, 8, 0, 8, Retain, SingleCTA>;
-      case 16 * 16 + 1: return small_m_kernel<S, MT, 16, 0, 1, Retain, SingleCTA>;
-      case 16 * 16 + 2: return small_m_kernel<S, MT, 16, 0, 2, Retain, SingleCTA>;
-      case 16 * 16 + 4: return small_m_kernel<S, MT, 16, 0, 4, Retain, SingleCTA>;
-      case 16 * 16 + 8: return small_m_kernel<S, MT, 16, 0, 8, Retain, SingleCTA>;
+      case 4 * 16 + 2: return cutlass_small_m_kernel<S, MT, 4, 0, 2, Retain, SingleCTA>;
+      case 4 * 16 + 4: return cutlass_small_m_kernel<S, MT, 4, 0, 4, Retain, SingleCTA>;
+      case 8 * 16 + 2: return cutlass_small_m_kernel<S, MT, 8, 0, 2, Retain, SingleCTA>;
+      case 8 * 16 + 4: return cutlass_small_m_kernel<S, MT, 8, 0, 4, Retain, SingleCTA>;
+      case 8 * 16 + 8: return cutlass_small_m_kernel<S, MT, 8, 0, 8, Retain, SingleCTA>;
+      case 16 * 16 + 1: return cutlass_small_m_kernel<S, MT, 16, 0, 1, Retain, SingleCTA>;
+      case 16 * 16 + 2: return cutlass_small_m_kernel<S, MT, 16, 0, 2, Retain, SingleCTA>;
+      case 16 * 16 + 4: return cutlass_small_m_kernel<S, MT, 16, 0, 4, Retain, SingleCTA>;
+      case 16 * 16 + 8: return cutlass_small_m_kernel<S, MT, 16, 0, 8, Retain, SingleCTA>;
       default: return nullptr;
     }
   }
@@ -435,7 +435,7 @@ cudaError_t linear_small_m(const LinearArgs& a, const SmallMConfig& cfg) {
   rc.gridDim = dim3(static_cast<unsigned>((a.m * (a.n / 4) + 255) / 256), 1, 1);
   rc.blockDim = dim3(256, 1, 1);
   rc.stream = a.stream;
-  return cudaLaunchKernelEx(&rc, small_m_split_reduce_kernel, static_cast<const float*>(p.partials), cfg.kc, p.m,
+  return cudaLaunchKernelEx(&rc, cutlass_small_m_split_reduce_kernel, static_cast<const float*>(p.partials), cfg.kc, p.m,
                             static_cast<int>(a.n), a.bias, a.y, a.ldy);
 }
 

@@ -38,8 +38,10 @@ from ._numerics import cast_fp64_to_dtype
 
 # Bound for the transient decoded-weight tile. A full FP32 copy of a large
 # projection would be hundreds of MiB, so the forward decodes output-channel
-# tiles and releases each one after its own product.
-_DECODE_TILE_BYTES = 64 * 1024 * 1024
+# tiles and releases each one after its own product. The tile is kept small
+# because the portable decoder holds several equally sized intermediates
+# while it unpacks codes and applies scales.
+_DECODE_TILE_BYTES = 16 * 1024 * 1024
 
 
 class _RoundFP64ToHalf(torch.autograd.Function):
@@ -335,16 +337,24 @@ class NVFP4Linear(WeightOnlyQuantLinear):
         self, x: torch.Tensor, bias: Optional[torch.Tensor], dtype: torch.dtype
     ) -> torch.Tensor:
         columns = x.shape[-1]
+        rows = x.numel() // columns
         element_size = 8 if dtype == torch.float64 else 4
-        tile_rows = max(1, _DECODE_TILE_BYTES // max(1, columns * element_size))
+        # Bound both the decoded weight tile and the wide product tile. Writing
+        # each product straight into the output avoids retaining every piece
+        # and a concatenated copy at the same time.
+        tile_rows = max(
+            1,
+            _DECODE_TILE_BYTES // max(1, columns * element_size, rows * element_size),
+        )
         flat_x = x.reshape(-1, columns).to(dtype)
-        pieces = [
-            torch.mm(flat_x, self._decode_tile(start, min(self.out_features, start + tile_rows), dtype).t())
-            for start in range(0, self.out_features, tile_rows)
-        ]
-        output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
+        output = torch.empty((rows, self.out_features), dtype=dtype, device=x.device)
+        for start in range(0, self.out_features, tile_rows):
+            stop = min(self.out_features, start + tile_rows)
+            tile = self._decode_tile(start, stop, dtype)
+            piece = torch.mm(flat_x, tile.t())
+            output[:, start:stop].copy_(piece)
         if bias is not None:
-            output = output + bias.to(device=output.device, dtype=dtype)
+            output.add_(bias.to(device=output.device, dtype=dtype))
         return output.reshape(*x.shape[:-1], self.out_features)
 
     def _wide_forward(self, x: torch.Tensor, bias: Optional[torch.Tensor]) -> torch.Tensor:

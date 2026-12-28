@@ -125,7 +125,7 @@ constexpr int kSharedConsumerRegs = 176;  // 256 * (176 - 168) == 128 * (168 - 1
 
 template <int BM, int CL, int ST, WeightSource S, class Prob>
 __global__ void __launch_bounds__(kThreads, 1)
-    large_m_sm90_cluster_kernel(const __grid_constant__ CUtensorMap xmap, const __grid_constant__ CUtensorMap wmap,
+    cutlass_large_m_sm90_cluster_kernel(const __grid_constant__ CUtensorMap xmap, const __grid_constant__ CUtensorMap wmap,
                                 const __grid_constant__ typename Prob::Params p) {
   using C = ClusterCfg<BM, CL, ST, S, Prob::kExtraBytes>;
 #if defined(NF12_SM90_DEVICE)

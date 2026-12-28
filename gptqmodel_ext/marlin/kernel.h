@@ -37,6 +37,6 @@ template <typename scalar_t,  // compute dtype, half or nv_float16
           const bool is_zp_float,  // is zero point of float16 type?
           const bool hybrid  // hybrid tile-then-stripe schedule (large M only)
           >
-__global__ void Marlin(MARLIN_KERNEL_PARAMS);
+__global__ void cutlass_Marlin(MARLIN_KERNEL_PARAMS);
 
 }

@@ -125,7 +125,7 @@ __device__ __forceinline__ void store_output(float (&accum)[4], uint8_t* packed,
 // Raw staging uses two weight and two activation warps. Escape staging uses
 // one of each plus two escape-copy warps. Both have four MMA consumers.
 template <WeightSource S, int Stages, bool StageEscapes>
-__global__ void __launch_bounds__(256, 1) small_m_async_kernel(Params p) {
+__global__ void __launch_bounds__(256, 1) cutlass_small_m_async_kernel(Params p) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
   using T = WeightTraits<S, true>;
   constexpr int Bars = StageEscapes ? 3 : 2;
@@ -313,7 +313,7 @@ cudaError_t launch(const LinearArgs& a) {
       Stages * (4 * WeightTraits<S>::kSuperAtomBytes + kActivationElements * 2 + escape_bytes);
   if (shared > a.dev->smem_optin_bytes) return cudaErrorNotSupported;
   const cudaError_t status = small_m_prepare_kernel(
-      reinterpret_cast<const void*>(small_m_async_kernel<S, Stages, StageEscapes>), *a.dev, shared);
+      reinterpret_cast<const void*>(cutlass_small_m_async_kernel<S, Stages, StageEscapes>), *a.dev, shared);
   if (status != cudaSuccess) return status;
   Params p{a.x, a.ldx, a.weight, a.escapes, a.num_escapes, exp_base_x4(a.exp_base), a.bias, a.y, a.ldy,
            static_cast<int>(a.m), static_cast<int>(a.k / 256), S == WeightSource::kNF12 && a.weights_ready,
@@ -328,7 +328,7 @@ cudaError_t launch(const LinearArgs& a) {
   attribute.val.programmaticStreamSerializationAllowed = 1;
   config.attrs = &attribute;
   config.numAttrs = 1;
-  return cudaLaunchKernelEx(&config, small_m_async_kernel<S, Stages, StageEscapes>, p);
+  return cudaLaunchKernelEx(&config, cutlass_small_m_async_kernel<S, Stages, StageEscapes>, p);
 }
 
 template <WeightSource S, bool StageEscapes>

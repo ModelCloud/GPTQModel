@@ -16,7 +16,7 @@
 
 namespace {
 
-void* decode_kernel(int K, int cb, bool exact, int stg)
+void* cutlass_decode_kernel(int K, int cb, bool exact, int stg)
 {
     return K == 2 ? exl3_grouped_decode_kernel_k2(cb, exact, stg) : exl3_grouped_decode_kernel_k3(cb, exact, stg);
 }
@@ -70,7 +70,7 @@ void decode_stage(exl3g::DecodeArgs a, int stg, int K, int cb, bool exact, int d
                   const at::Tensor& like)
 {
     const cudaDeviceProp* prop = at::cuda::getDeviceProperties(device);
-    void* kernel = decode_kernel(K, cb, exact, stg);
+    void* kernel = cutlass_decode_kernel(K, cb, exact, stg);
     const int rows_per_it = stg == 2 ? 2 * EXL3G_KG : EXL3G_KG;
     const int TK = (stg == 2 ? a.I : a.H) >> 4;
     const int njb = (stg == 2 ? a.H : a.I) >> 7;

@@ -28,8 +28,12 @@ def _dynamic_nvfp4_global_scale(x: torch.Tensor, recipe: str | None) -> torch.Te
     # Match pack_activation: an empty operand has no maximum to reduce.
     if x.numel() == 0:
         return torch.ones((), device=x.device, dtype=torch.float32)
+    detached = x.detach()
+    # The infinity norm matches `abs().amax()` for finite, infinite and NaN
+    # values without materializing a full-tensor absolute-value copy.
+    amax = torch.linalg.vector_norm(detached, ord=float("inf"))
     return nvfp4_global_scale(
-        x.detach().abs().amax(), grid_dtype=x.dtype, recipe=recipe or "least_squares"
+        amax, grid_dtype=x.dtype, recipe=recipe or "least_squares"
     )
 
 
@@ -198,7 +202,8 @@ def _replay_norm(norm: torch.nn.Module, pristine: torch.Tensor, rounded: torch.T
     y = pristine.float() * torch.rsqrt(variance + norm.variance_epsilon)
     weight = getattr(norm, "weight", None)
     if weight is not None:
-        y = y * weight.float()
+        # Reuse the normed FP32 plane for the weight multiply.
+        y.mul_(weight.float())
     if nvfp4_uses_headroom(recipe):
         if _probe_active(consumers):
             # The probe must see the true normed operand, not a dynamically
@@ -268,7 +273,7 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
         cache=cache, use_cache=use_cache,
         position_embeddings=position_embeddings, **kwargs,
     )
-    summed = pristine + x.float()
+    summed = pristine + x if x.dtype in (torch.float16, torch.bfloat16) else pristine + x.float()
     mlp_preserve_codes = getattr(self, "_w4a_mlp_preserve_norm_codes", False)
     rounded = summed
     if mlp_preserve_codes:
@@ -282,7 +287,7 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
         consumers=mlp_consumers,
     )
     x = self.mlp(x)
-    return summed + x.float()
+    return summed + x if x.dtype in (torch.float16, torch.bfloat16) else summed + x.float()
 
 
 def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:

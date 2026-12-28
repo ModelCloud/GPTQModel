@@ -1,0 +1,273 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Bound FP4 / NVFP4 activation and wide-fallback scratch.
+
+The portable NVFP4 activation encoder casts the whole batch to FP32 and runs
+the block-scale search with several full-size FP32 temporaries. The wide
+portable fallbacks decode an output-channel tile, keep every product piece,
+concatenate them, and allocate another output for the bias add. All of those
+temporaries scale with the prefill batch or the projection width.
+
+These tests pin:
+
+* bit-exact chunked ``nvfp4_input`` output against the single-pass path on
+  chunk boundaries, adversarial finite blocks, and strided inputs;
+* the NVIDIA recipe's packed codes and scales against an independent formula;
+* a CUDA peak-allocation bound that the unbounded paths exceed;
+* tiled wide-forward parity against a dense decode for FP4 and NVFP4.
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+import gptqmodel.nn_modules.qlinear.fp4 as fp4_module
+import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
+import gptqmodel.nn_modules.qlinear.w4a_nvfp4 as w4a_nvfp4_module
+from gptqmodel.nn_modules.qlinear.fp4 import TorchFP4Linear
+from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
+from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import nvfp4_input
+from gptqmodel.quantization.dtype import dequantize_f4_e2m1
+from gptqmodel.quantization.nvfp4 import dequantize_nvfp4
+
+
+_CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device required")
+_MIB = 1024 * 1024
+
+
+def _peak_cuda_bytes(fn) -> int:
+    """Return one call's peak CUDA allocation above the persistent baseline."""
+
+    output = fn()
+    del output
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    output = fn()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    del output
+    torch.cuda.empty_cache()
+    return peak
+
+
+def _reference_nvfp4_nvidia(x: torch.Tensor, global_scale: torch.Tensor):
+    """Independent NVIDIA-recipe codes and E4M3 scales for an activation."""
+
+    rows, width = x.shape
+    blocks = x.float().reshape(rows, width // 16, 16)
+    block_amax = blocks.abs().amax(dim=-1, keepdim=True)
+    inverse = (block_amax / (6.0 * global_scale.float())).clamp(min=2.0**-9, max=448.0)
+    inverse = torch.where(block_amax > 0, inverse, torch.ones_like(inverse))
+    local = inverse.to(torch.float8_e4m3fn).squeeze(-1)
+    quotient = blocks / (local.float() * global_scale.float())[..., None]
+    magnitude = quotient.abs().clamp(max=6.0)
+    code = torch.zeros_like(magnitude, dtype=torch.uint8)
+    for boundary, value, ties_up in (
+        (0.25, 1, False), (0.75, 2, True), (1.25, 3, False),
+        (1.75, 4, True), (2.5, 5, False), (3.5, 6, True), (5.0, 7, False),
+    ):
+        condition = magnitude >= boundary if ties_up else magnitude > boundary
+        code = torch.where(condition, value, code)
+    code = code | ((quotient < 0).to(torch.uint8) << 3)
+    codes = code.reshape(rows, width)
+    packed = (codes[:, 0::2] | (codes[:, 1::2] << 4)).contiguous()
+    return packed.view(torch.float4_e2m1fn_x2), local
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+@pytest.mark.parametrize(
+    "recipe", ["nvidia", "four_six", "least_squares", "least_squares_grid"]
+)
+def test_nvfp4_input_chunking_matches_single_pass(monkeypatch, device, recipe):
+    # 17 rows with a 7-row chunk exercises two full chunks and a remainder.
+    monkeypatch.setattr(w4a_nvfp4_module, "_NVFP4_INPUT_DIRECT_ELEMENTS", 0)
+    monkeypatch.setattr(w4a_nvfp4_module, "_NVFP4_INPUT_SCRATCH_BYTES", 7 * 128 * 4)
+
+    rows, width = 17, 128
+    storage = torch.randn(rows, width * 2, dtype=torch.bfloat16, device=device)
+    x = storage[:, ::2]
+    assert not x.is_contiguous()
+    x[0].zero_()
+    x[1, :16] = 0.25
+    x[2, :16] = 1e4
+    x[3, :16] = 2.0**-20
+    global_scale = torch.tensor(0.03125, device=device)
+
+    chunked_codes, chunked_scales = nvfp4_input(x, global_scale, recipe=recipe)
+
+    monkeypatch.setattr(w4a_nvfp4_module, "_NVFP4_INPUT_DIRECT_ELEMENTS", 1 << 60)
+    direct_codes, direct_scales = nvfp4_input(x, global_scale, recipe=recipe)
+
+    assert chunked_codes.dtype is direct_codes.dtype is torch.float4_e2m1fn_x2
+    assert torch.equal(chunked_codes.view(torch.uint8), direct_codes.view(torch.uint8))
+    assert torch.equal(chunked_scales.view(torch.uint8), direct_scales.view(torch.uint8))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+def test_nvfp4_input_nvidia_recipe_matches_independent_oracle(device):
+    torch.manual_seed(29)
+    rows, width = 33, 256
+    x = torch.randn(rows, width, dtype=torch.bfloat16, device=device)
+    x[0].zero_()
+    x[1, :16] = 0.25
+    x[2, :32] = 2.0**-20
+    global_scale = torch.tensor(0.03125, device=device)
+
+    actual_codes, actual_scales = nvfp4_input(x, global_scale, recipe="nvidia")
+    expected_codes, expected_scales = _reference_nvfp4_nvidia(x, global_scale)
+
+    assert torch.equal(actual_codes.view(torch.uint8), expected_codes.view(torch.uint8))
+    assert torch.equal(actual_scales.view(torch.uint8), expected_scales.view(torch.uint8))
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+def test_nvfp4_input_empty_batch_has_empty_outputs(device):
+    x = torch.empty((0, 128), dtype=torch.bfloat16, device=device)
+    global_scale = torch.tensor(0.03125, device=device)
+    codes, scales = nvfp4_input(x, global_scale)
+    assert codes.shape == (0, 64) and codes.dtype is torch.float4_e2m1fn_x2
+    assert scales.shape == (0, 8) and scales.dtype is torch.float8_e4m3fn
+
+
+@_CUDA
+def test_nvfp4_input_peak_memory_is_bounded():
+    torch.manual_seed(31)
+    rows, width = 4096, 4096
+    x = torch.randn(rows, width, dtype=torch.bfloat16, device="cuda")
+    global_scale = torch.tensor(0.01, device="cuda")
+
+    peak = _peak_cuda_bytes(lambda: nvfp4_input(x, global_scale))
+
+    # The unbounded path keeps several full-batch FP32 temporaries alive:
+    # ~693 MiB for this shape. Bounded chunks stay near 185 MiB.
+    assert peak < 320 * _MIB, (
+        f"nvfp4_input peaked at {peak / _MIB:.1f} MiB for a 4096 x 4096 "
+        "BF16 batch; expected the bounded chunk path."
+    )
+
+
+@_CUDA
+def test_nvfp4_wide_forward_peak_memory_is_bounded():
+    n, k, m = 14336, 4096, 2048
+    module = NVFP4Linear(
+        bits=4, in_features=k, out_features=n, bias=True,
+        register_buffers=True, dtype=torch.bfloat16, bias_dtype=torch.float32,
+    ).to("cuda")
+    module.weight.copy_(torch.randint(0, 256, (n, k // 2), device="cuda", dtype=torch.uint8))
+    module.weight_scale.copy_(
+        torch.randint(0, 127, (n, k // 16), device="cuda", dtype=torch.uint8)
+    )
+    module.weight_scale_2.fill_(0.01)
+    module.bias.zero_()
+    x = torch.randn(m, k, dtype=torch.bfloat16, device="cuda")
+
+    peak = _peak_cuda_bytes(lambda: module._wide_forward(x, module.bias))
+
+    # The unbounded path retains every product piece plus a concatenated
+    # output and another bias-add output: ~424 MiB for this shape.
+    assert peak < 320 * _MIB, (
+        f"NVFP4 wide forward peaked at {peak / _MIB:.1f} MiB for a "
+        f"{m} x {k} to {n} BF16 batch; expected tiled output writes."
+    )
+
+
+@_CUDA
+def test_fp4_wide_forward_peak_memory_is_bounded():
+    n, k, m = 14336, 4096, 2048
+    weight = torch.randint(0, 256, (n, k // 2), device="cuda", dtype=torch.uint8)
+    scales = torch.randint(0, 127, (n, k // 16), device="cuda", dtype=torch.uint8).view(
+        torch.float8_e4m3fn
+    )
+    bias = torch.zeros(n, dtype=torch.float32, device="cuda")
+    module = TorchFP4Linear(
+        in_features=k, out_features=n, weight=weight, weight_scale=scales,
+        weight_block_size=16, orig_dtype=torch.bfloat16, bias=bias,
+    )
+    x = torch.randn(m, k, dtype=torch.bfloat16, device="cuda")
+
+    peak = _peak_cuda_bytes(lambda: module._wide_forward(x, module.bias))
+
+    # The unbounded path keeps the decoded tile, every product piece, the
+    # concatenated output and the bias-add output: ~632 MiB for this shape.
+    assert peak < 400 * _MIB, (
+        f"FP4 wide forward peaked at {peak / _MIB:.1f} MiB for a "
+        f"{m} x {k} to {n} BF16 batch; expected tiled output writes."
+    )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+@pytest.mark.parametrize("bias_dtype", [None, torch.float32, torch.float64])
+def test_nvfp4_wide_forward_tiles_match_dense_oracle(monkeypatch, device, bias_dtype):
+    torch.manual_seed(37)
+    n, k, m = 16, 64, 5
+    module = NVFP4Linear(
+        bits=4, in_features=k, out_features=n, bias=bias_dtype is not None,
+        register_buffers=True, dtype=torch.bfloat16, bias_dtype=bias_dtype,
+    ).to(device)
+    module.weight.copy_(torch.randint(0, 256, (n, k // 2), dtype=torch.uint8, device=device))
+    module.weight_scale.copy_(
+        torch.randint(0, 127, (n, k // 16), dtype=torch.uint8, device=device)
+    )
+    module.weight_scale_2.fill_(0.125)
+    if bias_dtype is not None:
+        module.bias.copy_((torch.randn(n, device=device) * 0.1).to(bias_dtype))
+    x = (torch.randn(m, k, device=device) * 0.1).to(torch.bfloat16)
+
+    # A tiny tile budget forces one output channel per tile.
+    monkeypatch.setattr(nvfp4_module, "_DECODE_TILE_BYTES", 64)
+
+    actual = module._wide_forward(x, module.bias)
+
+    dense_weight = dequantize_nvfp4(
+        module.weight, module.weight_scale, module.weight_scale_2,
+        target_dtype=torch.float64,
+    )
+    compute_dtype = torch.float64 if bias_dtype is torch.float64 else torch.float32
+    expected = (x.to(compute_dtype) @ dense_weight.t().to(compute_dtype))
+    if module.bias is not None:
+        expected = expected + module.bias.to(dtype=compute_dtype)
+    expected = expected.to(x.dtype)
+
+    assert actual.dtype is x.dtype and actual.shape == (m, n)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=_CUDA)])
+@pytest.mark.parametrize("bias_dtype", [None, torch.float32, torch.float64])
+def test_fp4_wide_forward_tiles_match_dense_oracle(monkeypatch, device, bias_dtype):
+    torch.manual_seed(41)
+    n, k, m = 16, 64, 5
+    weight = torch.randint(0, 256, (n, k // 2), dtype=torch.uint8, device=device)
+    scales = torch.randint(0, 127, (n, k // 16), dtype=torch.uint8, device=device).view(
+        torch.float8_e4m3fn
+    )
+    bias = (
+        None
+        if bias_dtype is None
+        else (torch.randn(n, device=device) * 0.1).to(bias_dtype)
+    )
+    module = TorchFP4Linear(
+        in_features=k, out_features=n, weight=weight, weight_scale=scales,
+        weight_block_size=16, orig_dtype=torch.bfloat16, bias=bias,
+    )
+    x = (torch.randn(m, k, device=device) * 0.1).to(torch.bfloat16)
+
+    # A tiny tile budget forces one output channel per tile.
+    monkeypatch.setattr(fp4_module, "_WIDE_DECODE_TILE_BYTES", 64)
+
+    actual = module._wide_forward(x, module.bias)
+
+    dense_weight = dequantize_f4_e2m1(
+        weight, scale=scales, axis=None, target_dtype=torch.float32
+    )
+    expected = x.float() @ dense_weight.t()
+    if module.bias is not None:
+        expected = expected + module.bias.to(torch.float32)
+    expected = expected.to(x.dtype)
+
+    assert actual.dtype is x.dtype and actual.shape == (m, n)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
