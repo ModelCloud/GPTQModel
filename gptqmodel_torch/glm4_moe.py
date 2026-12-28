@@ -4,7 +4,7 @@
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .decoder_variants import _PartialRotaryAttention
-from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder
+from .deepseek import _DeepseekLayer, _fp32_router_keys, _GlmRoutedMLP, _GroupedExpertDecoder
 from .glm_config import glm4_moe_config
 from .grouped_expert_config import grouped_expert_config, param2moe_config, sarvam_config, solar_open_config
 from .llama import _rotary
@@ -26,8 +26,13 @@ class _GroupedQueryExpertDecoder(_GroupedExpertDecoder):
         return _rotary(position_ids, self.rotary_width, self.rope, dtype)
 
 
+class _Glm4MoeLayer(_GroupedQueryExpertLayer):
+    routed_mlp_class = _GlmRoutedMLP
+
+
 class StandaloneGlm4Moe(_GroupedQueryExpertDecoder):
     family = "glm4_moe"
+    layer_class = _Glm4MoeLayer
 
     def __init__(self, config):
         super().__init__(grouped_expert_config(glm4_moe_config(config), 0.5))
@@ -43,6 +48,8 @@ class StandaloneSolarOpen(_GroupedQueryExpertDecoder):
 
 
 class _FusedGroupedQueryExpertDecoder(StandaloneGlm4Moe):
+    layer_class = _GroupedQueryExpertLayer
+
     def __init__(self, settings, source):
         super().__init__(settings)
         self.config.update(model_type=source["model_type"], architectures=source.get("architectures"))

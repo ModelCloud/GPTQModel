@@ -594,25 +594,20 @@ per-expert module whose `forward` passed the router result straight into
 return `(router_logits, topk_weights, topk_indices)`, so the first MoE layer
 raised `AttributeError: 'tuple' object has no attribute 'sigmoid'`.
 
-Defuser 0.0.31 owns the fix: `route_tokens_to_experts` unwraps the tuple to the
-raw logits and keeps its own grouped top-k selection, so the routing math is
-byte-identical to the tensor path. GPT-QModel consumed Defuser 0.0.31 when
-that fix shipped. The in-tree defusing implementation carries that behavior.
+Defuser 0.0.31 handled the tuple by extracting logits and repeating the
+selection. The in-tree blocks now consume the router's selected weights and
+indices directly. A raw logits tensor still goes through grouped selection.
+Both paths exclude inactive groups with negative infinity. Zero could outrank
+a retained expert when the correction bias made its score negative. The bias
+affects selection only. Weights come from the original sigmoid probabilities.
 
 ```mermaid
 flowchart TD
-    A["Transformers 5.22 router"] --> B["(router_logits, topk_weights, topk_indices)"]
-    B --> C["Defuser LinearGlm4MoeMoE / LinearGlm4MoeLiteMoE"]
-    C --> D["route_tokens_to_experts: unwrap [0]"]
-    D --> E["Defuser grouped top-k selection"]
-    E --> F["routed + shared experts"]
+    A["Router tuple"] --> B["Use weights and indices"]
+    C["Raw logits"] --> D["Grouped selection with inactive groups excluded"]
+    B --> E["Routed and shared experts"]
+    D --> E
 ```
-
-| Area | Before | After |
-| --- | --- | --- |
-| router input | 5.22 tuple reaches `.sigmoid()` | Defuser 0.0.31 unwraps `[0]` |
-| routing math | crashes before selection | Defuser's grouped top-k unchanged |
-| GPT-QModel | local `defuser_compat` shim | Defuser 0.0.31 tuple handling, now in tree |
 
 ## Text-only Mllama
 
