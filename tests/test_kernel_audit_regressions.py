@@ -544,6 +544,162 @@ def test_native_pack_block_validates_group_index_before_narrowing(group):
         pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
 
 
+_NATIVE_PACK_DTYPE_PAIRS = (
+    (torch.float32, torch.float32),
+    (torch.float64, torch.float64),
+    (torch.float16, torch.float16),
+    (torch.bfloat16, torch.bfloat16),
+    (torch.float16, torch.float32),
+    (torch.bfloat16, torch.float32),
+    (torch.float64, torch.float32),
+    (torch.float32, torch.float16),
+    (torch.float32, torch.bfloat16),
+    (torch.int32, torch.float32),
+)
+
+
+def _native_pack_expected_codes(weight, scales, zeros, g_idx, bits):
+    groups = scales.shape[0]
+    max_q = (1 << bits) - 1
+    g_idx_long = g_idx.to(torch.long)
+    normalized = torch.where(g_idx_long < 0, g_idx_long + groups, g_idx_long)
+    weight_f = weight.to(torch.float32)
+    scales_f = scales.to(torch.float32)
+    scale_zeros = zeros.to(torch.int32).to(torch.float32) * scales_f
+    scale_for_input = scales_f[normalized].t()
+    offset_for_input = scale_zeros[normalized].t()
+    scale_safe = torch.where(
+        scale_for_input == 0,
+        torch.full_like(scale_for_input, 1e-6),
+        scale_for_input,
+    )
+    affine = weight_f + offset_for_input
+    return torch.round(affine / scale_safe).clamp(0, max_q).to(torch.int32).t().contiguous()
+
+
+def _native_pack_expected_words(bits, codes):
+    if bits in (2, 4, 8):
+        pack_factor = 32 // bits
+        rows = codes.shape[0] // pack_factor
+        shifts = torch.arange(pack_factor, dtype=torch.int64).view(1, pack_factor, 1) * bits
+        return (
+            (codes.reshape(rows, pack_factor, -1).to(torch.int64) << shifts)
+            .sum(dim=1)
+            .to(torch.int32)
+        )
+
+    groups = codes.shape[0] // 32
+    packed = torch.zeros((groups * 3, codes.shape[1]), dtype=torch.int32)
+    for group in range(groups):
+        x = codes[group * 32:(group + 1) * 32]
+        a = torch.zeros_like(x[0])
+        for j in range(10):
+            a |= x[j] << (3 * j)
+        a |= x[10] << 30
+        b = (x[10] >> 2) & 1
+        for j in range(10):
+            b |= x[11 + j] << (3 * j + 1)
+        b |= x[21] << 31
+        c = (x[21] >> 1) & 0x3
+        for j in range(10):
+            c |= x[22 + j] << (3 * j + 2)
+        packed[group * 3 + 0] = a
+        packed[group * 3 + 1] = b
+        packed[group * 3 + 2] = c
+    return packed
+
+
+@pytest.mark.parametrize("bits", (2, 3, 4, 8))
+@pytest.mark.parametrize(("weight_dtype", "scales_dtype"), _NATIVE_PACK_DTYPE_PAIRS)
+def test_native_pack_block_matches_independent_oracle(bits, weight_dtype, scales_dtype):
+    from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
+
+    if load_pack_block_extension() is None:
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
+    in_features, out_features, group_size = 64, 64, 32
+    groups = in_features // group_size
+    max_q = (1 << bits) - 1
+    generator = torch.Generator().manual_seed(1234)
+
+    g_idx = torch.tensor([0, 1, -1, -2] * 16, dtype=torch.int32)
+    g_norm = torch.where(g_idx < 0, g_idx + groups, g_idx).long()
+    zeros = torch.randint(0, max_q + 1, (groups, out_features), dtype=torch.int32, generator=generator)
+    scales = (
+        torch.rand((groups, out_features), dtype=torch.float64, generator=generator) * 0.02 + 0.005
+    ).to(scales_dtype)
+    codes = torch.randint(0, max_q + 1, (in_features, out_features), dtype=torch.int32, generator=generator)
+    scale_ref = scales.to(torch.float64)[g_norm]
+    zero_ref = zeros.to(torch.float64)[g_norm]
+    weight_grid = (scale_ref * (codes.to(torch.float64) - zero_ref)).to(weight_dtype)
+    weight = weight_grid.t()
+
+    qweight, qzeros = pack_block_cpu(weight, scales, zeros, g_idx, bits, 32, 32, 1)
+
+    expected_codes = _native_pack_expected_codes(weight, scales, zeros, g_idx, bits)
+    expected_qweight = _native_pack_expected_words(bits, expected_codes)
+    expected_qzeros = _native_pack_expected_words(
+        bits,
+        zeros.to(torch.int32).t().contiguous(),
+    ).t().contiguous()
+    assert torch.equal(qweight, expected_qweight)
+    assert torch.equal(qzeros, expected_qzeros)
+
+
+def test_native_pack_block_threaded_matches_single_thread():
+    from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
+
+    if load_pack_block_extension() is None:
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
+    out_features, in_features = 64, 512
+    groups = in_features // 128
+    weight = torch.randn((out_features, in_features), dtype=torch.float16)
+    scales = torch.rand((groups, out_features), dtype=torch.float32) * 0.02 + 0.005
+    zeros = torch.randint(0, 16, (groups, out_features), dtype=torch.int32)
+    g_idx = torch.arange(in_features, dtype=torch.int32) // 128
+
+    single = pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
+    threaded = pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 4)
+    assert torch.equal(single[0], threaded[0])
+    assert torch.equal(single[1], threaded[1])
+
+
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
+def test_native_pack_block_avoids_full_fp32_weight_materialization(dtype):
+    from gptqmodel.nn_modules.qlinear.pack_block_ext import pack_block_cpu
+
+    if load_pack_block_extension() is None:
+        pytest.skip("pack_block_cpu native extension could not be built on this host")
+
+    out_features, in_features = 512, 4096
+    groups = in_features // 128
+    weight = torch.randn((out_features, in_features), dtype=dtype)
+    scales = torch.rand((groups, out_features), dtype=torch.float32) * 0.02 + 0.005
+    zeros = torch.randint(0, 8, (groups, out_features), dtype=torch.int32)
+    g_idx = torch.arange(in_features, dtype=torch.int32) // 128
+
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU],
+        profile_memory=True,
+        record_shapes=False,
+    ) as profiler:
+        qweight, _ = pack_block_cpu(weight, scales, zeros, g_idx, 4, 32, 32, 1)
+
+    allocations = [
+        event.cpu_memory_usage
+        for event in profiler.events()
+        if (event.cpu_memory_usage or 0) > 0
+    ]
+    assert allocations, "profiler did not record any CPU allocations"
+    full_fp32_copy_bytes = weight.nbytes * 2
+    assert max(allocations) < full_fp32_copy_bytes, (
+        f"pack_block_cpu allocated {max(allocations)} bytes in one event; "
+        f"a full FP32 copy of the {dtype} weight would be {full_fp32_copy_bytes} bytes"
+    )
+    assert qweight.numel() > 0
+
+
 def test_paro_runtime_dtype_does_not_mutate_checkpoint_metadata():
     from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 
