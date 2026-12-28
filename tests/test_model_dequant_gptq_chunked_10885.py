@@ -168,9 +168,9 @@ def test_convert_gptq_file_chunked_bitwise_matches_full_reference(
     ("scale_kind", "codebook"),
     [("1d", "uniform"), ("2d", "uniform"), ("2d", "nf4")],
 )
-def test_convert_gptq_file_chunked_sinq_bitwise_parity(tmp_path, monkeypatch, scale_kind, codebook):
+def test_convert_gptq_file_chunked_sinq_bitwise_parity(tmp_path, monkeypatch, device, scale_kind, codebook):
     bits = 4
-    in_features, out_features, group_size = 64, 48, 16
+    in_features, out_features, group_size = 128, 80, 64
     num_groups = in_features // group_size
     prefix = "model.layers.0.self_attn.o_proj"
     generator = torch.Generator().manual_seed(2026)
@@ -199,7 +199,7 @@ def test_convert_gptq_file_chunked_sinq_bitwise_parity(tmp_path, monkeypatch, sc
     monkeypatch.setattr(
         model_dequant,
         "_GPTQ_DEQUANT_CHUNK_ELEMENTS",
-        out_features * 32,
+        num_groups * 32,
         raising=False,
     )
     config = {
@@ -208,7 +208,7 @@ def test_convert_gptq_file_chunked_sinq_bitwise_parity(tmp_path, monkeypatch, sc
         "checkpoint_format": "gptq_v2",
         "codebook": codebook,
     }
-    actual = convert_gptq_file(path, torch.float32, config, "cpu", sinq=True)[f"{prefix}.weight"]
+    actual = convert_gptq_file(path, torch.float32, config, device, sinq=True)[f"{prefix}.weight"]
 
     g = g_idx.long()
     if codebook == "uniform":
@@ -275,6 +275,52 @@ def test_convert_gptq_file_multi_module_chunked_bitwise_parity(tmp_path, monkeyp
         assert torch.equal(decoded[key], value), key
 
 
+def test_convert_gptq_file_uses_explicit_target_dtype(tmp_path):
+    prefix = "model.layers.0.mlp.down_proj"
+    tensors = _packed_tensors(
+        prefix,
+        bits=4,
+        checkpoint_format="gptq_v2",
+        in_features=64,
+        out_features=32,
+        group_size=16,
+        seed=10885,
+    )
+    path = tmp_path / "model.safetensors"
+    save_file(tensors, str(path))
+    actual = convert_gptq_file(path, torch.int16, {"bits": 4, "checkpoint_format": "gptq_v2"}, "cpu")
+    expected = _full_reference(
+        tensors,
+        prefix,
+        bits=4,
+        checkpoint_format="gptq_v2",
+        in_features=64,
+        out_features=32,
+        target_dtype=torch.int16,
+    )
+    assert actual[f"{prefix}.weight"].dtype == expected.dtype
+    assert torch.equal(actual[f"{prefix}.weight"], expected)
+
+
+def test_convert_gptq_file_rejects_trailing_word_in_legacy_int3_qweight(tmp_path):
+    prefix = "model.layers.0.mlp.down_proj"
+    tensors = _packed_tensors(
+        prefix,
+        bits=3,
+        checkpoint_format="gptq_v2",
+        in_features=64,
+        out_features=32,
+        group_size=16,
+        seed=10885,
+    )
+    key = f"{prefix}.qweight"
+    tensors[key] = torch.cat((tensors[key], tensors[key][:1]))
+    path = tmp_path / "model.safetensors"
+    save_file(tensors, str(path))
+    with pytest.raises(ValueError, match="qweight expects rows divisible by 3"):
+        convert_gptq_file(path, torch.float32, {"bits": 3, "checkpoint_format": "gptq_v2"}, "cpu")
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator required")
 @pytest.mark.parametrize("modules", [1, 3])
 def test_convert_gptq_file_bounds_peak_memory(tmp_path, modules):
@@ -328,8 +374,9 @@ def test_convert_gptq_file_bounds_peak_memory(tmp_path, modules):
     assert len(decoded) == modules
     assert all(t.device.type == "cpu" and t.dtype == torch.float16 for t in decoded.values())
 
-    output_bytes = modules * in_features * out_features * 2
-    limit = 2 * output_bytes + 8 * 1024 * 1024
+    # The CPU outputs accumulate by shard. The accelerator should hold only
+    # one packed module (under 9 MiB) plus the same decode scratch in both cases.
+    limit = 30 * 1024 * 1024
     assert peak < limit, f"GPTQ dense conversion peak {peak} bytes exceeded bound {limit} for {modules} module(s)"
 
 
@@ -337,12 +384,13 @@ def test_convert_gptq_file_bounds_peak_memory(tmp_path, modules):
     ("bits", "checkpoint_format", "in_features", "out_features"),
     [
         (4, "gptq_v2", 64, 64),
+        (4, "gptq_v2", 192, 80),
         (3, "gptq_p", 128, 64),
         (5, "gptq_p", 128, 64),
     ],
 )
 def test_disk_dequantize_chunked_rotated_projection_bitwise_matches_full(
-    tmp_path, monkeypatch, bits, checkpoint_format, in_features, out_features
+    tmp_path, monkeypatch, device, bits, checkpoint_format, in_features, out_features
 ):
     from gptqmodel.quantization.rotation.hadamard_utils import (
         fold_online_hadamard_weight,
@@ -370,7 +418,7 @@ def test_disk_dequantize_chunked_rotated_projection_bitwise_matches_full(
         "num_hidden_layers": 1,
         "num_attention_heads": 4,
         "num_key_value_heads": 4,
-        "head_dim": 16,
+        "head_dim": out_features // 4,
         "vocab_size": 64,
         "max_position_embeddings": 64,
         "tie_word_embeddings": False,
@@ -394,7 +442,7 @@ def test_disk_dequantize_chunked_rotated_projection_bitwise_matches_full(
         in_features * 32,
         raising=False,
     )
-    dequantize_model(src=source, dst=dense, dtype=torch.float32, device="cpu")
+    dequantize_model(src=source, dst=dense, dtype=torch.float32, device=device)
     actual = load_file(str(dense / "model.safetensors"))[f"{prefix}.weight"]
 
     full = _full_reference(
@@ -405,9 +453,9 @@ def test_disk_dequantize_chunked_rotated_projection_bitwise_matches_full(
         in_features=in_features,
         out_features=out_features,
         target_dtype=torch.float32,
-    ).T
+    ).T.to(device)
     had_K, K = get_hadK(in_features)
     expected = fold_online_hadamard_weight(
         full, online_full_had=True, online_partial_had=False, had_K=had_K, K=K
-    ).T.contiguous()
+    ).T.cpu().contiguous()
     assert torch.equal(actual, expected)
