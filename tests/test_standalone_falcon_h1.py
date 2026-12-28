@@ -6,15 +6,26 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker, convert_sharded
+
+
+def save_hybrid_tokenizer(dst):
+    from tokenizers import Tokenizer, models
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
+    TokenizersBackend(
+        tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
+        unk_token="0",
+        pad_token="0",
+        bos_token="1",
+        eos_token="2",
+    ).save(dst=dst)
 
 
 @pytest.fixture(scope="module", params=["ungated_norm", "norm_first", "gate_first", "gate_first_gptq"])
 def packed(request, tmp_path_factory):
-    from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
-
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.native.falcon_h1.configuration_falcon_h1 import FalconH1Config
     from gptqmodel.models.ports.native.falcon_h1.modeling_falcon_h1 import FalconH1ForCausalLM
 
@@ -51,13 +62,7 @@ def packed(request, tmp_path_factory):
     )
     torch.manual_seed(123)
     FalconH1ForCausalLM(cfg).half().save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"))
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
-        unk_token="0",
-        pad_token="0",
-        bos_token="1",
-        eos_token="2",
-    ).save_pretrained(root / "dense")
+    save_hybrid_tokenizer(dst=root / "dense")
     mode = "convert_gptq_v2" if request.param.endswith("_gptq") else "convert"
     return convert_sharded(root / "dense", root / "packed", mode)
 

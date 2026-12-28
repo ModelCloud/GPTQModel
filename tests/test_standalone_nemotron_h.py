@@ -8,8 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
-from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
+from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint, save_hybrid_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
 
@@ -18,9 +17,7 @@ _INVENTORIES = Path(__file__).parent / "fixtures/ports/nemotron_h/checkpoint_sha
 
 @pytest.fixture(scope="module", params=["released_pattern", "moe", "latent"])
 def packed(request, tmp_path_factory):
-    from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
-
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.nemotron_h import NemotronHConfig, NemotronHForCausalLM
 
     root = tmp_path_factory.mktemp("nemotron_h")
@@ -67,13 +64,7 @@ def packed(request, tmp_path_factory):
         serialized.pop("layers_block_type")
         serialized["hybrid_override_pattern"] = pattern
         path.write_text(json.dumps(serialized))
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
-        unk_token="0",
-        pad_token="0",
-        bos_token="1",
-        eos_token="2",
-    ).save_pretrained(root / "dense")
+    save_hybrid_tokenizer(dst=root / "dense")
     return convert_sharded(
         root / "dense", root / "packed", "convert_gptq_v2" if request.param == "latent" else "convert"
     )
@@ -91,6 +82,7 @@ def test_nemotron_h_checkpoint(packed, request, device, tmp_path):
 
 @pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"])
 def packed_puzzle(request, tmp_path_factory):
+    from gptqmodel import ShardConfig
     from tests.test_nemotron_h_puzzle_local_port import save_tokenizer, tiny_config, varied_model
 
     config = tiny_config(

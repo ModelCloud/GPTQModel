@@ -7,8 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
-from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
+from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint, save_hybrid_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
 
@@ -17,9 +16,7 @@ from tests.test_standalone_llama import convert_sharded
     ids=["awq", "gptq", "calibrated_gptq"],
 )
 def packed(request, tmp_path_factory):
-    from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
-
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.native.lfm2.configuration_lfm2 import Lfm2Config
     from gptqmodel.models.ports.native.lfm2.modeling_lfm2 import Lfm2ForCausalLM
 
@@ -46,13 +43,7 @@ def packed(request, tmp_path_factory):
             elif hasattr(layer, "self_attn"):
                 layer.self_attn.k_norm.weight.copy_(torch.linspace(0.5, 1.5, 16))
     model.save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="32KB"))
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
-        unk_token="0",
-        pad_token="0",
-        bos_token="1",
-        eos_token="2",
-    ).save_pretrained(root / "dense")
+    save_hybrid_tokenizer(dst=root / "dense")
     return convert_sharded(root / "dense", root / "packed", request.param)
 
 
