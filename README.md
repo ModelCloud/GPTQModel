@@ -366,7 +366,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | CPM-Ant | `cpmant` |
 | CTRL | `ctrl` |
 | Data2Vec Text | `data2vec-text` |
-| DBRX / DBRX Converted | `dbrx`, `dbrx_converted` |
+| DBRX | `dbrx` |
 | DeciLM | `deci` |
 | Decision Transformer | `decision_transformer` |
 | DeepSeek V2 / V3 / V3.2 / V4 / V4.1 / VL / VL2 / OCR2 | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `deepseek_v4`, `deepseek_vl`, `deepseek_vl_v2`, `deepseek_ocr2`, `deepseek_v41` |

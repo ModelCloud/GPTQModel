@@ -365,7 +365,6 @@ KNOWN_UNDECLARED = {
     "mllama": "cross-attention intentionally stays in the source dtype (issue #4174 known TODO)",
     "mllama_text_model": "cross-attention intentionally stays in the source dtype (issue #4174 known TODO)",
     "unlimited_ocr": "no decoder layers resolve; definition is owned outside issue #4174",
-    "dbrx": "load-only definition with no module_tree; quantize the defused dbrx_converted checkpoint",
 }
 
 # Single leaves that stay in the source dtype without a module_tree tag. Unlike

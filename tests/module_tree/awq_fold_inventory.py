@@ -165,7 +165,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "qk_layernorm": {"overrides": {"qk_layernorm": True}},
     },
     "ricursive": {"ffn_clamp": {"overrides": {"ffn_clamp_threshold": 20.0}}},
-    "dbrx_converted": {"clip_qkv": {"overrides": {"attn_config": {"clip_qkv": 8.0}}}},
+    "dbrx": {"clip_qkv": {"overrides": {"attn_config": {"clip_qkv": 8.0}}}},
     # rw.py selects the two-norm tree and drops ALiBi folds from the live config.
     "falcon": {
         "new_decoder_architecture": {"overrides": {"new_decoder_architecture": True, "num_kv_heads": 8}},
@@ -435,7 +435,6 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
 
 # Model types that cannot be built from any config the repository carries.
 UNBUILDABLE: dict[str, str] = {
-    "dbrx": "registry sentinel: original DBRX has no module_tree; only defused dbrx_converted checkpoints quantize",
     "deepseek_v41": "DeepSeekV41FlashQModel needs a text_config checkpoint (none vendored) and rejects METHOD.AWQ",
     "ernie5_5_moe": "Ernie5_5QModel rejects METHOD.AWQ and has no AWQ fold plan",
     "mistral_large4": "MistralLarge4QModel rejects METHOD.AWQ; plain quantization only",

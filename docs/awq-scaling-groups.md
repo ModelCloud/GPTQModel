@@ -592,7 +592,7 @@ recorded by a forward-pre-hook registered in `run_subset_stage`.
 The hook is resolved from the module plan, not from the optional
 `moe_lifecycle_hooks` object: the root input is a plain pointwise capture and
 does not need routing control. Before this, a definition without lifecycle
-hooks (Granite-MoE, gpt-oss, ERNIE-4.5-MoE, Gemma-4, DBRX-converted,
+hooks (Granite-MoE, gpt-oss, ERNIE-4.5-MoE, Gemma-4, DBRX,
 Diffusion-Gemma, Kimi, Nemotron-H puzzle) left the root feature as `(0,)`.
 `awq_get_modules_for_scaling` then read `input_width = 0`, treated every expert
 as width-foreign, and dropped the whole gate/up group without a warning

@@ -48,8 +48,6 @@ def _registered_moe_model_classes():
     cases = []
     for model_cls, model_types in model_types_by_class.items():
         if model_cls.module_tree is None:
-            # Unsupported compatibility placeholders, such as the native DBRX
-            # definition, do not describe a quantizable layer tree.
             continue
 
         variants = model_cls._iter_module_tree_variants()

@@ -117,7 +117,6 @@
     "cohere2_moe": "Cohere2MoeQModel",
     "cohere_compass": "CohereCompassQModel",
     "dbrx": "DbrxQModel",
-    "dbrx_converted": "DbrxConvertedQModel",
     "deci": "DeciLMQModel",
     "decision_transformer": "DecisionTransformerQModel",
     "deepseek_ocr2": "DeepSeekOCR2QModel",
@@ -3759,20 +3758,15 @@
       ]
     },
     "DbrxQModel/gptq": {
-      "layers": [],
-      "blocks": [
-      ]
-    },
-    "DbrxConvertedQModel/gptq": {
       "layers": ["transformer.blocks"],
       "blocks": [
         ["norm_attn_norm.norm_1:!"],
-        ["norm_attn_norm.self_attn.q", "norm_attn_norm.self_attn.k", "norm_attn_norm.self_attn.v"],
+        ["norm_attn_norm.self_attn.fused_qkv"],
         ["norm_attn_norm.self_attn.out"],
         ["norm_attn_norm.norm_2:!"],
         ["ffn.router.layer:!"],
-        ["ffn.experts.mlp.{expert_index}.w1", "ffn.experts.mlp.{expert_index}.v1"],
-        ["ffn.experts.mlp.{expert_index}.w2"]
+        ["ffn.experts.{expert_index}.gate", "ffn.experts.{expert_index}.up"],
+        ["ffn.experts.{expert_index}.down"]
       ]
     },
     "DeepSeekV2QModel/gptq": {
