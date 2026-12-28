@@ -49,6 +49,59 @@ cache-build peak above the packed-weight baseline fell from 10.69 MiB to
 `tests/kernels/test_gguf_triton_q1_u32_cache_memory.py` pins the peak and the
 bitwise word layout.
 
+## K-quant metadata build scratch
+
+The Q4_K, Q5_K, and Q6_K cache builders widen the packed sub-block fields to
+FP16/FP32, multiply them by the block scale, and transpose the result into the
+`(blocks, subblocks, out_features)` layout the fused kernels read. Decoding
+the whole layer at once used to hold the widened source, a separate product
+plane, the FP16 range-check operands, and the final transposed copy together.
+On a `4096 x 11008` Q6_K layer that added 38.3 MiB of transient scratch above
+5.38 MiB of retained metadata.
+
+`_build_k_quant_scale_min` and `_build_q6_k_scale` now multiply in place in the
+widened plane and use `amax`/`amin` against the FP16 range limit, so only the
+final contiguous metadata remains. The retained metadata shapes, dtypes, and
+bits are unchanged; the forward kernels and dispatch are untouched.
+
+```mermaid
+flowchart TD
+    A["_build_triton_cache for Q4_K, Q5_K, Q6_K"] --> B{"qtype"}
+    B -- "Q4_K / Q5_K" --> C["_build_k_quant_scale_min"]
+    C --> C1["unpack scale/min bytes"]
+    C1 --> C2["multiply in place in widened plane"]
+    C2 --> C3["transpose into contiguous scale/min"]
+    B -- "Q6_K" --> D["_build_q6_k_scale"]
+    D --> D1["widen signed subscales to FP32"]
+    D1 --> D2["multiply in place by FP16 block scales"]
+    D2 --> D3{"amax/amin exceeds FP16/32 limit?"}
+    D3 -- "yes or wide_dot" --> E["cast to FP32"]
+    D3 -- "no" --> F["cast to FP16"]
+    E --> G["transpose into contiguous scale"]
+    F --> G
+```
+
+Before this change, both branches materialized a separate full product plane
+and kept it alongside the widened source and the final transposed copy. The
+old Q6_K range guard also materialized full-size `abs`, multiply and compare
+temporaries.
+
+Measured on an RTX 4090 (torch 2.15.0+cu132, Triton 3.9.0), per-layer cache
+build, five repetitions:
+
+| Layer shape | Format | Peak before | Peak after | Retained |
+| --- | --- | ---: | ---: | ---: |
+| 4096 x 4096 | Q4_K / Q5_K | 4.25 MiB | 3.12 MiB | 2.00 MiB |
+| 4096 x 4096 | Q6_K | 16.25 MiB | 6.00 MiB | 2.00 MiB |
+| 4096 x 11008 | Q4_K / Q5_K | 11.42 MiB | 8.40 MiB | 5.38 MiB |
+| 4096 x 11008 | Q6_K | 43.67 MiB | 16.12 MiB | 5.38 MiB |
+
+Cache-build medians stayed within timing noise (for example Q6_K
+`4096 x 11008` measured 1.29 ms before and 0.93 ms after; steady-state forward
+times were unchanged). `tests/kernels/test_gguf_triton_kquant_cache_memory.py`
+pins the peak ratio against retained metadata, the Q6_K FP32 range fallback,
+and bitwise equality with an independent NumPy decode.
+
 ## Cache flow
 
 ```mermaid
