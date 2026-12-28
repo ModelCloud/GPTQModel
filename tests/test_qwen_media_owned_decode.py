@@ -10,7 +10,7 @@ from tokenizers import decoders
 from gptqmodel.models.ports.native.auto import NativeTokenizer
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
 from gptqmodel.models.ports.qwen import tokenization_qwen2
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 
 
 @pytest.mark.parametrize("model_type", ["qwen2_5_vl", "qwen3_vl_moe", "qwen2_5_omni", "qwen3_omni_moe"])

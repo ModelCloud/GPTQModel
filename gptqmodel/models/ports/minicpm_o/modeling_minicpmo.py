@@ -2415,7 +2415,7 @@ class MiniCPMODuplex:
         instance.tokenizer = getattr(instance.processor, "tokenizer", None) if instance.processor else None
 
         if instance.tokenizer is None:
-            from ....utils.hf import load_tokenizer
+            from ....utils.loading import load_tokenizer
 
             instance.tokenizer = load_tokenizer(
                 instance.name_or_path,

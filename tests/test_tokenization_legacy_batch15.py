@@ -300,7 +300,7 @@ def test_perceiver_matches_framework(tmp_path):
 
 
 def test_perceiver_loads_through_package_loaders(tmp_path):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization import _framework
 
     path = _write_perceiver_checkpoint(tmp_path / "perceiver")
@@ -408,7 +408,7 @@ def test_rag_matches_framework(tmp_path):
 
 
 def test_rag_loads_through_package_loaders(tmp_path):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization import _framework
     from gptqmodel_torch.tokenization.util import _namespace_config_from_dict
 
@@ -449,7 +449,7 @@ class BlockTransformers(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, BlockTransformers())
 
 from gptqmodel.models.ports.native.auto import _tokenizer_by_name
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization import _tokenizer_classes
 from gptqmodel_torch.tokenization.legacy import load_legacy_tokenizer
 

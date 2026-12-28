@@ -109,7 +109,7 @@ def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
     from gptqmodel.models.ports.native.nemotron_h_omni import image_processing_nemotron_h_omni as image_mod
     from gptqmodel.models.ports.native.nemotron_h_omni import video_processing_nemotron_h_omni as video_mod
     from gptqmodel.models.ports.nemotron_omni import processing as mod
-    from gptqmodel.utils import hf
+    from gptqmodel.utils import loading
 
     config = SimpleNamespace(
         vision_config=SimpleNamespace(video_target_num_patches=1024),
@@ -125,7 +125,7 @@ def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
         return tokenizer
 
     monkeypatch.setattr(mod.NemotronOmniConfig, "load", classmethod(lambda cls, *a, **k: config))
-    monkeypatch.setattr(hf, "load_tokenizer", load)
+    monkeypatch.setattr(loading, "load_tokenizer", load)
     monkeypatch.setattr(
         image_mod.NemotronH_Omni_Reasoning_V3ImageProcessor,
         "load",

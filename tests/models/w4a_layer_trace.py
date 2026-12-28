@@ -20,7 +20,7 @@ def trace(checkpoint: Path, variant: str, prompt_result: Path, output: Path) -> 
 
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     if variant == "bf16":
         core = AutoModelForCausalLM.from_pretrained(

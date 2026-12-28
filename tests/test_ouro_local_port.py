@@ -14,7 +14,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.models.definitions.ouro import OuroQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.ouro import OuroConfig, OuroForCausalLM, UniversalTransformerCache
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.fixture(autouse=True)

@@ -12,7 +12,7 @@ from transformers.convert_slow_tokenizer import bytes_to_unicode
 from gptqmodel.models.ports.qwen import tokenization_qwen2
 from gptqmodel.models.ports.qwen4 import tokenization_qwen4
 from gptqmodel.utils.calibration import tokenize_calibration_text
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import owned_bytelevel, qwen_calibration, saved_graph_encode
 from tests.test_package_tokenizer_selection import _write_qwen_bpe
 

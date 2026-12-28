@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.k2_horizon import K2HorizonQModel
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 def tiny_config(**overrides):

@@ -25,7 +25,7 @@ from gptqmodel.models.ports.qwen4_moe import (
     Qwen4MoeTextConfig,
 )
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel.weight_loader.source import CheckpointSource
 
 

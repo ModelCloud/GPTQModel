@@ -196,7 +196,7 @@ def train_norms(
     from gptqmodel.models.ports.native.llama.modeling_llama import LlamaRMSNorm
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     torch.manual_seed(seed)
     random.seed(seed)

@@ -23,7 +23,7 @@ from gptqmodel.models.ports.brumby.modeling_brumby import (
 from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 

@@ -185,7 +185,7 @@ def train_scales(
     from gptqmodel.nn_modules.qlinear import w4a_llama_replay as replay
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     torch.manual_seed(seed)
     random.seed(seed)

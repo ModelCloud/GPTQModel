@@ -16,7 +16,7 @@ from .configuration_mimo_v2 import MiMoV2Config
 class MiMoV2Processor(Qwen2_5_VLProcessor):
     @classmethod
     def load(cls, src, *, config=None, tokenizer=None, **kwargs):
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
 
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)

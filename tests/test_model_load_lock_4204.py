@@ -108,7 +108,7 @@ def test_dequant_from_config_enters_model_load_lock(monkeypatch):
     lock = _TrackingLock()
     monkeypatch.setattr(loader_module, "_MODEL_LOAD_LOCK", lock)
     monkeypatch.setattr(
-        "gptqmodel.utils.hf.load_model_config",
+        "gptqmodel.utils.loading.load_model_config",
         lambda *_args, **_kwargs: SimpleNamespace(model_type="lock_fixture"),
     )
     observed = []

@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from gptqmodel.utils import hf as hf_utils
-from gptqmodel.utils.hf import resolve_trust_remote_code
+from gptqmodel.utils import loading
+from gptqmodel.utils.loading import resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -38,7 +38,7 @@ def _write_config(directory: Path, payload: dict) -> str:
 @pytest.fixture(autouse=True)
 def _clear_layout_caches():
     def clear():
-        hf_utils._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
+        loading._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
 
     clear()
     yield
@@ -89,7 +89,7 @@ def test_remote_class_name_difference_keeps_native_layout(tmp_path, model_type, 
         },
     )
 
-    native_supported, _, native_cls_name = hf_utils._detect_native_model_port_causallm_support(checkpoint)
+    native_supported, _, native_cls_name = loading._detect_native_model_port_causallm_support(checkpoint)
     assert native_supported
     assert native_cls_name == native_name
     assert native_cls_name != remote_ref.rsplit(".", 1)[-1]

@@ -41,7 +41,7 @@ flowchart TD
     style R1 fill:#fee,stroke:#c00
 ```
 
-`resolve_checkpoint_subfolder` (`gptqmodel/utils/hf.py`) only narrows the base
+`resolve_checkpoint_subfolder` (`gptqmodel/utils/loading.py`) only narrows the base
 path. It rejects absolute paths, Windows drive letters, backslashes, and `.`/`..`
 segments instead of normalizing them away, and it rejects a symlinked subfolder
 that resolves outside the checkpoint. `""`, `None`, and `"."` keep the previous

@@ -19,7 +19,7 @@ from gptqmodel.models.ports.mimo.configuration_mimo import MiMoConfig
 from gptqmodel.models.ports.mimo.modeling_mimo import MiMoForCausalLM
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.weight_loader import UnsafeCheckpointError
 
 

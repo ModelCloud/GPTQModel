@@ -8,7 +8,7 @@ import pytest
 
 from gptqmodel.models.ports.biogpt import BioGptConfig
 from gptqmodel.models.ports.xlm_causal import XLMConfig
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 
 
 @pytest.fixture(params=[BioGptConfig(), XLMConfig(causal=True)], ids=["biogpt", "xlm"])

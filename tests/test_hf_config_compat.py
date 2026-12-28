@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel.utils import hf as hf_utils
-from gptqmodel.utils.hf import (
+from gptqmodel.utils import loading
+from gptqmodel.utils.loading import (
     INTERNAL_GGUF_FILE_KWARG,
     get_config_dtype,
     get_gguf_load_kwargs,
@@ -124,9 +124,9 @@ def test_resolve_trust_remote_code_overrides_when_native_support_exists(monkeypa
     # A MODEL_MAP type (e.g. phi3) is owned by its LocalModelLoader and returns
     # before the Transformers probe; use a native type GPT-QModel does not define.
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "compat_remote_fixture"}))
-    hf_utils._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
+    loading._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
     monkeypatch.setattr(
-        hf_utils,
+        loading,
         "_detect_native_model_port_causallm_support",
         lambda src: (True, "biogpt", "BioGptForCausalLM"),
     )
@@ -144,9 +144,9 @@ def test_resolve_trust_remote_code_overrides_when_native_support_exists(monkeypa
 def test_resolve_trust_remote_code_keeps_true_without_native_support(monkeypatch, tmp_path):
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "compat_remote_fixture"}))
-    hf_utils._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
+    loading._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
     monkeypatch.setattr(
-        hf_utils,
+        loading,
         "_detect_native_model_port_causallm_support",
         lambda src: (False, None, None),
     )

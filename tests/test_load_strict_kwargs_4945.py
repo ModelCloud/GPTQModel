@@ -233,7 +233,7 @@ def test_config_selection_forwards_the_hub_token():
     (#5007).
     """
 
-    from gptqmodel.utils.hf import get_config_selection_kwargs
+    from gptqmodel.utils.loading import get_config_selection_kwargs
 
     assert get_config_selection_kwargs({"token": "hf_private"}) == {"token": "hf_private"}
     # An unset option must not be forced into the HF call.

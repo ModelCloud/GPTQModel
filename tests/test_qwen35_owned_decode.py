@@ -6,7 +6,7 @@ from test_package_tokenizer_selection import _write_qwen_bpe
 from tokenizers import decoders
 
 from gptqmodel.models.ports.native.qwen3_5.tokenization_qwen3_5 import Qwen3_5Tokenizer
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import owned_bytelevel
 
 

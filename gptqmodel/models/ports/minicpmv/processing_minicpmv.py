@@ -41,7 +41,7 @@ class MiniCPMVProcessor(ProcessorMixin):
         if tokenizer is None:
             # The shared loader owns Tokenicer normalization and the default-deny
             # boundary; processors must not rediscover checkpoint Python.
-            from ....utils.hf import load_tokenizer
+            from ....utils.loading import load_tokenizer
 
             tokenizer = load_tokenizer(str(src), model_config=config, trust_remote_code=False)
         path = cached_file(src, "preprocessor_config.json",

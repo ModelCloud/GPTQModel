@@ -6,7 +6,7 @@ import json
 import pytest
 from transformers.tokenization_python import PythonBackend
 
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization.engines import SentencePieceProcessor
 from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import (
     CONTROL,

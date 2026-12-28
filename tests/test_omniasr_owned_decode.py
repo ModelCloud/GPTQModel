@@ -7,7 +7,7 @@ from tokenizers import AddedToken, Tokenizer, decoders, models
 
 from gptqmodel.models.ports.omniasr import OmniASRConfig, tokenization_omniasr
 from gptqmodel.models.ports.runtime import TokenizersBackend as RustTokenizer
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 
 
 def _checkpoint(path, decoder=None, *, duplicate_special=False):

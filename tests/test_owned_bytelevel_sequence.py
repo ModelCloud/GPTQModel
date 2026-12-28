@@ -8,7 +8,7 @@ from test_package_tokenizer_selection import _write_qwen_bpe
 from tokenizers import Tokenizer, decoders
 
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import owned_serialized
 
 

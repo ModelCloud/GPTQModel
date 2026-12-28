@@ -147,7 +147,7 @@ def run(checkpoint: Path, reference: Path, calibration: Path, output: Path, *, r
         if (checkpoint / name).read_bytes() != (reference / name).read_bytes():
             raise ValueError(f"Teacher tokenizer differs: {name}")
     from gptqmodel import BACKEND, GPTQModel
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     fit = _calibration_ids(tokenizer, calibration, rows, sequence_length, partition="fit")

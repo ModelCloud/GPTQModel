@@ -238,7 +238,7 @@ def test_real_media_processor_forward_generation_and_reload(tmp_path, kind):
 @torch.no_grad()
 def test_public_loader_ignores_checkpoint_python_and_reloads(tmp_path, monkeypatch, trust, bypass):
     from gptqmodel import GPTQModel
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     torch.manual_seed(11)
     model, tokenizer = save_tiny_owned_checkpoint(tmp_path)

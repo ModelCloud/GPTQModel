@@ -9,7 +9,7 @@ from gptqmodel.models.definitions.locateanything import LocateAnythingQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.locateanything.configuration_locateanything import LocateAnythingConfig
 from gptqmodel.quantization import QuantizeConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.utils.model import MODALITY
 
 

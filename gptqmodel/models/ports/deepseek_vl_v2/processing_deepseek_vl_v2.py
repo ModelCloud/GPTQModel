@@ -182,8 +182,8 @@ class DeepseekVLV2Processor(ProcessorMixin):
     def load(cls, src, *, config=None, tokenizer=None, **kwargs):
         import json
 
-        from ....utils.hf import load_tokenizer
         from ....utils.hub import cached_file
+        from ....utils.loading import load_tokenizer
         from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
 
         hub = {

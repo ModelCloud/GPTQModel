@@ -89,7 +89,7 @@ class JevConfig(ModelingConfig):
         hub_options = _hub_options(auth, kwargs)
         data, _ = cls.get_config_dict(src, **hub_options)
         if data.get("model_type") != cls.model_type:
-            from ....utils.hf import get_config_selection_kwargs
+            from ....utils.loading import get_config_selection_kwargs
 
             config = legacy_config(src, data, get_config_selection_kwargs(hub_options))
             if config is None:
@@ -153,7 +153,7 @@ class JevForDecision(DecisionMixin, NativeModelBase):
 
     @classmethod
     def checkpoint_config(cls, path, **kwargs):
-        from ....utils.hf import get_config_selection_kwargs
+        from ....utils.loading import get_config_selection_kwargs
 
         selection = get_config_selection_kwargs(kwargs)
         payload, _ = ConfigBase.get_config_dict(path, **selection)
@@ -164,7 +164,7 @@ class JevForDecision(DecisionMixin, NativeModelBase):
 
     @classmethod
     def load(cls, src, *args, config=None, decision_config=None, **kwargs):
-        from ....utils.hf import get_config_selection_kwargs
+        from ....utils.loading import get_config_selection_kwargs
 
         selection = get_config_selection_kwargs(kwargs)
         payload, _ = ConfigBase.get_config_dict(src, **selection)

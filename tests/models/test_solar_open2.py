@@ -16,7 +16,7 @@ from gptqmodel.models.definitions.solar_open2 import SolarOpen2QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.solar_open2 import SolarOpen2Config, SolarOpen2ForCausalLM
 from gptqmodel.quantization.config import VramStrategy
-from gptqmodel.utils.hf import build_shell_model
+from gptqmodel.utils.loading import build_shell_model
 from gptqmodel.weight_loader.session import CheckpointSession
 from gptqmodel.weight_loader.source import CheckpointSource
 

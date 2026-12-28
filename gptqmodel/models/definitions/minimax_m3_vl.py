@@ -115,7 +115,7 @@ class MiniMaxM3VLGPTQ(BaseQModel):
         tokenizer = getattr(self, "tokenizer", None)
         tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         if tokenizer is None:
-            from ...utils.hf import load_tokenizer
+            from ...utils.loading import load_tokenizer
 
             tokenizer = load_tokenizer(
                 self.model_local_path,

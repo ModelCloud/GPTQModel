@@ -19,8 +19,8 @@ import os
 
 import numpy as np
 
-from ....utils.hf import load_tokenizer
 from ....utils.hub import cached_file
+from ....utils.loading import load_tokenizer
 from ..native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from ..native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
 from ..runtime import (

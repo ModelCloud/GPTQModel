@@ -28,7 +28,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config
 from gptqmodel.models.ports.native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3ForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_model_config, load_tokenizer, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 

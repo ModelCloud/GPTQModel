@@ -12,7 +12,7 @@ from transformers import tokenization_utils_base
 
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
 from gptqmodel.models.ports.qwen import tokenization_qwen2
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import owned_bytelevel
 
 

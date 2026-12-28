@@ -361,7 +361,7 @@ quantization stays supported (section 1).
 
 ### Safety net
 
-Every build ends with `assert_loaded_model_state` (`gptqmodel/utils/hf.py`),
+Every build ends with `assert_loaded_model_state` (`gptqmodel/utils/loading.py`),
 which raises `RuntimeError` when
 
 - `torch.get_default_dtype()` differs from the value captured before the load;

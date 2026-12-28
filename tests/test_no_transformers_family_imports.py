@@ -36,7 +36,7 @@ import torch
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-from gptqmodel.utils.hf import load_tokenizer, load_model_config
+from gptqmodel.utils.loading import load_tokenizer, load_model_config
 
 for model_type in ("llama", "qwen3", "mistral", "gemma2"):
     config = CONFIG_MAPPING[model_type](
@@ -76,7 +76,7 @@ def _bert_declaring_llama(directory):
 
 
 def test_llama_checkpoint_declaring_bert_tokenizer_stays_package_owned(tmp_path):
-    from gptqmodel.utils.hf import load_model_config, load_tokenizer
+    from gptqmodel.utils.loading import load_model_config, load_tokenizer
 
     path = str(_bert_declaring_llama(tmp_path / "llama"))
     tokenizer = load_tokenizer(path, model_config=load_model_config(path))

@@ -18,7 +18,7 @@ from gptqmodel.models.ports.minicpmv.image_processing_minicpmv import MiniCPMVIm
 from gptqmodel.models.ports.minicpmv.modeling_minicpmv import MiniCPMV
 from gptqmodel.models.ports.minicpmv.processing_minicpmv import MiniCPMVProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 VERSIONS = [1.0, 2.0, 2.5, 2.6, 4.0, 4.5]
@@ -209,7 +209,7 @@ def test_temporal_pooling_images_and_chat(tmp_path, batch_mode):
 
 
 def test_tokenizer_asset_failure_repair_and_subfolder(tmp_path):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     folder = tmp_path / "weights"
     folder.mkdir()

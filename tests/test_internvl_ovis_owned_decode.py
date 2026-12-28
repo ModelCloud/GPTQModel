@@ -9,7 +9,7 @@ from tokenizers import decoders
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
 from gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6 import Ovis2_6_Next_Config
 from gptqmodel.models.ports.qwen import tokenization_qwen2
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from tests.test_internvl_chat_local_port import tiny_config as internvl_chat_config
 from tests.test_ovis2_5_local_port import _config as ovis2_5_config
 from tests.test_ovis2_6_moe_local_port import tiny_config as ovis2_6_config

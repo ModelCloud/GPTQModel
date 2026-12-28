@@ -285,7 +285,7 @@ def write_tokenizer(path):
 @torch.no_grad()
 def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path, monkeypatch, trust, bypass):
     from gptqmodel import GPTQModel
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
     model = tiny_model()
     model.save(tmp_path)
     write_tokenizer(tmp_path)

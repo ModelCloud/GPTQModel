@@ -18,7 +18,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeForCausalLM
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 from tests.port_assets import read_port_asset, read_port_json
 

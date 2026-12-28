@@ -91,7 +91,7 @@ def test_code_llama_tokenizer_class_resolution():
 def test_code_llama_tokenizer_matches_framework(tmp_path):
     from transformers import CodeLlamaTokenizer as FrameworkCodeLlamaTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_code_llama import CodeLlamaTokenizer
 
     path = _write_codellama_checkpoint(tmp_path / "code_llama")
@@ -140,7 +140,7 @@ def test_code_llama_tokenizer_matches_framework(tmp_path):
 
 @pytest.mark.parametrize("declared", [None, "CodeLlamaTokenizerFast"])
 def test_code_llama_loads_without_declared_slow_class(tmp_path, declared):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_code_llama import CodeLlamaTokenizer
 
     path = _write_codellama_checkpoint(tmp_path / "code_llama", declared=declared)
@@ -171,7 +171,7 @@ class BlockTransformers(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockTransformers())
 
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization._tokenizer_classes import (
     package_tokenizer_class_from_name,
     tokenizer_class_from_name,

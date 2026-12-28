@@ -14,7 +14,7 @@ from gptqmodel.models.ports.native.qwen3_5.tokenization_qwen3_5 import (
 from gptqmodel.models.ports.qwen import tokenization_qwen2
 from gptqmodel.models.ports.qwen3_5_tokenizer import Qwen3_5Tokenizer, select_owned_provider
 from gptqmodel.models.ports.runtime import ConfigBase
-from gptqmodel.utils.hf import _load_package_tokenizer
+from gptqmodel.utils.loading import _load_package_tokenizer
 from tests.test_package_tokenizer_selection import _write_qwen_bpe
 
 

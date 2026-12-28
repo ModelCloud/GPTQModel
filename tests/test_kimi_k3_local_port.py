@@ -26,7 +26,7 @@ from gptqmodel.models.ports.kimi_k3.modeling_kimi_linear import KimiLinearForCau
 from gptqmodel.models.ports.kimi_k3.tokenization_kimi import TikTokenTokenizer
 from gptqmodel.models.ports.native.kimi_linear.configuration_kimi_linear import KimiLinearConfig as NativeConfig
 from gptqmodel.models.ports.native.kimi_linear.modeling_kimi_linear import KimiLinearForCausalLM as NativeModel
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from gptqmodel.utils.security import BYPASS_ENV
 
 

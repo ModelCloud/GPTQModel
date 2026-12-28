@@ -124,7 +124,7 @@ def test_native_kimi_linear_definition_builds_the_vendored_model(tmp_path):
 
     from gptqmodel.models.auto import check_and_get_model_definition
     from gptqmodel.models.local import LocalModelLoader
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     config = {
         "model_type": "kimi_linear", "architectures": ["KimiLinearForCausalLM"], "vocab_size": 64,

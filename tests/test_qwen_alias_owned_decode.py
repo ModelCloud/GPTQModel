@@ -7,7 +7,7 @@ from tokenizers import decoders
 from gptqmodel.models.ports.native.auto import NativeTokenizer
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
 from gptqmodel.models.ports.qwen import tokenization_qwen2
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from tests.test_package_tokenizer_selection import _write_qwen_bpe
 
 

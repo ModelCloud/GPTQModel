@@ -15,7 +15,7 @@ from gptqmodel.models.ports.unispeech.configuration import UniSpeechConfig
 from gptqmodel.models.ports.unispeech.modeling import UniSpeechForCTC
 from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
-from gptqmodel.utils.hf import tokenizer_is_usable
+from gptqmodel.utils.loading import tokenizer_is_usable
 
 
 @pytest.mark.parametrize(("vocab", "digest"), [

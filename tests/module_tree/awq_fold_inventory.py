@@ -497,7 +497,7 @@ def build_wrapper(model_type: str, spec: dict):
     from gptqmodel.models.loader import _call_before_model_load, _convert_model_with_defuser
     from gptqmodel.models.module_plan import ModulePlan
     from gptqmodel.quantization.config import METHOD
-    from gptqmodel.utils.hf import build_shell_model
+    from gptqmodel.utils.loading import build_shell_model
 
     definition = MODEL_MAP[model_type]
     with tempfile.TemporaryDirectory() as tmp:

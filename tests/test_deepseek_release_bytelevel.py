@@ -9,7 +9,7 @@ from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, proce
 
 from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
 from gptqmodel.models.ports.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization import deepseek, owned_bytelevel
 
 

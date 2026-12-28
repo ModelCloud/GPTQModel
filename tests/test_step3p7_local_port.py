@@ -40,7 +40,7 @@ from gptqmodel.quantization.config import (
     CalibrationConfig,
     GPTQConfig,
 )
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 FIXTURES = Path(__file__).parent / "fixtures/cleanroom/step3p7"

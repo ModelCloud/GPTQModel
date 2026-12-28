@@ -19,7 +19,7 @@ import unittest
 from logbar import LogBar
 
 from gptqmodel import GPTQModel
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 
 
 logger = LogBar.shared()

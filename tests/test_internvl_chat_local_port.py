@@ -157,7 +157,7 @@ def save_tiny_checkpoint(path, architecture="Qwen3ForCausalLM", **kwargs):
 @pytest.mark.parametrize("text", ["Hello 世界!", "  spaces\n中文 café 🐍 123",
     "<|im_start|>user\n<img><IMG_CONTEXT></img>\nDescribe 世界.<|im_end|>\n<|im_start|>assistant\n"])
 def test_pinned_real_tokenizer_source_ids_and_roundtrip(architecture, text, tmp_path):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
     config = InternVLChatConfig.load(assets)
@@ -182,7 +182,7 @@ def test_pinned_real_tokenizer_source_ids_and_roundtrip(architecture, text, tmp_
 @pytest.mark.parametrize("architecture", SOURCE_FAST_REFERENCE)
 @pytest.mark.parametrize("text", ["Hello 世界!", "  spaces\n中文 café 🐍 123", "x\n\n世界", " café 🐍", "", "\n", " spaces", "nospace"])
 def test_source_fast_sentencepiece_whitespace_and_serialized_pipeline(architecture, text, tmp_path):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     reference = SOURCE_FAST_REFERENCE[architecture]
     assert reference["repo"] == TOKENIZER_ASSETS[architecture]["repo"]
@@ -208,7 +208,7 @@ def test_source_fast_sentencepiece_whitespace_and_serialized_pipeline(architectu
     ("Phi3ForCausalLM", [1, 259, 22854, 13, 30275, 30333, 274, 28059, 29871, 243, 162, 147, 144, 29871, 29896, 29906, 29941]),
 ])
 def test_historical_sentencepiece_profile_explicit_caller_optout(architecture, native_ids, tmp_path):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
     config = InternVLChatConfig.load(assets)
@@ -232,7 +232,7 @@ def test_bounded_internvl_llama_uses_native_decode_after_normalization(tmp_path)
     from tokenicer.engines._jit import native
     from tokenizers import decoders
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     encoder = getattr(native(EngineConfig()), "Encoder", None)
     if not (hasattr(encoder, "_try_decode_compact_strict") or hasattr(encoder, "decode_small_batch")):
@@ -260,7 +260,7 @@ def test_bounded_internvl_llama_uses_native_decode_after_normalization(tmp_path)
 
 @pytest.mark.parametrize("architecture", [name for name in ARCHITECTURES if name not in SOURCE_FAST_REFERENCE])
 def test_historical_profile_leaves_internlm_and_native_qwen_unchanged(architecture):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
     config = InternVLChatConfig.load(assets)

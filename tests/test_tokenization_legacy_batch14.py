@@ -181,7 +181,7 @@ def test_legacy_batch14_class_resolution():
 def test_luke_matches_framework(tmp_path):
     from transformers import LukeTokenizer as FrameworkLukeTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_luke import LukeTokenizer
 
     path = _luke_checkpoint(tmp_path / "luke")
@@ -236,7 +236,7 @@ def test_luke_matches_framework(tmp_path):
 def test_mluke_matches_framework(tmp_path):
     from transformers import MLukeTokenizer as FrameworkMLukeTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_mluke import MLukeTokenizer
 
     path = _mluke_checkpoint(tmp_path / "mluke")
@@ -288,7 +288,7 @@ def test_mluke_matches_framework(tmp_path):
 def test_mgpstr_matches_framework(tmp_path):
     from transformers import MgpstrTokenizer as FrameworkMgpstrTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_mgp_str import MgpstrTokenizer
 
     path = _mgp_checkpoint(tmp_path / "mgp")

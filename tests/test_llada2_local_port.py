@@ -14,7 +14,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.llada2 import LLaDA2MoeQModel
 from gptqmodel.models.ports.llada2.configuration_llada2_moe import LLaDA2MoeConfig
 from gptqmodel.models.ports.llada2.modeling_llada2_moe import LLaDA2MoeModelLM
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 VERSIONS = ["2.0", "2.0-mini-preview", "2.0-flash-preview", "2.0-cap", "2.1", "2.2"]

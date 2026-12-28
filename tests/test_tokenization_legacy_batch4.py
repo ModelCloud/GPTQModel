@@ -306,7 +306,7 @@ def test_batch4_tokenizers_load_without_transformers(tmp_path):
         sys.meta_path.insert(0, BlockTransformers())
 
         from gptqmodel.models.ports.native.auto import NativeTokenizer
-        from gptqmodel.utils.hf import load_tokenizer
+        from gptqmodel.utils.loading import load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
         from gptqmodel_torch.tokenization.legacy import legacy_tokenizer_class
 

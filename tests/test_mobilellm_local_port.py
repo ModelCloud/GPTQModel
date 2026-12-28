@@ -222,7 +222,7 @@ def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path,
     from gptqmodel import GPTQModel
     from gptqmodel.models.ports.mobilellm import MobileLLMConfig, MobileLLMForCausalLM
     from gptqmodel.quantization.config import AWQConfig
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     model = _model(tiny_config, layer_sharing=sharing)
     model.save(tmp_path)

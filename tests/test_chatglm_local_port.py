@@ -16,7 +16,7 @@ from torch.nn import functional as F
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.chatglm import ChatGLMQModel
 from gptqmodel.models.local import LocalModelLoader
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 TOKENIZER_CONTRACTS = json.loads((Path(__file__).resolve().parent /

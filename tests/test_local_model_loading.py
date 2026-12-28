@@ -14,7 +14,7 @@ from transformers import AutoConfig, PreTrainedConfig
 from gptqmodel import GPTQModel
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD, check_and_get_model_definition
 from gptqmodel.models.local import LocalModelLoader
-from gptqmodel.utils.hf import (
+from gptqmodel.utils.loading import (
     has_native_model_port_support,
     load_model_config,
     load_tokenizer,
@@ -85,7 +85,7 @@ def test_owned_config_precedes_optional_qwen_drive_registration(tmp_path, monkey
     import builtins
 
     from gptqmodel.models.definitions.qwen_drive import QwenDriveQModel
-    from gptqmodel.utils import hf
+    from gptqmodel.utils import loading
 
     # Exercise the generic boundary using a real existing owned config class;
     # the Qwen-Drive port separately qualifies its actual public model loads.
@@ -107,9 +107,9 @@ def test_owned_config_precedes_optional_qwen_drive_registration(tmp_path, monkey
 
     monkeypatch.setattr(builtins, "__import__", forbidden_optional_package)
     kwargs = {"subfolder": subfolder} if subfolder else {}
-    config = hf.load_model_config(tmp_path, trust_remote_code=trust, **kwargs)
+    config = loading.load_model_config(tmp_path, trust_remote_code=trust, **kwargs)
     assert type(config).__module__ == "gptqmodel.models.ports.internlm.configuration_internlm"
-    assert hf.resolve_trust_remote_code(tmp_path, trust_remote_code=trust, **kwargs) is False
+    assert loading.resolve_trust_remote_code(tmp_path, trust_remote_code=trust, **kwargs) is False
 
 
 @pytest.fixture(autouse=True)

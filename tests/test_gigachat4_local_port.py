@@ -1004,7 +1004,7 @@ def test_dense_draft_without_indexer_respects_layernorm_mode(layernorm_type):
 def test_package_selection_ignores_checkpoint_python(
     tmp_path, monkeypatch, trust, bypass
 ):
-    from gptqmodel.utils.hf import build_shell_model, load_model_config
+    from gptqmodel.utils.loading import build_shell_model, load_model_config
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)

@@ -15,7 +15,7 @@ from torch import nn
 
 from gptqmodel.models.definitions import base_qwen2_5_omni, base_qwen2_vl
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel.weight_loader import translate as translate_module
 from gptqmodel_torch.tokenization import Tokenicer
 

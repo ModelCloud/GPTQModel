@@ -25,7 +25,7 @@ from gptqmodel.models.ports.native.ernie4_5_moe.modeling_ernie4_5_moe import (
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 

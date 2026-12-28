@@ -27,7 +27,7 @@ from gptqmodel.models.ports.interns1.processing_interns1 import InternS1Processo
 from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer, bytes_to_unicode
 from gptqmodel.models.ports.interns1.video_processing_interns1 import InternS1VideoProcessor
 from gptqmodel.models.ports.native.got_ocr2.image_processing_got_ocr2 import GotOcr2ImageProcessor
-from gptqmodel.utils.hf import load_model_config, load_tokenizer, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 

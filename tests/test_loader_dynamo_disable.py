@@ -61,7 +61,7 @@ def _install_loader_stubs(monkeypatch, *, source_dir, seen):
     monkeypatch.setattr(loader, "print_module_tree", lambda *_a, **_k: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_a, **_k: _FakeConfig())
     monkeypatch.setattr(loader, "load_tokenizer", lambda *_a, **_k: object())
-    monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", _fake_build_shell_model)
+    monkeypatch.setattr("gptqmodel.utils.loading.build_shell_model", _fake_build_shell_model)
     monkeypatch.setattr(
         loader.defuser,
         "convert_model",

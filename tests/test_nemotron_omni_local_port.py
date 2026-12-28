@@ -26,7 +26,7 @@ from gptqmodel.models.ports.nemotron_omni.processing import NemotronOmniProcesso
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.port_assets import read_port_json
 
 

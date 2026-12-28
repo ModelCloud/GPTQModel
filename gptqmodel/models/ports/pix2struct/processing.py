@@ -121,7 +121,7 @@ class Pix2StructProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, **kwargs):
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
 
         if tokenizer is None:
             if config is None:

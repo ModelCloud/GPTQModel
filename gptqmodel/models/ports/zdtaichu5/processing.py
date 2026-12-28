@@ -68,7 +68,7 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
         ) if key in kwargs}
         config = config or ZDTaichu5_0_Config.load(src, **cls._component_options(selected))
         if tokenizer is None:
-            from ....utils.hf import load_tokenizer
+            from ....utils.loading import load_tokenizer
             from ...definitions.zdtaichu5 import ZDTaichu5QModel
             native = ZDTaichu5QModel.loader.load_tokenizer(src, **cls._component_options(selected))
             tokenizer = load_tokenizer(native, config=config, trust_remote_code=False)

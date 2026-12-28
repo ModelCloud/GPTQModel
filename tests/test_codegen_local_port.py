@@ -22,7 +22,7 @@ from gptqmodel.models.definitions.codegen import CodeGenQModel
 from gptqmodel.models.ports.codegen.configuration_codegen import CodeGenConfig
 from gptqmodel.models.ports.codegen.modeling_codegen import CodeGen2Model, CodeGenForCausalLM
 from gptqmodel.models.ports.native.codegen.modeling_codegen import CodeGenModel as VendoredCodeGenModel
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 

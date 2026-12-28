@@ -91,7 +91,7 @@ def test_legacy_batch17_class_resolution():
 def test_udop_matches_framework_and_round_trips(tmp_path):
     from transformers import UdopTokenizer as FrameworkUdopTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_udop import UdopTokenizer
 
     path = _write_checkpoint(tmp_path / "udop", "udop", "UdopTokenizer")
@@ -154,7 +154,7 @@ def test_udop_matches_framework_and_round_trips(tmp_path):
 def test_videoprism_matches_framework_and_round_trips(tmp_path):
     from transformers import VideoPrismTokenizer as FrameworkVideoPrismTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_videoprism import VideoPrismTokenizer
 
     path = _write_checkpoint(

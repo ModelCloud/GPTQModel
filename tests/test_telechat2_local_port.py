@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from gptqmodel.models.ports.telechat2.configuration_telechat2 import Telechat2Config
 from gptqmodel.models.ports.telechat2.modeling_telechat2 import Telechat2ForCausalLM
 from gptqmodel.models.ports.telechat2.tokenization_telechat2 import Telechat2Tokenizer
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.port_assets import read_port_asset
 
 
@@ -76,7 +76,7 @@ def test_real_source_tokenizer_ids_chat_masks_and_deleted_source_saves(tmp_path,
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("variant", ["modern", "115B", "telechat1"])
 def test_real_tokenizer_asset_failure_repair_and_subfolder(tmp_path, variant, trust):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     folder = tmp_path / "nested"
     _assets(folder)
     if variant == "115B":

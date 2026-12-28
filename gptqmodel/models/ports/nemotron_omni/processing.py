@@ -30,7 +30,7 @@ class NemotronOmniProcessor(NativeProcessor):
             kwargs.pop(name, None)
         config = config or NemotronOmniConfig.load(src, **kwargs)
         if tokenizer is None:
-            from ....utils.hf import load_tokenizer
+            from ....utils.loading import load_tokenizer
 
             tokenizer = load_tokenizer(
                 src, model_config=config, trust_remote_code=False, **kwargs

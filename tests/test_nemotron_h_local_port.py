@@ -204,7 +204,7 @@ def test_missing_mixer_parameters_are_initialized_from_the_config(tmp_path):
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path, monkeypatch, trust, bypass):
     from gptqmodel import GPTQModel
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)

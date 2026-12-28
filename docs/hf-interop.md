@@ -128,7 +128,7 @@ each retuned module.
 
 ## 4. Saved config `auto_map`
 
-`resolve_trust_remote_code` (`gptqmodel/utils/hf.py`) turns remote code off for
+`resolve_trust_remote_code` (`gptqmodel/utils/loading.py`) turns remote code off for
 model types owned by a package definition or the package's native config
 registry. For those types the writer does not copy `configuration_*.py` /
 `modeling_*.py` and removes the source `auto_map`, except that a package-owned

@@ -9,7 +9,7 @@ from tokenizers import decoders
 from gptqmodel.models.ports.phi4.processing_phi4 import Phi4MMProcessor
 from gptqmodel.models.ports.phi4.tokenization_phi4 import Phi4MMTokenizer
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import owned_serialized
 
 

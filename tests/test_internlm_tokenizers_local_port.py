@@ -22,7 +22,7 @@ from gptqmodel.models.ports.internlm.modeling_internlm import InternLMForCausalL
 from gptqmodel.models.ports.internlm.tokenization_internlm import InternLMTokenizer
 from gptqmodel.models.ports.internlm2 import InternLM2Config, InternLM2ForCausalLM
 from gptqmodel.models.ports.internlm2.tokenization_internlm2 import InternLM2Tokenizer
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from gptqmodel.utils.security import BYPASS_ENV
 
 

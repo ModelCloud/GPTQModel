@@ -12,7 +12,7 @@ NumPy is no longer a base dependency: it was removed from `requirements.txt`
 and is declared only by the `gguf` and `mlx` extras. (The `bitblas` extra is
 withdrawn for CUDA 13; see [support matrix](support-matrix.md#bitblas-availability).)
 The core quantization path never imports it, and the GGUF modules are loaded
-lazily so `gptqmodel.models.loader` / `gptqmodel.utils.hf` do not pull them in.
+lazily so `gptqmodel.models.loader` / `gptqmodel.utils.loading` do not pull them in.
 
 `import gptqmodel` no longer imports Transformers eagerly; Transformers is a
 test-only dependency (`requirements/test.txt`), not a runtime requirement. The
@@ -81,7 +81,7 @@ a match would hide a real divergence.
 | Old mechanism | Location (before) | Replacement |
 | --- | --- | --- |
 | `np.prod(shape)` for parameter counts | `utils/tensor.py` | `math.prod` |
-| `np.array(weights, copy=True, order="C")` | `utils/hf.py` | NumPy path kept, function-local and guarded; Torch fallback |
+| `np.array(weights, copy=True, order="C")` | `utils/loading.py` | NumPy path kept, function-local and guarded; Torch fallback |
 | `isinstance(path, np.ndarray)` | `utils/audio.py` | duck-typed `ndim` check |
 | `np.array` + reshape/ravel permutations | `qlinear/qqq.py`, `qlinear/marlin.py` | list comprehension into `torch.tensor` |
 | `numpy.uint32` pack/unpack, `np.argsort` | `utils/marlin.py` | int64 Torch words, final int32 narrow, `sorted` |

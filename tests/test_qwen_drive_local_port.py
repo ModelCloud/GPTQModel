@@ -24,7 +24,7 @@ from gptqmodel.models.ports.qwen_drive import QwenDriveConfig, QwenDriveForCondi
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.weight_loader import UnsafeCheckpointError
 from tests.port_assets import read_port_asset
 

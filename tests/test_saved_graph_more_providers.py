@@ -8,7 +8,7 @@ from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, proce
 
 from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
 from gptqmodel.models.ports.omniasr.tokenization_omniasr import TokenizersBackend as OmniASRTokenizer
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from gptqmodel_torch.tokenization import Tokenicer, saved_graph_encode
 from gptqmodel_torch.tokenization.legacy_bert import BertTokenizer
 from gptqmodel_torch.tokenization.owned_serialized import TokenizersBackend

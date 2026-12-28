@@ -18,7 +18,7 @@ from gptqmodel.models.ports.xverse.modeling_xverse import XverseRMSNorm
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import CalibrationConfig
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.weight_loader import UnsafeCheckpointError
 from tests.port_assets import DATA, has_port_asset, read_port_asset, read_port_json
 

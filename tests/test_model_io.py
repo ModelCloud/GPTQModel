@@ -97,7 +97,7 @@ def test_native_assets_round_trip(tmp_path):
 
 def test_definition_tokenizer_auth(tmp_path):
     from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import Qwen2AudioConfig
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
     tokenizer = build_wordlevel_tokenizer()

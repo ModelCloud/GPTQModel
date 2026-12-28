@@ -6,7 +6,7 @@ import json
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 
 from gptqmodel.models.ports.minicpmv.configuration_minicpm import MiniCPMVConfig
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization import saved_graph_encode
 
 

@@ -68,7 +68,7 @@ class UdopProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, **kwargs):
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
 
         apply_ocr = kwargs.pop("apply_ocr", None)
         if config is None:

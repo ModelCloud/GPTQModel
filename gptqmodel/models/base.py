@@ -127,7 +127,10 @@ from ..utils.calibration import (
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
 from ..utils.fd_limit import ensure_nofile_limit
-from ..utils.hf import (
+from ..utils.host import module_to_cpu
+from ..utils.importer import _dynamic_bits_supported, select_quant_linear
+from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
+from ..utils.loading import (
     CheckpointSelection,
     autofix_model_config,
     get_config_selection_kwargs,
@@ -136,9 +139,6 @@ from ..utils.hf import (
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
 )
-from ..utils.host import module_to_cpu
-from ..utils.importer import _dynamic_bits_supported, select_quant_linear
-from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.logger import QuantizationRegionTimer, format_quantize_summary, setup_logger
 from ..utils.looper_helpers import (
     LAYER_TYPE_REPLAY_KWARGS_KEY as _LAYER_TYPE_REPLAY_KWARGS_KEY,
@@ -3507,7 +3507,7 @@ class BaseQModel(nn.Module):
 
         target = config.device or getattr(self.model, "device", None) or "cpu"
         # Package-owned checkpoints load through their definition's loader.
-        from ..utils.hf import load_model_config, resolve_trust_remote_code
+        from ..utils.loading import load_model_config, resolve_trust_remote_code
 
         _reject_unsupported_config_loader(
             reference, api_name="Loading a reference checkpoint"

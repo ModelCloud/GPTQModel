@@ -8,7 +8,7 @@ from copy import deepcopy
 import pytest
 
 from gptqmodel.models.ports.seq_decoders import BlenderbotSmallConfig
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization.legacy_bpe import EndOfWordBPE
 
 

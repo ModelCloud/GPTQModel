@@ -132,7 +132,7 @@ def test_checkpoint_logits_and_cached_generation(model_type, prefix, specific):
 def test_regular_mistral_keeps_its_registered_loader(schedule, tmp_path):
     from gptqmodel.models.auto import MODEL_MAP
     from gptqmodel.models.local import local_model_loader_for_config
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     config = AutoConfig.for_model("mistral", num_hidden_layers=2)
     if schedule is not None:

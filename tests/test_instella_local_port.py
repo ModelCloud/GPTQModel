@@ -250,7 +250,7 @@ def test_gradient_checkpointing_gradients_bit_identical(implementation):
 
 
 def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path):
-    from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+    from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
     model = tiny_model()
     model.save(tmp_path)
