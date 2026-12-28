@@ -94,8 +94,6 @@ def test_fp8_extreme_scale_fallback_is_finite(device, dtype, semantics, method, 
 def test_fp8_extreme_scale_fallback_bias_cancellation(device, semantics, requires_grad):
     if device == "cuda" and not torch.cuda.is_bf16_supported():
         pytest.skip("BF16 arithmetic unavailable on this device")
-    if device == "cuda" and not requires_grad:
-        pytest.skip("CUDA non-grad BF16 path uses the lean epilogue")
     scale = 2.0**123 if semantics == "multiplier" else 2.0**(-123)
     module = TorchFP8Linear(
         bits=8,
@@ -111,7 +109,7 @@ def test_fp8_extreme_scale_fallback_bias_cancellation(device, semantics, require
         register_buffers=False,
     )
     weight = torch.zeros((64, 64), dtype=torch.float32)
-    weight[:, 0] = 16.0
+    weight[:, 0] = 32.0
     module.register_buffer("weight", weight.to(torch.float8_e4m3fn))
     module.register_buffer("weight_scale_inv", torch.full((64,), scale, dtype=torch.float32))
     module.register_buffer("bias", torch.full((64,), -(2.0**127), dtype=torch.float32))
@@ -120,7 +118,7 @@ def test_fp8_extreme_scale_fallback_bias_cancellation(device, semantics, require
 
     x = torch.zeros((1, 64), dtype=torch.bfloat16, device=device, requires_grad=requires_grad)
     with torch.no_grad():
-        x[0, 0] = 2.0
+        x[0, 0] = 1.0
     ctx = torch.enable_grad() if requires_grad else torch.inference_mode()
     with ctx:
         out = module(x)
@@ -129,6 +127,70 @@ def test_fp8_extreme_scale_fallback_bias_cancellation(device, semantics, require
     assert out.dtype == torch.bfloat16
     assert torch.isfinite(out).all()
     assert torch.equal(out, expected)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_fp8_extreme_scale_backward_does_not_save_expanded_weight(device):
+    module = _build_module(
+        device=device, method="row", semantics="inverse", code_value=32.0,
+        scale_value=2.0**(-124),
+    )
+    x = torch.full((1, 64), 2.0**(-26), dtype=torch.float32, device=device, requires_grad=True)
+    saved = []
+
+    def pack(tensor):
+        saved.append((tensor.numel(), tensor.element_size()))
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda tensor: tensor):
+        out = module(x)
+
+    assert all(numel < module.weight.numel() or size == 1 for numel, size in saved)
+    torch.testing.assert_close(out, torch.full_like(out, 2.0**109), rtol=0, atol=0)
+    (out * 2.0**(-109)).sum().backward()
+    torch.testing.assert_close(x.grad, torch.full_like(x, 2.0**26), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_fp8_extreme_inverse_scale_with_cold_fullgraph_compile(device):
+    module = _build_module(
+        device=device, method="row", semantics="inverse", code_value=32.0,
+        scale_value=2.0**(-124),
+    )
+    with torch.no_grad():
+        module.weight_scale_inv[-1] = 0
+    module.clear_weight_cache()
+    x = torch.zeros((1, 64), device=device)
+    x[0, 0] = 2.0**(-20)
+
+    compiled = torch.compile(module, fullgraph=True, backend="eager")
+    out = compiled(x)
+
+    torch.testing.assert_close(out[:, :-1], torch.full_like(out[:, :-1], 2.0**109), rtol=0, atol=0)
+    assert torch.isnan(out[:, -1]).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")
+def test_fp8_extreme_inverse_scale_replays_cold_cuda_graph():
+    module = _build_module(
+        device="cuda", method="row", semantics="inverse", code_value=32.0,
+        scale_value=2.0**(-124),
+    )
+    x = torch.zeros((1, 64), device="cuda")
+    x[0, 0] = 2.0**(-20)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream), torch.inference_mode():
+        module(x)
+        module.clear_weight_cache()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            out = module(x)
+    torch.cuda.current_stream().wait_stream(stream)
+
+    x[0, 0] = 2.0**(-21)
+    graph.replay()
+    torch.testing.assert_close(out, torch.full_like(out, 2.0**108), rtol=0, atol=0)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")
@@ -160,7 +222,7 @@ def test_fp8_in_fp32_range_fallback_keeps_dequantize_weight(monkeypatch):
     monkeypatch.setattr(module, "dequantize_weight", tracked)
     monkeypatch.setattr(
         module,
-        "_forward_unscaled_wide_matmul",
+        "_forward_wide_decode_matmul",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("unexpected wide path")),
     )
     x = torch.tensor([[1.0, -1.0]], device="cuda", dtype=torch.float16)

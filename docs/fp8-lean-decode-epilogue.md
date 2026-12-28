@@ -62,7 +62,8 @@ The FP32 output is required because the codes carry the inverse scale: the
 unscaled product can exceed the activation dtype's finite range even when the
 decoded weight is in range. The BF16 row/tensor GEMM sees only FP8 codes, so
 the scaled output can remain finite even when an individual decoded weight
-exceeds the FP32 range.
+exceeds the FP32 range. For BF16 with bias, the epilogue applies the scale
+and bias in FP64 so a finite bias can cancel an FP32 overflow.
 
 Block scales vary per `(block_row, block_col)` and cannot be factored out of
 the reduction. Those cast the exact codes to the activation dtype and divide
@@ -93,7 +94,7 @@ flowchart TD
 | Row/tensor operand | `codes.t()` view, `:915` |
 | Row/tensor scale | FP32 output epilogue, `:920-931` |
 | Block scale | in-place FP32-opmath divide, `:899-908` |
-| Reference path | `dequantize_weight` + `matmul_fp32_reduce`, unchanged |
+| Reference path | `dequantize_weight` + `matmul_fp32_reduce`, or FP64 decode for extreme row/tensor scales in the Torch fallback |
 
 ## Failure and ambiguity contract
 
@@ -112,6 +113,27 @@ The lean gate is evaluated per call from host-visible state only, so a module
 that moves, reloads or changes its payload re-evaluates it. The range and
 zero-scale facts are derived from the packed scale and cached until the payload
 changes (`_invalidate_compiled`).
+
+## Row and tensor scales beyond the FP32 decode range
+
+| Torch fallback | Before | After |
+| --- | --- | --- |
+| FP32 range established | FP32 decode, reduction and bias | FP32 decode, reduction and bias |
+| Row/tensor weight bound exceeds FP32 or is unavailable during trace/capture | FP32 decode can overflow before the dot product | FP64 weight decode, reduction and bias in `_forward_wide_decode_matmul` |
+
+The FP64 path applies the scale to each code before the dot product, which
+preserves IEEE division behavior for zero inverse scales, including when other
+rows in the same payload need the extra range. It adds the checkpoint bias
+before casting to the input dtype. It serves any batch size reaching the Torch
+fallback with row or tensor E4M3/E5M2 weights and an unknown or out-of-range
+bound. Devices without FP64 execute this fallback on CPU and return the result
+to the input device.
+
+The temporary decoded operand uses eight bytes per weight element, plus the
+FP32 cast during conversion. For a differentiable forward, activation
+checkpointing keeps the packed operands for recomputation during backward.
+The fallback uses Torch reductions with backend-dependent floating-point
+rounding. It reads no scale values on the host during CUDA/ROCm graph capture.
 
 ## Storage contract
 
