@@ -831,6 +831,101 @@ activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
 [Tests](../tests/kernels/test_tritonv2_dense_peak_memory.py) and
 [AWQ tests](../tests/kernels/test_awq_triton_bias_inplace_memory.py).
 
+## BitBLAS repack and forward staging
+
+BitBLAS consumes its own packed layout, so GPTQ and AWQ checkpoints are
+repacked before inference.  The old repacker materialized a full unpacked
+weight, ran a CPU NumPy compressor, and returned a packed copy to the device;
+`forward` also cast strided activations twice and allocated a second output
+tensor for bias.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full transient unpack and CPU round-trip"]
+        A["GPTQ / AWQ packed qweight"] --> B["unpack_gptq_qweight / unpack_awq<br/>full INT8 or INT64 codes"]
+        B --> C["remap or reverse AWQ order<br/>second full tensor"]
+        C --> D["to_cpu + general_compress<br/>CPU NumPy bytes"]
+        D --> E["BitBLAS qweight buffer"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: device-native packing with bounded scratch"]
+        G["GPTQ INT32 words"] --> P["_gptq_qweight_to_bitblas<br/>transpose and sign-bit XOR"]
+        W["AWQ INT4 words"] --> A["_pack_awq_weight_direct<br/>row-pair chunks"]
+        Z["GPTQ / AWQ zero-point words"] --> U["unpack_gptq_qzeros / _unpack_columnwise<br/>bounded INT32 chunk"]
+        P --> L["_load_bitblas_quant_state<br/>packed qweight buffer"]
+        A --> L
+        U --> C["_pack_bitblas_codes<br/>1 MiB row chunks"]
+        C --> Q["qzeros buffer"]
+    end
+```
+
+The direct GPTQ path views transposed INT32 words as BitBLAS bytes and flips
+the sign bit in place only for the symmetric remap; the AWQ path pairs input
+rows in chunks and writes natural-order output lanes directly.  Zero-point
+unpacking runs whole group rows in bounded chunks, then the shared packer
+emits the BitBLAS byte layout on the source device.  A non-`None`
+`bitblas_matmul.weight_transform` still takes the legacy unpack and transform
+fallback.
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: duplicated forward staging"]
+        X0["x: bf16 strided"] --> X1["x.to(TORCH_DTYPE)<br/>module dtype cast"]
+        X1 --> X2["reshape and cast to fp16"]
+        X2 --> X3["BitBLAS matmul output"]
+        X3 --> X4["out + bias<br/>second output allocation"]
+        X4 --> X5["cast to input dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: one staging cast and in-place bias"]
+        Y0["x: bf16 strided"] --> Y1{"adapter present?"}
+        Y1 -- "yes" --> Y2["x.to(TORCH_DTYPE)"]
+        Y1 -- "no" --> Y3["keep activation dtype"]
+        Y2 --> Y4["reshape and contiguous cast to compute dtype"]
+        Y3 --> Y4
+        Y4 --> Y5["BitBLAS matmul output"]
+        Y5 --> Y6["out_2d.add_(bias)<br/>in-place epilogue"]
+        Y6 --> Y7["view and optional input-dtype cast"]
+    end
+```
+
+Adapters still receive `x` in `TORCH_DTYPE` and `out` before the final
+input-dtype cast.  Without an adapter, a bf16 module can consume an fp16
+activation directly instead of rounding through bf16 first; the returned dtype
+still equals the input dtype.  The operand remains contiguous before the
+`data_ptr()` handoff, as required by
+[kernel input contiguity](kernel-input-contiguity.md#1-activation-packing-before-a-packed-row-kernel).
+
+Measured on an RTX 4090 (SM89, torch 2.15.0+cu132) with
+`torch.cuda.max_memory_allocated` delta and 2 warmups / 5 timed calls.  The
+forward rows use an identity Torch matmul stand-in to isolate module staging
+from the BitBLAS library, which cannot load on this CUDA 13 host.
+
+| Path | Before peak | After peak | Before min / median | After min / median |
+| --- | --- | --- | --- | --- |
+| GPTQ repack 4096x4096, 4-bit g128 fp16 | 40.00 MiB | 8.88 MiB | 320.241 / 359.076 ms | 0.141 / 0.164 ms |
+| AWQ repack 4096x4096, 4-bit g128 fp16 | 273.00 MiB | 10.00 MiB | 227.030 / 254.972 ms | 2.225 / 2.243 ms |
+| Forward bf16 strided 2048x4096 to 4096 | 48.00 MiB | 32.00 MiB | 0.060 / 0.063 ms | 0.055 / 0.059 ms |
+| Forward fp16 contiguous 2048x4096 to 4096 | 16.00 MiB | 16.00 MiB | 0.020 / 0.024 ms | 0.020 / 0.025 ms |
+
+The same peak deltas were measured on an RTX 5090 (40 -> 8.88, 273 -> 10.00,
+48 -> 32.00 MiB).
+
+The repacked qweight, scales, and qzeros are the only retained tensors; the
+transposed weight copy becomes the final packed buffer and no unpacked weight
+survives `repack_from_gptq` or `repack_from_awq`.  Byte parity against an
+independent NumPy/Torch oracle covers bits 2, 4, and 8, symmetric remap,
+AWQ direct packing, fallback `weight_transform`, and forward dtype/bias/adapter
+behavior.  The BitBLAS operator itself was not executed on this host; the
+measurement and regression validate repository staging code only.
+[Tests](../tests/test_bitblas_repack_memory.py)
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -848,6 +943,11 @@ activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
 - A GGUF CUDA layer has one device copy of its packed weight.  Once uploaded
   from a same-device `qweight`, the ggml buffer is `qweight`'s storage and is
   freed only when no kernel, plan, or Torch tensor references it.
+- BitBLAS repacking retains only the packed qweight, qzeros, scales and bias
+  buffers.  Full unpacked GPTQ/AWQ code tensors are transient and never cached
+  on the module.
+- BitBLAS forward staging casts and bias additions are local to the call; the
+  adapter path still receives `x` in the module dtype.
 - An EXL3 quantization stream is process-wide per device. The tile scratch is
   keyed by that stream, so one device never holds more than one scratch pair.
 - A caller-stream tensor that EXL3 quantization reads on its own stream is
