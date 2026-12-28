@@ -14,7 +14,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
 from ..model_entry import TypedModelBase
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
-from ..runtime import DynamicCache, GenerationMixin, deprecate_kwarg, logging
+from ..runtime import DynamicCache, GenerationMixin, logging
 from ..runtime import initialization as init
 from .configuration import ZDTaichu5_0_Config
 
@@ -98,10 +98,10 @@ class ZDTaichu5_0_ForConditionalGeneration(TypedModelBase, GenerationMixin):
         features = features.flatten(1, 2).to(self.mlp1[1].weight.dtype)
         return self.mlp1(features)
 
-    def _positions(self, input_ids, inputs_embeds, attention_mask, past_key_values,
+    def _positions(self, input_ids, inputs_embeds, attention_mask, cache,
                    mm_token_type_ids, image_grid_thw, video_grid_thw, rope_deltas):
         batch, length = inputs_embeds.shape[:2]
-        past = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past = cache.get_seq_length() if cache is not None else 0
         if attention_mask is None:
             text = torch.arange(past, past + length, device=inputs_embeds.device).expand(batch, -1)
         else:
@@ -114,13 +114,12 @@ class ZDTaichu5_0_ForConditionalGeneration(TypedModelBase, GenerationMixin):
             )
             return torch.cat([text.unsqueeze(0), vision]), rope_deltas
         if past and rope_deltas is None:
-            rope_deltas = getattr(past_key_values, _CACHE_DELTA, None)
+            rope_deltas = getattr(cache, _CACHE_DELTA, None)
         if rope_deltas is not None and past:
             vision = text.unsqueeze(0) + rope_deltas.view(1, batch, 1)
             return torch.cat([text.unsqueeze(0), vision.expand(3, -1, -1)]), rope_deltas
         return torch.cat([text.unsqueeze(0), text.unsqueeze(0).expand(3, -1, -1)]), rope_deltas
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, pixel_values=None, pixel_values_videos=None,
         num_patches=None, image_flags=None, image_grid_thw=None, video_grid_thw=None,
@@ -161,7 +160,7 @@ class ZDTaichu5_0_ForConditionalGeneration(TypedModelBase, GenerationMixin):
             setattr(cache, _CACHE_DELTA, rope_deltas)
         return self.language_model(
             input_ids=None, inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-            position_ids=position_ids.contiguous(), past_key_values=cache,
+            position_ids=position_ids.contiguous(), cache=cache,
             labels=labels, use_cache=use_cache, **kwargs,
         )
 
