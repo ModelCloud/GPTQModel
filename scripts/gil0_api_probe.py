@@ -1496,6 +1496,32 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
                     raise AssertionError("concurrent affine fit changed codes or rounded outputs")
         return True
 
+    vqround_thread = threading.local()
+    vqround_lock = threading.Lock()
+    vqround_next_device = [0]
+
+    def vqround_codebook() -> bool:
+        from gptqmodel.quantization.vqround import vector_quantize_rounding
+
+        with vqround_lock:
+            if not hasattr(vqround_thread, "device"):
+                vqround_thread.device = vqround_next_device[0] % 2
+                vqround_next_device[0] += 1
+        torch.cuda.set_device(vqround_thread.device)
+        if not hasattr(vqround_thread, "stream"):
+            vqround_thread.stream = torch.cuda.Stream()
+        with torch.cuda.stream(vqround_thread.stream):
+            residual = torch.tensor([[0.25, 0.75, 0.5, 0.5, 0.75, 0.25]], device="cuda")
+            encoded = vector_quantize_rounding(
+                residual, vector_dim=2, codebook_size=2, kmeans_iters=3, chunk_elements=4,
+            )
+            if encoded.labels.tolist() != [0, 0, 1]:
+                raise AssertionError("concurrent VQRound changed the centroid assignment")
+            values = [math.log((value + 0.1) / (1.1 - value)) for value in (0.25, 0.75)]
+            expected = torch.tensor([[values[0] / 2, values[1] / 2], values[::-1]], device="cuda")
+            torch.testing.assert_close(encoded.centers, expected, atol=1e-7, rtol=1e-6)
+        return True
+
     vptq_segment_thread = threading.local()
     vptq_segment_lock = threading.Lock()
     vptq_segment_next_device = [0]
@@ -1927,6 +1953,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "GPTQ FP16 scale storage guard": gptq_scale_storage_guard,
         "GPTQ weight scale floor": gptq_weight_scale_floor,
         "Paro affine fit": paro_affine_fit,
+        "VQRound vector codebook": vqround_codebook,
         "VPTQ deterministic segment sum": vptq_segment_sum,
         "gptqmodel_nfx.nf12.prefill_gate": nf12_prefill_gate,
         "torch.cuda.current_stream": lambda: str(torch.cuda.current_stream()),
@@ -2065,6 +2092,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "GPTQ FP16 scale storage guard",
                 "GPTQ weight scale floor",
                 "Paro affine fit",
+                "VQRound vector codebook",
                 "VPTQ deterministic segment sum",
                 "Native CUDA/HIP QR",
                 "Tensor.record_stream",
@@ -2107,6 +2135,7 @@ def run_child(name: str) -> int:
         "QuantEase coordinate sweep",
         "Native GPU eigh",
         "CUDA/HIP Cholesky inverse out",
+        "VQRound vector codebook",
         "VPTQ deterministic segment sum",
         "CUDA/HIP FP64 triangular solve",
         "Native CUDA/HIP LU",

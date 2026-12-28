@@ -1,0 +1,11 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+Independent GPT-QModel implementation of original IDEFICS image-to-text.
+It reuses GPT-QModel's CLIP vision encoder and Llama decoder primitives.
+Flamingo describes the Perceiver resampler and gated cross-attention.
+
+Architecture: https://arxiv.org/abs/2204.14198
+IDEFICS release: https://huggingface.co/HuggingFaceM4/idefics-9b-instruct/tree/7065afb8a5bb03015700b315f6751dc3dd4e16eb
+Validation oracle: Transformers 5.26.0 at 29794f6f32e02c53c7ef47e0435fe51e5dd569cb.
+Reference paths: src/transformers/models/idefics/{configuration_idefics,modeling_idefics,vision,perceiver,processing_idefics,image_processing_idefics}.py
