@@ -11,7 +11,7 @@ from .checkpoint import rename_checkpoint_keys
 from .laguna_attention import LagunaAttention, LagunaLinear, LagunaRotary
 from .llama import _MLP, _Layer, _positive_float, _positive_int, _StandaloneDecoder
 from .mixtral import apply_experts, normalize_expert_index
-from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, softcap_logits
+from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, laguna_route
 
 
 class _LagunaExperts(nn.Module):
@@ -30,14 +30,10 @@ class _LagunaExperts(nn.Module):
         self.shared_experts = _MLP(dict(config, intermediate_size=shared_width), group) if shared_width else None
 
     def route(self, tokens):
-        logits = softcap_logits(self.router(tokens).float(), self.softcap or None)
-        scores = logits.sigmoid()
-        ranking = scores + self.router.e_score_correction_bias
-        experts = ranking.argsort(dim=-1, descending=True, stable=True)[..., :self.top_k]
-        weights = scores.gather(-1, experts)
-        if self.normalize:
-            weights = weights / weights.sum(dim=-1, keepdim=True)
-        return weights.to(tokens.dtype), experts
+        _, weights, experts = laguna_route(
+            self.router(tokens), self.router.e_score_correction_bias, self.top_k, self.softcap, self.normalize
+        )
+        return weights, experts
 
     def forward(self, hidden):
         tokens = hidden.flatten(0, 1)
