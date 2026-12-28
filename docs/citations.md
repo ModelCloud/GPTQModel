@@ -18,6 +18,7 @@
 * **LLVQ** by Tycho F. A. van der Ouderaa, Mart van Baalen, Paul Whatmough and Markus Nagel introduced shape–gain quantization over Leech lattice shells for LLM weights. GPT-QModel uses native shell indexing and an approximate angular search. [Paper](https://arxiv.org/abs/2603.11021) · [LLVQ guide](llvq.md)
 * **Tetra** by Pier-Jean Malandrino (Scub) introduced the 24-weight, 48-bit Leech-lattice codebook built from three Golay octads and a 64-state trellis, with a shared rank table and two gain levels. GPT-QModel implements the codec, rotation and GPTQ-style block pass clean-room from the paper in `gptqmodel/quantization/tetra_codec.py` and `gptqmodel/quantization/tetra.py`; no code was copied from the reference implementation. [Paper](https://arxiv.org/abs/2609.35465) · [Tetra guide](tetra.md)
 * **FITQ** (Fewest-Instruction Trellis Quantization) by Morrowmake defines the weight format, its seven integer-only trellis code types and the normative decoder ([specification](https://github.com/Morrowmake/fitq), CC BY 4.0; reference decoder Apache-2.0). GPT-QModel implements the decoder from `FORMAT.md` and its own encoder, since the format's converter is unpublished.
+* **CDQuant** by Pranav Ajit Nair and Arun Sai Suggala introduced greedy coordinate descent for low-bit LLM weight quantization. GPT-QModel independently implements the method from the published research. [Paper](https://arxiv.org/abs/2406.17542) · [GPT-QModel guide](cdquant.md)
 * **FTQ** (Flexible Trellis Quantization) by Feiteng Li defines the fractional-rate split trellis and FTQ v1 interchange format. GPT-QModel implements its own encoder and decoder from the published format. [Project](https://github.com/lifeiteng/FTQ) · [Author citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) · [FTQ guide](ftq.md)
 * MACaQ: Huawei CSL, main-authors Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-Min Chang, Jiawei Zhuang, and Lukas Cavigelli. [Official implementation](https://github.com/huawei-csl/MACaQ), [Paper](https://arxiv.org/abs/2611.10649)
 * **SINQ** by Lorenz K. Muller, Philippe Bich, Jiawei Zhuang, Ahmet Celik, Luca Benfenati, and Lukas Cavigelli introduced the Sinkhorn-normalized calibration-free weight quantization used by GPT-QModel's `gptqmodel/quantization/sinq.py`. The implementation is clean-room from the paper; no code was copied from the authors' Apache-2.0 reference repository. The optional NF4 codebook is the NormalFloat4 table from **QLoRA** (Dettmers et al., [arXiv:2305.14314](https://arxiv.org/abs/2305.14314)); the optional NF3 codebook is the 3-bit asymmetric floating-point table from **AFPQ** (Guo et al., [arXiv:2311.01792](https://arxiv.org/abs/2311.01792)). [Paper](https://arxiv.org/abs/2509.22944) · [Reference implementation](https://github.com/huawei-csl/SINQ) · [SINQ guide](sinq.md)
@@ -27,6 +28,8 @@
 * Norm Tweaking: Liang Li, Qingyuan Li, Bo Zhang, and Xiangxiang Chu, [paper](https://arxiv.org/abs/2309.02784)
 * FOEM: Zheng, Xingyu and Qin, Haotong and Li, Yuye and Chu, Haoran and Wang, Jiakai and Guo, Jinyang and Magno, Michele and Liu, Xianglong [Paper](https://ojs.aaai.org/index.php/AAAI/article/view/40123)
 * **JointQ** by Keiji Kimura and Yuma Ichikawa (Fujitsu Limited) introduced the coupled group-scale and integer refinement used by GPT-QModel's `gptqmodel/quantization/jointq.py`. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed OneComp library. [Paper](https://arxiv.org/abs/2611.20384) · [Reference implementation](https://github.com/FujitsuResearch/OneCompression) · [JointQ guide](jointq.md)
+* **QuantEase** by Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder introduced cyclic coordinate descent for layer-wise weight quantization. GPT-QModel independently implements the plain solver in `gptqmodel/quantization/quantease.py` and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.01885v2) · [Reference implementation](https://github.com/linkedin/QuantEase) · [QuantEase guide](quantease.md)
+* **TSGO** by Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, and Yongkweon Jeon introduced the two-stage grid optimization used by GPT-QModel's `gptqmodel/quantization/tsgo.py`. The implementation is clean-room from the paper; no official or third-party code was copied. [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) · [TSGO guide](tsgo.md)
 * **QEP** by Yamato Arai and Yuma Ichikawa (NeurIPS 2025) introduced layer-wise quantization error propagation. [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/qep/)
 * **LPCD** by Yuma Ichikawa, Yudai Fujimoto, and Akira Sakai introduced relaxed submodule optimization followed by layer-wise quantization. [Paper](https://arxiv.org/abs/2512.01546) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/lpcd/)
 * **MDBF** by Yuma Ichikawa, Yoshihiko Fujisawa, Yudai Fujimoto, Akira Sakai, and Katsuki Fujisawa introduced multi-envelope double-binary factors. GPT-QModel independently implements these three methods from the published research. [Paper](https://arxiv.org/abs/2512.24545) · [GPT-QModel guide](onecompression-ptq.md)
@@ -50,6 +53,15 @@
   howpublished = {\url{https://github.com/modelcloud/gptqmodel}},
   note = {Contact: qubitium@modelcloud.ai},
   year = {2024},
+}
+
+# CDQuant
+@inproceedings{nair2024cdquant,
+  title={{CDQuant}: Greedy Coordinate Descent for Accurate {LLM} Quantization},
+  author={Nair, Pranav Ajit and Suggala, Arun Sai},
+  booktitle={NeurIPS 2024 Workshops: Compression},
+  year={2024},
+  url={https://arxiv.org/abs/2406.17542}
 }
 
 # FTQ
@@ -201,6 +213,16 @@
   year={2026}
 }
 
+# QuantEase
+@misc{behdin2023quantease,
+  title={{QuantEase}: Optimization-based Quantization for Language Models},
+  author={Behdin, Kayhan and Acharya, Ayan and Gupta, Aman and Song, Qingquan and Zhu, Siyu and Keerthi, Sathiya and Mazumder, Rahul},
+  year={2023},
+  eprint={2309.01885},
+  archivePrefix={arXiv},
+  url={https://arxiv.org/abs/2309.01885v2}
+}
+
 # QEP
 @inproceedings{arai2025qep,
   title={Quantization Error Propagation: Revisiting Layer-Wise Post-Training Quantization},
@@ -236,6 +258,22 @@
   author={Kimura, Keiji and Ichikawa, Yuma},
   journal={arXiv preprint arXiv:2611.20384},
   year={2026}
+}
+
+# TSGO
+@inproceedings{kim2026tsgo,
+  title={Two-Stage Grid Optimization for Group-wise Quantization of {LLMs}},
+  author={Kim, Junhan and Lee, Gukryeol and Son, Seungwoo and Kim, Jeewook and Jeon, Yongkweon},
+  booktitle={ICASSP 2026 - 2026 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)},
+  pages={19352--19356},
+  year={2026},
+  publisher={IEEE},
+  doi={10.1109/ICASSP55912.2026.11464464},
+  eprint={2602.02126},
+  archivePrefix={arXiv},
+  url={https://doi.org/10.1109/ICASSP55912.2026.11464464}
+}
+
 # MoEQuant
 @InProceedings{pmlr-v267-chen25aa,
   title     = {{M}o{EQ}uant: Enhancing Quantization for Mixture-of-Experts Large Language Models via Expert-Balanced Sampling and Affinity Guidance},

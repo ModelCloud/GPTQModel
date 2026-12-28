@@ -335,6 +335,34 @@ def fitq_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def cdquant_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the CDQuant affine group-grid module."""
+
+    from ...quantization.cdquant_codec import (
+        cdquant_group_count,
+        cdquant_packed_bytes,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    group_size = module_config.get("group_size")
+    group_size = -1 if group_size is None else int(group_size)
+    groups = cdquant_group_count(in_features, group_size)
+    rules = {
+        "cdquant_codes": TensorRule.fixed(
+            (out_features, cdquant_packed_bytes(in_features, bits)),
+            (torch.uint8,),
+        ),
+        "cdquant_scales": TensorRule.fixed((out_features, groups), (torch.float16,)),
+        "cdquant_offsets": TensorRule.fixed((out_features, groups), (torch.float16,)),
+    }
+    if module_config.get("bias"):
+        # CDQuant adds the canonical bias once in the FP32 epilogue.
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
@@ -453,6 +481,7 @@ __all__ = [
     "DimensionRule",
     "TensorRule",
     "awq_gemm_tensor_rules",
+    "cdquant_tensor_rules",
     "cptc_tensor_rules",
     "fitq_tensor_rules",
     "gptq_tensor_rules",

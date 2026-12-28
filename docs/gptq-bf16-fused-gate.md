@@ -32,11 +32,11 @@ once instead of twice and no full-matrix cast is needed. A decode that does not
 fit keeps the range-safe wide dtype and the existing `linear_wide_bias`
 epilogue.
 
-## Shipped flow
+## Eager flow with streaming disabled
 
 ```mermaid
 flowchart TD
-    A["TorchLinear._forward_eager(x)"] --> B{"_can_use_rocm_gemv(x)"}
+    A["TorchLinear._forward_dispatch(x)"] --> B{"_can_use_rocm_gemv(x)"}
     B -- "yes" --> F["gptq_gemv<br/>scales widened to FP32"]
     B -- "no" --> C{"_can_use_rocm_gemm(x)"}
     C -- "yes" --> G["gptq_gemm<br/>scales widened to FP32"]
@@ -50,10 +50,10 @@ flowchart TD
     K --> M
 ```
 
-`TritonV2Linear.forward` reaches the same gate: it asks
-`_can_use_rocm_gemv`/`_can_use_rocm_gemm` and delegates to
-`TorchLinear._forward_eager` when either accepts, so the mixed pair is fused for
-that backend too (`tritonv2.py:171-174`).
+`TritonV2Linear.forward` uses the same gates through
+`TorchLinear._try_forward_fused`, so eligible mixed pairs use fusion on that
+backend as well. With streaming enabled, TorchLinear also checks the
+[streaming workspace budget](triton-dispatch.md#streaming-dispatch-precedence).
 
 ## Gate detail and failure paths
 

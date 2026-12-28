@@ -52,6 +52,9 @@ def _gptq(dtype, streaming, *, fused=False):
     module._init_wf_unsqueeze_buffers()
     module = module.eval().to(device="cuda", dtype=dtype)
     if streaming:
+        # Keep this fixture on the streaming path; the fused kernels normally
+        # win dispatch for this shape.
+        module._triton_dequant_enabled = False
         module.enable_streaming(True, tile_cols=64)
     return module, 41.25, 50, -1000
 

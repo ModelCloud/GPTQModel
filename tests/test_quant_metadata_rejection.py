@@ -142,8 +142,8 @@ def test_modelopt_runtime_reports_the_kv_cache_kind():
 # Checkpoint method names that route ``GPTQModel.load`` to the quantized loader.
 # Spelled out independently of ``auto._LOADABLE_QUANT_METHODS``.
 _LOADABLE_METHOD_NAMES = (
-    "gptq", "admmq", "gguf", "fp8", "bitsandbytes", "awq", "paro", "qqq",
-    "vptq", "fitq", "macaq", "nf12", "cptc", "exl3", "tt-blockfloat",
+    "gptq", "admmq", "quantease", "tsgo", "gguf", "fp8", "bitsandbytes", "awq", "paro", "qqq",
+    "vptq", "fitq", "cdquant", "macaq", "nf12", "cptc", "exl3", "tt-blockfloat",
 )
 
 

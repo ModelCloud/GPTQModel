@@ -319,6 +319,7 @@ _DEFAULT_PACK_BACKEND_CASES = [
     (lambda d: qconfig.GPTQConfig(device=d), "cuda:0", False, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.GPTQConfig(gptaq={}, device=d), DEVICE.ROCM, True, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.ADMMQConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.QuantEaseConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.RTNConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
 ]
 
