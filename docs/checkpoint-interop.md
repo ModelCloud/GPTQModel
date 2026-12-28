@@ -874,7 +874,7 @@ flowchart TD
 
 | Stage | Pre-fix behaviour | Evidence |
 | --- | --- | --- |
-| Converter build | inferred map, no knowledge of the shell's own names | `gptqmodel/models/loader.py:173` (pre-fix body returned `convert_hf_checkpoint_key` directly) |
+| Converter build | inferred map, no knowledge of the shell's own names | `gptqmodel/models/loader.py:173` (pre-fix body returned `convert_checkpoint_key` directly) |
 | Key application | first matching rename, applied to runtime keys too | `gptqmodel/utils/structure.py:2211` |
 | Missing-key check | converted the checkpoint key set the same way, then compared with `named_parameters` | `gptqmodel/utils/model.py:3186` |
 | Observable result | `model.norm.weight` -> `model.kv_norm.weight`, final norm reported missing | `gptqmodel/utils/model.py:3234` |

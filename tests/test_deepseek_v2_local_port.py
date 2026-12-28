@@ -840,7 +840,7 @@ def test_public_quantization_shell_materializes_exact_checkpoint_weights(tmp_pat
         dtype=torch.float32,
     )
     assert wrapped.checkpoint_source is not None
-    assert DeepSeekV2QModel.resolve_hf_conversion_map_reversed(wrapped.model) is not None
+    assert DeepSeekV2QModel.resolve_checkpoint_map(wrapped.model) is not None
     wrapped.shell_module_materialize(wrapped.model, torch.device("cpu"), module_path="")
     _convert_model_with_defuser(DeepSeekV2QModel, original, cleanup_original=True)
     assert set(wrapped.model.state_dict()) == set(original.state_dict())

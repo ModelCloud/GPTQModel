@@ -255,7 +255,7 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
         explicit = None
 
     try:
-        mapping = cls.resolve_hf_conversion_map_reversed(target_model=model)
+        mapping = cls.resolve_checkpoint_map(target_model=model)
     except Exception:
         log.debug("Loader: could not infer an HF checkpoint conversion map", exc_info=True)
         mapping = None
@@ -291,7 +291,7 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
             return explicit(name)
         if mapping is None:
             return name
-        return CheckpointTranslator.convert_hf_checkpoint_key(name, mapping, to_runtime=to_runtime)
+        return CheckpointTranslator.convert_checkpoint_key(name, mapping, to_runtime=to_runtime)
 
     def canonical(name: str) -> str:
         return canonicalize_moe_router(
@@ -3700,8 +3700,8 @@ def ModelLoader(cls):
                     config=config if mimo_source else model.config,
                     dtype=dtype,
                     module_tree=copy.deepcopy(getattr(cls, "module_tree", None)),
-                    hf_conversion_map_reversed=copy.deepcopy(
-                        cls.resolve_hf_conversion_map_reversed(target_model=model)
+                    checkpoint_map=copy.deepcopy(
+                        cls.resolve_checkpoint_map(target_model=model)
                     ),
                     target_model=model,
                     checkpoint_aliases=cls.get_lazy_checkpoint_aliases(model.config),

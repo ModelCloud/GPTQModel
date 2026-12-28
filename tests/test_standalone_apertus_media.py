@@ -67,9 +67,9 @@ def test_apertus15_packed_media_codes_calibration_and_dispatch(tmp_path, path, d
 
     source, packed = tmp_path / "source", tmp_path / "packed"
     source.mkdir()
-    aliases = Apertus1p5QModel.HF_CONVERSION_MAP_REVERSED
+    aliases = Apertus1p5QModel.CHECKPOINT_MAP
     physical = {
-        CheckpointTranslator.convert_hf_checkpoint_key(name, aliases): value
+        CheckpointTranslator.convert_checkpoint_key(name, aliases): value
         for name, value in reference.state_dict().items()
     }
     payload = config.to_dict()

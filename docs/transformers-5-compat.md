@@ -24,8 +24,8 @@ HRM-Text, glmasr) are described after the A-D sections below.
 
 ## A. Checkpoint conversion maps are class-keyed
 
-`CheckpointSource.infer_hf_conversion_map_reversed()` in
-`gptqmodel/utils/structure.py:1725` resolves runtime names back to checkpoint
+`CheckpointTranslator.infer_checkpoint_map()` in
+`gptqmodel/weight_loader/translate.py` resolves runtime names back to checkpoint
 names. Before this change it queried the Transformers registry with
 `config.model_type` only (`gptqmodel/utils/structure.py:1693` on `main`).
 GPT-NeoX registers its `^embed_out\.` -> `lm_head.` rename under
@@ -39,13 +39,13 @@ then `type(model).__name__`, then `config.architectures`.
 
 ```mermaid
 flowchart TD
-    S["infer_hf_conversion_map_reversed"] --> K["_hf_conversion_lookup_keys"]
+    S["infer_checkpoint_map"] --> K["_checkpoint_lookup_keys"]
     K --> E{"explicit model_type alias?"}
     E -- Yes --> Q1["query registry with alias"]
     E -- No --> M["query registry with config.model_type"]
     Q1 --> R1{"mapping found?"}
     M --> R1
-    R1 -- Yes --> OK["reverse_hf_conversion_map"]
+    R1 -- Yes --> OK["reverse_checkpoint_map"]
     R1 -- No --> C{"model class name?"}
     C -- Yes --> Q2["query registry with class name"]
     C -- No --> A{"config.architectures?"}

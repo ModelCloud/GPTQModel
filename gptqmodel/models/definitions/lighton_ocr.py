@@ -18,7 +18,7 @@ class LightOnOcrQModel(LlavaQModel):
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = checkpoint_key
     accept_processor_calibration_rows = True
-    HF_CONVERSION_MAP_REVERSED = ()
+    CHECKPOINT_MAP = ()
     fusable = None
     module_tree = ["model", "language_model", *Qwen3QModel.module_tree[1:]]
 

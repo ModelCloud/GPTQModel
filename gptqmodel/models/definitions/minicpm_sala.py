@@ -48,14 +48,14 @@ class MiniCPMSALAQModel(BaseQModel):
     ]
 
     @classmethod
-    def resolve_hf_conversion_map_reversed(cls, target_model=None):
-        from ..ports.minicpm_sala.checkpoint import HF_CONVERSION_MAP_REVERSED, conversion_map
+    def resolve_checkpoint_map(cls, target_model=None):
+        from ..ports.minicpm_sala.checkpoint import CHECKPOINT_MAP, conversion_map
 
         config = getattr(target_model, "config", None) if target_model is not None else None
         layer_types = getattr(config, "layer_types", None) if config is not None else None
         if layer_types is not None:
             return conversion_map(layer_types)
-        return HF_CONVERSION_MAP_REVERSED
+        return CHECKPOINT_MAP
 
     def awq_fold_declarations(self, layer):
         # Plain AWQ: the gated hybrid residuals and sparse block path are not

@@ -453,7 +453,7 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
     source = CheckpointSource.load(
         src=str(tmp_path), config=config, target_model=shell,
         module_tree=Qwen4MoeQModel.module_tree,
-        hf_conversion_map_reversed=Qwen4MoeQModel.resolve_hf_conversion_map_reversed(shell),
+        checkpoint_map=Qwen4MoeQModel.resolve_checkpoint_map(shell),
     )
     layer_name = "model.language_model.layers.1"
     source.materialize_submodule(

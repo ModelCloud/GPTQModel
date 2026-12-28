@@ -26,7 +26,7 @@ class InternVLQModel(BaseQModel):
     # while the Transformers runtime exposes it as ``model.language_model``.
     # The generic conversion registry only removes the outer prefix, leaving
     # the extra ``model`` segment unresolved for CheckpointSource materialization.
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[r"^lm_head"],
             target_patterns=[r"^language_model.lm_head"],

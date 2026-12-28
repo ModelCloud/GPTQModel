@@ -216,7 +216,7 @@ class DiffusionGemmaQModel(BaseQModel):
     # Released checkpoints store tied text weights only under the decoder. The
     # quantization shell captures the encoder, so CheckpointSource must source those
     # tensors from the decoder namespace while materializing one layer at a time.
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[r"model\.encoder\.language_model"],
             target_patterns=[r"^model.decoder"],

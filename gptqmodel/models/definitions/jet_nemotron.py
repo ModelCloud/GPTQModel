@@ -52,9 +52,9 @@ class JetNemotronQModel(BaseQModel):
         return []
 
     @classmethod
-    def resolve_hf_conversion_map_reversed(cls, target_model=None):
+    def resolve_checkpoint_map(cls, target_model=None):
         if target_model is None:
-            return super().resolve_hf_conversion_map_reversed()
+            return super().resolve_checkpoint_map()
         return {
             "^" + source.replace(".", r"\.") + "$": runtime
             for runtime, source in release_names(target_model.config).items()

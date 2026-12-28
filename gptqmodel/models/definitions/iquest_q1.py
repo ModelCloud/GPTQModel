@@ -14,7 +14,7 @@ from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 def iquest_q1_key_for_load(name: str) -> str:
     from ...weight_loader.translate import CheckpointTranslator
 
-    return CheckpointTranslator.convert_hf_checkpoint_key(
+    return CheckpointTranslator.convert_checkpoint_key(
         name, get_checkpoint_conversion_mapping("iquest_q1")
     )
 

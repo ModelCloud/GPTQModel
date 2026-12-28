@@ -41,7 +41,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
     # and `lm_head.*` (the `Qwen2VLForConditionalGeneration` conversion map).
     # Write and read that source layout so SGLang and vLLM, which only map the
     # checkpoint layout, can load a GPT-QModel checkpoint (issue #6360).
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[r"^model\.visual\.(.+)$"],
             target_patterns=[r"^visual.\1"],
@@ -83,7 +83,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
         from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
         from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
-        released = CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+        released = CheckpointTranslator.convert_checkpoint_key(name, cls.CHECKPOINT_MAP)
         if name.startswith("model.language_model."):
             return default_checkpoint_leaf(default_checkpoint_attention_key(released))
         if released.startswith("visual.blocks."):
@@ -109,9 +109,9 @@ class BaseQwen2VLGPTQ(BaseQModel):
         # also match those names, so keep them verbatim.
         if name.startswith(("model.language_model.", "model.visual.")):
             return name
-        return CheckpointTranslator.convert_hf_checkpoint_key(
+        return CheckpointTranslator.convert_checkpoint_key(
             name,
-            cls.HF_CONVERSION_MAP_REVERSED,
+            cls.CHECKPOINT_MAP,
             to_runtime=True,
         )
 

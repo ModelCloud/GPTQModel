@@ -72,7 +72,7 @@ def test_checkpoint_key_chain_is_idempotent_on_canonical_names(key):
 
 class _Definition:
     @staticmethod
-    def resolve_hf_conversion_map_reversed(target_model):
+    def resolve_checkpoint_map(target_model):
         return None
 
 

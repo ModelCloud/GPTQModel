@@ -26,7 +26,7 @@ from gptqmodel.models.ports.plamo3 import (
     Plamo3Tokenizer,
 )
 from gptqmodel.models.ports.plamo3.checkpoint import (
-    HF_CONVERSION_MAP_REVERSED,
+    CHECKPOINT_MAP,
     checkpoint_key_for_load,
     conversion_map,
 )
@@ -477,8 +477,8 @@ def test_checkpoint_mapping_and_reverse_translation():
             )
     for released, runtime in pairs.items():
         assert checkpoint_key_for_load(released) == runtime
-        assert CheckpointTranslator.convert_hf_checkpoint_key(
-            runtime, HF_CONVERSION_MAP_REVERSED
+        assert CheckpointTranslator.convert_checkpoint_key(
+            runtime, CHECKPOINT_MAP
         ) == released
     assert checkpoint_key_for_load("model.layers.layers.0.unknown.weight") == (
         "model.layers.0.unknown.weight"

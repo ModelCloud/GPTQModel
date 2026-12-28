@@ -124,7 +124,7 @@ def _build_conversion_entries():
     return tuple(entries)
 
 
-HF_CONVERSION_MAP_REVERSED = _build_conversion_entries()
+CHECKPOINT_MAP = _build_conversion_entries()
 
 
 def _build_load_entries():
@@ -153,7 +153,7 @@ LOAD_CONVERSION_MAPPING = _build_load_entries()
 
 
 __all__ = [
-    "HF_CONVERSION_MAP_REVERSED",
+    "CHECKPOINT_MAP",
     "LOAD_CONVERSION_MAPPING",
     "checkpoint_key_for_load",
     "conversion_map",

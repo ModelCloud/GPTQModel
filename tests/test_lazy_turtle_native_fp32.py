@@ -37,7 +37,7 @@ def test_lazy_root_native_policy_exact_values_and_packed_storage_control(tmp_pat
     shell = PolicyModel().to(dtype=dtype)
     shell.block.to_empty(device="meta")
     packed = {name: tensor.clone() for name, tensor in shell.state_dict().items() if name.startswith(("packed.", "exl3."))}
-    kwargs = {"hf_conversion_map_reversed": {key: prefix + key for key in values}} if prefix else {}
+    kwargs = {"checkpoint_map": {key: prefix + key for key in values}} if prefix else {}
     turtle = CheckpointSource(session=CheckpointSession(str(tmp_path)), config=SimpleNamespace(),
                         dtype=dtype, target_model=shell, **kwargs)
     for _ in range(2):

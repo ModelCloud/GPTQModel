@@ -89,8 +89,8 @@ def stage_fused_model(owner, model: nn.Module, *, logger=None) -> bool:
             config=config,
             dtype=init_kwargs.get("dtype"),
             module_tree=copy.deepcopy(getattr(definition, "module_tree", None)),
-            hf_conversion_map_reversed=copy.deepcopy(
-                definition.resolve_hf_conversion_map_reversed(target_model=shell)
+            checkpoint_map=copy.deepcopy(
+                definition.resolve_checkpoint_map(target_model=shell)
             ),
             target_model=shell,
             checkpoint_aliases=getattr(definition, "lazy_checkpoint_aliases", ()),

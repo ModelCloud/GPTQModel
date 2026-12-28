@@ -12,7 +12,7 @@ module keeps random initialization.
 For each definition this script builds the real tiny model on ``meta`` and:
 
 * derives the published spelling of every runtime key from the definition's
-  own ``checkpoint_key_for_save`` or ``resolve_hf_conversion_map_reversed``;
+  own ``checkpoint_key_for_save`` or ``resolve_checkpoint_map``;
 * falls back to the generic published spelling
   (``default_checkpoint_leaf`` / ``default_checkpoint_attention_key`` /
   ``moe_router_checkpoint_candidates``) when the definition declares none;
@@ -72,14 +72,14 @@ def _generic_save(name: str) -> str:
 def _unmatched_runtime_patterns(definition, model, runtime_keys):
     """Declared runtime spellings that match no live runtime key.
 
-    ``resolve_hf_conversion_map_reversed`` is the save-direction map: its
+    ``resolve_checkpoint_map`` is the save-direction map: its
     patterns describe runtime names. A pattern that matches nothing means the
     definition still names a module the port renamed, so a released checkpoint
     using that spelling is dropped as ``UNEXPECTED``.
     """
 
     try:
-        mapping = definition.resolve_hf_conversion_map_reversed(target_model=model)
+        mapping = definition.resolve_checkpoint_map(target_model=model)
     except Exception:
         return []
     if not mapping:

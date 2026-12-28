@@ -97,7 +97,7 @@ def _dummy_qmodel(*, declare_flag: bool | None):
             return None
 
         @staticmethod
-        def resolve_hf_conversion_map_reversed(*_args, **_kwargs):
+        def resolve_checkpoint_map(*_args, **_kwargs):
             return None
 
         def __init__(self, model, **kwargs):

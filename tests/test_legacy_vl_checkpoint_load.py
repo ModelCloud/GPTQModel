@@ -34,7 +34,7 @@ def _fake_qwen2_vl_model():
     )
 
 
-def test_checkpoint_key_converter_uses_the_hf_conversion_map():
+def test_checkpoint_key_converter_uses_the_checkpoint_map():
     model = _fake_qwen2_vl_model()
     to_runtime = _checkpoint_key_converter(BaseQModel, model, to_runtime=True)
     to_checkpoint = _checkpoint_key_converter(BaseQModel, model, to_runtime=False)

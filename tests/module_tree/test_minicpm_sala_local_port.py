@@ -76,10 +76,10 @@ def test_definition_loader_and_registration_contract():
 def test_release_inventory_count_elements_and_digest():
     with torch.device("meta"):
         model = MiniCPMSALAForCausalLM(_release_config())
-    mapping = MiniCPMSALAQModel.resolve_hf_conversion_map_reversed(model)
+    mapping = MiniCPMSALAQModel.resolve_checkpoint_map(model)
     released = {}
     for runtime, tensor in model.state_dict().items():
-        name = CheckpointTranslator.convert_hf_checkpoint_key(runtime, mapping)
+        name = CheckpointTranslator.convert_checkpoint_key(runtime, mapping)
         released[name] = list(tensor.shape)
     assert len(released) == 395
     assert sum(torch.tensor(shape).prod().item() if shape else 1 for shape in released.values()) == 9477203968

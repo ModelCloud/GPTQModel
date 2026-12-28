@@ -34,7 +34,7 @@ class Qwen4ExpQModel(BaseQModel):
     out_of_model_tensors = {"prefixes": ["mtp"]}
 
     # The outer config reuses the text model's PLE checkpoint mapping.
-    hf_conversion_model_type_alias = "qwen4_exp_text"
+    checkpoint_map_type = "qwen4_exp_text"
 
     # Some checkpoints store the layer-local PLE tables at the model root:
     # `<p>layers.N.ple.ple_embedding.ngram_embedding.*` -> `<p>ngram_embedding.*`,

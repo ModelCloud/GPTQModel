@@ -251,7 +251,7 @@ def test_mllama_run_input_capture_calls_first_decoder_layer_directly():
 
 def test_mllama_lazy_turtle_conversion_map_matches_checkpoint_prefixes():
     renamings = CheckpointTranslator._normalize_runtime_to_checkpoint_renamings(
-        MLlamaQModel.resolve_hf_conversion_map_reversed(target_model=_CurrentMllamaWrapper())
+        MLlamaQModel.resolve_checkpoint_map(target_model=_CurrentMllamaWrapper())
     )
 
     def convert(path):

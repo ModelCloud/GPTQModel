@@ -46,7 +46,7 @@ class LlavaQModel(BaseQModel):
     # LLaVA's Transformers runtime nests the vision, projector, and language
     # modules under `model`, while the HF checkpoint stores them at the root.
     # Its language checkpoint also has an extra `model` segment.
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[r"^lm_head"],
             target_patterns=[r"^language_model.lm_head"],

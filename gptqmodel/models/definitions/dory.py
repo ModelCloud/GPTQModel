@@ -27,7 +27,7 @@ class DoryQModel(LoopedLayerCaptureMixin, BaseQModel):
         return []
 
     @classmethod
-    def resolve_hf_conversion_map_reversed(cls, target_model=None):
+    def resolve_checkpoint_map(cls, target_model=None):
         if target_model is None:
-            return super().resolve_hf_conversion_map_reversed()
+            return super().resolve_checkpoint_map()
         return {"^" + key.replace(".", r"\.") + "$": source for key, source in release_names(target_model.config).items()}

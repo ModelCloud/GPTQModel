@@ -2118,7 +2118,7 @@ class BaseQModel(nn.Module):
 
     # Optional runtime->checkpoint overrides for CheckpointSource. Prefer reversed
     # `WeightRenaming` entries; legacy runtime->checkpoint dicts are still accepted.
-    HF_CONVERSION_MAP_REVERSED: Optional[Any] = None
+    CHECKPOINT_MAP: Optional[Any] = None
 
     # Published HF checkpoint segment name for canonical MoE ``router`` modules.
     # Most families publish ``gate``; families whose stock HF schema keeps
@@ -2148,7 +2148,7 @@ class BaseQModel(nn.Module):
     checkpoint_source_tie_weights = True
 
     # Multimodal wrappers can reuse the checkpoint rules of their text model.
-    hf_conversion_model_type_alias: Optional[str] = None
+    checkpoint_map_type: Optional[str] = None
 
     # Extra runtime->checkpoint key rewrites `(regex, replacement)` CheckpointSource
     # tries on every candidate name, for layouts the conversion map cannot express.
@@ -2552,21 +2552,22 @@ class BaseQModel(nn.Module):
         return MOE_FLAG.lstrip(":") in split_spec(module_spec)[1]
 
     @classmethod
-    def resolve_hf_conversion_map_reversed(cls, target_model: Optional[nn.Module] = None) -> Optional[Any]:
-        configured_map = getattr(cls, "HF_CONVERSION_MAP_REVERSED", None)
+    def resolve_checkpoint_map(cls, target_model: Optional[nn.Module] = None) -> Optional[Any]:
+        """Resolve runtime-to-checkpoint rules, preferring the definition’s explicit map."""
+        configured_map = cls.CHECKPOINT_MAP
         if configured_map is not None:
             return copy.deepcopy(configured_map)
 
-        model_type_alias = getattr(cls, "hf_conversion_model_type_alias", None)
+        model_type_alias = cls.checkpoint_map_type
         if model_type_alias:
-            inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(
+            inferred_map = CheckpointTranslator.infer_checkpoint_map(
                 target_model=target_model,
                 model_type=model_type_alias,
             )
             if inferred_map is not None:
                 return copy.deepcopy(inferred_map)
 
-        inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=target_model)
+        inferred_map = CheckpointTranslator.infer_checkpoint_map(target_model=target_model)
         return copy.deepcopy(inferred_map) if inferred_map is not None else None
 
     @classmethod

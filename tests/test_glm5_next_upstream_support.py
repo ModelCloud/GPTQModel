@@ -220,7 +220,7 @@ def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
         src=str(tmp_path),
         config=shell.config,
         module_tree=Glm5NextQModel.module_tree,
-        hf_conversion_map_reversed=Glm5NextQModel.resolve_hf_conversion_map_reversed(
+        checkpoint_map=Glm5NextQModel.resolve_checkpoint_map(
             target_model=shell
         ),
         target_model=shell,

@@ -793,7 +793,7 @@ def test_alias_all_from_lazy_turtle_handles_shell_root_prefix_mismatch(tmp_path)
     torch.testing.assert_close(shell_model.transformer.block.dt_scale, source_model.block.dt_scale)
 
 
-def test_lazy_turtle_hf_conversion_map_reversed_resolves_nested_language_model_prefix(tmp_path):
+def test_lazy_turtle_checkpoint_map_resolves_nested_language_model_prefix(tmp_path):
     source_model = _FlatLanguageCheckpointWrapper(vocab_size=32, width=16)
     shell_model = _NestedLanguageShellWrapper(vocab_size=32, width=16)
 
@@ -816,7 +816,7 @@ def test_lazy_turtle_hf_conversion_map_reversed_resolves_nested_language_model_p
     source = CheckpointSource.load(
         src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        hf_conversion_map_reversed=(
+        checkpoint_map=(
             SimpleNamespace(source_patterns=["model.language_model"], target_patterns=["model"]),
             SimpleNamespace(source_patterns=["language_model"], target_patterns=["model"]),
         ),
@@ -1194,7 +1194,7 @@ def test_lazy_turtle_materializes_split_gate_up_when_aliases_resolve_to_fused_ch
     source = CheckpointSource.load(
         src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        hf_conversion_map_reversed=(
+        checkpoint_map=(
             SimpleNamespace(source_patterns=["block.gate_proj.weight"], target_patterns=["block.gate_up_proj.weight"]),
             SimpleNamespace(source_patterns=["block.up_proj.weight"], target_patterns=["block.gate_up_proj.weight"]),
         ),
