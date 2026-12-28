@@ -387,8 +387,16 @@ def test_bitblas_repack_from_symmetric_gptq_remaps_signed_codes(monkeypatch):
         enable_tuning=False,
     )
 
-    def _capture_quant_state(*, intweight_out_in, scales_out_group, intzeros_group_out=None, bias=None):
-        captured["intweight"] = intweight_out_in.clone()
+    def _capture_quant_state(
+        *,
+        intweight_out_in=None,
+        qweight_out_in=None,
+        scales_out_group,
+        intzeros_group_out=None,
+        bias=None,
+    ):
+        captured["intweight"] = None if intweight_out_in is None else intweight_out_in.clone()
+        captured["qweight"] = None if qweight_out_in is None else qweight_out_in.clone()
         captured["scales"] = scales_out_group.clone()
         captured["intzeros"] = intzeros_group_out
         captured["bias"] = bias
@@ -400,9 +408,14 @@ def test_bitblas_repack_from_symmetric_gptq_remaps_signed_codes(monkeypatch):
     packed_weight = gptq_linear.qweight.detach().T.contiguous().view(layer.quant_config.torch_storage_dtype)
     unpacked_codes = bitblas_module.unpack_gptq_qweight(packed_weight, bits).contiguous()
     expected = bitblas_module.remap_gptq_symmetric_codes_to_bitblas(unpacked_codes, bits)
+    expected_bytes = (
+        (expected[:, 0::2].to(torch.uint8) & 0xF)
+        | ((expected[:, 1::2].to(torch.uint8) & 0xF) << 4)
+    ).view(torch.int8)
 
-    torch.testing.assert_close(captured["intweight"], expected)
-    assert not torch.equal(captured["intweight"], unpacked_codes)
+    assert captured["intweight"] is None
+    assert torch.equal(captured["qweight"].view(torch.uint8), expected_bytes.view(torch.uint8))
+    assert not torch.equal(captured["qweight"].view(torch.uint8), packed_weight.view(torch.uint8))
     torch.testing.assert_close(captured["scales"], gptq_linear.scales.detach().T.contiguous())
     assert captured["intzeros"] is None
     assert captured["bias"] is None
@@ -443,7 +456,7 @@ def test_bitblas_repack_from_gptq_v2_symmetric_codes_does_not_remap(monkeypatch)
         bias=False,
     )
     gptq_linear.pack_block(linear, scales.T, zeros.T, g_idx=g_idx.to(torch.int32))
-    model_utils.convert_gptq_v1_to_v2_format_module(gptq_linear, bits=bits, pack_dtype=torch.int32)
+    model_utils.convert_gptq_v1_to_v2_format_module(gptq_linear)
 
     captured = {}
     layer = bitblas_module.BitblasLinear(
@@ -458,8 +471,16 @@ def test_bitblas_repack_from_gptq_v2_symmetric_codes_does_not_remap(monkeypatch)
         enable_tuning=False,
     )
 
-    def _capture_quant_state(*, intweight_out_in, scales_out_group, intzeros_group_out=None, bias=None):
-        captured["intweight"] = intweight_out_in.clone()
+    def _capture_quant_state(
+        *,
+        intweight_out_in=None,
+        qweight_out_in=None,
+        scales_out_group,
+        intzeros_group_out=None,
+        bias=None,
+    ):
+        captured["intweight"] = None if intweight_out_in is None else intweight_out_in.clone()
+        captured["qweight"] = None if qweight_out_in is None else qweight_out_in.clone()
         captured["scales"] = scales_out_group.clone()
         captured["intzeros"] = intzeros_group_out
         captured["bias"] = bias
@@ -470,9 +491,18 @@ def test_bitblas_repack_from_gptq_v2_symmetric_codes_does_not_remap(monkeypatch)
     packed_weight = gptq_linear.qweight.detach().T.contiguous().view(layer.quant_config.torch_storage_dtype)
     unpacked_codes = bitblas_module.unpack_gptq_qweight(packed_weight, bits).contiguous()
     remapped = bitblas_module.remap_gptq_symmetric_codes_to_bitblas(unpacked_codes, bits)
+    expected_bytes = (
+        (unpacked_codes[:, 0::2].to(torch.uint8) & 0xF)
+        | ((unpacked_codes[:, 1::2].to(torch.uint8) & 0xF) << 4)
+    ).view(torch.int8)
+    remapped_bytes = (
+        (remapped[:, 0::2].to(torch.uint8) & 0xF)
+        | ((remapped[:, 1::2].to(torch.uint8) & 0xF) << 4)
+    ).view(torch.int8)
 
-    torch.testing.assert_close(captured["intweight"], unpacked_codes)
-    assert not torch.equal(captured["intweight"], remapped)
+    assert captured["intweight"] is None
+    assert torch.equal(captured["qweight"].view(torch.uint8), expected_bytes.view(torch.uint8))
+    assert not torch.equal(captured["qweight"].view(torch.uint8), remapped_bytes.view(torch.uint8))
     torch.testing.assert_close(captured["scales"], gptq_linear.scales.detach().T.contiguous())
     assert captured["intzeros"] is None
     assert captured["bias"] is None
@@ -644,8 +674,6 @@ def test_convert_to_bitblas_preserves_name_and_dtype(monkeypatch):
         model,
         _SourceQuantLinear,
         qcfg,
-        sym=True,
-        desc_act=False,
         repack=False,
         dtype=torch.bfloat16,
     )

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """GLM-5 sparse MLA with full or shared indexers."""
 
-from .deepseek import _RoutedMLP
 from .deepseek_v32 import (
     StandaloneDeepseekV32,
     _fp32_indexed_router_keys,
@@ -29,13 +28,8 @@ class _GlmAttention(_IndexedAttention):
         )
 
 
-class _GlmRoutedMLP(_RoutedMLP):
-    inactive_router_score = float("-inf")
-
-
 class _GlmLayer(_IndexedLayer):
     attention_class = _GlmAttention
-    routed_mlp_class = _GlmRoutedMLP
 
 
 class StandaloneGlmMoeDsa(StandaloneDeepseekV32):

@@ -210,7 +210,7 @@ NOT_EXECUTED_BLOCKS = {
         "ebd2a7454267",
         "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose"),
     ("docs/backend-selection.md", 0): (
-        "acbfd973916f", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
+        "cb51e6599916", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
     ("docs/calibration-config.md", 0): (
         "69a6d3a1db1a", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
     ("docs/cptc.md", 0): (
@@ -256,9 +256,13 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/jointq.md", 0): (
           "052d285cee5c", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
     ("docs/kernel-config.md", 0): (
-          "bfed421085b9", "downloads placeholder Hub ids (`org/model`)"),
+          "060bd24bd91a", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/kernel-config.md", 1): (
           "2cbfe7e3d36a", "downloads placeholder Hub ids (`org/model`)"),
+    ("docs/quantease.md", 0): (
+        "a83f99fe1130", "uses placeholder `/path/to/model` checkpoint paths"),
+    ("docs/signround.md", 0): (
+        "0a8be79adabb", "uses placeholder `/path/to/model` checkpoint paths"),
     ("docs/leapquant.md", 0): (
           "dce56ec99148", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
     ("docs/turboquant.md", 0): (
@@ -304,7 +308,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/quantization-guide.md", 0): (
             "926e67625c19", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
     ("docs/quantization-guide.md", 1): (
-            "b92befebeaed", "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint"),
+            "4ed125bcaa4c", "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint"),
     ("docs/quantization-grid-bounds.md", 0): (
             "1b91a59aca84", "continuation snippet: `module`, `quantizer`, and `block` are defined in the prose"),
     ("docs/quantization-lifecycle-contracts.md", 0): (
@@ -323,6 +327,8 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/sinq.md", 1): (
             "920bbe1d9706",
             "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
+    ("docs/rescomp.md", 0): (
+        "ef98cd94448f", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
     ("docs/supported-models.md", 0): (
         "58e2f6d6dc06", "requires a local MusicGen decoder checkpoint and calibration_batches"),
     ("docs/tenstorrent.md", 1): (
@@ -334,7 +340,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/weight-loader.md", 1): (
         "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
     ("docs/weight-loader.md", 2): (
-        "752a7d1e6630", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
+        "8d450e0d398a", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
 }
 
 PYTHON_BLOCK = pcre.compile(r"```python\n(.*?)```", pcre.S)

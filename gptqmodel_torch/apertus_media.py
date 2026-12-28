@@ -2,33 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Apertus 1.5 text generation with discrete image and audio input codes."""
 
-import pcre
 import torch
 from torch import nn
 
 from .apertus import StandaloneApertus1p5Text
 from .apertus_image import ApertusImageTokenizer
+from .apertus_keys import vision_checkpoint_key
 from .checkpoint import rename_checkpoint_keys
 from .llava import _ImageTokenDecoder
 from .wav_tokenizer import WavTokenizerEncoder
-
-
-_VISION_PREFIX = "model.vision_tokenizer.encoder."
-_RELEASE_STAGES = pcre.compile(r"down\.(\d+)\.(?:(block|attn)\.(\d+)\.|(downsample)\.)")
-
-
-def _canonical_name(name):
-    if not name.startswith(_VISION_PREFIX):
-        return name
-    field = name.removeprefix(_VISION_PREFIX)
-    if field.startswith("mid.attn_1."):
-        return f"{_VISION_PREFIX}mid.self_attn.{field.removeprefix('mid.attn_1.')}"
-    match = _RELEASE_STAGES.match(field)
-    if match is None:
-        return name
-    stage, kind, block, downsample = match.groups()
-    owner = downsample or f"layers.{block}.{'resnet' if kind == 'block' else 'attention'}"
-    return f"{_VISION_PREFIX}stages.{stage}.{owner}.{field[match.end():]}"
 
 
 def _subconfig(config, name):
@@ -78,7 +60,7 @@ class StandaloneApertus1p5(_ImageTokenDecoder):
             raise ValueError("Apertus media placeholders and adjoining codebook ranges must fit the vocabulary")
 
     def normalize_checkpoint_index(self, index):
-        return rename_checkpoint_keys(index, _canonical_name, "Apertus 1.5")
+        return rename_checkpoint_keys(index, vision_checkpoint_key, "Apertus 1.5")
 
     def _image_codes(self, pixels, sizes):
         tokenizer = self.model.vision_tokenizer

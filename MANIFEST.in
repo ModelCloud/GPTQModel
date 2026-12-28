@@ -27,6 +27,7 @@ recursive-include gptqmodel_ext/nfx *.h *.cu *.cpp README.md
 recursive-include gptqmodel_ext/nf12_hip *.cuh *.hip *.cpp README.md
 recursive-include gptqmodel_ext/nf12_tenstorrent *.h *.cpp
 recursive-include gptqmodel_ext/tt_blockfloat_hip *.h *.hip *.cpp *.py README.md
+recursive-include gptqmodel_ext/mdbf_native *.h *.hip *.cu *.cpp
 exclude gptqmodel_ext/tt_blockfloat_hip/tt_blockfloat_hip_selftest.cpp
 # ttbfp CPU kernels: standalone ctypes library built by its own Makefile.
 recursive-include gptqmodel_ext/ttbfp Makefile NOTICE README.md

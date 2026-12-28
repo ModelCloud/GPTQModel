@@ -33,7 +33,7 @@ def test_internvl3_definition_matches_transformers_layout():
 
     conversion_pairs = {
         (entry.source_patterns[0], entry.target_patterns[0])
-        for entry in InternVLQModel.resolve_hf_conversion_map_reversed()
+        for entry in InternVLQModel.resolve_checkpoint_map()
     }
     assert (
         r"^model\.language_model\.(.+)$",

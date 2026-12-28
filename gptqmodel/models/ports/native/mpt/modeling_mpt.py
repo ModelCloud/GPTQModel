@@ -4,9 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.mpt_layers import MptAttention, build_mpt_alibi_tensor
 from gptqmodel_torch.mpt_layers import MptBlock as _MptBlock
@@ -14,12 +11,14 @@ from gptqmodel_torch.mpt_layers import MptMLP as MptMLP
 
 from ...runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
+    DynamicCache,
+    GenerationMixin,
     GenericForQuestionAnswering,
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
@@ -77,7 +76,6 @@ class MptModel(MptModelBase):
     def set_input_embeddings(self, value):
         self.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

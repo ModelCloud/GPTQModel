@@ -87,10 +87,9 @@ def _build_lazy_turtle(tmp_path: Path, tensors: dict[str, torch.Tensor]) -> Chec
     shard_name = "model.safetensors"
     save_file(tensors, str(model_dir / shard_name))
     _write_checkpoint_index(model_dir, shard_name, tensors)
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert turtle is not None
     return turtle

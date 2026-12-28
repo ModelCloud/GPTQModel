@@ -7,26 +7,28 @@ from math import isqrt
 
 import torch
 from torch import nn
-from ...runtime import initialization as init
-from ...runtime import DynamicCache, DynamicSlidingWindowLayer, StaticCache, StaticSlidingWindowLayer
-from ...runtime import create_causal_mask
 
 from ...runtime import (
     BaseModelOutput,
+    DynamicCache,
+    DynamicSlidingWindowLayer,
+    StaticCache,
+    StaticSlidingWindowLayer,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
 from ..deepseek_ocr2.modeling_deepseek_ocr2 import (
     DeepseekOcr2CausalLMOutputWithPast,
     DeepseekOcr2ForConditionalGeneration,
     DeepseekOcr2Model,
+    DeepseekOcr2ModelBase,
     DeepseekOcr2ModelOutputWithPast,
     DeepseekOcr2ModelOutputWithPooling,
-    DeepseekOcr2ModelBase,
     DeepseekOcr2SamVisionEncoder,
     DeepseekOcr2TextDecoderLayer,
     DeepseekOcr2TextModel,
@@ -489,7 +491,6 @@ class UnlimitedOcrForConditionalGeneration(
             pixel_values, pixel_values_local, num_local_patches, patches_grid, **kwargs
         )
 
-    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     def forward(
         self,
         input_ids=None,

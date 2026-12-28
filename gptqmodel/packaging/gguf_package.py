@@ -443,11 +443,11 @@ def _load_tokenizer(config: GGUFPackageConfig, model_dir: str) -> Any:
     # importing ``transformers.AutoTokenizer`` here would pull a
     # ``transformers.models`` family into the packaging path, which the model
     # port policy forbids.
-    from ..utils.hf import load_hf_tokenizer
+    from ..utils.loading import load_tokenizer
 
     source = config.tokenizer_path or model_dir
     try:
-        return load_hf_tokenizer(source, local_files_only=True, trust_remote_code=False)
+        return load_tokenizer(source, local_files_only=True, trust_remote_code=False)
     except Exception as exc:
         raise CheckpointFormatError(
             f"package(): could not load a tokenizer from {source!r}: {exc}. Pass `tokenizer_path=` or a "

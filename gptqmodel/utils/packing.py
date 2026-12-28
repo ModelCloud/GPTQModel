@@ -21,7 +21,7 @@ import torch.nn as nn
 
 from ..models._const import DEVICE, normalize_device
 from ..nn_modules.qlinear import AWQuantLinear, BaseQuantLinear, GPTQQuantLinear
-from ..quantization import FORMAT, METHOD, QuantizeConfig
+from ..quantization import FORMAT, METHOD
 from ..quantization.config import _normalize_format as _canonical_format
 from ..quantization.config import _normalize_quant_method as _canonical_method
 from .backend import BACKEND, normalize_backend
@@ -75,9 +75,16 @@ def _normalize_method(quant_method: Optional[Union[str, METHOD]]) -> METHOD:
     # read and write its artifacts with the GPTQ layout.
     if method == METHOD.ADMMQ:
         return METHOD.GPTQ
+    # QuantEase exports ordinary GPTQ-packed tensors as well.
+    if method == METHOD.QUANTEASE:
+        return METHOD.GPTQ
+    if method in (METHOD.SIGNROUND, METHOD.VQROUND):
+        return METHOD.GPTQ
     # OSTQuant fuses its transforms before the GPTQ solve and exports the same
     # packed layout.
     if method == METHOD.OSTQUANT:
+        return METHOD.GPTQ
+    if method == METHOD.TSGO:
         return METHOD.GPTQ
     return method
 
@@ -341,11 +348,7 @@ def _restore_gptq_runtime_qzeros(module: BaseQuantLinear) -> None:
 
     from .model import convert_gptq_v1_to_v2_format_module
 
-    convert_gptq_v1_to_v2_format_module(
-        module=module,
-        bits=module.bits,
-        pack_dtype=getattr(module, "pack_dtype", torch.int32),
-    )
+    convert_gptq_v1_to_v2_format_module(module)
     module._checkpoint_format_on_disk = FORMAT.GPTQ
 
 
@@ -855,16 +858,9 @@ def hf_pack_layer(
                     convert_gptq_v2_to_v1_format_module,
                 )
                 if wanted_qzero_format == 1:
-                    convert_gptq_v2_to_v1_format_module(
-                        module=module,
-                        quantize_config=QuantizeConfig(bits=module.bits),
-                    )
+                    convert_gptq_v2_to_v1_format_module(module)
                 else:
-                    convert_gptq_v1_to_v2_format_module(
-                        module=module,
-                        bits=module.bits,
-                        pack_dtype=getattr(module, "pack_dtype", torch.int32),
-                    )
+                    convert_gptq_v1_to_v2_format_module(module)
 
     if post_init:
         _restore_gptq_runtime_qzeros(module)
@@ -1082,16 +1078,9 @@ def _align_qzero_format(source: BaseQuantLinear, target: BaseQuantLinear) -> boo
     )
 
     if source_format == 2 and target_format == 1:
-        convert_gptq_v2_to_v1_format_module(
-            module=target,
-            quantize_config=QuantizeConfig(bits=target.bits),
-        )
+        convert_gptq_v2_to_v1_format_module(target)
     elif source_format == 1 and target_format == 2:
-        convert_gptq_v1_to_v2_format_module(
-            module=target,
-            bits=target.bits,
-            pack_dtype=getattr(target, "pack_dtype", torch.int32),
-        )
+        convert_gptq_v1_to_v2_format_module(target)
     else:
         raise ValueError(f"hf_repack_layer: unsupported qzero format `{source_format}`.")
     return True

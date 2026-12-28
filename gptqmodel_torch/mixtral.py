@@ -11,15 +11,17 @@ from torch import nn
 from .checkpoint import _FLOAT_TYPES, CheckpointIndexView, TransposedCheckpointWeight, split_checkpoint_rows
 from .grouped_expert_config import mixtral_config
 from .llama import _MLP, _Layer, _StandaloneDecoder
-from .nn import softmax_expert_topk
+from .nn import softmax_expert_topk, stable_expert_indices
 
 
-def select_expert_scores(scores, correction, top_k, *, normalize):
+def select_expert_scores(scores, correction, top_k, *, normalize, stable=True, eps=0.0):
+    """Use correction only for ranking, preserving the original scores for weighting."""
     ranking = scores if correction is None else scores + correction
-    selected = ranking.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+    selected = stable_expert_indices(ranking, top_k) if stable else ranking.topk(top_k, dim=-1).indices
     weights = scores.gather(-1, selected)
     if normalize:
-        weights = weights / weights.sum(dim=-1, keepdim=True)
+        total = weights.sum(dim=-1, keepdim=True)
+        weights = weights / (total + eps if eps else total)
     return weights, selected
 
 

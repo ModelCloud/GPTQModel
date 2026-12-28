@@ -44,7 +44,6 @@ from ..runtime import (
     DynamicCache,
     GradientCheckpointingLayer,
     cache_layers_restorable,
-    deprecate_kwarg,
     is_exact_cache_class,
 )
 from .configuration_deepseek_v2 import DeepseekV2Config
@@ -188,7 +187,6 @@ class DeepseekV2Model(_NativeCheckpointLayout, NativeDeepseekV2Model):
         self.post_init()
 
     @wraps(NativeDeepseekV2Model.forward)
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None,
         cache=None, inputs_embeds=None, use_cache=None, **kwargs,
@@ -211,7 +209,6 @@ class DeepseekV2ForCausalLM(_NativeCheckpointLayout, NativeDeepseekV2ForCausalLM
         self.post_init()
 
     @wraps(NativeDeepseekV2ForCausalLM.forward)
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self, input_ids=None, attention_mask=None, position_ids=None,
         cache=None, inputs_embeds=None, labels=None, use_cache=None,

@@ -22,15 +22,17 @@ __all__ = [
 
 class Qwen2VLConfigLoader:
     @classmethod
-    def load(cls, src, **kwargs):
+    def load(cls, src, *, auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
+
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        payload, _ = ConfigBase.get_config_dict(src, **kwargs)
+        payload, _ = ConfigBase.get_config_dict(src, **_hub_options(auth, kwargs))
         model_type = payload.get("model_type")
         config_class = {"qwen2_vl": Qwen2VLConfig, "qwen2_vl_text": Qwen2VLTextConfig}.get(model_type)
         if config_class is None:
             raise ValueError(f"Unsupported Qwen2-VL model_type: {model_type!r}")
-        return config_class.load(src, **kwargs)
+        return config_class.load(src, auth=auth, **kwargs)
 
 
 class Qwen2VLProcessorLoader:

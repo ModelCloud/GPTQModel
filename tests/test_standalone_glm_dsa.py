@@ -58,7 +58,7 @@ def test_glm_router_excludes_inactive_negative_groups():
 
     model = StandaloneGlmMoeDsa({**_TINY, "quantization_config": _PACKED})
     mlp = model.model.layers[1].mlp
-    mlp.gate.e_score_correction_bias.copy_(torch.tensor([-1.0, -1.1, -2.0, -2.1]))
+    mlp.router.e_score_correction_bias.copy_(torch.tensor([-1.0, -1.1, -2.0, -2.1]))
     weights, experts = mlp.route(torch.zeros(2, 4))
     assert torch.equal(experts.sort(-1).values, torch.tensor([[0, 1], [0, 1]]))
     torch.testing.assert_close(weights, torch.full((2, 2), 1.25))

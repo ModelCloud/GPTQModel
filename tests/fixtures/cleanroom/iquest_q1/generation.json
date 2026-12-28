@@ -1,0 +1,280 @@
+{
+  "cached": {
+    "calls": [
+      {
+        "embed_input_ids": [
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "index": 0,
+        "logits_shape": [
+          1,
+          64
+        ],
+        "positions": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      {
+        "embed_input_ids": [
+          47
+        ],
+        "index": 1,
+        "logits_shape": [
+          1,
+          64
+        ],
+        "positions": [
+          5
+        ]
+      },
+      {
+        "embed_input_ids": [
+          47
+        ],
+        "index": 2,
+        "logits_shape": [
+          1,
+          64
+        ],
+        "positions": [
+          6
+        ]
+      },
+      {
+        "embed_input_ids": [
+          47
+        ],
+        "index": 3,
+        "logits_shape": [
+          1,
+          64
+        ],
+        "positions": [
+          7
+        ]
+      }
+    ],
+    "generated_token_ids": [
+      47,
+      47,
+      47,
+      36
+    ],
+    "logprobs_first_step": {
+      "0": {
+        "decoded_token": "<|iquest_end|>",
+        "logprob": -2.8693714141845703,
+        "rank": 3
+      },
+      "20": {
+        "decoded_token": "<|repo_name|>",
+        "logprob": -3.1377201080322266,
+        "rank": 4
+      },
+      "47": {
+        "decoded_token": "<|reserved_21|>",
+        "logprob": -0.5413241982460022,
+        "rank": 1
+      },
+      "57": {
+        "decoded_token": "<|reserved_31|>",
+        "logprob": -2.776887893676758,
+        "rank": 2
+      },
+      "58": {
+        "decoded_token": "<|reserved_32|>",
+        "logprob": -3.5644118785858154,
+        "rank": 5
+      }
+    },
+    "max_new": 4,
+    "prefix": [
+      3,
+      4,
+      5,
+      6,
+      7
+    ]
+  },
+  "cached_vs_uncached_logit_max_abs_diff_by_step": [
+    0.0,
+    0.0,
+    0.0,
+    0.001979827880859375
+  ],
+  "dtype": "bfloat16",
+  "enable_prefix_caching": false,
+  "model": "IQuestLab/IQuest-Q1",
+  "model_revision": "5c21b0630586ef77d38cff1094b8cf37a417fcd8",
+  "reference": "vllm-iquest-q1==0.1.1 / vllm==0.30.0",
+  "seed": 0,
+  "temperature": 0.0,
+  "uncached": {
+    "generated_token_ids": [
+      47,
+      47,
+      47,
+      36
+    ],
+    "steps": [
+      {
+        "call": {
+          "embed_input_ids": [
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "index": 0,
+          "logits_shape": [
+            1,
+            64
+          ],
+          "positions": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "generated_token_ids": [
+          47
+        ],
+        "prefix": [
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      {
+        "call": {
+          "embed_input_ids": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            47
+          ],
+          "index": 0,
+          "logits_shape": [
+            1,
+            64
+          ],
+          "positions": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ]
+        },
+        "generated_token_ids": [
+          47
+        ],
+        "prefix": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          47
+        ]
+      },
+      {
+        "call": {
+          "embed_input_ids": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            47,
+            47
+          ],
+          "index": 0,
+          "logits_shape": [
+            1,
+            64
+          ],
+          "positions": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        },
+        "generated_token_ids": [
+          47
+        ],
+        "prefix": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          47,
+          47
+        ]
+      },
+      {
+        "call": {
+          "embed_input_ids": [
+            3,
+            4,
+            5,
+            6,
+            7,
+            47,
+            47,
+            47
+          ],
+          "index": 0,
+          "logits_shape": [
+            1,
+            64
+          ],
+          "positions": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ]
+        },
+        "generated_token_ids": [
+          36
+        ],
+        "prefix": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          47,
+          47,
+          47
+        ]
+      }
+    ]
+  }
+}

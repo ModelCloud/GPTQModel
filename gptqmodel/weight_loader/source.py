@@ -154,22 +154,22 @@ class CheckpointSource:
         *,
         session: CheckpointSession,
         config: Any,
-        model_init_kwargs: Optional[Dict[str, Any]] = None,
+        dtype: torch.dtype | str | None = None,
         module_tree: Optional[Any] = None,
-        hf_conversion_map_reversed: Optional[Any] = None,
+        checkpoint_map: Optional[Any] = None,
         target_model: Optional[nn.Module] = None,
         checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
         zero_pad_row_suffixes: Tuple[str, ...] = (),
         checkpoint_key_for_load: Optional[Callable[[str], str]] = None,
     ) -> None:
         self.config = copy.deepcopy(config)
-        self._model_init_kwargs = dict(model_init_kwargs or {})
+        self._dtype = dtype
         self.session = session
         self.translator = CheckpointTranslator(
             session=session,
             config=self.config,
             module_tree=module_tree,
-            hf_conversion_map_reversed=hf_conversion_map_reversed,
+            checkpoint_map=checkpoint_map,
             target_model=target_model,
             checkpoint_aliases=checkpoint_aliases,
             zero_pad_row_suffixes=zero_pad_row_suffixes,
@@ -199,14 +199,14 @@ class CheckpointSource:
         self._native_fp32_names = weakref.WeakKeyDictionary()
 
     @classmethod
-    def from_checkpoint(
+    def load(
         cls,
+        src: str | os.PathLike[str] | None,
         *,
-        model_local_path: Optional[str],
         config: Any,
-        model_init_kwargs: Optional[Dict[str, Any]] = None,
+        dtype: torch.dtype | str | None = None,
         module_tree: Optional[Any] = None,
-        hf_conversion_map_reversed: Optional[Any] = None,
+        checkpoint_map: Optional[Any] = None,
         target_model: Optional[nn.Module] = None,
         checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
         zero_pad_row_suffixes: Tuple[str, ...] = (),
@@ -214,15 +214,15 @@ class CheckpointSource:
     ) -> Optional["CheckpointSource"]:
         """Open a local checkpoint directory as a source; ``None`` when there is no directory."""
 
-        if not model_local_path or not os.path.isdir(model_local_path):
+        if not src or not os.path.isdir(src):
             return None
         try:
             return cls(
-                session=CheckpointSession(model_local_path),
+                session=CheckpointSession(src=src),
                 config=config,
-                model_init_kwargs=model_init_kwargs,
+                dtype=dtype,
                 module_tree=module_tree,
-                hf_conversion_map_reversed=hf_conversion_map_reversed,
+                checkpoint_map=checkpoint_map,
                 target_model=target_model,
                 checkpoint_aliases=checkpoint_aliases,
                 zero_pad_row_suffixes=zero_pad_row_suffixes,
@@ -234,7 +234,7 @@ class CheckpointSource:
             # error only replaced the real cause with a misleading one. Surface
             # it with the path and the original exception chained.
             raise RuntimeError(
-                f"CheckpointSource: cannot open `{model_local_path}` as a checkpoint source: "
+                f"CheckpointSource: cannot open `{src}` as a checkpoint source: "
                 f"{type(exc).__name__}: {exc}"
             ) from exc
 
@@ -264,7 +264,7 @@ class CheckpointSource:
                     or getattr(target_model, "_keep_in_fp32_modules_strict", None)):
                 self._native_fp32_names[target_model] = frozenset()
                 return
-            dtype = self._model_init_kwargs.get("dtype", self._model_init_kwargs.get("torch_dtype"))
+            dtype = self._dtype
             if dtype in (None, "auto"):
                 dtype = getattr(target_model, "dtype", None)
                 if dtype is None:

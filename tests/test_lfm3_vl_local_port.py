@@ -23,7 +23,7 @@ from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 FIXTURES = Path(__file__).parent / "fixtures/ports/lfm3_vl"
@@ -155,7 +155,7 @@ def test_native_media_cache_generation_and_safetensors(tmp_path, modality, dtype
         full_inputs["attention_mask"] = torch.ones_like(full_inputs["input_ids"])
         full = model(**full_inputs, use_cache=False).logits[:, -2:]
         tail = model(input_ids=continuation, attention_mask=full_inputs["attention_mask"],
-                     past_key_values=cached.past_key_values, use_cache=True).logits
+                     cache=cached.cache, use_cache=True).logits
         torch.testing.assert_close(tail, full, rtol=0.02 if dtype == torch.bfloat16 else 1e-5,
                                    atol=0.002 if dtype == torch.bfloat16 else 1e-6)
         generated = model.generate(**inputs, max_new_tokens=2, do_sample=False)

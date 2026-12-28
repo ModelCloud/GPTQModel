@@ -732,13 +732,15 @@ flowchart LR
 | `DreamQModel` / `dream` | Pinned Dream source and Apache license, diffusion flow | No trained 7B evaluation, GPU, FlashAttention or sliding-window qualification; uncached Hub/tokenizer loading unverified |
 | `ChatGLMQModel` / `chatglm` | GLM2/3/4 pinned sources and licenses, selection/cache coverage | No trained-checkpoint quality, GPU or long-context qualification; GLM2 rotary uses GLM3-style FP32 frequencies; static/sliding caches and tokenizer-specific chat helpers unsupported; ChatGLM1 rejected |
 | `CloverMoeQModel` / `clover_moe` | Clean-room Apache-2.0 preview/commit block diffusion, hybrid linear/full attention and MoE; the released shard index resolves right convolution taps and block-softmax scalars | Released tokenizer and tiny checkpoint replay verified; AWQ uses plain packing only; trained-checkpoint quality, performance and fusion remain unqualified |
+| `IQuestQ1QModel` / `iquest_q1` | Clean-room hybrid full/sliding GQA, learned sink keys, sandwich norms and routed experts (see [port NOTICE](../gptqmodel/models/ports/iquest_q1/NOTICE)) | Released tokenizer/chat template and tiny BF16 prefill/generation fixtures verified; AWQ uses plain quantization only; trained-checkpoint quality, GPU kernels and fusion remain unqualified |
 | `CodeGenQModel` / `codegen` | CodeGen/CodeGen2 partition and checkpoint provenance; native four partitions, package-owned eight partitions | No trained multi-GB/GPU accuracy, packed quantized reload or multi-GPU concurrency qualification; ambiguous legacy metadata requires explicit `qkv_layout` |
-| `DbrxConvertedQModel` / `dbrx_converted` | Converted DBRX sources, Databricks license and cache/mask lifecycle | Cache failure requires reset and full-prefix refill; arbitrary 4D masks unsupported for router loss; eager only, no GPU, trained 132B quality, compilation, SDPA/FlashAttention or fusion qualification |
+| `DbrxQModel` / `dbrx` | Native fused QKV and expert banks with built-in defusion | GPTQ and AWQ public quantization and reload in `tests/test_dbrx_local_port.py` |
 | `Ernie4_5_MoeQModel` / `ernie4_5_moe` | Native Transformers 5.23 selection and checkpoint ownership | Native MTP remains excluded; no GPU, trained 21B, non-dynamic cache or fusion qualification |
 | `Ernie4_5_VLMoeQModel` / `ernie4_5_moe_vl`, `ernie4_5_vl_moe` | Native ERNIE VL, legacy metadata, processor and font provenance | Uses the bundled tokenizer compatibility path; no trained 28B, GPU, long-context or legacy-alias fusion qualification |
 | `ExaOneQModel` / `exaone` | EXAONE 3.0/3.5 source and rollback flow, validation | No trained-checkpoint quality, GPU, FlashAttention or fusion qualification; unsupported cache layers/offloading rejected |
 | `GrinMoeQModel` / `grinmoe` | Pinned Microsoft GRIN-MoE source and SparseMixer flow, validation | Native dynamic cache only; eager and SDPA retain distinct source window semantics; no GPU, trained-checkpoint quality or fusion qualification |
 | `InstellaQModel` / `instella` | Clean-room Apache-2.0 implementation from a behavioral spec, golden fixtures, selection and qualification | Code is Apache-2.0 (weights keep AMD's RAIL-MS license); failed cache needs reset; cached dynamic-NTK crossing differs from full recomputation; no trained 3B, GPU, FlashAttention or fusion qualification |
+| `JetNemotronQModel` / `jet_nemotron` | Owned hybrid Jet mixer/full/sliding attention port with pinned NVIDIA and FLA notices | Plain AWQ only; fusion unqualified for mixed recurrent and attention branches; no trained-weight quality or multi-GPU qualification |
 | `HymbaQModel` / `hymba` | Pinned NVIDIA hybrid, cache and calibration flow, provenance, coverage | Failed hybrid cache requires reset; no trained 1.5B, accelerator kernels/packing, offload or multi-GPU qualification |
 | `InternLM2QModel` / `internlm2` (InternLM2/2.5) | Pinned InternLM2/2.5 sources, packed layout and cache limits | No trained 1.8B/7B/20B or GPU qualification; static/foreign caches and fusion unsupported; cached NTK boundary crossing differs from full-sequence recomputation |
 | `Exaone4QModel`, `Exaone4_5QModel` / `exaone4`, `exaone4_5_text`, `exaone4_5` | Native text/vision alias, checkpoint schemas and flow | Native MTP omitted; no trained-checkpoint quality, GPU packed kernels or fusion qualification |
@@ -778,6 +780,34 @@ flowchart LR
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
+
+## IQuest-Q1 hybrid attention and retained cache
+
+IQuest-Q1 follows the released schedule for full and sliding attention. Its
+default cache retains key positions through crop, batch select, batch repeat
+and reset. A caller-provided sliding `DynamicCache` supplies the retained
+prefix offset used to align the keys and padding mask. The sliding visibility
+rule is `q - k < sliding_window`. Two-dimensional padding masks cover the
+cached prefix and current tokens. Four-dimensional masks compose with causal
+and sliding visibility. A learned key per KV head contributes an FP32 sink
+weight with zero sink value. Fully masked rows produce zero context.
+
+| Stage | Initial port | Current port |
+| --- | --- | --- |
+| Eager attention | Allocated scores for every query at once and expanded K and V to all query heads. | Evaluates query tiles against grouped K and V. Explicit diagnostic and attention-weight requests still materialize the full attention matrix. |
+| Sliding cache supplied by a caller | Constructed key positions for the entire prefix. | Uses `DynamicCache.get_mask_sizes` to align the retained prefix and mask. |
+| Logit selection | Projected all tokens before slicing. | Projects the requested hidden-state rows. Loss and diagnostics use the full projection. |
+
+```mermaid
+flowchart TD
+    A["IQuestQ1Attention.forward"] --> B["Align cached K/V, positions and mask"]
+    B --> C{"Attention weights or diagnostics requested?"}
+    C -->|Yes| D["Compute full scores and reported tensors"]
+    C -->|No| E["attention_context uses grouped K/V and query tiles"]
+    F["StandaloneIQuestQ1.forward"] --> E
+    D --> G["Output projection"]
+    E --> G
+```
 
 ## Step-3.5-Flash attention and routed experts
 
@@ -918,9 +948,7 @@ the checkpoint inventory.
 
 ## DBRX router query scope
 
-The fused DBRX decoder previously handed every cached key slot to the router
-loss, while converted DBRX already selected current queries. Both averaged
-over the valid-token count, which is zero for an entirely masked batch.
+DBRX selects current router rows by cache position and guards the valid-token denominator for fully masked batches.
 
 ```mermaid
 flowchart LR

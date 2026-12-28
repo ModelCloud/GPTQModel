@@ -182,7 +182,7 @@ def _throughput(model, tokenizer, args) -> tuple[float, float, float]:
     for _ in range(warmup):
         out = model(input_ids, use_cache=True)
         token = out.logits[:, -1:].argmax(dim=-1)
-        model(token, past_key_values=out.past_key_values, use_cache=True)
+        model(token, cache=out.cache, use_cache=True)
     torch.cuda.synchronize(args.device)
 
     prefill_values = []
@@ -195,13 +195,13 @@ def _throughput(model, tokenizer, args) -> tuple[float, float, float]:
         out = model(input_ids, use_cache=True)
         torch.cuda.synchronize(args.device)
         prefill_values.append(input_ids.shape[1] / (time.perf_counter() - t0))
-        past = out.past_key_values
+        past = out.cache
         token = out.logits[:, -1:].argmax(dim=-1)
         torch.cuda.synchronize(args.device)
         t0 = time.perf_counter()
         for _ in range(args.decode_tokens):
-            out = model(token, past_key_values=past, use_cache=True)
-            past = out.past_key_values
+            out = model(token, cache=past, use_cache=True)
+            past = out.cache
             token = out.logits[:, -1:].argmax(dim=-1)
         torch.cuda.synchronize(args.device)
         decode_values.append(args.decode_tokens / (time.perf_counter() - t0))

@@ -74,7 +74,7 @@ def test_reshard_per_layer_with_single_global(tmp_path):
     state = _build_source(source)
     target = tmp_path / "target"
 
-    result = reshard(source, target)
+    result = reshard(src=source, dst=target)
 
     assert result == str(target)
     assert (target / "model.layers.0" / "layer.safetensors").is_file()
@@ -203,7 +203,7 @@ def test_reshard_splits_large_layer_but_not_global_shard(tmp_path):
     _build_source(source)
     target = tmp_path / "target"
 
-    reshard(source, target, ShardConfig(max_shard_size=64))
+    reshard(source, target, shard=ShardConfig(max_shard_size=64))
 
     layer_shards = sorted(path.name for path in (target / "model.layers.0").glob("*.safetensors"))
     assert len(layer_shards) > 1
@@ -223,7 +223,7 @@ def test_reshard_single_layout_writes_one_file(tmp_path):
     state = _build_source(source)
     target = tmp_path / "target"
 
-    reshard(source, target, ShardConfig(layout=ShardLayout.SINGLE))
+    reshard(source, target, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     weight_files = sorted(target.glob("*.safetensors"))
     assert len(weight_files) == 1
@@ -271,7 +271,7 @@ def test_reshard_explicit_layer_prefixes(tmp_path):
     _build_source(source)
 
     target = tmp_path / "target"
-    reshard(source, target, ShardConfig(layer_prefixes=["model.layers"]))
+    reshard(source, target, shard=ShardConfig(layer_prefixes=["model.layers"]))
 
     assert (target / "model.layers.1" / "layer.safetensors").is_file()
 
@@ -506,7 +506,7 @@ def test_reshard_overwrite_preserves_unrelated_backup_path(tmp_path):
     existing_backup.mkdir()
     (existing_backup / "keep.txt").write_text("keep", encoding="utf-8")
 
-    reshard(source, target, ShardConfig(layout=ShardLayout.SINGLE), overwrite=True)
+    reshard(source, target, shard=ShardConfig(layout=ShardLayout.SINGLE), overwrite=True)
 
     assert (existing_backup / "keep.txt").read_text(encoding="utf-8") == "keep"
     assert not (target / "stale.txt").exists()
@@ -544,7 +544,7 @@ def test_reshard_explicit_weight_file_ignores_sibling_weights_and_index(tmp_path
     )
 
     target = tmp_path / "target"
-    reshard(source / "selected.safetensors", target, ShardLayout.SINGLE)
+    reshard(source / "selected.safetensors", target, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     _assert_tensors_equal(load_file(str(target / "model.safetensors")), selected)
 
@@ -565,7 +565,7 @@ def test_reshard_explicit_index_ignores_default_index(tmp_path):
     )
 
     target = tmp_path / "target"
-    reshard(explicit_index, target, ShardLayout.SINGLE)
+    reshard(explicit_index, target, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     _assert_tensors_equal(load_file(str(target / "model.safetensors")), selected)
 
@@ -576,7 +576,7 @@ def test_reshard_named_shard_keeps_its_complete_indexed_checkpoint(tmp_path):
     first_shard = source / "model-00001-of-00002.safetensors"
 
     target = tmp_path / "target"
-    reshard(first_shard, target, ShardLayout.SINGLE)
+    reshard(first_shard, target, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     _assert_tensors_equal(load_file(str(target / "model.safetensors")), state)
 
@@ -588,7 +588,7 @@ def test_reshard_nested_named_shard_keeps_checkpoint_root(tmp_path):
     reshard(source, nested)
 
     target = tmp_path / "target"
-    reshard(nested / "model.layers.0" / "layer.safetensors", target, ShardLayout.SINGLE)
+    reshard(nested / "model.layers.0" / "layer.safetensors", target, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     _assert_tensors_equal(load_file(str(target / "model.safetensors")), state)
     assert (target / "config.json").is_file()
@@ -614,11 +614,11 @@ def test_reshard_named_shard_rejects_conflicting_standard_indexes(tmp_path):
 
     target = tmp_path / "target"
     with pytest.raises(ValueError, match="conflicting checkpoint indexes"):
-        reshard(source / "shared.safetensors", target, ShardLayout.SINGLE)
+        reshard(source / "shared.safetensors", target, shard=ShardConfig(layout=ShardLayout.SINGLE))
     assert not target.exists()
 
     # Naming the intended index explicitly remains unambiguous.
-    reshard(second_index, target, ShardLayout.SINGLE)
+    reshard(second_index, target, shard=ShardConfig(layout=ShardLayout.SINGLE))
     _assert_tensors_equal(
         load_file(str(target / "model.safetensors")),
         {key: state[key] for key in second},
@@ -635,7 +635,7 @@ def test_reshard_named_shard_accepts_equivalent_standard_indexes(tmp_path):
     )
 
     target = tmp_path / "target"
-    reshard(source / "model-00001-of-00002.safetensors", target, ShardLayout.SINGLE)
+    reshard(source / "model-00001-of-00002.safetensors", target, shard=ShardConfig(layout=ShardLayout.SINGLE))
     _assert_tensors_equal(load_file(str(target / "model.safetensors")), state)
 
 
@@ -647,7 +647,7 @@ def test_reshard_standalone_file_ignores_unrelated_invalid_index(tmp_path):
     (source / "model.safetensors.index.json").write_text("{invalid", encoding="utf-8")
 
     target = tmp_path / "target"
-    reshard(source / "selected.safetensors", target, ShardLayout.SINGLE)
+    reshard(source / "selected.safetensors", target, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     _assert_tensors_equal(load_file(str(target / "model.safetensors")), selected)
 
@@ -767,7 +767,7 @@ def test_reshard_applies_decimal_and_binary_shard_limits(tmp_path, limit, shard_
     save_file(state, str(source / "model.safetensors"))
     target = tmp_path / "target"
 
-    reshard(source, target, ShardConfig(max_shard_size=limit))
+    reshard(source, target, shard=ShardConfig(max_shard_size=limit))
     paths = set(_read_index(target)["weight_map"].values())
     assert len(paths) == shard_count
     restored = {}
@@ -792,7 +792,7 @@ def test_reshard_reuses_source_layout_for_output_tensors(tmp_path, monkeypatch):
         return real_layout(path)
 
     monkeypatch.setattr(SafeTensors.wire, "layout", track_layout)
-    reshard(source, target, ShardLayout.SINGLE)
+    reshard(source, target, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     # Once for the explicit source scan and once per source for the output shard.
     assert len(layout_calls) == 2
@@ -804,7 +804,7 @@ def test_flat_layout_keeps_size_bounded_shards_at_root(tmp_path):
     source = tmp_path / "source"
     expected = _build_source(source)
     target = tmp_path / "target"
-    reshard(source, target, ShardConfig(layout=ShardLayout.FLAT, max_shard_size=64))
+    reshard(source, target, shard=ShardConfig(layout=ShardLayout.FLAT, max_shard_size=64))
     files = set(_read_index(target)["weight_map"].values())
     assert len(files) > 1
     assert all(Path(name).name == name for name in files)

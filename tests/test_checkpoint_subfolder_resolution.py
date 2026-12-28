@@ -20,7 +20,7 @@ import pytest
 import gptqmodel.utils.model as model_utils
 from gptqmodel.models import loader as loader_module
 from gptqmodel.quantization.config import QuantizeConfig
-from gptqmodel.utils.hf import resolve_checkpoint_subfolder
+from gptqmodel.utils.loading import resolve_checkpoint_subfolder
 
 
 def _write_nested_quantize_config(root: Path, bits: int = 4) -> Path:
@@ -244,7 +244,7 @@ def test_config_load_kwargs_forward_subfolder_and_revision():
     assert auto._get_config_load_kwargs({"subfolder": ""}) == {"subfolder": ""}
     # The GGUF selector keeps working alongside the checkpoint selectors.
     assert auto._get_config_load_kwargs(
-        {loader_module.INTERNAL_HF_GGUF_FILE_KWARG: "m.gguf", "subfolder": "nested"}
+        {loader_module.INTERNAL_GGUF_FILE_KWARG: "m.gguf", "subfolder": "nested"}
     ) == {"subfolder": "nested", "gguf_file": "m.gguf"}
 
 
@@ -292,7 +292,7 @@ def test_loader_forwards_subfolder_and_revision_to_the_tokenizer(tmp_path, monke
         seen.update(path=path, kwargs=kwargs)
         raise _Stop
 
-    monkeypatch.setattr(loader_module, "load_hf_tokenizer", fake_tokenizer)
+    monkeypatch.setattr(loader_module, "load_tokenizer", fake_tokenizer)
 
     with pytest.raises(_Stop):
         BaseQModel._load_quantized(str(tmp_path), subfolder="nested", revision="abc123", device="cpu")
@@ -321,7 +321,7 @@ def test_public_dispatch_rejects_an_escaping_subfolder(tmp_path):
 
 
 def test_normalize_checkpoint_subfolder_canonicalizes_without_touching_the_root():
-    from gptqmodel.utils.hf import normalize_checkpoint_subfolder
+    from gptqmodel.utils.loading import normalize_checkpoint_subfolder
 
     assert normalize_checkpoint_subfolder(None) == ""
     assert normalize_checkpoint_subfolder("") == ""
@@ -734,7 +734,7 @@ def distinguishable_gemma3_pair(tmp_path):
 
 
 def test_checkpoint_selection_exposes_two_views_and_redacts_credentials(tmp_path):
-    from gptqmodel.utils.hf import CONFIG_SELECTION_KWARGS, CheckpointSelection
+    from gptqmodel.utils.loading import CONFIG_SELECTION_KWARGS, CheckpointSelection
     from gptqmodel_torch.checkpoint_paths import CONFIG_SELECTION_KWARGS as SHARED_CONFIG_SELECTION_KWARGS
     from gptqmodel_torch.checkpoint_paths import CheckpointSelection as SharedCheckpointSelection
 
@@ -783,7 +783,7 @@ def test_checkpoint_selection_exposes_two_views_and_redacts_credentials(tmp_path
 
 
 def test_root_only_selection_keeps_the_root_as_both_views(tmp_path):
-    from gptqmodel.utils.hf import CheckpointSelection
+    from gptqmodel.utils.loading import CheckpointSelection
 
     selection = CheckpointSelection.from_kwargs(str(tmp_path), {})
     local = selection.materialize(tmp_path)
@@ -926,7 +926,7 @@ def test_quantized_weight_reader_receives_the_selected_directory(tmp_path, monke
         raise _Stop
 
     monkeypatch.setattr(loader_module, "get_checkpoints", fake_get_checkpoints)
-    monkeypatch.setattr(loader_module, "load_hf_tokenizer", lambda *_a, **_k: object())
+    monkeypatch.setattr(loader_module, "load_tokenizer", lambda *_a, **_k: object())
 
     with pytest.raises(_Stop):
         BaseQModel._load_quantized(

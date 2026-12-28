@@ -343,7 +343,7 @@ def _replay_layers(
         additional_inputs = {
             key: value
             for key, value in captured["kwargs"].items()
-            if key not in ("past_key_values", "past_key_value")
+            if key != "cache"
         }
         additional_inputs["attention_mask"] = captured["attention_mask"]
         additional_inputs["position_ids"] = torch.arange(hidden_states.shape[1]).unsqueeze(0)

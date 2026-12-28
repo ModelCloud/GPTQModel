@@ -217,22 +217,22 @@ def test_apertus_v15_vision_encoder_keys_map_to_the_checkpoint_layout():
     ]
     assert runtime_keys
 
-    mapping = Apertus1p5QModel.HF_CONVERSION_MAP_REVERSED
+    mapping = Apertus1p5QModel.CHECKPOINT_MAP
     for runtime_key in runtime_keys:
-        checkpoint_key = CheckpointTranslator.convert_hf_checkpoint_key(runtime_key, mapping)
+        checkpoint_key = CheckpointTranslator.convert_checkpoint_key(runtime_key, mapping)
         assert checkpoint_key != runtime_key
         assert ".stages." not in checkpoint_key
-        assert CheckpointTranslator.convert_hf_checkpoint_key(
+        assert CheckpointTranslator.convert_checkpoint_key(
             checkpoint_key, mapping, to_runtime=True
         ) == runtime_key
 
-    assert CheckpointTranslator.convert_hf_checkpoint_key(
+    assert CheckpointTranslator.convert_checkpoint_key(
         "model.vision_tokenizer.encoder.stages.1.layers.0.resnet.norm1.weight", mapping
     ) == "model.vision_tokenizer.encoder.down.1.block.0.norm1.weight"
-    assert CheckpointTranslator.convert_hf_checkpoint_key(
+    assert CheckpointTranslator.convert_checkpoint_key(
         "model.vision_tokenizer.encoder.stages.1.layers.0.self_attn.q.weight", mapping
     ) == "model.vision_tokenizer.encoder.down.1.attn.0.q.weight"
-    assert CheckpointTranslator.convert_hf_checkpoint_key(
+    assert CheckpointTranslator.convert_checkpoint_key(
         "model.vision_tokenizer.encoder.stages.0.downsample.conv.weight", mapping
     ) == "model.vision_tokenizer.encoder.down.0.downsample.conv.weight"
 
@@ -241,7 +241,7 @@ def test_apertus_v15_vision_encoder_keys_map_to_the_checkpoint_layout():
 def tiny_apertus1p5_checkpoint(tmp_path, monkeypatch):
     """A random tiny Apertus 1.5 checkpoint that follows the released key layout.
 
-    `save_pretrained` writes the port's runtime names, so the vision tokenizer
+    `save` writes the port's runtime names, so the vision tokenizer
     encoder tensors are renamed to the EMU3.5/U-ViT layout the released
     `swiss-ai/Apertus-v1.5-8B` checkpoint uses.
     """

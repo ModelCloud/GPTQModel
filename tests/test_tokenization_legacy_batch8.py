@@ -179,7 +179,7 @@ def test_legacy_batch8_class_resolution():
         tokenizer_class = legacy_tokenizer_class(name)
         assert tokenizer_class is not None
         assert tokenizer_class.__module__ == (
-            f"gptqmodel_torch.tokenization.{module}"
+            f"tokenicer.compat.tokenization.{module}"
         )
         assert package_tokenizer_class_from_name(name) is tokenizer_class
         assert _tokenizer_by_name(name) is tokenizer_class
@@ -197,11 +197,11 @@ def test_legacy_batch8_class_resolution():
 def test_funnel_matches_framework(tmp_path):
     from transformers import FunnelTokenizer as FrameworkFunnelTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_funnel import FunnelTokenizer
 
     path = _funnel_checkpoint(tmp_path / "funnel")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is FunnelTokenizer
@@ -220,7 +220,7 @@ def test_funnel_matches_framework(tmp_path):
     (serialized / "config.json").write_text(
         '{"model_type": "funnel"}', encoding="utf-8"
       )
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is FunnelTokenizer
@@ -230,7 +230,7 @@ def test_funnel_matches_framework(tmp_path):
 def test_cpm_matches_framework_with_rjieba(tmp_path, monkeypatch):
     from transformers import CpmTokenizer as FrameworkCpmTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization import legacy_cpm
 
     fake_rjieba = types.ModuleType("rjieba")
@@ -238,7 +238,7 @@ def test_cpm_matches_framework_with_rjieba(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "rjieba", fake_rjieba)
 
     path = _cpm_checkpoint(tmp_path / "cpm")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is legacy_cpm.CpmTokenizer
@@ -308,12 +308,12 @@ def test_flaubert_helpers_match_framework():
 def test_flaubert_matches_framework(tmp_path, monkeypatch):
     from transformers import FlaubertTokenizer as FrameworkFlaubertTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_flaubert import FlaubertTokenizer
 
     _fake_sacremoses(monkeypatch)
     path = _flaubert_checkpoint(tmp_path / "flaubert")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is FlaubertTokenizer
@@ -348,11 +348,11 @@ def test_flaubert_requires_sacremoses(tmp_path, monkeypatch):
 def test_layoutlmv2_matches_framework(tmp_path):
     from transformers import LayoutLMv2Tokenizer as FrameworkLayoutLMv2Tokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_layoutlmv2 import LayoutLMv2Tokenizer
 
     path = _layoutlmv2_checkpoint(tmp_path / "layoutlmv2")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is LayoutLMv2Tokenizer
@@ -378,7 +378,7 @@ def test_layoutlmv2_matches_framework(tmp_path):
     (serialized / "config.json").write_text(
         '{"model_type": "layoutlmv2"}', encoding="utf-8"
     )
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is LayoutLMv2Tokenizer
@@ -390,11 +390,11 @@ def test_layoutlmv2_matches_framework(tmp_path):
 def test_layoutlmv3_matches_framework(tmp_path):
     from transformers import LayoutLMv3Tokenizer as FrameworkLayoutLMv3Tokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_layoutlmv3 import LayoutLMv3Tokenizer
 
     path = _layoutlmv3_checkpoint(tmp_path / "layoutlmv3")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is LayoutLMv3Tokenizer
@@ -420,7 +420,7 @@ def test_layoutlmv3_matches_framework(tmp_path):
     (serialized / "config.json").write_text(
         '{"model_type": "layoutlmv3"}', encoding="utf-8"
     )
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is LayoutLMv3Tokenizer

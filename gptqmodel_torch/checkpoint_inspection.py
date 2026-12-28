@@ -64,16 +64,16 @@ def resolve_config(payload):
     return CheckpointConfig(key, source, {**payload, "model_type": key})
 
 
-def read_config(directory):
+def read_config(src):
     """Read embedded quantization metadata or the first recognized legacy sidecar."""
-    selection = resolve_config(checkpoint_config(directory))
+    selection = resolve_config(checkpoint_config(src))
     if selection.model_type in BACKBONES:
-        decision = published_decision_config(directory, selection.config)
+        decision = published_decision_config(src, selection.config)
         if decision is not None:
             selection = resolve_config(decision)
     if "quantization_config" not in selection.config:
         for filename in ("quantize_config.json", "quant_config.json"):
-            metadata = checkpoint_config(directory, filename, optional=True)
+            metadata = checkpoint_config(src, filename, optional=True)
             if metadata is not None:
                 selection.config["quantization_config"] = metadata
                 break
@@ -138,17 +138,17 @@ def _sensenova_embedding_shape(name, parts, config, quant):
     return width * vocab
 
 
-def inspect_checkpoint(directory):
+def inspect_checkpoint(src):
     """Check safetensors index, packed companion tensors, shapes and dtypes for any registered family."""
     from .checkpoint import _checkpoint_index
     from .llama import packed_group_size
 
-    selected = read_config(directory)
+    selected = read_config(src)
     if selected.model_type == "kimi_k3":
         from .kimi_k3_checkpoint import inspect_k3_projections, native_k3_quantization
 
         if native_k3_quantization(selected.config):
-            refs = _checkpoint_index(directory, model_type=selected.model_type).refs
+            refs = _checkpoint_index(src, model_type=selected.model_type).refs
             layout, count, parameters = inspect_k3_projections(refs, selected.config)
             total_bytes = sum(ref.wire.nbytes for ref in refs.values())
             return CheckpointLayout(selected.model_type, selected.config_class, layout, len(refs), total_bytes,
@@ -158,7 +158,7 @@ def inspect_checkpoint(directory):
     if quant is not None:
         group_size = packed_group_size(selected.config)
         method = str(quant.get("quant_method") or quant.get("method")).lower()
-    refs = _checkpoint_index(directory, model_type=selected.model_type).refs
+    refs = _checkpoint_index(src, model_type=selected.model_type).refs
     projections = {}
     total_bytes = 0
     for key, ref in refs.items():

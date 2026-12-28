@@ -19,7 +19,7 @@ from gptqmodel.models.ports.mimo.configuration_mimo import MiMoConfig
 from gptqmodel.models.ports.mimo.modeling_mimo import MiMoForCausalLM
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.weight_loader import UnsafeCheckpointError
 
 
@@ -235,12 +235,12 @@ def test_native_qwen_parity_generation_cache_and_mtp_isolation(implementation, k
     with torch.inference_mode():
         full = model(ids, attention_mask=mask, use_cache=True)
         torch.testing.assert_close(full.logits, reference(ids, attention_mask=mask).logits, rtol=0, atol=0)
-        cache = model(ids[:, :1], attention_mask=mask[:, :1], use_cache=True).past_key_values
+        cache = model(ids[:, :1], attention_mask=mask[:, :1], use_cache=True).cache
         for start, end in [(1, 5), (5, 6)]:
-            out = model(ids[:, start:end], attention_mask=mask[:, :end], past_key_values=cache, use_cache=True)
+            out = model(ids[:, start:end], attention_mask=mask[:, :end], cache=cache, use_cache=True)
             tolerance = {torch.float32: 1e-6, torch.float16: 5e-4, torch.bfloat16: 4e-3}[dtype]
             torch.testing.assert_close(out.logits, full.logits[:, start:end], rtol=tolerance, atol=tolerance)
-            cache = out.past_key_values
+            cache = out.cache
         assert cache.get_seq_length() == ids.shape[1]
         changed = ids.clone()
         changed[:, -1] = 17
@@ -314,7 +314,7 @@ def test_mtp_equations_rotary_api_and_separate_cache(kv):
         for start, end in [(0, 1), (1, 5)]:
             out = mtp(embeds[:, start:end], hidden[:, start:end], mask[:, :, start:end, :end],
                       position_embeddings=tuple(v[:, start:end] for v in rotary),
-                      past_key_values=cache, use_cache=True)
+                      cache=cache, use_cache=True)
             torch.testing.assert_close(out, full[:, start:end], atol=3e-7, rtol=3e-6)
         assert cache.get_seq_length() == 5
 
@@ -417,7 +417,7 @@ def test_optional_native_sliding_window_layout_cache_continuation(implementation
         full = model(ids).logits
         torch.testing.assert_close(full, reference(ids).logits, rtol=0, atol=0)
         first = model(ids[:, :1], use_cache=True)
-        continued = model(ids[:, 1:5], past_key_values=first.past_key_values, use_cache=True)
+        continued = model(ids[:, 1:5], cache=first.cache, use_cache=True)
         torch.testing.assert_close(continued.logits, full[:, 1:5], rtol=1e-5, atol=1e-7)
-        last = model(ids[:, 5:], past_key_values=continued.past_key_values, use_cache=True)
+        last = model(ids[:, 5:], cache=continued.cache, use_cache=True)
         torch.testing.assert_close(last.logits, full[:, 5:], rtol=1e-5, atol=1e-7)

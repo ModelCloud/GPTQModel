@@ -61,6 +61,7 @@ class BlenderbotSmallConfig(StandaloneDecoderConfig):
 
 class MarianConfig(StandaloneDecoderConfig):
     model_type = "marian"
+    share_encoder_decoder_embeddings: bool = True
     vocab_size: int = 58101
     pad_token_id: int = 58100
     bos_token_id: int | None = None
@@ -68,10 +69,20 @@ class MarianConfig(StandaloneDecoderConfig):
     decoder_start_token_id: int = 58100
     forced_eos_token_id: int = 0
 
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.decoder_vocab_size is None:
+            self.decoder_vocab_size = self.vocab
+
 
 class MBartConfig(StandaloneDecoderConfig):
     model_type = "mbart"
     decoder_start_token_id: int | None = None
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.decoder_vocab_size is None:
+            self.decoder_vocab_size = self.vocab
 
 
 class MvpConfig(StandaloneDecoderConfig):

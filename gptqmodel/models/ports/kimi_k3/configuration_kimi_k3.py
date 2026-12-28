@@ -287,8 +287,10 @@ class KimiK3Config(ModelingConfig):
 
 class KimiConfigFactory:
     @classmethod
-    def load(cls, src, **kwargs):
-        values, kwargs = ConfigBase.get_config_dict(src, **kwargs)
+    def load(cls, src, *, auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
+
+        values, kwargs = ConfigBase.get_config_dict(src, **_hub_options(auth, kwargs))
         return cls.from_dict(values, **kwargs)
 
     @classmethod

@@ -53,6 +53,7 @@ class RotaryEmbedding(nn.Module):
 
     layout = SPLIT_HALF
     output_dtype = None
+    inv_freq_persistent = False
 
     def __init__(self, config, device=None):
         super().__init__()
@@ -60,7 +61,7 @@ class RotaryEmbedding(nn.Module):
         self.max_seq_len_cached = self.original_max_seq_len = config.max_position_embeddings
         self.rope_type = config.rope_parameters["rope_type"]
         frequencies, self.attention_scaling = self.compute_frequencies(device)
-        self.register_buffer("inv_freq", frequencies, persistent=False)
+        self.register_buffer("inv_freq", frequencies, persistent=self.inv_freq_persistent)
         self.register_buffer("original_inv_freq", frequencies.clone(), persistent=False)
 
     def compute_frequencies(self, device=None):
@@ -69,10 +70,10 @@ class RotaryEmbedding(nn.Module):
 
     def rebuild_non_persistent_buffers(self):
         frequencies, _ = self.compute_frequencies(device="cpu")
-        return {
-            "inv_freq": frequencies,
-            "original_inv_freq": frequencies.clone(),
-        }
+        buffers = {"original_inv_freq": frequencies.clone()}
+        if not self.inv_freq_persistent:
+            buffers["inv_freq"] = frequencies
+        return buffers
 
     def active_inv_freq(self):
         """Return the inverse frequencies used for the current forward pass."""
@@ -88,7 +89,8 @@ class RotaryEmbedding(nn.Module):
         """Rebuild the nonpersistent buffers after meta-device loading."""
 
         frequencies, _ = self.compute_frequencies(self.inv_freq.device)
-        init.copy_(self.inv_freq, frequencies)
+        if not self.inv_freq_persistent:
+            init.copy_(self.inv_freq, frequencies)
         init.copy_(self.original_inv_freq, frequencies)
 
     @torch.no_grad()

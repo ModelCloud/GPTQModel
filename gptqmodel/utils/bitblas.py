@@ -14,7 +14,7 @@ from ..quantization import FORMAT, METHOD, QuantizeConfig
 from ..quantization.config import resolve_quant_format
 from ..utils.logger import setup_logger
 from .kernel import resolve_kernel_config
-from .model import load_checkpoint_in_model_then_tie_weights
+from .model import load_weights
 from .safe import threadpool_limits
 from .torch import torch_empty_cache
 
@@ -39,41 +39,22 @@ def _should_enable_bitblas_tuning(
 
 
 def prepare_model_for_bitblas_load(
-        model,
-        qcfg: QuantizeConfig,
-        quant_linear_class,
-        dtype,
-        model_save_name,
-        placement,
-        sym: bool,
-        desc_act: bool,
-        load_checkpoint_in_model: bool,
+    model,
+    *,
+    src,
+    qcfg: QuantizeConfig,
+    quant_linear_class,
+    dtype,
+    placement,
+    needs_load: bool,
 ):
-    # The model (e.g. model.safetensors) is already serialized in the BitBLAS format, load it directly.
-    if resolve_quant_format(qcfg.format, qcfg.method) == FORMAT.BITBLAS:
-        # if the checkpoint is already in bitblas format, we can load it directly.
-        log.info(f"Loading a {qcfg.quant_method.upper()} model, detected BitBLAS serialized format at {model_save_name}.")
-        model = convert_to_bitblas(model, quant_linear_class, qcfg, sym, desc_act, repack=False, dtype=dtype)
-        load_checkpoint_in_model_then_tie_weights(
-            model,
-            dtype=dtype,
-            checkpoint=model_save_name,
-            placement=placement,
-        )
-    else:
-        # Loading the GPTQ checkpoint to do the conversion.
-        # TODO: Avoid loading the model with wrong QuantLinear, and directly use
-        # BitBLAS ones. The repacking can be done directly on the safetensors, just
-        # as for AWQ checkpoints.
-        if load_checkpoint_in_model:
-            load_checkpoint_in_model_then_tie_weights(
-                model,
-                dtype=dtype,
-                checkpoint=model_save_name,
-                placement=placement,
-            )
-        # Convert model to bitblas, repacking weights into BitBLAS format.
-        model = convert_to_bitblas(model, quant_linear_class, qcfg, sym, desc_act, repack=True, dtype=dtype)
+    """Load native BitBLAS tensors after conversion, or load GPTQ/AWQ tensors before repacking."""
+    repack = resolve_quant_format(qcfg.format, qcfg.method) != FORMAT.BITBLAS
+    if repack and needs_load:
+        load_weights(model, src=src, dtype=dtype, placement=placement)
+    model = convert_to_bitblas(model, quant_linear_class, qcfg, repack=repack, dtype=dtype)
+    if not repack:
+        load_weights(model, src=src, dtype=dtype, placement=placement)
     return model
 
 
@@ -82,8 +63,7 @@ def convert_to_bitblas(
     model,
     model_quantlinear,
     qcfg: QuantizeConfig,
-    sym: bool,
-    desc_act: bool,
+    *,
     repack: bool,
     dtype: torch.dtype = torch.float16,
 ):
@@ -121,8 +101,8 @@ def convert_to_bitblas(
                 bitblas_module = bitblas_quantlinear(
                     bits=qcfg.runtime_bits,
                     group_size=qcfg.group_size,
-                    sym=sym,
-                    desc_act=desc_act,
+                    sym=qcfg.sym,
+                    desc_act=qcfg.desc_act,
                     in_features=module.in_features,
                     out_features=module.out_features,
                     pack_dtype=qcfg.pack_dtype,

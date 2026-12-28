@@ -85,9 +85,13 @@ in-memory logits are bit-identical to the reloaded model.
 | Loaded v1 checkpoint with a v2 kernel | v1 -> v2 conversion on load | unchanged |
 | Live module is a v1 checkpoint converted by `convert_gptq_v2_to_v1_format` | v1 in memory | unchanged; that public API deliberately converts the model |
 
-## Not in scope
+## Explicit in-place conversion
 
-This page does not change planar (`FORMAT.GPTQ_P`) packing or the
-`convert_gptq_v1_to_v2_format` / `convert_gptq_v2_to_v1_format` public HF
-interop helpers. It also does not retain a second in-memory qzeros copy: the
-converted tensor exists only for the duration of a serialization call.
+`convert_gptq_v1_to_v2_format(model, quant=qcfg)` uses checkpoint producer
+metadata from `qcfg`. Each eligible layer supplies its own bit width and
+packing dtype, including in mixed-width checkpoints.
+`convert_gptq_v2_to_v1_format(model)` uses the same layer attributes for
+the reverse conversion. Both helpers mutate the live buffers.
+
+For checkpoint export, `model.save(dst=path)` converts a temporary copy
+and preserves the live layout.

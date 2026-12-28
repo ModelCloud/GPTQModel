@@ -103,7 +103,7 @@
  if TYPE_CHECKING:
 --- a/idefics2/processing_idefics2.py
 +++ b/idefics2/processing_idefics2.py
-@@ -17,16 +17,27 @@
+@@ -17,31 +17,33 @@
  Processor class for IDEFICS2.
  """
  
@@ -116,7 +116,7 @@
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
 -from ...runtime import AddedToken, TextInput
 -from ...runtime import auto_docstring, logging
--from ...runtime import deprecate_attr
+-from transformers.utils.deprecation import deprecate_attr
 +import pcre
 +
 +from ...runtime import (
@@ -129,17 +129,19 @@
 +    TextInput,
 +    Unpack,
 +    auto_docstring,
-+    deprecate_attr,
 +    is_valid_image,
 +    load_image,
-+    logging,
 +)
 +from ...runtime.image_utils import is_pil_image, make_nested_list_of_images
  
  
  if TYPE_CHECKING:
-@@ -38,10 +49,6 @@
+     from ...runtime import PreTokenizedInput
  
+ 
+-logger = logging.get_logger(__name__)
+-
+-
  def is_url(val) -> bool:
      return isinstance(val, str) and val.startswith("http")
 -
@@ -149,7 +151,7 @@
  
  
  @auto_docstring
-@@ -106,7 +113,7 @@
+@@ -106,7 +108,7 @@
          if text is not None:
              if isinstance(text, str):
                  text = [text]
@@ -158,7 +160,7 @@
                  raise ValueError("Invalid input text. Please provide a string, or a list of strings")
  
              # Replace the image token with fake tokens around the expanded image token sequence of length `image_seq_len`
-@@ -114,7 +121,8 @@
+@@ -114,7 +116,8 @@
              image_token = self.image_token
              image_str = f"{fake_image_token}{image_token * self.image_seq_len}{fake_image_token}"
  
@@ -168,7 +170,7 @@
                  # A single image token is split into 4 patches + 1 original image
                  image_str = image_str * 5
  
-@@ -134,43 +142,21 @@
+@@ -134,43 +137,21 @@
              inputs.update(text_inputs)
  
          if images is not None:
@@ -226,3 +228,10 @@
  
          return BatchFeature(inputs, tensor_type=return_tensors)
  
+@@ -203,6 +184,4 @@
+         return MultiModalData(**vision_data)
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Idefics2ProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Idefics2Processor"]

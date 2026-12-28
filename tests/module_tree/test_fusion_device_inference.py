@@ -43,7 +43,7 @@ def _cached_decode(model, ids):
     result = model(ids, use_cache=True)
     logits = [result.logits]
     for token in (4, 6, 42):
-        result = model(torch.full_like(ids[:, :1], token), past_key_values=result.past_key_values, use_cache=True)
+        result = model(torch.full_like(ids[:, :1], token), cache=result.cache, use_cache=True)
         logits.append(result.logits)
     return torch.cat(logits, dim=1)
 

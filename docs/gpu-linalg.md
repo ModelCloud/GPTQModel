@@ -386,6 +386,8 @@ forward factorization and reverse Q formation use that fused update.
 | Apply a blocked panel | Allocate a projection and apply it with a matrix multiplication | Project and update the row inside `apply_wy_kernel` |
 | RTX 5090 | Torch | Measured compact and blocked reduced QR use the `sm_120` extension |
 | Explicit output buffers | Native predicate could reject the keyword | Torch writes the destination tensors |
+| Blocked panel storage | Materialize a `V` and `W` tensor for every panel | Read `V` from the lower triangle of `work` and retain only `W` |
+| Blocked factor output | Copy the transposed factor through `triu()` into a second full-size tensor | Convert `work` to the contiguous upper factor in place |
 
 ```mermaid
 flowchart TD
@@ -396,18 +398,26 @@ flowchart TD
     L -- Compact --> C[factor_kernel]
     C --> Q[form_q with height-specific registers]
     Q --> O[Return Q and R]
-    L -- Blocked --> P[panel_kernel writes reflectors and upper Gram]
-    P --> W[wy_kernel]
-    W --> A[apply_wy_kernel updates trailing rows]
+    L -- Blocked --> P[panel_kernel writes reflectors into work and upper Gram]
+    P --> W[wy_kernel stores W panel strip]
+    W --> A[apply_wy_kernel reads work V and W]
     A -- More panels --> P
-    A -- All panels --> R[Replay panels in reverse with apply_wy_kernel]
-    R --> O
+    A -- All panels --> R[Replay panels in reverse from work V and W]
+    R --> T[transpose_triu_kernel converts work into R]
+    T --> O
 ```
 
 The compact path accepts measured FP32 and FP64 reduced shapes through
 512 rows, including tall and batched inputs. The blocked path accepts
 unbatched square FP64 inputs with the alignment and order limits in
 `_blocked_supported`.
+
+Blocked QR keeps the reflectors in the lower triangle of its transposed
+working matrix. Only the per-panel `W` strips and the small Gram and `tau`
+tables survive between factorization and Q replay. On an RTX 4090, peak
+allocated bytes for 2048×2048 FP64 QR fell from 134.35 MB to 84.10 MB
+(37.4% lower), while the interleaved timing stayed within the 3% noise
+floor across 160 through 2048 rows.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-tall --iterations 3 --samples 7

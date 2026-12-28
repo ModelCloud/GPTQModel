@@ -39,7 +39,7 @@ class Kolibri1_1QModel(LoopedLayerCaptureMixin, BaseQModel):
             "post_mlp_layernorm": ("post_mlp_layernorm:!:postnorm",),
         },
     ]
-    HF_CONVERSION_MAP_REVERSED = tuple(
+    CHECKPOINT_MAP = tuple(
         SimpleNamespace(
             source_patterns=[rf"^model\.layers\.(\d+)\.{native}$"],
             target_patterns=[rf"^model.layers.\1.{source}"],

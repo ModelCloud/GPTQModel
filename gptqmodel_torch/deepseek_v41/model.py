@@ -128,8 +128,8 @@ class StandaloneDeepseekV41(V41Backbone, nn.Module, metaclass=StandaloneConfigBo
         return False
 
     @staticmethod
-    def backbone_output(logits, past_key_values, mtp_features):
-        return V41DecoderOutput(logits, past_key_values, mtp_features)
+    def backbone_output(logits, cache, mtp_features):
+        return V41DecoderOutput(logits, cache, mtp_features)
 
     def forward(
         self,

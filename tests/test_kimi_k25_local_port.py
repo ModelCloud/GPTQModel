@@ -14,7 +14,6 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import Kimi_K25Config as OracleConfig
 from transformers import Kimi_K25ForConditionalGeneration as OracleKimi
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP, check_and_get_model_definition
@@ -28,7 +27,8 @@ from gptqmodel.models.ports.native.kimi_k25.image_processing_kimi_k25 import Kim
 from gptqmodel.models.ports.native.kimi_k25.modeling_kimi_k25 import Kimi_K25ForConditionalGeneration
 from gptqmodel.models.ports.native.kimi_k25.processing_kimi_k25 import Kimi_K25Processor
 from gptqmodel.models.ports.native.kimi_k25.video_processing_kimi_k25 import Kimi_K25VideoProcessor
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
+from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.loading import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -123,7 +123,7 @@ def save_processor(path):
     vocab = {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3}
     vocab.update({f"w{i}": i for i in range(4, 28)})
     vocab.update({"[START]": 28, "[END]": 29, "<|media_pad|>": 30, "<|kimi_k25_video_placeholder|>": 31})
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel(vocab, unk_token="[UNK]")),
         pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
         additional_special_tokens=["<|media_pad|>", "<|kimi_k25_video_placeholder|>"],
@@ -279,7 +279,7 @@ def test_shared_tokenizer_survives_failed_processor_and_two_live_consumers(tmp_p
     )
     save_real_tokenizer(tmp_path)
     config = load_model_config(tmp_path)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+    tokenizer = load_tokenizer(tmp_path, model_config=config)
     reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
     assert tokenizer.all_special_ids == reference.all_special_ids
     initialize = NativeProcessor.__init__
@@ -414,10 +414,10 @@ def test_owned_tokenizer_malformed_asset_fails_without_remote_fallback_and_retri
     save_real_tokenizer(tmp_path)
     (tmp_path / "tiktoken.model").write_text("invalid vocabulary\n")
     with pytest.raises(ValueError):
-        load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
+        load_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
     assert not marker.exists()
     save_real_tokenizer(tmp_path)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
+    tokenizer = load_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
     assert type(tokenizer) is TikTokenTokenizer
     assert tokenizer.encode("Hello, 世界!") == [19180, 11, 220, 2243, 0]
     assert not marker.exists()
@@ -612,11 +612,11 @@ def test_real_processor_media_forward_cache_and_failed_placeholder_retry(tmp_pat
         with pytest.raises((ValueError, RuntimeError), match="features and .*tokens do not match"):
             model(**broken)
         prefill = model(**inputs, use_cache=True)
-        assert prefill.past_key_values.get_seq_length() == 3
+        assert prefill.cache.get_seq_length() == 3
         tail = torch.tensor([[7, 8]])
         full = dict(inputs, input_ids=torch.cat([inputs["input_ids"], tail], dim=1))
         full.pop("attention_mask", None)
-        continued = model(tail, past_key_values=prefill.past_key_values, use_cache=True)
+        continued = model(tail, cache=prefill.cache, use_cache=True)
         torch.testing.assert_close(continued.logits, model(**full).logits[:, -2:], rtol=1e-5, atol=1e-6)
     assert not marker.exists()
 
@@ -657,9 +657,9 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, 
         assert expected.std() > .01
         torch.testing.assert_close(model(ids).logits, expected, rtol=1e-5, atol=1e-6)
         prefill = model(ids[:, :3], use_cache=True)
-        assert prefill.past_key_values.get_seq_length() == 3
-        continued = model(ids[:, 3:], past_key_values=prefill.past_key_values, use_cache=True)
-        assert continued.past_key_values.get_seq_length() == 5
+        assert prefill.cache.get_seq_length() == 3
+        continued = model(ids[:, 3:], cache=prefill.cache, use_cache=True)
+        assert continued.cache.get_seq_length() == 5
         torch.testing.assert_close(continued.logits, expected[:, 3:], rtol=1e-5, atol=1e-6)
         cached = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, eos_token_id=None)
         uncached = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, eos_token_id=None, use_cache=False)

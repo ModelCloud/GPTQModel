@@ -96,6 +96,19 @@ def test_feature_padding_normalization_and_short_audio():
 
 
 @torch.no_grad()
+def test_labeled_speech_uses_all_decoder_positions(checkpoint):
+    features = torch.randn(2, 15, 24)
+    labels = torch.tensor([[4, 6, 3], [5, 7, -100]])
+    output = checkpoint(input_features=features, labels=labels, logits_to_keep=1)
+    assert output.logits.shape[:2] == labels.shape
+    expected = torch.nn.functional.cross_entropy(output.logits.double().flatten(0, 1), labels.flatten())
+    torch.testing.assert_close(output.loss.double(), expected, rtol=1e-6, atol=1e-7)
+    ids = checkpoint.prepare_decoder_input_ids_from_labels(labels)
+    last = checkpoint(input_features=features, decoder_input_ids=ids, logits_to_keep=1)
+    torch.testing.assert_close(last.logits, output.logits[:, -1:])
+
+
+@torch.no_grad()
 def test_padded_encoder_memory_and_decoder_cache(tmp_path, checkpoint):
     wrapped = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
     model = wrapped.model
@@ -104,6 +117,15 @@ def test_padded_encoder_memory_and_decoder_cache(tmp_path, checkpoint):
     assert encoded.attention_mask.sum(1).tolist() == [2, 7]
     ids = torch.tensor([[2, 19, 8, 10], [2, 14, 7, 9]])
     full = model(**batch, decoder_input_ids=ids, use_cache=False)
+    replay = model(encoder_outputs=encoded.to_tuple(), decoder_input_ids=ids, use_cache=False)
+    torch.testing.assert_close(replay.logits, full.logits)
+    traced = model.get_encoder()(**batch, output_hidden_states=True)
+    replay = model(encoder_outputs=traced.to_tuple(), decoder_input_ids=ids, use_cache=False)
+    torch.testing.assert_close(replay.logits, full.logits)
+    torch.testing.assert_close(replay.encoder_hidden_states, traced.hidden_states)
+    replay = model(encoder_outputs=(encoded.last_hidden_state,), attention_mask=batch.attention_mask,
+                   decoder_input_ids=ids, use_cache=False)
+    torch.testing.assert_close(replay.logits, full.logits)
     torch.testing.assert_close(full.logits, checkpoint(**batch, decoder_input_ids=ids, use_cache=False).logits)
     first = model(encoder_outputs=encoded, decoder_input_ids=ids[:, :-1], use_cache=True)
     memory = first.cache.cross_attention_cache.layers[0].keys

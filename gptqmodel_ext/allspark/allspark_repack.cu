@@ -8,7 +8,7 @@ namespace allspark {
 // K % 16 == 0, N % 16 == 0, N_32align % 32 == 0
 template <typename FType>
 __global__ void __launch_bounds__(128)
-    rearrange_kn_weight_as_n32k16_order_ldg16_kernel(
+    cutlass_rearrange_kn_weight_as_n32k16_order_ldg16_kernel(
         const uint8_t* B, const FType* B_scale, const FType* B_zero,
         uint8_t* B_result, FType* B_scale_result, FType* B_zero_result,
         const int K, const int N, const int N_32align, const int groups) {
@@ -99,7 +99,7 @@ void rearrange_kn_weight_as_n32k16_order_ldg16(
   int grid_y = (N + 128 - 1) / 128;
   dim3 grid(grid_x, grid_y);
 
-  rearrange_kn_weight_as_n32k16_order_ldg16_kernel<FType>
+  cutlass_rearrange_kn_weight_as_n32k16_order_ldg16_kernel<FType>
       <<<grid, BLOCK, 0, stream>>>(B, B_scale, B_zero, B_result, B_scale_result,
                                    B_zero_result, K, N, N_32align, groups);
 }

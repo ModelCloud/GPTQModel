@@ -60,14 +60,6 @@ def test_registered_model_plan_matches_quantization_consumers(model_type):
         tree = definition._resolve_effective_module_tree(
             SimpleNamespace(), SimpleNamespace(method=method),
         )
-        if model_type == "dbrx":
-            # Registry sentinel: original DBRX explicitly requires conversion.
-            assert tree is None
-            assert expected == {"layers": [], "blocks": []}
-            model = SimpleNamespace(config=SimpleNamespace(model_type=model_type))
-            with pytest.raises(ValueError, match="no explicit module_tree"):
-                definition(model=model, quantized=False, quantize_config=None)
-            continue
 
         assert tree is not None
         with definition._module_tree_context(tree):
@@ -128,12 +120,12 @@ def test_registered_model_plan_matches_quantization_consumers(model_type):
         assert "ModulePlan:" in plan.render(color=False, max_depth=2)
 
 
-def test_dbrx_converted_nested_ffn_config_expert_count():
+def test_dbrx_nested_ffn_config_expert_count():
     """DBRX keeps ``moe_num_experts`` under ``ffn_config``, not on the top config."""
 
     import transformers
 
-    definition = MODEL_MAP["dbrx_converted"]
+    definition = MODEL_MAP["dbrx"]
     config = transformers.AutoConfig.for_model("dbrx")
 
     assert definition.dynamic_expert_index == "moe_num_experts"
@@ -151,11 +143,11 @@ def test_dbrx_converted_nested_ffn_config_expert_count():
     for entry in entries:
         assert EXPERT_INDEX_PLACEHOLDER not in entry, entry
 
-    expert_names = [entry for entry in entries if ".experts.mlp." in entry]
+    expert_names = [entry for entry in entries if ".experts." in entry]
     assert len(expert_names) == 3 * config.ffn_config.moe_num_experts
     for index in range(config.ffn_config.moe_num_experts):
-        for projection in ("w1", "v1", "w2"):
-            assert f"ffn.experts.mlp.{index}.{projection}" in expert_names
+        for projection in ("gate", "up", "down"):
+            assert f"ffn.experts.{index}.{projection}" in expert_names
 
     # Routers and the pre/post attention norms are checkpoint-owned but never
     # quantized; the definition must declare them explicitly.  Use the tree
@@ -217,10 +209,7 @@ def test_every_expert_placeholder_expands_to_concrete_names(model_type):
     tree = definition._resolve_effective_module_tree(
         SimpleNamespace(model_type=model_type), SimpleNamespace(method="gptq"),
     )
-    if tree is None:
-        # Registry sentinels (original DBRX) reject quantization explicitly.
-        assert model_type == "dbrx"
-        return
+    assert tree is not None
 
     templates = {
         entry.replace(":!", "").replace(":?", "").split(":", 1)[0]

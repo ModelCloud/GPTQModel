@@ -7,6 +7,14 @@ description: Validate new or changed quantized-linear kernels, shared headers, l
 
 # Kernel contract, validation and verification
 
+- Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
+  `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
+  for automatic symbol naming. For native, generated, embedded and standalone
+  sources run `python scripts/prefix_kernels.py --write`, review callers and
+  verify with `python scripts/prefix_kernels.py`. Keep host APIs unchanged.
+- Check a compiled symbol against [the naming contract](../../../docs/kernel-names.md).
+  A `cutlass_` name alone proves neither library usage nor speedup.
+
 Read [applicable contracts](../../../contracts/README.md), including
 [forward dtype](../../../contracts/kernel/forward-dtype.md) and
 [ordering](../../../contracts/quantization/deterministic-ordering.md) for sorting

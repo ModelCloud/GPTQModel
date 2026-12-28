@@ -289,15 +289,13 @@ def test_packed_rmsnorm_tuning_save_reload_preserves_quantized_tensors(tmp_path,
     packed_linear = nn.Linear(16, 32, bias=False)
     packed_linear.weight.data.copy_((codes * scales).T)
     pack_module(
-        "proj",
-        {"proj": student.proj},
-        scales.T.contiguous(),
-        zeros.T.contiguous(),
-        student.proj.g_idx,
-        {"proj": packed_linear},
-        TorchLinear,
-        None,
-        quantize_config=QuantizeConfig(
+        module=student.proj,
+        layer=packed_linear,
+        name="proj",
+        scales=scales.T.contiguous(),
+        zeros=zeros.T.contiguous(),
+        g_idx=student.proj.g_idx,
+        quant=QuantizeConfig(
             bits=4,
             group_size=16,
             sym=False,
@@ -314,7 +312,7 @@ def test_packed_rmsnorm_tuning_save_reload_preserves_quantized_tensors(tmp_path,
     source_file = source / "model.safetensors"
     save_file(student.state_dict(), str(source_file))
     # #6473: the writer reads the source checkpoint through a CheckpointSource.
-    turtle = CheckpointSource.from_checkpoint(model_local_path=str(source), config=None)
+    turtle = CheckpointSource.load(src=str(source), config=None)
 
     tune_norm_params(
         student,

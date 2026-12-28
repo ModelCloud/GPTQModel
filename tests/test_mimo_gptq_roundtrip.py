@@ -432,7 +432,7 @@ def test_mimo_cpu_gptq_roundtrip(
         step = reloaded.model(
             input_ids=ids[:, -1:],
             use_cache=True,
-            past_key_values=prefill.past_key_values,
+            cache=prefill.cache,
         ).logits
     assert torch.isfinite(full).all()
     torch.testing.assert_close(step, full[:, -1:], atol=0.02, rtol=0.02)
@@ -513,7 +513,7 @@ def test_mimo_quantization_rejects_incompatible_dtypes_before_construction(
     def reject_construction(*args: object, **kwargs: object) -> None:
         pytest.fail("Incompatible MiMo dtypes must fail before tokenizer/model load")
 
-    monkeypatch.setattr(loader_module, "load_hf_tokenizer", reject_construction)
+    monkeypatch.setattr(loader_module, "load_tokenizer", reject_construction)
     with pytest.raises(ValueError, match=error):
         GPTQModel.load(
             str(source),
@@ -548,7 +548,7 @@ def test_mimo_rejects_awq_before_construction(
     def reject_construction(*args: object, **kwargs: object) -> None:
         pytest.fail("MiMo AWQ must fail before tokenizer/model load")
 
-    monkeypatch.setattr(loader_module, "load_hf_tokenizer", reject_construction)
+    monkeypatch.setattr(loader_module, "load_tokenizer", reject_construction)
     with pytest.raises(ValueError, match="MiMo mixed-source AWQ.*use GPTQ"):
         GPTQModel.load(
             str(source),

@@ -373,7 +373,7 @@ class MoeClusterProblem {
 
 // The probe's static shared memory identifies images carrying the SM90 body.
 // Production kernels keep none so dynamic shared memory starts 1024-byte aligned.
-__global__ void moe_large_sm90_probe(int* out) {
+__global__ void cutlass_moe_large_sm90_probe(int* out) {
 #if defined(NF12_SM90_DEVICE)
   __shared__ volatile int marker[32];  // volatile: must survive optimization
   marker[threadIdx.x % 32] = static_cast<int>(threadIdx.x);
@@ -401,7 +401,7 @@ template <int BN, int BM, int SX, WeightSource S>
 cudaError_t launch(const MoeLinearArgs& a) {
   using Prob = MoeProblem<BM>;
   using C = sm90k::Cfg<BN, BM, SX, S, Prob::kExtraBytes>;
-  auto kernel = sm90k::large_m_sm90_kernel<BN, BM, SX, S, Prob>;
+  auto kernel = sm90k::cutlass_large_m_sm90_kernel<BN, BM, SX, S, Prob>;
   if (static_cast<size_t>(C::kSmemBytes) > a.dev->smem_optin_bytes) return cudaErrorNotSupported;
   const int64_t n_tiles = (a.n + BN - 1) / BN;
   const int64_t bound = moe_max_mtiles(a.max_assignments, a.num_experts, BM) * n_tiles;
@@ -493,7 +493,7 @@ using ClusterKernelCfg =
     sm90k::ClusterCfg<kClusterBM, kClusterSize, kClusterStages, S, MoeClusterProblem<kClusterBM>::kExtraBytes>;
 template <WeightSource S>
 constexpr auto kClusterKernel =
-    sm90k::large_m_sm90_cluster_kernel<kClusterBM, kClusterSize, kClusterStages, S, MoeClusterProblem<kClusterBM>>;
+    sm90k::cutlass_large_m_sm90_cluster_kernel<kClusterBM, kClusterSize, kClusterStages, S, MoeClusterProblem<kClusterBM>>;
 
 template <WeightSource S>
 cudaError_t grant_cluster_smem(const DeviceInfo& d) {
@@ -697,7 +697,7 @@ bool moe_large_sm90_supported(const DeviceInfo& dev, int64_t num_experts) {
   }
   cudaFuncAttributes attr{};
   bool ok = false;
-  if (cudaFuncGetAttributes(&attr, moe_large_sm90_probe) == cudaSuccess)
+  if (cudaFuncGetAttributes(&attr, cutlass_moe_large_sm90_probe) == cudaSuccess)
     ok = attr.binaryVersion == dev.sm_arch && attr.sharedSizeBytes > 0;
   else
     cudaGetLastError();  // clear the non-sticky lookup error we caused

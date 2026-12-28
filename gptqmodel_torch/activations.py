@@ -160,3 +160,19 @@ class _Activations(Mapping):
 
 
 ACT2FN = _Activations()
+
+
+def dbrx_activation(spec, *, standalone=False):
+    """Bind DBRX FFN options once, without mutating the shared checkpoint config."""
+    options = dict(spec or {"name": "silu"})
+    name = options.pop("name", None)
+    if standalone and name not in {"silu", "gelu", "relu"}:
+        raise ValueError(f"Unsupported DBRX expert activation {name!r}")
+    if not options:
+        return ACT2FN[name]
+    # Only bind functional activation options, never parameter or device settings.
+    if name == "gelu":
+        return nn.GELU(**options)
+    if name in {"silu", "relu", "leaky_relu", "relu6", "mish", "hardswish"}:
+        return _FACTORIES[name](**options)
+    raise ValueError(f"Unsupported DBRX activation options for {name!r}")

@@ -4,20 +4,21 @@
 
 import torch
 from torch import nn
-from ..runtime import initialization as init
-from ..runtime import create_causal_mask, create_recurrent_attention_mask
 
 from gptqmodel.utils.leapquant import make_leapquant_cache, validate_leapquant_inputs
 from gptqmodel_torch.nn import apply_rotary_prefix
 
+from ..residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_recurrent_attention_mask,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from ._qwen_delta import GatedDeltaNet, OffsetRMSNorm
 from .qwen2.modeling_qwen2 import Qwen2RotaryEmbedding, eager_attention_forward
 from .qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
@@ -66,9 +67,8 @@ class HybridAttention(nn.Module):
         self.q_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
         self.k_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
 
+    @lpcd_gqa(gated_query=True)
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
-        if cache is None:
-            cache = kwargs.pop("past_key_values", None)
         batch, length = hidden_states.shape[:2]
         shape = (batch, length, -1, self.head_dim)
         q, gate = self.q(hidden_states).view(batch, length, -1, 2 * self.head_dim).chunk(2, -1)
@@ -125,9 +125,15 @@ class HybridDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
 
+    def residual_paths(self):
+        projection = (
+            f"linear_attn.{self.linear_attn.out_name}"
+            if self.block_type == "linear_attention" else "self_attn.out"
+        )
+        return sequential_residual_paths(self, attention_projection=projection)
+
+    @lpcd_residual_paths(residual_paths)
     def forward(self, hidden_states, position_embeddings, attention_mask=None, position_ids=None, cache=None, **kwargs):
-        if cache is None:
-            cache = kwargs.pop("past_key_values", None)
         x = self.input_layernorm(hidden_states)
         if self.block_type == "linear_attention":
             update = self.linear_attn(x, cache=cache, attention_mask=attention_mask, **kwargs)
@@ -168,7 +174,6 @@ class HybridTextModel(HybridModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,

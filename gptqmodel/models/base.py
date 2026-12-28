@@ -127,18 +127,18 @@ from ..utils.calibration import (
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
 from ..utils.fd_limit import ensure_nofile_limit
-from ..utils.hf import (
+from ..utils.host import module_to_cpu
+from ..utils.importer import _dynamic_bits_supported, select_quant_linear
+from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
+from ..utils.loading import (
     CheckpointSelection,
-    autofix_hf_model_config,
+    autofix_model_config,
     get_config_selection_kwargs,
     load_explicit_tokenizer,
     load_model_config,
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
 )
-from ..utils.host import module_to_cpu
-from ..utils.importer import _dynamic_bits_supported, select_quant_linear
-from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.logger import QuantizationRegionTimer, format_quantize_summary, setup_logger
 from ..utils.looper_helpers import (
     LAYER_TYPE_REPLAY_KWARGS_KEY as _LAYER_TYPE_REPLAY_KWARGS_KEY,
@@ -261,6 +261,9 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.TETRA,
     ProcessorStep.LLVQ,
     ProcessorStep.FITQ,
+    ProcessorStep.CDQUANT,
+    ProcessorStep.KRONQ,
+    ProcessorStep.RECAST,
     ProcessorStep.MACAQ,
     ProcessorStep.NVFP4,
     ProcessorStep.PARO,
@@ -1273,7 +1276,11 @@ _METHOD_PACK_BACKEND = {
     METHOD.TETRA: BACKEND.TETRA_TORCH,
     METHOD.LLVQ: BACKEND.LLVQ_TORCH,
     METHOD.FITQ: BACKEND.FITQ_TORCH,
+    METHOD.CDQUANT: BACKEND.CDQUANT_TORCH,
+    METHOD.KRONQ: BACKEND.KRONQ_TORCH,
+    METHOD.RECAST: BACKEND.RECAST_TORCH,
     METHOD.FTQ: BACKEND.FTQ,
+    METHOD.MDBF: BACKEND.MDBF_TORCH,
     METHOD.NF12: BACKEND.NF12,
     METHOD.CPTC: BACKEND.CPTC,
     METHOD.PARO: BACKEND.PARO_CUDA,
@@ -2111,7 +2118,7 @@ class BaseQModel(nn.Module):
 
     # Optional runtime->checkpoint overrides for CheckpointSource. Prefer reversed
     # `WeightRenaming` entries; legacy runtime->checkpoint dicts are still accepted.
-    HF_CONVERSION_MAP_REVERSED: Optional[Any] = None
+    CHECKPOINT_MAP: Optional[Any] = None
 
     # Published HF checkpoint segment name for canonical MoE ``router`` modules.
     # Most families publish ``gate``; families whose stock HF schema keeps
@@ -2141,7 +2148,7 @@ class BaseQModel(nn.Module):
     checkpoint_source_tie_weights = True
 
     # Multimodal wrappers can reuse the checkpoint rules of their text model.
-    hf_conversion_model_type_alias: Optional[str] = None
+    checkpoint_map_type: Optional[str] = None
 
     # Extra runtime->checkpoint key rewrites `(regex, replacement)` CheckpointSource
     # tries on every candidate name, for layouts the conversion map cannot express.
@@ -2150,6 +2157,11 @@ class BaseQModel(nn.Module):
     # Tensor-name suffixes whose checkpoint table may have fewer rows than the
     # shell's; CheckpointSource zero-fills the missing rows.
     lazy_zero_pad_row_suffixes: Tuple[str, ...] = ()
+
+    @classmethod
+    def get_lazy_checkpoint_aliases(cls, config):
+        """Resolve lazy tensor aliases for the selected checkpoint layout."""
+        return cls.lazy_checkpoint_aliases
 
     def __init__(
         self,
@@ -2320,7 +2332,7 @@ class BaseQModel(nn.Module):
 
         # auto-fix model config erors
         if _is_model_object(self.model):
-            autofix_hf_model_config(self.model, path=self.model_local_path)
+            autofix_model_config(self.model, path=self.model_local_path)
         # `generation_config.pad_token_id` is part of the checkpoint's own
         # generation policy and is deliberately left alone here: an explicit id
         # must survive the load, and `None` means "no pad token", not "inherit
@@ -2540,21 +2552,22 @@ class BaseQModel(nn.Module):
         return MOE_FLAG.lstrip(":") in split_spec(module_spec)[1]
 
     @classmethod
-    def resolve_hf_conversion_map_reversed(cls, target_model: Optional[nn.Module] = None) -> Optional[Any]:
-        configured_map = getattr(cls, "HF_CONVERSION_MAP_REVERSED", None)
+    def resolve_checkpoint_map(cls, target_model: Optional[nn.Module] = None) -> Optional[Any]:
+        """Resolve runtime-to-checkpoint rules, preferring the definition’s explicit map."""
+        configured_map = cls.CHECKPOINT_MAP
         if configured_map is not None:
             return copy.deepcopy(configured_map)
 
-        model_type_alias = getattr(cls, "hf_conversion_model_type_alias", None)
+        model_type_alias = cls.checkpoint_map_type
         if model_type_alias:
-            inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(
+            inferred_map = CheckpointTranslator.infer_checkpoint_map(
                 target_model=target_model,
                 model_type=model_type_alias,
             )
             if inferred_map is not None:
                 return copy.deepcopy(inferred_map)
 
-        inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=target_model)
+        inferred_map = CheckpointTranslator.infer_checkpoint_map(target_model=target_model)
         return copy.deepcopy(inferred_map) if inferred_map is not None else None
 
     @classmethod
@@ -3494,7 +3507,7 @@ class BaseQModel(nn.Module):
 
         target = config.device or getattr(self.model, "device", None) or "cpu"
         # Package-owned checkpoints load through their definition's loader.
-        from ..utils.hf import load_model_config, resolve_trust_remote_code
+        from ..utils.loading import load_model_config, resolve_trust_remote_code
 
         _reject_unsupported_config_loader(
             reference, api_name="Loading a reference checkpoint"
@@ -3844,6 +3857,14 @@ class BaseQModel(nn.Module):
         # norms and rotated the weights first and only then rejected the
         # backend, so a refused run left an unusable in-session model (#4666).
         rotation = None if self.quantized else resolve_model_rotation(self.quantize_config)
+        qep = getattr(self.quantize_config, "qep", None)
+        lpcd = getattr(self.quantize_config, "lpcd", None)
+        if lpcd is not None and lpcd.pair_modes and self.quantize_config.adapter is not None:
+            raise ValueError("Alternating LPCD does not support EoRA adapters.")
+        if any(option is not None and option.perccorr > 0 for option in (qep, lpcd)):
+            if rotation or calibration.has_attention_sink_weight:
+                raise ValueError("QEP/LPCD do not support rotation or weighted sink tokens.")
+
         if rotation:
             validate_rotation_format(self.quantize_config, format_code=format_code)
             validate_rotation_model_support(self)
@@ -4260,8 +4281,9 @@ class BaseQModel(nn.Module):
         if self.load_quantized_model and self.checkpoint_source is None:
             # Resolve persistence before embedding packing or norm updates can
             # mutate the loaded model. Revalidate on each requantize() call.
+            selected = getattr(self, "checkpoint_file_name", None)
             self._module_replacement_source = CheckpointSession(
-                str(self.model_local_path), checkpoint_file=getattr(self, "checkpoint_file_name", None)
+                src=self.model_local_path if selected is None else selected
             )
 
         norm_names = None
@@ -4837,6 +4859,25 @@ class BaseQModel(nn.Module):
             adapter_dataset=None,
             batch_size=run_plan.batch_size,
         )
+        kronq_gradients = None
+        if (
+            self.quantize_config.method == METHOD.KRONQ
+            and str(getattr(self.quantize_config, "rotation", "hadamard")) == "hadamard"
+        ):
+            from ..quantization.kronq_grad import collect_model_kronq_gradients
+
+            exclude_token_ids = []
+            for policy in calibration.attention_sink:
+                if not policy.exclude:
+                    continue
+                token_id = resolve_sink_token_id(self.tokenizer, policy.token_id)
+                if token_id is not None and token_id not in exclude_token_ids:
+                    exclude_token_ids.append(token_id)
+            kronq_gradients = collect_model_kronq_gradients(
+                self,
+                prepared_dataset,
+                exclude_token_ids=tuple(exclude_token_ids) or None,
+            )
         args = {
             "tokenizer": self.tokenizer,
             "qcfg": self.quantize_config,
@@ -4897,6 +4938,8 @@ class BaseQModel(nn.Module):
                     processors.append(factory(**args, backend=run_plan.loop_backend))
                 elif step is ProcessorStep.MACAQ:
                     processors.append(factory(**args, backend=run_plan.pack_backend))
+                elif step is ProcessorStep.KRONQ:
+                    processors.append(factory(**args, kronq_gradients=kronq_gradients))
                 elif step in (ProcessorStep.AWQ, ProcessorStep.PARO, ProcessorStep.G2PTQ):
                     processors.append(factory(
                         **args, gptq_model=self, model=self.model,
@@ -5668,8 +5711,7 @@ class BaseQModel(nn.Module):
         from ..utils.turboquant import TurboQuantDynamicCache, make_kv_quant_cache
 
         merged = dict(kwargs)
-        legacy_cache = merged.pop("past_key_values", None)
-        existing = merged.get("cache", legacy_cache)
+        existing = merged.get("cache")
         if existing is not None:
             expected = SealKVDynamicCache if isinstance(config, SealKVConfig) else TurboQuantDynamicCache
             if not isinstance(existing, expected):
@@ -10115,7 +10157,11 @@ class BaseQModel(nn.Module):
         if quant_method not in {
             METHOD.GPTQ,
             METHOD.ADMMQ,
+            METHOD.QUANTEASE,
+            METHOD.SIGNROUND,
+            METHOD.VQROUND,
             METHOD.OSTQUANT,
+            METHOD.TSGO,
             METHOD.GGUF,
             METHOD.FP8,
             METHOD.BITSANDBYTES,
@@ -10125,7 +10171,11 @@ class BaseQModel(nn.Module):
             METHOD.TETRA,
             METHOD.LLVQ,
             METHOD.FITQ,
+            METHOD.CDQUANT,
+            METHOD.KRONQ,
+            METHOD.RECAST,
             METHOD.FTQ,
+            METHOD.MDBF,
             METHOD.MACAQ,
             METHOD.TWLA,
             METHOD.NF12,
@@ -10133,7 +10183,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/FTQ/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/TSGO/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

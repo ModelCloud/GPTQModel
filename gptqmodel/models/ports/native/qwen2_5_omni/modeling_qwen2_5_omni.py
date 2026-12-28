@@ -3,30 +3,31 @@
 """Qwen2.5 Omni text and speech generation."""
 
 import torch
-from ...runtime import GenerationMixin
+
 from .....utils.hub import cached_file
+from ...runtime import GenerationMixin
 from .._qwen_omni_generation import OmniGeneration
+from .base import Qwen2_5OmniModelBase, Qwen2_5OmniModelBaseForConditionalGeneration
 from .configuration_qwen2_5_omni import (  # noqa: F401 (configuration exports)
-    Qwen2_5OmniVisionEncoderConfig,
     Qwen2_5OmniAudioEncoderConfig,
+    Qwen2_5OmniBigVGANConfig,
+    Qwen2_5OmniConfig,
+    Qwen2_5OmniDiTConfig,
+    Qwen2_5OmniTalkerConfig,
     Qwen2_5OmniTextConfig,
     Qwen2_5OmniThinkerConfig,
-    Qwen2_5OmniTalkerConfig,
-    Qwen2_5OmniDiTConfig,
-    Qwen2_5OmniBigVGANConfig,
     Qwen2_5OmniToken2WavConfig,
-    Qwen2_5OmniConfig,
+    Qwen2_5OmniVisionEncoderConfig,
 )
-from .base import Qwen2_5OmniModelBase, Qwen2_5OmniModelBaseForConditionalGeneration
+from .talker import Qwen2_5OmniTalkerForConditionalGeneration, Qwen2_5OmniTalkerModel
 from .thinker import (  # noqa: F401 (encoder exports)
+    Qwen2_5OmniAudioEncoder,
     Qwen2_5OmniThinkerForConditionalGeneration,
     Qwen2_5OmniThinkerModel,
     Qwen2_5OmniThinkerTextModel,
     Qwen2_5OmniVisionEncoder,
-    Qwen2_5OmniAudioEncoder,
 )
-from .talker import Qwen2_5OmniTalkerForConditionalGeneration, Qwen2_5OmniTalkerModel
-from .token2wav import Qwen2_5OmniToken2WavModel, Qwen2_5OmniToken2WavDiTModel, Qwen2_5OmniToken2WavBigVGANModel
+from .token2wav import Qwen2_5OmniToken2WavBigVGANModel, Qwen2_5OmniToken2WavDiTModel, Qwen2_5OmniToken2WavModel
 
 
 class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniModelBase, GenerationMixin):
@@ -45,25 +46,27 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniModelBase, 
         super().__init__(config)
         self.speaker_map = {}
 
-    def load_speakers(self, path):
-        self.speaker_map.update(torch.load(path, map_location="cpu", weights_only=True))
+    def load_speakers(self, src):
+        self.speaker_map.update(torch.load(src, map_location="cpu", weights_only=True))
 
     @classmethod
-    def load(cls, src, *args, **kwargs):
-        model = super().load(src, *args, **kwargs)
+    def load(cls, src, *args, auth: str | None = None, **kwargs):
+        result = super().load(src, *args, auth=auth, **kwargs)
         path = cached_file(
             src,
             "spk_dict.pt",
+            token=auth,
             _raise_exceptions_for_missing_entries=False,
             **{
                 key: kwargs[key]
-                for key in ("revision", "cache_dir", "local_files_only", "token", "subfolder")
+                for key in ("revision", "cache_dir", "local_files_only", "force_download", "subfolder")
                 if key in kwargs
             },
         )
         if path:
-            model.load_speakers(path)
-        return model
+            model = result[0] if kwargs.get("output_loading_info") else result
+            model.load_speakers(src=path)
+        return result
 
     @torch.no_grad()
     def generate(

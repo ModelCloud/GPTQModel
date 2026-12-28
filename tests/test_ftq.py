@@ -206,17 +206,31 @@ def test_ftq_grouped_native_path_uses_canonical_default(monkeypatch):
     assert output.shape == (2, 16)
 
 
+def test_ftq_default_key_round_trip(tmp_path):
+    packed = FTQLinear.from_linear(nn.Linear(64, 16, bias=True), bits=4, backend="torch")
+    path = tmp_path / "projection.safetensors"
+    packed.save(dst=path)
+
+    with safe_open(path, device="cpu") as reader:
+        assert set(json.loads(reader.metadata()["ftq.manifest"])) == {"weight"}
+        assert "bias" in reader.keys()
+
+    loaded = FTQLinear.load(src=path, backend="torch")
+    torch.testing.assert_close(loaded.bias, packed.bias, rtol=0, atol=0)
+    torch.testing.assert_close(loaded.dequantize_weight(), packed.dequantize_weight(), rtol=0, atol=0)
+
+
 def test_ftq_safetensors_zero_fine_delta_uses_canonical_default(tmp_path):
     rate = 25
     expected_delta = 0.775
     layer = _zero_delta_layer(rate)
     path = tmp_path / "projection.safetensors"
-    layer.save_safetensors(path, "projection.weight")
+    layer.save(dst=path, key="projection.weight")
     with safe_open(path, device="cpu") as reader:
         manifest = json.loads(reader.metadata()["ftq.manifest"])["projection.weight"]
     assert manifest["fine_delta_bits"] == 0
 
-    reloaded = FTQLinear.from_safetensors(path, "projection.weight")
+    reloaded = FTQLinear.load(src=path, key="projection.weight")
     expected = _canonical_zero_fine_expected(rate, expected_delta, torch.ones(16, dtype=torch.float32))
     torch.testing.assert_close(reloaded.dequantize_weight(), expected, rtol=1e-3, atol=1e-3)
     x = torch.ones(2, 16, dtype=torch.float16)
@@ -228,9 +242,9 @@ def test_ftq_safetensors_preserves_legacy_fine_delta(tmp_path):
     legacy_delta = 0.25
     layer = _zero_delta_layer(rate, fine_delta=legacy_delta)
     path = tmp_path / "legacy.safetensors"
-    layer.save_safetensors(path, "projection.weight")
+    layer.save(dst=path, key="projection.weight")
 
-    reloaded = FTQLinear.from_safetensors(path, "projection.weight")
+    reloaded = FTQLinear.load(src=path, key="projection.weight")
     assert reloaded._fine_delta == pytest.approx(legacy_delta)
     torch.testing.assert_close(reloaded.dequantize_weight(), layer.dequantize_weight(), rtol=0, atol=0)
 
@@ -265,8 +279,8 @@ def test_ftq_from_linear_encodes_with_canonical_fine_step(tmp_path, rate):
     assert canonical_error < legacy_error
 
     path = tmp_path / "canonical.safetensors"
-    layer.save_safetensors(path, "projection.weight")
-    reloaded = FTQLinear.from_safetensors(path, "projection.weight", backend="torch")
+    layer.save(dst=path, key="projection.weight")
+    reloaded = FTQLinear.load(src=path, key="projection.weight", backend="torch")
     assert reloaded._fine_delta == pytest.approx(canonical)
     torch.testing.assert_close(reloaded(x), layer(x), rtol=0, atol=0)
 
@@ -377,8 +391,8 @@ def test_ftq_linear_roundtrip(tmp_path, device, dtype):
     torch.testing.assert_close(linear(x), expected, rtol=2e-3, atol=2e-3)
 
     path = tmp_path / "projection.safetensors"
-    linear.save_safetensors(path, "projection.weight")
-    reloaded = FTQLinear.from_safetensors(path, "projection.weight", device=device)
+    linear.save(dst=path, key="projection.weight")
+    reloaded = FTQLinear.load(src=path, key="projection.weight", device=device)
     torch.testing.assert_close(reloaded(x), linear(x), rtol=0, atol=0)
     assert all(tensor.shape != source.weight.shape for tensor in reloaded.buffers())
     for first, second in zip(linear.buffers(), reloaded.buffers()):
@@ -478,8 +492,8 @@ def test_ftq_variable_rate_load_state_dict_refreshes_bands(tmp_path, device, ass
     torch.testing.assert_close(target.dequantize_weight(), source.dequantize_weight(), rtol=0, atol=0)
 
     path = tmp_path / "variable-rate.safetensors"
-    target.save_safetensors(path, "projection.weight")
-    reloaded = FTQLinear.from_safetensors(path, "projection.weight", device=device)
+    target.save(dst=path, key="projection.weight")
+    reloaded = FTQLinear.load(src=path, key="projection.weight", device=device)
     torch.testing.assert_close(reloaded(x), source(x), rtol=0, atol=0)
 
 
@@ -652,8 +666,8 @@ def test_ftq_from_linear_preserves_tiny_nonzero_rows(device, bits, monkeypatch, 
     assert torch.equal(layer.scales[4:], torch.zeros_like(layer.scales[4:]))
 
     path = tmp_path / "tiny-rows.safetensors"
-    layer.save_safetensors(path, "projection.weight")
-    reloaded = FTQLinear.from_safetensors(path, "projection.weight", device=device, backend="torch")
+    layer.save(dst=path, key="projection.weight")
+    reloaded = FTQLinear.load(src=path, key="projection.weight", device=device, backend="torch")
     assert torch.equal(reloaded.scales.view(torch.int32), layer.scales.view(torch.int32))
     decoded = reloaded.dequantize_weight()
     assert torch.equal(decoded[0], torch.zeros_like(decoded[0]))

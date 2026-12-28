@@ -16,13 +16,13 @@ from .configuration_mimo_v2 import MiMoV2Config
 class MiMoV2Processor(Qwen2_5_VLProcessor):
     @classmethod
     def load(cls, src, *, config=None, tokenizer=None, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.loading import load_tokenizer
 
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         config = config or MiMoV2Config.load(src, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(src, model_config=config, trust_remote_code=False, **kwargs)
+            tokenizer = load_tokenizer(src, model_config=config, trust_remote_code=False, **kwargs)
             tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         if config.vision_config:
             image = Qwen2VLImageProcessor.load(src, **kwargs)

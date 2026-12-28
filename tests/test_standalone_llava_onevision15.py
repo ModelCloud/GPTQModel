@@ -211,11 +211,11 @@ def test_invalid_onevision_calibration_rows_never_publish(tmp_path):
 @torch.inference_mode()
 def test_onevision_raw_media_processor_drives_pack_reload_and_dispatch(tmp_path, legacy):
     from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel.models.ports.llava_onevision1_5.processing import LlavaOnevision15Processor
     from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
     from gptqmodel.models.ports.native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel_torch.onevision15_processor import OneVision15Processor
 
     source, reference_model, _, _ = _onevision_source(tmp_path, "cpu")
@@ -238,14 +238,14 @@ def test_onevision_raw_media_processor_drives_pack_reload_and_dispatch(tmp_path,
     reference = LlavaOnevision15Processor(
         image_processor=Qwen2VLImageProcessor(**settings),
         video_processor=Qwen2VLVideoProcessor(**video_settings, do_sample_frames=False, cap_pixels_per_frame=False),
-        tokenizer=PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]"),
+        tokenizer=TokenizersBackend(tokenizer_object=backend, unk_token="[UNK]"),
     )
     prompt = f"compare {image_marker} {video_marker} {image_marker} details"
     rng = torch.Generator().manual_seed(54)
     small, large = (torch.randint(256, (3, h, w), dtype=torch.uint8, generator=rng) for h, w in ((3, 7), (18, 19)))
     video = torch.stack((large, large.flip(-1), large.flip(-2)))
     expected = reference(text=prompt, images=[small, large], videos=[video], return_tensors="pt")
-    process = OneVision15Processor.from_checkpoint(source)
+    process = OneVision15Processor.load(src=source)
     row = process(prompt, images=[small, large], videos=video)
     for key, value in row.items():
         torch.testing.assert_close(value, expected[key], rtol=0, atol=0)
@@ -256,7 +256,7 @@ def test_onevision_raw_media_processor_drives_pack_reload_and_dispatch(tmp_path,
 
     packed = tmp_path / "packed-processor"
     quantize_checkpoint(source, packed, calibration_data=[row], group_size=16, checkpoint_format="gptq_v2")
-    reloaded = OneVision15Processor.from_checkpoint(packed)(prompt, images=[small, large], videos=video)
+    reloaded = OneVision15Processor.load(src=packed)(prompt, images=[small, large], videos=video)
     for key, value in row.items():
         torch.testing.assert_close(value, reloaded[key], atol=0, rtol=0)
     model = load_checkpoint(packed, dtype=torch.float32)

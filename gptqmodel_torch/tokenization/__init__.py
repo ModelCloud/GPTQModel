@@ -1,4 +1,3 @@
-# Adapted for GPT-QModel from Tokenicer 0.0.30.
 # Copyright 2025 ModelCloud.ai
 # Copyright 2025 qubitium@modelcloud.ai
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
@@ -15,10 +14,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tokenizer engines, local assets, and optional Transformers adapters."""
+"""Compatibility imports and checkpoint integration for Tokenicer."""
 
 from importlib import import_module
 
+from . import _tokenicer_host as _tokenicer_host
 from .local_asset import load_chat_template, load_qwen_bpe, load_sentencepiece, load_serialized, load_tiktoken
 
 

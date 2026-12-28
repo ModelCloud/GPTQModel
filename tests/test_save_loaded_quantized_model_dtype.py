@@ -9,7 +9,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import QuantizeConfig
-from gptqmodel.utils.hf import get_hf_config_dtype
+from gptqmodel.utils.loading import get_config_dtype
 
 
 def _bf16_bits(tensor):
@@ -130,7 +130,7 @@ def test_loaded_quantized_resave_preserves_bf16_non_quantized_bits(tmp_path):
         backend=BACKEND.TORCH,
         device="cpu",
     )
-    assert get_hf_config_dtype(resaved.model.config) is torch.bfloat16
+    assert get_config_dtype(resaved.model.config) is torch.bfloat16
     assert resaved.model.model.norm.weight.dtype is torch.bfloat16
     assert (
         resaved.model.model.layers[0].input_layernorm.weight.dtype

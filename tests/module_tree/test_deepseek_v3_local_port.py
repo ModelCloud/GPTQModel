@@ -16,7 +16,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3ForCausalLM
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.test_deepseek_v3_local_port import checkpoint_state_dict, poison_checkpoint, tiny_payload, write_checkpoint
 
 

@@ -24,7 +24,6 @@ _CONFIG_READER_KWARGS = frozenset({
     "subfolder",
     "token",
     "trust_remote_code",
-    "use_auth_token",
 })
 
 _CONFIG_CONSTRUCTOR_FIELDS = frozenset({
@@ -206,9 +205,11 @@ class ModelingConfig(ConfigBase):
         return read_config_dict(src, **kwargs)
 
     @classmethod
-    def load(cls, src, **kwargs):
+    def load(cls, src, *, auth: str | None = None, **kwargs):
         """Construct from GPT-QModel's validated checkpoint metadata reader."""
-        config_dict, remaining = cls._read_config_dict(src, **kwargs)
+        from .native.auto import _hub_options
+
+        config_dict, remaining = cls._read_config_dict(src, **_hub_options(auth, kwargs))
         if cls.base_config_key and cls.base_config_key in config_dict:
             config_dict = config_dict[cls.base_config_key]
         if "model_type" in config_dict and config_dict["model_type"] != cls.model_type:

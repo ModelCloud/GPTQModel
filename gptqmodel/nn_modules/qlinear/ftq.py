@@ -620,15 +620,15 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
         return self._forward(x)
 
     @classmethod
-    def from_safetensors(
-        cls, path: str | Path, weight_name: str, *, device: str | torch.device = "cpu", backend: str = "auto"
+    def load(
+        cls, src: str | Path, *, key: str = "weight", device: str | torch.device = "cpu", backend: str = "auto"
     ):
         """Load a named linear weight and its optional sibling bias from an FTQ v1 file."""
-        with safe_open(path, device=str(device)) as reader:
+        with safe_open(src, device=str(device)) as reader:
             metadata = reader.metadata() or {}
             if metadata.get("ftq.schema") != "1":
                 raise ValueError("Expected FTQ Safetensors schema v1")
-            manifest = json.loads(metadata["ftq.manifest"])[weight_name]
+            manifest = json.loads(metadata["ftq.manifest"])[key]
             flags = manifest["flags"]
             custom = flags & _CUSTOM_LUT
             provenance = manifest["lut_id"], manifest["lut_version"]
@@ -640,8 +640,8 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
             keys = set(reader.keys())
             for role in ("signs_in", "signs_out"):
                 if role not in components:
-                    key = manifest.get(f"{role}_key", f"{weight_name}.ftq.{role}")
-                    components[role] = key if key in keys else f"{weight_name}.{role}"
+                    component_key = manifest.get(f"{role}_key", f"{key}.ftq.{role}")
+                    components[role] = component_key if component_key in keys else f"{key}.{role}"
             sections = {
                 "payload": 1,
                 "scales": 1,
@@ -654,7 +654,7 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
             scale_kind = manifest["scale_kind"]
             if scale_kind not in (0, 1) or buffers["scales"].dtype != (torch.float16, torch.float32)[scale_kind]:
                 raise ValueError("FTQ scale_kind does not match stored scales")
-            stem, _, _ = weight_name.rpartition(".")
+            stem, _, _ = key.rpartition(".")
             bias_key = f"{stem}.bias" if stem else "bias"
             bias = reader.get_tensor(bias_key) if bias_key in keys else None
         return cls(
@@ -668,22 +668,22 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
             **buffers,
         )
 
-    def save_safetensors(self, path: str | Path, weight_name: str = "weight"):
+    def save(self, dst: str | Path, *, key: str = "weight"):
         """Save this packed linear as a single entry in FTQ Safetensors v1."""
         tensors = {}
         components = {}
         for role in ("payload", "scales", "lut", "signs_in", "signs_out", "row_meta"):
             tensor = getattr(self, role)
             if tensor is not None and (role != "lut" or self._flags & _CUSTOM_LUT):
-                key = f"{weight_name}.ftq.{role}"
-                tensors[key] = tensor.cpu().contiguous()
-                components[role] = key
+                component_key = f"{key}.ftq.{role}"
+                tensors[component_key] = tensor.cpu().contiguous()
+                components[role] = component_key
         if self.bias is not None:
-            stem, _, _ = weight_name.rpartition(".")
+            stem, _, _ = key.rpartition(".")
             tensors[f"{stem}.bias" if stem else "bias"] = self.bias.cpu().contiguous()
         custom = bool(self._flags & _CUSTOM_LUT)
         manifest = {
-            weight_name: {
+            key: {
                 "format_version": 1,
                 "logical_shape": [self.out_features, self.in_features],
                 "flags": self._flags,
@@ -697,7 +697,7 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
             }
         }
         SafeTensors.save(
-            path, tensors, metadata={"ftq.schema": "1", "ftq.manifest": json.dumps(manifest)}, durable=True
+            dst, tensors, metadata={"ftq.schema": "1", "ftq.manifest": json.dumps(manifest)}, durable=True
         )
 
 

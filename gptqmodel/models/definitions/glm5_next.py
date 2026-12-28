@@ -124,13 +124,13 @@ class Glm5NextMTPDecoderLayer(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values=None,
+        cache=None,
         use_cache: bool | None = False,
         prev_topk_indices: torch.Tensor | None = None,
         input_ids: torch.LongTensor | None = None,
         **kwargs,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        if use_cache or past_key_values is not None:
+        if use_cache or cache is not None:
             raise ValueError("GLM-5.3 MTP calibration requires cache-free replay")
         if input_ids is None or position_ids is None:
             raise ValueError("GLM-5.3 MTP calibration requires token and position IDs")
@@ -166,7 +166,7 @@ class Glm5NextMTPDecoderLayer(nn.Module):
             hidden_states=hidden_states,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=None,
+            cache=None,
             use_cache=False,
             position_embeddings=None,
             prev_topk_indices=prev_topk_indices,

@@ -76,8 +76,8 @@ def test_reference_offload_writes_nothing_and_stays_bitwise(tmp_path, canonical_
         model.model.token_embedding = model.model.embed_tokens
         del model.model.embed_tokens
         module_name = "model.token_embedding"
-        checkpoint_source = CheckpointSource.from_checkpoint(
-            model_local_path=str(tmp_path), config=SimpleNamespace(), target_model=model
+        checkpoint_source = CheckpointSource.load(
+            src=str(tmp_path), config=SimpleNamespace(), target_model=model
         )
         assert checkpoint_source is not None
         resolve_source = checkpoint_source.resolve_tensor_source

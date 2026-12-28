@@ -13,26 +13,33 @@ from gptqmodel_torch import load_tokenizer, tokenization
     ("spiece.model", "sentencepiece", "load_sentencepiece", {"add_bos": True}),
     ("tokenizer.model", "tiktoken", "load_tiktoken", {"pattern": r"\p{L}+", "special_tokens": {"<eos>": 32}}),
     ("vocab.json", "qwen_bpe", "load_qwen_bpe", {
-        "merges_file": "merges.txt", "tokenizer_config_file": "tokenizer_config.json",
+        "merges": "merges.txt", "config": "tokenizer_config.json",
     }),
 ])
 def test_explicit_tokenizer_asset_uses_matching_factory(tmp_path, monkeypatch, filename, asset_format, factory, options):
     asset = tmp_path / filename
     loaded = object()
 
-    def load(path, **kwargs):
-        assert path == asset
+    def load(src, **kwargs):
+        assert src == asset
         assert kwargs == options
         return loaded
 
     monkeypatch.setattr(tokenization, factory, load)
-    keywords = {} if asset_format is None else {"asset_format": asset_format}
-    assert load_tokenizer(asset, **keywords, **options) is loaded
+    keywords = {} if asset_format is None else {"format": asset_format}
+    assert load_tokenizer(src=asset, **keywords, **options) is loaded
 
 
 def test_unknown_tokenizer_asset_format_is_rejected():
     with pytest.raises(ValueError, match="Unsupported tokenizer asset format"):
-        load_tokenizer("tokenizer.model", asset_format="unknown")
+        load_tokenizer("tokenizer.model", format="unknown")
+
+
+def test_local_chat_template_renders_messages(tmp_path):
+    template = tmp_path / "chat_template.jinja"
+    template.write_text("{% for m in messages %}{{ m.role }}: {{ m.content }}{% endfor %}", encoding="utf-8")
+    chat = tokenization.load_chat_template(src=template)
+    assert chat.render([{"role": "user", "content": "Hello"}]) == "user: Hello"
 
 
 def _write_qwen_graph(path):
@@ -159,7 +166,7 @@ def test_explicit_dream_bpe_prefers_qualified_native_loader(tmp_path, monkeypatc
         pytest.fail("an older TokeNicer loader cannot qualify native BPE")
 
     monkeypatch.setattr(local_asset, "load_qwen_bpe", older_loader if route == "older-tokenicer" else native_loader)
-    tokenizer = load_tokenizer(vocab, asset_format="qwen_bpe", merges_file=merges, tokenizer_config_file=config)
+    tokenizer = load_tokenizer(src=vocab, format="qwen_bpe", merges=merges, config=config)
     assert tokenizer.encode("ab", add_special_tokens=False) == [2]
     assert tokenizer.decode([2, 3], skip_special_tokens=True) == "ab"
     assert calls == ([vocab] if route in ("native", "unsupported") else [])
@@ -208,7 +215,7 @@ def test_classic_bytelevel_explicit_graph_matches_reference(
     path = tmp_path / "tokenizer.json"
     reference.save(str(path))
 
-    actual = load_serialized(path)
+    actual = load_serialized(src=path)
     assert isinstance(actual, _NativeSerializedTokenizer) is has_native_pretokenization
     for text in ("ab12", "a  <mask> b", "中文🌞", "<mask>", "ab\n <mask>12", ""):
         for specials in (False, True):

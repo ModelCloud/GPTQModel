@@ -4,8 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, can_return_tuple, deprecate_kwarg
 
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.attention import softcapped_eager_attention as eager_attention_forward
@@ -13,19 +11,24 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
+from ...residual_paths import lpcd_gqa, lpcd_residual_paths, postnorm_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     CausalLMOutputWithPast,
+    GenerationMixin,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
     GradientCheckpointingLayer,
+    can_return_tuple,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..decoder_forward import LayerTypeMaskDecoderForward
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_gemma2 import Gemma2Config
-from ...runtime import initialization as init
 
 
 class Gemma2TextScaledWordEmbedding(nn.Embedding):
@@ -55,7 +58,7 @@ class Gemma2Attention(DenseGqaAttention):
         self.attn_logit_softcapping = config.attn_logit_softcapping
         self.is_causal = not config.use_bidirectional_attention
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @lpcd_gqa()
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         def project(linear):
@@ -89,7 +92,7 @@ class Gemma2DecoderLayer(GradientCheckpointingLayer):
         self.pre_feedforward_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @lpcd_residual_paths(lambda layer: postnorm_residual_paths(layer, mlp_input="pre_feedforward_layernorm"))
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         attended, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
@@ -148,7 +151,6 @@ class Gemma2ForCausalLM(Gemma2ModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
                 labels=None, use_cache=None, logits_to_keep=0, **kwargs):

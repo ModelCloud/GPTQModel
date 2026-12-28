@@ -86,7 +86,7 @@ Each port keeps its own contract:
 | Custom EXAONE cache container | Accepted when its live layers qualified | Rejected before mutation because its update method can change state outside the layer snapshots |
 | Static layer class as a lazy factory | EXAONE reached the layer constructor without the required capacity | Rejected during cache validation |
 | Offloaded cache | Rejected by each port | Rejected by each port before mutation |
-| Failure after decoder write or during output construction | Restored through port-local snapshot; EXAONE outer guard missed `cache=` | Restored through the same port-local snapshot for both `cache=` and `past_key_values` |
+| Failure after decoder write or during output construction | Restored through port-local snapshot; EXAONE outer guard missed `cache=` | Restored through the same port-local snapshot for `cache=` |
 
 Snapshot strategy remains port-local: DeepSeek V2 retains dynamic-layer
 references and metadata, while EXAONE copies only the touched static window and

@@ -57,7 +57,7 @@ class TestQwen2_5_Omni(ModelTest):
         model, tokenizer, processor = self.quantModel(self.NATIVE_MODEL_ID, trust_remote_code=self.TRUST_REMOTE_CODE,
                                                       dtype=self.TORCH_DTYPE)
         spk_path = self.NATIVE_MODEL_ID + '/spk_dict.pt'
-        model.model.load_speakers(spk_path)
+        model.model.load_speakers(src=spk_path)
 
         # check image to text
         messages = [

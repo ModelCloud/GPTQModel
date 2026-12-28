@@ -316,11 +316,11 @@ def test_offloaded_weights_loader_map_is_repacked_in_place(monkeypatch, disk_bac
     hook.weights_map = PrefixedDataset(loader, prefix=hook.weights_map.prefix)
     if disk_backed:
         with pytest.raises(RuntimeError, match="disk-backed entries"):
-            gptqmodel_post_init(model, use_act_order=False)
+            gptqmodel_post_init(model)
         assert layer.qweight.is_meta
         return
 
-    gptqmodel_post_init(model, use_act_order=False)
+    gptqmodel_post_init(model)
 
     # The layer is back on meta and the loader's in-memory dict now holds the
     # packed Marlin layout the hook will replay.
@@ -379,7 +379,7 @@ def test_awq_marlin_uses_the_shared_offload_post_init(monkeypatch):
             bias=False,
         )
         layer.to("meta")
-        model_utils.gptqmodel_post_init(nn.Sequential(layer), use_act_order=False)
+        model_utils.gptqmodel_post_init(nn.Sequential(layer))
     finally:
         monkeypatch.setattr(model_utils, "_post_init_cpu_offloaded_marlin", original)
 
@@ -832,7 +832,7 @@ def test_hf_post_init_cpu_snapshot_converts_v1_qzeros_before_repack(monkeypatch)
     layer._checkpoint_format_on_disk = FORMAT.GPTQ
 
     expected = copy.deepcopy(layer)
-    convert_gptq_v1_to_v2_format_module(expected, 4, torch.int32)
+    convert_gptq_v1_to_v2_format_module(expected)
     expected.post_init()
     expected_tensors = {
         name: getattr(expected, name).detach().to("cpu").clone()

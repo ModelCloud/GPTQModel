@@ -40,9 +40,9 @@ class ErgoQModel(BaseQModel):
         return []
 
     @classmethod
-    def resolve_hf_conversion_map_reversed(cls, target_model=None):
+    def resolve_checkpoint_map(cls, target_model=None):
         if target_model is None:
-            return super().resolve_hf_conversion_map_reversed()
+            return super().resolve_checkpoint_map()
         result = []
         for key, source, transpose in release_weights(target_model.config):
             pattern = "^" + key.replace(".", r"\.") + "$"

@@ -120,7 +120,7 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
         if load_quantized_model and model_local_path:
             spk_path = os.path.join(model_local_path, "spk_dict.pt")
             if os.path.isfile(spk_path):
-                model.load_speakers(spk_path)
+                model.load_speakers(src=spk_path)
         return model
 
     def run_input_capture(self, example, use_cache, data_device):
@@ -131,7 +131,7 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
     def pre_quantize_generate_hook_start(self):
         # load speaker
         spk_path = os.path.join(self.model_local_path, "spk_dict.pt")
-        self.model.load_speakers(spk_path)
+        self.model.load_speakers(src=spk_path)
 
         text_model = thinker_text_model(self.model)
         mm_model = thinker_multimodal_model(self.model)

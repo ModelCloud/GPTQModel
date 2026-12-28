@@ -53,7 +53,7 @@ def test_exllamav2_decoded_weight_range(linear, desc_act, bias, dtype, scale):
         if bias:
             layer.bias.fill_(-32768.0 if scale > 1.0 else -0.5)
         if isinstance(layer, ExllamaV2Linear):
-            layer = gptqmodel_post_init(layer, use_act_order=desc_act)
+            layer = gptqmodel_post_init(layer)
         else:
             layer.post_init(ScratchSpace(layer.scratch_space_fixed(), device))
 
@@ -90,7 +90,7 @@ def _steady_state_biased_layer():
         layer.g_idx.copy_(groups)
         layer.scales.fill_(0.5)
         layer.bias.copy_(torch.linspace(-2.0, 2.0, n, device=device, dtype=torch.float16))
-    return gptqmodel_post_init(layer, use_act_order=False).eval()
+    return gptqmodel_post_init(layer).eval()
 
 
 @pytest.mark.skipif(

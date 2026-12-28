@@ -60,7 +60,7 @@ def build_wordlevel_tokenizer(vocab_size: int = 128) -> TokenizersBackend:
 
     The name predates #6386. Transformers 5 rebuilds a *saved* ``WordLevel``
     model as a ``BPE`` without an unknown token, so the reloaded tokenizer
-    encodes ordinary prose to nothing and ``load_hf_tokenizer`` rejects the
+    encodes ordinary prose to nothing and ``load_tokenizer`` rejects the
     checkpoint. A byte-level BPE survives the round trip. The special tokens
     and their ids (``<s>``=0, ``</s>``=1, ``<unk>``=2, ``<pad>``=3) are
     unchanged, and every id stays below ``vocab_size``.

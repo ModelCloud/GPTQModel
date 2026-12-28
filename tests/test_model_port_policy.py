@@ -43,7 +43,7 @@ PENDING_MODEL_IMPORT_PORTS = frozenset()
 PENDING_STALE_PATTERN_PORTS = frozenset()
 
 STALE_PATTERNS = pcre.compile(
-    r"\bcache_position\b|\bpast_key_value\b|use_return_dict|if not return_dict|from_legacy_cache|to_legacy_cache"
+    r"\bcache_position\b|\bpast_key_values?\b|use_return_dict|if not return_dict|from_legacy_cache|to_legacy_cache"
     r"|get_usable_length|\bseen_tokens\b|_prepare_4d_|AttentionMaskConverter|_update_causal_mask|def _reorder_cache"
     r"|def _set_gradient_checkpointing|torch\.utils\.checkpoint|_supports_cache_class|_supports_static_cache"
     r"|_supports_quantized_cache|_supports_flash_attn_2|num_logits_to_keep|\brope_scaling\b|\btorch_dtype\b"
@@ -247,7 +247,7 @@ def test_policy_detects_violations(tmp_path, monkeypatch):
     assert found[1] == "transformers.models.llama"
     assert len(found) == 2
     assert STALE_PATTERNS.search("def forward(self, x, cache_position=None):")
-    assert not STALE_PATTERNS.search("def forward(self, x, past_key_values=None, position_ids=None):")
+    assert not STALE_PATTERNS.search("def forward(self, x, cache=None, position_ids=None):")
 
 
 # Package code outside the ports that may still name a Transformers model-family

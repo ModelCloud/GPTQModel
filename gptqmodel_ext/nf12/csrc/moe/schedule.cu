@@ -24,7 +24,7 @@ namespace {
 constexpr int kThreads = 1024;
 
 __global__ void __launch_bounds__(kThreads)
-    moe_schedule_kernel(const int64_t* __restrict__ expert_offsets, int num_experts, int64_t max_assignments,
+    cutlass_moe_schedule_kernel(const int64_t* __restrict__ expert_offsets, int num_experts, int64_t max_assignments,
                         int bm, uint8_t* __restrict__ workspace) {
   extern __shared__ int smem[];
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
@@ -73,7 +73,7 @@ cudaError_t moe_schedule(const int64_t* expert_offsets, int64_t num_experts, int
     lc.attrs = attr;
     lc.numAttrs = 1;
   }
-  return cudaLaunchKernelEx(&lc, moe_schedule_kernel, expert_offsets, static_cast<int>(num_experts),
+  return cudaLaunchKernelEx(&lc, cutlass_moe_schedule_kernel, expert_offsets, static_cast<int>(num_experts),
                             max_assignments, bm, static_cast<uint8_t*>(workspace));
 }
 

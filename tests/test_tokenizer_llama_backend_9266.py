@@ -4,7 +4,7 @@
 
 import json
 
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import (
     CONTROL,
     NORMAL,
@@ -41,7 +41,7 @@ def _sentencepiece_dir(tmp_path):
 
 def test_llama_sentencepiece_assets_use_the_transformer_backend(tmp_path):
     path = _sentencepiece_dir(tmp_path)
-    tokenizer = load_hf_tokenizer(str(path), local_files_only=True)
+    tokenizer = load_tokenizer(str(path), local_files_only=True)
 
     assert type(tokenizer).__name__ == "TokenizersBackend"
     # ``▁upon▁a`` is one multi-word piece; the slow class splits it apart.
@@ -50,6 +50,6 @@ def test_llama_sentencepiece_assets_use_the_transformer_backend(tmp_path):
 
 def test_explicit_slow_request_keeps_the_declared_class(tmp_path):
     path = _sentencepiece_dir(tmp_path)
-    tokenizer = load_hf_tokenizer(str(path), local_files_only=True, use_fast=False)
+    tokenizer = load_tokenizer(str(path), local_files_only=True, use_fast=False)
 
     assert type(tokenizer).__name__ == "LlamaTokenizer"

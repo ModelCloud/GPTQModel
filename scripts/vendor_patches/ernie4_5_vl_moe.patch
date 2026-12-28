@@ -138,26 +138,34 @@
  logger = logging.get_logger(__name__)
 --- a/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py
-@@ -20,13 +20,15 @@
+@@ -19,14 +19,18 @@
+ 
  import numpy as np
  
- from ...runtime import ImageInput
+-from ...runtime import ImageInput
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
-+from ...runtime import Unpack
- from ...runtime import TextInput
+-from ...runtime import TextInput
 -from transformers.utils import resolve_revision
-+from .....utils.hub import resolve_revision
- from ...runtime import auto_docstring
- from ...runtime import deprecate_attr
- from ...runtime import VideoInput
+-from ...runtime import auto_docstring
+-from transformers.utils.deprecation import deprecate_attr
+-from ...runtime import VideoInput
 -from ..auto import AutoVideoProcessor
++from .....utils.hub import resolve_revision
++from ...runtime import (
++    ImageInput,
++    MultiModalData,
++    ProcessingKwargs,
++    ProcessorMixin,
++    TextInput,
++    Unpack,
++    VideoInput,
++    auto_docstring,
++)
 +from .video_processing_ernie4_5_vl_moe import Ernie4_5_VLMoeVideoProcessor
  
  
  @auto_docstring
-@@ -53,7 +55,7 @@
+@@ -53,7 +57,7 @@
  
          super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template)
  
@@ -166,7 +174,7 @@
          """We additionally save a copy of the font to the `dst` (if we found a file there)"""
          os.makedirs(dst, exist_ok=True)
  
-@@ -63,7 +65,7 @@
+@@ -63,7 +67,7 @@
              except SameFileError:  # already exists which we allow (copy if needed)
                  pass
  
@@ -175,7 +183,7 @@
  
      @auto_docstring
      def __call__(
-@@ -171,7 +173,7 @@
+@@ -171,7 +175,7 @@
          return MultiModalData(**vision_data)
  
      @classmethod
@@ -184,7 +192,7 @@
          cls,
          src: str | os.PathLike,
          cache_dir: str | os.PathLike | None = None,
-@@ -203,7 +205,7 @@
+@@ -203,7 +207,7 @@
          if "video_processor" not in original_kwargs:
              # `VideoProcessor.from_dict()`` doesn't work for this model
              # so load it `from_pretrained` unless user passes their own video-processor
@@ -193,6 +201,13 @@
                  src, **original_kwargs
              )
          processor_dict, kwargs = cls._resolve_subprocessors(
+@@ -212,6 +216,4 @@
+         return cls.from_dict(processor_dict, **kwargs)
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Ernie4_5_VLMoeProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Ernie4_5_VLMoeProcessor"]
 --- a/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
 +++ b/ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py
 @@ -27,27 +27,19 @@

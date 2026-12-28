@@ -115,7 +115,6 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_KERNEL_REBUILD": "KernelConfig.kernel_rebuild",
     "GPTQMODEL_LINEAR_PREWARM": "KernelConfig.linear_prewarm",
     "GPTQMODEL_MARLIN_USE_FP32": "KernelConfig.marlin_fp32",
-    "GPTQMODEL_MAX_PACKERS": "RuntimeConfig.max_packers",
     "GPTQMODEL_NF12_HIP_FORCE_DOT_FALLBACK": "KernelConfig.nf12_hip_force_dot_fallback",
     # The torch last-level-cache back-port patched torch and Inductor globally;
     # GPT-QModel never patches third-party libraries, so it has no replacement.
@@ -424,6 +423,7 @@ def exllama_set_max_input_length(model, max_input_length: int):
 import torch
 
 from . import extension
+from .adapter.remote import RemoteAdapter
 from .backend import (  # noqa: F401
     AwqGemmConfig,
     AwqTorchConfig,
@@ -467,6 +467,7 @@ from .quantization import (
     BestOf,
     BitsAndBytesConfig,
     CalibrationConfig,
+    CDQuantConfig,
     CodebookConfig,
     CodeBookSearchConfig,
     CPTCConfig,
@@ -484,9 +485,13 @@ from .quantization import (
     GPTQConfig,
     HeldOut,
     JointQConfig,
+    KronQConfig,
     LDLQSolverConfig,
     LLVQConfig,
+    LPCDConfig,
     MacaqConfig,
+    MagRConfig,
+    MDBFConfig,
     MoEQuantConfig,
     MSEConfig,
     NF12Config,
@@ -495,18 +500,26 @@ from .quantization import (
     NVFP4Config,
     OstQuantConfig,
     ParoConfig,
+    QEPConfig,
     QQQConfig,
+    QronosConfig,
+    QuantEaseConfig,
     QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
+    ReCastConfig,
+    ResCompConfig,
     RTNConfig,
+    SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
     TelemetryConfig,
     TetraConfig,
+    TSGOConfig,
     TTBlockfloatConfig,
     TWLAConfig,
     VPTQConfig,
+    VQRoundConfig,
     WeightOnlyConfig,
 )
 from .reshard import ShardConfig, ShardLayout, reshard

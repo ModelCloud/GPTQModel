@@ -32,7 +32,7 @@ constexpr int kGatherUnroll = 4;  // 16-byte vectors in flight per lane
 constexpr int64_t kGatherMaxBlocks = 65535;
 
 __global__ void __launch_bounds__(kEndsThreads)
-    group_ends_kernel(const int64_t* __restrict__ expert_offsets, int num_experts, int64_t max_assignments,
+    cutlass_group_ends_kernel(const int64_t* __restrict__ expert_offsets, int num_experts, int64_t max_assignments,
                       int32_t* __restrict__ ends) {
   extern __shared__ int smem[];
   moe_mtile_prefix(expert_offsets, num_experts, 1, max_assignments, smem);
@@ -45,7 +45,7 @@ __global__ void __launch_bounds__(kEndsThreads)
 // off[0], matching moe_linear's valid positions.
 // No global reads may precede griddepcontrol.wait under PDL.
 __global__ void __launch_bounds__(kGatherThreads)
-    gather_rows_kernel(const uint4* __restrict__ x, int64_t ldx_vecs, const int32_t* __restrict__ gather,
+    cutlass_gather_rows_kernel(const uint4* __restrict__ x, int64_t ldx_vecs, const int32_t* __restrict__ gather,
                        int64_t gather_div, const int64_t* __restrict__ expert_offsets, int num_experts,
                        int64_t max_assignments, bool skip_leading, int row_vecs, uint4* __restrict__ out,
                        int64_t ldo_vecs) {
@@ -98,7 +98,7 @@ cudaError_t launch_gather(const __nv_bfloat16* x, int64_t ldx, const int32_t* ga
     lc.attrs = attr;
     lc.numAttrs = 1;
   }
-  return cudaLaunchKernelEx(&lc, gather_rows_kernel, reinterpret_cast<const uint4*>(x), ldx / 8, gather, gather_div,
+  return cudaLaunchKernelEx(&lc, cutlass_gather_rows_kernel, reinterpret_cast<const uint4*>(x), ldx / 8, gather, gather_div,
                             expert_offsets, num_experts, max_assignments, skip_leading, static_cast<int>(k / 8),
                             reinterpret_cast<uint4*>(out), ldo / 8);
 }
@@ -112,7 +112,7 @@ cudaError_t moe_grouped_operands(const __nv_bfloat16* x, int64_t ldx, const int3
   if (num_experts < 1 || num_experts > kMoeMaxExperts) return cudaErrorNotSupported;
   const int e = static_cast<int>(num_experts);
   const size_t smem = static_cast<size_t>(moe_schedule_smem_ints(e)) * sizeof(int);
-  group_ends_kernel<<<1, kEndsThreads, smem, stream>>>(expert_offsets, e, max_assignments, group_ends);
+  cutlass_group_ends_kernel<<<1, kEndsThreads, smem, stream>>>(expert_offsets, e, max_assignments, group_ends);
   if (cudaError_t err = cudaGetLastError(); err != cudaSuccess || gather == nullptr) return err;
   return launch_gather(x, ldx, gather, gather_div, expert_offsets, max_assignments, e, k, x_out, ldo, false, false,
                        stream);

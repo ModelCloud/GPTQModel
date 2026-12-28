@@ -27,7 +27,7 @@ from transformers import (
 
 from gptqmodel import GPTQModel
 from gptqmodel.quantization.config import RTNConfig
-from gptqmodel.utils.hf import pin_keep_in_fp32_shell_tensors
+from gptqmodel.utils.loading import pin_keep_in_fp32_shell_tensors
 
 
 VOCAB = 128

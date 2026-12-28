@@ -10,8 +10,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .attention_keys import canonicalize_attention_key
 from .checkpoint import _checkpoint_index, rename_checkpoint_keys
 from .checkpoint_metadata import checkpoint_config, source_file
+from .lfm2 import import_lfm_mlp_key
 from .lfm_audio import dense_lfm_backbone
 from .llama import _positive_int
 
@@ -39,12 +41,9 @@ def _checkpoint_name(name):
     for old, new in (("_frontend.", "frontend."), ("quantizer.fsq.", "quantizer.")):
         if name.startswith(old):
             return new + name[len(old):]
-    return (
-        name.replace(".self_attn.gate.", ".self_attn.g_proj.")
-        .replace(".mlp.w1.", ".mlp.gate.")
-        .replace(".mlp.w3.", ".mlp.up.")
-        .replace(".mlp.w2.", ".mlp.down.")
-    )
+    name = import_lfm_mlp_key(name.replace(".feed_forward.", ".mlp."))
+    name = canonicalize_attention_key(name)
+    return name.replace(".self_attn.gate.", ".self_attn.g_proj.").replace(".self_attn.gate_proj.", ".self_attn.g_proj.")
 
 
 class _FrontEnd(nn.Module):
@@ -165,20 +164,20 @@ class LiquidCodec(nn.Module):
 
     @classmethod
     @torch.no_grad()
-    def from_checkpoint(cls, directory, *, device="cpu", dtype=None):
+    def load(cls, src, *, device="cpu", dtype=None):
         """Load a released codec directory or its parent Omni checkpoint."""
-        directory = Path(directory)
-        metadata = checkpoint_config(directory)
+        src = Path(src)
+        metadata = checkpoint_config(src)
         if metadata.get("model_type") != "liquid_codec":
-            directory = source_file(directory, "audio_tokenizer")
-            metadata = checkpoint_config(directory)
+            src = source_file(src, "audio_tokenizer")
+            metadata = checkpoint_config(src)
         if metadata.get("model_type") != "liquid_codec":
             raise ValueError("Expected a Liquid Codec checkpoint")
         device = torch.device(device)
         if device.type not in ("cpu", "cuda"):
             raise ValueError("Liquid Codec requires a CPU or CUDA device")
 
-        index = rename_checkpoint_keys(_checkpoint_index(directory), _checkpoint_name, "Liquid Codec")
+        index = rename_checkpoint_keys(_checkpoint_index(src), _checkpoint_name, "Liquid Codec")
         with torch.device("meta"):
             model = cls(metadata)
         expected = model.state_dict(keep_vars=True)

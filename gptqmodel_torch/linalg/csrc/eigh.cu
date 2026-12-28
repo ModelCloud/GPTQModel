@@ -44,7 +44,7 @@ __device__ __forceinline__ bool needs_rotation(double pivot, double app, double 
 // pair of disjoint rotations owns a 2x2 tile and updates it with J_i^T A J_j.
 // Mirroring the tile preserves exact working symmetry between rounds.
 template <typename T, int Capacity, int Threads, bool Compact>
-__global__ void symmetric_eigh(
+__global__ void cutlass_symmetric_eigh(
     const T* __restrict__ input,
     int64_t batch_stride,
     int64_t outer_batch_stride,
@@ -314,7 +314,7 @@ __global__ void symmetric_eigh(
 template <typename T, int Capacity, int Threads, bool Compact = true>
 void launch(const at::Tensor& matrix, bool lower, at::Tensor& values, at::Tensor& vectors, at::Tensor& status) {
   const bool rank_four = matrix.dim() == 4;
-  symmetric_eigh<T, Capacity, Threads, Compact>
+  cutlass_symmetric_eigh<T, Capacity, Threads, Compact>
       <<<status.numel(), Threads, 0, at::cuda::getCurrentCUDAStream()>>>(
       matrix.const_data_ptr<T>(), matrix.dim() >= 3 ? matrix.stride(-3) : 0,
       rank_four ? matrix.stride(-4) : 0, rank_four ? static_cast<int>(matrix.size(-3)) : 0,

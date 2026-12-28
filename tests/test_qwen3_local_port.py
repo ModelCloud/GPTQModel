@@ -26,7 +26,7 @@ from gptqmodel.models.ports.native.qwen3.configuration_qwen3 import Qwen3Config 
 from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3ForCausalLM as VendoredQwen3ForCausalLM
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel_torch.attention_keys import resolve_embedding_name, resolve_projection
 from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 from tests.port_assets import read_port_asset
@@ -489,8 +489,8 @@ def test_native_cache_continuation_assignment_and_safetensors_cycles(tmp_path, d
         cache = None
         offset = 0
         for chunk in [1, 4, 1]:
-            output = model(ids[:, offset : offset + chunk], past_key_values=cache, use_cache=True)
-            cache = output.past_key_values
+            output = model(ids[:, offset : offset + chunk], cache=cache, use_cache=True)
+            cache = output.cache
             torch.testing.assert_close(output.logits, full[:, offset : offset + chunk], rtol=0, atol=tolerance)
             offset += chunk
         changed = ids.clone()

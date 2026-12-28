@@ -195,6 +195,14 @@ def validate_checkpoint_auth(auth: str | None) -> None:
         raise ValueError("auth must be a non-empty credential string")
 
 
+def validate_checkpoint_load_options(auth: str | None, kwargs: dict[str, Any]) -> None:
+    """Validate native load options before translating auth for the Hub."""
+    validate_checkpoint_auth(auth)
+    for key in ("token", "use_auth_token", "torch_dtype"):
+        if key in kwargs:
+            raise TypeError(f"Unexpected load option `{key}`")
+
+
 # Internal hand-off between the public entry points and the model definitions:
 # the public loader resolves the selection once and the definition reuses it.
 INTERNAL_CHECKPOINT_SELECTION_KWARG = "_gptqmodel_checkpoint_selection"

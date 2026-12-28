@@ -49,7 +49,10 @@ and placement policy in GPT-QModel. Follow the
 6. For [dense export](../gptqmodel-regression-test-design/references/model-ports.md#dense-export-to-a-stock-model),
    trace a decoded projection through orientation, cross-shard assembly and
    stock reload. Check that resume rebuilds shards written with an obsolete
-   key or layout version.
+   key or layout version. Bind the resume manifest to every effective decode
+   setting—checkpoint format, bits, group size, per-module overrides, dynamic
+   rules in their first-match order, and the merged legacy sidecar—and test a
+   config change, a sidecar-only change, and an unchanged reuse control.
 
 Writer examples: `gptqmodel/models/writer.py`, `gptqmodel/utils/model_dequant.py`,
 `gptqmodel/looper/input_cache.py`, and `save_blockfloat_checkpoint` /
@@ -60,6 +63,9 @@ For a loaded GPTQ checkpoint, trace the source format through
 `resolve_resave_format_conversion` validates the load-time layout snapshot
 even when the requested format matches the source. Exercise the
 [same-format and conversion cases](../gptqmodel-regression-test-design/references/checkpoint-layout.md#re-saving-a-loaded-packed-checkpoint).
+For [mixed GPTQ zero points](../gptqmodel-regression-test-design/references/checkpoint-layout.md#mixed-gptq-zero-points),
+derive field and word widths from each layer and check the live layout
+before and after export.
 
 After a transform [splits a tied head](../gptqmodel-regression-test-design/references/checkpoint-layout.md#tied-embeddings-and-independent-heads),
 verify the writer publishes `tie_word_embeddings=False` and preserves the

@@ -5,16 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask
-from ...runtime import (
-    GenericForQuestionAnswering,
-    GenericForSequenceClassification,
-    can_return_tuple,
-    deprecate_kwarg,
-    merge_with_config_defaults,
-)
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -22,7 +12,14 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
+    GenericForQuestionAnswering,
+    GenericForSequenceClassification,
     GradientCheckpointingLayer,
+    can_return_tuple,
+    create_causal_mask,
+    merge_with_config_defaults,
     slice_logits_to_keep,
 )
 from ..auto import NativeModelBase
@@ -108,10 +105,10 @@ class OPTLearnedPositionalEmbedding(nn.Embedding):
     def __init__(self, num_embeddings, embedding_dim):
         super().__init__(num_embeddings + 2, embedding_dim)
 
-    def forward(self, attention_mask, past_key_values_length=0, position_ids=None):
+    def forward(self, attention_mask, cache_length=0, position_ids=None):
         if position_ids is None:
             mask = attention_mask.long()
-            position_ids = (mask.cumsum(-1) * mask - 1)[:, past_key_values_length:]
+            position_ids = (mask.cumsum(-1) * mask - 1)[:, cache_length:]
         return super().forward(position_ids + 2)
 
 
@@ -130,7 +127,6 @@ class OPTDecoder(OPTModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @can_return_tuple
     def forward(
@@ -227,7 +223,6 @@ class OPTForCausalLM(OPTModelBase, GenerationMixin):
     def set_input_embeddings(self, value):
         self.model.set_input_embeddings(value)
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

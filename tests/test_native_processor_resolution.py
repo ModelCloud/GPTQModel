@@ -83,6 +83,34 @@ def test_qwen3_vl_moe_processor_uses_declared_image_processor(tmp_path):
     assert type(processor.video_processor) is Qwen3VLVideoProcessor
 
 
+@pytest.mark.parametrize("backend", ["pil", "torchvision"])
+def test_processor_backend_selects_only_image_component(tmp_path, backend, monkeypatch):
+    pytest.importorskip("torchvision")
+    from gptqmodel import Processor
+    from gptqmodel.models.ports.native.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
+    from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
+    from gptqmodel.models.ports.native.qwen3_vl.processing_qwen3_vl import Qwen3VLProcessor
+    from gptqmodel.models.ports.native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
+
+    Qwen3VLProcessor(
+        image_processor=Qwen2VLImageProcessor(),
+        tokenizer=_tokenizer(),
+        video_processor=Qwen3VLVideoProcessor(),
+    ).save(tmp_path)
+    _write_config(tmp_path, "qwen3_vl_moe")
+    monkeypatch.setattr(Qwen3VLProcessor, "image_processor_class", "Qwen2VLImageProcessor", raising=False)
+    expected = Qwen2VLImageProcessorPil if backend == "pil" else Qwen2VLImageProcessor
+    for loader in (Processor, Qwen3VLProcessor):
+        processor = loader.load(src=tmp_path, backend=backend, tokenizer=_tokenizer())
+        assert type(processor.image_processor) is expected
+        assert type(processor.video_processor) is Qwen3VLVideoProcessor
+
+
+def test_processor_backend_validation_precedes_checkpoint_lookup(tmp_path):
+    with pytest.raises(ValueError, match="backend"):
+        NativeProcessor.load(src=tmp_path / "missing", backend="unknown")
+
+
 def test_qwen3_vl_moe_legacy_fast_declaration(tmp_path):
     pytest.importorskip("torchvision")
     from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor

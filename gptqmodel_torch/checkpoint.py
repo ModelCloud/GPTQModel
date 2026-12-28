@@ -528,7 +528,9 @@ def _converted_tensors(index, projections, tied_keys, group_size, checkpoint_for
             tensor = ref.load()
             # The head may be the sole source name for tied weights.
             for tile in tensor.reshape(-1).split(max(1, _TILE_BYTES // tensor.element_size())):
-                if not torch.isfinite(tile).all() and not (allow_nonfinite and allow_nonfinite(name, tile)):
+                # CPU isfinite lacks E4M3FN support. Preserve the original bytes for serialization.
+                finite = torch.isfinite(tile.float() if tile.dtype == torch.float8_e4m3fn else tile).all()
+                if not finite and not (allow_nonfinite and allow_nonfinite(name, tile)):
                     raise ValueError(f"Non-finite dense checkpoint tensor: {ref.name}")
             yield (tied_keys[0] if tied_keys and name == tied_keys[1] else name), tensor
 
@@ -552,45 +554,45 @@ def _publish(stage, destination):
         raise OSError(error, os.strerror(error), os.fspath(destination))
 
 
-def quantize_llama_checkpoint(source, destination, *, group_size=128):
+def quantize_llama_checkpoint(src, dst, *, group_size=128):
     """Convert a dense LlamaForCausalLM directory to a new asymmetric INT4 AWQ GEMM checkpoint."""
     return _quantize_checkpoint(
-        source, destination, group_size=group_size, checkpoint_format="gemm", required_family="llama"
+        src, dst, group_size=group_size, checkpoint_format="gemm", required_family="llama"
     )
 
 
-def quantize_minimax_m3_text_checkpoint(source, destination, *, group_size=128, checkpoint_format="gemm"):
+def quantize_minimax_m3_text_checkpoint(src, dst, *, group_size=128, checkpoint_format="gemm"):
     """Extract and pack text weights from a local MiniMax M3 BF16 checkpoint."""
     return _quantize_checkpoint(
-        source, destination, group_size=group_size, checkpoint_format=checkpoint_format,
+        src, dst, group_size=group_size, checkpoint_format=checkpoint_format,
         required_family="minimax_m3_vl_text",
     )
 
 
 def quantize_moshi_temporal_checkpoint(
-    source, destination, *, group_size=128, checkpoint_format="gemm",
+    src, dst, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
 ):
     """Extract and pack only the temporal text decoder from a local Moshi checkpoint."""
     return _quantize_checkpoint(
-        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family="moshi",
+        src, dst, group_size=group_size, checkpoint_format=checkpoint_format, required_family="moshi",
         calibration_data=calibration_data, damp_percent=damp_percent, desc_act=desc_act,
     )
 
 
 def quantize_musicgen_decoder_checkpoint(
-    source, destination, *, group_size=128, checkpoint_format="gemm",
+    src, dst, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
 ):
     """Extract and pack the codebook decoder from a MusicGen or MusicGen Melody checkpoint."""
     return _quantize_checkpoint(
-        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family="musicgen",
+        src, dst, group_size=group_size, checkpoint_format=checkpoint_format, required_family="musicgen",
         calibration_data=calibration_data, damp_percent=damp_percent, desc_act=desc_act,
     )
 
 
 def quantize_checkpoint(
-    source, destination, *, group_size=128, checkpoint_format="gemm",
+    src, dst, *, group_size=128, checkpoint_format="gemm",
     calibration_data=None, damp_percent=0.01, desc_act=False,
 ):
     """Convert supported floating-point or block-FP8 safetensors to 4-bit AWQ GEMM or GPTQ.
@@ -600,7 +602,7 @@ def quantize_checkpoint(
     accept prepared media inputs alongside token IDs. Conversion without calibration uses RTN.
     """
     return _quantize_checkpoint(
-        source, destination, group_size=group_size, checkpoint_format=checkpoint_format, required_family=None,
+        src, dst, group_size=group_size, checkpoint_format=checkpoint_format, required_family=None,
         calibration_data=calibration_data, damp_percent=damp_percent, desc_act=desc_act,
     )
 

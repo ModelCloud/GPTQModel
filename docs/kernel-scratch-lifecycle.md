@@ -75,7 +75,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     subgraph NEW["New: one allocation per kernel call"]
-        L1["QQQLinear.forward"] -->|"_reduce_scratch(device)"| A1["_allocate_reduce_scratch<br/>torch.empty(1024, N) int32"]
+        L1["QQQLinear.forward"] -->|"_reduce_scratch(device, rows=M)"| A1["_allocate_reduce_scratch<br/>torch.empty(reduce_rows, N) int32"]
         A1 --> K1["qqq_gemm C"]
         K1 -->|"forward returns"| FREE["block returned to the<br/>caching allocator"]
         S1["stream s1"] --> A1
@@ -85,20 +85,25 @@ flowchart LR
 ```
 
 `QQQLinear._reduce_scratch()` calls `_allocate_reduce_scratch`, which returns a
-fresh contiguous `(max_par * 64, out_features)` INT32 tensor.  Each call owns
-its buffer, so cross-stream aliasing is impossible without a key or a lock, and
-the buffer is freed when the forward drops it.  The caching allocator only
-hands a freed block to work on the same stream, so same-stream reuse stays
-ordered and cheap.  `QQQTorchLinear` never allocates it: the portable kernel
-does not take a `C` argument.  The compiled and eager paths now share one
-implementation, since a per-call allocation cannot be captured as a graph
-constant.
+fresh contiguous `(reduce_rows, out_features)` INT32 tensor sized to the rows
+the kernel indexes for that batch.  The native kernel processes at most four
+16-row blocks per CTA slice, so a batch up to 64 rows needs
+`16 * ceil(M / 16)` rows of `C`; a larger batch launches
+`min(max_par, M // 64)` parallel 64-row problems and needs
+`64 * min(max_par, M // 64)` rows.  `qqq_gemm.cu` validates the same bound.
+Each call owns its buffer, so cross-stream aliasing is impossible without a key
+or a lock, and the buffer is freed when the forward drops it.  The caching
+allocator only hands a freed block to work on the same stream, so same-stream
+reuse stays ordered and cheap.  `QQQTorchLinear` never allocates it: the
+portable kernel does not take a `C` argument.  The compiled and eager paths now
+share one implementation, since a per-call allocation cannot be captured as a
+graph constant.
 
 | Before | After |
 | --- | --- |
 | Cache key: `(device, stream handle)` | No cache; one allocation per call |
 | Entries kept for the life of the process | Freed when the forward returns |
-| One max-width buffer per stream, 56 MiB on 8B | `1024 x N x 4` bytes, live for one call |
+| One max-width buffer per stream, 56 MiB on 8B | At most `1024 x N x 4` bytes, live for one call; `16 x N x 4` for a one-row decode |
 | Stream exclusivity via the cache key | Exclusivity by construction |
 | Two paths: cache (eager) and `torch.zeros` (compiled) | One path: `torch.empty` for both |
 
@@ -207,6 +212,12 @@ the caching allocator only reuses a freed block for ordered work on that
 stream.  Nothing is retained per device, per stream, or per module, so no
 cleanup step is needed; `LinearEXL3.unload()` no longer has a shared buffer to
 drop.
+
+The grouped EXL3 routed-expert kernels also store their rounded down-projection
+rows in BF16 rather than FP32 (`ypair` in decode, `yslot` in prefill).  The
+reference projection rounds those rows to BF16 before the routed sum, so the
+BF16 staging tensor carries the same values in half the VRAM; the operator
+probe still requests unrounded FP32 rows.
 
 Measured on RTX 4090 (SM89) with torch 2.16.0.dev+cu130, two to four threads
 each forwarding on its own stream, 2000 calls per thread, compared bitwise with
@@ -675,6 +686,246 @@ flowchart TD
 - `DevCtx::get_num_sms` is called on every kernel launch; after the first query
   per device it reads an atomic instead of taking the `DevCtx` mutex.
 
+## CPTC and FITQ encoder scratch
+
+CPTC and FITQ encode independent blocks or rings and write only the final
+packed payload. Their Viterbi/beam backpointers and cost tables are per-unit
+scratch, so allocating them for every block or ring in one call made peak
+memory scale with the whole matrix instead of a bounded working set.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["CPTC encode / cptc_cpu::encode / fitq_encode"] --> O2["allocate back/cost scratch for every unit"]
+        O2 --> O3["one kernel launch over all units"]
+    end
+    subgraph NEW["After"]
+        N1["CPTC encode / cptc_cpu::encode / fitq_encode"] --> N2["size chunk from scratch budget"]
+        N2 --> N3["allocate back/cost scratch for chunk"]
+        N3 --> N4["launch kernel with offset input/output pointers"]
+        N4 --> N5{"more units?"}
+        N5 -- "yes" --> N3
+        N5 -- "no" --> N6["return packed payload"]
+    end
+```
+
+| Encoder | Before | After |
+| --- | --- | --- |
+| CPTC CUDA | `back[blocks, length, prefixes]` and optional `global_cost[blocks, 2, cost_stride]` for every block | Block chunks sized to a 128 MiB scratch budget (at least one block); `back` and `global_cost` sized for the current chunk |
+| CPTC CPU | `back[rows, length, prefixes]` and `costs[rows, 2, prefixes]` for every row | Row chunks sized to a 256 MiB scratch budget (at least one row) |
+| FITQ CUDA | `backptr[rings * steps * keep]` int32 for every ring | Ring chunks sized to a 64 MiB backpointer budget (at least one ring) |
+
+Each chunk launches the same kernel with offset input/output pointers and a
+reused scratch allocation on the same stream. Blocks and rings are independent,
+so the concatenated output is bit-identical to a single unchunked launch; the
+regression compares the full call with chunk-boundary calls.
+
+Measured on an RTX 4090 (`torch.cuda.max_memory_allocated` delta):
+
+| Encoder call | Before | After |
+| --- | --- | --- |
+| CPTC CUDA, 512 blocks x 128 values, 4 bits, depth 16 | 256.5 MiB | 128.5 MiB |
+| CPTC CPU, 192 rows x 128 values, 1 bit, depth 16 | 816.1 MiB | 255.1 MiB |
+| FITQ CUDA, 512 rings x 256 values, t4 keep=1024 | 128.2 MiB | 64.2 MiB |
+
+Inference kernels are unchanged.
+[Tests](../tests/kernels/test_cptc_fitq_scratch.py)
+
+## FP8 W8A8 activation quantization scratch
+
+`TorchFP8Linear._quantize_input_for_scaled_mm` turns each activation row into
+one E4M3 code and one FP32 inverse scale. The old eager path cast the whole
+batch to FP32 and then allocated full-size absolute-value, product and clamp
+temporaries before the final FP8 cast, so peak scratch grew with the prefill
+token count. Rows are independent, so the eager path now works inside a bounded
+FP32 row buffer and reuses it across chunks. The traced/compiled expression is
+left unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: whole-batch FP32 temporaries"]
+        O1["x_flat.to float32"] --> O2["abs().amax row scale"]
+        O2 --> O3["x_work * scale_inv"]
+        O3 --> O4["clamp to FP8 range"]
+        O4 --> O5["cast to FP8 codes"]
+    end
+    subgraph NEW["After: bounded eager row chunks"]
+        N1["_quantize_input_for_scaled_mm"] --> N2{"compiling?"}
+        N2 -- "yes" --> N3["keep original traced expression"]
+        N2 -- "no" --> N4{"elements <= 4M?"}
+        N4 -- "yes" --> N5["copy to FP32 and apply in place"]
+        N4 -- "no" --> N6["size chunk_rows from 32 MiB budget"]
+        N6 --> N7{"rows <= chunk_rows?"}
+        N7 -- "yes" --> N8["single FP32 chunk, amax/amin, in-place scale"]
+        N7 -- "no" --> N9["allocate FP8 codes, scales and one FP32 chunk"]
+        N9 --> N10["copy rows into chunk, amax/amin, in-place scale"]
+        N10 --> N11["copy chunk into FP8 codes and scale slots"]
+        N11 --> N12{"more rows?"}
+        N12 -- "yes" --> N10
+        N12 -- "no" --> N13["return codes and scales"]
+    end
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Small batch (`rows * cols <= 4 Mi elements`) | FP32 copy plus full-size abs, product and clamp temporaries | FP32 copy scaled and clamped in place; one abs-max pass |
+| Long prefill | Full-size FP32 copy, abs, product and clamp temporaries for every row | One reusable FP32 row buffer capped at 32 MiB; one FP8 output and one FP32 scale vector |
+| `torch.compile` / `torch.export` trace | Original expression | Original expression, unchanged |
+
+The row max uses `max(amax, -amin)` instead of materializing `abs()` for the
+chunked path, which is identical for finite, infinite, signed-zero and NaN
+rows. Each chunk writes its own disjoint output rows, so codes and scales stay
+bit-identical to the unchunked call.
+
+Measured on an RTX 4090 (`torch.cuda.max_memory_allocated` delta around the
+call; alternating A/B timing, 3.0% noise floor):
+
+| Workload | Before | After |
+| --- | --- | --- |
+| `_quantize_input_for_scaled_mm`, 4096 x 4096 BF16 | 192.0 MiB / 621 us | 48.1 MiB / 224 us |
+| `_quantize_input_for_scaled_mm`, 8192 x 4096 BF16 | 384.0 MiB / 1394 us | 64.1 MiB / 444 us |
+| `TorchFP8Linear` forward, 4096 x 4096 x 4096 BF16 | 192.0 MiB / 2236 us | 48.2 MiB / 1859 us |
+| Four-layer 4096 x 4096 stack, 2048 tokens BF16 | 112.0 MiB / 3833 us | 56.0 MiB / 3712 us |
+
+On an RTX 5090 (SM 12.0), the 4096 x 4096 quantizer peak drops from 192.0 MiB to
+48.1 MiB (266.7 us to 185.8 us) and the full 4096 x 4096 forward drops from
+192.0 MiB to 48.1 MiB (644.4 us to 592.2 us). Inference outputs are bit-identical.
+[Tests](../tests/kernels/test_fp8_w8a8_quantize_scratch.py)
+
+## TritonV2 and AWQ transient buffers
+
+Two Triton-backed linear paths kept an extra full-sized tensor alive while
+rounding a wide product to the activation dtype. Both tensors are
+operation-local; neither is retained by the module or reused by a later call.
+
+```mermaid
+flowchart LR
+    subgraph V2["TritonV2 dense fallback"]
+        D["dequant temporary weight"] --> M["FP32 torch.mm result"]
+        M --> R["drop dequantized weight"]
+        R --> C["cast FP32 result to activation dtype"]
+    end
+    subgraph AWQ["AWQ fused bias epilogue"]
+        G["wide product buffer"] --> A["in-place bias add"]
+        A --> O["cast to activation dtype"]
+    end
+```
+
+| Path | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| TritonV2 dense prefill | The dequantized weight stayed live through the FP32 product and the output cast | The weight is released after the FP32 `torch.mm`; only the product and output overlap |
+| AWQ fused bias | A second FP32/FP64 product-sized tensor was allocated for `out + bias` | `out.add_(bias)` updates the existing product buffer; an FP64 bias on an FP32 product keeps the out-of-place promotion |
+
+Measured on an RTX 4090 (`torch 2.15.0+cu132`, Triton 3.9.0) with
+`torch.cuda.max_memory_allocated` deltas, excluding persistent packed weights:
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| TritonV2 2048x4096x4096 FP16 prefill | 80.00 MiB | 72.12 MiB |
+| TritonV2 4096x4096x4096 FP16 prefill | 128.00 MiB | 104.12 MiB |
+| AWQ 128x4096x4096 BF16, FP16 scales, BF16 bias | 8.00 MiB | 5.00 MiB |
+
+Median latency was unchanged within measurement noise. The AWQ result is
+bitwise identical to the pre-change out-of-place formula across FP16/BF16
+activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
+[Tests](../tests/kernels/test_tritonv2_dense_peak_memory.py) and
+[AWQ tests](../tests/kernels/test_awq_triton_bias_inplace_memory.py).
+
+## BitBLAS repack and forward staging
+
+BitBLAS consumes its own packed layout, so GPTQ and AWQ checkpoints are
+repacked before inference.  The old repacker materialized a full unpacked
+weight, ran a CPU NumPy compressor, and returned a packed copy to the device;
+`forward` also cast strided activations twice and allocated a second output
+tensor for bias.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full transient unpack and CPU round-trip"]
+        A["GPTQ / AWQ packed qweight"] --> B["unpack_gptq_qweight / unpack_awq<br/>full INT8 or INT64 codes"]
+        B --> C["remap or reverse AWQ order<br/>second full tensor"]
+        C --> D["to_cpu + general_compress<br/>CPU NumPy bytes"]
+        D --> E["BitBLAS qweight buffer"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: device-native packing with bounded scratch"]
+        G["GPTQ INT32 words"] --> P["_gptq_qweight_to_bitblas<br/>transpose and sign-bit XOR"]
+        W["AWQ INT4 words"] --> A["_pack_awq_weight_direct<br/>row-pair chunks"]
+        Z["GPTQ / AWQ zero-point words"] --> U["unpack_gptq_qzeros / _unpack_columnwise<br/>bounded INT32 chunk"]
+        P --> L["_load_bitblas_quant_state<br/>packed qweight buffer"]
+        A --> L
+        U --> C["_pack_bitblas_codes<br/>1 MiB row chunks"]
+        C --> Q["qzeros buffer"]
+    end
+```
+
+The direct GPTQ path views transposed INT32 words as BitBLAS bytes and flips
+the sign bit in place only for the symmetric remap; the AWQ path pairs input
+rows in chunks and writes natural-order output lanes directly.  Zero-point
+unpacking runs whole group rows in bounded chunks, then the shared packer
+emits the BitBLAS byte layout on the source device.  A non-`None`
+`bitblas_matmul.weight_transform` still takes the legacy unpack and transform
+fallback.
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: duplicated forward staging"]
+        X0["x: bf16 strided"] --> X1["x.to(TORCH_DTYPE)<br/>module dtype cast"]
+        X1 --> X2["reshape and cast to fp16"]
+        X2 --> X3["BitBLAS matmul output"]
+        X3 --> X4["out + bias<br/>second output allocation"]
+        X4 --> X5["cast to input dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: one staging cast and in-place bias"]
+        Y0["x: bf16 strided"] --> Y1{"adapter present?"}
+        Y1 -- "yes" --> Y2["x.to(TORCH_DTYPE)"]
+        Y1 -- "no" --> Y3["keep activation dtype"]
+        Y2 --> Y4["reshape and contiguous cast to compute dtype"]
+        Y3 --> Y4
+        Y4 --> Y5["BitBLAS matmul output"]
+        Y5 --> Y6["out_2d.add_(bias)<br/>in-place epilogue"]
+        Y6 --> Y7["view and optional input-dtype cast"]
+    end
+```
+
+Adapters still receive `x` in `TORCH_DTYPE` and `out` before the final
+input-dtype cast.  Without an adapter, a bf16 module can consume an fp16
+activation directly instead of rounding through bf16 first; the returned dtype
+still equals the input dtype.  The operand remains contiguous before the
+`data_ptr()` handoff, as required by
+[kernel input contiguity](kernel-input-contiguity.md#1-activation-packing-before-a-packed-row-kernel).
+
+Measured on an RTX 4090 (SM89, torch 2.15.0+cu132) with
+`torch.cuda.max_memory_allocated` delta and 2 warmups / 5 timed calls.  The
+forward rows use an identity Torch matmul stand-in to isolate module staging
+from the BitBLAS library, which cannot load on this CUDA 13 host.
+
+| Path | Before peak | After peak | Before min / median | After min / median |
+| --- | --- | --- | --- | --- |
+| GPTQ repack 4096x4096, 4-bit g128 fp16 | 40.00 MiB | 8.88 MiB | 320.241 / 359.076 ms | 0.141 / 0.164 ms |
+| AWQ repack 4096x4096, 4-bit g128 fp16 | 273.00 MiB | 10.00 MiB | 227.030 / 254.972 ms | 2.225 / 2.243 ms |
+| Forward bf16 strided 2048x4096 to 4096 | 48.00 MiB | 32.00 MiB | 0.060 / 0.063 ms | 0.055 / 0.059 ms |
+| Forward fp16 contiguous 2048x4096 to 4096 | 16.00 MiB | 16.00 MiB | 0.020 / 0.024 ms | 0.020 / 0.025 ms |
+
+The same peak deltas were measured on an RTX 5090 (40 -> 8.88, 273 -> 10.00,
+48 -> 32.00 MiB).
+
+The repacked qweight, scales, and qzeros are the only retained tensors; the
+transposed weight copy becomes the final packed buffer and no unpacked weight
+survives `repack_from_gptq` or `repack_from_awq`.  Byte parity against an
+independent NumPy/Torch oracle covers bits 2, 4, and 8, symmetric remap,
+AWQ direct packing, fallback `weight_transform`, and forward dtype/bias/adapter
+behavior.  The BitBLAS operator itself was not executed on this host; the
+measurement and regression validate repository staging code only.
+[Tests](../tests/test_bitblas_repack_memory.py)
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -692,6 +943,11 @@ flowchart TD
 - A GGUF CUDA layer has one device copy of its packed weight.  Once uploaded
   from a same-device `qweight`, the ggml buffer is `qweight`'s storage and is
   freed only when no kernel, plan, or Torch tensor references it.
+- BitBLAS repacking retains only the packed qweight, qzeros, scales and bias
+  buffers.  Full unpacked GPTQ/AWQ code tensors are transient and never cached
+  on the module.
+- BitBLAS forward staging casts and bias additions are local to the call; the
+  adapter path still receives `x` in the module dtype.
 - An EXL3 quantization stream is process-wide per device. The tile scratch is
   keyed by that stream, so one device never holds more than one scratch pair.
 - A caller-stream tensor that EXL3 quantization reads on its own stream is
@@ -701,3 +957,5 @@ flowchart TD
   cached under its own key, so it is never handed to the half-rate encoder,
   which still requires `int16` histories.
 - FP8 checkpoint-load peak (item 3 of #4387) is not addressed by this change.
+- FP8 W8A8 activation quantization keeps at most one bounded FP32 row chunk in
+  eager execution; no per-call scratch survives the forward.

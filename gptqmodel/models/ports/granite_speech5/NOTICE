@@ -1,0 +1,9 @@
+Granite Speech 5.0 TurboCTC support is independently implemented in GPT-QModel.
+
+Configuration, checkpoint schema, and behavior reference:
+  IBM Granite Speech 5.0 TurboCTC
+  https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc
+  Checkpoint revision b8e0718e5b6d70b2e079add8a07c7689c95b89f1
+
+External parity oracle only:
+  transformers v5.26.0, src/transformers/models/granite_speech5

@@ -58,11 +58,11 @@ def test_upstream_safetensors_have_identical_loaded_logits_and_cache(tmp_path, f
         # The lazy quantization shell must resolve every key just as the eager loader does.
         with torch.device("meta"):
             shell = definition.loader.build(local.config)
-        source = CheckpointSource.from_checkpoint(
-            model_local_path=str(tmp_path),
+        source = CheckpointSource.load(
+            src=str(tmp_path),
             config=local.config,
             target_model=shell,
-            hf_conversion_map_reversed=definition.resolve_hf_conversion_map_reversed(shell),
+            checkpoint_map=definition.resolve_checkpoint_map(shell),
         )
         for name, module in shell.named_modules():
             if not list(module.parameters(recurse=False)):
@@ -109,9 +109,28 @@ def test_released_safetensors_key_and_shape_inventory(family, count, sha):
         assert model.lm_head.weight is model.transformer.token_embedding.weight
         del physical["lm_head.weight"]
     else:
-        aliases = MODEL_MAP[family].HF_CONVERSION_MAP_REVERSED
-        physical = {CheckpointTranslator.convert_hf_checkpoint_key(k, aliases): shape for k, shape in physical.items()}
-    digest = hashlib.sha256(json.dumps(physical, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        aliases = MODEL_MAP[family].CHECKPOINT_MAP
+        physical = {CheckpointTranslator.convert_checkpoint_key(k, aliases): shape for k, shape in physical.items()}
+    # Compare against published tensor names. Vision q/k/v and the "down"
+    # stage container must retain their original names.
+    if family == "exaone":
+        text_names = {
+            "token_embedding": "wte", "final_layernorm": "ln_f", "input_layernorm": "ln_1",
+            "post_attention_layernorm": "ln_2", "self_attn": "attn", "q": "q_proj", "k": "k_proj",
+            "v": "v_proj", "out": "out_proj", "gate": "c_fc_0", "up": "c_fc_1", "down": "c_proj",
+        }
+    else:
+        text_names = {
+            "token_embedding": "embed_tokens", "q": "q_proj", "k": "k_proj", "v": "v_proj",
+            "out": "o_proj", "up": "up_proj", "down": "down_proj",
+        }
+    vision_names = {"input_layernorm": "norm1", "post_attention_layernorm": "norm2"}
+    released = {}
+    for key, shape in physical.items():
+        names = vision_names if key.startswith("model.vision_tokenizer.") else text_names
+        released[".".join(names.get(part, part) for part in key.split("."))] = shape
+    assert len(released) == count
+    digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert len(physical) == count
     assert digest == sha
 

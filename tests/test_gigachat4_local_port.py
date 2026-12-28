@@ -1004,7 +1004,7 @@ def test_dense_draft_without_indexer_respects_layernorm_mode(layernorm_type):
 def test_package_selection_ignores_checkpoint_python(
     tmp_path, monkeypatch, trust, bypass
 ):
-    from gptqmodel.utils.hf import build_shell_model, load_model_config
+    from gptqmodel.utils.loading import build_shell_model, load_model_config
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -1626,7 +1626,7 @@ def test_fp8_block128_partial_edge_and_ignored_layer(tmp_path):
     torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
 
     dense = tmp_path / "dense-128"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     dequantized = {}
     for payload in dense.glob("*.safetensors"):
         dequantized.update(load_file(str(payload)))
@@ -1658,7 +1658,7 @@ def test_dequantize_model_honors_component_ignored_layers(tmp_path):
         tmp_path, released_names=True
     )
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     tensors = {}
     for payload in dense.glob("*.safetensors"):
         tensors.update(load_file(str(payload)))

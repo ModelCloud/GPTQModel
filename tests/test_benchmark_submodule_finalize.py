@@ -95,24 +95,6 @@ class _LockTracker:
             return len(self._entries)
 
 
-class _CountingLock:
-    def __init__(self, base_lock, tracker: _LockTracker):
-        self._base_lock = base_lock
-        self._tracker = tracker
-        self._start_time = None
-
-    def __enter__(self):
-        self._base_lock.acquire()
-        self._start_time = self._tracker.enter()
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        self._tracker.exit(self._start_time)
-        self._start_time = None
-        self._base_lock.release()
-        return False
-
-
 @pytest.mark.cuda
 def test_submodule_finalize_timing():
     if not torch.cuda.is_available():
@@ -362,17 +344,13 @@ def test_submodule_finalize_threadpool_serialization(cpu_workers):
     original_pack_module = gptq_processor_module.pack_module
 
     def instrumented_pack_module(*args, **kwargs):
-        args_list = list(args)
-
-        if "lock" in kwargs and kwargs["lock"] is not None:
-            kwargs = dict(kwargs)
-            kwargs["lock"] = _CountingLock(kwargs["lock"], lock_tracker)
-        elif len(args_list) > 7:
-            args_list[7] = _CountingLock(args_list[7], lock_tracker)
-        else:
-            raise AssertionError("Expected lock argument in pack_module")
-
-        return original_pack_module(*tuple(args_list), **kwargs)
+        # All workers target the same parent. Measure the actual packing
+        # window inside the processor's parent_module_lock.
+        start = lock_tracker.enter()
+        try:
+            return original_pack_module(*args, **kwargs)
+        finally:
+            lock_tracker.exit(start)
 
     pool = DeviceThreadPool(include_cuda=False, include_cpu=True, workers={"cpu": cpu_workers}, inference_mode=True)
 

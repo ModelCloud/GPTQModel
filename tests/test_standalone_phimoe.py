@@ -129,3 +129,26 @@ def test_paged_rotary_threshold_is_independent_for_each_request():
     torch.testing.assert_close(sin[:, 0, :, 0], phase.sin() * scale)
     native_batch_cos, _ = model.rotary_embeddings_for_step(positions, torch.float32, None)
     torch.testing.assert_close(native_batch_cos[:, 0, :, 0], phase.cos() * 1.5)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_sparsemixer_training_uses_rounded_probability_winner(device, dtype):
+    from transformers.models.phimoe.modeling_phimoe import sparsemixer as reference
+
+    from gptqmodel_torch.phimoe_ops import sparsemixer
+
+    # The later logit is larger, but the two probabilities round to the same value.
+    scores = torch.tensor([[0.125, 0.125 + torch.finfo(dtype).eps / 8, -1.0]], device=device, dtype=dtype)
+    assert scores.argmax().item() == 1
+    assert scores[:, :2].softmax(-1).argmax().item() == 0
+
+    def run(route):
+        torch.manual_seed(93)
+        inputs = scores.repeat(128, 1).requires_grad_()
+        weights, selected = route(inputs, jitter_eps=0.1, training=True)
+        return weights, selected, torch.autograd.grad(weights.sum(), inputs)[0]
+
+    torch.testing.assert_close(run(sparsemixer), run(reference), atol=0, rtol=0)

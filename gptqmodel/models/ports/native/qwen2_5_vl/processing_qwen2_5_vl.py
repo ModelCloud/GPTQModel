@@ -18,11 +18,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
-from ...runtime import VideoInput
+from ...runtime import MultiModalData, ProcessorMixin, VideoInput, auto_docstring
 
 
 @auto_docstring
@@ -145,7 +141,5 @@ class Qwen2_5_VLProcessor(ProcessorMixin):
         processed_data["second_per_grid_ts"] = second_per_grid_ts
         return processed_data, video_replacements
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Qwen2_5_VLProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Qwen2_5_VLProcessor"]

@@ -46,10 +46,10 @@ def tokenizer_asset_dir(architecture):
 @lru_cache(maxsize=None)
 def expected_tokenizer_module(architecture):
     if architecture == "InternLM2ForCausalLM":
-        return "gptqmodel.models.ports.internlm2"
+        return "tokenicer.compat.models.internlm2_tokenization_internlm2"
     if architecture in {"LlamaForCausalLM", "Phi3ForCausalLM"}:
-        return ("gptqmodel.models.ports.native.llama.", "gptqmodel.models.ports.llama_byte_fallback")
-    return ("gptqmodel.models.ports.native.qwen2.", "gptqmodel.models.ports.qwen.tokenization_qwen2")
+        return "tokenicer.compat.models.llama_byte_fallback"
+    return "tokenicer.compat.models.qwen_tokenization_qwen2"
 
 
 def _sentencepiece_processor(path):
@@ -157,11 +157,11 @@ def save_tiny_checkpoint(path, architecture="Qwen3ForCausalLM", **kwargs):
 @pytest.mark.parametrize("text", ["Hello 世界!", "  spaces\n中文 café 🐍 123",
     "<|im_start|>user\n<img><IMG_CONTEXT></img>\nDescribe 世界.<|im_end|>\n<|im_start|>assistant\n"])
 def test_pinned_real_tokenizer_source_ids_and_roundtrip(architecture, text, tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
     config = InternVLChatConfig.load(assets)
-    tokenizer = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(str(assets), model_config=config, local_files_only=True)
     expected = source_token_ids(architecture, text)
     assert tokenizer(text)["input_ids"] == expected
     assert tokenizer.__class__.__module__.startswith(expected_tokenizer_module(architecture))
@@ -173,7 +173,7 @@ def test_pinned_real_tokenizer_source_ids_and_roundtrip(architecture, text, tmp_
     decoded = tokenizer.decode(expected, skip_special_tokens=False)
     tokenizer.save(tmp_path)
     config.save(tmp_path)
-    reloaded = load_hf_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
+    reloaded = load_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
     assert reloaded(text)["input_ids"] == expected
     assert reloaded.decode(expected, skip_special_tokens=False) == decoded
     assert not list(tmp_path.glob("*.py"))
@@ -182,7 +182,7 @@ def test_pinned_real_tokenizer_source_ids_and_roundtrip(architecture, text, tmp_
 @pytest.mark.parametrize("architecture", SOURCE_FAST_REFERENCE)
 @pytest.mark.parametrize("text", ["Hello 世界!", "  spaces\n中文 café 🐍 123", "x\n\n世界", " café 🐍", "", "\n", " spaces", "nospace"])
 def test_source_fast_sentencepiece_whitespace_and_serialized_pipeline(architecture, text, tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     reference = SOURCE_FAST_REFERENCE[architecture]
     assert reference["repo"] == TOKENIZER_ASSETS[architecture]["repo"]
@@ -194,11 +194,11 @@ def test_source_fast_sentencepiece_whitespace_and_serialized_pipeline(architectu
         assert source_token_ids(architecture, text) == expected
     assets = tokenizer_asset_dir(architecture)
     config = InternVLChatConfig.load(assets)
-    tokenizer = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(str(assets), model_config=config, local_files_only=True)
     assert tokenizer(text)["input_ids"] == expected
     tokenizer.save(tmp_path)
     config.save(tmp_path)
-    restored = load_hf_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
+    restored = load_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
     assert restored(text)["input_ids"] == expected
 
 
@@ -208,22 +208,22 @@ def test_source_fast_sentencepiece_whitespace_and_serialized_pipeline(architectu
     ("Phi3ForCausalLM", [1, 259, 22854, 13, 30275, 30333, 274, 28059, 29871, 243, 162, 147, 144, 29871, 29896, 29906, 29941]),
 ])
 def test_historical_sentencepiece_profile_explicit_caller_optout(architecture, native_ids, tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
     config = InternVLChatConfig.load(assets)
     text = "  spaces\n中文 café 🐍 123"
     historical_ids = SOURCE_FAST_REFERENCE[architecture]["source_fast_ids"][text]
     assert native_ids != historical_ids
-    opted_out = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True, normalize_sentencepiece=False)
+    opted_out = load_tokenizer(str(assets), model_config=config, local_files_only=True, normalize_sentencepiece=False)
     assert opted_out(text)["input_ids"] == native_ids
-    default = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True)
+    default = load_tokenizer(str(assets), model_config=config, local_files_only=True)
     assert default(text)["input_ids"] == historical_ids
     # A pipeline deliberately authored with the opt-out remains authoritative,
     # including when reloaded under this definition's default opt-in profile.
     opted_out.save(tmp_path)
     config.save(tmp_path)
-    restored = load_hf_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
+    restored = load_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
     assert restored(text)["input_ids"] == native_ids
 
 
@@ -232,15 +232,15 @@ def test_bounded_internvl_llama_uses_native_decode_after_normalization(tmp_path)
     from tokenicer.engines._jit import native
     from tokenizers import decoders
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     encoder = getattr(native(EngineConfig()), "Encoder", None)
     if not (hasattr(encoder, "_try_decode_compact_strict") or hasattr(encoder, "decode_small_batch")):
         pytest.skip("TokeNicer compact decoder unavailable")
     assets = tokenizer_asset_dir("Phi3ForCausalLM")
     config = InternVLChatConfig.load(assets)
-    tokenizer = load_hf_tokenizer(assets, model_config=config, local_files_only=True)
-    reference = load_hf_tokenizer(assets, model_config=config, local_files_only=True).backend_tokenizer
+    tokenizer = load_tokenizer(assets, model_config=config, local_files_only=True)
+    reference = load_tokenizer(assets, model_config=config, local_files_only=True).backend_tokenizer
     ids = tokenizer.encode("  spaces\n中文 café 🐍 123 " * 20, add_special_tokens=False)
     assert len(ids) >= 128
     for skip in (False, True):
@@ -250,7 +250,7 @@ def test_bounded_internvl_llama_uses_native_decode_after_normalization(tmp_path)
 
     tokenizer.save(tmp_path)
     config.save(tmp_path)
-    restored = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    restored = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert restored.decode(ids) == reference.decode(ids, skip_special_tokens=False)
     raw = restored.backend_tokenizer
     raw.decoder = decoders.WordPiece()
@@ -260,12 +260,12 @@ def test_bounded_internvl_llama_uses_native_decode_after_normalization(tmp_path)
 
 @pytest.mark.parametrize("architecture", [name for name in ARCHITECTURES if name not in SOURCE_FAST_REFERENCE])
 def test_historical_profile_leaves_internlm_and_native_qwen_unchanged(architecture):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
     config = InternVLChatConfig.load(assets)
     for enabled in (False, True):
-        tokenizer = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True, normalize_sentencepiece=enabled)
+        tokenizer = load_tokenizer(str(assets), model_config=config, local_files_only=True, normalize_sentencepiece=enabled)
         for text in ("Hello 世界!", "  spaces\n中文 café 🐍 123", "<img><IMG_CONTEXT></img>"):
             assert tokenizer(text)["input_ids"] == source_token_ids(architecture, text)
 
@@ -495,24 +495,24 @@ def test_real_decoder_multimodal_oracle_cache_generation_and_reload(architecture
         torch.testing.assert_close(result.logits, oracle, atol=1e-6, rtol=1e-5)
         assert type(model.language_model) is decoder_model_class(architecture)
         assert result.hidden_states is not None
-        continued = model(input_ids=torch.tensor([[9]]), past_key_values=result.past_key_values,
+        continued = model(input_ids=torch.tensor([[9]]), cache=result.cache,
                           attention_mask=torch.ones(1, 7), use_cache=True).logits
         full = model(pixel_values=pixels, input_ids=torch.cat((ids, torch.tensor([[9]])), dim=1)).logits
         torch.testing.assert_close(continued[:, -1], full[:, -1], atol=1e-6, rtol=1e-5)
-        assert result.past_key_values.get_seq_length() == 7
+        assert result.cache.get_seq_length() == 7
         generated = model.generate(pixel_values=pixels, input_ids=ids, max_new_tokens=2, do_sample=False, eos_token_id=None)
         direct = model.language_model.generate(inputs_embeds=expected_embeds, max_new_tokens=2, do_sample=False, eos_token_id=None)
         assert torch.equal(generated, direct)
         assert generated.shape == (1, 2)
         for cache_class in (DynamicCache, StaticCache):
             cache = cache_class(config=model.config.llm_config, **({"max_cache_len": 12} if cache_class is StaticCache else {}))
-            model(pixel_values=pixels, input_ids=ids, past_key_values=cache, use_cache=True)
+            model(pixel_values=pixels, input_ids=ids, cache=cache, use_cache=True)
             continuation = model(input_ids=torch.tensor([[9]]), attention_mask=torch.ones(1, 7),
-                                 past_key_values=cache, use_cache=True).logits
+                                 cache=cache, use_cache=True).logits
             torch.testing.assert_close(continuation[:, -1], full[:, -1], atol=1e-6, rtol=1e-5)
             cache.reset()
             short_ids = torch.tensor([[7, 8]])
-            retried = model(input_ids=short_ids, past_key_values=cache, use_cache=True).logits
+            retried = model(input_ids=short_ids, cache=cache, use_cache=True).logits
             torch.testing.assert_close(retried, model(input_ids=short_ids, use_cache=False).logits, atol=1e-6, rtol=1e-5)
         beam = model.generate(pixel_values=pixels, input_ids=ids, max_new_tokens=2, num_beams=2, do_sample=False, eos_token_id=None)
         direct_beam = model.language_model.generate(inputs_embeds=expected_embeds, max_new_tokens=2, num_beams=2,

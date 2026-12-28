@@ -100,7 +100,7 @@ __device__ __forceinline__ void store_frag(const NarrowParams& p, int row, int t
 #endif
 
 template <WeightSource S, int TF, int W>
-__global__ void __launch_bounds__(32 * W) narrow_kernel(const __grid_constant__ NarrowParams p) {
+__global__ void __launch_bounds__(32 * W) cutlass_narrow_kernel(const __grid_constant__ NarrowParams p) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
   using T = WeightTraits<S>;
   constexpr int TT = 8 * TF;  // tokens per CTA
@@ -222,10 +222,10 @@ using KernelFn = void (*)(NarrowParams);
 template <WeightSource S, int TF>
 KernelFn kernel_w(int wi) {
   switch (wi) {
-    case 0: return narrow_kernel<S, TF, 1>;
-    case 1: return narrow_kernel<S, TF, 2>;
-    case 2: return narrow_kernel<S, TF, 4>;
-    default: return narrow_kernel<S, TF, 8>;
+    case 0: return cutlass_narrow_kernel<S, TF, 1>;
+    case 1: return cutlass_narrow_kernel<S, TF, 2>;
+    case 2: return cutlass_narrow_kernel<S, TF, 4>;
+    default: return cutlass_narrow_kernel<S, TF, 8>;
   }
 }
 
@@ -261,7 +261,7 @@ bool narrow_sm120_supported(const DeviceInfo& dev) {
   // The loaded image must hold an SM90+ body (the cluster reduction).
   cudaFuncAttributes attr{};
   bool ok = false;
-  if (cudaFuncGetAttributes(&attr, narrow_kernel<WeightSource::kNF12, 1, 1>) == cudaSuccess)
+  if (cudaFuncGetAttributes(&attr, cutlass_narrow_kernel<WeightSource::kNF12, 1, 1>) == cudaSuccess)
     ok = attr.binaryVersion >= 90;
   else
     cudaGetLastError();

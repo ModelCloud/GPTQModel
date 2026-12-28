@@ -81,11 +81,11 @@ def test_real_hybrid_forward_and_cache(layer_types, continuation):
     expected = model(ids, use_cache=False).logits
     prefill = model(ids[:, :3], use_cache=True)
     end = 3 + continuation
-    output = model(ids[:, 3:end], past_key_values=prefill.past_key_values, use_cache=True)
+    output = model(ids[:, 3:end], cache=prefill.cache, use_cache=True)
     torch.testing.assert_close(output.logits, expected[:, 3:end], rtol=2e-5, atol=2e-6)
     # Hybrid state lives in the package-owned runtime cache.
-    assert type(output.past_key_values) is DynamicCache
-    assert output.past_key_values.get_seq_length() == end
+    assert type(output.cache) is DynamicCache
+    assert output.cache.get_seq_length() == end
 
 
 def tiny_processor():
@@ -238,7 +238,7 @@ def test_real_media_processor_forward_generation_and_reload(tmp_path, kind):
 @torch.no_grad()
 def test_public_loader_ignores_checkpoint_python_and_reloads(tmp_path, monkeypatch, trust, bypass):
     from gptqmodel import GPTQModel
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     torch.manual_seed(11)
     model, tokenizer = save_tiny_owned_checkpoint(tmp_path)

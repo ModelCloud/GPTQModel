@@ -202,17 +202,12 @@ def test_requantize_rejects_a_bare_dataset_and_old_kwargs(name):
         model.requantize(CalibrationConfig(dataset=["text"]), **{name: OLD_QUANTIZE_KWARGS[name]})
 
 
-def test_adapter_generate_rejects_a_bare_dataset_and_old_kwargs(tmp_path):
+def test_adapter_generate_requires_calibration_config(tmp_path):
     from gptqmodel.adapter.adapter import Lora
 
     lora = Lora(path=str(tmp_path / "adapter"), rank=4)
     with pytest.raises(TypeError, match="CalibrationConfig"):
-        auto.GPTQModel.adapter.generate(lora, "native", "quantized", ["text"])
-    with pytest.raises(TypeError, match="calibration_dataset"):
-        auto.GPTQModel.adapter.generate(
-            adapter=lora, src="native", quantized_src="quantized",
-            calibration_dataset=["text"],
-        )
+        auto.GPTQModel.adapter.generate("native", packed="quantized", adapter=lora, calibration=["text"])
 
 
 # --------------------------------------------------------------------------
@@ -430,7 +425,7 @@ def test_failed_calibration_restores_default_model_cache(tiny_llama_dir, device)
     def forward_cache():
         embedding_device = model.model.get_input_embeddings().weight.device
         with torch.inference_mode():
-            return model.model(input_ids=torch.tensor([[4, 5, 6, 7]], device=embedding_device)).past_key_values
+            return model.model(input_ids=torch.tensor([[4, 5, 6, 7]], device=embedding_device)).cache
 
     assert forward_cache() is not None
 

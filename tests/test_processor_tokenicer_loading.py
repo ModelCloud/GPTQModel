@@ -28,14 +28,22 @@ def _record_tokenicer(monkeypatch):
 def test_git_processor_tokenizer_uses_tokenicer(monkeypatch):
     pytest.importorskip("PIL")
     from gptqmodel.models.ports.git import processing as mod
+    from gptqmodel.models.ports.native.clip.image_processing_pil_clip import CLIPImageProcessorPil
 
     tokenizer = object()
     config = object()
     calls = _record_tokenicer(monkeypatch)
-    monkeypatch.setattr(mod.NativeTokenizer, "load", staticmethod(lambda *a, **k: tokenizer))
-    monkeypatch.setattr(mod.CLIPImageProcessor, "load", staticmethod(lambda *a, **k: object()))
 
-    processor_dict, _ = mod.GitProcessor._resolve_subprocessors("checkpoint", {}, config=config)
+    def load_tokenizer(src, **kwargs):
+        assert "backend" not in kwargs
+        return tokenizer
+
+    monkeypatch.setattr(mod.NativeTokenizer, "load", staticmethod(load_tokenizer))
+
+    image = object()
+    monkeypatch.setattr(CLIPImageProcessorPil, "load", staticmethod(lambda *a, **k: image))
+    processor_dict, _ = mod.GitProcessor._resolve_subprocessors("checkpoint", {}, config=config, backend="pil")
+    assert processor_dict["image_processor"] is image
 
     assert processor_dict["tokenizer"] is tokenizer
     assert calls == [(tokenizer, {"model_config": config, "trust_remote_code": False})]
@@ -101,7 +109,7 @@ def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
     from gptqmodel.models.ports.native.nemotron_h_omni import image_processing_nemotron_h_omni as image_mod
     from gptqmodel.models.ports.native.nemotron_h_omni import video_processing_nemotron_h_omni as video_mod
     from gptqmodel.models.ports.nemotron_omni import processing as mod
-    from gptqmodel.utils import hf
+    from gptqmodel.utils import loading
 
     config = SimpleNamespace(
         vision_config=SimpleNamespace(video_target_num_patches=1024),
@@ -117,7 +125,7 @@ def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
         return tokenizer
 
     monkeypatch.setattr(mod.NemotronOmniConfig, "load", classmethod(lambda cls, *a, **k: config))
-    monkeypatch.setattr(hf, "load_hf_tokenizer", load)
+    monkeypatch.setattr(loading, "load_tokenizer", load)
     monkeypatch.setattr(
         image_mod.NemotronH_Omni_Reasoning_V3ImageProcessor,
         "load",

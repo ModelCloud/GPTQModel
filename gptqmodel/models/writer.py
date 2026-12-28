@@ -13,8 +13,9 @@ import shutil
 import stat
 import tempfile
 import uuid
+from dataclasses import replace
 from os.path import isfile, join
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 import pcre
 import torch
@@ -40,12 +41,16 @@ from ..quantization.config import (
     META_FIELD_ACT_GROUP_AWARE,
     META_FIELD_DAMP_AUTO_INCREMENT,
     META_FIELD_DAMP_PERCENT,
+    META_FIELD_EMBEDDING_MODULES,
     META_FIELD_EXPORT_ID,
     META_FIELD_FOEM_ENABLED,
     META_FIELD_GPTAQ_ENABLED,
     META_FIELD_JOINTQ_ENABLED,
+    META_FIELD_MAGR_ENABLED,
     META_FIELD_MSE,
+    META_FIELD_QRONOS_ENABLED,
     META_FIELD_QUANTIZER,
+    META_FIELD_RESCOMP_ENABLED,
     META_FIELD_STATIC_GROUPS,
     META_FIELD_TRUE_SEQUENTIAL,
     META_FIELD_URI,
@@ -66,14 +71,14 @@ from ..utils.checkpoint_paths import (
 )
 from ..utils.checkpoint_state import checkpoint_serialization
 from ..utils.exllamav3 import build_exllamav3_tensor_storage
-from ..utils.hf import (
-    get_hf_config_dtype,
+from ..utils.host import to_cpu
+from ..utils.loading import (
+    get_config_dtype,
     is_package_native_config_type,
     load_model_config,
     resolve_trust_remote_code,
     sanitize_generation_config_file,
 )
-from ..utils.host import to_cpu
 from ..utils.logger import setup_logger
 from ..utils.model import (
     FUSED_PROJECTION_UNITS,
@@ -93,7 +98,7 @@ from ..utils.model import (
     get_module,
     get_module_by_name,
     get_state_dict_for_save,
-    load_checkpoint_in_model_then_tie_weights,
+    load_weights,
     make_quant,
     resolve_resave_format_conversion,
     streaming_state_dict_to_shards,
@@ -155,6 +160,18 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "channel_scales",
     "BH",
     "pre_scale",
+    "cdquant_codes",
+    "cdquant_scales",
+    "cdquant_offsets",
+    "kronq_codes",
+    "kronq_scale",
+    "kronq_zero",
+    "kronq_gid",
+    "kronq_input_mul",
+    "kronq_output_mul",
+    "recast_codes",
+    "recast_scales",
+    "recast_zeros",
 )
 
 
@@ -619,7 +636,11 @@ def _gptq_explicit_quantized_modules(
     if getattr(quantize_config, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
+        METHOD.VQROUND,
         METHOD.OSTQUANT,
+        METHOD.TSGO,
     ):
         return None
     if (
@@ -648,6 +669,43 @@ def _checkpoint_module_key(name: str, key_converter: Any) -> str:
     return key_converter(name)
 
 
+def _embedding_module_names_for_save(
+    model: torch.nn.Module,
+    key_converter: Any = None,
+) -> List[str]:
+    """Return checkpoint prefixes for modules that store embedding weights."""
+
+    from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
+
+    names = set()
+    for name, module in model.named_modules():
+        if isinstance(module, TorchQuantEmbeddings):
+            key = f"{name}.qweight"
+            key = key_converter(key) if callable(key_converter) else key
+            if key is not None:
+                names.add(key.removesuffix(".qweight"))
+    return sorted(names)
+
+
+def _replacement_embedding_modules(owner, source_keys, rewritten_keys, removed_keys):
+    runtime_keys = {f"{prefix}.qweight" for prefix in _embedding_module_names_for_save(owner.model)}
+    published = {
+        key for key in runtime_keys
+        if key in rewritten_keys or (key in source_keys and key not in removed_keys)
+    }
+    missing = runtime_keys - published
+    if missing:
+        # Unchanged shards retain the publisher's original tensor names.
+        from .loader import _checkpoint_key_converter
+
+        to_runtime = _checkpoint_key_converter(type(owner), owner.model, to_runtime=True)
+        published.update(
+            key for key in source_keys
+            if key.endswith(".qweight") and key not in removed_keys and to_runtime(key) in missing
+        )
+    return sorted(key.removesuffix(".qweight") for key in published)
+
+
 def _gptq_block_name_to_quantize(
     owner: Any,
     model: torch.nn.Module,
@@ -669,7 +727,11 @@ def _gptq_block_name_to_quantize(
     if getattr(quantize_config, "method", None) not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
+        METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
+        METHOD.VQROUND,
         METHOD.OSTQUANT,
+        METHOD.TSGO,
     ):
         return None
     extract = getattr(owner, "extract_layers_node", None)
@@ -917,6 +979,14 @@ def _jointq_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
 
+def _magr_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
+def _qronos_meta(config) -> Optional[Any]:
+    return None if config is None else config.meta_payload()
+
+
 # Save-only config fields, in their historical write order. `meta` is
 # serialized in insertion order, so the table order is part of the checkpoint
 # contract.
@@ -929,7 +999,10 @@ _SAVE_META_FIELDS = (
     (META_FIELD_GPTAQ_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "gptaq", None), "alpha")),
     (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
+    (META_FIELD_MAGR_ENABLED, lambda cfg: _magr_meta(getattr(cfg, "magr", None))),
+    (META_FIELD_QRONOS_ENABLED, lambda cfg: _qronos_meta(getattr(cfg, "qronos", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
+    (META_FIELD_RESCOMP_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "rescomp", None), "alpha", "beta")),
 )
 
 
@@ -2083,7 +2156,7 @@ def _normalize_out_of_model_tensors_entries(
     return copy_files, prefixes, suffixes, tensor_names
 
 
-def _resolve_layer_split_group(tensor_name: str, layer_prefixes: List[str]) -> tuple[str, bool]:
+def _resolve_layer_split_group(tensor_name: str, layer_prefixes: Sequence[str]) -> tuple[str, bool]:
     for prefix in sorted((prefix for prefix in layer_prefixes if prefix), key=len, reverse=True):
         expected_prefix = f"{prefix}."
         if not tensor_name.startswith(expected_prefix):
@@ -2106,21 +2179,6 @@ def _module_is_leaf(model, module_name: str) -> bool:
     except Exception:
         return False
     return not any(True for _ in module.named_children())
-
-
-def _cleanup_legacy_leaf_group_dir(save_dir: str, group_name: str) -> None:
-    legacy_dir = join(save_dir, group_name)
-    if not os.path.isdir(legacy_dir):
-        return
-
-    for cleanup_base_name in ("layer", "model"):
-        _remove_weight_files(legacy_dir, cleanup_base_name)
-
-    try:
-        if not os.listdir(legacy_dir):
-            os.rmdir(legacy_dir)
-    except OSError:
-        pass
 
 
 def _authenticate_checkpoint_generation(save_dir, weight_map, state_dict, metadata):
@@ -2238,24 +2296,18 @@ def _write_checkpoint_shards(
         if shard.per_layer:
             files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
                 state_dict,
-                save_dir=dst,
-                model_base_name="layer",
-                metadata=meta,
-                max_shard_size=shard.max_shard_size,
-                layer_prefixes=shard.layer_prefixes or _detect_layer_prefixes(list(state_dict)),
+                dst=dst,
+                meta=meta,
+                shard=shard,
                 model=model,
-                single_global=shard.single_global,
-                retire_old_shards=False,
                 staging_dir=stage,
             )
         else:
             files, weight_map, total_bytes = streaming_state_dict_to_shards(
                 state_dict,
-                save_dir=dst,
-                model_base_name="model",
-                single_file_name="model.safetensors",
-                metadata=meta,
-                max_shard_size=shard.limit,
+                dst=dst,
+                meta=meta,
+                limit=shard.limit,
                 staging_dir=stage,
             )
 
@@ -2276,23 +2328,20 @@ def _write_checkpoint_shards(
 
 def _stream_state_dict_to_layer_dirs(
     state_dict: Dict[str, Any],
-    save_dir: str,
-    model_base_name: str,
-    metadata: Dict[str, str],
-    max_shard_size: Optional[int],
-    layer_prefixes: List[str],
-    model,
+    dst: str,
     *,
-    single_global: bool = False,
-    retire_old_shards: bool = True,
-    staging_dir: Optional[str] = None,
+    meta: Dict[str, str],
+    shard: ShardConfig,
+    model,
+    staging_dir: str,
     authenticated_shards: Optional[Dict[str, tuple[tuple[str, ...], tuple[int, int, int, int]]]] = None,
 ) -> tuple[List[str], Dict[str, str], int]:
+    layer_prefixes = shard.layer_prefixes or _detect_layer_prefixes(list(state_dict))
     grouped_state_dict: Dict[str, Dict[str, Any]] = {}
     layer_groups: Dict[str, bool] = {}
     for tensor_name, tensor_source in state_dict.items():
         group_name, is_layer_group = _resolve_layer_split_group(tensor_name, layer_prefixes)
-        if single_global and not is_layer_group:
+        if shard.single_global and not is_layer_group:
             group_name = ""
         if group_name:
             try:
@@ -2311,48 +2360,25 @@ def _stream_state_dict_to_layer_dirs(
     expected_files: List[str] = []
     tensor_to_filename: Dict[str, str] = {}
     total_size = 0
-    root_expected_files: List[str] = []
-    model_save_name = model_base_name + ".safetensors"
-    cleanup_base_names = {model_base_name, "model"}
-
     for group_dir_name, group_state_dict in grouped_state_dict.items():
-        is_layer_group = layer_groups.get(group_dir_name, False)
-        is_leaf_group = (not is_layer_group) and _module_is_leaf(model, group_dir_name)
+        is_layer_group = layer_groups[group_dir_name]
+        directory = group_dir_name
+        stem = "layer"
+        if not is_layer_group:
+            if shard.single_global:
+                stem = "global"
+            elif _module_is_leaf(model, group_dir_name):
+                directory = ""
+                stem = group_dir_name
 
-        if is_layer_group:
-            group_dir = join(save_dir, group_dir_name)
-            group_model_base_name = model_base_name
-            group_model_save_name = model_save_name
-            relative_prefix = f"{group_dir_name}/"
-            group_cleanup_base_names = cleanup_base_names
-        elif single_global:
-            group_dir = save_dir
-            group_model_base_name = "global"
-            group_model_save_name = "global.safetensors"
-            relative_prefix = ""
-            group_cleanup_base_names = {"global"}
-        elif is_leaf_group and group_dir_name:
-            group_dir = save_dir
-            group_model_base_name = group_dir_name
-            group_model_save_name = f"{group_dir_name}.safetensors"
-            relative_prefix = ""
-            group_cleanup_base_names = {group_model_base_name}
-        else:
-            group_dir = save_dir if not group_dir_name else join(save_dir, group_dir_name)
-            group_model_base_name = model_base_name
-            group_model_save_name = model_save_name
-            relative_prefix = "" if not group_dir_name else f"{group_dir_name}/"
-            group_cleanup_base_names = cleanup_base_names
-
-        if staging_dir is None:
-            os.makedirs(group_dir, exist_ok=True)
-            staged_group = None
-        elif relative_prefix:
+        group_dir = join(dst, directory) if directory else dst
+        relative_prefix = f"{directory}/" if directory else ""
+        if directory:
             # The group name came from a checkpoint tensor. Re-resolve it at the
             # write boundary so staging cannot be redirected through a symlink.
             staged_group = resolve_checkpoint_path(
                 staging_dir,
-                group_dir_name,
+                directory,
                 kind="per-layer staged group path",
             )
         else:
@@ -2360,41 +2386,22 @@ def _stream_state_dict_to_layer_dirs(
 
         group_expected_files, group_tensor_to_filename, group_total_size = streaming_state_dict_to_shards(
             group_state_dict,
-            save_dir=group_dir,
-            model_base_name=group_model_base_name,
-            single_file_name=group_model_save_name,
-            metadata=metadata,
-            max_shard_size=None if single_global and not is_layer_group else max_shard_size,
+            dst=group_dir,
+            stem=stem,
+            meta=meta,
+            limit=shard.max_shard_size if is_layer_group else shard.limit,
             staging_dir=staged_group,
             authenticated_shards=authenticated_shards,
         )
         total_size += group_total_size
 
-        if retire_old_shards:
-            for cleanup_base_name in group_cleanup_base_names:
-                _remove_weight_files(group_dir, cleanup_base_name, keep=group_expected_files)
-
-            if is_leaf_group and group_dir_name:
-                _cleanup_legacy_leaf_group_dir(save_dir=save_dir, group_name=group_dir_name)
-            elif group_dir_name:
-                _remove_weight_files(save_dir, group_dir_name)
-
-        if not group_dir_name and not is_leaf_group:
-            root_expected_files.extend(group_expected_files)
-
-        for filename in group_expected_files:
-            relative_filename = f"{relative_prefix}{filename}" if relative_prefix else filename
-            expected_files.append(relative_filename)
+        expected_files.extend(relative_prefix + name for name in group_expected_files)
 
         for tensor_name, filename in group_tensor_to_filename.items():
-            relative_filename = f"{relative_prefix}{filename}" if relative_prefix else filename
-            tensor_to_filename[tensor_name] = relative_filename
-
-    if retire_old_shards:
-        for cleanup_base_name in cleanup_base_names:
-            _remove_weight_files(save_dir, cleanup_base_name, keep=root_expected_files)
+            tensor_to_filename[tensor_name] = relative_prefix + filename
 
     return expected_files, tensor_to_filename, total_size
+
 
 def _export_shell_device(qcfg) -> Optional[DEVICE]:
     """Device constraint the re-save export shell asks the kernel selector for.
@@ -2613,6 +2620,12 @@ def ModelWriter(cls):
             log.warn("Module replacement save: no safetensors index found in `%s`; updated shards only.", save_dir)
 
         serialized_config = copy.deepcopy(self.quantize_config)
+        quant_method, runtime_format = _quant_runtime_format(serialized_config)
+        if quant_method == METHOD.GPTQ and runtime_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+            embedding_modules = _replacement_embedding_modules(
+                self, checkpoint_source.weight_map, tensor_to_filename, set(removed_names)
+            )
+            serialized_config.meta_set(META_FIELD_EMBEDDING_MODULES, embedding_modules)
         # A module-replacement save can pack an endpoint the source checkpoint
         # declared dense. `requantize(embed=OUTPUT/BOTH)` replaces
         # `lm_head` with a quantized module but leaves the source `lm_head`
@@ -2625,7 +2638,6 @@ def ModelWriter(cls):
         output_head = get_output_embeddings() if callable(get_output_embeddings) else None
         if isinstance(output_head, BaseQuantLinear):
             serialized_config.lm_head = True
-        _, runtime_format = _quant_runtime_format(serialized_config)
         for compat_warning in hf_compat_warnings(
             serialized_config,
             runtime_format,
@@ -2687,6 +2699,8 @@ def ModelWriter(cls):
             raise ValueError("Save aborted: `quantize()` ran but quantized no module. Check the `dynamic` exclusions.")
 
         save_dir = os.fspath(dst)
+        if shard.per_layer and not shard.layer_prefixes:
+            shard = replace(shard, layer_prefixes=self.extract_layers_node())
 
         if getattr(self.quantize_config, "method", None) == METHOD.TT_BLOCKFLOAT:
             # Block float is a pre-quantized storage format: the modules already
@@ -2704,10 +2718,6 @@ def ModelWriter(cls):
             # Honour the same shard limit and header metadata the generic path
             # uses. Ignoring them silently changed the published layout and
             # dropped caller metadata.
-            if shard.per_layer and not shard.layer_prefixes:
-                from dataclasses import replace
-
-                shard = replace(shard, layer_prefixes=self.extract_layers_node())
             info = save_blockfloat_model(
                 self.model,
                 save_dir,
@@ -2732,7 +2742,7 @@ def ModelWriter(cls):
         max_shard_size_bytes = shard.max_shard_size if shard.per_layer else shard.limit
         if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size_bytes is not None:
             log.warn("Sharding is not supported for this quant. Disabling sharding.")
-            max_shard_size_bytes = None
+            shard = replace(shard, max_shard_size=None)
 
         (
             copy_tensor_files,
@@ -2778,7 +2788,7 @@ def ModelWriter(cls):
 
         quant_method, runtime_format = _quant_runtime_format(quantize_config)
 
-        uses_export_id = quant_method == METHOD.GPTQ and runtime_format in (
+        affine_gptq_checkpoint = quant_method == METHOD.GPTQ and runtime_format in (
             FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P,
         )
 
@@ -2910,6 +2920,12 @@ def ModelWriter(cls):
         if callable(checkpoint_key_for_save) and checkpoint_passthrough_plan is None:
             state_dict = _convert_checkpoint_state_dict_keys(state_dict, checkpoint_key_for_save)
 
+        if affine_gptq_checkpoint:
+            embedding_modules = _embedding_module_names_for_save(
+                model_for_save, checkpoint_key_for_save
+            )
+            quantize_config.meta_set(META_FIELD_EMBEDDING_MODULES, embedding_modules)
+
         # Protect the export root before writing metadata or any split group.
         _validate_nf12_payload_ownership(self)
         _validate_offload_sources_outside_save_dir(
@@ -2928,6 +2944,41 @@ def ModelWriter(cls):
                 quant_method=METHOD.NVFP4.value,
                 nvfp4_bits=str(quantize_config.bits),
                 nvfp4_block_size=str(quantize_config.block_size),
+            )
+        elif quant_method == METHOD.MDBF:
+            metadata_dict.update(
+                quant_method=METHOD.MDBF.value,
+                checkpoint_format=FORMAT.MDBF.value,
+                mdbf_target_bits=str(quantize_config.target_bits),
+                mdbf_envelope_rank=str(quantize_config.envelope_rank),
+                mdbf_paths=str(quantize_config.paths),
+            )
+        elif quant_method == METHOD.CDQUANT:
+            metadata_dict.update(
+                quant_method=METHOD.CDQUANT.value,
+                checkpoint_format=FORMAT.CDQUANT.value,
+                layout_version=quantize_config.layout_version,
+                cdquant_bits=str(quantize_config.bits),
+                cdquant_group_size=str(quantize_config.group_size),
+            )
+        elif quant_method == METHOD.KRONQ:
+            metadata_dict.update(
+                quant_method=METHOD.KRONQ.value,
+                checkpoint_format=FORMAT.KRONQ.value,
+                layout_version=quantize_config.layout_version,
+                kronq_bits=str(quantize_config.bits),
+                kronq_group_size=str(quantize_config.group_size),
+                kronq_rotation=str(quantize_config.rotation),
+                kronq_seed=str(quantize_config.seed),
+            )
+        elif quant_method == METHOD.RECAST:
+            metadata_dict.update(
+                quant_method=METHOD.RECAST.value,
+                checkpoint_format=FORMAT.RECAST.value,
+                layout_version=quantize_config.layout_version,
+                recast_bits=str(quantize_config.bits),
+                recast_group_size=str(quantize_config.group_size),
+                recast_mode=quantize_config.recast_mode,
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))
@@ -2953,7 +3004,7 @@ def ModelWriter(cls):
         previous_map = _read_safetensors_weight_map(save_dir)
         previous_shards = set(previous_map.values()) if previous_map else set()
         authenticated_shards = {}
-        if uses_export_id:
+        if affine_gptq_checkpoint:
             export_id, authenticated_shards = _authenticate_checkpoint_generation(
                 save_dir, previous_map, state_dict, metadata_dict,
             )
@@ -2968,25 +3019,20 @@ def ModelWriter(cls):
             if shard.per_layer:
                 expected_files, tensor_to_filename, total_size_bytes = _stream_state_dict_to_layer_dirs(
                     state_dict,
-                    save_dir=save_dir,
-                    model_base_name="layer",
-                    metadata=metadata_dict,
-                    max_shard_size=max_shard_size_bytes,
-                    layer_prefixes=shard.layer_prefixes or self.extract_layers_node(),
-                    single_global=shard.single_global,
+                    dst=save_dir,
+                    meta=metadata_dict,
+                    shard=shard,
                     model=model_for_save,
-                    retire_old_shards=False,
                     staging_dir=stage,
                     authenticated_shards=authenticated_shards,
                 )
             else:
                 expected_files, tensor_to_filename, total_size_bytes = streaming_state_dict_to_shards(
                     state_dict,
-                    save_dir=save_dir,
-                    model_base_name=model_base_name,
-                    single_file_name=model_save_name,
-                    metadata=metadata_dict,
-                    max_shard_size=max_shard_size_bytes,
+                    dst=save_dir,
+                    stem=model_base_name,
+                    meta=metadata_dict,
+                    limit=shard.limit,
                     staging_dir=stage,
                     authenticated_shards=authenticated_shards,
                 )
@@ -3260,7 +3306,7 @@ def ModelWriter(cls):
             trust_remote_code=trust_remote_code,
             **config_load_kwargs,
         )
-        model_dtype = get_hf_config_dtype(config)
+        model_dtype = get_config_dtype(config)
 
         with model_load_lock():
             # Only transformers' ``local_torch_dtype`` window mutates the
@@ -3302,7 +3348,7 @@ def ModelWriter(cls):
                 device=_export_shell_device(qcfg),
                 # Register quantized-module biases at the checkpoint/model width
                 # so a bf16/fp32 bias cannot overflow an fp16 placeholder
-                # before ``load_checkpoint_in_model`` copies it in.
+                # before ``load_weights`` copies it in.
                 bias_dtype=model_dtype,
             )
 
@@ -3346,7 +3392,7 @@ def ModelWriter(cls):
             resolve_resave_format_conversion(qcfg)
         else:
             shell_key_converter = _export_shell_key_converter(self, model)
-            load_checkpoint_in_model_then_tie_weights(
+            load_weights(
                 model,
                 # The checkpoint may use a legacy layout; fill the shell under
                 # its runtime names (issue #4802).
@@ -3360,7 +3406,7 @@ def ModelWriter(cls):
                 # FP8 re-save was no longer loadable and GPTQ/QQQ re-saves were
                 # lossy (issue #4303).
                 dtype=None,
-                checkpoint=self.checkpoint_file_name,
+                src=self.checkpoint_file_name,
                 # The shell allocates non-quantized buffers (for example a
                 # quantized module's bias) in the model dtype. When a legacy
                 # checkpoint stores one at another dtype, restore the

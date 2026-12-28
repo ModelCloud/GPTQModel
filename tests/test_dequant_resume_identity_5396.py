@@ -60,14 +60,14 @@ def test_resume_rebuilds_when_the_source_checkpoint_changes(tmp_path):
     second = _source(tmp_path / "second", bits=8)
 
     out = tmp_path / "out"
-    dequantize_model(first, out, target_dtype=torch.float32)
+    dequantize_model(src=first, dst=out, dtype=torch.float32)
     stale = _exported(out)
 
-    dequantize_model(second, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=second, dst=out, dtype=torch.float32, resume=True)
     resumed = _exported(out)
 
     control = tmp_path / "control"
-    dequantize_model(second, control, target_dtype=torch.float32)
+    dequantize_model(src=second, dst=control, dtype=torch.float32)
     expected = _exported(control)
 
     _assert_close(resumed, expected)
@@ -80,10 +80,10 @@ def test_resume_rebuilds_when_the_target_dtype_changes(tmp_path):
     source = _source(tmp_path / "source")
 
     out = tmp_path / "out"
-    dequantize_model(source, out, target_dtype=torch.float32)
+    dequantize_model(src=source, dst=out, dtype=torch.float32)
     assert _dtypes(_exported(out)) == {"torch.float32"}
 
-    dequantize_model(source, out, target_dtype=torch.float16, resume=True)
+    dequantize_model(src=source, dst=out, dtype=torch.float16, resume=True)
 
     assert _dtypes(_exported(out)) == {"torch.float16"}
     config = json.loads((out / "config.json").read_text(encoding="utf-8"))
@@ -94,7 +94,7 @@ def test_resume_reuses_a_compatible_export(tmp_path):
     source = _source(tmp_path / "source")
     out = tmp_path / "out"
 
-    dequantize_model(source, out, target_dtype=torch.bfloat16)
+    dequantize_model(src=source, dst=out, dtype=torch.bfloat16)
     shard = out / "model.safetensors"
     before = (shard.stat().st_mtime_ns, shard.stat().st_size)
     first = _exported(out)
@@ -105,7 +105,7 @@ def test_resume_reuses_a_compatible_export(tmp_path):
     assert manifest["completed"] == ["model.safetensors"]
     assert manifest["target_dtype"] == "bfloat16"
 
-    dequantize_model(source, out, target_dtype=torch.bfloat16, resume=True)
+    dequantize_model(src=source, dst=out, dtype=torch.bfloat16, resume=True)
 
     # Reused, not rewritten.
     assert (shard.stat().st_mtime_ns, shard.stat().st_size) == before
@@ -116,11 +116,11 @@ def test_resume_rebuilds_an_unreadable_shard(tmp_path):
     source = _source(tmp_path / "source")
     out = tmp_path / "out"
 
-    dequantize_model(source, out, target_dtype=torch.float32)
+    dequantize_model(src=source, dst=out, dtype=torch.float32)
     expected = _exported(out)
     (out / "model.safetensors").write_bytes(b"not a safetensors file")
 
-    dequantize_model(source, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=source, dst=out, dtype=torch.float32, resume=True)
 
     _assert_close(_exported(out), expected)
 
@@ -131,11 +131,11 @@ def test_resume_without_a_manifest_rebuilds(tmp_path):
     source = _source(tmp_path / "source")
     out = tmp_path / "out"
 
-    dequantize_model(source, out, target_dtype=torch.float32)
+    dequantize_model(src=source, dst=out, dtype=torch.float32)
     expected = _exported(out)
     (out / "gptqmodel_dequant_resume.json").unlink()
     (out / "model.safetensors").write_bytes(b"stale")
 
-    dequantize_model(source, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=source, dst=out, dtype=torch.float32, resume=True)
 
     _assert_close(_exported(out), expected)

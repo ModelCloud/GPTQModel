@@ -9,7 +9,7 @@ from gptqmodel_torch.nn import rotary_cos_sin
 from gptqmodel_torch.phimoe_ops import longrope_tables, sparsemixer
 
 from ...rope_parameters import dynamic_rope_update
-from ...runtime import OutputRecorder, deprecate_kwarg
+from ...runtime import OutputRecorder
 from ..llama.modeling_llama import (
     LlamaAttention,
     LlamaRotaryEmbedding,
@@ -94,7 +94,7 @@ class PhimoeModel(PhimoeModelBase, mixtral.MixtralModel):
 
 class PhimoeForCausalLM(PhimoeModelBase, mixtral.MixtralForCausalLM):
     decoder_class = PhimoeModel
-    forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(mixtral.MixtralForCausalLM.forward)
+    forward = mixtral.MixtralForCausalLM.forward
 
     def __init__(self, config):
         super().__init__(config)

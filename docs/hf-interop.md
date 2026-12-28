@@ -82,16 +82,22 @@ flowchart LR
     style G fill:#d1e7dd,stroke:#146c43
 ```
 
+Model definitions use `CHECKPOINT_MAP` for runtime-to-checkpoint rules.
+Set `checkpoint_map_type` to reuse the rules of another model type.
+`CheckpointSource.load(..., checkpoint_map=rules)` accepts the resolved rules.
+`CheckpointTranslator.convert_checkpoint_key(key, rules, to_runtime=True)`
+applies the inverse rename when loading published keys.
+
 `_checkpoint_key_converter` in `gptqmodel/models/loader.py` resolves the map
-from the live model (`resolve_hf_conversion_map_reversed`) unless a definition
+from the live model (`resolve_checkpoint_map`) unless a definition
 declares `checkpoint_key_for_load` / `checkpoint_key_for_save` explicitly. The
 converter is used in three places:
 
 | Call site | Direction | Purpose |
 | --- | --- | --- |
 | `validate_checkpoint_qweights` | runtime to checkpoint | Accept the legacy spelling of a serialized module |
-| v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Remap legacy keys before the checkpoint loader assigns tensors |
-| non-v1 `load_checkpoint_in_model_then_tie_weights` | checkpoint to runtime | Same, for AWQ/GPTQ_V2 and other formats |
+| v1 `load_weights` | checkpoint to runtime | Remap legacy keys before the checkpoint loader assigns tensors |
+| non-v1 `load_weights` | checkpoint to runtime | Same, for AWQ/GPTQ_V2 and other formats |
 
 The map is idempotent: a checkpoint already written with runtime keys does not
 match the checkpoint-side patterns and passes through unchanged.
@@ -122,7 +128,7 @@ each retuned module.
 
 ## 4. Saved config `auto_map`
 
-`resolve_trust_remote_code` (`gptqmodel/utils/hf.py`) turns remote code off for
+`resolve_trust_remote_code` (`gptqmodel/utils/loading.py`) turns remote code off for
 model types owned by a package definition or the package's native config
 registry. For those types the writer does not copy `configuration_*.py` /
 `modeling_*.py` and removes the source `auto_map`, except that a package-owned

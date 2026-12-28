@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Quantize mBART translations using paired source and target batches."""
+
+from gptqmodel_torch.checkpoint_keys import BART_SHARED_EMBEDDING_ALIASES
+
+from ..base import BaseQModel
+from ..local import DecoderCheckpointLoader
+from ..ports.mbart.checkpoint import checkpoint_key
+from .seq_decoders import MBartQModel
+
+
+class MBartTranslationQModel(BaseQModel):
+    loader = DecoderCheckpointLoader(
+        config_class=MBartQModel.loader.config_class,
+        model_class="gptqmodel.models.ports.mbart.modeling.MBartForConditionalGeneration",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    calibration_inputs = "tensor_kwargs"
+    CAPTURE_DERIVE_POSITION_IDS = False
+    pre_lm_head_norm_module = "model.decoder.final_layernorm"
+    module_tree = ["model", "decoder", "layers", "#", {
+        "input_layernorm:!": (),
+        "self_attn": ("q:0", "k:0", "v:0", "out:1"),
+        "cross_attn_layer_norm:!": (),
+        "cross_attn": ("q:2", "k:3", "v:3", "out:4"),
+        "pre_mlp_layernorm:!": (),
+        "mlp": ("up:5", "down:6"),
+    }]
+
+    @classmethod
+    def get_lazy_checkpoint_aliases(cls, config):
+        return BART_SHARED_EMBEDDING_ALIASES if config.tie_word_embeddings else ()
+
+    def awq_fold_declarations(self, layer):
+        return []
+
+
+def mbart_definition(architectures, is_encoder_decoder):
+    if architectures == ["MBartForConditionalGeneration"] or (not architectures and is_encoder_decoder):
+        return MBartTranslationQModel
+    return MBartQModel

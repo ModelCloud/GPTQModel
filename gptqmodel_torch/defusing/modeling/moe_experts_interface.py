@@ -23,7 +23,11 @@ from gptqmodel_torch.defusing.model_registry import (
     PATCH,
     normalize_module_class_path,
 )
-from gptqmodel_torch.defusing.modeling.runtime_defusion import _ExpertContainer, _install_compact_expert_repr
+from gptqmodel_torch.defusing.modeling.runtime_defusion import (
+    _ExpertContainer,
+    _install_compact_expert_repr,
+    iter_sorted_routes,
+)
 from gptqmodel_torch.defusing.utils.common import (
     compile_module_name_filter,
     is_within_max_layers,
@@ -142,72 +146,43 @@ def linear_loop_experts_forward(
     """
     if DEBUG_ON: logger.debug(f"Using {LINEAR_LOOP_IMPL} experts forward for {self.__class__.__name__}")
 
-    # Handle [batch_size, seq_len, hidden_dim] input format
-    if hidden_states.dim() == 3:
-        batch_size, seq_len, hidden_dim = hidden_states.shape
-        hidden_states = hidden_states.view(-1, hidden_dim)  # [bs * seq_len, hidden_dim]
-        top_k_index = top_k_index.view(-1, top_k_index.size(-1))  # [bs * seq_len, top_k]
-        top_k_weights = top_k_weights.view(-1, top_k_weights.size(-1))  # [bs * seq_len, top_k]
-    else:
-        batch_size, seq_len = None, None
-        hidden_dim = hidden_states.size(-1)
-
-    device = hidden_states.device
-    num_top_k = top_k_index.size(-1)
-    num_tokens = hidden_states.size(0)
-    num_experts = self.num_experts
-
-    # Reshape for easier indexing
-    # S is the number of selected token-expert pairs (S = num_tokens * num_top_k)
-    token_idx = torch.arange(num_tokens, device=device).unsqueeze(1).expand(-1, num_top_k).reshape(-1)  # (S,)
-    sample_weights = top_k_weights.reshape(-1)  # (S,)
+    tokens = hidden_states.reshape(-1, hidden_states.size(-1))
+    ids = top_k_index.reshape(-1, top_k_index.size(-1))
+    weights = top_k_weights.reshape_as(ids)
     if not preserve_routing_weights_dtype:
-        sample_weights = sample_weights.to(hidden_states.dtype)
-    expert_ids = top_k_index.reshape(-1)  # (S,)
+        weights = weights.to(tokens.dtype)
 
-    # Get current hidden states for selected samples
-    selected_hidden_states = hidden_states[token_idx]  # (S, hidden_dim)
+    # Keep the original slot reduction, without expanding all input rows or
+    # allocating a second full set of weighted outputs.
+    dtype = torch.promote_types(tokens.dtype, weights.dtype)
+    weighted = tokens.new_zeros((*ids.shape, tokens.size(-1)), dtype=dtype)
+    for index, row, slot in iter_sorted_routes(ids, self.num_experts):
+        output = _project_expert(self, index, tokens[row]).to(tokens.dtype)
+        weighted[row, slot] = output * weights[row, slot, None]
+    return weighted.sum(dim=1).to(tokens.dtype).reshape_as(hidden_states)
 
-    # Allocate output tensor
-    out_per_sample = torch.zeros(token_idx.size(0), hidden_dim, device=device, dtype=hidden_states.dtype)
 
-    # Process each expert
-    for expert_idx in range(num_experts):
-        # Find samples routed to this expert
-        mask = expert_ids == expert_idx
-        if not mask.any():
-            continue
+def _project_expert(bank, index, inputs):
+    expert = getattr(bank, str(index))
+    gate = expert.gate(inputs) if hasattr(expert, "gate") else None
+    return expert.down(_apply_expert_gate(bank, gate, expert.up(inputs)))
 
-        expert_input = selected_hidden_states[mask]  # (num_samples_for_expert, hidden_dim)
 
-        # Get this expert's container with its projection layers
-        expert = getattr(self, str(expert_idx))
-        if hasattr(expert, "gate"):
-            gate_out = expert.gate(expert_input)  # (num_samples, intermediate_dim)
-            up_out = expert.up(expert_input)  # (num_samples, intermediate_dim)
-        else:
-            gate_out = None
-            up_out = expert.up(expert_input)
-        gated_out = _apply_expert_gate(self, gate_out, up_out)
+def routed_experts_forward(bank, hidden_states, top_k_index, top_k_weights, *, slot_first, dtype):
+    """Accumulate in ascending expert order, preserving each model's calibration row order."""
+    tokens = hidden_states.reshape(-1, hidden_states.size(-1))
+    ids = top_k_index.reshape(-1, top_k_index.size(-1))
+    weights = top_k_weights.reshape_as(ids).to(dtype)
+    output = torch.zeros_like(tokens, dtype=dtype)
+    for index, first, second in iter_sorted_routes(ids.T if slot_first else ids, bank.num_experts):
+        row, slot = (second, first) if slot_first else (first, second)
+        values = _project_expert(bank, index, tokens[row])
+        output.index_add_(0, row, (values * weights[row, slot, None]).to(dtype))
+    return output.to(tokens.dtype).reshape_as(hidden_states)
 
-        # Down projection
-        expert_out = expert.down(gated_out)  # (num_samples, hidden_dim)
 
-        # Store results
-        out_per_sample[mask] = expert_out.to(out_per_sample.dtype)
-
-    # Apply routing weights
-    out_per_sample = out_per_sample * sample_weights.unsqueeze(-1)  # (S, hidden_dim)
-
-    # Accumulate results using deterministic reshape+sum instead of index_add_
-    # (index_add_ with duplicate indices is non-deterministic on CUDA due to atomicAdd)
-    final_hidden_states = out_per_sample.view(num_tokens, num_top_k, hidden_dim).sum(dim=1).to(hidden_states.dtype)
-
-    # Reshape back to original format if input was [batch_size, seq_len, hidden_dim]
-    if batch_size is not None:
-        final_hidden_states = final_hidden_states.view(batch_size, seq_len, hidden_dim)
-
-    return final_hidden_states
+def _step5_experts_forward(self, hidden_states, top_k_index, top_k_weights):
+    return routed_experts_forward(self, hidden_states, top_k_index, top_k_weights, slot_first=False, dtype=torch.float32)
 
 
 def batched_input_experts_forward(self: nn.Module, hidden_states: torch.Tensor) -> torch.Tensor:
@@ -279,6 +254,10 @@ def _install_instance_forward(
         if preserve_routing_weights_dtype:
             forward = partial(forward, preserve_routing_weights_dtype=True)
         module.forward = MethodType(forward, module)
+        return
+
+    if implementation == "step5":
+        module.forward = MethodType(_step5_experts_forward, module)
         return
 
     if implementation == BATCHED_INPUT_IMPL:

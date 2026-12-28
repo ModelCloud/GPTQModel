@@ -354,7 +354,7 @@ __device__ __forceinline__ void zero(float (&acc)[C::RB][C::TF][4]) {
 
 
 template <class C, WeightSource S, class Prob>
-__global__ void __launch_bounds__(C::kThreads, 1) large_m_stream_kernel(const __grid_constant__ typename Prob::Params params) {
+__global__ void __launch_bounds__(C::kThreads, 1) cutlass_large_m_stream_kernel(const __grid_constant__ typename Prob::Params params) {
   extern __shared__ __align__(128) uint8_t smem[];
   constexpr bool kNF12 = S == WeightSource::kNF12;
   constexpr int SA = WeightTraits<S>::kSuperAtomBytes;
@@ -638,7 +638,7 @@ __device__ __forceinline__ void l2_prefetch_super_atoms(const Prob& prob, const 
 // shared memory allows 64x64 warp tiles to fit in 99 KB.
 
 template <class C, WeightSource S, class Prob>
-__global__ void __launch_bounds__(C::kThreads, 1) large_m_staged_kernel(const __grid_constant__ typename Prob::Params params) {
+__global__ void __launch_bounds__(C::kThreads, 1) cutlass_large_m_staged_kernel(const __grid_constant__ typename Prob::Params params) {
   extern __shared__ __align__(128) uint8_t smem[];
   constexpr bool kNF12 = S == WeightSource::kNF12;
   constexpr int RB = C::RB, TF = C::TF;
@@ -811,7 +811,7 @@ __global__ void __launch_bounds__(C::kThreads, 1) large_m_staged_kernel(const __
 // Decode, MMA and split reduction orders match kStaged.
 template <class C, WeightSource S, class Prob>
 __global__ void __launch_bounds__(C::kThreads, 1)
-    large_m_budget_kernel(const __grid_constant__ typename Prob::Params params) {
+    cutlass_large_m_budget_kernel(const __grid_constant__ typename Prob::Params params) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
   extern __shared__ __align__(128) uint8_t smem[];
   static_assert(C::STAGES == 2, "budget loop uses two k64 stages");
@@ -962,7 +962,7 @@ __global__ void __launch_bounds__(C::kThreads, 1)
 // Escape fetches commit before the producer group so the step-3 wait may
 // leave the newest two groups in flight. No split-K.
 template <class C, WeightSource S, class Prob>
-__global__ void __launch_bounds__(C::kThreads, 1) large_m_ring_kernel(const __grid_constant__ typename Prob::Params params) {
+__global__ void __launch_bounds__(C::kThreads, 1) cutlass_large_m_ring_kernel(const __grid_constant__ typename Prob::Params params) {
   extern __shared__ __align__(128) uint8_t smem[];
   constexpr bool kNF12 = S == WeightSource::kNF12;
   constexpr int RB = C::RB, TF = C::TF;
@@ -1131,7 +1131,7 @@ __global__ void __launch_bounds__(C::kThreads, 1) large_m_ring_kernel(const __gr
 // SM90+ images carry no code for this kernel.
 template <class C, class Prob>
 __global__ void __launch_bounds__(C::kThreads, 1)
-    large_m_split_reduce_kernel(const __grid_constant__ typename Prob::Params params, int splits) {
+    cutlass_large_m_split_reduce_kernel(const __grid_constant__ typename Prob::Params params, int splits) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
   __trap();
 #else

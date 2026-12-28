@@ -6,12 +6,13 @@
 ``dequantize_model`` used to default to bfloat16, so an fp16 GPTQ checkpoint
 was written with ``dtype=bfloat16`` and BF16 tensors. The dense dtype now
 defaults to the source checkpoint's own float dtype; an explicit
-``target_dtype`` still wins and a checkpoint without one falls back to bf16.
+``dtype`` still wins and a checkpoint without one falls back to bf16.
 """
 
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 import torch
@@ -58,18 +59,35 @@ def test_dequantize_model_keeps_checkpoint_dtype(tmp_path, dtype_fields, expecte
     source = _source(tmp_path, **dtype_fields)
     out = tmp_path / "out"
 
-    dequantize_model(source, out)
+    dequantize_model(src=source, dst=out)
 
     config_dtype, tensor_dtypes = _output_dtypes(out)
     assert config_dtype == str(expected).removeprefix("torch.")
     assert tensor_dtypes == {expected}
 
 
-def test_dequantize_model_explicit_target_dtype_overrides_checkpoint(tmp_path):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_dense_export_cli_dtype(tmp_path, monkeypatch, explicit):
+    from scripts import dequantize_model as cli
+
+    src = _source(tmp_path, dtype="float16")
+    dst = tmp_path / "out"
+    args = ["--src", str(src), "--dst", str(dst)]
+    if explicit:
+        args.extend(["--dtype", "float32"])
+    monkeypatch.setattr(sys, "argv", ["dequantize_model.py", *args])
+    monkeypatch.setattr(cli, "cap_torch_threads", lambda: None)
+    cli.main()
+
+    expected = torch.float32 if explicit else torch.float16
+    assert _output_dtypes(dst) == (str(expected).removeprefix("torch."), {expected})
+
+
+def test_dequantize_model_explicit_dtype_overrides_checkpoint(tmp_path):
     source = _source(tmp_path, dtype="float16")
     out = tmp_path / "out"
 
-    dequantize_model(source, out, target_dtype=torch.float32)
+    dequantize_model(src=source, dst=out, dtype=torch.float32)
 
     config_dtype, tensor_dtypes = _output_dtypes(out)
     assert config_dtype == "float32"

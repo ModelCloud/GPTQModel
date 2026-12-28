@@ -497,7 +497,7 @@ def test_bf16_asymmetric_eight_bit_packs_207_and_cleans_up(kind):
     original_pack = gptq_processor.pack_module
 
     def record_pack(**kwargs):
-        packed.append(kwargs["layers"][kwargs["name"]].weight.data.dtype)
+        packed.append(kwargs["layer"].weight.data.dtype)
         return original_pack(**kwargs)
 
     with pytest.MonkeyPatch.context() as patch:

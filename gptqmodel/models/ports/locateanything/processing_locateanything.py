@@ -290,8 +290,8 @@ class LocateAnythingProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
         from ....utils.hub import cached_file
+        from ....utils.loading import load_tokenizer
 
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
@@ -302,7 +302,7 @@ class LocateAnythingProcessor(ProcessorMixin):
                 from .configuration_locateanything import LocateAnythingConfig
 
                 config = LocateAnythingConfig.load(src)
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 src,
                 model_config=config,
                 trust_remote_code=False,
@@ -328,21 +328,7 @@ class LocateAnythingProcessor(ProcessorMixin):
                 with open(template_file, encoding="utf-8") as handle:
                     processor_dict["chat_template"] = handle.read()
         processor_dict = {key: processor_dict[key] for key in _PROCESSOR_DICT_KEYS if key in processor_dict}
-        return cls.from_args_and_dict([image_processor, tokenizer], processor_dict, **kwargs)
-
-    @classmethod
-    def from_args_and_dict(cls, args, processor_dict, **kwargs):
-        processor_dict = dict(processor_dict)
-        for key in ("processor_class", "auto_map", *cls.attributes):
-            processor_dict.pop(key, None)
-        processor_dict.update(kwargs)
-        init_names = cls.__init__.__code__.co_varnames[1: cls.__init__.__code__.co_argcount]
-        unused, valid = cls.validate_init_kwargs(processor_config=processor_dict, valid_kwargs=init_names)
-        processor = cls(*args, **valid)
-        for key, value in unused.items():
-            if hasattr(processor, key):
-                setattr(processor, key, value)
-        return processor
+        return cls.from_dict(processor_dict, image_processor=image_processor, tokenizer=tokenizer, **kwargs)
 
     @property
     def model_input_names(self):

@@ -14,16 +14,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import pcre
 from typing import Any
 
 import numpy as np
+import pcre
 
-from ...runtime import ProcessorMixin
-from ...runtime import _UNMARKED, MultiModalData, ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
+from ...runtime import _UNMARKED, MultiModalData, ProcessorMixin, auto_docstring, logging
 
 
 logger = logging.get_logger(__name__)
@@ -218,7 +214,5 @@ class Qwen3VLProcessor(ProcessorMixin):
         ]
         return timestamps
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Qwen3VLProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Qwen3VLProcessor"]

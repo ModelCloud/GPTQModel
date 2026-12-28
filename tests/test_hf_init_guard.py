@@ -17,10 +17,10 @@ def _init_state():
 
 
 def test_init_suspension_compatibility_scope_is_removed():
-    import gptqmodel.utils.hf as hf_module
+    from gptqmodel.utils import loading
 
-    assert "suspend_hf_weight_init" not in vars(hf_module)
-    assert "suspend_hf_weight_init" not in hf_module.__all__
+    assert "suspend_hf_weight_init" not in vars(loading)
+    assert "suspend_hf_weight_init" not in loading.__all__
 
 
 def test_model_construction_leaves_torch_init_globals_untouched():

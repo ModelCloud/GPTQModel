@@ -163,11 +163,39 @@ def select_multimodal_rotary(table, sections):
     return select_rotary_axes(table, tuple(sections) * 2)
 
 
+def stable_expert_indices(scores, top_k):
+    """Break equal expert scores by ascending expert index."""
+    order = scores.argsort(dim=-1, descending=True, stable=True)
+    # A sliced view would pin the full permutation throughout expert execution.
+    return order if top_k == scores.size(-1) else order[..., :top_k].clone()
+
+
+def laguna_route(projection, correction_bias, top_k, softcap, normalize):
+    """Apply the selection bias only to ranking, keeping the unbiased sigmoid weights."""
+    logits = softcap_logits(projection.float(), softcap or None)
+    scores = logits.sigmoid()
+    indices = stable_expert_indices(scores + correction_bias, top_k)
+    weights = scores.gather(-1, indices)
+    if normalize:
+        weights = weights / weights.sum(-1, keepdim=True)
+    return logits, weights.to(projection.dtype), indices
+
+
+def topk_softmax(logits, top_k, *, stable, dtype=None):
+    """Normalize only selected logits. GPT-OSS keeps the projection dtype."""
+    if stable:
+        indices = stable_expert_indices(logits, top_k)
+        selected = logits.gather(-1, indices)
+    else:
+        selected, indices = logits.topk(top_k, dim=-1)
+    return selected.softmax(-1, dtype=dtype), indices
+
+
 def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
     """Route tokens in FP32 with the architecture's expert tie ordering."""
     scores = logits.softmax(dim=-1, dtype=torch.float32)
     if stable:
-        indices = scores.argsort(dim=-1, descending=True, stable=True)[..., :top_k]
+        indices = stable_expert_indices(scores, top_k)
         weights = scores.gather(-1, indices)
     else:
         weights, indices = scores.topk(top_k, dim=-1)
@@ -176,13 +204,11 @@ def softmax_expert_topk(logits, top_k, renormalize, *, stable=False):
     return weights.to(logits.dtype), indices
 
 
-def dbrx_topk(probabilities, top_k, norm_order, uniform=False):
+def dbrx_topk(probabilities, top_k, norm_order):
     """Select DBRX expert weights and apply the configured p-norm."""
     weights, indices = probabilities.topk(top_k, dim=-1)
     if norm_order:
         weights = weights / weights.norm(p=norm_order, dim=-1, keepdim=True)
-    if uniform:
-        indices = (torch.arange(indices.numel(), device=indices.device) % probabilities.shape[-1]).reshape_as(indices)
     return weights, indices
 
 

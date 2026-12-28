@@ -8,7 +8,7 @@
 namespace marlin {
 
 template <int const num_threads, int const num_bits>
-__global__ void awq_marlin_repack_kernel(
+__global__ void cutlass_awq_marlin_repack_kernel(
     uint32_t const* __restrict__ b_q_weight_ptr, uint32_t* __restrict__ out_ptr,
     int size_k, int size_n) {
   constexpr int pack_factor = 32 / num_bits;
@@ -199,9 +199,9 @@ __global__ void awq_marlin_repack_kernel(
 #define CALL_IF(NUM_BITS)                                                   \
   else if (num_bits == NUM_BITS) {                                          \
     cudaFuncSetAttribute(                                                   \
-        marlin::awq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS>, \
+        marlin::cutlass_awq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS>, \
         cudaFuncAttributeMaxDynamicSharedMemorySize, max_shared_mem);       \
-    marlin::awq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS>      \
+    marlin::cutlass_awq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS>      \
         <<<blocks, marlin::repack_threads, max_shared_mem, stream>>>(       \
             b_q_weight_ptr, out_ptr, size_k, size_n);                       \
   }

@@ -12,7 +12,7 @@ namespace {
 // per lane, streaming stores. The experimental lane/store variants were
 // removed after the production binding settled on this schedule.
 template <typename Id, int IdsPerCTA>
-__global__ void rowmajor_kernel(const Id* __restrict__ ids,
+__global__ void cutlass_rowmajor_kernel(const Id* __restrict__ ids,
                                 const uint8_t* __restrict__ packed,
                                 const uint64_t* __restrict__ escapes,
                                 int64_t num_escapes, uint32_t base,
@@ -49,7 +49,7 @@ __global__ void rowmajor_kernel(const Id* __restrict__ ids,
 // geometry is four-lane decode groups with three groups left over for the
 // streaming stores measured on SM89 and SM120.
 template <typename Id>
-__global__ void __launch_bounds__(160) rowmajor_one_kernel(
+__global__ void __launch_bounds__(160) cutlass_rowmajor_one_kernel(
     const Id* __restrict__ ids, const uint8_t* __restrict__ packed,
     const uint64_t* __restrict__ escapes, int64_t num_escapes, uint32_t base,
     int64_t n, int64_t k_blocks, uint64_t* __restrict__ out) {
@@ -88,7 +88,7 @@ extern "C" int nf12_rowmajor_count(const uint8_t* source, int64_t n, int64_t k,
     return cudaErrorInvalidValue;
   const int64_t tiles = (n / 16) * (k / 64);
   if (tiles > 0x7fffffffu) return cudaErrorInvalidValue;
-  nf12_rowmajor::count_collisions<<<static_cast<unsigned>(tiles), 128, 0, stream>>>(source, counts);
+  nf12_rowmajor::cutlass_count_collisions<<<static_cast<unsigned>(tiles), 128, 0, stream>>>(source, counts);
   return cudaGetLastError();
 }
 
@@ -104,11 +104,11 @@ extern "C" int nf12_rowmajor_pack(const uint8_t* source,
     return cudaErrorInvalidValue;
   const int64_t tiles = (n / 16) * (k / 64);
   if (tiles > 0x7fffffffu) return cudaErrorInvalidValue;
-  nf12_rowmajor::pack<<<static_cast<unsigned>(tiles), 128, 0, stream>>>(
+  nf12_rowmajor::cutlass_pack<<<static_cast<unsigned>(tiles), 128, 0, stream>>>(
       source, original_count, k / 64, base, prefix, dest, dest_escapes, invalid_escape);
   if (cudaError_t err = cudaGetLastError(); err != cudaSuccess) return err;
   if (original_count) {
-    nf12_rowmajor::split_escapes<<<static_cast<unsigned>((original_count + 255) / 256), 256, 0, stream>>>(
+    nf12_rowmajor::cutlass_split_escapes<<<static_cast<unsigned>((original_count + 255) / 256), 256, 0, stream>>>(
         original_escapes, original_count, dest_escapes);
   }
   return cudaGetLastError();
@@ -123,7 +123,7 @@ void launch_kernel(const Id* ids, const uint8_t* packed, const uint64_t* escapes
   constexpr int kGroupsPerId = (kThreads / 4) / kIdsPerCta;
   const dim3 grid(static_cast<unsigned>((m + kIdsPerCta - 1) / kIdsPerCta),
                   static_cast<unsigned>((k / 64 + kGroupsPerId - 1) / kGroupsPerId));
-  rowmajor_kernel<Id, kIdsPerCta><<<grid, kThreads, 0, stream>>>(
+  cutlass_rowmajor_kernel<Id, kIdsPerCta><<<grid, kThreads, 0, stream>>>(
       ids, packed, escapes, num_escapes, base, n, k, m, out);
 }
 
@@ -138,11 +138,11 @@ extern "C" int nf12_rowmajor_lookup(const void* ids, const uint8_t* packed,
   if (m == 0) return cudaSuccess;
   if (m == 1 && k <= 2048) {
     if (id_bytes == 4) {
-      rowmajor_one_kernel<int32_t><<<1, 160, 0, stream>>>(
+      cutlass_rowmajor_one_kernel<int32_t><<<1, 160, 0, stream>>>(
           static_cast<const int32_t*>(ids), packed, escapes, num_escapes, base,
           n, k / 64, out);
     } else {
-      rowmajor_one_kernel<int64_t><<<1, 160, 0, stream>>>(
+      cutlass_rowmajor_one_kernel<int64_t><<<1, 160, 0, stream>>>(
           static_cast<const int64_t*>(ids), packed, escapes, num_escapes, base,
           n, k / 64, out);
     }

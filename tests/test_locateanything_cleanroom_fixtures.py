@@ -95,25 +95,25 @@ def test_mtp_window_rules(case):
 def test_cache_rounds_and_continuation(case):
     variant, impl, model, E = case
     lm = model.language_model
-    cache = lm(input_ids=torch.tensor([[1, 4, 6]]), use_cache=True).past_key_values
+    cache = lm(input_ids=torch.tensor([[1, 4, 6]]), use_cache=True).cache
     for r in (0, 1):
         seen = int(E[f"in.round{r}_seen"])
         out = lm(
             input_ids=E[f"in.round{r}_full_ids"][:, seen:],
             position_ids=E[f"in.round{r}_full_pos"][:, seen:],
-            past_key_values=cache,
+            cache=cache,
             use_cache=True,
         )
         close(out.logits, E[f"{impl}.round{r}_logits"])
-        assert out.past_key_values is cache
+        assert out.cache is cache
         cache.crop(-6)
     assert cache.get_seq_length() == 9
 
     prefix = lm(input_ids=E["in.cont_ids"][:, :3], use_cache=True)
     close(prefix.logits, E[f"{impl}.cont_prefix_logits"])
-    suffix = lm(input_ids=E["in.cont_ids"][:, 3:], past_key_values=prefix.past_key_values, use_cache=True)
+    suffix = lm(input_ids=E["in.cont_ids"][:, 3:], cache=prefix.cache, use_cache=True)
     close(suffix.logits, E[f"{impl}.cont_suffix_logits"])
-    assert suffix.past_key_values.get_seq_length() == 5
+    assert suffix.cache.get_seq_length() == 5
 
 
 @torch.no_grad()
@@ -201,7 +201,7 @@ def _rig(model):
         for name, param in lm.named_parameters():
             if "norm" not in name:
                 param.zero_()
-        model.get_decoder().token_embedding.weight[:, 0] = 1
+        model.get_input_embeddings().weight[:, 0] = 1
         lm.lm_head.weight[32, 0] = 1
     return model
 
@@ -219,7 +219,7 @@ def _run_localization(model, monkeypatch, input_ids, mode, max_new_tokens, **med
     original = modeling_locateanything.handle_pattern
     monkeypatch.setattr(modeling_locateanything, "handle_pattern", recording_handle_pattern)
     hook = model.language_model.register_forward_hook(
-        lambda _m, _a, kwargs, out: calls.append([kwargs["input_ids"].shape[1], out.past_key_values.get_seq_length()]),
+        lambda _m, _a, kwargs, out: calls.append([kwargs["input_ids"].shape[1], out.cache.get_seq_length()]),
         with_kwargs=True,
     )
     try:

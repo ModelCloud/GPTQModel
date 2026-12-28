@@ -394,7 +394,7 @@ The output reloads with `AutoModelForCausalLM.from_pretrained()`.
 
 ```mermaid
 flowchart TD
-    A["dequantize_model(source, target)"] --> B["resolve local snapshot / read config"]
+    A["dequantize_model(src, dst)"] --> B["resolve local snapshot / read config"]
     B --> C["detect_format + resolve_dense_target_dtype"]
     C --> D["config.json without quantization_config"]
     D --> E["dense safetensors + copied aux files"]
@@ -408,12 +408,74 @@ The decoder replaced the older runtime-backed path that called
 (shape error on forward), and hard-coded fp16. The checkpoint-level path never
 selects a runtime kernel.
 
-The dense dtype is the checkpoint's own: with no explicit `target_dtype`,
+Use `dequantize_model(src=source, dst=destination, dtype=torch.float32)`
+or `python scripts/dequantize_model.py --src SOURCE --dst DESTINATION --dtype float32`
+to choose the output dtype. Both entry points infer it when omitted.
+Without an explicit `dtype`,
 `dequantize_model()` calls `resolve_dense_target_dtype(config)`, which reads
 `dtype`, legacy `torch_dtype`, or `text_config` and accepts float16, bfloat16
 and float32. Only a checkpoint that declares none of them falls back to
 bfloat16. An fp16 GPTQ checkpoint therefore dequantizes to `dtype=float16` with F16
 tensors instead of being rewritten as bf16 (#4455).
+
+### GPTQ and SINQ decode memory
+
+Dense export keeps a contiguous CPU output tensor for each decoded weight in
+the current shard. The output uses the requested export dtype and the
+published layout. The memory used on the decode device for packed tensors
+depends on the current module, while unpacking and affine math use tiles.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Resolve packed tensors | Load every module's packed tensors before decoding the first | Collect local field names, then read one owner's tensors, including indexed companions |
+| Decode | Unpack all codes and gather full-sized zero and scale tensors | Unpack, gather, and apply scales within aligned tiles |
+| Fold online Hadamard | Transform the full dense projection | Use column tiles spanning all input rows |
+| Store | Cast and move the full decoded weight to CPU | Copy each tile into the CPU output and release the packed module before reading the next |
+
+```mermaid
+flowchart TD
+    A["convert_gptq_file collects packed field names"] --> B{"Required fields available locally or in index?"}
+    B -- no --> X["Raise KeyError"]
+    B -- yes --> C{"Shard owns qweight?"}
+    C -- no --> D["Continue to the next module"]
+    C -- yes --> E["Read the module's packed tensors"]
+    E --> F["_decode_gptq_module allocates CPU output"]
+    F --> G{"Online rotation hook?"}
+    G -- yes --> H["Decode full-input column tiles and fold rotation"]
+    G -- no --> I["Decode row and column tiles"]
+    H --> J["Cast and copy each tile into the CPU output"]
+    I --> J
+    J --> K["Release packed tensors and retain CPU output for the shard writer"]
+    style X fill:#f8d7da,stroke:#b02a37
+```
+
+### Quantized GPTQ token embeddings
+
+GPT-QModel saves packed embedding prefixes in
+`quantization_config.meta.embedding_modules`. Each prefix names the owner of
+a saved `.qweight` tensor. An empty list declares that the checkpoint has no
+packed embeddings. Module replacement saves preserve the prefixes of input
+tables in copied shards. Quantized reload resolves runtime and published
+owners before it builds the packed embedding slots.
+
+See the [embedding resolution proposal](gptq-embedding-resolution.md) for structural lookup in legacy checkpoints.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Identify packed embeddings | All packed GPTQ modules used the linear layout | Use saved prefixes and fall back to decoder paths and known embedding names for older checkpoints |
+| Decode the table | Linear transpose produced `[hidden, vocab]` or failed on packed padding | Trim padding with `g_idx` and `scales` and publish `[vocab, hidden]` |
+| Resume a dense export | A completed shard could retain the old layout | Rebuild shards written by an older layout version or with different embedding metadata |
+
+```mermaid
+flowchart TD
+    A["dequantize_model"] --> B{"_declared_gptq_embedding_prefixes"}
+    B -- declared --> D{"convert_gptq_file matches prefix"}
+    B -- absent --> C["_resolve_legacy_dense_export_embedding_fn"]
+    B -- malformed --> F["Raise ValueError"]
+    C --> D
+    D -- embedding --> E["Trim padding and write vocab by hidden"]
+    D -- linear --> G["Apply linear export orientation"]
+```
 
 ### Fused MLP and expert projections
 
@@ -439,7 +501,7 @@ export rebuilds shards written under the previous one-to-one layout.
 
 ```mermaid
 flowchart TD
-    A["dequantize_model(source, target)"] --> P{"_resolve_dense_export_fusion_hook"}
+    A["dequantize_model(src, dst)"] --> P{"_resolve_dense_export_fusion_hook"}
     P -- no hook --> E
     P -- hook --> B["_collect_source_file_keys<br/>normalize source keys"]
     B --> C["_resolve_dense_export_fusions<br/>call model dense_export_fusions"]
@@ -473,7 +535,7 @@ decoder that does not understand the stored layout.
 
 | Need | Replacement |
 | --- | --- |
-| Dense Transformers checkpoint | `gptqmodel.utils.model_dequant.dequantize_model(source, target, target_dtype=None, device=None, resume=False, trust_remote_code=False)` |
+| Dense Transformers checkpoint | `gptqmodel.utils.model_dequant.dequantize_model(src, dst, *, dtype=None, device=None, resume=False, trust_remote_code=False)` |
 | MLX-LM weights and config | No public replacement. MLX inference is `GPTQModel.load(source, backend=BACKEND.MLX)`; the conversion is an internal step of that backend (`gptqmodel.utils.mlx._convert_gptq_to_mlx_weights`). Producing stock MLX-LM weights for `mlx_lm.utils.save_model` is not a supported public operation. |
 | Hugging Face repo id instead of a local path | `gptqmodel.utils.hub.snapshot_download(repo_id=...)` first |
 
@@ -495,7 +557,7 @@ flowchart TD
 flowchart TD
     S["caller"] --> Q{"destination"}
     Q -- "dense Transformers" --> R["snapshot_download for repo ids"]
-    R --> T["dequantize_model(source, target)"]
+    R --> T["dequantize_model(src, dst)"]
     T --> U["dense safetensors + config<br/>without quantization_config"]
     Q -- "MLX-LM" --> V["GPTQModel.load(source, backend=BACKEND.MLX)"]
     V --> W["internal conversion<br/>(no public entry point)"]
@@ -774,14 +836,14 @@ A GPT-QModel writer stores *runtime* names (`model.norm.weight`,
 Transformers `save_pretrained()` stores the *source* layout instead
 (`model.layers.N.attn.norm.weight`, `head.weight`,
 `model.layers.N.ffn.gate.bias`). `_checkpoint_key_converter`
-(`gptqmodel/models/loader.py:173`) bridges the two layouts for families that
+(`gptqmodel/models/loader.py::_checkpoint_key_converter`) bridges the two layouts for families that
 declare no explicit `checkpoint_key_for_load` / `checkpoint_key_for_save` by
 inverting the Transformers checkpoint conversion map and applying the declared
 renames. `to_runtime=True` maps checkpoint keys onto the shell for
-`load_checkpoint_in_model_then_tie_weights`
-(`gptqmodel/models/loader.py:3622`); `to_runtime=False` maps a runtime module
+`load_weights(model, src=path)`
+(`gptqmodel/utils/model.py::load_weights`). `to_runtime=False` maps a runtime module
 name back to its checkpoint alias for `validate_checkpoint_qweights`
-(`gptqmodel/models/loader.py:3317`).
+(`gptqmodel/utils/model.py::validate_checkpoint_qweights`).
 
 Introduced by [PR #5162](https://github.com/ModelCloud/GPTQModel/pull/5162),
 which fixes #5131.
@@ -812,7 +874,7 @@ flowchart TD
 
 | Stage | Pre-fix behaviour | Evidence |
 | --- | --- | --- |
-| Converter build | inferred map, no knowledge of the shell's own names | `gptqmodel/models/loader.py:173` (pre-fix body returned `convert_hf_checkpoint_key` directly) |
+| Converter build | inferred map, no knowledge of the shell's own names | `gptqmodel/models/loader.py:173` (pre-fix body returned `convert_checkpoint_key` directly) |
 | Key application | first matching rename, applied to runtime keys too | `gptqmodel/utils/structure.py:2211` |
 | Missing-key check | converted the checkpoint key set the same way, then compared with `named_parameters` | `gptqmodel/utils/model.py:3186` |
 | Observable result | `model.norm.weight` -> `model.kv_norm.weight`, final norm reported missing | `gptqmodel/utils/model.py:3234` |

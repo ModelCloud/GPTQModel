@@ -50,7 +50,6 @@ from ..runtime import (
     Unpack,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -270,7 +269,7 @@ class LLaDA2MoeAttention(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: Tuple[torch.Tensor, torch.Tensor],
         attention_mask: Optional[torch.Tensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
         input_shape = hidden_states.shape[:-1]
@@ -288,8 +287,8 @@ class LLaDA2MoeAttention(nn.Module):
             key_states = self.key_layernorm(key_states)
         cos, sin = position_embeddings
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
         )
@@ -326,7 +325,7 @@ class LLaDA2MoeDecoderLayer(GradientCheckpointingLayer):
         hidden_states: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         use_cache: Optional[bool] = False,
         position_embeddings: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
         **kwargs: Unpack[TransformersKwargs],
@@ -336,7 +335,7 @@ class LLaDA2MoeDecoderLayer(GradientCheckpointingLayer):
         hidden_states, _ = self.self_attn(
             hidden_states=hidden_states,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            cache=cache,
             position_embeddings=position_embeddings,
             **kwargs,
         )
@@ -395,7 +394,6 @@ class LLaDA2MoeModel(LLaDA2MoeModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -414,7 +412,7 @@ class LLaDA2MoeModel(LLaDA2MoeModelBase):
         if cache is not None and not isinstance(cache, DynamicCache):
             raise ValueError("LLaDA2 supports DynamicCache only; static caches are unqualified")
         if cache is not None and not use_cache:
-            raise ValueError("Set use_cache=True when supplying past_key_values")
+            raise ValueError("Set use_cache=True when supplying cache")
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
         if inputs_embeds is None:
@@ -431,13 +429,13 @@ class LLaDA2MoeModel(LLaDA2MoeModelBase):
                 hidden_states,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 use_cache=use_cache,
                 position_embeddings=position_embeddings,
                 **kwargs,
             )
         hidden_states = self.norm(hidden_states)
-        return MoeModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
+        return MoeModelOutputWithPast(last_hidden_state=hidden_states, cache=cache)
 
 
 class LLaDA2MoeModelLM(LLaDA2MoeModelBase, LLaDA2Generation, GenerationMixin):
@@ -472,7 +470,6 @@ class LLaDA2MoeModelLM(LLaDA2MoeModelBase, LLaDA2Generation, GenerationMixin):
         return self.model
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -488,7 +485,7 @@ class LLaDA2MoeModelLM(LLaDA2MoeModelBase, LLaDA2Generation, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -501,7 +498,7 @@ class LLaDA2MoeModelLM(LLaDA2MoeModelBase, LLaDA2Generation, GenerationMixin):
         return MoeCausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
             router_logits=outputs.router_logits,

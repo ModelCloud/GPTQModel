@@ -33,7 +33,7 @@ from gptqmodel import ModelBase
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.definitions.hymba import HymbaQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
-from gptqmodel.utils.hf import assert_loaded_model_state
+from gptqmodel.utils.loading import assert_loaded_model_state
 
 
 class _RootBareParameterModel(nn.Module):

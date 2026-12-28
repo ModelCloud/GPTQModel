@@ -55,7 +55,8 @@ import torch  # noqa: E402
 from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth  # noqa: E402
 from .ports.runtime import ConfigBase, TokenizerBase  # noqa: E402
 
-from ..adapter.adapter import Adapter, Lora, normalize_adapter  # noqa: E402
+from ..adapter.adapter import Adapter, Lora  # noqa: E402
+from ..adapter.remote import RemoteAdapter  # noqa: E402
 from ..quantization import (  # noqa: E402
     METHOD,
     QUANT_CONFIG_FILENAME,
@@ -66,14 +67,14 @@ from ..quantization import (  # noqa: E402
 from ..utils import BACKEND, PROFILE  # noqa: E402
 from ..utils.backend import normalize_backend, normalize_profile  # noqa: E402
 from ..utils.fd_limit import ensure_nofile_limit  # noqa: E402
-from ..utils.hf import (  # noqa: E402
+from ..utils.loading import (  # noqa: E402
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     CheckpointSelection,
     get_config_selection_kwargs,
-    get_hf_gguf_load_kwargs,
+    get_gguf_load_kwargs,
     load_model_config,
     normalize_gguf_src,
-    normalize_torch_dtype_kwarg,
+    normalize_dtype,
     resolve_trust_remote_code,
 )
 from ..utils.hub import list_repo_files  # noqa: E402
@@ -105,7 +106,6 @@ from .definitions.clover_moe import CloverMoeQModel  # noqa: E402
 from .definitions.cohere2_moe import Cohere2MoeQModel  # noqa: E402
 from .definitions.cohere_compass import CohereCompassQModel  # noqa: E402
 from .definitions.dbrx import DbrxQModel  # noqa: E402
-from .definitions.dbrx_converted import DbrxConvertedQModel  # noqa: E402
 from .definitions.dots3_note import Dots3NoteQModel  # noqa: E402
 from .definitions.decilm import DeciLMQModel  # noqa: E402
 from .definitions.decision_transformer import DecisionTransformerQModel  # noqa: E402
@@ -171,6 +171,7 @@ from .definitions.hymba import HymbaQModel  # noqa: E402
 from .definitions.instella import InstellaQModel  # noqa: E402
 from .definitions.inkling import InklingMMQModel  # noqa: E402
 from .definitions.inkling2_loop import Inkling2LoopQModel  # noqa: E402
+from .definitions.idefics import IdeficsQModel  # noqa: E402
 from .definitions.idefics2 import Idefics2QModel  # noqa: E402
 from .definitions.idefics3 import Idefics3QModel  # noqa: E402
 from .definitions.internlm import InternLMQModel  # noqa: E402
@@ -202,6 +203,7 @@ from .definitions.granite_docling import GraniteDoclingQModel  # noqa: E402
 from .definitions.hy_v4_vl import HYV4VLQModel  # noqa: E402
 from .definitions.inkling2 import Inkling2QModel  # noqa: E402
 from .definitions.jev import JevQModel  # noqa: E402
+from .definitions.jet_nemotron import JetNemotronQModel  # noqa: E402
 from .definitions.kolibri1_1 import Kolibri1_1QModel  # noqa: E402
 from .definitions.language_variants import (  # noqa: E402
     InternLM3QModel,
@@ -214,12 +216,13 @@ from .definitions.lara_mini import LaraMiniQModel  # noqa: E402
 from .definitions.llava_onevision import LlavaOnevisionQModel  # noqa: E402
 from .definitions.llava_onevision1_5 import LlavaOnevision15QModel  # noqa: E402
 from .definitions.minicpm5_moe import MiniCPM5MoeQModel  # noqa: E402
-from .definitions.omniasr import OmniASRQModel  # noqa: E402
+from .definitions.omniasr import OmniASRCTCQModel, OmniASRQModel  # noqa: E402
 from .definitions.llama import LlamaQModel  # noqa: E402
 from .definitions.llava import LlavaQModel  # noqa: E402
 from .definitions.llava_next import LlavaNextQModel  # noqa: E402
 from .definitions.llava_next_video import LlavaNextVideoQModel  # noqa: E402
 from .definitions.video_llava import VideoLlavaQModel  # noqa: E402
+from .definitions.video_llama_3 import VideoLlama3QModel  # noqa: E402
 from .definitions.vipllava import VipLlavaQModel  # noqa: E402
 from .definitions.llama4 import Llama4QModel, Llama4TextQModel  # noqa: E402
 from .definitions.llava_qwen2 import LlavaQwen2QModel  # noqa: E402
@@ -255,6 +258,10 @@ from .definitions.nemotron_h_puzzle import NemotronHPuzzleQModel  # noqa: E402
 from .definitions.nemotron_omni import NemotronOmniQModel  # noqa: E402
 from .definitions.cohere_asr_v2 import CohereAsrV2QModel  # noqa: E402
 from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
+from .definitions.pix2struct import Pix2StructQModel  # noqa: E402
+from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
+from .definitions.donut import DonutQModel  # noqa: E402
+from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
 from .definitions.nemotron_parse import NemotronParseQModel  # noqa: E402
 from .definitions.olmo2 import Olmo2QModel  # noqa: E402
@@ -265,6 +272,7 @@ from .definitions.openvla import OpenVLAQModel  # noqa: E402
 from .definitions.opt import OptQModel  # noqa: E402
 from .definitions.ouro import OuroQModel  # noqa: E402
 from .definitions.iquestloopcoder import IQuestLoopCoderQModel  # noqa: E402
+from .definitions.iquest_q1 import IQuestQ1QModel  # noqa: E402
 from .definitions.ovis import OvisQModel  # noqa: E402
 from .definitions.ovis2 import Ovis2QModel  # noqa: E402
 from .definitions.ovis2_5 import Ovis2_5QModel  # noqa: E402
@@ -310,6 +318,12 @@ from .definitions.step3p5 import Step3p5QModel  # noqa: E402
 from .definitions.step3p7 import Step3p7QModel  # noqa: E402
 from .definitions.step5 import Step5TextQModel, Step5VLQModel  # noqa: E402
 from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
+from .definitions.led import LEDQModel  # noqa: E402
+from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
+from .definitions.longt5 import LongT5QModel  # noqa: E402
+from .definitions.m2m100 import M2M100QModel  # noqa: E402
+from .definitions.t5 import MT5QModel, T5QModel, UMT5QModel  # noqa: E402
+from .definitions.udop import UdopQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
 from .definitions.unlimited_ocr import UnlimitedOCRQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
@@ -368,6 +382,16 @@ from .definitions.exaone_moe import ExaoneMoeQModel  # noqa: E402
 from .definitions.flex_olmo import FlexOlmoQModel  # noqa: E402
 from .definitions.fuyu import FuyuQModel  # noqa: E402
 from .definitions.git import GitQModel  # noqa: E402
+from .definitions.blip import BlipQModel  # noqa: E402
+from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
+from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
+from .definitions.florence2 import Florence2QModel  # noqa: E402
+from .definitions.fastvlm import FastVlmQModel  # noqa: E402
+from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
+from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
+from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
+from .definitions.blip2 import Blip2QModel  # noqa: E402
+from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
 from .definitions.hy_v4 import HYV4QModel  # noqa: E402
@@ -379,7 +403,23 @@ from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E40
 from .definitions.moshi import MoshiQModel  # noqa: E402
 from .definitions.moonshine import MoonshineQModel  # noqa: E402
 from .definitions.moonshine_streaming import MoonshineStreamingQModel  # noqa: E402
+from .definitions.canary import CanaryQModel  # noqa: E402
 from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
+from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
+from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
+from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
+from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
+from .definitions.hubert import HubertCTCQModel  # noqa: E402
+from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
+from .definitions.sew import SEWCTCQModel  # noqa: E402
+from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
+from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
+from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
+from .definitions.fun_asr_nano import FunAsrNanoQModel  # noqa: E402
+from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
+from .definitions.lasr import LasrCTCQModel  # noqa: E402
+from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel  # noqa: E402
+from .definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
 from .definitions.musicgen import (  # noqa: E402
     MusicgenCompositeQModel,
@@ -395,6 +435,8 @@ from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
+from .definitions.marian import marian_definition
+from .definitions.mbart import mbart_definition
 from .definitions.seq_decoders import (  # noqa: E402
     BartQModel,
     BigBirdPegasusQModel,
@@ -475,6 +517,17 @@ MODEL_MAP = {
     "flex_olmo": FlexOlmoQModel,
     "fuyu": FuyuQModel,
     "git": GitQModel,
+    "blip": BlipQModel,
+    "kosmos-2": Kosmos2QModel,
+    "kosmos-2.5": Kosmos25QModel,
+    "florence2": Florence2QModel,
+    "pp_chart2table": PPChart2TableQModel,
+    "fast_vlm": FastVlmQModel,
+    "pp_formulanet": PPFormulaNetQModel,
+    "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
+    "blip-2": Blip2QModel,
+    "instructblip": InstructBlipQModel,
+    "instructblipvideo": InstructBlipVideoQModel,
     "got_ocr2": GotOcr2QModel,
     "gpt-sw3": GPT2QModel,
     "gpt_neox_japanese": GPTNeoXJapaneseQModel,
@@ -500,6 +553,22 @@ MODEL_MAP = {
     "moonshine": MoonshineQModel,
     "moonshine_streaming": MoonshineStreamingQModel,
     "speech_to_text": Speech2TextQModel,
+    "canary": CanaryQModel,
+    "seamless_m4t": SeamlessM4TQModel,
+    "seamless_m4t_v2": SeamlessM4Tv2QModel,
+    "data2vec-audio": Data2VecAudioCTCQModel,
+    "unispeech-sat": UniSpeechSatCTCQModel,
+    "hubert": HubertCTCQModel,
+    "unispeech": UniSpeechCTCQModel,
+    "wav2vec2": Wav2Vec2CTCQModel,
+    "fun_asr_nano": FunAsrNanoQModel,
+    "granite_speech5_ctc": GraniteSpeech5CTCQModel,
+    "lasr_ctc": LasrCTCQModel,
+    "wav2vec2-bert": Wav2Vec2BertCTCQModel,
+    "wav2vec2-conformer": Wav2Vec2ConformerCTCQModel,
+    "sew": SEWCTCQModel,
+    "sew-d": SEWDCTCQModel,
+    "wavlm": WavLMCTCQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
     "musicgen": MusicgenCompositeQModel,
     "musicgen_melody": MusicgenMelodyCompositeQModel,
@@ -510,6 +579,7 @@ MODEL_MAP = {
     "nemotron": NemotronQModel,
     "openai-gpt": OpenAIGPTQModel,
     "pegasus": PegasusQModel,
+    "pegasus_x": PegasusXQModel,
     "persimmon": PersimmonQModel,
     "phi4_multimodal": Phi4MultimodalQModel,
     "plbart": PLBartQModel,
@@ -523,7 +593,15 @@ MODEL_MAP = {
     "roc_bert": RoCBertDecoderQModel,
     "roformer": RoFormerDecoderQModel,
     "rwkv": RwkvQModel,
+    "t5": T5QModel,
+    "udop": UdopQModel,
+    "mt5": MT5QModel,
+    "umt5": UMT5QModel,
+    "longt5": LongT5QModel,
+    "led": LEDQModel,
+    "m2m_100": M2M100QModel,
     "trocr": TrOCRQModel,
+    "trocr_vision": TrOCRVisionQModel,
     "vaultgemma": VaultGemmaQModel,
     "whisper": WhisperDecoderQModel,
     "xglm": XGLMQModel,
@@ -570,6 +648,7 @@ MODEL_MAP = {
     "minicpm5_moe": MiniCPM5MoeQModel,
     "molmo3": Molmo3QModel,
     "omniasr": OmniASRQModel,
+    "omniasr_ctc": OmniASRCTCQModel,
     "granite_docling": GraniteDoclingQModel,
     "llava_onevision1_5": LlavaOnevision15QModel,
     "kolibri1_1": Kolibri1_1QModel,
@@ -608,6 +687,7 @@ MODEL_MAP = {
     "falcon": FalconQModel,
     "falcon_mamba": FalconMambaQModel,
     "baichuan": BaiChuanQModel,
+    "idefics": IdeficsQModel,
     "idefics2": Idefics2QModel,
     "idefics3": Idefics3QModel,
     "internlm": InternLMQModel,
@@ -695,7 +775,6 @@ MODEL_MAP = {
     "qwen4moe": Qwen4MoeQModel,
     "qwen4dense": Qwen4QModel,
     "dbrx": DbrxQModel,
-    "dbrx_converted": DbrxConvertedQModel,
     "deepseek_v2": DeepSeekV2QModel,
     "deepseek_v3": DeepSeekV3QModel,
     "deepseek_v32": DeepSeekV32QModel,
@@ -736,6 +815,7 @@ MODEL_MAP = {
     "openvla": OpenVLAQModel,
     "ouro": OuroQModel,
     "iquestloopcoder": IQuestLoopCoderQModel,
+    "iquest_q1": IQuestQ1QModel,
     "ovis": OvisQModel,
     "ovis2": Ovis2QModel,
     "ovis2_5": Ovis2_5QModel,
@@ -770,6 +850,7 @@ MODEL_MAP = {
     "llava_next": LlavaNextQModel,
     "llava_next_video": LlavaNextVideoQModel,
     "video_llava": VideoLlavaQModel,
+    "video_llama_3": VideoLlama3QModel,
     "vipllava": VipLlavaQModel,
     "llava_onevision": LlavaOnevisionQModel,
     "llava_qwen2": LlavaQwen2QModel,
@@ -778,6 +859,11 @@ MODEL_MAP = {
     "nemotron_labs_diffusion": NemotronLabsDiffusionQModel,
     "cohere_asr_v2": CohereAsrV2QModel,
     "paligemma": PaliGemmaQModel,
+    "pix2struct": Pix2StructQModel,
+    "donut": DonutQModel,
+    "parakeet_ctc": ParakeetCTCQModel,
+    "parakeet_rnnt": ParakeetRNNTQModel,
+    "parakeet_tdt": ParakeetTDTQModel,
     "qwen3_asr": Qwen3ASRQModel,
     "nemotron_parse": NemotronParseQModel,
     "nemotronh_nano_omni_reasoning_v3": NemotronOmniQModel,
@@ -799,6 +885,7 @@ MODEL_MAP = {
     "unlimited_ocr": UnlimitedOCRQModel,
     "unlimited-ocr": UnlimitedOCRQModel,
     "voxtral": VoxtralGPTQ,
+    "jet_nemotron": JetNemotronQModel,
 }
 
 MODEL_MAP["qwen3_5"] = Qwen3_5QModel
@@ -834,7 +921,11 @@ def _unsupported_quantization_metadata(quantization_config: dict):
 _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.GPTQ,
     METHOD.ADMMQ,
+    METHOD.QUANTEASE,
+    METHOD.SIGNROUND,
+    METHOD.VQROUND,
     METHOD.OSTQUANT,
+    METHOD.TSGO,
     METHOD.GGUF,
     METHOD.FP8,
     METHOD.BITSANDBYTES,
@@ -845,7 +936,11 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.TETRA,
     METHOD.LLVQ,
     METHOD.FITQ,
+    METHOD.CDQUANT,
+    METHOD.KRONQ,
+    METHOD.RECAST,
     METHOD.FTQ,
+    METHOD.MDBF,
     METHOD.MACAQ,
     METHOD.NF12,
     METHOD.CPTC,
@@ -928,7 +1023,7 @@ def _get_config_load_kwargs(kwargs: dict) -> dict:
     """
 
     config_kwargs = get_config_selection_kwargs(kwargs)
-    config_kwargs.update(get_hf_gguf_load_kwargs(kwargs))
+    config_kwargs.update(get_gguf_load_kwargs(kwargs))
     return config_kwargs
 
 
@@ -1046,6 +1141,12 @@ def select_model_definition(model_type: str, config) -> type:
     # supplies an explicit model definition/module tree.
     definition = MODEL_MAP_CASEFOLD.get(model_type, BaseQModel)
 
+    if model_type == "mbart":
+        return mbart_definition(getattr(config, "architectures", None), config.is_encoder_decoder)
+
+    if model_type == "marian":
+        return marian_definition(getattr(config, "architectures", None))
+
     if model_type == "whisper":
         return whisper_definition(getattr(config, "architectures", None))
 
@@ -1115,7 +1216,7 @@ def _config_prewarm_dtype(model_cfg, target: torch.device) -> Optional[torch.dty
     """Mirror the loader's own dtype resolution so the prewarm warms the dtype the model will use."""
     try:
         family = normalize_device(target)
-        return auto_dtype(config=model_cfg, device=family, quant_inference=False)
+        return auto_dtype(config=model_cfg, device=family)
     except Exception as exc:
         log.debug(f"linear prewarm dtype unresolved for {model_cfg}: {exc}")
         return None
@@ -1307,9 +1408,7 @@ class GPTQModel:
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
             trust_remote_code: bool = False,
-            allow_remote_adapter: bool = False,
-            adapter_revision: Optional[str] = None,
-            adapter_sha256: Optional[str] = None,
+            adapter: Optional[Adapter | Dict | RemoteAdapter] = None,
             fuse: bool = False,
             p2p: Optional[Union[P2PConfig, Dict]] = None,
             kernel: Optional[Union[KernelConfig, Dict]] = None,
@@ -1317,14 +1416,17 @@ class GPTQModel:
             runtime: Optional[RuntimeConfig] = None,
             state: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[TokenizerBase] = None,
-            auto_bin_to_safetensor: bool = False,
+            convert_bin: bool = False,
             engram: Optional[EngramConfig] = None,
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
-        for key in ("token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant"):
+        for key in (
+            "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant",
+            "auto_bin_to_safetensor", "allow_remote_adapter", "adapter_revision", "adapter_sha256",
+        ):
             if key in kwargs:
                 raise TypeError(f"GPTQModel.load: unexpected keyword argument `{key}`")
         if auth is not None:
@@ -1339,10 +1441,10 @@ class GPTQModel:
             )
         if type(fuse) is not bool:
             raise TypeError("Fusion enabled must be bool")
-        if type(auto_bin_to_safetensor) is not bool:
-            raise TypeError("auto_bin_to_safetensor must be bool")
-        if auto_bin_to_safetensor:
-            kwargs["auto_bin_to_safetensor"] = True
+        if type(convert_bin) is not bool:
+            raise TypeError("convert_bin must be bool")
+        if convert_bin:
+            kwargs["convert_bin"] = True
         from .loader import _reject_accelerate_placement_kwargs
 
         _reject_accelerate_placement_kwargs("GPTQModel.load", kwargs)
@@ -1448,7 +1550,8 @@ class GPTQModel:
         if tokenizer is not None:
             kwargs["tokenizer"] = tokenizer
 
-        normalize_torch_dtype_kwarg(kwargs, api_name="GPTQModel.load")
+        if "dtype" in kwargs:
+            kwargs["dtype"] = normalize_dtype(kwargs["dtype"])
         if quantize_config is None:
             from .. import resize_device_thread_pool
 
@@ -1463,8 +1566,8 @@ class GPTQModel:
                 )
             if profile != PROFILE.AUTO:
                 raise ValueError("GPTQModel.load: profile applies only to source checkpoints.")
-        elif allow_remote_adapter or adapter_revision is not None or adapter_sha256 is not None:
-            raise ValueError("Remote adapter options are only valid when loading a quantized checkpoint.")
+        elif adapter is not None:
+            raise ValueError("GPTQModel.load: adapter requires a quantized checkpoint.")
 
         definition = check_and_get_model_definition(
             src, trust_remote_code, _config=model_cfg, **config_load_kwargs,
@@ -1480,10 +1583,7 @@ class GPTQModel:
                 kernel=kernel,
                 backend=backend,
                 trust_remote_code=trust_remote_code,
-                adapter=normalize_adapter(kwargs.pop("adapter", None)),
-                allow_remote_adapter=allow_remote_adapter,
-                adapter_revision=adapter_revision,
-                adapter_sha256=adapter_sha256,
+                adapter=adapter,
                 module_tree=module_tree,
                 **kwargs,
             )
@@ -1522,19 +1622,21 @@ class GPTQModel:
         @classmethod
         def generate(
             cls,
-            # eora adapter generation needs config Lora(rank=1, path='lora.safetensors')
-            adapter: Adapter,
-            src: str, # native model
-            quantized_src: str, # gptqmodel quantized model
-            calibration: CalibrationConfig,
+            src: str | os.PathLike[str],
             *,
+            packed: str | os.PathLike[str],
+            adapter: Lora,
+            calibration: CalibrationConfig,
+            auth: Optional[str] = None,
             tokenizer: Optional[TokenizerBase] = None,
             # pass-through vars for load()
             trust_remote_code: bool = False,
             dtype: Optional[Union[str, torch.dtype]] = None,
             device: Optional[Union[str, torch.device]] = None,
         ):
-            if not adapter or not isinstance(adapter, Lora):
+            """Generate and save a LoRA correction from reference and packed checkpoints."""
+            validate_checkpoint_auth(auth)
+            if not isinstance(adapter, Lora):
                 raise ValueError(f"Adapter: expected `adapter` type to be `Lora`: actual = `{adapter}`.")
             if not isinstance(calibration, CalibrationConfig):
                 raise TypeError(
@@ -1544,38 +1646,29 @@ class GPTQModel:
 
             adapter.validate_path(local=True)
 
-            log.info("Model: Quant Model Loading...")
-            quantized_model = GPTQModel.load(
-                src=quantized_src,
-                backend=BACKEND.GPTQ_TORCH,
-                device=device,
-                trust_remote_code=trust_remote_code,
-                dtype=dtype,
-            )
-
-            qcfg = quantized_model.quantize_config
             from ..nn_modules.qlinear.torch import TorchLinear
 
-            qModules: Dict[str, TorchLinear] = find_modules(module=quantized_model.model, layers=[TorchLinear])
-            # for name, module in qModules.items():
-            #     quantized_weights[name] = module.dequantize_weight()
-            del quantized_model
+            options = {
+                "auth": auth,
+                "backend": BACKEND.GPTQ_TORCH,
+                "device": device,
+                "trust_remote_code": trust_remote_code,
+                "dtype": dtype,
+            }
+            log.info("Model: Loading packed checkpoint")
+            packed_model = GPTQModel.load(src=packed, **options)
+            qcfg = packed_model.quantize_config
+            packed_modules = find_modules(module=packed_model.model, layers=[TorchLinear])
+            del packed_model
             torch_empty_cache()
 
-            log.info("Model: Native Model Loading...")
-            model = GPTQModel.load(
-                src=src,
-                quant=qcfg,
-                backend=BACKEND.GPTQ_TORCH,
-                trust_remote_code=trust_remote_code,
-                dtype=dtype,
-                device=device,
-            )
+            log.info("Model: Loading reference checkpoint")
+            model = GPTQModel.load(src=src, quant=qcfg, **options)
 
             log.info("Model: Adapter generation started")
             model._eora_generate(
                 adapter=adapter,
-                quantized_modules=qModules,
+                quantized_modules=packed_modules,
                 calibration=calibration,
                 tokenizer=tokenizer,
             )

@@ -8,7 +8,7 @@ import pytest
 
 from gptqmodel.models.ports.biogpt import BioGptConfig
 from gptqmodel.models.ports.xlm_causal import XLMConfig
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 
 
 @pytest.fixture(params=[BioGptConfig(), XLMConfig(causal=True)], ids=["biogpt", "xlm"])
@@ -21,7 +21,7 @@ def provider(tmp_path, request):
     (tmp_path / "config.json").write_text(json.dumps({"model_type": config.model_type}), encoding="utf-8")
     (tmp_path / "vocab.json").write_text(json.dumps(vocab), encoding="utf-8")
     (tmp_path / "merges.txt").write_text("#version: 0.2\n", encoding="utf-8")
-    return load_hf_tokenizer(str(tmp_path), model_config=config)
+    return load_tokenizer(str(tmp_path), model_config=config)
 
 
 def test_moses_native_decode_preserves_markers_across_token_boundaries(provider, monkeypatch):

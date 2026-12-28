@@ -1,14 +1,9 @@
-# Adapted from huggingface/transformers v5.26.0 (Apache-2.0).
-# Copyright 2020 The HuggingFace Team. All rights reserved.
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""LXMERT tokenizer: the package BERT tokenizer under the LXMERT class name."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from .legacy_bert import BertTokenizer
-
-
-class LxmertTokenizer(BertTokenizer):
-    """LXMERT uses the BERT WordPiece tokenizer unchanged."""
+import sys
+from importlib import import_module
 
 
-__all__ = ["LxmertTokenizer"]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.legacy_lxmert")

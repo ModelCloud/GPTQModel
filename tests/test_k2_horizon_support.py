@@ -12,7 +12,7 @@ from gptqmodel.models.definitions.k2_horizon import (
     K2HorizonMoELifecycleHooks,
     K2HorizonQModel,
 )
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.utils.model import (
     find_moe_routing_modules,
     restore_moe_topk,

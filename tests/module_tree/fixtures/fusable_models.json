@@ -96,6 +96,50 @@
       "definition": "BailingMoeQModel",
       "reason": "Package-owned dense/MLA/recurrent/MoE layouts; no qualified fused executor."
     },
+    "blip": {
+      "definition": "BlipQModel",
+      "reason": "BLIP caption decoder self-attention and image-conditioned cross-attention projection fusion remain unqualified."
+    },
+    "kosmos-2": {
+      "definition": "Kosmos2QModel",
+      "reason": "Kosmos-2 decoder fusion remains unqualified for its attention-context and expanded activation normalization."
+    },
+    "kosmos-2.5": {
+      "definition": "Kosmos25QModel",
+      "reason": "Kosmos-2.5 keeps split decoder projections around its normalized expanded activations."
+    },
+    "florence2": {
+      "definition": "Florence2QModel",
+      "reason": "Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified."
+    },
+    "fast_vlm": {
+      "definition": "FastVlmQModel",
+      "reason": "FastVLM projection fusion with FastViT-conditioned context remains unqualified."
+    },
+    "pp_chart2table": {
+      "definition": "PPChart2TableQModel",
+      "reason": "PP-Chart2Table's media-conditioned projection fusion remains unqualified."
+    },
+    "pp_formulanet": {
+      "definition": "PPFormulaNetQModel",
+      "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."
+    },
+    "pp_ocrv5_mobile_rec": {
+      "definition": "PPOCRV5MobileRecQModel",
+      "reason": "PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
+    },
+    "blip-2": {
+      "definition": "Blip2QModel",
+      "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."
+    },
+    "instructblip": {
+      "definition": "InstructBlipQModel",
+      "reason": "InstructBLIP FLAN-T5 decoder fusion with instruction-conditioned image features remains unqualified."
+    },
+    "instructblipvideo": {
+      "definition": "InstructBlipVideoQModel",
+      "reason": "InstructBLIPVideo FLAN-T5 decoder fusion with frame-conditioned features remains unqualified."
+    },
     "bloom": {
       "definition": "BloomQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
@@ -103,6 +147,10 @@
     "brumby": {
       "definition": "BrumbyQModel",
       "reason": "Package-owned power-retention implementation; fusion executor and retention replay remain unqualified."
+    },
+    "canary": {
+      "definition": "CanaryQModel",
+      "reason": "Projection fusion has not been qualified for the Canary decoder with cross-attention."
     },
     "chatglm": {
       "definition": "ChatGLMQModel",
@@ -310,10 +358,6 @@
     "dbrx": {
       "definition": "DbrxQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
-    },
-    "dbrx_converted": {
-      "definition": "DbrxConvertedQModel",
-      "reason": "Fused projection execution has not been qualified for package-owned converted DBRX."
     },
     "deci": {
       "definition": "DeciLMQModel",
@@ -573,6 +617,10 @@
           "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
+    },
+    "donut": {
+      "definition": "DonutQModel",
+      "reason": "Donut keeps separate mBART decoder projections for self-attention, visual memory and the MLP. Projection fusion has not been qualified."
     },
     "dots_ocr": {
       "definition": "DotsOCRQModel",
@@ -1755,6 +1803,10 @@
         "qkv"
       ]
     },
+    "granite_speech5_ctc": {
+      "definition": "GraniteSpeech5CTCQModel",
+      "reason": "Projection fusion has not been qualified for audio subsampling and CTC self-conditioning."
+    },
     "granite_speech_plus": {
       "definition": "GraniteSpeechPlusQModel",
       "reason": "Projection fusion has not been qualified for Granite Speech Plus."
@@ -2323,6 +2375,10 @@
         "qkv"
       ]
     },
+    "lasr_ctc": {
+      "definition": "LasrCTCQModel",
+      "reason": "LASR CTC uses split rotary attention in a bidirectional acoustic encoder."
+    },
     "lfm2": {
       "definition": "LFM2QModel",
       "profiles": {
@@ -2602,6 +2658,10 @@
     "llava_next_video": {
       "definition": "LlavaNextVideoQModel",
       "reason": "Projection fusion has not been qualified for the LLaVA-NeXT-Video decoder."
+    },
+    "video_llama_3": {
+      "definition": "VideoLlama3QModel",
+      "reason": "Projection fusion has not been qualified for the VideoLLaMA3 decoder."
     },
     "video_llava": {
       "definition": "VideoLlavaQModel",
@@ -3365,6 +3425,26 @@
       "definition": "PaliGemmaQModel",
       "reason": "Image-prefix decoder. Fused projection execution has not been qualified."
     },
+    "pix2struct": {
+      "definition": "Pix2StructQModel",
+      "reason": "The text decoder keeps split projections for its unscaled T5 attention, learned relative bias, and image memory."
+    },
+    "parakeet_ctc": {
+      "definition": "ParakeetCTCQModel",
+      "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."
+    },
+    "parakeet_rnnt": {
+      "definition": "ParakeetRNNTQModel",
+      "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."
+    },
+    "parakeet_tdt": {
+      "definition": "ParakeetTDTQModel",
+      "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."
+    },
+    "fun_asr_nano": {
+      "definition": "FunAsrNanoQModel",
+      "reason": "SAN-M and adaptor use dense projections. Fused projection execution has not been qualified for the audio-conditioned Qwen3 decoder."
+    },
     "qwen3_asr": {
       "definition": "Qwen3ASRQModel",
       "reason": "Audio-conditioned language decoder. Fused projection execution has not been qualified."
@@ -3372,6 +3452,54 @@
     "moonshine": {
       "definition": "MoonshineQModel",
       "reason": "Projection fusion has not been qualified for the Moonshine cross-attention decoder."
+    },
+    "unispeech-sat": {
+      "definition": "UniSpeechSatCTCQModel",
+      "reason": "UniSpeech-SAT CTC keeps split projections in its acoustic encoder."
+    },
+    "data2vec-audio": {
+      "definition": "Data2VecAudioCTCQModel",
+      "reason": "Data2Vec Audio CTC keeps split projections in its acoustic encoder."
+    },
+    "hubert": {
+      "definition": "HubertCTCQModel",
+      "reason": "HuBERT CTC keeps split projections in its acoustic encoder."
+    },
+    "unispeech": {
+      "definition": "UniSpeechCTCQModel",
+      "reason": "UniSpeech CTC keeps split projections in its acoustic encoder."
+    },
+    "sew": {
+      "definition": "SEWCTCQModel",
+      "reason": "Projection fusion has not been qualified for SEW's pooled acoustic encoder."
+    },
+    "sew-d": {
+      "definition": "SEWDCTCQModel",
+      "reason": "SEW-D attention projects both acoustic states and relative position embeddings through shared query and key weights."
+    },
+    "wavlm": {
+      "definition": "WavLMCTCQModel",
+      "reason": "WavLM CTC keeps split projections alongside its content-dependent relative position gate."
+    },
+    "wav2vec2": {
+      "definition": "Wav2Vec2CTCQModel",
+      "reason": "Wav2Vec2 CTC keeps split projections in its acoustic encoder."
+    },
+    "wav2vec2-bert": {
+      "definition": "Wav2Vec2BertCTCQModel",
+      "reason": "Wav2Vec2-BERT CTC keeps split projections in its relative-key encoder."
+    },
+    "wav2vec2-conformer": {
+      "definition": "Wav2Vec2ConformerCTCQModel",
+      "reason": "Wav2Vec2-Conformer CTC keeps its attention and Macaron projections split."
+    },
+    "seamless_m4t": {
+      "definition": "SeamlessM4TQModel",
+      "reason": "SeamlessM4T decoder fusion remains unqualified for the speech cross-attention path."
+    },
+    "seamless_m4t_v2": {
+      "definition": "SeamlessM4Tv2QModel",
+      "reason": "SeamlessM4T v2 keeps separate decoder projections for speech cross-attention."
     },
     "speech_to_text": {
       "definition": "Speech2TextQModel",
@@ -5121,6 +5249,10 @@
       "definition": "SenseNovaLoopQModel",
       "reason": "Custom/remote looped implementation: the mHC decoder layer runs the remote forward, so QKV and gate/up fusion needs its own native-forward qualification."
     },
+    "idefics": {
+      "definition": "IdeficsQModel",
+      "reason": "IDEFICS decoder fusion with periodic image-conditioned gates remains unqualified."
+    },
     "idefics2": {
       "definition": "Idefics2QModel",
       "reason": "Projection fusion has not been qualified for the Idefics2 decoder."
@@ -5590,6 +5722,10 @@
       "definition": "JetMoeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "jet_nemotron": {
+      "definition": "JetNemotronQModel",
+      "reason": "Mixed recurrent Jet mixer and full/sliding attention branches; projection fusion executor remains unqualified."
+    },
     "jev": {
       "definition": "JevQModel",
       "reason": "Definition does not opt this model type into projection fusion."
@@ -5620,11 +5756,11 @@
     },
     "marian": {
       "definition": "MarianQModel",
-      "reason": "Definition does not opt this model type into projection fusion."
+      "reason": "Marian standalone and translation decoders retain split attention projections."
     },
     "mbart": {
       "definition": "MBartQModel",
-      "reason": "Definition does not opt this model type into projection fusion."
+      "reason": "mBART standalone and translation decoders retain split attention projections."
     },
     "megatron-bert": {
       "definition": "MegatronBertDecoderQModel",
@@ -5689,6 +5825,10 @@
     "omniasr": {
       "definition": "OmniASRQModel",
       "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "omniasr_ctc": {
+      "definition": "OmniASRCTCQModel",
+      "reason": "Projection fusion has not been qualified for OmniASR's bidirectional acoustic encoder."
     },
     "openai-gpt": {
       "definition": "OpenAIGPTQModel",
@@ -5762,9 +5902,45 @@
       "definition": "SDARQModel",
       "reason": "Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified."
     },
+    "udop": {
+      "definition": "UdopQModel",
+      "reason": "UDOP uses split T5 decoder attention projections with learned relative bias and document encoder memory."
+    },
+    "t5": {
+      "definition": "T5QModel",
+      "reason": "T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory."
+    },
+    "mt5": {
+      "definition": "MT5QModel",
+      "reason": "mT5 uses the split T5 attention projections with learned relative bias and encoder memory."
+    },
+    "umt5": {
+      "definition": "UMT5QModel",
+      "reason": "UMT5 uses split T5 attention projections with independently learned relative bias in every self-attention layer."
+    },
+    "pegasus_x": {
+      "definition": "PegasusXQModel",
+      "reason": "Pegasus-X decoder fusion with block-local encoder memory remains unqualified."
+    },
+    "led": {
+      "definition": "LEDQModel",
+      "reason": "LED decoder fusion with distinct self-attention and sparse-encoder cross-attention branches remains unqualified."
+    },
+    "longt5": {
+      "definition": "LongT5QModel",
+      "reason": "LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory."
+    },
+    "m2m_100": {
+      "definition": "M2M100QModel",
+      "reason": "M2M100 uses split decoder projections for self-attention and encoder cross-attention."
+    },
     "trocr": {
       "definition": "TrOCRQModel",
       "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "trocr_vision": {
+      "definition": "TrOCRVisionQModel",
+      "reason": "TrOCR has separate decoder-state and vision-memory projections and has no projection fusion qualification."
     },
     "vaultgemma": {
       "definition": "VaultGemmaQModel",
@@ -5817,6 +5993,10 @@
     "step_robotics": {
       "definition": "StepRoboticsQModel",
       "reason": "Step3-VL-10B multimodal decoder has not been qualified for projection fusion."
+    },
+    "iquest_q1": {
+      "definition": "IQuestQ1QModel",
+      "reason": "Package-owned hybrid full/sliding attention with learned sink, sandwich norms and dense/MoE layers; fusion executor has not been qualified."
     }
   }
 }

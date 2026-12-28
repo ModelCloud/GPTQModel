@@ -98,13 +98,22 @@
  
 --- a/qwen2_5_vl/processing_qwen2_5_vl.py
 +++ b/qwen2_5_vl/processing_qwen2_5_vl.py
-@@ -18,7 +18,8 @@
+@@ -18,10 +18,7 @@
  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  # See the License for the specific language governing permissions and
  # limitations under the License.
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
- from ...runtime import auto_docstring
- from ...runtime import deprecate_attr
- from ...runtime import VideoInput
+-from ...runtime import auto_docstring
+-from transformers.utils.deprecation import deprecate_attr
+-from ...runtime import VideoInput
++from ...runtime import MultiModalData, ProcessorMixin, VideoInput, auto_docstring
+ 
+ 
+ @auto_docstring
+@@ -145,6 +142,4 @@
+         return processed_data, video_replacements
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Qwen2_5_VLProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Qwen2_5_VLProcessor"]

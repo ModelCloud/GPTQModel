@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native Moonshine speech encoder and autoregressive text decoder."""
 
-from dataclasses import dataclass
-
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -16,7 +14,6 @@ from ..model_entry import TypedModelBase
 from ..rotary import INTERLEAVED, RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
-    BaseModelOutput,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
     EncoderDecoderCache,
@@ -29,8 +26,9 @@ from ..runtime import (
     create_bidirectional_mask,
     create_causal_mask,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
+from ..runtime.loss import seq2seq_logits_and_loss
+from ..runtime.outputs import SpeechEncoderOutput
 from .configuration import MIN_WAVEFORM_SAMPLES, SAMPLES_PER_FRAME, MoonshineConfig, MoonshineTowerConfig
 
 
@@ -146,9 +144,8 @@ class MoonshineDecoderLayer(GradientCheckpointingLayer):
         return hidden + self.mlp(self.pre_mlp_layernorm(hidden))
 
 
-@dataclass
-class MoonshineEncoderOutput(BaseModelOutput):
-    attention_mask: torch.Tensor | None = None
+class MoonshineEncoderOutput(SpeechEncoderOutput):
+    pass
 
 
 def frame_attention_mask(mask, frames):
@@ -281,6 +278,8 @@ class MoonshineForConditionalGeneration(TypedModelBase, GenerationMixin):
                 decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
         if encoder_outputs is None:
             encoder_outputs = self.model.encoder(input_values, attention_mask, **kwargs)
+        elif isinstance(encoder_outputs, (list, tuple)):
+            encoder_outputs = MoonshineEncoderOutput.from_tuple(encoder_outputs)
         memory = encoder_outputs.last_hidden_state
         keep = encoder_outputs.get("attention_mask")
         if keep is None:
@@ -291,8 +290,7 @@ class MoonshineForConditionalGeneration(TypedModelBase, GenerationMixin):
             decoder_input_ids, decoder_attention_mask, memory=memory, memory_attention_mask=keep, cache=cache,
             inputs_embeds=decoder_inputs_embeds, position_ids=decoder_position_ids, use_cache=use_cache, **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(decoder.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.lm_head, decoder.last_hidden_state, labels, logits_to_keep)
         return Seq2SeqLMOutput(
             loss=loss, logits=logits, cache=decoder.cache, decoder_hidden_states=decoder.hidden_states,
             decoder_attentions=decoder.attentions, cross_attentions=decoder.cross_attentions,

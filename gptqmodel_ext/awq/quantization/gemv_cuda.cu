@@ -71,7 +71,7 @@ Notes:
   the second dimension is rounded up to a multiple of PACK_FACTOR.
 */
 template <typename output_t>
-__global__ void gemv_kernel_g64(
+__global__ void cutlass_gemv_kernel_g64(
   const float4* _inputs, const uint32_t* weight, const uint32_t* zeros, const half* scaling_factors, output_t* _outputs, 
   const int IC, const int OC){
     const int group_size = 64;
@@ -144,7 +144,7 @@ Notes:
   the second dimension is rounded up to a multiple of PACK_FACTOR.
 */
 template <typename output_t>
-__global__ void gemv_kernel_g128(
+__global__ void cutlass_gemv_kernel_g128(
   const float4* _inputs, const uint32_t* weight, const uint32_t* zeros, const half* scaling_factors, output_t* _outputs, 
   const int IC, const int OC){
     const int group_size = 128;
@@ -231,7 +231,7 @@ static void launch_gemv_forward(
 {
     if (group_size == 64)
     {
-      gemv_kernel_g64<output_t><<<num_blocks, num_threads, 0, stream>>>(
+      cutlass_gemv_kernel_g64<output_t><<<num_blocks, num_threads, 0, stream>>>(
         // pointers
         in_feats, kernel, zeros, scaling_factors, out_feats,
         // constants
@@ -240,7 +240,7 @@ static void launch_gemv_forward(
     }
     else
     {
-      gemv_kernel_g128<output_t><<<num_blocks, num_threads, 0, stream>>>(
+      cutlass_gemv_kernel_g128<output_t><<<num_blocks, num_threads, 0, stream>>>(
         // pointers
         in_feats, kernel, zeros, scaling_factors, out_feats,
         // constants

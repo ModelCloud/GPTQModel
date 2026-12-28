@@ -84,15 +84,13 @@ def _pack(entry, pack_dtype, pack_impl):
         )
     else:
         pack_module(
-            "proj",
-            {"proj": module},
-            scales,
-            zeros,
-            g_idx,
-            {"proj": linear},
-            TorchLinear,
-            lock=None,
-            quantize_config=_quantize_config(pack_dtype, pack_impl),
+            module=module,
+            layer=linear,
+            name="proj",
+            scales=scales,
+            zeros=zeros,
+            g_idx=g_idx,
+            quant=_quantize_config(pack_dtype, pack_impl),
             device="cpu",
         )
     module.post_init()

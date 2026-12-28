@@ -184,9 +184,9 @@ def test_fp8_load_keeps_packed_weights_out_of_generic_loader(tmp_path, monkeypat
     save_file(tensors, checkpoint, metadata={"format": "pt"})
 
     seen = _capture_generic_checkpoint(monkeypatch)
-    model_utils.load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=torch.bfloat16,
         placement=Placement.single("cpu"),
         keep_in_fp32_modules=metadata_names,
@@ -223,9 +223,9 @@ def test_fp8_load_subset_handles_shards_and_key_conversion(tmp_path, monkeypatch
     index = _save_sharded(tmp_path, tensors, set(fp8_dtypes))
 
     seen = _capture_generic_checkpoint(monkeypatch)
-    model_utils.load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_weights(
         model,
-        checkpoint=str(index),
+        src=str(index),
         dtype=torch.bfloat16,
         placement=Placement.single("cpu"),
         keep_in_fp32_modules=metadata_names,
@@ -268,26 +268,29 @@ def test_fp8_load_peak_drops_and_skips_model_dtype_materialization(tmp_path):
     )
 
     old_model = _FP8LoadModel(count=count, size=size)
+    gc.collect()
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats()
+    old_baseline = torch.cuda.memory_allocated()
     _old_path_load(old_model, checkpoint, fp8_dtypes, metadata_names, "cuda:0")
-    old_peak = torch.cuda.max_memory_allocated()
+    old_peak = torch.cuda.max_memory_allocated() - old_baseline
     del old_model
     gc.collect()
     torch.cuda.empty_cache()
 
     new_model = _FP8LoadModel(count=count, size=size)
+    new_baseline = torch.cuda.memory_allocated()
     torch.cuda.reset_peak_memory_stats()
-    model_utils.load_checkpoint_in_model_then_tie_weights(
+    model_utils.load_weights(
         new_model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=torch.bfloat16,
         placement=Placement.single("cuda"),
         keep_in_fp32_modules=metadata_names,
         fp32_bf16_buffer_names=metadata_names,
         packed_fp8_buffer_dtypes=fp8_dtypes,
     )
-    new_peak = torch.cuda.max_memory_allocated()
+    new_peak = torch.cuda.max_memory_allocated() - new_baseline
 
     assert all(
         module.weight.dtype == module.fp8_dtype

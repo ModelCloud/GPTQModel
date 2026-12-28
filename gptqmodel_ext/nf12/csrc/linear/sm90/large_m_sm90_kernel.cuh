@@ -137,7 +137,7 @@ __device__ __forceinline__ uint32_t word(const uint4& v, int j) {
 
 template <int BN, int BM, int SX, WeightSource S, class Prob, int WK = 1>
 __global__ void __launch_bounds__(kThreads, 1)
-    large_m_sm90_kernel(const __grid_constant__ CUtensorMap xmap, const __grid_constant__ CUtensorMap wmap,
+    cutlass_large_m_sm90_kernel(const __grid_constant__ CUtensorMap xmap, const __grid_constant__ CUtensorMap wmap,
                         const __grid_constant__ typename Prob::Params p) {
   using C = Cfg<BN, BM, SX, S, Prob::kExtraBytes, WK>;
 #if defined(NF12_SM90_DEVICE)

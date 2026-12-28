@@ -26,7 +26,7 @@ from gptqmodel.models.ports.nemotron_omni.processing import NemotronOmniProcesso
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.port_assets import read_port_json
 
 
@@ -184,7 +184,7 @@ def test_image_cache_generation_and_safetensors_roundtrip(tmp_path, dtype, imple
     with torch.inference_mode():
         full = model(**inputs)
         assert torch.isfinite(full.logits).all()
-        continuation = model(torch.tensor([[7]]), past_key_values=full.past_key_values,
+        continuation = model(torch.tensor([[7]]), cache=full.cache,
                              attention_mask=torch.ones(1, 7, dtype=torch.long))
         joined = {**inputs, "input_ids": torch.cat((inputs["input_ids"], torch.tensor([[7]])), dim=1)}
         direct = model(**joined, use_cache=False)
@@ -303,7 +303,7 @@ def test_audio_ragged_clips_and_mixed_image_forward_cache_generation(tmp_path, d
         inputs = {**image, "input_ids": ids, "input_features": features, "input_features_mask": mask}
         full = model(**inputs)
         assert torch.isfinite(full.logits).all()
-        continuation = model(torch.tensor([[7]]), past_key_values=full.past_key_values)
+        continuation = model(torch.tensor([[7]]), cache=full.cache)
         joined = model(**{**inputs, "input_ids": torch.cat((ids, torch.tensor([[7]])), dim=1)}, use_cache=False)
         torch.testing.assert_close(continuation.logits[:, -1], joined.logits[:, -1], atol=.015, rtol=.015)
         assert model.generate(**inputs, max_new_tokens=3, eos_token_id=None).shape[1] == ids.shape[1] + 3

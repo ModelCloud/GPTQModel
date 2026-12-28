@@ -75,8 +75,11 @@ class KimiVLImageProcessor:
         )
 
     @classmethod
-    def load(cls, src, **kwargs):
+    def load(cls, src, *, auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
         from .configuration_kimi_vl import KimiVLConfig
+
+        _hub_options(auth, kwargs)
 
         root = Path(src)
         data = {}
@@ -92,7 +95,7 @@ class KimiVLImageProcessor:
                     )
         if "patch_size" not in data:
             config = KimiVLConfig.load(
-                src, **kwargs
+                src, auth=auth, **kwargs
             )
             return cls.build(config)
         return cls(

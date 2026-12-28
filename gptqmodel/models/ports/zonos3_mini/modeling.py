@@ -222,8 +222,8 @@ class Zonos3Mini(nn.Module):
         return torch.tensor([tokens], device=self.token_embedding.weight.device)
 
     @staticmethod
-    def load_tokenizer(directory):
-        return TokenizersBackend.load(directory)
+    def load_tokenizer(src):
+        return TokenizersBackend.load(src=src)
 
     @staticmethod
     def sample_frame(scores, history, temperature, top_k, top_p, repetition_penalty, generator):

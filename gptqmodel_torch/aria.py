@@ -13,6 +13,7 @@ from .llama import _MLP, _Layer, _positive_int, _StandaloneDecoder
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
 from .llava_config import llava_image_token_id
 from .mixtral import SparseExpertMLP, normalize_expert_index
+from .nn import topk_softmax
 
 
 class _AriaMLP(SparseExpertMLP):
@@ -25,8 +26,7 @@ class _AriaMLP(SparseExpertMLP):
         self.reduce_slots = config["reduce_experts_in_slot_order"]
 
     def route(self, logits):
-        selected = logits.argsort(dim=-1, descending=True, stable=True)[..., :self.top_k]
-        weights = logits.gather(-1, selected).softmax(dim=-1, dtype=torch.float32)
+        weights, selected = topk_softmax(logits, self.top_k, stable=True, dtype=torch.float32)
         return weights.to(logits.dtype), selected
 
     def forward(self, hidden):

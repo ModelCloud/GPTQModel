@@ -40,11 +40,29 @@ class _GroupedRMSNorm(nn.Module):
         return fixed_row_projection(x, normalize, CUDA_PROJECTION_TILE_ROWS)
 
 
+def calc_router_weights(router_logits, router_bias, score_func, top_k, scaling_factor, *, normalize=None):
+    """Use bias only for ranking. MoVA normalizes multi-route values, MLPs follow config."""
+    logits = router_logits.float()
+    if score_func == "sigmoid":
+        scores = logits.sigmoid()
+    elif score_func == "softmax":
+        scores = logits.softmax(dim=-1)
+    else:
+        raise ValueError(f"Unsupported router score function: {score_func}")
+    weights, selected = select_expert_scores(
+        scores, router_bias, top_k, normalize=top_k > 1 if normalize is None else normalize
+    )
+    if scaling_factor is not None:
+        weights = weights * scaling_factor
+    return weights, selected
+
+
 def _route(tokens, router, config, top_k, *, normalize):
-    logits = fixed_row_projection(tokens, partial(F.linear, weight=router.weight), CUDA_PROJECTION_TILE_ROWS).float()
-    probabilities = logits.sigmoid() if config["router_score_func"] == "sigmoid" else logits.softmax(dim=-1)
-    weights, selected = select_expert_scores(probabilities, router.bias, top_k, normalize=normalize)
-    return (weights * config["router_scaling_factor"]).to(tokens.dtype), selected
+    logits = fixed_row_projection(tokens, partial(F.linear, weight=router.weight), CUDA_PROJECTION_TILE_ROWS)
+    weights, selected = calc_router_weights(
+        logits, router.bias, config["router_score_func"], top_k, config["router_scaling_factor"], normalize=normalize
+    )
+    return weights.to(tokens.dtype), selected
 
 
 class _HorizonAttention(BoundedMathAttention, _Attention):

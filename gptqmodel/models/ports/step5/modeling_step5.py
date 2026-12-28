@@ -28,7 +28,6 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -1010,9 +1009,6 @@ class Step5Model(NativeModelBase):
 
     @capture_outputs
     @merge_with_config_defaults
-    @deprecate_kwarg(
-        "past_key_values", "5.40.0", new_name="cache", expose_in_signature=True
-    )
     def forward(
         self,
         input_ids=None,
@@ -1149,9 +1145,6 @@ class Step5ForCausalLM(NativeModelBase, GenerationMixin):
         model_kwargs["cache"] = Step5Cache(self.config)
 
     @can_return_tuple
-    @deprecate_kwarg(
-        "past_key_values", "5.40.0", new_name="cache", expose_in_signature=True
-    )
     @merge_with_config_defaults
     def forward(
         self,
@@ -1826,9 +1819,6 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
         )
 
     @can_return_tuple
-    @deprecate_kwarg(
-        "past_key_values", "5.40.0", new_name="cache", expose_in_signature=True
-    )
     @merge_with_config_defaults
     def forward(
         self,

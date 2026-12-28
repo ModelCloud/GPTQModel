@@ -336,10 +336,9 @@ def _build_lazy_turtle_from_checkpoint_tensors(
     shard_name = "model.safetensors"
     save_file(checkpoint_tensors, str(model_dir / shard_name))
     _write_checkpoint_index(model_dir, shard_name, checkpoint_tensors)
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert source is not None
     return source
@@ -434,11 +433,9 @@ def test_offload_to_disk_writes_single_dat_file(tmp_path):
     state_dict = get_state_dict_for_save(model, offload_root=str(offload_root))
     expected_files, tensor_to_filename, _ = streaming_state_dict_to_shards(
         state_dict,
-        save_dir=str(save_dir),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata={},
-        max_shard_size=None,
+        dst=str(save_dir),
+        meta={},
+        limit=None,
     )
 
     assert len(expected_files) == 1
@@ -573,11 +570,9 @@ def test_offload_save_preserves_matching_metadata(tmp_path: Path, offload_format
     save_dir.mkdir()
     expected_files, _, _ = streaming_state_dict_to_shards(
         state_dict,
-        save_dir=str(save_dir),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata={},
-        max_shard_size=None,
+        dst=str(save_dir),
+        meta={},
+        limit=None,
     )
 
     with safe_open(str(save_dir / expected_files[0]), framework="pt") as handler:
@@ -613,11 +608,9 @@ def test_alias_all_from_turtle_restores_direct_meta_tensors_with_offloaded_child
     save_dir.mkdir()
     expected_files, _, _ = streaming_state_dict_to_shards(
         state_dict,
-        save_dir=str(save_dir),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata={},
-        max_shard_size=None,
+        dst=str(save_dir),
+        meta={},
+        limit=None,
     )
 
     shard_path = save_dir / expected_files[0]
@@ -711,10 +704,9 @@ def test_lazy_turtle_materializes_recursive_submodule(tmp_path):
         persistent=True,
     )
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
 
     assert source is not None
@@ -758,10 +750,9 @@ def test_lazy_turtle_materializes_submodule_when_shell_has_extra_root_prefix(tmp
         persistent=True,
     )
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
 
     assert source is not None
@@ -802,7 +793,7 @@ def test_alias_all_from_lazy_turtle_handles_shell_root_prefix_mismatch(tmp_path)
     torch.testing.assert_close(shell_model.transformer.block.dt_scale, source_model.block.dt_scale)
 
 
-def test_lazy_turtle_hf_conversion_map_reversed_resolves_nested_language_model_prefix(tmp_path):
+def test_lazy_turtle_checkpoint_map_resolves_nested_language_model_prefix(tmp_path):
     source_model = _FlatLanguageCheckpointWrapper(vocab_size=32, width=16)
     shell_model = _NestedLanguageShellWrapper(vocab_size=32, width=16)
 
@@ -822,11 +813,10 @@ def test_lazy_turtle_hf_conversion_map_reversed_resolves_nested_language_model_p
     save_file(checkpoint_tensors, str(model_dir / shard_name))
     _write_checkpoint_index(model_dir, shard_name, checkpoint_tensors)
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
-        hf_conversion_map_reversed=(
+        checkpoint_map=(
             SimpleNamespace(source_patterns=["model.language_model"], target_patterns=["model"]),
             SimpleNamespace(source_patterns=["language_model"], target_patterns=["model"]),
         ),
@@ -1147,10 +1137,9 @@ def test_lazy_turtle_materializes_split_gate_up_from_fused_checkpoint_tensor(tmp
         requires_grad=shell_model.block.down_proj.weight.requires_grad,
     )
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1202,11 +1191,10 @@ def test_lazy_turtle_materializes_split_gate_up_when_aliases_resolve_to_fused_ch
         requires_grad=shell_model.block.down_proj.weight.requires_grad,
     )
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
-        hf_conversion_map_reversed=(
+        checkpoint_map=(
             SimpleNamespace(source_patterns=["block.gate_proj.weight"], target_patterns=["block.gate_up_proj.weight"]),
             SimpleNamespace(source_patterns=["block.up_proj.weight"], target_patterns=["block.gate_up_proj.weight"]),
         ),
@@ -1307,10 +1295,9 @@ def test_lazy_turtle_materializes_split_experts_from_fused_checkpoint_tensors(tm
             requires_grad=expert.down_proj.bias.requires_grad,
         )
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1414,10 +1401,9 @@ def test_lazy_turtle_materializes_rectangular_qwen_style_experts_from_fused_chec
             requires_grad=expert.down_proj.bias.requires_grad,
         )
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1486,10 +1472,9 @@ def test_lazy_turtle_materializes_leaf_qwen_style_expert_gate_proj_from_fused_ch
     )
     expert.bias = nn.Parameter(torch.empty_like(expert.bias, device="meta"), requires_grad=expert.bias.requires_grad)
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1596,10 +1581,9 @@ def test_lazy_turtle_materializes_rectangular_transposed_experts_from_fused_chec
             requires_grad=expert.down_proj.bias.requires_grad,
         )
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1674,10 +1658,9 @@ def test_lazy_turtle_materializes_leaf_transposed_expert_gate_proj_from_fused_ch
     )
     expert.bias = nn.Parameter(torch.empty_like(expert.bias, device="meta"), requires_grad=expert.bias.requires_grad)
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert source is not None
 
@@ -1821,10 +1804,9 @@ def test_alias_all_from_lazy_turtle_restores_direct_meta_tensors(tmp_path):
         persistent=True,
     )
 
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
 
     assert source is not None
@@ -2070,11 +2052,9 @@ def test_streaming_state_dict_pads_safetensors_header_to_8_bytes(tmp_path):
     save_dir.mkdir()
     expected_files, _, _ = streaming_state_dict_to_shards(
         state_dict,
-        save_dir=str(save_dir),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata=metadata,
-        max_shard_size=None,
+        dst=str(save_dir),
+        meta=metadata,
+        limit=None,
     )
 
     shard_path = save_dir / expected_files[0]
@@ -2104,11 +2084,9 @@ def test_streaming_state_dict_to_shards_writes_float8_tensors(tmp_path, dtype_na
     }
     expected_files, _, _ = streaming_state_dict_to_shards(
         state_dict,
-        save_dir=str(tmp_path),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata={},
-        max_shard_size=None,
+        dst=str(tmp_path),
+        meta={},
+        limit=None,
     )
     shard_path = tmp_path / expected_files[0]
     with safe_open(str(shard_path), framework="pt", device="cpu") as handler:
@@ -2131,11 +2109,9 @@ def test_streaming_state_dict_to_shards_writes_float8_e8m0_tensors(tmp_path):
     }
     expected_files, _, _ = streaming_state_dict_to_shards(
         state_dict,
-        save_dir=str(tmp_path),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata={},
-        max_shard_size=None,
+        dst=str(tmp_path),
+        meta={},
+        limit=None,
     )
     shard_path = tmp_path / expected_files[0]
     with safe_open(str(shard_path), framework="pt", device="cpu") as handler:
@@ -2157,11 +2133,9 @@ def test_streaming_state_dict_to_shards_reuses_only_authenticated_shards(tmp_pat
     }
     arguments = {
         "state_dict": state_dict,
-        "save_dir": str(tmp_path),
-        "model_base_name": "model",
-        "single_file_name": "model.safetensors",
-        "metadata": {"format": "pt"},
-        "max_shard_size": None,
+        "dst": str(tmp_path),
+        "meta": {"format": "pt"},
+        "limit": None,
     }
     expected_files, _, _ = streaming_state_dict_to_shards(**arguments)
     shard_path = tmp_path / expected_files[0]
@@ -2202,11 +2176,9 @@ def test_streaming_state_dict_to_shards_rewrites_when_source_changes(tmp_path):
                 source=tensor,
             ),
         },
-        "save_dir": str(tmp_path),
-        "model_base_name": "model",
-        "single_file_name": "model.safetensors",
-        "metadata": {"format": "pt"},
-        "max_shard_size": None,
+        "dst": str(tmp_path),
+        "meta": {"format": "pt"},
+        "limit": None,
     }
     expected_files, _, _ = streaming_state_dict_to_shards(**arguments)
     shard_path = tmp_path / expected_files[0]
@@ -2251,11 +2223,9 @@ def test_streaming_state_dict_to_shards_reuses_legacy_unhashed_offload(tmp_path,
     save_dir.mkdir()
     arguments = {
         "state_dict": state_dict,
-        "save_dir": str(save_dir),
-        "model_base_name": "model",
-        "single_file_name": "model.safetensors",
-        "metadata": {"format": "pt"},
-        "max_shard_size": None,
+        "dst": str(save_dir),
+        "meta": {"format": "pt"},
+        "limit": None,
     }
     expected_files, _, _ = streaming_state_dict_to_shards(**arguments)
 
@@ -2306,11 +2276,9 @@ def test_safetensors_reference_offload_avoids_a_second_payload(tmp_path):
     state_dict = get_state_dict_for_save(model, offload_root=str(offload_root))
     expected_files, _tensor_to_filename, _ = streaming_state_dict_to_shards(
         state_dict,
-        save_dir=str(save_dir),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata={},
-        max_shard_size=None,
+        dst=str(save_dir),
+        meta={},
+        limit=None,
     )
     with safe_open(str(save_dir / expected_files[0]), framework="pt", device="cpu") as handler:
         for name, tensor in original_state.items():
@@ -2326,11 +2294,9 @@ def test_safetensors_reference_offload_avoids_a_second_payload(tmp_path):
     with pytest.raises(IOError, match="content digest differs"):
         streaming_state_dict_to_shards(
             state_dict,
-            save_dir=str(rejected_dir),
-            model_base_name="model",
-            single_file_name="model.safetensors",
-            metadata={},
-            max_shard_size=None,
+            dst=str(rejected_dir),
+            meta={},
+            limit=None,
         )
 
 
@@ -2369,7 +2335,7 @@ def test_nested_offload_index_keeps_distinct_same_named_weights(tmp_path, offloa
     saved = tmp_path / "saved"
     saved.mkdir()
     streaming_state_dict_to_shards(
-        state_dict, str(saved), "model", "model.safetensors", {}, None
+        state_dict, str(saved), meta={}, limit=None,
     )
     with safe_open(str(saved / "model.safetensors"), framework="pt", device="cpu") as handle:
         for name, tensor in expected.items():
@@ -2428,7 +2394,7 @@ def test_reference_source_inside_export_dir_is_rejected_before_any_shard_write(t
 
     with pytest.raises(ValueError, match="inside the export directory"):
         streaming_state_dict_to_shards(
-            state_dict, str(save_dir), "model", "model.safetensors", {}, 40
+            state_dict, str(save_dir), meta={}, limit=40,
         )
 
     assert source_path.read_bytes() == source_bytes
@@ -2437,7 +2403,7 @@ def test_reference_source_inside_export_dir_is_rejected_before_any_shard_write(t
     other_dir = tmp_path / "other"
     other_dir.mkdir()
     names, _, _ = streaming_state_dict_to_shards(
-        state_dict, str(other_dir), "model", "model.safetensors", {}, 40
+        state_dict, str(other_dir), meta={}, limit=40,
     )
     assert len(names) == 2
     exported = {}
@@ -2469,7 +2435,7 @@ def test_reference_export_preflight_checks_symlink_path_and_target(tmp_path, lin
 
     with pytest.raises(ValueError, match="inside the export directory"):
         streaming_state_dict_to_shards(
-            {"weight": entry}, str(save_dir), "model", "model.safetensors", {}, None
+            {"weight": entry}, str(save_dir), meta={}, limit=None,
         )
 
     assert actual.read_bytes() == b"original source"
@@ -2506,11 +2472,9 @@ def test_safetensors_reference_offload_supports_float8(tmp_path, dtype_name):
     state_dict = get_state_dict_for_save(model, offload_root=str(tmp_path / "offload_root"))
     expected_files, _tensor_to_filename, _ = streaming_state_dict_to_shards(
         state_dict,
-        save_dir=str(save_dir),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata={},
-        max_shard_size=None,
+        dst=str(save_dir),
+        meta={},
+        limit=None,
     )
     with safe_open(str(save_dir / expected_files[0]), framework="pt", device="cpu") as handler:
         exported = handler.get_tensor("linear.weight")

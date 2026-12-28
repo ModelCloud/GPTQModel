@@ -77,8 +77,8 @@ def test_cleanroom_fixture(name, implementation):
 
     cache, chunks, offset = None, [], 0
     for count in (1, 4, 2):
-        step = model(ids[:, offset:offset + count], past_key_values=cache, use_cache=True)
-        cache, offset = step.past_key_values, offset + count
+        step = model(ids[:, offset:offset + count], cache=cache, use_cache=True)
+        cache, offset = step.cache, offset + count
         chunks.append(step.logits)
     _close(torch.cat(chunks, 1), expected("cached_chunk_logits"), **FP32)
     assert len(cache.layers) == int(expected("cache_num_slots")) == uses
@@ -95,8 +95,8 @@ def test_cleanroom_fixture(name, implementation):
     for count in (2, 2, 1):
         end = offset + count
         step = fresh(pad_ids[:, offset:end], attention_mask=pad_mask[:, :end],
-                     position_ids=pad_positions[:, offset:end], past_key_values=cache, use_cache=True)
-        cache, offset = step.past_key_values, end
+                     position_ids=pad_positions[:, offset:end], cache=cache, use_cache=True)
+        cache, offset = step.cache, end
         chunks.append(step.logits)
     _close(torch.cat(chunks, 1)[valid], expected("pad_cached_logits")[valid], **FP32)
 

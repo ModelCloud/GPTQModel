@@ -40,7 +40,6 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -275,18 +274,18 @@ class DeciLMAttention(nn.Module):
                                 bias=config.attention_bias)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
 
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
         tp = self.config.pretraining_tp
         q = project(self.q, hidden_states, tp).view(batch, length, self.num_heads, self.head_dim).transpose(1, 2)
         k = project(self.k, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         v = project(self.v, hidden_states, tp).view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
-        seen = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
+        seen = cache.get_seq_length(self.layer_idx) if cache is not None else 0
         cos, sin = rope(self.config, hidden_states, position_ids, max(seen + length, int(position_ids.max()) + 1))
         q = q * cos[:, None] + rotate_half(q) * sin[:, None]
         k = k * cos[:, None] + rotate_half(k) * sin[:, None]
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx, {"cos": cos, "sin": sin})
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx, {"cos": cos, "sin": sin})
         mask = nas_attention_mask(
             q, k, attention_mask, self.part.get("window_length"), self.part.get("num_sink_tokens"),
             self.part.get("unshifted_sink", False), self.part.get("use_prefill_window_in_sink_attention", False),
@@ -318,7 +317,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
             self.mlp = (DeciLMLinear(config, "linear_mlp") if ffn.get("replace_with_linear")
                         else DeciLMMLP(config, ffn))
 
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, **kwargs):
         attn, ffn = self.block_config["attention"], self.block_config["ffn"]
         if self.training and any(p.get("sparsify") is not None for p in (attn, ffn)):
             raise NotImplementedError("Sparse NAS checkpoints support inference, not training")
@@ -329,7 +328,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
             else:
                 value, _ = self.self_attn(
                     value, attention_mask=attention_mask, position_ids=position_ids,
-                    past_key_values=past_key_values, **kwargs,
+                    cache=cache, **kwargs,
                 )
             hidden_states = hidden_states + value
         if self.has_mlp:
@@ -360,7 +359,6 @@ class DeciLMModel(DeciLMModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
@@ -381,13 +379,13 @@ class DeciLMModel(DeciLMModelBase):
             seen = active_cache.get_seq_length() if active_cache is not None else 0
             position_ids = torch.arange(seen, seen + x.shape[1], device=x.device)[None]
         for layer in self.layers:
-            x = layer(x, attention_mask=attention_mask, position_ids=position_ids, past_key_values=working, **kwargs)
+            x = layer(x, attention_mask=attention_mask, position_ids=position_ids, cache=working, **kwargs)
         x = self.norm(x)
         if paged:
             working.publish()
         elif use_cache:
             active_cache.layers = working.layers
-        return BaseModelOutputWithPast(last_hidden_state=x, past_key_values=active_cache if use_cache else None)
+        return BaseModelOutputWithPast(last_hidden_state=x, cache=active_cache if use_cache else None)
 
 
 class DeciLMForCausalLM(DeciLMModelBase, GenerationMixin):
@@ -418,7 +416,6 @@ class DeciLMForCausalLM(DeciLMModelBase, GenerationMixin):
             model_kwargs["cache"] = DeciLMCache(self.config)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         # The decoder's transaction ends before LM projection/loss. Stage its
@@ -428,17 +425,17 @@ class DeciLMForCausalLM(DeciLMModelBase, GenerationMixin):
         working_cache = caller_cache.fork() if caller_cache is not None else cache
         outputs = self.model(
             input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=working_cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
+            cache=working_cache, inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs,
         )
         hidden_states = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
         logits = project(self.lm_head, hidden_states, self.config.pretraining_tp).float()
         loss = None
         if labels is not None:
             loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs)
-        publish = caller_cache is not None and outputs.past_key_values is not None
+        publish = caller_cache is not None and outputs.cache is not None
         if publish:
-            caller_cache.layers = outputs.past_key_values.layers
+            caller_cache.layers = outputs.cache.layers
         return CausalLMOutputWithPast(
-            loss=loss, logits=logits, past_key_values=caller_cache if publish else outputs.past_key_values,
+            loss=loss, logits=logits, cache=caller_cache if publish else outputs.cache,
             hidden_states=outputs.hidden_states, attentions=outputs.attentions,
         )

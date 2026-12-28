@@ -44,7 +44,7 @@ namespace {
 constexpr int kSharedBudget = 48 * 1024;
 
 template <int C>
-__global__ void uls_forward_kernel(const float* __restrict__ L,
+__global__ void cutlass_uls_forward_kernel(const float* __restrict__ L,
                                    const float* __restrict__ B,
                                    float* __restrict__ X, long systems, int D, int stride,
                                    int wave, int wps, int spb) {
@@ -94,7 +94,7 @@ __global__ void uls_forward_kernel(const float* __restrict__ L,
 }
 
 template <int C>
-__global__ void uls_backsolve_kernel(const float* __restrict__ L,
+__global__ void cutlass_uls_backsolve_kernel(const float* __restrict__ L,
                                      const float* __restrict__ G,
                                      float* __restrict__ GB, long systems, int D, int stride,
                                      int wave, int wps, int spb) {
@@ -145,7 +145,7 @@ __global__ void uls_backsolve_kernel(const float* __restrict__ L,
 // dL = -strict_lower(dB @ X^T). 8x8 threads always cover the C x C output, so
 // each thread owns a (C / 8) x (C / 8) register tile and reads shared as float4.
 template <int C, int TS>
-__global__ void uls_dl_kernel(const float* __restrict__ GB,
+__global__ void cutlass_uls_dl_kernel(const float* __restrict__ GB,
                               const float* __restrict__ X,
                               float* __restrict__ GL, long systems, int D, int spb) {
   extern __shared__ float smem[];
@@ -270,7 +270,7 @@ torch::Tensor uls_forward(torch::Tensor system, torch::Tensor rhs) {
   auto stream = at::cuda::getCurrentCUDAStream();
 
 #define ULS_FORWARD(CC)                                                                              \
-  uls_forward_kernel<CC><<<grid, l.threads, l.shared, stream>>>(                                     \
+  cutlass_uls_forward_kernel<CC><<<grid, l.threads, l.shared, stream>>>(                                     \
       system.data_ptr<float>(), rhs_ptr, out_ptr, systems, cols, width, l.wave, l.wps, l.spb)
   for (int offset = 0; offset < width; offset += l.tile) {
     const int cols = std::min(l.tile, width - offset);
@@ -304,7 +304,7 @@ torch::Tensor uls_backsolve(torch::Tensor system, torch::Tensor grad) {
   auto stream = at::cuda::getCurrentCUDAStream();
 
 #define ULS_BACKSOLVE(CC)                                                                            \
-  uls_backsolve_kernel<CC><<<grid, l.threads, l.shared, stream>>>(                                   \
+  cutlass_uls_backsolve_kernel<CC><<<grid, l.threads, l.shared, stream>>>(                                   \
       system.data_ptr<float>(), grad_ptr, out_ptr, systems, cols, width, l.wave, l.wps, l.spb)
   for (int offset = 0; offset < width; offset += l.tile) {
     const int cols = std::min(l.tile, width - offset);
@@ -341,7 +341,7 @@ torch::Tensor uls_dl(torch::Tensor backsolved, torch::Tensor solution, torch::Te
   auto stream = at::cuda::getCurrentCUDAStream();
 
 #define ULS_DL(CC)                                                                                   \
-  uls_dl_kernel<CC, CC / 8><<<grid, 64 * spb, shared, stream>>>(                                     \
+  cutlass_uls_dl_kernel<CC, CC / 8><<<grid, 64 * spb, shared, stream>>>(                                     \
       backsolved.data_ptr<float>(), solution.data_ptr<float>(), out.data_ptr<float>(), systems,       \
       width, spb)
   if (chunk == 16) {
@@ -396,7 +396,7 @@ __device__ __noinline__ void uls_triangular_exceptional_sweep(
 }
 
 template <typename T, int C>
-__global__ void uls_triangular_kernel(const T* __restrict__ A,
+__global__ void cutlass_uls_triangular_kernel(const T* __restrict__ A,
                                       const T* __restrict__ B,
                                       T* __restrict__ X, int n, int stride,
                                       int wave, int wps, int upper, int unit_diagonal) {
@@ -532,8 +532,8 @@ torch::Tensor uls_triangular(torch::Tensor system, torch::Tensor rhs, bool upper
 
 #define ULS_TRI(SCALAR, CAP)                                                                       \
   do {                                                                                             \
-    set_dynamic_shared(uls_triangular_kernel<SCALAR, CAP>, plan.shared);                            \
-    uls_triangular_kernel<SCALAR, CAP><<<grid, plan.threads, plan.shared, stream>>>(                \
+    set_dynamic_shared(cutlass_uls_triangular_kernel<SCALAR, CAP>, plan.shared);                            \
+    cutlass_uls_triangular_kernel<SCALAR, CAP><<<grid, plan.threads, plan.shared, stream>>>(                \
         system.data_ptr<SCALAR>(), rhs.data_ptr<SCALAR>(), out.data_ptr<SCALAR>(), n, stride,        \
         wave, plan.wps, up, unit);                                                                 \
   } while (0)

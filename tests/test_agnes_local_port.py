@@ -9,7 +9,6 @@ import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.agnes import AgnesQModel
@@ -24,6 +23,7 @@ from gptqmodel.models.ports.agnes.modeling_agnes import (
 )
 from gptqmodel.models.ports.agnes.processing_agnes import AgnesProcessor
 from gptqmodel.models.ports.agnes.video_processing_agnes import AgnesVideoProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 
 
 def tiny_config(parallel=12, layer_types=None, bias=False):
@@ -84,8 +84,9 @@ def tiny_processor():
     vocab.update({token: i for i, token in enumerate(special, 60)})
     backend = Tokenizer(WordLevel(vocab, unk_token="token_0"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="token_0",
-                                       pad_token="token_0", additional_special_tokens=special)
+    tokenizer = TokenizersBackend(
+        tokenizer_object=backend, unk_token="token_0", pad_token="token_0", additional_special_tokens=special,
+    )
     common = {"patch_size": 2, "temporal_patch_size": 1, "merge_size": 2,
                   "size": {"shortest_edge": 16, "longest_edge": 64}}
     return AgnesProcessor(AgnesImageProcessor(**common), tokenizer,
@@ -279,19 +280,19 @@ def test_forward_cache_continuation_and_generation(parallel, bias):
     mask = ids.ne(0).long()
     full = model(ids, attention_mask=mask, use_cache=False).logits
     prefill = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-    cache = prefill.past_key_values
+    cache = prefill.cache
     assert isinstance(cache, AgnesDynamicCache)
     assert cache.get_seq_length() == 3
     assert cache.has_previous_state(0)
     assert cache.layers[0].recurrent_states[0].abs().sum() > 0
-    resumed = model(ids[:, 3:4], attention_mask=mask[:, :4], past_key_values=cache, use_cache=True)
+    resumed = model(ids[:, 3:4], attention_mask=mask[:, :4], cache=cache, use_cache=True)
     torch.testing.assert_close(resumed.logits, full[:, 3:4], rtol=2e-5, atol=2e-6)
-    resumed = model(ids[:, 4:], attention_mask=mask, past_key_values=cache, use_cache=True)
+    resumed = model(ids[:, 4:], attention_mask=mask, cache=cache, use_cache=True)
     torch.testing.assert_close(resumed.logits, full[:, 4:], rtol=2e-5, atol=2e-6)
     assert cache.get_seq_length() == ids.shape[1]
     # Multi-token continuation takes the convolution/chunk route, not single-step decode.
-    cache = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True).past_key_values
-    chunk = model(ids[:, 3:], attention_mask=mask, past_key_values=cache, use_cache=True)
+    cache = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True).cache
+    chunk = model(ids[:, 3:], attention_mask=mask, cache=cache, use_cache=True)
     torch.testing.assert_close(chunk.logits, full[:, 3:], rtol=2e-5, atol=2e-6)
     generated = model.generate(ids[:1, :3], max_new_tokens=3, do_sample=False)
     uncached = model.generate(ids[:1, :3], max_new_tokens=3, do_sample=False, use_cache=False)
@@ -310,8 +311,8 @@ def test_cached_chunk_padding_is_masked_in_recurrent_layers(layout):
     ids = torch.tensor([[1, 3, 5, 7, 9, 11], [2, 4, 6, 13, 8, 10]])
     mask = torch.tensor([[1, 1, 1, 1, 1, 1], [1, 1, 1, 0, 1, 1]])
     full = model(ids, attention_mask=mask, use_cache=False).logits
-    cache = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True).past_key_values
-    chunk = model(ids[:, 3:], attention_mask=mask, past_key_values=cache, use_cache=True).logits
+    cache = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True).cache
+    chunk = model(ids[:, 3:], attention_mask=mask, cache=cache, use_cache=True).logits
     keep = mask[:, 3:].bool()
     torch.testing.assert_close(chunk[keep], full[:, 3:][keep], rtol=2e-5, atol=2e-6)
 
@@ -339,14 +340,14 @@ def test_cache_batch_expansion_selection_and_crop_rejection():
     model = AgnesForConditionalGeneration(tiny_config()).eval()
     ids = torch.tensor([[1, 3, 5], [2, 4, 6]])
     output = model(ids, use_cache=True)
-    cache = output.past_key_values
+    cache = output.cache
     cache.rope_deltas = torch.zeros(2, 1, dtype=torch.long)
     cache.batch_repeat_interleave(2)
     assert cache.layers[0].conv_states[0].shape[0] == 4
     assert cache.rope_deltas.shape[0] == 4
     cache.batch_select_indices(torch.tensor([3, 0]))
     next_ids = torch.tensor([[7], [8]])
-    actual = model(next_ids, past_key_values=cache, use_cache=True).logits
+    actual = model(next_ids, cache=cache, use_cache=True).logits
     expected = model(torch.cat((ids.flip(0), next_ids), dim=1), use_cache=False).logits[:, -1:]
     torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-6)
     length = cache.get_seq_length()
@@ -379,7 +380,7 @@ def test_multimodal_features_positions_generation_and_retry(kind):
     cached = model(ids, attention_mask=mask, **kwargs, use_cache=True)
     next_ids = torch.tensor([[7]])
     continuation = model(next_ids, attention_mask=torch.ones(1, 6),
-                         past_key_values=cached.past_key_values, use_cache=True)
+                         cache=cached.cache, use_cache=True)
     combined = torch.cat((ids, next_ids), dim=1)
     full = model(combined, attention_mask=torch.ones_like(combined),
                  **{**kwargs, "mm_token_type_ids": torch.cat((mm_types, torch.zeros(1, 1, dtype=torch.long)), dim=1)},
@@ -406,8 +407,8 @@ def test_homogeneous_plans_and_single_sample_left_padding(layer_types):
     baseline = model(ids[:, 2:], use_cache=False).logits
     torch.testing.assert_close(padded, baseline, rtol=2e-5, atol=2e-6)
     full = model(ids, attention_mask=mask, use_cache=False).logits
-    cache = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True).past_key_values
-    output = model(ids[:, 3:], attention_mask=mask, past_key_values=cache, use_cache=True)
+    cache = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True).cache
+    output = model(ids[:, 3:], attention_mask=mask, cache=cache, use_cache=True)
     torch.testing.assert_close(output.logits, full[:, 3:], rtol=2e-5, atol=2e-6)
     assert cache.get_seq_length() == 5
     # The cache derives its length from layer state / stored padding mask, not a counter.
@@ -431,14 +432,14 @@ def test_partial_cache_failure_requires_reset_before_retry():
 
     hook = model.model.language_model.layers[1].register_forward_pre_hook(fail)
     with pytest.raises(RuntimeError, match="injected later-layer"):
-        model(ids, past_key_values=cache, use_cache=True)
+        model(ids, cache=cache, use_cache=True)
     hook.remove()
     assert cache.has_previous_state(0)  # first layer mutated before failure
     with pytest.raises(ValueError, match="incomplete forward.*reset"):
-        model(ids, past_key_values=cache, use_cache=True)
+        model(ids, cache=cache, use_cache=True)
     cache.reset()
     assert not cache.has_previous_state(0)
-    retried = model(ids, past_key_values=cache, use_cache=True)
+    retried = model(ids, cache=cache, use_cache=True)
     torch.testing.assert_close(retried.logits, reference)
     with pytest.raises(ValueError, match="only.*dynamic"):
         model.generate(ids, max_new_tokens=1, cache_implementation="static")
@@ -452,14 +453,14 @@ def test_multimodal_rope_offsets_belong_to_each_request_cache():
     mm = torch.tensor([[0, 0, 1, 1, 1, 1, 0, 0]])
     pixels = torch.randn(16, 12)
     image_kwargs = {"pixel_values": pixels, "image_grid_thw": torch.tensor([[1, 4, 4]]), "mm_token_type_ids": mm}
-    cache = model(image_ids, **image_kwargs, use_cache=True).past_key_values
+    cache = model(image_ids, **image_kwargs, use_cache=True).cache
     assert cache.rope_deltas.item() == -2
     # Interleave an unrelated request on the same model with a different offset.
     other = model(torch.tensor([[1, 62, 60, 63]]), pixel_values=pixels[:4],
                   image_grid_thw=torch.tensor([[1, 2, 2]]),
                   mm_token_type_ids=torch.tensor([[0, 0, 1, 0]]), use_cache=True)
-    assert other.past_key_values.rope_deltas.item() == 0
-    output = model(torch.tensor([[7]]), past_key_values=cache, use_cache=True).logits
+    assert other.cache.rope_deltas.item() == 0
+    output = model(torch.tensor([[7]]), cache=cache, use_cache=True).logits
     full = model(torch.cat((image_ids, torch.tensor([[7]])), dim=1),
                  **{**image_kwargs, "mm_token_type_ids": torch.cat((mm, torch.zeros(1, 1, dtype=torch.long)), dim=1)},
                  use_cache=False).logits[:, -1:]
@@ -493,10 +494,10 @@ def test_short_prefill_and_kernel_boundaries(head, layout, length, kernel, dtype
     cached = model(ids, attention_mask=mask, use_cache=True)
     torch.testing.assert_close(cached.logits, model(ids, attention_mask=mask, use_cache=False).logits)
     # Single-token update followed by a multi-token convolution continuation.
-    cache = cached.past_key_values
+    cache = cached.cache
     for chunk in (torch.tensor([[7]]), torch.tensor([[9, 11]])):
         ids = torch.cat((ids, chunk), dim=1)
-        actual = model(chunk, attention_mask=torch.ones_like(ids), past_key_values=cache, use_cache=True).logits
+        actual = model(chunk, attention_mask=torch.ones_like(ids), cache=cache, use_cache=True).logits
         expected = model(ids, attention_mask=torch.ones_like(ids), use_cache=False).logits[:, -chunk.shape[1]:]
         tolerance = {"rtol": 2e-5, "atol": 2e-6} if dtype == torch.float32 else {"rtol": 0.03, "atol": 0.002}
         torch.testing.assert_close(actual, expected, **tolerance)
@@ -522,7 +523,7 @@ def test_public_head_or_loss_failure_invalidates_cache(head, stage, continuation
              else AgnesForConditionalGeneration(config)).eval()
     prefix = torch.tensor([[1, 3, 5]])
     ids = torch.tensor([[7]]) if continuation else prefix
-    cache = model(prefix, use_cache=True).past_key_values if continuation else AgnesDynamicCache(config.text_config)
+    cache = model(prefix, use_cache=True).cache if continuation else AgnesDynamicCache(config.text_config)
     in_progress = []
 
     def fail(*args, **kwargs):
@@ -539,18 +540,18 @@ def test_public_head_or_loss_failure_invalidates_cache(head, stage, continuation
             patch.setitem(LOSS_MAPPING, model.loss_type or "ForCausalLM", fail)
         try:
             with pytest.raises(RuntimeError, match="injected public-head failure"):
-                model(ids, past_key_values=cache, use_cache=True, labels=ids if stage == "loss" else None)
+                model(ids, cache=cache, use_cache=True, labels=ids if stage == "loss" else None)
         finally:
             if hook is not None:
                 hook.remove()
     assert in_progress == [True], "cache must remain incomplete until the public head/loss succeeds"
     assert cache._in_forward
     with pytest.raises(ValueError, match="incomplete forward.*reset"):
-        model(ids, past_key_values=cache, use_cache=True)
+        model(ids, cache=cache, use_cache=True)
     cache.reset()
     assert cache.get_seq_length() == 0 and cache.rope_deltas is None
     full_ids = torch.cat((prefix, ids), dim=1) if continuation else ids
-    retried = model(full_ids, labels=full_ids, past_key_values=cache, use_cache=True)
+    retried = model(full_ids, labels=full_ids, cache=cache, use_cache=True)
     expected = model(full_ids, labels=full_ids, use_cache=False)
     torch.testing.assert_close(retried.logits, expected.logits)
     torch.testing.assert_close(retried.loss, expected.loss)
@@ -601,9 +602,9 @@ def test_appended_media_updates_positions_and_continues_text(kind, prefix_kind, 
     mask = all_ids.ne(0).long() if mask_mode != "none" else None
     prefix_mask = mask[:, :first.shape[1]] if mask is not None else None
     current_mask = mask if mask_mode == "full" else torch.ones_like(later) if mask is not None else None
-    cache = model(first, attention_mask=prefix_mask, **old, use_cache=True).past_key_values
+    cache = model(first, attention_mask=prefix_mask, **old, use_cache=True).cache
     positions, delta = model.model.compute_3d_position_ids(
-        later, model.get_input_embeddings()(later), attention_mask=current_mask, past_key_values=cache,
+        later, model.get_input_embeddings()(later), attention_mask=current_mask, cache=cache,
         **{key: value for key, value in new.items() if not key.startswith("pixel_values")},
     )
     full_positions, full_delta = model.model.get_rope_index(all_ids, attention_mask=mask,
@@ -612,14 +613,14 @@ def test_appended_media_updates_positions_and_continues_text(kind, prefix_kind, 
     torch.testing.assert_close(delta, full_delta)
     assert full_delta.item() == -(5 if kind == "image" else 7) - (2 if prefix_kind == "media" else 0)
     extra = {"position_ids": full_positions[:, :, -later.shape[1]:]} if explicit_positions else {}
-    actual = model(later, attention_mask=current_mask, **new, **extra, past_key_values=cache, use_cache=True)
+    actual = model(later, attention_mask=current_mask, **new, **extra, cache=cache, use_cache=True)
     expected = model(all_ids, attention_mask=mask, **all_media, use_cache=False)
     torch.testing.assert_close(actual.logits, expected.logits[:, -later.shape[1]:], rtol=2e-5, atol=2e-6)
     torch.testing.assert_close(cache.rope_deltas, full_delta)
     text = torch.tensor([[7, 9]])
     complete = torch.cat((all_ids, text), dim=1)
     final_mask = complete.ne(0).long() if mask_mode == "full" else torch.ones_like(text) if mask is not None else None
-    actual = model(text, attention_mask=final_mask, past_key_values=cache, use_cache=True).logits
+    actual = model(text, attention_mask=final_mask, cache=cache, use_cache=True).logits
     all_media["mm_token_type_ids"] = torch.cat((all_media["mm_token_type_ids"], torch.zeros_like(text)), dim=1)
     expected = model(complete, attention_mask=complete.ne(0).long() if mask is not None else None,
                      **all_media, use_cache=False).logits[:, -2:]
@@ -668,7 +669,7 @@ def test_appended_media_padding_history_follows_beam_selection_and_reset():
     old_grids = torch.tensor([[1, 4, 4], [1, 2, 2]])
     mask = first.ne(0).long()
     cache = model(first, pixel_values=torch.cat(old_pixels), image_grid_thw=old_grids,
-                  mm_token_type_ids=types, attention_mask=mask, use_cache=True).past_key_values
+                  mm_token_type_ids=types, attention_mask=mask, use_cache=True).cache
     mask.zero_()  # cache owns the mask snapshot, not a caller-mutable alias
     cache.batch_repeat_interleave(2)
     cache.batch_select_indices(torch.tensor([3, 0, 1]))
@@ -677,7 +678,7 @@ def test_appended_media_padding_history_follows_beam_selection_and_reset():
     later = torch.tensor([[1, 62, 60, 60, 60, 60, 63, 5]]).repeat(3, 1)
     pixels = torch.randn(3, 16, 12)
     actual = model(later, pixel_values=pixels.flatten(0, 1), image_grid_thw=torch.tensor([[1, 4, 4]]).repeat(3, 1),
-                   mm_token_type_ids=later.eq(60).long(), past_key_values=cache, use_cache=True).logits
+                   mm_token_type_ids=later.eq(60).long(), cache=cache, use_cache=True).logits
     full = torch.cat((first, later), dim=1)
     full_pixels = torch.cat([part for i, index in enumerate(selected.tolist()) for part in (old_pixels[index], pixels[i])])
     full_grids = torch.cat([torch.stack((old_grids[index], torch.tensor([1, 4, 4]))) for index in selected.tolist()])
@@ -689,7 +690,7 @@ def test_appended_media_padding_history_follows_beam_selection_and_reset():
     assert cache.rope_deltas.tolist() == [[-2], [-4], [-4]]
     cache.reset()
     assert cache.attention_mask is None and cache.get_seq_length() == 0
-    replay = model(full, **kwargs, past_key_values=cache, use_cache=True)
+    replay = model(full, **kwargs, cache=cache, use_cache=True)
     torch.testing.assert_close(replay.logits, expected)
 
 
@@ -704,7 +705,7 @@ def test_generate_appended_media_from_existing_cache(kind):
     later, new = media_chunk(spec)
     ids = torch.cat((first, later), dim=1)
     mm = torch.cat((old["mm_token_type_ids"], new["mm_token_type_ids"]), dim=1)
-    cache = model(first, **old, use_cache=True).past_key_values
+    cache = model(first, **old, use_cache=True).cache
     full_kwargs = {key: torch.cat([data[key] for data in (old, new) if key in data])
                    for key in old.keys() | new.keys() if key != "mm_token_type_ids"}
     kwargs = {"attention_mask": torch.ones_like(ids), "mm_token_type_ids": mm,
@@ -712,7 +713,7 @@ def test_generate_appended_media_from_existing_cache(kind):
               "return_dict_in_generate": True, "output_logits": True}
     # Full input IDs plus a prefix cache, but only the new media's pixels/grids.
     actual = model.generate(ids, **{key: value for key, value in new.items() if key != "mm_token_type_ids"},
-                            **kwargs, past_key_values=cache)
+                            **kwargs, cache=cache)
     expected = model.generate(ids, **full_kwargs, **kwargs, use_cache=False)
     assert torch.equal(actual.sequences, expected.sequences)
     for actual_logits, expected_logits in zip(actual.logits, expected.logits):

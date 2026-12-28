@@ -288,8 +288,6 @@ class GatedDeltaNet(nn.Module):
 
     def forward(self, hidden_states, cache=None, attention_mask=None, *, cache_index=None, **kwargs):
         geometry = self.delta_net
-        if cache is None:
-            cache = kwargs.pop("cache_params", None)
         index = self.layer_idx if cache_index is None else cache_index
         batch, length = hidden_states.shape[:2]
         quant = self._quantized_history(cache, attention_mask, kwargs)

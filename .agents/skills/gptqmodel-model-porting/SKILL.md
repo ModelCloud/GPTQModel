@@ -169,6 +169,10 @@ forward-path hits that discover model geometry or select a module.
    model_class=..., processor_class=..., tokenizer_class=...)`; set
    `config_architectures` only for released configs that omit `model_type`.
 4. **Prove it.**
+   - **Nested assets.** Exercise the definition's own loader with a
+     non-default subfolder and the [nested checkpoint fixtures](../gptqmodel-regression-test-design/references/model-ports.md#nested-checkpoint-assets).
+     Compare the selected asset with a direct load. Include any auxiliary
+     files the port reads after the base model returns.
    - **Native-family oracle:** on a tiny random config, the port's logits,
      generated tokens (cached generation vs no-cache full forward), and
      state_dict keys and shapes match the pinned reference class after

@@ -9,11 +9,11 @@ import torch
 from ...quantization.config import METHOD, QuantizeConfig
 from ...reshard import ShardConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
-from ...utils.hf import (
+from ...utils.loading import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     get_config_selection_kwargs,
-    load_hf_tokenizer,
-    normalize_torch_dtype_kwarg,
+    load_tokenizer,
+    normalize_dtype,
 )
 from ...utils.model import MODALITY
 from ..base import BaseQModel
@@ -106,9 +106,7 @@ class Ernie5_5QModel(BaseQModel):
         _reject_accelerate_placement_kwargs("Ernie5_5QModel._load_quantized", kwargs)
         device = resolve_accel_device(device)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
-        if adapter is not None or any(kwargs.pop(name, None) for name in (
-            "allow_remote_adapter", "adapter_revision", "adapter_sha256",
-        )):
+        if adapter is not None:
             raise ValueError("ERNIE 5.5 Flash does not support adapters")
         if fuse:
             raise ValueError("ERNIE 5.5 Flash has no fused executor")
@@ -125,8 +123,7 @@ class Ernie5_5QModel(BaseQModel):
         src = fspath(src)
         tokenizer_trust = kwargs.pop("tokenizer_trust_remote_code", trust_remote_code)
         kwargs.pop("code_revision", None)
-        normalize_torch_dtype_kwarg(kwargs, api_name="Ernie5_5QModel._load_quantized")
-        dtype = kwargs.pop("dtype", "auto")
+        dtype = normalize_dtype(kwargs.pop("dtype", "auto"))
         explicit_tokenizer = kwargs.pop("tokenizer", None)
         selection = get_config_selection_kwargs(kwargs)
         unsupported = set(kwargs) - selection.keys()
@@ -139,11 +136,11 @@ class Ernie5_5QModel(BaseQModel):
             backend=backend, loader=cls.loader, kernel=kernel,
         )
         if explicit_tokenizer is not None:
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 explicit_tokenizer, model_config=model.config, trust_remote_code=tokenizer_trust,
             )
         else:
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 src, model_config=model.config, trust_remote_code=tokenizer_trust, **selection,
             )
         quantized = bool(model.config.gptqmodel_ernie_projections)

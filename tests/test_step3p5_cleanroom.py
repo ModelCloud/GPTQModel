@@ -636,7 +636,7 @@ def test_fixture_replay(tmp_path, case, layout):
     for count, total in ((3, 3), (3, 6), (1, 7)):
         step = model(
             input_ids=ids[:, offset : offset + count],
-            past_key_values=cache,
+            cache=cache,
             use_cache=True,
         )
         cache = step.cache
@@ -915,7 +915,7 @@ def test_positions_prepared_masks_and_static_cache(tmp_path):
 
 
 @torch.inference_mode()
-def test_outputs_labels_logits_to_keep_and_cache_aliases(tmp_path):
+def test_outputs_labels_logits_to_keep_and_cache(tmp_path):
     model = _load(_write_checkpoint(tmp_path / "model", "hybrid"))
     ids = load_file(str(ROOT / "hybrid.inputs.safetensors"))["ids"]
     full = model(input_ids=ids, use_cache=False)
@@ -984,7 +984,6 @@ def test_outputs_labels_logits_to_keep_and_cache_aliases(tmp_path):
 
     default = model(input_ids=ids)
     assert isinstance(default.cache, DynamicCache)
-    assert default.past_key_values is default.cache
     tuple_out = model(input_ids=ids, return_dict=False)
     assert isinstance(tuple_out, tuple)
     assert torch.equal(tuple_out[0], default.logits)
@@ -995,9 +994,6 @@ def test_outputs_labels_logits_to_keep_and_cache_aliases(tmp_path):
     assert explicit.cache is empty
     assert len(empty.layers) == model.config.num_hidden_layers
     assert torch.equal(explicit.logits, default.logits)
-    alias = model(input_ids=ids, past_key_values=DynamicCache(config=model.config))
-    assert isinstance(alias.cache, DynamicCache)
-    assert torch.equal(alias.logits, default.logits)
 
 
 @torch.inference_mode()

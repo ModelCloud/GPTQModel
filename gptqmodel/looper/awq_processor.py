@@ -950,7 +950,7 @@ def _rotary_sequence_length(position_ids, seq_len: Optional[int]) -> Optional[in
 def _forward_accepts_var_kwargs(module: nn.Module) -> bool:
     """Whether ``module.forward`` collects unknown keywords into ``**kwargs``.
 
-    A forward declared as ``(hidden_states, past_key_value=None, **kwargs)``
+    A forward declared as ``(hidden_states, cache=None, **kwargs)``
     reads its real inputs out of the catch-all: Hymba's ``HymbaBlock`` takes
     ``attention_mask``, ``position_ids``, ``kv_last_layer`` and ``use_swa``
     that way (#4891). Every name-based signature filter therefore has to treat
@@ -7344,8 +7344,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if pack_wq is not None:
             assert pack_wq.device == CPU
         resolved_cfg = get_resolved_module_config(module)
-        layers = {module.full_name: self.gptq_model.model.get_submodule(module.full_name)}
-        packed_source = layers[module.full_name]
+        packed_source = self.gptq_model.model.get_submodule(module.full_name)
         # Resolve against the real module geometry so a kernel that cannot pack
         # this width falls back here instead of raising inside
         # `create_quant_module` after every layer was calibrated (#4567).
@@ -7397,11 +7396,8 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 "quant config but still reached packing."
             )
         # pack module
-        qModules = (
-            {module.full_name: qmodule}
-            if isinstance(qmodule, quant_linear_cls)
-            else {}
-        )
+        if not isinstance(qmodule, quant_linear_cls):
+            raise TypeError(f"Unexpected packing kernel for `{module.full_name}`: {type(qmodule).__name__}")
         pack_start = time.perf_counter() if timer is not None else None
         with log_time_block(
                 "pack",
@@ -7421,15 +7417,13 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                     packed_source.weight.data = pack_wq
                     del pack_wq
                 packer_label = pack_module(
+                    module=qmodule,
+                    layer=packed_source,
                     name=module.full_name,
-                    qModules=qModules,
-                    q_scales=q_scales,
-                    q_zeros=q_zeros,
-                    q_g_idx=None,
-                    layers=layers,
-                    quant_linear_cls=quant_linear_cls,
-                    lock=self.lock,
-                    quantize_config=self.qcfg,
+                    scales=q_scales,
+                    zeros=q_zeros,
+                    g_idx=None,
+                    quant=self.qcfg,
                     device=module.state.get("quant_device"),
                 )
         if timer is not None and pack_start is not None:

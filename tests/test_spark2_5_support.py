@@ -74,9 +74,9 @@ def test_spark2_5_current_native_masks_and_hybrid_cache_repeated_load(tmp_path, 
         with torch.inference_mode():
             expected = loaded(tokens, use_cache=False).logits
             prefix = loaded(tokens[:, :2])
-            continuation = loaded(tokens[:, 2:], past_key_values=prefix.past_key_values)
+            continuation = loaded(tokens[:, 2:], cache=prefix.cache)
         torch.testing.assert_close(continuation.logits, expected[:, 2:], atol=1e-6, rtol=1e-5)
-        assert continuation.past_key_values.get_seq_length() == tokens.shape[1]
+        assert continuation.cache.get_seq_length() == tokens.shape[1]
 
 
 def test_spark2_5_dense_gate_uses_real_weight_without_remote_hook():

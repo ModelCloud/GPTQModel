@@ -90,17 +90,18 @@ class _HybridMoE(torch.nn.Module):
         self.embed = torch.nn.Embedding(VOCAB, HIDDEN)
         self.head = torch.nn.Linear(HIDDEN, VOCAB, bias=False)
 
-    def forward(self, input_ids, use_cache=False, past_key_values=None):
+    def forward(self, input_ids, use_cache=False, cache=None):
         rows, length = input_ids.shape
         hidden = self.embed(input_ids)
         self.router(hidden.reshape(rows * length, HIDDEN))
-        cache = past_key_values if past_key_values is not None else _hybrid_cache(rows)
+        if cache is None:
+            cache = _hybrid_cache(rows)
         return type(
             "Output",
             (),
             {
                 "logits": self.head(hidden),
-                "past_key_values": cache,
+                "cache": cache,
             },
         )()
 
@@ -196,17 +197,17 @@ class _DegradingCache:
 
 def _make_degrading_model():
     class _Model(_HybridMoE):
-        def forward(self, input_ids, use_cache=False, past_key_values=None):
+        def forward(self, input_ids, use_cache=False, cache=None):
             rows, length = input_ids.shape
             hidden = self.embed(input_ids)
             self.router(hidden.reshape(rows * length, HIDDEN))
-            if past_key_values is None:
+            if cache is None:
                 cache = _hybrid_cache(rows)
             else:
                 # Support is gone, so the next beam step must not silently
                 # continue with a context-free forward.
                 cache = _DegradingCache(rows)
-            return type("Output", (), {"logits": self.head(hidden), "past_key_values": cache})()
+            return type("Output", (), {"logits": self.head(hidden), "cache": cache})()
 
     return _Model()
 

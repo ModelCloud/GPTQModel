@@ -107,10 +107,9 @@ def _build_lazy_turtle(tmp_path: Path, model: GlmMoeDsaForCausalLM) -> Checkpoin
         json.dumps({"weight_map": dict.fromkeys(state_dict, shard_name)}),
         encoding="utf-8",
     )
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    source = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
     )
     assert source is not None
     return source

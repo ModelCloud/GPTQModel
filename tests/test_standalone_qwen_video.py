@@ -169,7 +169,7 @@ def _worker(root):
 
     source = root / "source"
     packed = quantize_checkpoint(source, root / "packed", group_size=16)
-    processor = QwenVLVideoProcessor.from_checkpoint(packed)
+    processor = QwenVLVideoProcessor.load(src=packed)
     model = load_checkpoint(packed, dtype=torch.float32)
     raw = load_file(root / "raw.safetensors")
     reference = load_file(root / "reference.safetensors")

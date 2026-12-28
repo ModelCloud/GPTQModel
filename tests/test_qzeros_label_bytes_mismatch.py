@@ -141,7 +141,7 @@ def test_a_narrow_pack_dtype_keeps_its_words_when_mislabelled(pack_dtype):
     logical = qzeros_symmetric_word(BITS, pack_bits, stored=False)
     _with_word(module, logical)
 
-    convert_gptq_v1_to_v2_format_module(module, bits=BITS, pack_dtype=pack_dtype)
+    convert_gptq_v1_to_v2_format_module(module)
 
     # Compare at the buffer's own width: a narrow dtype stores the word
     # sign-extended, so a 32-bit mask would see ``0xFFFF8888``.

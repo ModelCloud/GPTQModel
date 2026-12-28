@@ -228,7 +228,7 @@ __device__ __forceinline__ void dq8_regs_half(uint32_t a7, uint32_t b7, int s7, 
 // observes the cooperative kernel's stores without a device-scope barrier.
 template <bool c_fp32, bool Q4NX>
 __global__ __launch_bounds__(256)
-void exl3_gemv_epilogue_kernel
+void cutlass_exl3_gemv_epilogue_kernel
 (
     void* __restrict__ C,
     const int size_m,
@@ -263,7 +263,7 @@ void exl3_gemv_epilogue_kernel
 
 template <int bits, bool c_fp32, int cb, int MMODE, int CFG, bool SMEM_STAGE, bool HALF = false, bool BOUND = HALF>
 __global__ __launch_bounds__(CFG == 0 ? 512 : 256, CFG == 0 ? (BOUND ? 2 : 1) : (HALF ? 1 : 2))
-void exl3_gemv_kernel(EXL3_GEMM_ARGS)
+void cutlass_exl3_gemv_kernel(EXL3_GEMM_ARGS)
 {
     constexpr bool Q4NX = cb == EXL3_Q4NX_CODEBOOK;
     constexpr int STEP_BITS = 4 * bits + 2 * HALF;
@@ -737,7 +737,7 @@ __device__ __forceinline__ void dq8_regs_half(uint32_t a7, uint32_t b7, int s7, 
 // 2 <= m <= EXL3_GEMV_MAX_M with row-guarded loads.
 template <int bits, int cb, bool c_fp32, int MMODE, int WK, int WT, bool HALF = false>
 __global__ __launch_bounds__(32 * WK * WT)
-void exl3_gemv_hip_kernel(EXL3_GEMM_ARGS)
+void cutlass_exl3_gemv_hip_kernel(EXL3_GEMM_ARGS)
 {
     constexpr bool Q4NX = cb == EXL3_Q4NX_CODEBOOK;
     constexpr int STEP_BITS = 4 * bits + 2 * HALF;                 // bits per Q4NX state group
@@ -933,7 +933,7 @@ void exl3_gemv_hip_kernel(EXL3_GEMM_ARGS)
 // first stage; a separate launch replaces its grid.sync(). Internal linkage so the fp16 and
 // int8 GEMV translation units can each include this header.
 static __global__ __launch_bounds__(256)
-void exl3_gemv_hip_had_in_kernel
+void cutlass_exl3_gemv_hip_had_in_kernel
 (
     const half* __restrict__ input,
     half* __restrict__ output,
@@ -951,7 +951,7 @@ void exl3_gemv_hip_had_in_kernel
 // Output Hadamard + svh, in place, one warp per 128 elements.
 template <bool c_fp32>
 __global__ __launch_bounds__(256)
-void exl3_gemv_hip_had_out_kernel
+void cutlass_exl3_gemv_hip_had_out_kernel
 (
     const void* __restrict__ input,
     void* __restrict__ output,

@@ -1,0 +1,10 @@
+Marian OPUS-MT
+Independent implementation using published configurations and tensor
+inventories and GPT-QModel's BART attention, post-norm layers, and cache.
+
+Published checkpoints
+https://huggingface.co/Helsinki-NLP/opus-mt-fr-en/tree/c4aed37b318c763fd177aa449b44e3b783cc6c02
+https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-en-fr/tree/6e062862ced6f5622a589ab2aadc2a1d4978db78
+
+Behavioral reference
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/marian

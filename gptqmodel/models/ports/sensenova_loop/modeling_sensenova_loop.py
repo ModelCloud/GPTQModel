@@ -43,7 +43,6 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_recurrent_attention_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -73,18 +72,18 @@ class SenseNovaLoopMHCDecoderLayer(Qwen3_5DecoderLayer):
         self.mhc_ffn = MHCRouter(config.hidden_size, mhc)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, position_ids=None,
-                past_key_values=None, **kwargs):
+                cache=None, **kwargs):
         def attention(branch):
             branch = self.input_layernorm(branch)
             if self.block_type == "linear_attention":
                 return self.linear_attn(
-                    hidden_states=branch, cache_params=past_key_values, attention_mask=attention_mask, **kwargs
+                    hidden_states=branch, cache=cache, attention_mask=attention_mask, **kwargs
                 )
             return self.self_attn(
                 hidden_states=branch,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                cache=cache,
                 position_embeddings=position_embeddings,
                 **kwargs,
             )[0]
@@ -114,7 +113,7 @@ class _VisitCache:
     def layers(self):
         """Expose this visit's cache layer under the physical layer index.
 
-        Shared Qwen3.5 layers probe ``cache_params.layers[layer_idx]`` for
+        Shared Qwen3.5 layers probe ``cache.layers[layer_idx]`` for
         LeapQuant ``state_quant`` before they touch the routed state calls.
         """
 
@@ -222,7 +221,6 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) ^ (inputs_embeds is not None):
@@ -249,7 +247,7 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": cache,
+                "cache": cache,
                 "position_ids": text_position_ids,
             }
             masks = {
@@ -265,12 +263,12 @@ class SenseNovaLoopTextModel(Qwen3_5TextModel):
                 position_embeddings=position_embeddings,
                 attention_mask=masks[self.config.layer_types[physical]],
                 position_ids=text_position_ids,
-                past_key_values=None if cache is None else _VisitCache(cache, physical, visit),
+                cache=None if cache is None else _VisitCache(cache, physical, visit),
                 use_cache=use_cache,
                 **kwargs,
             )
         hidden_states = self.norm(hidden_states)
-        return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
+        return BaseModelOutputWithPast(last_hidden_state=hidden_states, cache=cache)
 
 
 class SenseNovaLoopModel(Qwen3_5Model):

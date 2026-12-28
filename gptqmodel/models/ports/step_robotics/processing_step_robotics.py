@@ -7,8 +7,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ....utils.hf import load_hf_tokenizer
 from ....utils.hub import cached_file
+from ....utils.loading import load_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from .configuration_step_robotics import StepRoboticsConfig
 from .image_processing_step_robotics import Step3VLImageProcessor
@@ -118,8 +118,12 @@ class Step3VLProcessor(ProcessorMixin):
         tokenizer=None,
         image_processor=None,
         chat_template=None,
+        auth: str | None = None,
         **kwargs,
     ):
+        from ..native.auto import _hub_options
+
+        kwargs = _hub_options(auth, kwargs)
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         return_unused = kwargs.pop("return_unused_kwargs", False)
@@ -178,10 +182,10 @@ class Step3VLProcessor(ProcessorMixin):
                 **transport,
             ) is not None:
                 config = StepRoboticsConfig.load(
-                    src, **transport
+                    src, **cls._component_options(transport)
                 )
             if config is not None:
-                tokenizer = load_hf_tokenizer(
+                tokenizer = load_tokenizer(
                     str(src),
                     model_config=config,
                     trust_remote_code=False,
@@ -189,7 +193,7 @@ class Step3VLProcessor(ProcessorMixin):
                 )
             else:
                 tokenizer = Step3VLTokenizer.load(
-                    str(src), **transport
+                    str(src), **cls._component_options(transport)
                 )
         if chat_template is None:
             chat_template = processor_data.get("chat_template")

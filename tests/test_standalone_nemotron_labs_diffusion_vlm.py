@@ -151,9 +151,9 @@ def test_nemotron_vlm_release_layout(source):
                 (".self_attn.k.", ".attention.k_proj."),
                 (".self_attn.v.", ".attention.v_proj."),
                 (".self_attn.out.", ".attention.o_proj."),
-                (".feed_forward.gate.", ".feed_forward.gate_proj."),
-                (".feed_forward.up.", ".feed_forward.up_proj."),
-                (".feed_forward.down.", ".feed_forward.down_proj."),
+                (".mlp.gate.", ".feed_forward.gate_proj."),
+                (".mlp.up.", ".feed_forward.up_proj."),
+                (".mlp.down.", ".feed_forward.down_proj."),
             ):
                 key = key.replace(canonical, released)
         elif key.startswith("encoder.layers."):

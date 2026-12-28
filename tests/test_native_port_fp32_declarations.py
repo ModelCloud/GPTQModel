@@ -262,7 +262,7 @@ def _glm5_next_text_model():
 def test_fp32_policy_targets_router_not_mlp_gates(build_model):
     import torch
 
-    from gptqmodel.utils.hf import _compile_keep_in_fp32_matcher
+    from gptqmodel.utils.loading import _compile_keep_in_fp32_matcher
 
     with torch.device("meta"):
         model = build_model()

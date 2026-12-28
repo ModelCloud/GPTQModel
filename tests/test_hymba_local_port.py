@@ -20,7 +20,7 @@ from gptqmodel.models.ports.hymba.modeling_hymba import (
     selective_scan_reference,
 )
 from gptqmodel.models.ports.runtime.cache import Cache, CacheLayerMixin
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 def tiny_config(**overrides):
@@ -105,9 +105,9 @@ def test_actual_loader_ignores_malicious_auto_map(tmp_path, monkeypatch, trust, 
 def test_public_gptqmodel_consumer_uses_real_local_model(tmp_path, monkeypatch, trust, bypass):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel import GPTQModel
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     original = tiny_model()
     marker = _malicious_checkpoint(tmp_path, original)
@@ -115,9 +115,9 @@ def test_public_gptqmodel_consumer_uses_real_local_model(tmp_path, monkeypatch, 
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")  # Existing security API under test.
     else:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(
+    tokenizer = TokenizersBackend(tokenizer_object=Tokenizer(WordLevel(
         {f"t{i}": i for i in range(37)}, unk_token="t0")), unk_token="t0", pad_token="t0")
-    tokenizer.save_pretrained(tmp_path)
+    tokenizer.save(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
     assert isinstance(wrapper, HymbaQModel)
     assert type(wrapper.model) is HymbaForCausalLM
@@ -298,8 +298,8 @@ def test_short_prefill_multitoken_and_decode_continuation_match_full_forward(opt
     cache = None
     chunks = []
     for start, stop in ((0, 1), (1, 4), (4, 5), (5, 9)):
-        output = model(ids[:, start:stop], past_key_values=cache, use_cache=True)
-        cache = output.past_key_values
+        output = model(ids[:, start:stop], cache=cache, use_cache=True)
+        cache = output.cache
         chunks.append(output.logits)
     actual = torch.cat(chunks, dim=1)
     torch.testing.assert_close(actual, expected, rtol=3e-5, atol=4e-7)
@@ -323,8 +323,8 @@ def test_low_precision_continuation_retains_dtype_and_fp32_oracle(dtype):
     ids = torch.tensor([[1, 8, 6, 11, 4]])
     expected = base(ids, use_cache=False).logits
     prefill = model(ids[:, :2], use_cache=True)
-    output = model(ids[:, 2:], past_key_values=prefill.past_key_values, use_cache=True)
-    assert output.past_key_values.layers[0].conv_states[0].dtype == dtype
+    output = model(ids[:, 2:], cache=prefill.cache, use_cache=True)
+    assert output.cache.layers[0].conv_states[0].dtype == dtype
     torch.testing.assert_close(output.logits, expected[:, 2:], rtol=0.08, atol=0.004)
 
 
@@ -340,7 +340,7 @@ def test_generate_greedy_and_beam_cache_reordering():
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     beams = model.generate(ids, max_new_tokens=3, do_sample=False, num_beams=2)
     assert beams.shape == expected.shape
-    cache = model(torch.cat((ids, ids + 1), 0), use_cache=True).past_key_values
+    cache = model(torch.cat((ids, ids + 1), 0), use_cache=True).cache
     def states():
         return [getattr(layer, name)[0] if name.endswith("states") else getattr(layer, name)
                 for layer in cache.layers for name in ("keys", "values", "conv_states", "recurrent_states")
@@ -359,7 +359,7 @@ def test_generate_greedy_and_beam_cache_reordering():
 def test_partial_failure_invalidates_cache_and_reset_allows_exact_retry(monkeypatch, failure):
     model = tiny_model()
     ids = torch.tensor([[1, 8, 6, 11, 4]])
-    cache = model(ids[:, :2], use_cache=True).past_key_values
+    cache = model(ids[:, :2], use_cache=True).cache
     old_state = cache.layers[0].recurrent_states[0].clone()
     if failure in ("layer", "head"):
         target = model.model.layers[1] if failure == "layer" else model.lm_head
@@ -368,16 +368,16 @@ def test_partial_failure_invalidates_cache_and_reset_allows_exact_retry(monkeypa
             raise RuntimeError("injected failure after state mutation")
         monkeypatch.setattr(target, "forward", fail)
         with pytest.raises(RuntimeError, match="injected failure"):
-            model(ids[:, 2:], past_key_values=cache, use_cache=True)
+            model(ids[:, 2:], cache=cache, use_cache=True)
         monkeypatch.setattr(target, "forward", original)
     else:
         with pytest.raises((IndexError, RuntimeError)):
-            model(ids[:, 2:], labels=torch.full_like(ids[:, 2:], 999), past_key_values=cache, use_cache=True)
+            model(ids[:, 2:], labels=torch.full_like(ids[:, 2:], 999), cache=cache, use_cache=True)
     assert not torch.equal(old_state, cache.layers[0].recurrent_states[0]), "must mutate a real prior layer before failing"
     with pytest.raises(RuntimeError, match="incomplete.*reset"):
-        model(ids[:, 2:], past_key_values=cache, use_cache=True)
+        model(ids[:, 2:], cache=cache, use_cache=True)
     cache.reset()
-    retried = model(ids, past_key_values=cache, use_cache=True).logits
+    retried = model(ids, cache=cache, use_cache=True).logits
     torch.testing.assert_close(retried, model(ids, use_cache=False).logits, rtol=0, atol=0)
 
 
@@ -421,7 +421,7 @@ def test_padding_causality_and_inputs_embeds(options):
     embedded = model(inputs_embeds=model.get_input_embeddings()(ids), attention_mask=mask, use_cache=False).logits
     torch.testing.assert_close(expected, embedded, rtol=0, atol=0)
     first = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-    second = model(ids[:, 3:], attention_mask=mask, past_key_values=first.past_key_values, use_cache=True)
+    second = model(ids[:, 3:], attention_mask=mask, cache=first.cache, use_cache=True)
     torch.testing.assert_close(second.logits, expected[:, 3:], rtol=5e-5, atol=4e-7)
     changed = ids.clone()
     changed[:, -2:] = torch.tensor([[20, 21], [22, 23]])
@@ -433,14 +433,14 @@ def test_padding_causality_and_inputs_embeds(options):
 def test_cache_rejects_cross_request_ownership_and_unsupported_rollback():
     model, other = tiny_model(), tiny_model()
     ids = torch.tensor([[1, 8, 9]])
-    cache = model(ids, use_cache=True).past_key_values
+    cache = model(ids, use_cache=True).cache
     with pytest.raises(ValueError, match="different model"):
-        other(ids, past_key_values=cache, use_cache=True)
+        other(ids, cache=cache, use_cache=True)
     cache.reset()
-    other(ids, past_key_values=cache, use_cache=True)
+    other(ids, cache=cache, use_cache=True)
     with pytest.raises(NotImplementedError, match="cannot be cropped"):
         cache.crop(1)
-    assert torch.isfinite(other(ids, past_key_values=cache, use_cache=True).logits).all()
+    assert torch.isfinite(other(ids, cache=cache, use_cache=True).logits).all()
 
 
 def test_cache_rejects_other_thread_before_any_tensor_access():
@@ -469,7 +469,7 @@ def test_no_mlp_router_output_does_not_invent_experts_or_break_continuation():
     ids = torch.tensor([[1, 8, 6, 11, 4]])
     expected = model(ids, use_cache=False).logits
     first = model(ids[:, :2], use_cache=True, output_router_logits=True)
-    second = model(ids[:, 2:], past_key_values=first.past_key_values,
+    second = model(ids[:, 2:], cache=first.cache,
                    use_cache=True, output_router_logits=True)
     assert first.router_logits == second.router_logits == ()
     assert first.aux_loss is second.aux_loss is None

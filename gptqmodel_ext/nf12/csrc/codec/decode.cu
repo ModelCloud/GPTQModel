@@ -113,7 +113,7 @@ __device__ __forceinline__ void decode_rows(const uint4* __restrict__ packed,
 
 template <typename OutT, int kPerWarp, int kWarps = kWarpsPerBlock>
 __global__ void __launch_bounds__(kWarps * 32)
-    decode_kernel(const uint4* __restrict__ packed, const uint4* __restrict__ escapes, uint32_t base_x4,
+    cutlass_decode_kernel(const uint4* __restrict__ packed, const uint4* __restrict__ escapes, uint32_t base_x4,
                   uint32_t num_escapes, int64_t num_sa, int64_t k_blocks, OutT* __restrict__ out, int64_t ldo,
                   const float* __restrict__ sub) {
   decode_rows<OutT, kPerWarp, kWarps>(packed, escapes, num_escapes, base_x4, num_sa, k_blocks, out, ldo, sub);
@@ -125,7 +125,7 @@ cudaError_t launch_decode(const uint8_t* packed, const uint4* escapes, uint32_t 
                           cudaStream_t stream, const float* sub = nullptr) {
   const int64_t blocks = grid_blocks<kPerWarp, kWarps>(num_sa);
   if (blocks > codec::kMaxGridX) return cudaErrorInvalidValue;
-  decode_kernel<OutT, kPerWarp, kWarps><<<dim3(static_cast<unsigned>(blocks)), kWarps * 32, 0, stream>>>(
+  cutlass_decode_kernel<OutT, kPerWarp, kWarps><<<dim3(static_cast<unsigned>(blocks)), kWarps * 32, 0, stream>>>(
       reinterpret_cast<const uint4*>(packed), escapes, exp_base_x4(exp_base), num_escapes, num_sa, k_blocks, out,
       ldo, sub);
   return cudaGetLastError();
@@ -148,7 +148,7 @@ __device__ __forceinline__ bool moe_expert_active(const int64_t* __restrict__ of
 // Escape indices and exp_base are expert-local (SPEC.md 9.1).
 template <int kPerWarp>
 __global__ void __launch_bounds__(kThreadsPerBlock)
-    moe_decode_kernel(const uint4* __restrict__ packed, int64_t expert_vecs, const uint4* __restrict__ escapes,
+    cutlass_moe_decode_kernel(const uint4* __restrict__ packed, int64_t expert_vecs, const uint4* __restrict__ escapes,
                       const int64_t* __restrict__ escape_offsets, const uint8_t* __restrict__ exp_base,
                       const int64_t* __restrict__ expert_offsets, int64_t max_assignments, int64_t num_sa,
                       int64_t k_blocks, __nv_bfloat16* __restrict__ out, int64_t expert_stride, int64_t ldo) {
@@ -168,7 +168,7 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
 // 4.4), so decoding to it needs no transpose.
 template <int kPerWarp>
 __global__ void __launch_bounds__(kThreadsPerBlock)
-    decode_bf16t_kernel(const uint4* __restrict__ packed, const uint4* __restrict__ escapes, uint32_t base_x4,
+    cutlass_decode_bf16t_kernel(const uint4* __restrict__ packed, const uint4* __restrict__ escapes, uint32_t base_x4,
                         uint32_t num_escapes, int64_t num_sa, uint4* __restrict__ out) {
   const int lane = threadIdx.x & 31;
   uint4 planes[kPerWarp][3];
@@ -201,7 +201,7 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
 
 template <int kPerWarp>
 __global__ void __launch_bounds__(kThreadsPerBlock)
-    pack_bf16t_kernel(const __nv_bfloat16* __restrict__ w, int64_t ldw, int64_t num_sa, int64_t k_blocks,
+    cutlass_pack_bf16t_kernel(const __nv_bfloat16* __restrict__ w, int64_t ldw, int64_t num_sa, int64_t k_blocks,
                       uint4* __restrict__ out) {
   const int lane = threadIdx.x & 31;
   RowTile x[kPerWarp];
@@ -274,7 +274,7 @@ cudaError_t moe_decode(const uint8_t* packed, const uint4* escapes, const int64_
   const int64_t blocks = grid_blocks<kDecodeSuperAtomsPerWarp>(num_sa);
   if (blocks == 0) return cudaSuccess;
   if (blocks > codec::kMaxGridX || num_experts > 65535) return cudaErrorInvalidValue;
-  moe_decode_kernel<kDecodeSuperAtomsPerWarp>
+  cutlass_moe_decode_kernel<kDecodeSuperAtomsPerWarp>
       <<<dim3(static_cast<unsigned>(blocks), static_cast<unsigned>(num_experts)), kThreadsPerBlock, 0, stream>>>(
           reinterpret_cast<const uint4*>(packed + row0 * k * 3 / 2), n * k * 3 / 2 / 16, escapes, escape_offsets,
           exp_base, expert_offsets, max_assignments, num_sa, k / kSuperAtomCols, out, rows * ldo, ldo);
@@ -288,7 +288,7 @@ cudaError_t decode_bf16t(const uint8_t* packed, const uint4* escapes, uint32_t n
   const int64_t blocks = grid_blocks<kDecodeSuperAtomsPerWarp>(num_sa);
   if (blocks == 0) return cudaSuccess;
   if (blocks > codec::kMaxGridX) return cudaErrorInvalidValue;
-  decode_bf16t_kernel<kDecodeSuperAtomsPerWarp><<<dim3(static_cast<unsigned>(blocks)), kThreadsPerBlock, 0, stream>>>(
+  cutlass_decode_bf16t_kernel<kDecodeSuperAtomsPerWarp><<<dim3(static_cast<unsigned>(blocks)), kThreadsPerBlock, 0, stream>>>(
       reinterpret_cast<const uint4*>(packed), escapes, exp_base_x4(exp_base), num_escapes, num_sa,
       reinterpret_cast<uint4*>(out));
   return cudaGetLastError();
@@ -300,7 +300,7 @@ cudaError_t pack_bf16t(const __nv_bfloat16* w, int64_t n, int64_t k, int64_t ldw
   const int64_t blocks = grid_blocks<kPackSuperAtomsPerWarp>(num_sa);
   if (blocks == 0) return cudaSuccess;
   if (blocks > codec::kMaxGridX) return cudaErrorInvalidValue;
-  pack_bf16t_kernel<kPackSuperAtomsPerWarp><<<dim3(static_cast<unsigned>(blocks)), kThreadsPerBlock, 0, stream>>>(
+  cutlass_pack_bf16t_kernel<kPackSuperAtomsPerWarp><<<dim3(static_cast<unsigned>(blocks)), kThreadsPerBlock, 0, stream>>>(
       w, ldw, num_sa, k / kSuperAtomCols, reinterpret_cast<uint4*>(out));
   return cudaGetLastError();
 }

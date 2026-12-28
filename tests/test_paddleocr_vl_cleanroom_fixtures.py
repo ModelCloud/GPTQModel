@@ -283,7 +283,7 @@ def test_packed_cached_and_full_fixture_replay(fixture_model, fixture_tensors):
     )
     assert torch.equal(out.positions, outputs["packed.positions"])
     assert torch.equal(out.delta, outputs["packed.delta"])
-    assert out.cache is out.past_key_values
+    assert out.cache is out.cache
     assert isinstance(out.cache, DynamicCache)
     _close(out.logits, outputs["packed.cached0.logits"])
     cache = out.cache

@@ -5,10 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import use_experts_implementation
-from ...runtime import create_compression_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch import deepseek_v4_ops as ops
 from gptqmodel_torch.activations import ACT2FN
@@ -48,20 +44,24 @@ from ...rope_parameters import dynamic_rope_update
 from ...rotary import PatternRotaryEmbedding
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_compression_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..mixtral.modeling_mixtral import load_balancing_loss_func
 from .configuration_deepseek_v4 import DeepseekV4Config
-from ...runtime import initialization as init
 
 
 class DeepseekV4RotaryEmbedding(PatternRotaryEmbedding):
@@ -234,7 +234,6 @@ class DeepseekV4Model(DeepseekV4ModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -292,7 +291,6 @@ class DeepseekV4ForCausalLM(DeepseekV4ModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @can_return_tuple
     def forward(

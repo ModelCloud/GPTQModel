@@ -6,8 +6,6 @@ import math
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.nn import rms_norm, rms_norm_with_float32_gain
@@ -16,10 +14,13 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
+    DynamicCache,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma3.modeling_gemma3 import Gemma3RMSNorm, apply_rotary_pos_emb
 from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding, eager_attention_forward
@@ -28,11 +29,10 @@ from ..lfm3_vl.modeling_lfm3_vl import (
     Lfm3VlCausalLMOutputWithPast,
     Lfm3VlForConditionalGeneration,
     Lfm3VlModel,
-    Lfm3VlModelOutputWithPast,
     Lfm3VlModelBase,
+    Lfm3VlModelOutputWithPast,
 )
 from .configuration_muse_glimmer import MuseGlimmerConfig, MuseGlimmerTextConfig, MuseGlimmerVisionConfig
-from ...runtime import initialization as init
 
 
 class MuseGlimmerRMSNorm(nn.Module):
@@ -173,7 +173,6 @@ class MuseGlimmerTextModel(MuseGlimmerModelBase):
         self.rotary_emb = Lfm2RotaryEmbedding(config)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

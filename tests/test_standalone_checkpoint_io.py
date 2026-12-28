@@ -79,7 +79,7 @@ def test_quantize_checkpoint_preserves_legacy_tokenizer_assets(tmp_path):
         (source / name).write_bytes(contents)
     (source / "tokenization_qwen.py").write_text("raise RuntimeError('unexpected checkpoint code')\n")
 
-    packed = checkpoint.quantize_checkpoint(source, tmp_path / "packed", group_size=16)
+    packed = checkpoint.quantize_checkpoint(src=source, dst=tmp_path / "packed", group_size=16)
 
     actual = {path.name: path.read_bytes() for path in packed.iterdir() if path.name in assets}
     assert actual == assets
@@ -126,7 +126,7 @@ def test_checkpoint_aliases_keep_original_tensor_ranges(tmp_path):
 def test_resident_cpu_models_fit_under_a_small_descriptor_limit(tmp_path):
     source, weights = _dense(tmp_path, tied=False)
     save_file(weights, source / "model.safetensors")
-    packed = checkpoint.quantize_llama_checkpoint(source, tmp_path / "packed", group_size=16)
+    packed = checkpoint.quantize_llama_checkpoint(src=source, dst=tmp_path / "packed", group_size=16)
     subprocess.run(
         [sys.executable, "-c", """
 import resource
@@ -139,7 +139,7 @@ from gptqmodel_torch import load_checkpoint
 soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
 limit = 64 if soft == resource.RLIM_INFINITY else min(soft, 64)
 resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
-models = [load_checkpoint(sys.argv[1], device='cpu', dtype=torch.float32) for _ in range(12)]
+models = [load_checkpoint(src=sys.argv[1], device='cpu', dtype=torch.float32) for _ in range(12)]
 ids = torch.tensor([[1, 4, 6]])
 with torch.inference_mode():
     expected = models[0](ids).logits
@@ -171,7 +171,7 @@ def test_bad_dense_source_leaves_no_published_checkpoint(tmp_path, monkeypatch, 
         (source / "quantize_config.json").write_text("{}")
     save_file(weights, source / "model.safetensors")
     with pytest.raises(ValueError):
-        checkpoint.quantize_llama_checkpoint(source, tmp_path / "output", group_size=16)
+        checkpoint.quantize_llama_checkpoint(src=source, dst=tmp_path / "output", group_size=16)
     assert list(tmp_path.iterdir()) == [source]
 
 
@@ -185,7 +185,7 @@ def test_tiled_projection_and_sharded_output_match_single_pack(tmp_path, monkeyp
     else:
         weights["lm_head.weight"] = weights["model.token_embedding.weight"].clone()
     save_file(weights, source / "model.safetensors")
-    destination = checkpoint.quantize_llama_checkpoint(source, tmp_path / "output", group_size=16)
+    destination = checkpoint.quantize_llama_checkpoint(src=source, dst=tmp_path / "output", group_size=16)
     assert (destination / "model.safetensors.index.json").is_file()
     output = dict(checkpoint.checkpoint_tensors(destination))
     torch.testing.assert_close(output["model.token_embedding.weight"], weights["lm_head.weight"], atol=0, rtol=0)
@@ -350,7 +350,7 @@ def test_standalone_load_keeps_awq_scale_dtype_for_wide_coefficients(tmp_path, d
 
     source, weights = _dense(tmp_path)
     save_file(weights, source / "model.safetensors")
-    packed = checkpoint.quantize_checkpoint(source, tmp_path / "packed", group_size=16)
+    packed = checkpoint.quantize_checkpoint(src=source, dst=tmp_path / "packed", group_size=16)
     wire = packed / "model.safetensors"
     state = load_file(wire)
     name = "model.layers.0.self_attn.q"
@@ -362,7 +362,7 @@ def test_standalone_load_keeps_awq_scale_dtype_for_wide_coefficients(tmp_path, d
     state[name + ".scales"] = scales
     save_file(state, wire)
 
-    model = load_llama_checkpoint(packed, device=device, dtype=torch.float16)
+    model = load_llama_checkpoint(src=packed, device=device, dtype=torch.float16)
     q = model.get_submodule(name)
     x = torch.zeros((1, codes.shape[0]), device=device, dtype=torch.float16)
     x[0, 0] = 2.0**-15

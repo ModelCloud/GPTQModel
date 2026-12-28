@@ -114,7 +114,6 @@ _OPTIONAL_MIN_INT_FIELDS = {
     "image_fetch_max_bytes": 1,
     "image_fetch_max_pixels": 1,
     "exl3_tile_batch": 1,
-    "max_packers": 1,
     "pool_intraop_threads": 0,
 }
 
@@ -327,12 +326,11 @@ class KernelConfig:
     # consumers through this adapter.
     compiler_cache: Optional[bool] = None
 
-    # Thread counts. Replace ``GPTQMODEL_CPU_WORKERS``,
-    # ``GPTQMODEL_CUDA_WORKERS`` and ``GPTQMODEL_MAX_PACKERS``. ``None`` keeps
+    # Thread counts. Replace ``GPTQMODEL_CPU_WORKERS`` and
+    # ``GPTQMODEL_CUDA_WORKERS``. ``None`` keeps
     # the platform-derived default.
     cpu_workers: Optional[int] = None
     cuda_workers: Optional[int] = None
-    max_packers: Optional[int] = None
     # CPU packing process pool. Replace ``GPTQMODEL_CPU_PACK_WORKERS`` (``0``
     # disables the pool, ``1`` forces the serial path) and
     # ``GPTQMODEL_CPU_PACK_START_METHOD``. ``None`` keeps the platform-derived

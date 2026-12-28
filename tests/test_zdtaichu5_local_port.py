@@ -126,7 +126,7 @@ def test_deltanet_awq_replay_gets_a_planar_keep_mask():
     # Full attention keeps its grid; a live recurrent cache is refused.
     assert wrapper.awq_module_replay_inputs(full.self_attn, x, {"attention_mask": grid})[1]["attention_mask"] is grid
     with pytest.raises(NotImplementedError, match="uncached"):
-        wrapper.awq_module_replay_inputs(linear.linear_attn, x, {"past_key_values": object()})
+        wrapper.awq_module_replay_inputs(linear.linear_attn, x, {"cache": object()})
 
 
 @pytest.mark.parametrize("layout", ["full", "linear", "hybrid"])
@@ -148,7 +148,7 @@ def test_real_forward_cache_and_native_identity(layout, kv_heads, bias, dtype):
     output = model(**data, use_cache=True)
     assert output.logits.shape == (1, 6, 64) and output.logits.isfinite().all()
     continuation = torch.tensor([[7]])
-    cached = model(input_ids=continuation, past_key_values=output.past_key_values, use_cache=True).logits
+    cached = model(input_ids=continuation, cache=output.cache, use_cache=True).logits
     full = {**data, "input_ids": torch.cat([data["input_ids"], continuation], -1),
             "mm_token_type_ids": torch.cat([data["mm_token_type_ids"], torch.zeros_like(continuation)], -1)}
     expected = model(**full, use_cache=False).logits[:, -1:]
@@ -395,7 +395,7 @@ def test_ragged_beams_match_per_row_stepwise_logits_and_cache_isolation():
     other = visual_inputs()
     other["input_ids"] = torch.tensor([[3, 4, 5, 6, 7, 8]])
     model(input_ids=other["input_ids"], use_cache=True)
-    cached = model(input_ids=torch.tensor([[7]]), past_key_values=first.past_key_values, use_cache=True)
+    cached = model(input_ids=torch.tensor([[7]]), cache=first.cache, use_cache=True)
     assert cached.logits.isfinite().all()
 
 
@@ -496,12 +496,12 @@ def test_assignment_failure_repair_and_cache_preservation(tmp_path, assign):
     data = visual_inputs()
     expected = model(**data, use_cache=False).logits
     torch.testing.assert_close(target(**data, use_cache=False).logits, expected, atol=0, rtol=0)
-    cache = target(input_ids=torch.tensor([[4, 5]]), use_cache=True).past_key_values
+    cache = target(input_ids=torch.tensor([[4, 5]]), use_cache=True).cache
     length = cache.get_seq_length()
     with pytest.raises(ValueError, match="Visual feature count"):
-        target(**{**data, "pixel_values": data["pixel_values"].repeat(2, 1, 1, 1)}, past_key_values=cache)
+        target(**{**data, "pixel_values": data["pixel_values"].repeat(2, 1, 1, 1)}, cache=cache)
     assert cache.get_seq_length() == length
-    assert target(input_ids=torch.tensor([[6]]), past_key_values=cache).logits.isfinite().all()
+    assert target(input_ids=torch.tensor([[6]]), cache=cache).logits.isfinite().all()
     model.save(tmp_path)
     payload = (tmp_path / "model.safetensors").read_bytes()
     (tmp_path / "model.safetensors").write_bytes(b"corrupt")
@@ -523,7 +523,7 @@ def test_processor_asset_failure_repair_and_pixel_oracle(tmp_path):
         ZDTaichu5_0_Processor.load(tmp_path)
     payload["image_processor"]["norm_std"] = [0.229, 0.224, 0.225]
     config_path.write_text(json.dumps(payload))
-    proc = ZDTaichu5_0_Processor.load(tmp_path)
+    proc = ZDTaichu5_0_Processor.load(src=tmp_path, auth="fixture-credential")
     image = Image.new("RGB", (16, 16), (70, 110, 190))
     actual = proc(text="<|image_pad|>", images=[image], return_tensors="pt")
     channels = (torch.tensor([70, 110, 190]) / 255 - torch.tensor([0.485, 0.456, 0.406])) / torch.tensor([0.229, 0.224, 0.225])

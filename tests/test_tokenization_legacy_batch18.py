@@ -118,7 +118,7 @@ def test_batch18_class_resolution_prefers_package(class_name, module_name):
 
     expected = legacy.legacy_tokenizer_class(class_name)
     assert expected is not None
-    assert expected.__module__ == f"gptqmodel_torch.tokenization.{module_name}"
+    assert expected.__module__ == f"tokenicer.compat.tokenization.{module_name}"
     assert package_tokenizer_class_from_name(class_name) is expected
     assert _tokenizer_by_name(class_name) is expected
     assert tokenizer_class_from_name(class_name) is expected
@@ -148,7 +148,7 @@ def test_wav2vec2_ctc_matches_framework(tmp_path):
     package = legacy.load_legacy_tokenizer(str(path))
     framework = transformers.Wav2Vec2CTCTokenizer.from_pretrained(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_wav2vec2"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_wav2vec2"
     for text in ("ab", "a b", "AB", "hello", "a'b"):
         assert package.tokenize(text) == framework.tokenize(text), text
         assert package.encode(text) == framework.encode(text), text
@@ -314,7 +314,7 @@ def test_wav2vec2_phoneme_matches_framework(tmp_path):
         str(path)
     )
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_wav2vec2"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_wav2vec2"
     for text in ("ə b n", "ə b", "əb", " ə  b "):
         assert package.tokenize(text) == framework.tokenize(text), text
         assert package.encode(text) == framework.encode(text), text
@@ -445,16 +445,16 @@ def test_wav2vec2_phoneme_uses_phonemizer_backend(tmp_path, monkeypatch):
         ("wav2vec2_phoneme", "Wav2Vec2PhonemeCTCTokenizer", "ə b"),
     ),
 )
-def test_batch18_load_hf_tokenizer_routes_to_package(
+def test_batch18_load_tokenizer_routes_to_package(
     tmp_path, model_type, expected_class, text
 ):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     if model_type == "wav2vec2":
         path = _wav2vec2_checkpoint(tmp_path / model_type)
     else:
         path = _phoneme_checkpoint(tmp_path / model_type)
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer).__name__ == expected_class
@@ -478,14 +478,14 @@ class BlockTransformers(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockTransformers())
 
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization import legacy
 from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
 for name in ("Wav2Vec2CTCTokenizer", "Wav2Vec2PhonemeCTCTokenizer"):
     resolved = tokenizer_class_from_name(name)
     assert resolved is not None
-    assert resolved.__module__ == "gptqmodel_torch.tokenization.legacy_wav2vec2"
+    assert resolved.__module__ == "tokenicer.compat.tokenization.legacy_wav2vec2"
 
 w2v = legacy.load_legacy_tokenizer(sys.argv[1])
 phoneme = legacy.load_legacy_tokenizer(sys.argv[2])
@@ -499,7 +499,7 @@ for path, name in (
     (sys.argv[1], "Wav2Vec2CTCTokenizer"),
     (sys.argv[2], "Wav2Vec2PhonemeCTCTokenizer"),
 ):
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         path, local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer).__name__ == name

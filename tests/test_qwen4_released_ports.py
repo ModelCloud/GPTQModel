@@ -25,7 +25,7 @@ from gptqmodel.models.ports.qwen4_moe import (
     Qwen4MoeTextConfig,
 )
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel.weight_loader.source import CheckpointSource
 
 
@@ -347,7 +347,7 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
 
     monkeypatch.setattr(tokenization_qwen4, "_native_decoder_builder", lambda: NativeDecoder, raising=False)
     baseline = TokenizersBackend.load(serialized)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, return_tokenicer=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, return_tokenicer=True)
     owned = tokenizer.tokenizer
     encode_options = {"return_offsets_mapping": True, "return_special_tokens_mask": True, "return_token_type_ids": True}
     encoded = tokenizer("a b<extra>", **encode_options)
@@ -378,7 +378,7 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
         lambda provider: copy(provider).backend_tokenizer,
         lambda provider: provider.__getstate__()["_tokenizer"],
     ):
-        tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+        tokenizer = load_tokenizer(tmp_path, model_config=config)
         assert tokenizer.decode(long_ids) == baseline.decode(long_ids)
         alias = export_backend(tokenizer)
         alias.decoder = decoders.WordPiece()
@@ -387,23 +387,23 @@ def test_qwen4_owned_decode_releases_snapshot_on_mutation_and_preserves_metadata
     expected_calls = [tuple(long_ids), tuple(long_ids), tuple(ids), tuple(ids), *([tuple(long_ids)] * 3)]
     assert calls == expected_calls
 
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+    tokenizer = load_tokenizer(tmp_path, model_config=config)
     tokenizer.add_special_tokens({"additional_special_tokens": ["<more>"]})
     assert tokenizer.decode(tokenizer.encode("<more>a"), skip_special_tokens=True) == "a"
     assert calls == expected_calls
 
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+    tokenizer = load_tokenizer(tmp_path, model_config=config)
     assert isinstance(tokenizer.decoder, decoders.ByteLevel)
     assert tokenizer.decode(ids) == baseline.decode(ids)
     assert calls == expected_calls
 
-    supplied = load_hf_tokenizer(tmp_path, model_config=config, tokenizer_object=backend)
+    supplied = load_tokenizer(tmp_path, model_config=config, tokenizer_object=backend)
     assert type(supplied) is TokenizersBackend
     assert supplied.decode(ids) == baseline.decode(ids)
 
     extra_id = baseline.convert_tokens_to_ids("<extra>")
     override = {extra_id: AddedToken("<extra>", special=False, normalized=True)}
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, added_tokens_decoder=override)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, added_tokens_decoder=override)
     assert tokenizer.added_tokens_decoder[extra_id].special is False
     assert tokenizer._tokenizer.decode(ids, skip_special_tokens=True) == "a b"
     assert tokenizer.decode(long_ids, skip_special_tokens=True) == "a b" * 128
@@ -431,7 +431,7 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
         "tokenizer_class": "Qwen4Tokenizer",
         "auto_map": {"AutoTokenizer": ["must_not_import.Qwen4Tokenizer", None]},
     }))
-    tokenizer = load_hf_tokenizer(str(tmp_path), model_config=config)
+    tokenizer = load_tokenizer(str(tmp_path), model_config=config)
     assert tokenizer("hello").input_ids == [5]
     Qwen2VLImageProcessor().save(tmp_path)
     Qwen3VLVideoProcessor().save(tmp_path)
@@ -450,10 +450,10 @@ def test_qwen4_public_moe_load_assembles_ple_shards(tmp_path):
 
     with torch.device("meta"):
         shell = Qwen4MoeForConditionalGeneration(config).eval()
-    source = CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path), config=config, target_model=shell,
+    source = CheckpointSource.load(
+        src=str(tmp_path), config=config, target_model=shell,
         module_tree=Qwen4MoeQModel.module_tree,
-        hf_conversion_map_reversed=Qwen4MoeQModel.resolve_hf_conversion_map_reversed(shell),
+        checkpoint_map=Qwen4MoeQModel.resolve_checkpoint_map(shell),
     )
     layer_name = "model.language_model.layers.1"
     source.materialize_submodule(

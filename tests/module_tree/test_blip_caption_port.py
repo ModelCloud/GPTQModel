@@ -1,0 +1,241 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""BLIP caption checkpoint ownership, processor parity, and quantized reload."""
+
+import hashlib
+import json
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel.models.definitions.blip import BlipQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.blip.checkpoint import checkpoint_key
+from gptqmodel.models.ports.blip.configuration import BlipConfig
+from gptqmodel.models.ports.blip.modeling import BlipForConditionalGeneration
+from gptqmodel.models.ports.blip.processing import BlipImageProcessor
+from gptqmodel.models.ports.runtime import EncoderDecoderCache
+
+
+def tiny_config(**kwargs):
+    return {
+        "architectures": ["BlipForConditionalGeneration"],
+        "text_config": {
+            "vocab_size": 64, "hidden_size": 32, "intermediate_size": 64, "encoder_hidden_size": 48,
+            "num_hidden_layers": 2, "num_attention_heads": 4, "max_position_embeddings": 32,
+            "bos_token_id": 5, "eos_token_id": 6, "sep_token_id": 3, "pad_token_id": 0,
+        },
+        "vision_config": {
+            "hidden_size": 48, "intermediate_size": 64, "num_hidden_layers": 2, "num_attention_heads": 4,
+            "image_size": 16, "patch_size": 8,
+        },
+        **kwargs,
+    }
+
+
+@pytest.mark.parametrize(("vision", "count", "digest"), [
+    ({}, 472, "d969665d8bb96406af0f92b005bebce7823c35f6d954c659f230a0aa55832c71"),
+    ({"hidden_size": 1024, "intermediate_size": 4096, "num_hidden_layers": 24, "num_attention_heads": 16},
+     616, "332a6b3fa546aafcaee7bc2523f34a7e6df1c927e5f511561115c1be1ebd5e4a"),
+])
+def test_released_keys_and_plan(vision, count, digest):
+    config = BlipConfig(vision_config=vision, text_config={"encoder_hidden_size": vision.get("hidden_size", 768)})
+    with torch.device("meta"):
+        model = BlipForConditionalGeneration(config)
+    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    assert len(shapes) == count
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest
+    plan = ModulePlan.from_tree(BlipQModel.module_tree)
+    block = model.text_decoder.layers[0]
+    owners = {name.rsplit(".", 1)[0] for name in block.state_dict()}
+    specs = [plan.find(name) for name in owners]
+    assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
+    assert sum(spec.quantize for spec in specs) == 10
+    assert plan.find("cross_attn.self.k_extra") is None
+    assert block.cross_attn.self.q.in_features == config.text_config.hidden_size
+    assert block.cross_attn.self.k.in_features == config.vision_config.hidden_size
+    assert BlipQModel.awq_fold_declarations(None, block) == ()
+    assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
+
+
+@torch.no_grad()
+def test_caption_forward_matches_reference_with_padded_text_and_rectangular_vision():
+    transformers = pytest.importorskip("transformers")
+    options = tiny_config(attn_implementation="eager")
+    reference = transformers.BlipForConditionalGeneration(transformers.BlipConfig(**options)).eval()
+    model = BlipForConditionalGeneration(BlipConfig(**options)).eval()
+    supported = model.state_dict()
+    translated = {checkpoint_key(name): value for name, value in reference.state_dict().items()
+                  if checkpoint_key(name) in supported}
+    model.load_state_dict(translated, strict=True)
+    pixels = torch.linspace(-1, 1, 2 * 3 * 16 * 24).reshape(2, 3, 16, 24)
+    input_ids = torch.tensor([[2, 7, 8, 9, 3], [2, 10, 3, 0, 0]])
+    mask = input_ids.ne(0)
+    inputs = {
+        "pixel_values": pixels, "input_ids": input_ids, "attention_mask": mask,
+        "labels": input_ids.masked_fill(~mask, -100), "interpolate_pos_encoding": True,
+        "output_attentions": True, "output_hidden_states": True,
+    }
+    expected = reference(**inputs)
+    actual = model(**inputs)
+    for name in ("logits", "loss", "image_embeds", "attentions", "hidden_states"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name))
+    generation = {"max_new_tokens": 4, "num_beams": 2, "min_new_tokens": 4, "interpolate_pos_encoding": True}
+    padded = model.generate(pixels, input_ids=input_ids, attention_mask=mask, **generation)
+    uncached = model.generate(pixels, input_ids=input_ids, attention_mask=mask, use_cache=False, **generation)
+    torch.testing.assert_close(padded, uncached, rtol=0, atol=0)
+    assert torch.equal(input_ids[:, 0], torch.tensor([2, 2]))
+    for index, count in enumerate((5, 3)):
+        expected_ids = reference.generate(
+            pixels[index:index + 1], input_ids=input_ids[index:index + 1, :count].clone(), **generation,
+        )
+        torch.testing.assert_close(padded[index, -expected_ids.shape[-1]:], expected_ids[0], rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_text_cache_reuses_image_keys_and_matches_full_caption():
+    model = BlipForConditionalGeneration(BlipConfig(**tiny_config())).eval()
+    decoder = model.text_decoder
+    tokens = torch.tensor([[5, 11, 12, 13]])
+    pixels = torch.linspace(-1, 1, 3 * 16 * 16).reshape(1, 3, 16, 16)
+    features = model.vision_model(pixels).last_hidden_state
+    prefix = decoder(tokens[:, :3], encoder_hidden_states=features, use_cache=True)
+    cache = prefix.cache
+    assert isinstance(cache, EncoderDecoderCache)
+    assert cache.get_seq_length() == 3
+    cross_keys = cache.cross_attention_cache.layers[0].keys
+    assert cross_keys.shape[-2] == features.shape[1]
+    step = decoder(tokens[:, 3:], encoder_hidden_states=features, cache=cache)
+    assert step.cache is cache and cache.get_seq_length() == 4
+    assert cache.cross_attention_cache.layers[0].keys is cross_keys
+    full = decoder(tokens, encoder_hidden_states=features, use_cache=False)
+    torch.testing.assert_close(step.logits[:, 0], full.logits[:, -1])
+
+
+@pytest.fixture
+def checkpoint(tmp_path):
+    source = tmp_path / "original"
+    source.mkdir()
+    vocabulary = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "[DEC]", "unused",
+                  "two", "birds", "stand", "on", "a", "rock", "this", "picture", "."]
+    (source / "vocab.txt").write_text("\n".join(vocabulary) + "\n")
+    (source / "tokenizer_config.json").write_text(json.dumps({
+        "tokenizer_class": "BertTokenizer", "do_lower_case": True,
+        "model_input_names": ["input_ids", "attention_mask"],
+    }))
+    BlipImageProcessor(size={"height": 16, "width": 16}).save(source)
+    with torch.random.fork_rng():
+        torch.manual_seed(691)
+        model = BlipForConditionalGeneration(BlipConfig(**tiny_config())).eval()
+    weights = model.state_dict()
+    native = "text_decoder.layers.0.cross_attn.self.k.weight"
+    weights["text_decoder.bert.encoder.layer.0.crossattention.self.key.weight"] = weights.pop(native)
+    bias = torch.arange(64, dtype=torch.float32) / 64
+    weights.pop("text_decoder.lm_head.bias")
+    weights["text_decoder.cls.predictions.bias"] = bias
+    weights["text_decoder.cls.predictions.decoder.bias"] = -bias
+    model.save(source, state_dict=weights)
+    return source, bias
+
+
+@pytest.mark.parametrize("quantizer", [GPTQConfig, AWQConfig])
+def test_quantized_caption_round_trip_with_checkpoint_aliases(checkpoint, tmp_path, quantizer):
+    from PIL import Image
+
+    source, bias = checkpoint
+    config = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=quantizer is GPTQConfig)
+    config.fallback = None
+    wrapper = GPTQModel.load(source, quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    assert type(wrapper) is BlipQModel
+    assert wrapper.processor.tokenizer.__class__.__module__.startswith("tokenicer.")
+    images = [Image.new("RGB", (20, 15), color) for color in ("orange", "green")]
+    captions = ["Two birds stand on a rock.", "This picture shows two birds on a rock."]
+    rows = [wrapper.processor(images=image, text=caption, return_tensors="pt")
+            for image, caption in zip(images, captions, strict=True)]
+    assert rows[0].input_ids[0, :3].tolist() == [2, 7, 8]
+    assert "token_type_ids" not in rows[0]
+    wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    destination = tmp_path / "packed"
+    wrapper.save(destination)
+    packed = GPTQModel.load(destination, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    assert packed.model.get_input_embeddings().weight is packed.model.get_output_embeddings().weight
+    torch.testing.assert_close(packed.model.get_output_embeddings().bias, bias.bfloat16(), rtol=0, atol=0)
+    decoder = packed.model.text_decoder
+    assert all(sum(hasattr(module, "qweight") for module in layer.modules()) == 10 for layer in decoder.layers)
+    with torch.no_grad():
+        logits = packed.model(**rows[0]).logits
+        tokens = packed.generate(**rows[0], max_new_tokens=3, num_beams=2)
+    assert torch.isfinite(logits).all()
+    assert tokens.shape[0] == 1
+
+
+@pytest.mark.parametrize("reduction", ["mean", "none", "sum"])
+def test_caption_targets_and_reduction_match_shifted_cross_entropy(reduction):
+    options = tiny_config()
+    options["text_config"]["label_smoothing"] = 0.15
+    decoder = BlipForConditionalGeneration(BlipConfig(**options)).eval().text_decoder
+    tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 3, 0]])
+    targets = torch.tensor([[11, 13, 3, 42], [19, 3, -100, -100]])
+    result = decoder(tokens, labels=tokens, shift_labels=targets, reduction=reduction)
+    expected = torch.nn.functional.cross_entropy(
+        result.logits.transpose(1, 2), targets, label_smoothing=0.15, reduction=reduction,
+    )
+    if reduction == "none":
+        expected = expected.sum(1)
+    torch.testing.assert_close(result.loss, expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(result.loss.sum(), result.logits)[0],
+        torch.autograd.grad(expected.sum(), result.logits)[0],
+    )
+
+
+@torch.no_grad()
+def test_caption_selection_keeps_positions_within_each_prompt():
+    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config())).eval().text_decoder
+    tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 3, 0]])
+    full = decoder(tokens).logits
+    columns = torch.tensor([[1, 2], [2, 0]])
+    expected = torch.stack([full[i, row] for i, row in enumerate(columns)])
+    actual = decoder(tokens, logits_to_keep=columns).logits
+    torch.testing.assert_close(actual, expected)
+    valid = tokens.ne(0)
+    torch.testing.assert_close(decoder(tokens, logits_to_keep=valid).logits, full[valid])
+    targets = torch.tensor([[13, 3], [-100, 19]])
+    scored = decoder(tokens, labels=tokens, shift_labels=targets, logits_to_keep=columns)
+    torch.testing.assert_close(scored.loss, torch.nn.functional.cross_entropy(expected.transpose(1, 2), targets))
+
+
+@torch.no_grad()
+def test_caption_cross_attention_retains_all_image_keys_with_causal_decoder():
+    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config(attn_implementation="sdpa"))).eval().text_decoder
+    tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 7, 3]])
+    features = torch.randn(2, 8, 48)
+    full = decoder(tokens, encoder_hidden_states=features, use_cache=False)
+    causal = decoder(tokens, encoder_hidden_states=features, use_cache=False, is_causal=True)
+    torch.testing.assert_close(causal.logits, full.logits)
+    changed = tokens.clone()
+    changed[:, -1] = 9
+    prefix = decoder(changed, encoder_hidden_states=features, use_cache=False, is_causal=True)
+    torch.testing.assert_close(prefix.logits[:, :-1], full.logits[:, :-1])
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@torch.no_grad()
+def test_caption_cross_padding_shares_one_row_and_ignores_padded_features(backend):
+    decoder = BlipForConditionalGeneration(BlipConfig(**tiny_config(attn_implementation=backend))).eval().text_decoder
+    tokens = torch.tensor([[5, 11, 13, 3], [5, 19, 7, 3]])
+    features = torch.randn(2, 8, 48)
+    valid = torch.arange(8)[None] < torch.tensor([[5], [7]])
+    shapes = []
+    hook = decoder.layers[0].cross_attn.self.register_forward_pre_hook(
+        lambda module, args, kwargs: shapes.append(kwargs["attention_mask"].shape), with_kwargs=True,
+    )
+    try:
+        padded = decoder(tokens, encoder_hidden_states=features, encoder_attention_mask=valid).logits
+    finally:
+        hook.remove()
+    assert shapes == [(2, 1, 1, 8)]
+    for row, length in enumerate((5, 7)):
+        trimmed = decoder(tokens[row:row + 1], encoder_hidden_states=features[row:row + 1, :length]).logits
+        torch.testing.assert_close(padded[row], trimmed[0])

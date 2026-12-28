@@ -140,7 +140,7 @@ def test_sealkv_generate_across_seal_boundary(source, loaded_models, device, key
     dense, _ = loaded_models
     baseline = dense.generate(ids, min_new_tokens=3, max_new_tokens=3)
     torch.testing.assert_close(output.sequences[:, :385].cpu(), baseline[:, :385])
-    cache = output.past_key_values
+    cache = output.cache
     assert cache.get_seq_length() == 386
     assert output.sequences.shape == (1, 387)
     for layer in cache.layers:
@@ -168,13 +168,13 @@ def test_cache_logits_match_dense(loaded_models):
     with torch.no_grad():
         dense_output = dense.model(
             ids,
-            past_key_values=DynamicCache(config=dense.model.config),
+            cache=DynamicCache(config=dense.model.config),
             use_cache=True,
         )
         quant_cache = make_turboquant_cache(quant.model.config, quant.kv_quant)
-        quant_output = quant.model(ids, past_key_values=quant_cache, use_cache=True)
-    assert isinstance(quant_output.past_key_values, TurboQuantDynamicCache)
-    assert quant_output.past_key_values.get_seq_length() == ids.shape[1]
+        quant_output = quant.model(ids, cache=quant_cache, use_cache=True)
+    assert isinstance(quant_output.cache, TurboQuantDynamicCache)
+    assert quant_output.cache.get_seq_length() == ids.shape[1]
     difference = (dense_output.logits - quant_output.logits).abs()
     assert float(difference.max()) < 0.5
     assert float(difference.mean()) < 0.05
@@ -194,17 +194,17 @@ def test_attention_bias_model_uses_a_frozen_key_mean(bias_models):
     with torch.no_grad():
         dense_output = dense.model(
             ids,
-            past_key_values=DynamicCache(config=dense.model.config),
+            cache=DynamicCache(config=dense.model.config),
             use_cache=True,
         )
         centered = quant.model(
             ids,
-            past_key_values=centered_cache,
+            cache=centered_cache,
             use_cache=True,
         )
         plain = quant.model(
             ids,
-            past_key_values=plain_cache,
+            cache=plain_cache,
             use_cache=True,
         )
 
@@ -266,16 +266,16 @@ def test_generate_with_explicit_dynamic_cache_implementation(loaded_models, monk
     elif option_source == "call_config":
         options["generation_config"] = generation_config
     ids = _ids(batch=1)
-    for name in (None, "cache", "past_key_values"):
+    for name in (None, "cache"):
         cache = make_turboquant_cache(quant.model.config, quant.kv_quant)
         extra = {name: cache} if name else {}
         output = quant.generate(
             ids, max_new_tokens=2, return_dict_in_generate=True, **options, **extra
         )
-        assert isinstance(output.past_key_values, TurboQuantDynamicCache)
-        assert output.past_key_values.get_seq_length() == output.sequences.shape[1] - 1
+        assert isinstance(output.cache, TurboQuantDynamicCache)
+        assert output.cache.get_seq_length() == output.sequences.shape[1] - 1
         if extra:
-            assert output.past_key_values is cache
+            assert output.cache is cache
     assert generation_config.cache_implementation == "dynamic"
     assert quant.model.generation_config.cache_implementation == model_default
 
@@ -287,9 +287,9 @@ def test_generate_honors_inherited_use_cache(loaded_models, monkeypatch):
     output = quant.generate(
         ids, generation_config=GenerationConfig(max_new_tokens=2, return_dict_in_generate=True)
     )
-    assert output.past_key_values is None
+    assert output.cache is None
     output = quant.generate(ids, max_new_tokens=2, return_dict_in_generate=True, use_cache=True)
-    assert isinstance(output.past_key_values, TurboQuantDynamicCache)
+    assert isinstance(output.cache, TurboQuantDynamicCache)
 
 
 @pytest.mark.parametrize(
@@ -306,7 +306,7 @@ def test_generate_rejects_inherited_unsupported_options(loaded_models, monkeypat
     monkeypatch.setattr(quant.model.generation_config, name, value)
     cache = make_turboquant_cache(quant.model.config, quant.kv_quant)
     with pytest.raises(ValueError, match=match):
-        quant.generate(_ids(batch=1), max_new_tokens=2, past_key_values=cache)
+        quant.generate(_ids(batch=1), max_new_tokens=2, cache=cache)
     assert cache.get_seq_length() == 0
 
 
@@ -328,13 +328,13 @@ def test_generate_rejects_unsupported_paths(loaded_models):
         quant.generate(
             inputs=ids,
             max_new_tokens=2,
-            past_key_values=DynamicCache(config=quant.model.config),
+            cache=DynamicCache(config=quant.model.config),
         )
     mismatched = make_turboquant_cache(
         quant.model.config, TurboQuantConfig(key_bits=3, value_bits=2)
     )
     with pytest.raises(ValueError, match="does not match"):
-        quant.generate(inputs=ids, max_new_tokens=2, past_key_values=mismatched)
+        quant.generate(inputs=ids, max_new_tokens=2, cache=mismatched)
     with pytest.raises(ValueError, match="dynamic cache"):
         quant.generate(inputs=ids, max_new_tokens=2, cache_implementation="static")
     with pytest.raises(ValueError, match="compiled or"):
@@ -432,6 +432,6 @@ def test_generate_beam_search_retains_packed_cache(loaded_models):
         _ids(batch=1), max_new_tokens=3, num_beams=3, return_dict_in_generate=True
     )
     assert output.sequences.shape[0] == 1
-    assert isinstance(output.past_key_values, TurboQuantDynamicCache)
-    assert output.past_key_values.batch_size == 3
-    assert output.past_key_values.get_seq_length() >= 7
+    assert isinstance(output.cache, TurboQuantDynamicCache)
+    assert output.cache.batch_size == 3
+    assert output.cache.get_seq_length() >= 7

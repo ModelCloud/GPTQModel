@@ -4,8 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -13,15 +11,22 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
 
+from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...rotary import RotaryEmbedding
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GenerationMixin,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import DenseDecoderMLP
 from .configuration_gemma import GemmaConfig
-from ...runtime import initialization as init
 
 
 class GemmaTextScaledWordEmbedding(nn.Embedding):
@@ -49,7 +54,7 @@ class GemmaAttention(DenseGqaAttention):
         super().__init__(config, layer_idx)
         self.is_causal = not config.use_bidirectional_attention
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @lpcd_gqa()
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         def project(linear):
@@ -78,7 +83,7 @@ class GemmaDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @lpcd_residual_paths(sequential_residual_paths)
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         attended, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,

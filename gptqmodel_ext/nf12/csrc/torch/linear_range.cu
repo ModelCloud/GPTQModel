@@ -27,7 +27,7 @@ __device__ double decode_value(const nf12_weight_t& weight, int64_t row, int64_t
   return __bfloat162float(__ushort_as_bfloat16(bits));
 }
 
-__global__ void repair_range(nf12_weight_t weight, const __nv_bfloat16* x, int64_t rows, int64_t ldx,
+__global__ void cutlass_repair_range(nf12_weight_t weight, const __nv_bfloat16* x, int64_t rows, int64_t ldx,
                              const __nv_bfloat16* bias, __nv_bfloat16* output) {
   const int64_t start = int64_t{blockIdx.x} * blockDim.x + threadIdx.x;
   const int64_t stride = int64_t{gridDim.x} * blockDim.x;
@@ -50,7 +50,7 @@ cudaError_t repair_biased_linear_range(const nf12_weight_t& weight, const void* 
                                       int64_t rows, int64_t ldx, const void* bias, void* output,
                                       cudaStream_t stream) {
   const int blocks = static_cast<int>(std::min<int64_t>(4096, (rows * weight.n + kThreads - 1) / kThreads));
-  repair_range<<<blocks, kThreads, 0, stream>>>(
+  cutlass_repair_range<<<blocks, kThreads, 0, stream>>>(
       weight, static_cast<const __nv_bfloat16*>(x), rows, ldx,
       static_cast<const __nv_bfloat16*>(bias), static_cast<__nv_bfloat16*>(output));
   return cudaPeekAtLastError();

@@ -16,8 +16,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from gptqmodel.utils import hf as hf_utils
-from gptqmodel.utils.hf import resolve_trust_remote_code
+from gptqmodel.utils import loading
+from gptqmodel.utils.loading import resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -28,7 +28,7 @@ def _write_config(directory: Path, payload: dict) -> Path:
 
 
 def _clear_layout_caches() -> None:
-    hf_utils._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
+    loading._TRUST_REMOTE_CODE_OVERRIDE_WARNED.clear()
 
 
 def test_native_model_type_without_auto_map_stays_native(tmp_path):

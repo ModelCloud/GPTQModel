@@ -90,7 +90,7 @@ class _HymbaBlock(nn.Module):
         self.pre_moe_layernorm = nn.LayerNorm(HIDDEN)
         self.moe = _Moe()
 
-    def forward(self, hidden_states, past_key_value=None, **kwargs):
+    def forward(self, hidden_states, cache=None, **kwargs):
         # The real block reads these out of `**kwargs`; a name-based filter that
         # drops them turns this into a `KeyError`. Validate the whole required
         # set explicitly instead of leaving the reads as unused lookups.
@@ -103,7 +103,7 @@ class _HymbaBlock(nn.Module):
         hidden_states = residual + self.moe(self.pre_moe_layernorm(residual))
         if attention_mask is not None:
             hidden_states = hidden_states * attention_mask[..., :1]
-        return hidden_states, past_key_value
+        return hidden_states, cache
 
 
 class _HymbaInner(nn.Module):
@@ -123,13 +123,14 @@ class _HymbaForCausalLM(nn.Module):
         self.lm_head = nn.Linear(HIDDEN, VOCAB, bias=False)
         self.config = None
 
-    def forward(self, input_ids):
+    def forward(self, input_ids, use_cache=False):
+        assert not use_cache
         hidden = self.model.embed_tokens(input_ids)
         position_ids = torch.arange(hidden.shape[1]).unsqueeze(0)
         for layer in self.model.layers:
             hidden = layer(
                 hidden,
-                past_key_value=None,
+                cache=None,
                 attention_mask=None,
                 position_ids=position_ids,
                 kv_last_layer=None,
@@ -164,8 +165,8 @@ def _synthetic_hymba():
 
 
 class _VarKwargsModule(nn.Module):
-    def forward(self, hidden_states, past_key_value=None, **kwargs):
-        return hidden_states, past_key_value
+    def forward(self, hidden_states, cache=None, **kwargs):
+        return hidden_states, cache
 
 
 class _NamedKwargsModule(nn.Module):
@@ -503,7 +504,7 @@ class _ReuseBlock(nn.Module):
         self.pre_moe_layernorm = nn.LayerNorm(HIDDEN)
         self.moe = _Moe()
 
-    def forward(self, hidden_states, past_key_value=None, **kwargs):
+    def forward(self, hidden_states, cache=None, **kwargs):
         mask = kwargs["attention_mask"]
         residual = hidden_states + self.mamba(
             self.input_layernorm(hidden_states),
@@ -516,7 +517,7 @@ class _ReuseBlock(nn.Module):
         hidden_states = residual + self.moe(self.pre_moe_layernorm(residual))
         if mask is not None:
             hidden_states = hidden_states * mask[..., :1]
-        return hidden_states, past_key_value
+        return hidden_states, cache
 
 
 class _ReuseInner(nn.Module):
@@ -545,7 +546,7 @@ class _ReuseCausalLM(nn.Module):
         for layer in self.model.layers:
             hidden = layer(
                 hidden,
-                past_key_value=None,
+                cache=None,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
                 kv_last_layer=kv_last_layer,

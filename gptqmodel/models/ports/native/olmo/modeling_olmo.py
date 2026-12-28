@@ -4,19 +4,23 @@
 
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import GenerationMixin
-from ...runtime import GenericForSequenceClassification, deprecate_kwarg
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...residual_paths import lpcd_gqa
 from ...rotary import RotaryEmbedding
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GenerationMixin,
+    GenericForSequenceClassification,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
-from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
+from ..decoder_forward import DenseDecoderForward, PreNormDecoderForward
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import DenseDecoderMLP
 from .configuration_olmo import OlmoConfig
@@ -41,7 +45,7 @@ class OlmoRotaryEmbedding(RotaryEmbedding):
 
 class OlmoAttention(DenseGqaAttention):
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @lpcd_gqa(clip_qkv=True)
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
 
@@ -64,7 +68,7 @@ class OlmoAttention(DenseGqaAttention):
         return self.out(context.reshape(batch, length, -1)), weights
 
 
-class OlmoDecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
+class OlmoDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size

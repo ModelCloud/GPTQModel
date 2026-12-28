@@ -182,7 +182,7 @@ def test_legacy_tokenizer_class_resolution_prefers_package(name):
 
     expected = legacy.legacy_tokenizer_class(name)
     assert expected is not None
-    assert expected.__module__.startswith("gptqmodel_torch.tokenization.legacy_")
+    assert expected.__module__.startswith("tokenicer.compat.tokenization.legacy_")
     assert package_tokenizer_class_from_name(name) is expected
     assert tokenizer_class_from_name(name) is expected
     assert _tokenizer_by_name(name) is expected
@@ -231,7 +231,7 @@ def test_dpr_question_encoder_matches_framework_and_round_trips(tmp_path):
     framework = transformers.DPRQuestionEncoderTokenizer.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_dpr"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_dpr"
     _assert_parity(
         package,
         framework,
@@ -276,7 +276,7 @@ def test_led_matches_framework_and_round_trips(tmp_path):
     framework = transformers.LEDTokenizer.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_led"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_led"
     assert type(package).__name__ == "LEDTokenizer"
     assert issubclass(type(package), RobertaTokenizer)
     _assert_parity(
@@ -429,7 +429,7 @@ def test_batch12_tokenizers_load_without_transformers(tmp_path):
         sys.modules["sacremoses"] = fake
 
         from gptqmodel.models.ports.native.auto import NativeTokenizer, _tokenizer_by_name
-        from gptqmodel.utils.hf import load_hf_tokenizer
+        from gptqmodel.utils.loading import load_tokenizer
         from gptqmodel_torch.tokenization import legacy
         from gptqmodel_torch.tokenization._tokenizer_classes import (
             package_tokenizer_class_from_name,
@@ -457,7 +457,7 @@ def test_batch12_tokenizers_load_without_transformers(tmp_path):
         for key, path in paths.items():
             for tokenizer in (
                 NativeTokenizer.load(path),
-                load_hf_tokenizer(path, local_files_only=True),
+                load_tokenizer(path, local_files_only=True),
             ):
                 assert type(tokenizer).__name__ == expected[key], (
                     type(tokenizer),

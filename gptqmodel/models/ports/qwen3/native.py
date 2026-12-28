@@ -62,7 +62,7 @@ class Qwen3Tokenizer:
     def load(cls, src, **kwargs):
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
-        from ....utils.hf import get_config_selection_kwargs
+        from ....utils.loading import get_config_selection_kwargs
 
         declared = _tokenizer_config(src, **get_config_selection_kwargs(kwargs)).get("tokenizer_class")
         if declared is None or declared.removesuffix("Fast") == "Qwen2Tokenizer":

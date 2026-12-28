@@ -13,7 +13,7 @@ from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.klear import KlearQModel
 from gptqmodel.models.ports.klear.configuration_klear import KlearConfig
 from gptqmodel.models.ports.klear.modeling_klear import KlearMoeForCausalLM
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -183,10 +183,10 @@ def test_cached_continuation_generation_padding_and_causality(implementation, kv
     with torch.inference_mode():
         full = model(ids, attention_mask=mask, use_cache=False).logits
         prefix = model(ids[:, :4], attention_mask=mask[:, :4], use_cache=True)
-        cache = prefix.past_key_values
+        cache = prefix.cache
         assert cache.get_seq_length() == 4
         for index in range(4, 6):
-            continued = model(ids[:, index:index + 1], attention_mask=mask[:, :index + 1], past_key_values=cache)
+            continued = model(ids[:, index:index + 1], attention_mask=mask[:, :index + 1], cache=cache)
             torch.testing.assert_close(continued.logits, full[:, index:index + 1], atol=2e-6, rtol=2e-5)
         assert cache.get_seq_length() == 6
         modified = ids.clone()
@@ -250,14 +250,14 @@ def test_invalid_inputs_and_failed_load_do_not_poison_retry(tmp_path, monkeypatc
     restored = loader.load(tmp_path, trust_remote_code=False, attn_implementation="eager").eval()
     ids = torch.tensor([[1, 5, 7]])
     with torch.inference_mode():
-        cache = restored(ids[:, :2], use_cache=True).past_key_values
+        cache = restored(ids[:, :2], use_cache=True).cache
         with pytest.raises(ValueError, match="exactly one"):
-            restored(input_ids=ids, inputs_embeds=restored.get_input_embeddings()(ids), past_key_values=cache)
+            restored(input_ids=ids, inputs_embeds=restored.get_input_embeddings()(ids), cache=cache)
         assert cache.get_seq_length() == 2
-        continued = restored(ids[:, 2:], past_key_values=cache).logits
+        continued = restored(ids[:, 2:], cache=cache).logits
         torch.testing.assert_close(continued, model(ids, use_cache=False).logits[:, 2:], atol=2e-6, rtol=2e-5)
         with pytest.raises(TypeError, match="Cache"):
-            restored(ids, past_key_values=((torch.zeros(1), torch.zeros(1)),))
+            restored(ids, cache=((torch.zeros(1), torch.zeros(1)),))
     assert not marker.exists()
 
 
@@ -401,3 +401,19 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
         with torch.inference_mode():
             torch.testing.assert_close(restored.model(ids, use_cache=False).logits, before, rtol=0, atol=0)
         model = restored
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_tied_routing_preserves_expert_order_and_branch_mix(device):
+    from gptqmodel.models.ports.klear.modeling_klear import KlearSparseMoeBlock
+
+    block = KlearSparseMoeBlock(tiny_config(num_experts=4)).to(device).eval()
+    block.router.weight.zero_()
+    hidden = torch.randn(2, 3, 16, device=device)
+    mix = block.coefficient(hidden).softmax(-1)
+    routed = (block.experts[0](hidden) + block.experts[1](hidden)) * 0.5
+    expected = routed * mix[..., :1] + block.shared_experts(hidden) * mix[..., 1:]
+    torch.testing.assert_close(block(hidden)[0], expected)

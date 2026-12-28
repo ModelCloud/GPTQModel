@@ -10,8 +10,8 @@
 template <int CB, bool EXACT>
 static void* decode_kernel_cb(int stg)
 {
-    return stg == 2 ? reinterpret_cast<void*>(exl3g::decode_kernel<3, CB, EXACT, 2>)
-                    : reinterpret_cast<void*>(exl3g::decode_kernel<3, CB, EXACT, 0>);
+    return stg == 2 ? reinterpret_cast<void*>(exl3g::cutlass_decode_kernel<3, CB, EXACT, 2>)
+                    : reinterpret_cast<void*>(exl3g::cutlass_decode_kernel<3, CB, EXACT, 0>);
 }
 
 void* exl3_grouped_decode_kernel_k3(int cb, bool exact, int stg)
@@ -28,14 +28,14 @@ void* exl3_grouped_decode_kernel_k3(int cb, bool exact, int stg)
 template <int CB>
 static void* prefill_kernel_cb(int which, int& smem)
 {
-    if (which == 1) { smem = exl3p::w13_smem_bytes<3>(); return reinterpret_cast<void*>(exl3p::w13_kernel<3, CB>); }
+    if (which == 1) { smem = exl3p::w13_smem_bytes<3>(); return reinterpret_cast<void*>(exl3p::cutlass_w13_kernel<3, CB>); }
     smem = exl3p::w2_smem(3);
-    return reinterpret_cast<void*>(exl3p::w2_kernel<3, CB>);
+    return reinterpret_cast<void*>(exl3p::cutlass_w2_kernel<3, CB>);
 }
 
 void* exl3_grouped_prefill_kernel_k3(int cb, int which, int& smem)
 {
-    if (which == 0) { smem = 0; return reinterpret_cast<void*>(exl3p::rotate_kernel); }
+    if (which == 0) { smem = 0; return reinterpret_cast<void*>(exl3p::cutlass_rotate_kernel); }
     switch (cb)
     {
         case 0: return prefill_kernel_cb<0>(which, smem);

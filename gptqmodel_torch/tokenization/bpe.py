@@ -1,8 +1,9 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Compatibility re-exports for Tokenicer's ByteLevel BPE helpers."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from tokenicer.bytelevel import bytes_to_unicode, get_pairs
+import sys
+from importlib import import_module
 
 
-__all__ = ["bytes_to_unicode", "get_pairs"]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.bpe")

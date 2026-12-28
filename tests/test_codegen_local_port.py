@@ -22,7 +22,7 @@ from gptqmodel.models.definitions.codegen import CodeGenQModel
 from gptqmodel.models.ports.codegen.configuration_codegen import CodeGenConfig
 from gptqmodel.models.ports.codegen.modeling_codegen import CodeGen2Model, CodeGenForCausalLM
 from gptqmodel.models.ports.native.codegen.modeling_codegen import CodeGenModel as VendoredCodeGenModel
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -239,9 +239,9 @@ def test_cache_generation_and_safetensors_roundtrips(tmp_path, partitions, dtype
     with torch.inference_mode():
         full = model(ids, use_cache=False).logits
         prefill = model(ids[:, :2], use_cache=True)
-        cache = prefill.past_key_values
+        cache = prefill.cache
         assert cache.get_seq_length() == 2
-        tail = model(ids[:, 2:], past_key_values=cache, use_cache=True).logits
+        tail = model(ids[:, 2:], cache=cache, use_cache=True).logits
         assert cache.get_seq_length() == 5
         torch.testing.assert_close(tail, full[:, 2:], atol=1e-6 if dtype == torch.float32 else .003, rtol=.01)
         cached_tokens = model.generate(ids[:, :2], max_new_tokens=3, do_sample=False, use_cache=True)
@@ -459,7 +459,7 @@ def test_padded_explicit_positions_cache_and_fresh_request(partitions):
         expected = model(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits
         prefill = model(ids[:, :3], attention_mask=mask[:, :3], position_ids=positions[:, :3], use_cache=True)
         actual = model(ids[:, 3:], attention_mask=mask, position_ids=positions[:, 3:],
-                       past_key_values=prefill.past_key_values, use_cache=True).logits
+                       cache=prefill.cache, use_cache=True).logits
         torch.testing.assert_close(actual, expected[:, 3:], rtol=2e-5, atol=2e-7)
         # A caller-owned warm cache must never leak into a fresh model request.
         torch.testing.assert_close(model(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits,

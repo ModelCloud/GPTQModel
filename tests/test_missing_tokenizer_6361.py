@@ -40,7 +40,7 @@ from transformers import (
 )
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 
 
 REAL_CHECKPOINT = Path("/monster/data/model/Qwen2.5-0.5B-Instruct")
@@ -163,7 +163,7 @@ def test_failed_load_does_not_mutate_pad_ids(checkpoints, monkeypatch):
     assert config.pad_token_id is None
 
     with pytest.raises(ValueError, match="Tokenizer files are missing"):
-        load_hf_tokenizer(str(checkpoints.notok), model_config=config)
+        load_tokenizer(str(checkpoints.notok), model_config=config)
     # Tokenicer aligns the config pad token while loading; the failure must
     # restore the original value instead of leaving 0 behind.
     assert config.pad_token_id is None
@@ -174,7 +174,7 @@ def test_failed_load_does_not_mutate_pad_ids(checkpoints, monkeypatch):
     assert len(empty_tokenizer) == 1
     explicit_config = AutoConfig.from_pretrained(checkpoints.notok)
     with pytest.raises(ValueError, match="unusable"):
-        load_hf_tokenizer(empty_tokenizer, model_config=explicit_config)
+        load_tokenizer(empty_tokenizer, model_config=explicit_config)
     assert explicit_config.pad_token_id is None
 
     # A full load must fail at the tokenizer step, before the model (and its
@@ -199,7 +199,7 @@ def test_valid_tokenizer_still_loads_unchanged(checkpoints):
     _require_real_tokenizer(checkpoints)
     config = AutoConfig.from_pretrained(checkpoints.reference)
 
-    loaded = load_hf_tokenizer(str(checkpoints.reference), model_config=config)
+    loaded = load_tokenizer(str(checkpoints.reference), model_config=config)
 
     assert type(loaded).__name__ == type(checkpoints.tokenizer).__name__
     assert len(loaded) == len(checkpoints.tokenizer)
@@ -389,7 +389,7 @@ def test_relative_vocab_rule_keeps_legitimate_small_tokenizers(tmp_path, config_
         num_attention_heads=2,
         num_key_value_heads=1,
     )
-    loaded = load_hf_tokenizer(str(tmp_path), model_config=config)
+    loaded = load_tokenizer(str(tmp_path), model_config=config)
     assert len(loaded) == 33
     assert loaded("hello world")["input_ids"]
     assert loaded.pad_token_id == 0

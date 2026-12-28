@@ -16,7 +16,7 @@ from gptqmodel.models.definitions.minicpm import MiniCPMGPTQ
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.minicpm import MiniCPMConfig, MiniCPMForCausalLM
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.port_assets import read_port_json
 from tests.test_minicpm_local_port import _config, _model
 

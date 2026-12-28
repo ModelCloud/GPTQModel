@@ -102,6 +102,32 @@ def test_qqq_gemm_ignores_the_initial_contents_of_c(in_features, out_features, r
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not NATIVE_QQQ, reason="QQQ's native kernel is CUDA-only")
+@pytest.mark.parametrize("rows", [1, 64, 65, 128, 256])
+def test_qqq_minimal_reduce_scratch_matches_full_scratch(rows):
+    """Sizing ``C`` to the batch must not change any parallel reduction."""
+
+    module = _build_native_module(1024, 512)
+    x = torch.randn(rows, 1024, device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        quant_a, s1 = module.dynamic_quant(x)
+        expected = torch.empty(rows, 512, dtype=torch.float16, device="cuda")
+        full_scratch = torch.empty(
+            module.max_par * 64, 512, dtype=torch.int32, device="cuda"
+        )
+        qqq_gemm(
+            quant_a, module.B, full_scratch, expected, s1,
+            module.s_channel, module.s_group, module.workspace,
+            max_par=module.max_par,
+        )
+        actual = module(x)
+    torch.cuda.synchronize()
+
+    assert torch.equal(actual, expected)
+    assert torch.isfinite(actual.float()).all()
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not NATIVE_QQQ, reason="QQQ's native kernel is CUDA-only")
 def test_qqq_reduce_scratch_is_freed_when_the_model_is_dropped():
     """Streams must not pin scratch after the model goes away (#4621).
 

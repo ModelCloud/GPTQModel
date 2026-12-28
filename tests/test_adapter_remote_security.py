@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel import QuantizeConfig
+from gptqmodel import QuantizeConfig, RemoteAdapter
 from gptqmodel.adapter import remote
 from gptqmodel.adapter.adapter import AdapterCache, Lora, normalize_adapter
 from gptqmodel.adapter.remote import (
@@ -103,13 +103,9 @@ def test_explicit_remote_adapter_requires_opt_in_revision_and_digest():
     with pytest.raises(ValueError, match="disabled by default"):
         configure_explicit_remote_adapter(adapter, allow_remote=False)
     with pytest.raises(ValueError, match="40-character"):
-        configure_explicit_remote_adapter(
-            adapter, allow_remote=True, revision="main", sha256="0" * 64
-        )
+        RemoteAdapter(adapter, revision="main", sha256="0" * 64).resolve()
     with pytest.raises(ValueError, match="SHA-256"):
-        configure_explicit_remote_adapter(
-            adapter, allow_remote=True, revision="a" * 40, sha256="bad"
-        )
+        RemoteAdapter(adapter, revision="a" * 40, sha256="bad").resolve()
 
 
 def test_explicit_local_adapter_still_loads_without_remote_options(tmp_path):
@@ -128,8 +124,9 @@ def test_explicit_local_adapter_still_loads_without_remote_options(tmp_path):
     torch.testing.assert_close(output, torch.tensor([[7, 3]], dtype=torch.float16))
 
 
+@pytest.mark.parametrize("as_dict", [False, True])
 def test_remote_lora_is_pinned_hashed_and_applied_only_after_verification(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, as_dict
 ):
     AdapterCache.reset()
     adapter_dir = tmp_path / "hub"
@@ -142,13 +139,8 @@ def test_remote_lora_is_pinned_hashed_and_applied_only_after_verification(
         return str(adapter_dir / filename)
 
     monkeypatch.setattr(remote, "hf_hub_download", fake_hf_hub_download)
-    adapter = Lora(rank=2, path="trusted/adapter")
-    configure_explicit_remote_adapter(
-        adapter,
-        allow_remote=True,
-        revision="a" * 40,
-        sha256=weights_digest,
-    )
+    spec = {"name": "lora", "rank": 2, "path": "trusted/adapter"} if as_dict else Lora(rank=2, path="trusted/adapter")
+    adapter = RemoteAdapter(spec, revision="a" * 40, sha256=weights_digest).resolve()
     adapter.post_init(weight_key="layer", device=torch.device("cpu"))
 
     assert calls == [

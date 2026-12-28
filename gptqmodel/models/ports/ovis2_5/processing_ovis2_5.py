@@ -38,13 +38,13 @@ class Ovis2_5Processor(ProcessorMixin):
     def load(cls, src, config=None, tokenizer=None, **kwargs):
         selected = {k: kwargs[k] for k in ("cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download")
                     if k in kwargs}
-        config = config or Ovis2_5_Config.load(src, **selected)
+        config = config or Ovis2_5_Config.load(src, **cls._component_options(selected))
         if getattr(config, "native_media_inputs", False):
             from ..native.auto import NativeProcessor
             return NativeProcessor.load(src, config=config, tokenizer=tokenizer, **selected)
         if tokenizer is None:
-            from ....utils.hf import load_hf_tokenizer
-            tokenizer = load_hf_tokenizer(src, trust_remote_code=False, config=config, **selected)
+            from ....utils.loading import load_tokenizer
+            tokenizer = load_tokenizer(src, trust_remote_code=False, config=config, **selected)
         image = SiglipImageProcessorPil.load(src, **selected)
         return cls(image, tokenizer, config)
 

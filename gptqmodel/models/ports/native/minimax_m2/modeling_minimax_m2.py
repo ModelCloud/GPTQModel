@@ -5,15 +5,14 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
 )
 from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
@@ -123,7 +122,6 @@ class MiniMaxM2Model(MiniMaxM2ModelBase, MixtralModel):
     layer_class = MiniMaxM2DecoderLayer
     rotary_class = MiniMaxM2RotaryEmbedding
 
-    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -160,7 +158,7 @@ class MiniMaxM2Model(MiniMaxM2ModelBase, MixtralModel):
 
 class MiniMaxM2ForCausalLM(MiniMaxM2ModelBase, MixtralForCausalLM):
     decoder_class = MiniMaxM2Model
-    forward = deprecate_kwarg("past_key_values", "5.40", new_name="cache")(MixtralForCausalLM.forward)
+    forward = MixtralForCausalLM.forward
 
 
 __all__ = ["MiniMaxM2Model", "MiniMaxM2ModelBase", "MiniMaxM2ForCausalLM"]

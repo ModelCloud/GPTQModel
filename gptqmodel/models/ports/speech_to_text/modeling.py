@@ -3,7 +3,6 @@
 """Speech2Text with gated temporal subsampling and a pre-norm text decoder."""
 
 import math
-from dataclasses import dataclass
 
 import torch
 from torch import nn
@@ -15,7 +14,6 @@ from gptqmodel_torch.trocr_positions import TokenPositions
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding, shift_tokens_right
 from ..runtime import (
-    BaseModelOutput,
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
     EncoderDecoderCache,
@@ -25,11 +23,12 @@ from ..runtime import (
     Seq2SeqLMOutput,
     can_return_tuple,
     capture_outputs,
-    create_bidirectional_mask,
+    create_bidirectional_padding_mask,
     create_causal_mask,
     merge_with_config_defaults,
-    slice_logits_to_keep,
 )
+from ..runtime.loss import seq2seq_logits_and_loss
+from ..runtime.outputs import SpeechEncoderOutput
 from .configuration import Speech2TextConfig, Speech2TextStackConfig
 
 
@@ -59,11 +58,12 @@ class SpeechSubsampler(nn.Module):
 
 
 class Speech2TextMLP(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, activation_function=None, *, hidden_size=None, bias=True):
         super().__init__()
-        self.up = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.down = nn.Linear(config.intermediate_size, config.hidden_size)
-        self.activation = ACT2FN[config.activation_function]
+        width = config.hidden_size if hidden_size is None else hidden_size
+        self.up = nn.Linear(width, config.intermediate_size, bias=bias)
+        self.down = nn.Linear(config.intermediate_size, width, bias=bias)
+        self.activation = ACT2FN[config.activation_function if activation_function is None else activation_function]
         self.dropout = nn.Dropout(config.activation_dropout)
 
     def forward(self, hidden):
@@ -71,19 +71,19 @@ class Speech2TextMLP(nn.Module):
 
 
 class Speech2TextLayer(GradientCheckpointingLayer):
-    def __init__(self, config, index):
+    def __init__(self, config, index, *, attention_bias=True):
         super().__init__()
         width = config.hidden_size
         attention = {
             "embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
-            "is_decoder": config.is_causal, "config": config, "layer_idx": index,
+            "is_decoder": config.is_causal, "config": config, "layer_idx": index, "bias": attention_bias,
         }
         self.self_attn = BartAttention(**attention, is_causal=config.is_causal)
-        self.input_layernorm = nn.LayerNorm(width)
+        self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         if config.is_causal:
             self.cross_attn = BartAttention(**attention)
-            self.cross_attn_layer_norm = nn.LayerNorm(width)
-        self.pre_mlp_layernorm = nn.LayerNorm(width)
+            self.cross_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
         self.dropout = nn.Dropout(config.dropout)
 
@@ -99,6 +99,7 @@ class Speech2TextLayer(GradientCheckpointingLayer):
 
 class Speech2TextStack(TypedModelBase):
     config_class = Speech2TextStackConfig
+    layer_type = Speech2TextLayer
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": Speech2TextLayer,
@@ -108,11 +109,15 @@ class Speech2TextStack(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.layers = nn.ModuleList(Speech2TextLayer(config, index) for index in range(config.layers_hidden))
-        self.position_embedding = TokenPositions(config.hidden_size, config.pad_token_id)
-        self.final_layernorm = nn.LayerNorm(config.hidden_size)
+        self.layers = nn.ModuleList(self.layer_type(config, index) for index in range(config.layers_hidden))
+        self.position_embedding = self.build_position_embedding(config)
+        self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.dropout)
         self.embedding_scale = math.sqrt(config.hidden_size) if config.scale_embedding else 1.0
+
+    @staticmethod
+    def build_position_embedding(config):
+        return TokenPositions(config.hidden_size, config.pad_token_id)
 
     def run_layers(self, hidden, attention_mask, **kwargs):
         hidden = self.dropout(hidden)
@@ -126,9 +131,8 @@ class Speech2TextStack(TypedModelBase):
         return self.final_layernorm(hidden)
 
 
-@dataclass
-class Speech2TextEncoderOutput(BaseModelOutput):
-    attention_mask: torch.Tensor | None = None
+class Speech2TextEncoderOutput(SpeechEncoderOutput):
+    pass
 
 
 class Speech2TextEncoder(Speech2TextStack):
@@ -151,35 +155,42 @@ class Speech2TextEncoder(Speech2TextStack):
         if keep is not None:
             position_symbols = position_symbols.masked_fill(~keep, self.config.pad_token_id)
         hidden = hidden + self.position_embedding(position_symbols, 0).to(hidden)
-        mask = create_bidirectional_mask(self.config, hidden, keep)
+        mask = create_bidirectional_padding_mask(self.config, hidden, keep)
         return Speech2TextEncoderOutput(last_hidden_state=self.run_layers(hidden, mask), attention_mask=keep)
 
 
 class Speech2TextDecoder(Speech2TextStack):
-    def __init__(self, config):
+    def __init__(self, config, token_embedding=None):
         super().__init__(config)
-        self.token_embedding = BartScaledWordEmbedding(config.vocab, config.hidden_size, config.pad_token_id,
-                                                      self.embedding_scale)
+        if token_embedding is None:
+            token_embedding = BartScaledWordEmbedding(config.vocab, config.hidden_size, config.pad_token_id,
+                                                       self.embedding_scale)
+        self.token_embedding = token_embedding
         self.post_init()
+
+    def input_states(self, input_ids, inputs_embeds, attention_mask, seen):
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
+        if input_ids is None:
+            input_ids = torch.full(hidden.shape[:2], self.config.pad_token_id + 1, device=hidden.device, dtype=torch.long)
+            if attention_mask is not None and attention_mask.ndim == 2:
+                input_ids = input_ids.masked_fill(~attention_mask[:, -hidden.shape[1]:].bool(), self.config.pad_token_id)
+        return hidden + self.position_embedding(input_ids, seen).to(hidden)
 
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, memory=None, memory_attention_mask=None,
                 cache=None, inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
-            raise ValueError("Supply exactly one Speech2Text decoder input representation")
+            raise ValueError("Supply exactly one decoder input representation")
         if use_cache and cache is None:
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache())
-        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         seen = cache.get_seq_length() if cache is not None else 0
-        if input_ids is None:
-            input_ids = torch.full(hidden.shape[:2], self.config.pad_token_id + 1, device=hidden.device, dtype=torch.long)
-            if attention_mask is not None and attention_mask.ndim == 2:
-                input_ids = input_ids.masked_fill(~attention_mask[:, -hidden.shape[1]:].bool(), self.config.pad_token_id)
-        hidden = hidden + self.position_embedding(input_ids, seen).to(hidden)
+        hidden = self.input_states(input_ids, inputs_embeds, attention_mask, seen)
         self_cache = None if cache is None else cache.self_attention_cache
         mask = create_causal_mask(self.config, hidden, attention_mask, self_cache)
-        memory_mask = create_bidirectional_mask(self.config, hidden, memory_attention_mask, encoder_hidden_states=memory)
+        memory_mask = create_bidirectional_padding_mask(
+            self.config, hidden, memory_attention_mask, encoder_hidden_states=memory
+        )
         hidden = self.run_layers(hidden, mask, memory=memory, memory_mask=memory_mask, cache=cache)
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=hidden, cache=cache)
 
@@ -233,6 +244,8 @@ class Speech2TextForConditionalGeneration(TypedModelBase, GenerationMixin):
                 decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
         if encoder_outputs is None:
             encoder_outputs = self.model.encoder(input_features, attention_mask, **kwargs)
+        elif isinstance(encoder_outputs, (list, tuple)):
+            encoder_outputs = Speech2TextEncoderOutput.from_tuple(encoder_outputs)
         memory = encoder_outputs.last_hidden_state
         keep = encoder_outputs.get("attention_mask")
         if keep is None and attention_mask is not None:
@@ -241,8 +254,9 @@ class Speech2TextForConditionalGeneration(TypedModelBase, GenerationMixin):
             decoder_input_ids, decoder_attention_mask, memory=memory, memory_attention_mask=keep, cache=cache,
             inputs_embeds=decoder_inputs_embeds, use_cache=use_cache, **kwargs,
         )
-        logits = self.lm_head(slice_logits_to_keep(decoded.last_hidden_state, logits_to_keep))
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(
+            self.lm_head, decoded.last_hidden_state, labels, logits_to_keep,
+        )
         return Seq2SeqLMOutput(loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
                               decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,
                               encoder_last_hidden_state=memory, encoder_hidden_states=encoder_outputs.hidden_states,

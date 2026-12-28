@@ -209,7 +209,7 @@ __device__ __forceinline__ void warp_segment(int64_t chunk_begin, int64_t chunk_
 
 // Separate instantiations let the shared-memory path use shared atomics.
 template <bool kGlobal>
-__global__ void __launch_bounds__(kMaxThreads) align_fused_kernel(AlignParams p) {
+__global__ void __launch_bounds__(kMaxThreads) cutlass_align_fused_kernel(AlignParams p) {
   extern __shared__ int4 smem_counts[];
   __shared__ int scratch[32];
   int* counts = kGlobal ? p.global_counts : reinterpret_cast<int*>(smem_counts);
@@ -226,7 +226,7 @@ __global__ void __launch_bounds__(kMaxThreads) align_fused_kernel(AlignParams p)
   if (w < p.warps) warp_scatter(p, begin, end, counts, p.stride, w, keys);
 }
 
-__global__ void __launch_bounds__(kMaxThreads) align_count_kernel(AlignParams p) {
+__global__ void __launch_bounds__(kMaxThreads) cutlass_align_count_kernel(AlignParams p) {
   extern __shared__ int4 smem_counts[];
   int* counts = reinterpret_cast<int*>(smem_counts);
   const int64_t chunk_begin = blockIdx.x * p.chunk;
@@ -247,13 +247,13 @@ __global__ void __launch_bounds__(kMaxThreads) align_count_kernel(AlignParams p)
   if (blockIdx.x == 0 && threadIdx.x < 4 * static_cast<int64_t>(p.len4) - used) p.hist[used + threadIdx.x] = 0;
 }
 
-__global__ void __launch_bounds__(kMaxThreads) align_scan_kernel(AlignParams p, int blocks) {
+__global__ void __launch_bounds__(kMaxThreads) cutlass_align_scan_kernel(AlignParams p, int blocks) {
   __shared__ int scratch[32];
   pdl_entry();
   scan_counters(p.hist, p.len4, p.per4, blocks, p.num_experts, p.expert_offsets, scratch);
 }
 
-__global__ void __launch_bounds__(kMaxThreads) align_scatter_kernel(AlignParams p) {
+__global__ void __launch_bounds__(kMaxThreads) cutlass_align_scatter_kernel(AlignParams p) {
   extern __shared__ int4 smem_counts[];
   int* counts = reinterpret_cast<int*>(smem_counts);
   const int w = threadIdx.x >> 5;
@@ -391,8 +391,8 @@ cudaError_t moe_align(const int32_t* topk_ids, int64_t num_tokens, int64_t topk,
   if (pl.fused) {
     p.per4 = static_cast<int>((len4 + pl.threads - 1) / pl.threads);
     p.global_counts = pl.global_counts ? static_cast<int*>(workspace) : nullptr;
-    return pl.global_counts ? launch(align_fused_kernel<true>, 1, pl.threads, 0, stream, pdl, p)
-                            : launch(align_fused_kernel<false>, 1, pl.threads, static_cast<size_t>(len4) * 16, stream,
+    return pl.global_counts ? launch(cutlass_align_fused_kernel<true>, 1, pl.threads, 0, stream, pdl, p)
+                            : launch(cutlass_align_fused_kernel<false>, 1, pl.threads, static_cast<size_t>(len4) * 16, stream,
                                      pdl, p);
   }
   p.hist = static_cast<int*>(workspace);
@@ -402,15 +402,15 @@ cudaError_t moe_align(const int32_t* topk_ids, int64_t num_tokens, int64_t topk,
   const size_t counts_smem = static_cast<size_t>(round_up(num_experts * p.stride, 4)) * sizeof(int);
   AlignParams scatter = p;
   scatter.len4 = static_cast<int>(counts_smem / 16);
-  if (cudaError_t err = launch(align_count_kernel, pl.blocks, kMaxThreads, hist_smem, stream, pdl, p);
+  if (cudaError_t err = launch(cutlass_align_count_kernel, pl.blocks, kMaxThreads, hist_smem, stream, pdl, p);
       err != cudaSuccess) {
     return err;
   }
-  if (cudaError_t err = launch(align_scan_kernel, 1, kMaxThreads, 0, stream, pdl, p, static_cast<int>(pl.blocks));
+  if (cudaError_t err = launch(cutlass_align_scan_kernel, 1, kMaxThreads, 0, stream, pdl, p, static_cast<int>(pl.blocks));
       err != cudaSuccess) {
     return err;
   }
-  return launch(align_scatter_kernel, pl.blocks, pl.threads, counts_smem, stream, pdl, scatter);
+  return launch(cutlass_align_scatter_kernel, pl.blocks, pl.threads, counts_smem, stream, pdl, scatter);
 }
 
 }  // namespace nf12::detail

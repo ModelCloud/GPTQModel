@@ -51,7 +51,7 @@ def test_defaults_are_the_retired_environment_defaults():
         "gsq_disable_hip_relaxation": False,
         "cpu_workers": None,
         "cuda_workers": None,
-        "max_packers": None,
+        "cpu_pack_workers": None,
     }
 
 

@@ -32,7 +32,7 @@ from ...weight_loader.translate import CheckpointTranslator
 class OmniThinkerCheckpointLayoutMixin:
     """Resolve the Omni thinker's runtime names to source HF checkpoint keys."""
 
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[r"^thinker\.model\.visual\.(.+)$"],
             target_patterns=[r"^thinker.visual.\1"],
@@ -61,13 +61,13 @@ class OmniThinkerCheckpointLayoutMixin:
         in-memory names writes a checkpoint the loader cannot map back, so the
         towers and embeddings reload as ``torch.empty`` garbage.
         """
-        return CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+        return CheckpointTranslator.convert_checkpoint_key(name, cls.CHECKPOINT_MAP)
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
         """Map a source-layout checkpoint key back onto the runtime module."""
-        return CheckpointTranslator.convert_hf_checkpoint_key(
+        return CheckpointTranslator.convert_checkpoint_key(
             name,
-            cls.HF_CONVERSION_MAP_REVERSED,
+            cls.CHECKPOINT_MAP,
             to_runtime=True,
         )

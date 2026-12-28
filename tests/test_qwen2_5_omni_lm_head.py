@@ -130,7 +130,7 @@ def test_omni_conversion_map_resolves_thinker_runtime_paths():
     # lazy disk loader cannot find the towers or `embed_tokens` and leaves them
     # on META.
     renamings = CheckpointTranslator._normalize_runtime_to_checkpoint_renamings(
-        Qwen2_5_OmniGPTQ.resolve_hf_conversion_map_reversed()
+        Qwen2_5_OmniGPTQ.resolve_checkpoint_map()
     )
 
     def resolve(key):
@@ -433,3 +433,27 @@ def test_omni_load_accepts_runtime_layout_checkpoint_keys(tiny_omni_checkpoint, 
     reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     loaded = thinker_multimodal_model(reloaded.model).audio_tower.conv1.weight
     torch.testing.assert_close(loaded, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("with_info", [False, True])
+def test_native_speaker_asset_uses_checkpoint_auth(tiny_omni_checkpoint, monkeypatch, with_info):
+    from gptqmodel.models.ports.native.qwen2_5_omni import modeling_qwen2_5_omni as omni
+
+    cached_file = omni.cached_file
+    requests = []
+
+    def resolve(src, filename, **options):
+        requests.append((src, filename, options.get("token")))
+        return cached_file(src, filename, **options)
+
+    monkeypatch.setattr(omni, "cached_file", resolve)
+    result = omni.Qwen2_5OmniForConditionalGeneration.load(
+        src=tiny_omni_checkpoint, auth="fixture-auth", local_files_only=True, output_loading_info=with_info,
+    )
+    if with_info:
+        model, info = result
+        assert isinstance(info, dict)
+    else:
+        model = result
+    assert requests == [(tiny_omni_checkpoint, "spk_dict.pt", "fixture-auth")]
+    assert model.speaker_map == {"Chelsie": {}}

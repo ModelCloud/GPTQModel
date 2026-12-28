@@ -18,7 +18,7 @@ from gptqmodel.models.definitions.afmoe import AfMoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.afmoe.configuration_afmoe import AfmoeConfig as VendoredAfmoeConfig
 from gptqmodel.models.ports.native.afmoe.modeling_afmoe import AfmoeForCausalLM as VendoredAfmoeForCausalLM
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 def tiny_config(**overrides):
@@ -62,8 +62,8 @@ def split_expert_checkpoint(model):
                 gate, up = expert.chunk(2, dim=0)
                 result[f"{prefix}.{index}.gate_proj.weight"] = gate.clone()
                 result[f"{prefix}.{index}.up_proj.weight"] = up.clone()
-        elif name.endswith(".experts.down_proj"):
-            prefix = name.removesuffix(".down_proj")
+        elif name.endswith((".experts.down_proj", ".experts.down")):
+            prefix = name.rsplit(".", 1)[0]
             for index, expert in enumerate(tensor):
                 result[f"{prefix}.{index}.down_proj.weight"] = expert.clone()
         else:
@@ -157,7 +157,7 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
         assert expected.std() > 0.01
         torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
         prefill = loaded(ids[:, :3], use_cache=True)
-        continued = loaded(ids[:, 3:], past_key_values=prefill.past_key_values, use_cache=True)
+        continued = loaded(ids[:, 3:], cache=prefill.cache, use_cache=True)
         torch.testing.assert_close(continued.logits, expected[:, 3:], rtol=1e-5, atol=1e-6)
         cached = loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=True, eos_token_id=None)
         uncached = loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=False, eos_token_id=None)

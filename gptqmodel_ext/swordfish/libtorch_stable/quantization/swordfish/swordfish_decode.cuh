@@ -107,7 +107,7 @@ __device__ __forceinline__ void red_add2(scalar_t2* p, scalar_t2 v) {
 // time measured ~90 us per decoded token on B200. A trivial kernel stays on
 // the compute engine.
 template <typename scalar_t>
-__global__ void swordfish_zero_c_kernel(int4* __restrict__ c, int64_t vecs) {
+__global__ void cutlass_swordfish_zero_c_kernel(int4* __restrict__ c, int64_t vecs) {
   const int64_t i = blockIdx.x * int64_t(blockDim.x) + threadIdx.x;
   const int4 z = {0, 0, 0, 0};
   if (i < vecs) c[i] = z;
@@ -118,7 +118,7 @@ inline void launch_zero_c(void* c, int64_t m, int64_t n, cudaStream_t stream) {
   const int64_t vecs = m * n * int64_t(sizeof(scalar_t)) / sizeof(int4);
   const int threads = 256;
   const int blocks = int((vecs + threads - 1) / threads);
-  swordfish_zero_c_kernel<scalar_t>
+  cutlass_swordfish_zero_c_kernel<scalar_t>
       <<<blocks, threads, 0, stream>>>(reinterpret_cast<int4*>(c), vecs);
 }
 
@@ -129,7 +129,7 @@ inline void launch_zero_c(void* c, int64_t m, int64_t n, cudaStream_t stream) {
 // of the permute range loads its perm entry coalesced and gathers one
 // activation half; the tail range zeroes C in int4 stores.
 template <typename scalar_t>
-__global__ void swordfish_prep_kernel(const scalar_t* __restrict__ a,
+__global__ void cutlass_swordfish_prep_kernel(const scalar_t* __restrict__ a,
                                       const int32_t* __restrict__ perm,
                                       scalar_t* __restrict__ a_perm,
                                       int4* __restrict__ c, int64_t m,
@@ -154,7 +154,7 @@ inline void launch_prep(const void* a, const int32_t* perm, void* a_perm,
   const int64_t work = m * k + c_vecs;
   const int threads = 256;
   const int blocks = int((work + threads - 1) / threads);
-  swordfish_prep_kernel<scalar_t><<<blocks, threads, 0, stream>>>(
+  cutlass_swordfish_prep_kernel<scalar_t><<<blocks, threads, 0, stream>>>(
       reinterpret_cast<const scalar_t*>(a), perm,
       reinterpret_cast<scalar_t*>(a_perm), reinterpret_cast<int4*>(c), m, k,
       c_vecs);
@@ -166,7 +166,7 @@ inline void launch_prep(const void* a, const int32_t* perm, void* a_perm,
 // launcher uses it for the decode window (M <= 47).
 template <aphrodite::ScalarTypeId type_id, bool ATOMIC_EPI, int M_TILES = 1,
           bool HAS_ZP = false, bool W8 = false>
-__global__ void swordfish_decode_kernel(
+__global__ void cutlass_swordfish_decode_kernel(
     const typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ A,
     const int32_t* __restrict__ B,
     const typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ S,
@@ -567,7 +567,7 @@ __global__ void swordfish_decode_kernel(
 // all four warps touch the same A slices while they are L2-resident).
 template <aphrodite::ScalarTypeId type_id, int M_TILES, bool HAS_ZP = false,
           bool W8 = false, bool CTA_QUAD = false>
-__global__ void swordfish_decode_streamk_kernel(
+__global__ void cutlass_swordfish_decode_streamk_kernel(
     const typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ A,
     const int32_t* __restrict__ B,
     const typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ S,

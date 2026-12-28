@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 NATIVE_TYPES = [
@@ -118,7 +118,7 @@ def test_exact_native_alias_forward_cache_generation_reload(tmp_path, model_type
     with torch.inference_mode():
         expected = model(ids, attention_mask=mask, output_hidden_states=True).logits
         first = model(ids[:, :2], attention_mask=mask[:, :2])
-        continued = model(ids[:, 2:], attention_mask=mask, past_key_values=first.past_key_values).logits
+        continued = model(ids[:, 2:], attention_mask=mask, cache=first.cache).logits
         torch.testing.assert_close(continued, expected[:, 2:], atol=3e-6, rtol=3e-5)
         generation = model.generate(ids[:1], max_new_tokens=2, do_sample=False, eos_token_id=None)
     model.save(tmp_path)
@@ -252,27 +252,27 @@ def test_long_memory_continuation_generation_and_failure_retry(positionals, cont
     mask = (ids != 0).long()
     with torch.inference_mode():
         first = eager(ids, attention_mask=mask, output_hidden_states=True)
-        assert isinstance(first.past_key_values, LongLlamaCache)
+        assert isinstance(first.cache, LongLlamaCache)
         assert len(first.hidden_states) == 3 and first.hidden_states[0].shape == (2, 12, 32)
-        assert first.past_key_values.get_seq_length() == 12
-        snapshots = [[tensor.clone() for tensor in layer.tensors()] for layer in first.past_key_values.layers]
+        assert first.cache.get_seq_length() == 12
+        snapshots = [[tensor.clone() for tensor in layer.tensors()] for layer in first.cache.layers]
         suffix = torch.tensor([[5, 4, 8, 6], [9, 3, 4, 7]])[:, :continuation]
         full_mask = torch.cat((mask, torch.ones_like(suffix)), dim=-1)
         with pytest.raises(ValueError, match="Attention mask"):
-            eager(suffix, past_key_values=first.past_key_values, attention_mask=torch.ones(2, 2))
-        reference = eager(suffix, attention_mask=full_mask, past_key_values=first.past_key_values).logits
-        observed = sdpa(suffix, attention_mask=full_mask, past_key_values=first.past_key_values).logits
+            eager(suffix, cache=first.cache, attention_mask=torch.ones(2, 2))
+        reference = eager(suffix, attention_mask=full_mask, cache=first.cache).logits
+        observed = sdpa(suffix, attention_mask=full_mask, cache=first.cache).logits
         torch.testing.assert_close(observed, reference, atol=2e-6, rtol=3e-5)
-        for actual_layer, expected_layer in zip(first.past_key_values.layers, snapshots, strict=True):
+        for actual_layer, expected_layer in zip(first.cache.layers, snapshots, strict=True):
             for actual, expected in zip(actual_layer.tensors(), expected_layer, strict=True):
                 torch.testing.assert_close(actual, expected, atol=0, rtol=0)
         assert eager.generate(ids[:1], max_new_tokens=3, num_beams=2, eos_token_id=None).shape == (1, 15)
         manual = ids[:1].clone()
         cache = None
         for _ in range(3):
-            output = eager(manual if cache is None else manual[:, -1:], past_key_values=cache)
+            output = eager(manual if cache is None else manual[:, -1:], cache=cache)
             manual = torch.cat((manual, output.logits[:, -1:].argmax(-1)), dim=-1)
-            cache = output.past_key_values
+            cache = output.cache
         assert torch.equal(eager.generate(ids[:1], max_new_tokens=3, eos_token_id=None), manual)
 
 
@@ -344,7 +344,7 @@ def test_allowlist_and_incompatible_cache_fail_closed():
         LlamaAliasForCausalLM.build(config)
     model = local_model()
     with pytest.raises(ValueError, match="own six-tensor"):
-        model(torch.tensor([[3, 7]]), past_key_values=DynamicCache())
+        model(torch.tensor([[3, 7]]), cache=DynamicCache())
     with pytest.raises(ValueError, match="MHA"):
         local_model(num_key_value_heads=2)
 
@@ -359,7 +359,7 @@ def test_legacy_native_alias_cache_and_beam_generation(model_type, heads, dtype)
     with torch.inference_mode():
         full = model(ids, attention_mask=mask).logits
         prefix = model(ids[:, :2], attention_mask=mask[:, :2])
-        cached = model(ids[:, 2:], attention_mask=mask, past_key_values=prefix.past_key_values).logits
+        cached = model(ids[:, 2:], attention_mask=mask, cache=prefix.cache).logits
         atol, rtol = (3e-6, 3e-5) if dtype == torch.float32 else (2e-3, 2e-3)
         torch.testing.assert_close(cached, full[:, 2:], atol=atol, rtol=rtol)
         assert model.generate(ids, attention_mask=mask, max_new_tokens=2, num_beams=2, eos_token_id=None).shape == (
@@ -399,7 +399,7 @@ def test_longllama_cache_batch_ownership_reset_and_crop_rejection():
     model = local_model()
     ids = torch.tensor([[3, 7, 5, 9, 4, 8, 6, 12, 3, 6, 5, 9], [4, 3, 5, 7, 6, 9, 3, 5, 6, 7, 4, 3]])
     with torch.inference_mode():
-        first = model(ids).past_key_values
+        first = model(ids).cache
         cache = deepcopy(first)
         assert cache.batch_size == 2 and cache.is_initialized and not cache.is_croppable
         cache.batch_repeat_interleave(2)
@@ -410,8 +410,8 @@ def test_longllama_cache_batch_ownership_reset_and_crop_rejection():
                 torch.testing.assert_close(b, a.flip(0), atol=0, rtol=0)
         token = torch.tensor([[6], [5]])
         torch.testing.assert_close(
-            model(token.flip(0), past_key_values=cache).logits,
-            model(token, past_key_values=first).logits.flip(0),
+            model(token.flip(0), cache=cache).logits,
+            model(token, cache=first).logits.flip(0),
             # Reordering a batch can change the final FP32 matmul rounding.
             atol=torch.finfo(torch.float32).eps,
             rtol=1e-6,
@@ -420,7 +420,7 @@ def test_longllama_cache_batch_ownership_reset_and_crop_rejection():
             cache.crop(1)
         cache.reset()
         assert cache.get_seq_length() == 0 and not cache.is_initialized
-        torch.testing.assert_close(model(ids, past_key_values=cache).logits, model(ids).logits, atol=0, rtol=0)
+        torch.testing.assert_close(model(ids, cache=cache).logits, model(ids).logits, atol=0, rtol=0)
 
 
 @pytest.mark.parametrize("model_type", ["longllama", "stablelm_epoch", "yi", "llama"])
@@ -441,14 +441,15 @@ def test_subfolder_config_payload_and_save_retry(tmp_path, model_type):
 def save_tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     tokenizer = Tokenizer(
         WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "a": 4, "b": 5, "c": 6, "d": 7}, unk_token="[UNK]")
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]", bos_token="[BOS]", eos_token="[EOS]"
-    ).save_pretrained(path)
+    ).save(path)
 
 
 @pytest.mark.parametrize("model_type", NATIVE_TYPES + ["longllama", "stablelm_epoch", "yi"])

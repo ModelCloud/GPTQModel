@@ -191,6 +191,32 @@ def _join_adjacent_jinja_literals(source):
     return "".join(parts) if combined else source
 
 
+def _replace_fromjson_filter(source):
+    """Map the package ``fromjson`` filter to Tokenicer's parse-only ``tojson`` name.
+
+    Both filters are pure JSON transforms and neither reaches host state.  The
+    static inspector only parses the template AST, so substituting the known
+    filter name keeps the same structural checks while accepting the package
+    chat-template environment.
+    """
+    from jinja2 import Environment, TemplateSyntaxError
+
+    if "fromjson" not in source:
+        return source
+    parts = []
+    previous_was_pipe = False
+    try:
+        for _, kind, value in Environment(keep_trailing_newline=True).lex(source):
+            if previous_was_pipe and kind == "name" and value == "fromjson":
+                value = "tojson"
+            parts.append(value)
+            if kind != "whitespace":
+                previous_was_pipe = kind == "operator" and value == "|"
+    except TemplateSyntaxError:
+        return source
+    return "".join(parts)
+
+
 def _inspect_template(source, origin):
     def reject(reason):
         raise UnsafeModelArtifactError(f"Unsafe chat template in {origin!r}: {reason}")
@@ -209,7 +235,7 @@ def _inspect_template(source, origin):
     from tokenicer.chat_template import Unsupported
     from tokenicer.chat_template import parse as parse_chat_template
 
-    inspection_source = _block_sets_to_macros(source)
+    inspection_source = _replace_fromjson_filter(_block_sets_to_macros(source))
     try:
         try:
             tree = parse_chat_template(inspection_source)
@@ -306,7 +332,7 @@ def validate_template_files(directory):
             validate_chat_template(settings.get("chat_template"), str(path))
 
 
-def validate_tensor_files(directory, *, auto_bin_to_safetensor=False):
+def validate_tensor_files(directory, *, convert_bin=False):
     """Check index references before any loader can dispatch on a shard's suffix.
 
     The Rust safetensors parser verifies shapes, contiguous ranges and the end
@@ -343,7 +369,7 @@ def validate_tensor_files(directory, *, auto_bin_to_safetensor=False):
                 pickle_sources.append(target)
             assert_source_read_allowed(str(root), str(target), kind="checkpoint shard")
     if pickle_sources and not files:
-        if auto_bin_to_safetensor:
+        if convert_bin:
             from .bin_conversion import convert_legacy_bin
 
             if convert_legacy_bin(root):
@@ -377,7 +403,7 @@ def require_weights_only(kwargs):
         raise UnsafeModelArtifactError("Unsafe checkpoint load: weights_only=True is required")
 
 
-def validate_checkpoint_artifacts(directory, kwargs, *, auto_bin_to_safetensor=False):
+def validate_checkpoint_artifacts(directory, kwargs, *, convert_bin=False):
     require_weights_only(kwargs)
     validate_template_files(directory)
-    validate_tensor_files(directory, auto_bin_to_safetensor=auto_bin_to_safetensor)
+    validate_tensor_files(directory, convert_bin=convert_bin)

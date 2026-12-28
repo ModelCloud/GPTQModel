@@ -291,9 +291,9 @@ def test_native_decoder_equivalence_cache_and_generation(version, kv_heads, bias
         full = model(input_ids=ids, use_cache=False).logits
         torch.testing.assert_close(full, expected, atol=1e-6, rtol=1e-5)
         prefix = model(input_ids=ids[:, :2], use_cache=True)
-        tail = model(input_ids=ids[:, 2:], past_key_values=prefix.past_key_values, use_cache=True)
+        tail = model(input_ids=ids[:, 2:], cache=prefix.cache, use_cache=True)
         torch.testing.assert_close(tail.logits, expected[:, 2:], atol=2e-7, rtol=1e-5)
-        assert tail.past_key_values.get_seq_length() == 6
+        assert tail.cache.get_seq_length() == 6
         for beams in [1, 2]:
             actual = model.llm.generate(ids, max_new_tokens=3, num_beams=beams, do_sample=False)
             reference = native.generate(ids, max_new_tokens=3, num_beams=beams, do_sample=False)
@@ -373,6 +373,46 @@ def test_vision_audio_and_resampler_against_independent_equations(dtype):
 
 
 @torch.no_grad()
+@pytest.mark.parametrize("version", ["2.6", "4.5"])
+@pytest.mark.parametrize("attn", ["eager", "sdpa"])
+@pytest.mark.parametrize("chunk_length", [-1, 0.25])
+@torch.no_grad()
+def test_audio_embeddings_ignore_padded_mel_frames(version, attn, chunk_length):
+    model = tiny_model(version=version, attn=attn)
+    features = torch.linspace(-1, 1, 2 * 8 * 40).reshape(2, 8, 40)
+    features[0, :, 12:] = 0
+    changed = features.clone()
+    # Change padded frames beyond the convolution's receptive field.
+    changed[0, :, 16:] = torch.linspace(-5, 5, 8 * 24).reshape(8, 24)
+    lengths = [torch.tensor([12]), [], torch.tensor([40])]
+    seen = []
+
+    def capture_mask(_module, _args, kwargs, output):
+        seen.append((kwargs["attention_mask"], output.cache))
+
+    handle = model.apm.register_forward_hook(capture_mask, with_kwargs=True)
+    try:
+        original = model.get_audio_embedding(
+            {"audio_features": features, "audio_feature_lens": lengths}, chunk_length,
+        )
+        result = model.get_audio_embedding(
+            {"audio_features": changed, "audio_feature_lens": lengths}, chunk_length,
+        )
+    finally:
+        handle.remove()
+
+    for mask, cache in seen:
+        torch.testing.assert_close(mask[0, 0, 0, :6], torch.zeros(6))
+        assert torch.isneginf(mask[0, 0, 0, 6:]).all()
+        if chunk_length < 0:
+            assert mask.size(-2) == 1
+        assert cache is None
+    assert original[0][0].size(0) > 0
+    assert original[1] == result[1] == []
+    for expected, actual in zip(original, result, strict=True):
+        torch.testing.assert_close(expected, actual)
+
+
 def test_vision_padding_mask_matches_unpadded_images():
     vpm = tiny_model().vpm
     torch.manual_seed(5)
@@ -421,7 +461,7 @@ def test_real_media_conditioning_generation_and_safetensors(tmp_path, version, m
         empty = model(input_ids=ids, use_cache=False)
         assert torch.isfinite(actual.logits).all()
         assert (actual.logits - empty.logits).abs().max() > 0.001
-        assert actual.past_key_values.get_seq_length() == ids.shape[1]
+        assert actual.cache.get_seq_length() == ids.shape[1]
         _, generated = model.generate(
             **{k: v for k, v in data.items() if k != "image_sizes"},
             tokenizer=processor.tokenizer,
@@ -484,9 +524,9 @@ def test_tts_native_llama_state_cache_and_safetensors(tmp_path, version):
     with torch.no_grad():
         expected = reference(inputs_embeds=hidden, use_cache=False).last_hidden_state
         prefix = model.tts.model(inputs_embeds=hidden[:, :1], use_cache=True)
-        tail = model.tts.model(inputs_embeds=hidden[:, 1:], past_key_values=prefix.past_key_values, use_cache=True)
+        tail = model.tts.model(inputs_embeds=hidden[:, 1:], cache=prefix.cache, use_cache=True)
     torch.testing.assert_close(tail.last_hidden_state, expected[:, 1:], atol=3e-7, rtol=1e-5)
-    assert tail.past_key_values.get_seq_length() == 4
+    assert tail.cache.get_seq_length() == 4
     assert model.tts.model.token_embedding.weight.shape == (32000, 16)
     assert model.tts.emb_text.weight.shape == (128, 16)
     model.save(tmp_path)
@@ -800,12 +840,12 @@ def test_streaming_whisper_encoder_and_cache_edits_use_transformers_cache_layers
     first, second = torch.randn(1, 8, 8), torch.randn(1, 8, 8)
     with torch.no_grad():
         prefix = encoder(first, use_cache=True, output_hidden_states=True)
-        cache = prefix.past_key_values
+        cache = prefix.cache
         assert isinstance(cache, EncoderDecoderCache) and cache.get_seq_length() == 4
         assert len(prefix.hidden_states) == config.encoder_layers + 1
         torch.testing.assert_close(prefix.hidden_states[-1], prefix.last_hidden_state)
-        step = encoder(second, past_key_values=cache, use_cache=True, attention_mask=torch.zeros(1, 1, 4, 8))
-        assert step.past_key_values is cache and cache.get_seq_length() == 8
+        step = encoder(second, cache=cache, use_cache=True, attention_mask=torch.zeros(1, 1, 4, 8))
+        assert step.cache is cache and cache.get_seq_length() == 8
         # Bidirectional streaming: the second chunk attends to the cached first chunk.
         alone = encoder(second, use_cache=True, attention_mask=None).last_hidden_state
         assert not torch.allclose(step.last_hidden_state, alone)
@@ -836,7 +876,9 @@ def test_streaming_cache_edits_read_dynamic_cache_layers_not_tuple_indexing():
         for node in ast.walk(tree):
             if isinstance(node, ast.Subscript) and isinstance(node.value, (ast.Name, ast.Attribute)):
                 name = node.value.id if isinstance(node.value, ast.Name) else node.value.attr
-                assert "past_key_values" not in name, f"{module.__name__}:{node.lineno} indexes a cache"
+                assert name not in {"cache", "llm_cache", "audio_cache", "tts_cache", "prefill_cache"}, (
+                    f"{module.__name__}:{node.lineno} indexes a cache"
+                )
 
     keys = [torch.arange(2 * 6 * 3, dtype=torch.float32).reshape(1, 2, 6, 3) + 100 * i for i in range(2)]
 
@@ -847,12 +889,12 @@ def test_streaming_cache_edits_read_dynamic_cache_layers_not_tuple_indexing():
         return cache
 
     generator = TTSStreamingGenerator.__new__(TTSStreamingGenerator)
-    generator.past_key_values, generator.token_window_size = filled(), 4
+    generator.cache, generator.token_window_size = filled(), 4
     generator._truncate_kv_cache_sliding_window()
-    assert isinstance(generator.past_key_values, DynamicCache) and generator.past_key_values.get_seq_length() == 4
+    assert isinstance(generator.cache, DynamicCache) and generator.cache.get_seq_length() == 4
     for index, key in enumerate(keys):
-        torch.testing.assert_close(generator.past_key_values.layers[index].keys, key[:, :, -4:], atol=0, rtol=0)
-        torch.testing.assert_close(generator.past_key_values.layers[index].values, -key[:, :, -4:], atol=0, rtol=0)
+        torch.testing.assert_close(generator.cache.layers[index].keys, key[:, :, -4:], atol=0, rtol=0)
+        torch.testing.assert_close(generator.cache.layers[index].values, -key[:, :, -4:], atol=0, rtol=0)
 
     decoder = StreamDecoder.__new__(StreamDecoder)
     decoder.cache = filled()
@@ -886,7 +928,32 @@ def test_streaming_audio_window_controls_live_cache_and_round_trips():
     model = MiniCPMTTS(cfg, audio_tokenizer=None).eval()
     generator = TTSStreamingGenerator(model, temperature=1.0, eos_token=1)
     with torch.no_grad():
-        generator.past_key_values = model.model(inputs_embeds=torch.zeros(1, 6, 16), use_cache=True).past_key_values
+        generator.cache = model.model(inputs_embeds=torch.zeros(1, 6, 16), use_cache=True).cache
     generator._truncate_kv_cache_sliding_window()
-    assert generator.past_key_values.get_seq_length() == 3
+    assert generator.cache.get_seq_length() == 3
     assert generator.chunk_window_size == 2
+
+
+def test_interleaved_speech_keeps_only_previous_chunk(monkeypatch):
+    from gptqmodel.models.ports.runtime.cache import DynamicCache
+
+    tts = tiny_model(tts=True).tts
+    tts.attention_type = "sliding_window"
+    conditions = [torch.full((1, size, 16), float(i)) for i, size in enumerate((2, 4, 3))]
+
+    def generate_chunk(inputs_embeds, cache, **kwargs):
+        index = int(inputs_embeds[0, 0, 0])
+        if index == 0:
+            assert cache is None
+            cache = DynamicCache()
+        else:
+            expected = torch.full((1, 1, conditions[index - 1].size(1) + 1, 2), float(index - 1))
+            torch.testing.assert_close(cache.layers[0].keys, expected)
+            torch.testing.assert_close(cache.layers[0].values, -expected)
+        keys = torch.full((1, 1, inputs_embeds.size(1) + 1, 2), float(index))
+        cache.update(keys, -keys, 0)
+        return torch.tensor([[[index]]]), cache
+
+    monkeypatch.setattr(tts, "generate_chunk", generate_chunk)
+    output = tts.interleaved_generate(None, conditions, 1.0, 1.0, torch.tensor(0))
+    assert output.new_ids.flatten().tolist() == [0, 1, 2]

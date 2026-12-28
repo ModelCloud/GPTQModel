@@ -25,7 +25,7 @@ from gptqmodel.models.ports.native.solar_open.configuration_solar_open import So
 from gptqmodel.models.ports.native.solar_open.modeling_solar_open import SolarOpenForCausalLM
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, VramStrategy
-from gptqmodel.utils.hf import build_shell_model
+from gptqmodel.utils.loading import build_shell_model
 from gptqmodel.weight_loader.session import CheckpointSession
 from gptqmodel.weight_loader.source import CheckpointSource
 
@@ -167,9 +167,8 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
     turtle = CheckpointSource(
         session=CheckpointSession(str(tmp_path)),
         config=shell.config,
-        model_init_kwargs={},
         module_tree=SolarOpenQModel.module_tree,
-        hf_conversion_map_reversed=SolarOpenQModel.resolve_hf_conversion_map_reversed(shell),
+        checkpoint_map=SolarOpenQModel.resolve_checkpoint_map(shell),
         target_model=shell,
     )
 

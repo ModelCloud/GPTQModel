@@ -1,0 +1,11 @@
+GPT-QModel independently implements Nougat page preprocessing and uses its
+native Donut-Swin and mBART graph. Tokenicer owns tokenization and generated
+Markdown cleanup.
+
+Architecture:
+  Nougat: Neural Optical Understanding for Academic Documents, https://arxiv.org/abs/2308.13418
+
+Released checkpoints used as behavior and layout references:
+  facebook/nougat-small at dced72ae7bcdfcb82a9ef55543a90a7a5e4d32e6
+  facebook/nougat-base at abfecedbb34367c820e233f710fdc7f54e6ab249
+  Transformers 5.26.0 Nougat preprocessing and vision encoder-decoder on these releases

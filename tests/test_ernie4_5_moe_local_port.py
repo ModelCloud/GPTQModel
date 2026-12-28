@@ -25,7 +25,7 @@ from gptqmodel.models.ports.native.ernie4_5_moe.modeling_ernie4_5_moe import (
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 
@@ -142,9 +142,9 @@ def test_native_cache_continuation_generation_and_safetensors_reload(tmp_path, s
     with torch.inference_mode():
         full = model(ids, use_cache=False).logits
         prefix = model(ids[:, :3], use_cache=True)
-        assert prefix.past_key_values.get_seq_length() == 3
-        suffix = model(ids[:, 3:], past_key_values=prefix.past_key_values, use_cache=True)
-        assert suffix.past_key_values.get_seq_length() == 4
+        assert prefix.cache.get_seq_length() == 3
+        suffix = model(ids[:, 3:], cache=prefix.cache, use_cache=True)
+        assert suffix.cache.get_seq_length() == 4
         torch.testing.assert_close(suffix.logits, full[:, 3:], rtol=1e-5, atol=1e-6)
         cached = model.generate(ids, min_new_tokens=3, max_new_tokens=3, do_sample=False, use_cache=True)
         uncached = model.generate(ids, min_new_tokens=3, max_new_tokens=3, do_sample=False, use_cache=False)

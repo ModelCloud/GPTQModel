@@ -19,7 +19,7 @@ def test_whisper_pcm_against_processor(tmp_path, device, bins, seconds):
 
     reference = WhisperFeatureExtractor(feature_size=bins, chunk_length=seconds)
     (tmp_path / "preprocessor_config.json").write_text(json.dumps(reference.to_dict()))
-    processor = WhisperWaveformProcessor.from_checkpoint(tmp_path)
+    processor = WhisperWaveformProcessor.load(src=tmp_path)
     length = 16000 * seconds
     tone = (torch.sin(torch.arange(length + 227) * 0.17) * 20000).short()
     rows = [torch.zeros(17), tone[:321], tone[:length], tone]

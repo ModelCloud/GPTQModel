@@ -20,12 +20,10 @@ import struct
 import sys
 import tempfile
 import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Type, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Type, Union
 
 import pcre
 import torch
@@ -93,17 +91,16 @@ from ..weight_loader import (
     retie_parameters,
     safe_open,  # targeted mmaps, never a whole shard
 )
-from . import has_gil_disabled
 from .artifact_security import REMAP_SCRATCH_PREFIX
 from .backend import BACKEND, normalize_backend
 from .checkpoint_paths import assert_auxiliary_copy_allowed
 from .ctx import ctx
 from .device import get_device
-from .hf import get_hf_config_dtype, resolve_checkpoint_subfolder
 from .host import to_cpu, to_cpu_pinned_staged
 from .hub import cached_file, hf_hub_download, model_info
 from .importer import is_offload_placement, select_quant_linear, validate_quant_linear
-from .kernel import resolve_kernel_config, snapshot_kernel_config
+from .kernel import snapshot_kernel_config
+from .loading import get_config_dtype, resolve_checkpoint_subfolder
 from .logger import log_time_block, setup_logger
 from .model_dequant import (
     _correct_gptq_v1_qzeros,
@@ -774,9 +771,9 @@ def make_quant(
     quant_result: Dict[str, Dict[str, Any]],
     backend: BACKEND,
     lm_head_name: str,
+    *,
     pack: bool = False,
     device: DEVICE = None,
-    from_quantized: bool = False,
     dtype: Optional[torch.dtype] = None,
     bias_dtype: Optional[torch.dtype] = None,
     is_sharded: bool = False,
@@ -1216,7 +1213,7 @@ def _restore_hf_bridge_canonical_weights(model: nn.Module, meta) -> None:
                 "Load this checkpoint with GPTQModel.load."
             )
         return
-    session = CheckpointSession(os.path.dirname(checkpoint), checkpoint_file=checkpoint)
+    session = CheckpointSession(src=checkpoint)
     if export_id is not None and any(
         (session.metadata(shard) or {}).get(META_FIELD_EXPORT_ID) != export_id
         for shard in set(session.weight_map.values())
@@ -1316,7 +1313,7 @@ def hf_convert_gptq_v1_to_v2_format(
                 # native loader (#6375). Optimum passes the checkpoint's
                 # `meta`; third-party checkpoints leave `quantizer` unset.
                 cfg = QuantizeConfig(bits=bits, meta=dict(meta) if isinstance(meta, dict) else None)
-                model = convert_gptq_v1_to_v2_format(model, cfg, qlinear_kernel)
+                model = convert_gptq_v1_to_v2_format(model, quant=cfg)
                 converted = True
                 if getattr(cfg, "_legacy_int3_qzero_producer", None) is not None and any(
                     isinstance(module, GPTQQuantLinear)
@@ -1337,13 +1334,13 @@ def hf_convert_gptq_v1_to_v2_format(
 
 def convert_gptq_v1_to_v2_format_module(
     module: BaseQuantLinear,
-    bits: int,
-    pack_dtype: torch.dtype,
     *,
     legacy_int3_producer: Optional[str] = None,
     module_name: Optional[str] = None,
 ) -> nn.Module:
     assert isinstance(module, BaseQuantLinear)
+    bits = module.bits
+    pack_dtype = module.pack_dtype
 
     # ``checkpoint_format`` is a trusted label and nothing compares it with the
     # tensors it describes. A publisher that rewrote ``qzeros`` to the v2 words
@@ -1438,54 +1435,33 @@ def convert_gptq_v1_to_v2_format_module(
 
 # Optionally convert weight from gptq_v1 to v2 format if Kernel is compatible with v2
 @torch.inference_mode()
-def convert_gptq_v1_to_v2_format(
-    model,
-    cfg: QuantizeConfig,
-    qlinear_kernel: Type[BaseQuantLinear],
-):
-    # skip v2 to v1 conversion when no loaded quant module requires v2
-    if cfg.export_quant_method() == METHOD.GPTQ and not any(
-        isinstance(m, BaseQuantLinear) and getattr(m, "REQUIRES_FORMAT_V2", False)
-        for m in model.modules()
-    ):
-        log.info(
-            f"Format: Skipped v1 to v2 conversion; no selected kernel requires v2 (`{qlinear_kernel}`).")
+def convert_gptq_v1_to_v2_format(model, *, quant: QuantizeConfig):
+    """Restore logical zero points using each kernel's own packed layout."""
+    if not any(isinstance(m, BaseQuantLinear) and m.REQUIRES_FORMAT_V2 for m in model.modules()):
         return model
 
-    # Limit thread usage to avoid auto-parallizataion regression
-    # with tctl.threadpool_limits(limits=1):
-    time.time()
     log.info(
         f"Format: Converting `{FORMAT_FIELD_CODE}` from `{FORMAT.GPTQ}` to internal `{FORMAT.GPTQ_V2}`.")
 
-    producer_lookup = getattr(cfg, "legacy_int3_qzeros_producer", None)
-    legacy_int3_producer = producer_lookup() if callable(producer_lookup) else None
+    legacy_int3_producer = quant.legacy_int3_qzeros_producer()
     # Remember the source producer for a later re-save: the writer rebuilds its
     # export shell from the raw checkpoint words, which still need the legacy
     # correction (#6375).
-    cfg._legacy_int3_qzero_producer = legacy_int3_producer
+    quant._legacy_int3_qzero_producer = legacy_int3_producer
 
     for name, submodule in model.named_modules():
-        # v1 checkpoint format used to do `qzeros = qzeros -= 1` before serialization, thus the
-        # additions here do not overflow.
-        # v1 checkpoint format with sym=False saved via convert_gptq_v2_to_v1_format() will
-        # overflow ~<=13% based on testing
-        if isinstance(submodule, BaseQuantLinear) and getattr(submodule, "REQUIRES_FORMAT_V2", False):
+        if isinstance(submodule, BaseQuantLinear) and submodule.REQUIRES_FORMAT_V2:
             convert_gptq_v1_to_v2_format_module(
-                module=submodule,
-                bits=getattr(submodule, "bits", cfg.bits),
-                pack_dtype=getattr(submodule, "pack_dtype", cfg.pack_dtype),
+                submodule,
                 legacy_int3_producer=legacy_int3_producer,
                 module_name=name,
             )
-
-        #log.info(f"Format: Conversion complete: {time.time() - t}s")
 
     _warn_about_qzeros_format_labels(model)
 
     return model
 
-# public/stable api exposed to transformer/optimum
+
 def _mark_hf_export_qzeros_v1(model: nn.Module) -> int:
     """Record a v1 checkpoint layout for an HF/Optimum export.
 
@@ -1547,16 +1523,13 @@ def hf_convert_gptq_v2_to_v1_format(
     return model, True
 
 
-def convert_gptq_v2_to_v1_format_module(
-    module: BaseQuantLinear,
-    quantize_config: QuantizeConfig,
-):
+def convert_gptq_v2_to_v1_format_module(module: BaseQuantLinear):
     assert isinstance(module, BaseQuantLinear)
 
     log.info.once("Format: Converting GPTQ v2 to v1")
 
-    bits = getattr(module, "bits", quantize_config.bits)
-    pack_dtype = getattr(module, "pack_dtype", quantize_config.pack_dtype)
+    bits = module.bits
+    pack_dtype = module.pack_dtype
     # v1 stores a per-field (zero_point - 1): a packed-word `-= 1` borrows
     # across fields when a logical zero point is 0, so the correction must
     # decode, shift in logical space, and repack.
@@ -1587,28 +1560,13 @@ def convert_gptq_v2_to_v1_format_module(
 
     module.qzero_format(format=1)
 
-# Optionally convert weight from gptq_v2 to v1 export format if Kernel is compatible with v2
+
 @torch.inference_mode()
-def convert_gptq_v2_to_v1_format(
-    model,
-    quantize_config: QuantizeConfig,
-    qlinear_kernel: Type[BaseQuantLinear],
-):
-
-    # skip v2 to v1 conversion when no loaded quant module requires v2
-    if quantize_config.export_quant_method() == METHOD.GPTQ and not any(
-        isinstance(m, BaseQuantLinear) and getattr(m, "REQUIRES_FORMAT_V2", False)
-        for m in model.modules()
-    ):
-        return model
-
-    # Limit thread usage to avoid auto-parallizataion regression
-    # with tctl.threadpool_limits(limits=1):
-    for _, submodule in model.named_modules():
-        # sym=False has underflow probability of ~<=13% during testing. No underflow possible for sym=True.
-        if isinstance(submodule, BaseQuantLinear) and getattr(submodule, "REQUIRES_FORMAT_V2", False):
-            convert_gptq_v2_to_v1_format_module(module=submodule, quantize_config=quantize_config)
-
+def convert_gptq_v2_to_v1_format(model):
+    """Convert logical zero points to v1 words in place on eligible kernels."""
+    for module in model.modules():
+        if isinstance(module, BaseQuantLinear) and module.REQUIRES_FORMAT_V2:
+            convert_gptq_v2_to_v1_format_module(module)
     return model
 
 
@@ -1742,62 +1700,38 @@ def resolve_pack_device(
 
 @torch.inference_mode()
 def pack_module(
-    name,
-    qModules,
-    q_scales,
-    q_zeros,
-    q_g_idx,
-    layers,
-    quant_linear_cls,
-    lock: threading.Lock,
-    q_scales_extra=None,
-    quantize_config: Optional[QuantizeConfig] = None,
-    quant_result: Optional[Dict[str, Any]] = None,
+    module,
+    layer,
+    *,
+    name: str,
+    scales,
+    zeros,
+    g_idx,
+    extra_scales=None,
+    quant: Optional[QuantizeConfig] = None,
     device: Optional[Union[str, torch.device]] = None,
-    q_codes: Optional[torch.Tensor] = None,
+    codes: Optional[torch.Tensor] = None,
 ):
-    # Limit pack() thread usage to avoid auto-parallizataion regression
-    # with ctx(tctl.threadpool_limits(limits=1), lock):
-    layer = layers[name]
-    module = qModules[name]
-
+    """Pack a source layer into the selected kernel before publishing it in the model."""
     assert get_device(module) == CPU
     assert get_device(layer) == CPU
-    assert get_device(q_scales) == CPU
-    assert get_device(q_zeros) == CPU
-
-    # module = module.to(CPU)
-    # layer = layer.to(CPU)
-    # q_scales = q_scales.to(CPU)
-    # q_zeros = q_zeros.to(CPU)
-
-    if q_g_idx is not None:
-        assert get_device(q_g_idx) == CPU
-        #q_g_idx = q_g_idx.to(CPU)
+    assert get_device(scales) == CPU
+    assert get_device(zeros) == CPU
+    if g_idx is not None:
+        assert get_device(g_idx) == CPU
 
     pack_impl = "original"
     target_device = None
-    if quantize_config is not None:
-        pack_impl = getattr(quantize_config, "pack_impl", "original") or "original"
-        target_device = resolve_pack_device(quantize_config, device)
+    if quant is not None:
+        pack_impl = getattr(quant, "pack_impl", "original") or "original"
+        target_device = resolve_pack_device(quant, device)
 
     packer_label = None
 
-    if lock is not None:
-        with lock:
-            layers[name] = layer
-            qModules[name] = module
-    else:
-        layers[name] = layer
-        qModules[name] = module
-
-    # Use the module's actual class when it is a real BaseQuantLinear; otherwise
-    # fall back to the caller-supplied representative class (e.g. unit-test mocks).
-    module_cls = type(module) if isinstance(module, BaseQuantLinear) else quant_linear_cls
-
+    module_cls = type(module)
     if module_cls.PACK_ARGS:
-        s_extra = q_scales_extra.to(CPU) if q_scales_extra is not None else None
-        tensors = {"scales": q_scales, "zeros": q_zeros, "g_idx": q_g_idx, "s_extra": s_extra, "codes": q_codes}
+        s_extra = extra_scales.to(CPU) if extra_scales is not None else None
+        tensors = {"scales": scales, "zeros": zeros, "g_idx": g_idx, "s_extra": s_extra, "codes": codes}
         pack_args = {arg: tensors[arg] for arg in module_cls.PACK_ARGS}
         awq_pack_gpu = False
         if isinstance(module, AWQuantLinear) and callable(getattr(module, "pack", None)):
@@ -1882,9 +1816,9 @@ def pack_module(
                 ):
                     module.pack_gpu(
                         linear=layer,
-                        scales=q_scales,
-                        zeros=q_zeros,
-                        g_idx=q_g_idx,
+                        scales=scales,
+                        zeros=zeros,
+                        g_idx=g_idx,
                         device=target_device,
                     )
                 packer_label = "module.pack_gpu"
@@ -1906,9 +1840,9 @@ def pack_module(
                         ):
                             module.pack_block(
                                 linear=layer,
-                                scales=q_scales,
-                                zeros=q_zeros,
-                                g_idx=q_g_idx,
+                                scales=scales,
+                                zeros=zeros,
+                                g_idx=g_idx,
                             )
                         packer_label = "module.pack_block"
                     except (ValueError, NotImplementedError):
@@ -1918,7 +1852,7 @@ def pack_module(
                             module_name=name,
                         ):
                             module.pack_original(
-                                linear=layer, scales=q_scales, zeros=q_zeros, g_idx=q_g_idx
+                                linear=layer, scales=scales, zeros=zeros, g_idx=g_idx
                             )
                         packer_label = "module.pack_original"
                 else:
@@ -1928,7 +1862,7 @@ def pack_module(
                         module_name=name,
                     ):
                         module.pack_original(
-                            linear=layer, scales=q_scales, zeros=q_zeros, g_idx=q_g_idx
+                            linear=layer, scales=scales, zeros=zeros, g_idx=g_idx
                         )
                     packer_label = "module.pack_original"
         elif effective_impl == "block":
@@ -1940,9 +1874,9 @@ def pack_module(
                 ):
                     module.pack_block(
                         linear=layer,
-                        scales=q_scales,
-                        zeros=q_zeros,
-                        g_idx=q_g_idx,
+                        scales=scales,
+                        zeros=zeros,
+                        g_idx=g_idx,
                     )
                 packer_label = "module.pack_block"
             except ValueError:
@@ -1952,7 +1886,7 @@ def pack_module(
                     module_name=name,
                 ):
                     module.pack_original(
-                        linear=layer, scales=q_scales, zeros=q_zeros, g_idx=q_g_idx
+                        linear=layer, scales=scales, zeros=zeros, g_idx=g_idx
                     )
                 packer_label = "module.pack_original"
         else:
@@ -1963,17 +1897,17 @@ def pack_module(
                 module_name=name,
             ):
                 module.pack_original(
-                    linear=layer, scales=q_scales, zeros=q_zeros, g_idx=q_g_idx
+                    linear=layer, scales=scales, zeros=zeros, g_idx=g_idx
                 )
 
         target_format = (
-            resolve_quant_format(quantize_config.format, quantize_config.method)
-            if quantize_config is not None
+            resolve_quant_format(quant.format, quant.method)
+            if quant is not None
             else None
         )
         if (
-            quantize_config is not None
-            and quantize_config.export_quant_method() == METHOD.GPTQ
+            quant is not None
+            and quant.export_quant_method() == METHOD.GPTQ
             and target_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
         ):
             with log_time_block(
@@ -1991,100 +1925,7 @@ def pack_module(
                 if getattr(module_cls, "REQUIRES_FORMAT_V2", False):
                     module._checkpoint_format_on_disk = target_format
 
-        # TODO: why move it back to gpu?
-        # start = time.time()
-        # qModules[name].to(layer_device)
-        # log.info(f"Pack: moving module back to `{layer_device}` cost = {time.time()-start} seconds")
-
     return packer_label
-
-def pack_model(
-    model,
-    quant_result: Dict[str, Dict[str, Any]],
-    bits,
-    group_size,
-    backend: BACKEND,
-    format: str | FORMAT,
-    quant_method: str | METHOD,
-    lm_head_name: str,
-    desc_act=False,
-    sym: bool = True,
-    dynamic=None,
-    pack_dtype: torch.dtype = None,
-):
-    qcfg = QuantizeConfig(
-        bits=bits,
-        group_size=group_size,
-        format=format,
-        quant_method=quant_method,
-        desc_act=desc_act,
-        sym=sym,
-        dynamic=dynamic,
-        pack_dtype=pack_dtype,
-    )
-
-    model.to(CPU)
-
-    log.info("Packing model...")
-
-    modules = find_modules(model)
-
-    modules = {n: modules[n] for n in quant_result}
-    quant_linear_cls = make_quant(
-        model,
-        qcfg=qcfg,
-        quant_result=quant_result,
-        backend=backend,
-        lm_head_name=lm_head_name,
-        pack=True,
-        device=DEVICE.CPU,
-    )
-
-    qModules = {
-        name: quant_module
-        for name, quant_module in find_modules(model, [BaseQuantLinear]).items()
-        if name in quant_result
-    }
-
-    assert len(qModules) > 0, "No quantized modules found in the model."
-
-    names = list(qModules.keys())
-    lock = threading.Lock()
-
-    if has_gil_disabled():
-        from device_smi import Device
-        cpu = Device("cpu")
-        default_max_packers = min(8, max(2, cpu.count * cpu.cores))
-    else:
-        default_max_packers = 1 # due to gil, there is no point packing with more than 1 thread
-
-    configured_max_packers = resolve_kernel_config(qcfg).max_packers
-    max_packers = (
-        configured_max_packers
-        if configured_max_packers is not None
-        else default_max_packers
-    )
-
-    with ctx(ThreadPoolExecutor(max_workers=max_packers), log.pb(names).manual()) as (executor, pb):
-        def wrapper(name):
-            # TODO FIX, thread pool executor does not advance iterator
-            pb.next()
-            pb.title(f"Packing {name}").draw()
-            pack_module(
-                name=name,
-                qModules=qModules,
-                quant_result=quant_result,
-                layers=modules,
-                quant_linear_cls=quant_linear_cls,
-                lock=lock,
-                quantize_config=qcfg,
-            )
-
-        for _ in executor.map(wrapper, names):
-            pass
-
-    log.info("Model packed.")
-    return quant_linear_cls
 
 
 def no_placement_module_names(model: nn.Module) -> set[str]:
@@ -2350,7 +2191,7 @@ def _place_non_persistent_buffers(
 
     A non-persistent buffer (rotary ``inv_freq``/``cos_cached``, a Paro
     ``had_K``, ...) is built by the module shell and never appears in the
-    checkpoint, so ``load_checkpoint_in_model`` cannot move it to the mapped
+    checkpoint, so ``load_weights`` cannot move it to the mapped
     device.  ``AlignDevicesHook.init_hook`` normally does, because it walks
     every module tensor; the single-device shortcut skips the hooks, so it has
     to place them itself (#5232).  Without this a remote-code family that
@@ -3026,7 +2867,7 @@ def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: Quantize
     # reads the `desc_act` the final module was actually built with.
     _repair_bridge_missing_g_idx(model, use_act_order)
     _materialize_hf_sym_qzeros(model)
-    model = gptqmodel_post_init(model, use_act_order, quantize_config, max_input_length)
+    model = gptqmodel_post_init(model, quant=quantize_config, max_input_length=max_input_length)
     # Transformers' quantizers call this bridge after the packed weights are
     # loaded. Attach the guard here so only bridge-loaded instances are marked:
     # GPT-QModel's own loader keeps ``model.save_pretrained`` untouched for
@@ -3309,11 +3150,7 @@ def _convert_offloaded_marlin_qzeros(module) -> None:
 
     hook.pre_forward(module)
     try:
-        convert_gptq_v1_to_v2_format_module(
-            module=module,
-            bits=getattr(module, "bits", 4),
-            pack_dtype=getattr(module, "pack_dtype", torch.int32),
-        )
+        convert_gptq_v1_to_v2_format_module(module)
         converted = to_cpu(module.qzeros.detach()).clone()
     finally:
         hook.post_forward(module, None)
@@ -3660,9 +3497,13 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
         )
 
 
-def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
-                        max_input_length: Optional[int] = None,
-                        awq_batch_size: Optional[int] = None):
+def gptqmodel_post_init(
+    model,
+    *,
+    quant: Optional[QuantizeConfig] = None,
+    max_input_length: Optional[int] = None,
+    awq_batch_size: Optional[int] = None,
+):
     """
     Initialize model-persistent backend scratch buffers after quantized weights are loaded.
 
@@ -3707,8 +3548,8 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
     # interchangeable, and a 3-bit module is only planar when its constructor
     # received `format=gptq_p`. Fail loudly if any construction site dropped
     # the format instead of silently decoding the wrong layout.
-    if quantize_config is not None:
-        expect_planar3 = resolve_quant_format(quantize_config.format, quantize_config.method) == FORMAT.GPTQ_P
+    if quant is not None:
+        expect_planar3 = resolve_quant_format(quant.format, quant.method) == FORMAT.GPTQ_P
         for name, submodule in model.named_modules():
             if (
                 isinstance(submodule, GPTQQuantLinear)
@@ -3717,7 +3558,7 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
             ):
                 raise ValueError(
                     f"`{name}`: 3-bit quant module was constructed with planar={submodule.planar} "
-                    f"but the checkpoint format is `{quantize_config.format}`; the continuous and "
+                    f"but the checkpoint format is `{quant.format}`; the continuous and "
                     f"planar 3-bit layouts are not interchangeable. Pass `format=` when "
                     "constructing the module."
                 )
@@ -3733,20 +3574,20 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
         else:
             _post_init_offloaded(submodule)
 
-    if quantize_config is not None and quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
+    if quant is not None and quant.activation_mode in {"w4afp8", "w4a_nvfp4"}:
         from ..nn_modules.qlinear.w4a_llama_stream import install_w4a_llama_stream
 
         install_w4a_llama_stream(
-            model, quantize_config.activation_mode, quantize_config.activation_recipe,
-            global_scales=quantize_config.activation_global_scales,
-            attention_mode=quantize_config.activation_attention_mode,
-            attention_recipe=quantize_config.activation_attention_recipe,
-            mlp_fp8_layers=quantize_config.activation_mlp_fp8_layers,
-            fused_norms=bool(resolve_model_rotation(quantize_config)),
+            model, quant.activation_mode, quant.activation_recipe,
+            global_scales=quant.activation_global_scales,
+            attention_mode=quant.activation_attention_mode,
+            attention_recipe=quant.activation_attention_recipe,
+            mlp_fp8_layers=quant.activation_mlp_fp8_layers,
+            fused_norms=bool(resolve_model_rotation(quant)),
         )
 
-    if quantize_config is not None:
-        apply_dense_module_adapters(model, getattr(quantize_config, "adapter", None))
+    if quant is not None:
+        apply_dense_module_adapters(model, getattr(quant, "adapter", None))
 
     torch_empty_cache()
 
@@ -3864,11 +3705,8 @@ def get_checkpoints(src: str, extensions: List[str], possible_model_basenames: L
     return False, resolved_archive_file, true_model_basename
 
 
-# return the most stable tensor dtype for quantization while minimizing vram
-def auto_dtype(config: ConfigBase,
-               device: DEVICE,
-               quant_inference: bool = False) -> torch.dtype:
-
+def auto_dtype(config: ConfigBase, device: DEVICE) -> torch.dtype:
+    """Choose the compute dtype from the device and model configuration."""
     assert isinstance(device, DEVICE)
 
     # TODO: both MPS and XPU are locked to float16
@@ -3890,18 +3728,7 @@ def auto_dtype(config: ConfigBase,
         log.info("Loader: Auto dtype (CPU + Torch Fused): `torch.bfloat16`")
         return torch.bfloat16
 
-    # Update: latest kernel accuracies have shown, with multiple ranges of shapes
-    # There are no accuracy issues with bf16 vs fp16. The Marlin reduce-accumulation
-    # path can use fp16, but it is disabled by default via
-    # KernelConfig.marlin_fp32=True.
-    # # for inference, always use FP16 for max accuracy
-    # # check test_kernel_outputs for validation between fp16 and b16 in terms of kernel accuracy
-    # if quant_inference:
-    #     log.info("Loader: Auto dtype: `torch.float16` due to inference mode. If you wish to use `bfloat16`, please pass in `dtype` arg to `loader()`.")
-    #     return torch.float16
-
-    # get dtype from config
-    dtype = get_hf_config_dtype(config)
+    dtype = get_config_dtype(config)
     if dtype and not isinstance(dtype, torch.dtype):
         raise ValueError(f"dtype in config must be a torch.dtype, but got {dtype}")
 
@@ -5152,7 +4979,6 @@ def _loader_scratch_root() -> Optional[str]:
     return root if os.access(root, os.W_OK) else None
 
 
-# Call tied_weights() after load_checkpoint_in_model() to have the weights tied correctly.
 def _remap_temp_dir(checkpoint: str, scratch_dir: Optional[str] = None) -> Optional[str]:
     """Return the scratch directory for a key-remap copy.
 
@@ -5682,7 +5508,7 @@ def _native_fp32_checkpoint_names(model, dtype) -> set[str]:
 def _safetensors_shard_files(checkpoint) -> Optional[List[str]]:
     """Return the safetensors shards of ``checkpoint``, or ``None``.
 
-    The resolution mirrors ``weight_loader.load_checkpoint_in_model``: a pickle
+    The resolution mirrors ``WeightLoader.load``: a pickle
     checkpoint or an ambiguous index is left to the copy path. The returned
     paths are the source shards, whose headers still use the checkpoint's
     (possibly legacy) key layout.
@@ -5843,6 +5669,14 @@ def _load_key_converted_safetensors(
         with safe_open(shard, framework="pt", device="cpu") as handle:
             for source_name, runtime_name, param_device in entries:
                 value = handle.get_tensor(source_name)
+                # MOSS stores its triangular boolean mask as bytes in some checkpoints.
+                if (
+                    runtime_name.endswith(".self_attn.causal_mask")
+                    and getattr(model.config, "model_type", None) == "moss"
+                    and value.dtype == torch.uint8
+                    and model_state[runtime_name].dtype == torch.bool
+                ):
+                    value = value.bool()
                 validate_checkpoint_dtype(
                     runtime_name,
                     source_name,
@@ -5886,12 +5720,12 @@ def _load_dtype_is_half(dtype) -> bool:
 
 
 def _load_with_weight_loader(
-    model, checkpoint, *, placement, dtype, offload_dir, offload_buffers, keep_in_fp32_modules, strict,
+    model, src, *, placement, dtype, offload_dir, offload_buffers, keep_in_fp32_modules, strict,
 ):
     """One checkpoint load: placed by ``placement``, or into the existing slots without one."""
 
     if placement is None:
-        report = load_into_existing(model, checkpoint, strict=strict)
+        report = load_into_existing(model, src, strict=strict)
     else:
         report = WeightLoader(
             placement,
@@ -5900,7 +5734,7 @@ def _load_with_weight_loader(
             offload_dir=os.fspath(offload_dir) if offload_dir is not None else None,
             offload_buffers=offload_buffers,
             strict=strict,
-        ).load(model, checkpoint)
+        ).load(model, src)
     if report.unexpected and not strict:
         log.warn(
             "Loader: %d checkpoint tensor(s) were not used by %s: %s",
@@ -5911,10 +5745,10 @@ def _load_with_weight_loader(
     return report
 
 
-def load_checkpoint_in_model_then_tie_weights(
+def load_weights(
     model,
     *,
-    checkpoint,
+    src,
     placement: "Placement | None" = None,
     dtype=None,
     offload_dir: str | os.PathLike | None = None,
@@ -5927,7 +5761,7 @@ def load_checkpoint_in_model_then_tie_weights(
     packed_fp8_buffer_dtypes=None,
     restore_checkpoint_buffer_dtypes: bool = False,
 ):
-    """Load ``checkpoint`` into ``model`` with :class:`WeightLoader`, then tie weights.
+    """Load ``src`` into ``model`` with :class:`WeightLoader`, then tie weights.
 
     ``placement`` is a :class:`Placement` (bound to ``model`` here if it is a
     policy). Without one every tensor is copied onto the device and dtype its
@@ -5964,20 +5798,20 @@ def load_checkpoint_in_model_then_tie_weights(
         _keep_tied_groups_on_one_device(entries, tied_groups)
         placement = Placement(entries)
     converted_checkpoint = None
-    restore_checkpoint = checkpoint
+    restore_checkpoint = src
     restore_name_map = None
     lazy_loaded = False
     # One header read serves the qzeros and variable-buffer sizing and the
     # dtype restore below; a key-converted temporary copy is read once more.
-    headers = _checkpoint_tensor_headers(checkpoint)
-    if checkpoint is not None:
+    headers = _checkpoint_tensor_headers(src)
+    if src is not None:
         # The checkpoint loader copies buffers directly, and the lazy key-converted path
         # also checks the model buffer's shape before placing a tensor. Size a
         # legacy floor-width qzeros buffer first, then restore the current
         # width after the copy.
         _prepare_legacy_qzeros_buffers(model, headers, key_converter=key_converter)
         _prepare_variable_quant_buffers(model, headers, key_converter=key_converter)
-    if checkpoint is not None and (callable(key_converter) or fp8_weight_names):
+    if src is not None and (callable(key_converter) or fp8_weight_names):
         # Rename the header keys lazily instead of copying every shard
         # (issues #4959, #5584). A legacy-layout VL checkpoint can be many
         # GiB, and the copy was ~80% of its load time. A block-FP8
@@ -5988,7 +5822,7 @@ def load_checkpoint_in_model_then_tie_weights(
         # the header differ, so use the identity converter for them.
         lazy_loaded = _load_key_converted_safetensors(
             model,
-            checkpoint,
+            src,
             key_converter or (lambda name: name),
             exclude_names=fp8_weight_names,
             placement=placement,
@@ -5999,13 +5833,13 @@ def load_checkpoint_in_model_then_tie_weights(
         if lazy_loaded:
             # The source checkpoint keeps the legacy names, so the dtype and
             # buffer restore passes read it through this runtime -> source map.
-            restore_checkpoint = checkpoint
+            restore_checkpoint = src
             restore_name_map = _checkpoint_runtime_to_source_keys(
-                checkpoint, key_converter,
+                src, key_converter,
             )
         else:
             converted_checkpoint = _remap_safetensors_checkpoint_keys(
-                checkpoint, key_converter, fp8_weight_names, scratch_dir=offload_dir,
+                src, key_converter, fp8_weight_names, scratch_dir=offload_dir,
             )
             if converted_checkpoint is not None:
                 if fp8_weight_names:
@@ -6014,14 +5848,14 @@ def load_checkpoint_in_model_then_tie_weights(
                     # before the packed-FP8 restore put the packed bytes back. Read them from the source checkpoint
                     # instead, and use the same source for every other restored
                     # buffer so key conversion is applied only once.
-                    restore_checkpoint = checkpoint
+                    restore_checkpoint = src
                     if callable(key_converter):
                         restore_name_map = _checkpoint_runtime_to_source_keys(
-                            checkpoint, key_converter,
+                            src, key_converter,
                         )
                 else:
                     restore_checkpoint = converted_checkpoint
-    load_checkpoint = converted_checkpoint or checkpoint
+    load_checkpoint = converted_checkpoint or src
     try:
         load_headers = (
             headers if converted_checkpoint is None
@@ -6551,18 +6385,18 @@ def _physical_shard_identity(path: str) -> Optional[tuple[int, int, int, int]]:
 
 def streaming_state_dict_to_shards(
     state_dict: Dict[str, TensorSource],
-    save_dir: str,
-    model_base_name: str,
-    single_file_name: str,
-    metadata: Dict[str, str],
-    max_shard_size: Optional[int],
+    dst: str,
     *,
+    meta: Dict[str, str],
+    limit: Optional[int],
+    stem: str = "model",
     staging_dir: Optional[str] = None,
     authenticated_shards: Optional[Dict[str, tuple[tuple[str, ...], tuple[int, int, int, int]]]] = None,
 ) -> Tuple[List[str], Dict[str, str], int]:
-    _validate_offload_sources_outside_save_dir(state_dict, save_dir)
+    """Write one flat group using the byte limit resolved by the layout planner."""
+    _validate_offload_sources_outside_save_dir(state_dict, dst)
     entries = list(state_dict.values())
-    shards = _plan_shards(entries, max_shard_size)
+    shards = _plan_shards(entries, limit)
     num_shards = len(shards)
     filenames: List[str] = []
     tensor_to_filename: Dict[str, str] = {}
@@ -6570,21 +6404,21 @@ def streaming_state_dict_to_shards(
 
     for idx, shard_entries in enumerate(shards, start=1):
         if num_shards == 1:
-            filename = single_file_name
+            filename = f"{stem}.safetensors"
         else:
-            filename = f"{model_base_name}-{idx:05d}-of-{num_shards:05d}.safetensors"
+            filename = f"{stem}-{idx:05d}-of-{num_shards:05d}.safetensors"
 
-        path = os.path.abspath(os.path.join(save_dir, filename))
+        path = os.path.abspath(os.path.join(dst, filename))
         authenticated = authenticated_shards is not None and authenticated_shards.get(path) == (
             tuple(entry.name for entry in shard_entries), _physical_shard_identity(path),
         )
-        if authenticated or _existing_shard_matches(path, shard_entries, metadata):
+        if authenticated or _existing_shard_matches(path, shard_entries, meta):
             log.info(f"Reusing authenticated safetensors shard: {filename}")
         else:
             write_path = path if staging_dir is None else os.path.join(staging_dir, filename)
             if staging_dir is not None:
                 os.makedirs(staging_dir, exist_ok=True)
-            _write_shard_file(write_path, shard_entries, metadata)
+            _write_shard_file(write_path, shard_entries, meta)
         # Hugging Face's index describes the tensor payload, not the on-disk
         # file size. The latter includes the safetensors header and padding and
         # made `metadata.total_size` disagree with every other writer.
@@ -6701,14 +6535,30 @@ def is_embeddings_module_quantized(
     model_dir: str,
     input_embed_name: Optional[str],
     output_embed_name: Optional[str],
+    *,
+    key_converter: Callable[[str], str] | None = None,
 ) -> Tuple[bool, bool]:
     input_quantized = False
     output_quantized = False
 
     def inspect_keys(keys) -> Tuple[bool, bool]:
+        direct_input = bool(input_embed_name and check_module_quantized_in_keys(keys, input_embed_name))
+        direct_output = bool(output_embed_name and check_module_quantized_in_keys(keys, output_embed_name))
+        find_input = input_embed_name is not None and not direct_input
+        find_output = output_embed_name is not None and not direct_output
+        if key_converter is None or not (find_input or find_output):
+            return direct_input, direct_output
+
+        # The shell still owns dense embedding weights. Translate packed
+        # owners using its existing weight slots before building packed slots.
+        translated = {
+            key_converter(key.removesuffix(".qweight") + ".weight")
+            for key in keys
+            if key.endswith(".qweight")
+        }
         return (
-            bool(input_embed_name and check_module_quantized_in_keys(keys, input_embed_name)),
-            bool(output_embed_name and check_module_quantized_in_keys(keys, output_embed_name)),
+            direct_input or (find_input and f"{input_embed_name}.weight" in translated),
+            direct_output or (find_output and f"{output_embed_name}.weight" in translated),
         )
 
     index_path = os.path.join(model_dir, "model.safetensors.index.json")

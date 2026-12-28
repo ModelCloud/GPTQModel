@@ -920,8 +920,12 @@ class JointQ(GPTQ):
         config = self.qcfg.jointq
         if config is None:
             raise ValueError("JointQ requires `jointq` in the quantization config.")
-        if self.qcfg.gptaq is not None or self.qcfg.foem is not None:
-            raise ValueError("JointQ cannot be combined with GPTAQ or FOEM.")
+        if (
+            self.qcfg.gptaq is not None
+            or self.qcfg.foem is not None
+            or self.qcfg.rescomp is not None
+        ):
+            raise ValueError("JointQ cannot be combined with GPTAQ, FOEM or ResComp.")
         if isinstance(self.module, nn.Embedding):
             raise ValueError("JointQ supports linear projections only.")
         if self._tp_pad_cols:
@@ -1005,7 +1009,12 @@ class JointQ(GPTQ):
             )
             return self._fallback_quantize(strategy, blocksize)
 
-        weight = self.clone_module(device=hessian.device)
+        weight = (
+            self.clone_module(device=hessian.device)
+            if self.module_copy is None
+            else safe_move_to(self.module_copy, hessian.device)
+        )
+        self.module_copy = None
         weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
         regularization = self._resolve_regularization()
         solver_device = hessian.device if config.device == "auto" else torch.device(config.device)

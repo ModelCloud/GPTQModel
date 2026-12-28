@@ -14,7 +14,7 @@ from ..native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..native.siglip.modeling_siglip import SiglipVisionModel
-from ..runtime import GenerationConfig, GenerationMixin, deprecate_kwarg
+from ..runtime import GenerationConfig, GenerationMixin
 from ..visual_embedding import VisualEmbedding
 from .configuration_ovis import IGNORE_ID, IMAGE_ATOM_ID, IMAGE_INDICATOR_IDS, IMAGE_TOKEN_ID, OvisConfig
 from .processing_ovis import (
@@ -283,7 +283,6 @@ class Ovis(TypedModelBase, GenerationMixin):
                 self.pad_truncate_sequence(labels, padding_value=IGNORE_ID, left_padding=left_padding),
                 self.pad_truncate_sequence(masks, padding_value=False, left_padding=left_padding))
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, attention_mask=None, labels=None, pixel_values=None, inputs_embeds=None,
                 cache=None, **kwargs):
         if inputs_embeds is None:
@@ -292,7 +291,7 @@ class Ovis(TypedModelBase, GenerationMixin):
                 input_ids, attention_mask, labels, pixel_values, with_kv_cache=cached)
             labels = merged_labels if labels is not None else None
         return self.llm(inputs_embeds=inputs_embeds, attention_mask=attention_mask, labels=labels,
-                        past_key_values=cache, **kwargs)
+                        cache=cache, **kwargs)
 
     @torch.no_grad()
     def generate(self, inputs=None, input_ids=None, attention_mask=None, pixel_values=None, **kwargs):

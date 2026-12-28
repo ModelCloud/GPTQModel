@@ -70,7 +70,7 @@ _MODEL_COUNTS.update({
 _LAYER_FIELD = {
     **dict.fromkeys(("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode", "gptj",
                      "moss", "openai-gpt", "telechat", "xlnet"), "n_layer"),
-    **dict.fromkeys(("dbrx", "dbrx_converted", "mpt", "xlm"), "n_layers"),
+    **dict.fromkeys(("dbrx", "mpt", "xlm"), "n_layers"),
     **dict.fromkeys(("minicpmo_audio", "moss_transcribe_diarize_audio", "qwen2_audio_encoder", "qwen2_5_omni_audio_encoder",
                      "qwen3_omni_moe_audio_encoder"), "encoder_layers"),
     **dict.fromkeys(("chatglm", "exaone", "gpt_neo", "gpt_pangu", "xglm"), "num_layers"),
@@ -117,7 +117,7 @@ def _model_counts(result, family, section, parent, source, checkpoint):
     if family in ("bloom", "codegen", "ctrl", "decision_transformer", "gpt2", "gpt-sw3", "gpt_bigcode",
                   "gptj", "moss", "openai-gpt", "telechat", "xlnet"):
         fields["n_head"] = "attention_heads"
-    elif family in ("dbrx", "dbrx_converted", "mpt", "xlm"):
+    elif family in ("dbrx", "mpt", "xlm"):
         fields["n_heads"] = "attention_heads"
     elif family == "xglm":
         fields["attention_heads"] = "attention_heads"

@@ -91,7 +91,7 @@ def test_all_nas_subblock_layouts_are_checkpoint_owned(attention, ffn):
         actual = model(ids).logits
         torch.testing.assert_close(actual, _reference_forward(model, ids), rtol=2e-5, atol=1e-6)
         # Even entirely pruned blocks must retain generation progress.
-        continuation = model(ids[:, 2:], past_key_values=model(ids[:, :2]).past_key_values).logits
+        continuation = model(ids[:, 2:], cache=model(ids[:, :2]).cache).logits
         torch.testing.assert_close(continuation, actual[:, 2:], rtol=1e-5, atol=1e-6)
 
 

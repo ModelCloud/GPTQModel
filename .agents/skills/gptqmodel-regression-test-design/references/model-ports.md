@@ -93,6 +93,33 @@ group that accepts both forms together, give one member conflicting values
 and assert that ingestion rejects the conflict. See the [vision tower](../../../../gptqmodel_torch/gemma4_composite.py)
 and [patch projection](../../../../gptqmodel_torch/gemma4_media.py).
 
+#### Nested checkpoint assets
+
+An outer load can succeed while a second reader silently selects a different
+file. Put valid, distinct assets at the root and in a selected subfolder.
+Call the public `load(src=..., auth=...)` with a synthetic marker, a specific
+revision and `local_files_only=True`. Exercise the child directly and through
+its parent with the child omitted. Supplying a ready tokenizer can bypass
+the entire lookup.
+
+- Wrap the package's file resolver and delegate to the real local read.
+  Check the requested file, effective revision, folder, offline flag and
+  marker on each relevant read. Native loaders take `auth`, Hub readers take
+  `token`. For a materialized path, check the selected folder occurs once.
+  Assert [token IDs](../../gptqmodel-tokenizer-normalization/SKILL.md#tokenizer-provider-selection),
+  media values or the [speaker map](../../../../tests/test_qwen2_5_omni_lm_head.py).
+  For post-load hooks, check both the bare model and `output_loading_info=True`
+  and verify the caller still receives the loading report.
+- Force a supported fallback by omitting only the preferred file. Check the
+  fallback and the next sibling retain the selection. For [generation settings](../../../../tests/test_model_io.py),
+  distinguish the selected config's EOS ID from the root's and the model
+  default. Check which ports keep the default when the preferred file is absent.
+- Reject boolean and blank credentials before lookup. Repeat with omitted
+  auth to catch state carried across calls. Check the marker is absent from
+  [serialized components](../../../../tests/test_runtime_processing.py) and
+  [unused options](../../../../tests/test_runtime_configuration.py), and that
+  an unrelated unused option survives where supported.
+
 #### Registered modules and forward lookup
 
 **Embedding replacement.** A wrapper setter can register a second table
@@ -176,6 +203,9 @@ supported half dtype. Assert the live slot is FP32 and equals the checkpoint
 exactly, and that an ordinary projection has the requested dtype. This catches
 both a narrow-then-widen copy and an overbroad FP32 exemption. For an affected
 offload path, check the value after first materialization and after save/reload.
+Put a large integer sentinel in any counter under the same FP32 declaration
+and assert its original dtype and exact value through the eager load and
+packed reload.
 See the [Falcon-H1 load](../../../../tests/test_awq_falcon_h1_parallel_branch_4741.py)
 and [router buffer round trip](../../../../tests/test_offload_fp32_router_bias_5203.py).
 

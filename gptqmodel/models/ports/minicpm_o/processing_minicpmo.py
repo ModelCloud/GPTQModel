@@ -1024,8 +1024,8 @@ class MiniCPMOProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
         from ....utils.hub import cached_file
+        from ....utils.loading import load_tokenizer
         from .configuration_minicpmo import MiniCPMOConfig
 
         kwargs.pop("trust_remote_code", None)
@@ -1059,7 +1059,7 @@ class MiniCPMOProcessor(ProcessorMixin):
         image = MiniCPMVImageProcessor(**image_values)
         audio = MiniCPMAAudioProcessor(**audio_values)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(src, config=config, model_config=config, trust_remote_code=False, **options)
+            tokenizer = load_tokenizer(src, config=config, model_config=config, trust_remote_code=False, **options)
         if config.version == "2.6":
             from .processing_minicpmo_26 import MiniCPMOProcessor26
 

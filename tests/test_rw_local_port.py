@@ -15,7 +15,7 @@ from gptqmodel.models.definitions.rw import FalconQModel
 from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
 from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconForCausalLM
 from gptqmodel.models.ports.rw import RWConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -168,8 +168,8 @@ def test_source_equations_dtype_cache_generation_and_safetensors(tmp_path, layou
         start = 0
         for chunk in (1, 4, 1, 1):
             end = start + chunk
-            out = model(ids[:, start:end], attention_mask=mask[:, :end], past_key_values=cached, use_cache=True)
-            cached = out.past_key_values
+            out = model(ids[:, start:end], attention_mask=mask[:, :end], cache=cached, use_cache=True)
+            cached = out.cache
             valid = mask[:, start:end].bool()
             torch.testing.assert_close(out.logits[valid], full[:, start:end][valid], atol=atol, rtol=rtol)
             assert cached.get_seq_length() == end
@@ -216,9 +216,9 @@ def test_alibi_non_power_two_heads_padding_and_attention_outputs(backend, heads,
                                            expected_probs.transpose(1, 2)[mask.bool()], atol=3e-8, rtol=3e-8)
         past = None
         for start, end in ((0, 1), (1, 5), (5, 6)):
-            step = model(ids[:, start:end], attention_mask=mask[:, :end], past_key_values=past,
+            step = model(ids[:, start:end], attention_mask=mask[:, :end], cache=past,
                          use_cache=True, output_attentions=output_attentions)
-            past = step.past_key_values
+            past = step.cache
             valid = mask[:, start:end].bool()
             torch.testing.assert_close(step.logits[valid], expected[:, start:end][valid], atol=3e-8, rtol=3e-8)
 
@@ -228,7 +228,8 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     torch.manual_seed(943)
     config = tiny_config(layout)
@@ -237,9 +238,10 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                     **{f"t{i}": i for i in range(4, 64)}}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
-                                       eos_token="[EOS]", unk_token="[UNK]")
-    tokenizer.save_pretrained(path)
+    tokenizer = TokenizersBackend(
+        tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
+    )
+    tokenizer.save(dst=path)
     payload = json.loads((path / "config.json").read_text())
     if model_type and model_type != "falcon":
         payload["model_type"] = model_type

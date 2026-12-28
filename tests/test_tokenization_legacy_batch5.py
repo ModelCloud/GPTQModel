@@ -10,7 +10,6 @@ import textwrap
 from pathlib import Path
 
 import pytest
-import transformers
 
 from gptqmodel.models.ports.native.auto import _tokenizer_by_name
 from gptqmodel_torch.tokenization import legacy
@@ -145,7 +144,7 @@ def _assert_translation_matches(package, framework, text="hello world"):
 def test_multilingual_tokenizer_class_resolution(name, model_type, module):
     expected = legacy_tokenizer_class(name)
     assert expected is not None
-    assert expected.__module__ == f"gptqmodel_torch.tokenization.{module}"
+    assert expected.__module__ == f"tokenicer.compat.tokenization.{module}"
     assert legacy._PROVIDERS[model_type] == (module, name, "sentencepiece.bpe.model")
     assert package_tokenizer_class_from_name(name) is expected
     assert tokenizer_class_from_name(name) is expected
@@ -154,6 +153,7 @@ def test_multilingual_tokenizer_class_resolution(name, model_type, module):
 
 
 def test_m2m100_matches_framework_and_round_trips(tmp_path):
+    transformers = pytest.importorskip("transformers")
     path = _write_checkpoint(
         tmp_path / "m2m_100",
         model_type="m2m_100",
@@ -163,7 +163,7 @@ def test_m2m100_matches_framework_and_round_trips(tmp_path):
     package = legacy.load_legacy_tokenizer(str(path))
 
     assert type(package).__module__ == (
-        "gptqmodel_torch.tokenization.legacy_translation"
+        "tokenicer.compat.tokenization.legacy_translation"
     )
     _assert_translation_matches(package, framework)
     for tokenizer in (package, framework):
@@ -197,6 +197,7 @@ def test_m2m100_matches_framework_and_round_trips(tmp_path):
 
 
 def test_mbart50_matches_framework_and_serialized_round_trip(tmp_path):
+    transformers = pytest.importorskip("transformers")
     path = _write_checkpoint(
         tmp_path / "mbart50",
         model_type="mbart50",
@@ -205,7 +206,7 @@ def test_mbart50_matches_framework_and_serialized_round_trip(tmp_path):
     framework = transformers.MBart50Tokenizer.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_mbart50"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_mbart50"
     _assert_translation_matches(package, framework)
     for tokenizer in (package, framework):
         tokenizer.src_lang = "de_DE"
@@ -232,12 +233,13 @@ def test_mbart50_matches_framework_and_serialized_round_trip(tmp_path):
     package_reloaded = legacy.load_legacy_tokenizer(str(saved))
     framework_reloaded = transformers.MBart50Tokenizer.from_pretrained(str(saved))
     assert type(package_reloaded).__module__ == (
-        "gptqmodel_torch.tokenization.legacy_mbart50"
+        "tokenicer.compat.tokenization.legacy_mbart50"
     )
     _assert_translation_matches(package_reloaded, framework_reloaded)
 
 
 def test_nllb_matches_framework_and_serialized_round_trip(tmp_path):
+    transformers = pytest.importorskip("transformers")
     path = _write_checkpoint(
         tmp_path / "nllb",
         model_type="nllb",
@@ -247,7 +249,7 @@ def test_nllb_matches_framework_and_serialized_round_trip(tmp_path):
     framework = transformers.NllbTokenizer.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_nllb"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_nllb"
     _assert_translation_matches(package, framework)
     for tokenizer in (package, framework):
         tokenizer.src_lang = "deu_Latn"
@@ -274,7 +276,7 @@ def test_nllb_matches_framework_and_serialized_round_trip(tmp_path):
     package_reloaded = legacy.load_legacy_tokenizer(str(saved))
     framework_reloaded = transformers.NllbTokenizer.from_pretrained(str(saved))
     assert type(package_reloaded).__module__ == (
-        "gptqmodel_torch.tokenization.legacy_nllb"
+        "tokenicer.compat.tokenization.legacy_nllb"
     )
     _assert_translation_matches(package_reloaded, framework_reloaded)
 

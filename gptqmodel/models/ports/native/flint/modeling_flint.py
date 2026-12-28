@@ -13,15 +13,14 @@ from ...runtime import (
     MoeCausalLMOutputWithPast,
     OutputRecorder,
     can_return_tuple,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..gpt_oss.modeling_gpt_oss import GptOssModel
 from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half
 from ..mixtral import modeling_mixtral as mixtral
 from ..qwen3_moe import modeling_qwen3_moe as expert
 from .configuration_flint import FlintConfig
-from ...runtime import initialization as init
 
 
 load_balancing_loss_func = mixtral.load_balancing_loss_func
@@ -155,7 +154,6 @@ class FlintModel(FlintModelBase, GptOssModel):
 class FlintForCausalLM(FlintModelBase, mixtral.MixtralForCausalLM):
     decoder_class = FlintModel
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @can_return_tuple
     @merge_with_config_defaults
     def forward(

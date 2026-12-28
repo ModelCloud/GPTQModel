@@ -162,7 +162,7 @@ def test_exact_source_four_consumers_and_neutral_full_layer(heads, head_dim):
 
     def continuation():
         prefix = case.model(case.ids, attention_mask=case.mask, use_cache=True)
-        return case.model(torch.tensor([[11], [12], [13]]), past_key_values=prefix.past_key_values,
+        return case.model(torch.tensor([[11], [12], [13]]), cache=prefix.cache,
                           attention_mask=torch.cat((case.mask, torch.ones(3, 1, dtype=torch.long)), -1)).logits
 
     continued = continuation()
@@ -429,10 +429,10 @@ def test_unsupported_replay_rejects_stale_masks_and_mutable_cache(invalid):
         kwargs["attention_mask"] = torch.ones(3, 1, 7, 7)
     else:
         prefix = case.model(case.ids, attention_mask=case.mask, use_cache=True)
-        cache = prefix.past_key_values
+        cache = prefix.cache
         conv = cache.get_conv_state(0).clone()
         recurrent = cache.get_recurrent_state(0).clone()
-        kwargs["cache_params"] = cache
+        kwargs["cache"] = cache
     with pytest.raises(_AWQScaleGroupError, match="unsupported replay"):
         _processor(case)._module_forward(x, group["module2inspect"], kwargs)
     if invalid == "cache":
@@ -480,14 +480,12 @@ def test_bad_context_obeys_configured_plain_fallback(monkeypatch, fallback):
 def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, heads, dtype):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import (
-        MiniCPMV4_6ImageProcessor,
-        MiniCPMV4_6Processor,
-        MiniCPMV4_6VideoProcessor,
-        PreTrainedTokenizerFast,
-    )
 
     from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel.models.ports.native.minicpmv4_6.image_processing_minicpmv4_6 import MiniCPMV4_6ImageProcessor
+    from gptqmodel.models.ports.native.minicpmv4_6.processing_minicpmv4_6 import MiniCPMV4_6Processor
+    from gptqmodel.models.ports.native.minicpmv4_6.video_processing_minicpmv4_6 import MiniCPMV4_6VideoProcessor
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
     torch.manual_seed(19)
@@ -495,7 +493,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
     model.save(tmp_path)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                    "hello": 4, "world": 5}, unk_token="[UNK]"))
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
+    tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
                                        eos_token="[EOS]", unk_token="[UNK]", extra_special_tokens={
                                            name: f"<{name}>" for name in (
                                                "image_token", "video_token", "image_start_token", "image_end_token",
@@ -503,7 +501,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
                                            )
                                        })
     MiniCPMV4_6Processor(image_processor=MiniCPMV4_6ImageProcessor(),
-                        video_processor=MiniCPMV4_6VideoProcessor(), tokenizer=tokenizer).save_pretrained(tmp_path)
+                        video_processor=MiniCPMV4_6VideoProcessor(), tokenizer=tokenizer).save(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
     loaded = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=dtype)
     plan = loaded.module_plan()

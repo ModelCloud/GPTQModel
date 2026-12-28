@@ -19,6 +19,13 @@ SPDX-License-Identifier: Apache-2.0 -->
   Test each writer that owns a separate conversion. Seed a previous export in
   the same directory for retry or shard-selection changes. Verify the complete
   published inventory and load it through the target reader.
+- For resumable exports, change only the decode configuration while keeping
+  shard bytes fixed: checkpoint format, bits, group size, a legacy sidecar,
+  and the first-match order of dynamic rules. Assert resume rebuilds and
+  matches a fresh export, with an equivalent-config reuse control. Preserve
+  JSON value types in the identity so an invalid edit cannot bypass decoding.
+  For a changed layout, interrupt after a replacement shard is recorded and
+  check that retry still retires every obsolete shard.
 - For model or tokenizer settings, distinguish an absent field, an explicit
   null, and an explicit override with different values. Preserve released
   attention, RoPE, tokenizer and dtype metadata when shrinking a fixture.
@@ -61,6 +68,19 @@ same flag as the independent control. After [OSTQuant](../../../../tests/test_os
 check logit neutrality, independent storage, the cleared flag and removal
 of the pair from the snapshot. Inject a failure after splitting and check
 restoration of the original bindings, values, flag and snapshot before retry.
+
+#### Mixed GPTQ zero points
+
+Two inverse conversions using the same wrong width can pass a round trip.
+Put [different layouts](../../../../tests/test_qzero_offsets.py) in one model
+with a 3-bit default. Start with zero-filled canonical v1 words. Before
+converting back, assert the v2 label, dtype and exact words on every layer.
+The 4-bit int32 layer must contain `0x11111111`, the 2-bit int16 layer
+`0x5555`. Pack 32 logical ones independently for the 3-bit int32 control,
+including both fields that cross word boundaries. Then check the restored
+v1 words and labels. For [checkpoint export](../../../../tests/test_qzeros_format_invariant.py),
+compare the published words separately and verify the live v2 buffers
+and fixed-input output survive the save.
 
 #### Re-saving a loaded packed checkpoint
 

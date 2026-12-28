@@ -392,7 +392,7 @@ __device__ __forceinline__ int syncthreads_or_compact(int pred, uint8_t* shbuf)
 
 template <int K, int cb, bool compact = false>
 __global__ __launch_bounds__(NUM_THREADS, 1)
-void quantize_tiles_kernel
+void cutlass_quantize_tiles_kernel
 (
     const float* __restrict__ input_tiles_ptr,
     float* __restrict__ output_tiles_ptr,
@@ -1271,7 +1271,7 @@ void quantize_tiles_kernel
 // cumulative cost stays in [0, 16384 + rounding] << 65504 (FP16 max) inside the
 // existing half temp_costs buffer for all finite float32 inputs in [-FLT_MAX, +FLT_MAX].
 __global__ __launch_bounds__(NUM_THREADS, 1)
-void quantize_tiles_rescaled_kernel
+void cutlass_quantize_tiles_rescaled_kernel
 (
     const float* __restrict__ input_tiles_ptr,
     float* __restrict__ output_tiles_ptr,
@@ -1565,7 +1565,7 @@ void quantize_tiles_rescaled_kernel
     if (thread == 0) *status_flags = 0;
 }
 
-#define __(i, cb) quantize_tiles_kernel<i, cb>
+#define __(i, cb) cutlass_quantize_tiles_kernel<i, cb>
 constexpr auto quantize_tiles_kernel_instances = std::array
 {
     __(1, 0), __(2, 0), __(3, 0), __(4, 0), __(5, 0), __(6, 0), __(7, 0), __(8, 0),
@@ -1576,9 +1576,9 @@ constexpr auto quantize_tiles_kernel_instances = std::array
 
 constexpr auto quantize_tiles_compact_instances = std::array
 {
-    quantize_tiles_kernel<2, 0, true>,
-    quantize_tiles_kernel<2, 1, true>,
-    quantize_tiles_kernel<2, 2, true>
+    cutlass_quantize_tiles_kernel<2, 0, true>,
+    cutlass_quantize_tiles_kernel<2, 1, true>,
+    cutlass_quantize_tiles_kernel<2, 2, true>
 };
 
 /*
@@ -1725,7 +1725,7 @@ void quantize_tiles
         // Async 1-CTA bounded-rescaled fallback: on normal tiles (*d_flag == 0)
         // exits immediately (~1.5 us, zero host sync); on saturated extreme-outlier
         // tiles recomputes flagged tiles with proven-bounded rescaled DP and clears *d_flag.
-        quantize_tiles_rescaled_kernel<<<1, threads, 0, stream>>>
+        cutlass_quantize_tiles_rescaled_kernel<<<1, threads, 0, stream>>>
         (
             (const float*) input_tiles.data_ptr(),
             (float*) output_tiles.data_ptr(),
@@ -1753,7 +1753,7 @@ void quantize_tiles
 
 template <typename T>
 __global__ //__launch_bounds__(64)
-void decode_kernel
+void cutlass_decode_kernel
 (
     const uint16_t* __restrict__ input_tiles_ptr,
     T* __restrict__ output_tiles_ptr,
@@ -1813,7 +1813,7 @@ void decode
     dim3 gridDim(cols / 64, rows);
 
     if (output_tiles.dtype() == at::kFloat)
-        decode_kernel<<<gridDim, blockDim, 0, stream>>>
+        cutlass_decode_kernel<<<gridDim, blockDim, 0, stream>>>
         (
             (const uint16_t*) input_indices.data_ptr(),
             (float*) output_tiles.data_ptr(),
@@ -1822,7 +1822,7 @@ void decode
             mul1
         );
     else if (output_tiles.dtype() == at::kHalf)
-        decode_kernel<<<gridDim, blockDim, 0, stream>>>
+        cutlass_decode_kernel<<<gridDim, blockDim, 0, stream>>>
         (
             (const uint16_t*) input_indices.data_ptr(),
             (half*) output_tiles.data_ptr(),
@@ -1837,7 +1837,7 @@ void decode
 #define MAX_BINS 1024
 
 __global__ __launch_bounds__(NUM_THREADS_TD)
-void test_distribution_kernel
+void cutlass_test_distribution_kernel
 (
     const float* __restrict__ input_ptr,
     float* __restrict__ dist_output_ptr,
@@ -1931,7 +1931,7 @@ void test_distribution
     if (ref_output_ptr)
         TORCH_CHECK(num_bins == ref_output.value().numel());
 
-    test_distribution_kernel<<<1, NUM_THREADS_TD, 0, stream>>>
+    cutlass_test_distribution_kernel<<<1, NUM_THREADS_TD, 0, stream>>>
     (
         (const float*) input.data_ptr(),
         (float*) dist_output.data_ptr(),

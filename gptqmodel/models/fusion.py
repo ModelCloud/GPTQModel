@@ -31,6 +31,7 @@ from ..utils.torch import dynamo_is_compiling
 from ._const import DEVICE, normalize_device
 from .fusable import require_fusable_config
 from .fusion_kernels import kernel_spec
+from .ports.residual_paths import GQALayout, lpcd_gqa
 from .ports.runtime.decorators import forward_wrapper_callback
 
 
@@ -107,8 +108,19 @@ def _parent_template(forward, names):
     node = tree.body[0]
     if not isinstance(node, ast.FunctionDef) or len(node.args.args) < 2:
         return None
-    if node.decorator_list and (len(node.decorator_list) != 1 or not wrappers or wrappers[-1][1] != "func"):
-        return None
+    if node.decorator_list:
+        if len(node.decorator_list) != 1:
+            return None
+        decorator = node.decorator_list[0]
+        # Native GQA declarations attach layout metadata without wrapping the forward.
+        declares_gqa = (
+            isinstance(decorator, ast.Call)
+            and isinstance(decorator.func, ast.Name)
+            and original.__globals__.get(decorator.func.id) is lpcd_gqa
+            and isinstance(getattr(original, "lpcd_gqa", None), GQALayout)
+        )
+        if not declares_gqa and (not wrappers or wrappers[-1][1] != "func"):
+            return None
     if any(isinstance(n, ast.Name) and n.id.startswith("__gptq_") for n in ast.walk(node)):
         return None
     if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not node for n in ast.walk(node)):
@@ -830,6 +842,8 @@ class _FusionGroup:
         direct = FunctionType(code.replace(), namespace, original.__name__, original.__defaults__)
         direct.__kwdefaults__ = original.__kwdefaults__
         direct.__annotations__ = original.__annotations__.copy()
+        if hasattr(original, "lpcd_gqa"):
+            direct.lpcd_gqa = original.lpcd_gqa
         direct.__doc__ = original.__doc__
         direct.__qualname__ = original.__qualname__
         for wrapper, callback in reversed(wrappers):

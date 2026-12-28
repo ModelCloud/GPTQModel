@@ -347,6 +347,11 @@ def _assert_same(want, got, where, depth=0, atol=None):
         # Caches (framework or family-vendored hybrid caches) and their layers: compare state.
         want_vars = {k: v for k, v in vars(want).items() if not isinstance(v, (PreTrainedConfig, torch.nn.Module)) and not callable(v)}
         got_vars = {k: v for k, v in vars(got).items() if not isinstance(v, (PreTrainedConfig, torch.nn.Module)) and not callable(v)}
+        if isinstance(want, (Cache, RuntimeCache)) and isinstance(got, (Cache, RuntimeCache)):
+            # Text requests leave the optional per-request multimodal offset unset.
+            # Compare any populated offset just like the other cache tensors.
+            want_vars.setdefault("multimodal_rope_delta", None)
+            got_vars.setdefault("multimodal_rope_delta", None)
         assert sorted(got_vars) == sorted(want_vars), f"{where}: attributes differ"
         for key in sorted(want_vars):
             _assert_same(want_vars[key], got_vars[key], f"{where}.{key}", depth + 1, atol)
@@ -1120,8 +1125,8 @@ def test_interleaved_dense_and_moe_cached_decode(families):
         ref_output = reference(**inputs, use_cache=True)
         local_output = local(**inputs, use_cache=True)
         torch.testing.assert_close(local_output.logits, ref_output.logits, rtol=0, atol=0)
-        pending.append((reference, local, _next_steps(inputs, ref_output, reference.config, "past_key_values"),
-                        _next_steps(inputs, local_output, local.config, "past_key_values")))
+        pending.append((reference, local, _next_steps(inputs, ref_output, reference.config, "cache"),
+                        _next_steps(inputs, local_output, local.config, "cache")))
     for reference, local, ref_step, local_step in pending:
         # The cached step concatenates the cache differently in the two trees, so
         # the same logits come out with a different reduction order.

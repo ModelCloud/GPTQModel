@@ -28,7 +28,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config
 from gptqmodel.models.ports.native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3ForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -147,9 +147,9 @@ def test_native_checkpoint_cache_generation_and_safetensors_roundtrip(tmp_path, 
         expected = reference(ids, use_cache=False).logits
         torch.testing.assert_close(model(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
         prefill = model(ids[:, :3], use_cache=True)
-        assert prefill.past_key_values.get_seq_length() == 3
-        continued = model(ids[:, 3:], past_key_values=prefill.past_key_values, use_cache=True)
-        assert continued.past_key_values.get_seq_length() == 5
+        assert prefill.cache.get_seq_length() == 3
+        continued = model(ids[:, 3:], cache=prefill.cache, use_cache=True)
+        assert continued.cache.get_seq_length() == 5
         torch.testing.assert_close(continued.logits, expected[:, 3:], rtol=1e-5, atol=1e-6)
         generated = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, eos_token_id=None)
         torch.testing.assert_close(generated, reference.generate(
@@ -210,16 +210,16 @@ def test_partial_group_kimi_rejected_by_public_config_load_then_same_path_retry(
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("via", ["from_config", "from_pretrained", "constructor"])
+@pytest.mark.parametrize("via", ["build", "load", "constructor"])
 def test_mutated_kimi_config_is_revalidated_before_model_construction(tmp_path, via):
     write_checkpoint(tmp_path, tiny_payload("kimi_k2"))
     config = load_model_config(tmp_path)
     config.n_group = 2
     before = copy.deepcopy(config.to_dict())
     with pytest.raises(ValueError, match="Kimi-K2 partial-group routing"):
-        if via == "from_pretrained":
+        if via == "load":
             DeepSeekV3QModel.loader.load(tmp_path, config=config)
-        elif via == "from_config":
+        elif via == "build":
             DeepSeekV3QModel.loader.build(config)
         else:
             from gptqmodel.models.ports.deepseek_v3 import DeepseekV3ForCausalLM as PackagedModel
@@ -290,7 +290,7 @@ def test_kimi_yarn_metadata_and_padded_cache_continuation(tmp_path, q_lora_rank)
         whole = reference(ids, attention_mask=mask, use_cache=False).logits
         torch.testing.assert_close(model(ids, attention_mask=mask).logits, whole, rtol=1e-5, atol=1e-6)
         prefix = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-        continuation = model(ids[:, 3:], attention_mask=mask, past_key_values=prefix.past_key_values)
+        continuation = model(ids[:, 3:], attention_mask=mask, cache=prefix.cache)
         torch.testing.assert_close(continuation.logits, whole[:, 3:], rtol=1e-5, atol=1e-6)
     assert not marker.exists()
 
@@ -441,7 +441,7 @@ def test_real_kimi_tokenizer_default_deny(
     monkeypatch.setattr(AutoTokenizer, "from_pretrained", reject_checkpoint_auto)
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert config.pad_token_id is None
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         path_kind(tmp_path), model_config=config, trust_remote_code=trust,
         code_revision="never-import", config=DeepseekV3Config(), local_files_only=True,
         padding_side="left", model_max_length=137,
@@ -471,7 +471,7 @@ def test_real_native_deepseek_tokenizer_control(
         monkeypatch.setenv(BYPASS_ENV, "1")
     monkeypatch.setattr(AutoConfig, "from_pretrained", reject_checkpoint_auto)
     config = load_model_config(tmp_path, trust_remote_code=trust)
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         tmp_path, model_config=config, trust_remote_code=trust,
         code_revision="never-import", local_files_only=True,
     )
@@ -492,10 +492,10 @@ def test_native_tokenizer_class_name_is_not_kimi_selector(tmp_path, monkeypatch,
     monkeypatch.setenv(BYPASS_ENV, "1")
     config = load_model_config(tmp_path)
     with pytest.raises(ValueError, match="TikTokenTokenizer|trust_remote_code"):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
     payload["tokenizer_class"] = "TokenizersBackend"
     tokenizer_file.write_text(json.dumps(payload))
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
     assert tokenizer.encode(TOKENIZER_TEXT) == NATIVE_IDS
     assert not marker.exists()
 
@@ -525,7 +525,7 @@ def test_real_moonlight_tokenizer_uses_vendored_kimi_family(
     monkeypatch.setattr(AutoConfig, "from_pretrained", reject_checkpoint_auto)
     monkeypatch.setattr(AutoTokenizer, "from_pretrained", reject_checkpoint_auto)
     config = load_model_config(tmp_path, trust_remote_code=trust)
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         tmp_path, model_config=config, trust_remote_code=trust,
         code_revision="never-import", local_files_only=True,
     )
@@ -542,7 +542,7 @@ def test_real_moonlight_tokenizer_uses_vendored_kimi_family(
 @pytest.fixture
 def kimi_tokenizer(tmp_path, real_tokenizer_assets):
     tokenizer_checkpoint(tmp_path, real_tokenizer_assets)
-    return load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path), local_files_only=True)
+    return load_tokenizer(tmp_path, model_config=load_model_config(tmp_path), local_files_only=True)
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -623,15 +623,15 @@ def test_kimi_tokenizer_save_reload_and_failure_retry(tmp_path, monkeypatch, rea
     config = load_model_config(tmp_path)
     (tmp_path / "tiktoken.model").write_text("not valid base64 BPE\n")
     with pytest.raises(ValueError):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
     shutil.copyfile(real_tokenizer_assets["kimi_k2"] / "tiktoken.model", tmp_path / "tiktoken.model")
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
     saved = tmp_path / "saved"
     tokenizer.save(saved)
     config.save(saved)
     assert hashlib.sha256((saved / "tiktoken.model").read_bytes()).hexdigest() == TOKENIZER_ASSETS["kimi_k2"][2]["tiktoken.model"]
     assert load_model_config(saved).source_model_type == "kimi_k2"
-    reloaded = load_hf_tokenizer(saved, model_config=load_model_config(saved), local_files_only=True)
+    reloaded = load_tokenizer(saved, model_config=load_model_config(saved), local_files_only=True)
     assert reloaded.encode(TOKENIZER_TEXT) == KIMI_IDS
     assert reloaded.apply_chat_template([{"role": "user", "content": "你好!"}], tokenize=False) == KIMI_CHAT
     assert not marker.exists()
@@ -661,7 +661,7 @@ def test_kimi_tokenizer_regression_without_owned_factory(tmp_path, monkeypatch, 
     monkeypatch.delenv(BYPASS_ENV, raising=False)
     monkeypatch.setattr(DeepSeekV3QModel, "loader", replace(DeepSeekV3QModel.loader, tokenizer_class=None))
     with pytest.raises(ValueError, match="TikTokenTokenizer"):
-        load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path), local_files_only=True)
+        load_tokenizer(tmp_path, model_config=load_model_config(tmp_path), local_files_only=True)
     assert not marker.exists()
 
 
@@ -669,7 +669,7 @@ def test_kimi_tokenizer_regression_without_owned_factory(tmp_path, monkeypatch, 
 def test_tokenizer_factory_preserves_subfolder_and_source(tmp_path, real_tokenizer_assets, model_type):
     marker = tokenizer_checkpoint(tmp_path / "nested", real_tokenizer_assets, model_type)
     config = load_model_config(str(tmp_path), subfolder="nested")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(tmp_path), model_config=config, subfolder="nested", local_files_only=True,
     )
     assert tokenizer.encode(TOKENIZER_TEXT) == (KIMI_IDS if model_type == "kimi_k2" else [0, *NATIVE_IDS])
@@ -692,10 +692,10 @@ def test_native_non_bytelevel_fallback_rejects_remote_ambiguity_and_retries(tmp_
     monkeypatch.setattr(AutoConfig, "from_pretrained", reject_checkpoint_auto)
     config = load_model_config(tmp_path)
     with pytest.raises(ValueError, match="Unqualified native DeepSeek tokenizer metadata"):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
     metadata.pop("auto_map")
     metadata_file.write_text(json.dumps(metadata))
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
     assert tokenizer.encode("hello") == [1]
     assert not marker.exists()
 
@@ -720,7 +720,7 @@ def test_native_tokenizer_rejects_foreign_global_registration(tmp_path, monkeypa
     monkeypatch.setitem(TOKENIZER_MAPPING._extra_content, ForeignConfig, (ForeignTokenizer, None))
     monkeypatch.setenv(BYPASS_ENV, "1")
     with pytest.raises(ValueError, match="ForeignTokenizer.*not available natively"):
-        load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path), trust_remote_code=True, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=load_model_config(tmp_path), trust_remote_code=True, local_files_only=True)
     assert not marker.exists()
 
 

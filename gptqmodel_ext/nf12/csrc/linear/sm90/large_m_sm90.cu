@@ -312,7 +312,7 @@ class DenseProblem {
 
 // Only images with the SM90 body carry static shared memory in the probe.
 // Production kernels have none so dynamic shared memory starts 1024-byte aligned.
-__global__ void large_m_sm90_probe(int* out) {
+__global__ void cutlass_large_m_sm90_probe(int* out) {
 #if defined(NF12_SM90_DEVICE)
   __shared__ volatile int marker[32];  // volatile: must survive optimization
   marker[threadIdx.x % 32] = static_cast<int>(threadIdx.x);
@@ -375,7 +375,7 @@ struct RegisterA {
   static constexpr int kCluster = 1;
   static constexpr int kSuper = C::SA;
   static constexpr int kBoxBlocks = C::kBlocks;
-  static constexpr auto kernel = sm90k::large_m_sm90_kernel<BN, BM, SX, S, DenseProblem<true>, kWK>;
+  static constexpr auto kernel = sm90k::cutlass_large_m_sm90_kernel<BN, BM, SX, S, DenseProblem<true>, kWK>;
 };
 template <int BM, int CL, int ST, WeightSource S>
 struct SharedA {
@@ -386,7 +386,7 @@ struct SharedA {
   static constexpr int kWK = 1;
   // This family shares decoded weights across token tiles, never across K.
   // Exclude the cluster split-K policy from its register allocation and epilogue.
-  static constexpr auto kernel = sm90k::large_m_sm90_cluster_kernel<BM, CL, ST, S, DenseProblem<false>>;
+  static constexpr auto kernel = sm90k::cutlass_large_m_sm90_cluster_kernel<BM, CL, ST, S, DenseProblem<false>>;
 };
 
 // Dynamic shared memory is a per-device function attribute. Cache success
@@ -767,7 +767,7 @@ bool large_m_sm90_supported(const DeviceInfo& dev) {
   }
   cudaFuncAttributes attr{};
   bool ok = false;
-  if (cudaFuncGetAttributes(&attr, large_m_sm90_probe) == cudaSuccess)
+  if (cudaFuncGetAttributes(&attr, cutlass_large_m_sm90_probe) == cudaSuccess)
     ok = attr.binaryVersion == dev.sm_arch && attr.sharedSizeBytes > 0;
   else
     cudaGetLastError();  // clear the non-sticky lookup error we caused

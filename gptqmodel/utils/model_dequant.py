@@ -22,15 +22,19 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional, Seque
 
 import torch
 
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+
 from .._quant_methods import SINQ_EXPORT_QUANT_METHOD
 from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
 from ..quantization.config import (
     FORMAT,
+    META_FIELD_EMBEDDING_MODULES,
     METHOD,
     QUANT_CONFIG_FILENAME_COMPAT,
     MacaqConfig,
     QuantizeConfig,
     dynamic_get,
+    dynamic_matching_pattern,
     quant_bits_width,
 )
 from ..quantization.dtype import (
@@ -67,6 +71,9 @@ _UNDECODABLE_METHODS = frozenset(
         "tetra",
         "llvq",
         "fitq",
+        "cdquant",
+        "kronq",
+        "recast",
         "exl3",
         "tt_blockfloat",
     }
@@ -79,7 +86,7 @@ _RESUME_MANIFEST_NAME = "gptqmodel_dequant_resume.json"
 VPTQ_WEIGHT_SHAPES_FILE = "vptq_weight_shapes.json"
 
 # Quantization-only metadata must not survive into a dense export: leaving it
-# behind makes loaders route the dense checkpoint back through from_quantized.
+# behind makes loaders interpret the dense checkpoint as quantized.
 _DENSE_OUTPUT_EXCLUDED_FILES = frozenset(
     {
         "quantize_config.json",
@@ -119,16 +126,48 @@ def write_json(path: Path, payload: dict) -> None:
         json.dump(payload, fh, indent=2)
 
 
-_RESUME_MANIFEST_VERSION = 1
+_RESUME_MANIFEST_VERSION = 2
 # Bump when published keys or tensor layouts change so resume=True rebuilds
 # shards from older exports (#8125, #8135, #8137, #8148, #10430, #10477).
-_DENSE_EXPORT_KEY_VOCABULARY = "published_v5"
+_DENSE_EXPORT_KEY_VOCABULARY = "published_v7"
+
+
+def _canonical_decode_config(value: Any, *, preserve_mapping_order: bool = False) -> Any:
+    """Canonicalize decode settings while keeping dynamic rule order.
+
+    ``dynamic`` overrides resolve first-match in insertion order, so their
+    mapping order is semantic. Every other mapping is order-insensitive and is
+    sorted so an equivalent config serialized in another order still resumes.
+    """
+
+    if isinstance(value, dict):
+        items = value.items() if preserve_mapping_order else sorted(value.items())
+        return {
+            key: _canonical_decode_config(item, preserve_mapping_order=key == "dynamic")
+            for key, item in items
+        }
+    if isinstance(value, (list, tuple)):
+        return [_canonical_decode_config(item) for item in value]
+    return value
+
+
+def _decode_config_sha256(config: dict) -> str:
+    """Hash the effective config that controls decoding and export mappings."""
+
+    payload = json.dumps(
+        _canonical_decode_config(config),
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _resume_identity(
     model_path: Path,
     files: Sequence[str],
     target_dtype: torch.dtype,
+    *,
+    decode_config: dict,
+    format_name: str,
 ) -> dict:
     """Describe the export a resume may continue.
 
@@ -150,6 +189,8 @@ def _resume_identity(
         "layout": list(files),
         "target_dtype": str(target_dtype).split(".")[-1],
         "export_key_vocabulary": _DENSE_EXPORT_KEY_VOCABULARY,
+        "format": format_name,
+        "decode_config_sha256": _decode_config_sha256(decode_config),
     }
 
 
@@ -157,11 +198,16 @@ def _write_resume_manifest(
     output_path: Path,
     identity: dict,
     completed: Sequence[str],
+    *,
+    previous_files: Iterable[str] = (),
 ) -> None:
-    """Atomically publish the shards this export has finished."""
+    """Atomically publish progress and retain earlier shards pending cleanup."""
 
     payload = dict(identity)
     payload["completed"] = sorted(set(completed))
+    pending_cleanup = set(previous_files).difference(completed)
+    if pending_cleanup:
+        payload["pending_cleanup"] = sorted(pending_cleanup)
     tmp_path = output_path / f".{_RESUME_MANIFEST_NAME}.tmp"
     write_json(tmp_path, payload)
     tmp_path.replace(output_path / _RESUME_MANIFEST_NAME)
@@ -199,7 +245,7 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
         return set()
     if payload.get("version") != identity["version"]:
         return set()
-    if payload.get("format") != identity.get("format"):
+    if payload.get("format") != identity["format"]:
         return set()
     if payload.get("layout") != identity["layout"]:
         LOG.warning(
@@ -218,12 +264,16 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
         )
         return set()
     if payload.get("export_key_vocabulary") != identity.get("export_key_vocabulary"):
-        # Shards written before the published-key vocabulary existed carry
-        # canonical runtime names. Reusing them would mix two spellings in one
-        # export, so rebuild instead.
         LOG.warning(
-            "Resume manifest at `%s` was written with a different checkpoint key "
-            "vocabulary; rebuilding the export.",
+            "Resume manifest at `%s` was written with a different checkpoint layout; "
+            "rebuilding the export.",
+            output_path / _RESUME_MANIFEST_NAME,
+        )
+        return set()
+    if payload.get("decode_config_sha256") != identity["decode_config_sha256"]:
+        LOG.warning(
+            "Resume manifest at `%s` was written with different quantization "
+            "decode settings; rebuilding the export.",
             output_path / _RESUME_MANIFEST_NAME,
         )
         return set()
@@ -241,9 +291,9 @@ def _reusable_resume_shards(output_path: Path, identity: dict) -> set:
 
 
 def _previous_resume_files(output_path: Path) -> set:
-    """Shard names the previous export in this directory reported as written.
+    """Shard names the previous export recorded as started or completed.
 
-    The manifest is this tool's own record, so every listed name was written by
+    The manifest is this tool's own record, so every listed name was reserved by
     an earlier ``dequantize_model`` call into the same directory. A rebuild uses
     this to remove the previous layout's files: a stale ``model.safetensors``
     next to a new sharded index is what ``from_pretrained`` prefers, so the
@@ -253,10 +303,12 @@ def _previous_resume_files(output_path: Path) -> set:
     payload = load_json(output_path / _RESUME_MANIFEST_NAME)
     if not isinstance(payload, dict):
         return set()
-    completed = payload.get("completed")
-    if not isinstance(completed, list):
-        return set()
-    return {str(name) for name in completed if isinstance(name, str)}
+    files = set()
+    for field in ("completed", "pending_cleanup"):
+        names = payload.get(field)
+        if isinstance(names, list):
+            files.update(name for name in names if isinstance(name, str))
+    return files
 
 
 def list_safetensor_files(model_path: Path) -> Tuple[list, Optional[dict]]:
@@ -485,7 +537,7 @@ def _discover_compressed_tensors_module_schemes(
     apply_quantization_config = deps["apply_quantization_config"]
     map_module_to_scheme = deps["map_module_to_scheme"]
     from ..models.local import local_model_loader, local_model_loader_for_config
-    from .hf import load_model_config, resolve_trust_remote_code
+    from .loading import load_model_config, resolve_trust_remote_code
 
     # A compressed-tensors checkpoint needs a package-owned model port to build
     # the module inventory. Reject unsupported model types before attempting a
@@ -1618,6 +1670,9 @@ def convert_nvfp4_shard(
             bounded_e4m3 = code_bytes or scale.dtype == getattr(torch, "float8_e4m3fn", None)
             if code_bytes:
                 scale = decode_e4m3_codes(scale)
+            elif bounded_e4m3:
+                # FP32 represents every E4M3 value exactly and supports finite checks on CPU and CUDA.
+                scale = scale.float()
             if not bool(torch.isfinite(scale).all()):
                 raise ValueError(f"Non-finite NVFP4 block scale for {key}")
 
@@ -1936,7 +1991,13 @@ def _dequantize_awq_gemm(qweight, qzeros, scales, bits: int) -> torch.Tensor:
 
     # AWQ packs along the output axis with the 4-bit `[0, 2, 4, 6, 1, 3, 5, 7]`
     # interleave; wider widths are a contiguous little-endian stream.
-    unpacked_weight, unpacked_zeros = unpack_awq(qweight, qzeros, bits)
+    # The packed words can include padding beyond the logical output width.
+    # ``scales`` keeps the logical width in its last dimension, matching the
+    # runtime decoder, so truncate the unpacked codes to that width.
+    logical_out_features = scales.shape[-1]
+    unpacked_weight, unpacked_zeros = unpack_awq(
+        qweight, qzeros, bits, count=logical_out_features
+    )
     unpacked_weight, unpacked_zeros = reverse_awq_order(
         unpacked_weight, unpacked_zeros, bits
     )
@@ -2698,6 +2759,178 @@ def convert_nf12_file(
 
 
 
+# Keep transient GPTQ decode storage proportional to one bounded tile rather
+# than to a full module. Spans stay aligned to the 32-row/column block boundary
+# shared by the 3-bit and planar packed layouts.
+_GPTQ_DEQUANT_CHUNK_ELEMENTS = 512 * 1024
+_GPTQ_DEQUANT_CHUNK_ALIGNMENT = 32
+
+
+def _gptq_chunk_span(axis_length: int, other_length: int) -> int:
+    axis_length = max(1, int(axis_length))
+    other_length = max(1, int(other_length))
+    target = max(
+        _GPTQ_DEQUANT_CHUNK_ALIGNMENT,
+        _GPTQ_DEQUANT_CHUNK_ELEMENTS // other_length,
+    )
+    aligned = max(
+        _GPTQ_DEQUANT_CHUNK_ALIGNMENT,
+        (target // _GPTQ_DEQUANT_CHUNK_ALIGNMENT) * _GPTQ_DEQUANT_CHUNK_ALIGNMENT,
+    )
+    return min(axis_length, aligned)
+
+
+def _gptq_block_shape(
+    packed: torch.Tensor, bits: int, logical_size: int, field: str, axis: int
+) -> tuple[int, int]:
+    # Legacy INT3 and planar formats both encode 32 values in bits words.
+    if bits == 3 or bits in PLANAR_BITS:
+        values, words = 32, bits
+    else:
+        pack_bits = packed.element_size() * 8
+        if pack_bits % bits:
+            raise ValueError(f"Unsupported packed width {pack_bits} for {bits}-bit GPTQ {field}")
+        values, words = pack_bits // bits, 1
+
+    size = packed.shape[axis]
+    if size % words:
+        dimension = "rows" if axis == 0 else "columns"
+        raise ValueError(f"{bits}-bit GPTQ {field} expects {dimension} divisible by {words}")
+    # Only the last block can contain padding. Check before slicing any tiles.
+    expected = (logical_size + values - 1) // values * words
+    if size != expected:
+        raise ValueError(f"GPTQ {field} has {size} packed words along axis {axis}, expected {expected}")
+    return values, words
+
+
+def _gptq_block_slice(start: int, stop: int, block: tuple[int, int]) -> tuple[slice, slice]:
+    values, words = block
+    first, offset = divmod(start, values)
+    last = (stop + values - 1) // values
+    return slice(first * words, last * words), slice(offset, offset + stop - start)
+
+
+def _decode_gptq_module(
+    prefix: str,
+    buf: Dict[str, torch.Tensor],
+    *,
+    bits: int,
+    planar: bool,
+    target_dtype: torch.dtype,
+    decode_dtype: torch.dtype,
+    codebook: str,
+    sinq: bool,
+    is_embedding: bool,
+    transpose_weight: Callable[[str], bool] | None,
+    fold_online_rotation: Callable[[str, torch.Tensor], torch.Tensor] | None,
+    config: dict,
+) -> torch.Tensor:
+    qweight = buf["qweight"]
+    qzeros = buf["qzeros"]
+    scales = buf["scales"]
+    g_idx = buf["g_idx"].to(torch.long)
+    correct_zeros = not sinq and not planar and _uses_gptq_v1_qzeros(config)
+
+    total_rows = g_idx.numel()
+    num_groups, out_features = scales.shape
+    row_block = _gptq_block_shape(qweight, bits, total_rows, "qweight", 0)
+    col_block = _gptq_block_shape(qzeros, bits, out_features, "qzeros", 1)
+    if qweight.shape[1] != out_features:
+        raise ValueError(f"GPTQ qweight for '{prefix}' does not match the {out_features} output columns")
+    name = f"{prefix}.weight"
+    in_out_layout = is_embedding or (
+        transpose_weight is not None and bool(transpose_weight(name))
+    )
+    output_shape = (
+        (total_rows, out_features)
+        if in_out_layout
+        else (out_features, total_rows)
+    )
+    output = torch.empty(output_shape, dtype=target_dtype, device="cpu")
+    output_in_out = output if in_out_layout else output.t()
+
+    sinq_scale = buf.get("sinq_scale") if sinq else None
+    sinq_tile_rows = None
+    if sinq_scale is not None:
+        from ..nn_modules.qlinear.sinq import validate_sinq_scale
+
+        if sinq_scale.ndim == 2:
+            default_group_size = int(config.get("group_size", -1))
+            sinq_tile_rows = _gptq_module_int(
+                config, prefix, "group_size", default_group_size
+            )
+            if sinq_tile_rows <= 0:
+                sinq_tile_rows = total_rows
+        validate_sinq_scale(
+            sinq_scale,
+            total_rows,
+            f"{prefix}.sinq_scale",
+            out_features=out_features,
+            tile_rows=sinq_tile_rows,
+        )
+
+    levels = None
+    if codebook != "uniform":
+        from ..quantization.sinq import codebook_tensor
+
+        levels = codebook_tensor(codebook, device=qweight.device).to(decode_dtype)
+
+    # A rotation mixes input rows, so each rotation tile needs the full input
+    # axis. Otherwise, pick row tiles independently of the group metadata.
+    col_span = _gptq_chunk_span(
+        out_features, total_rows if fold_online_rotation is not None else num_groups
+    )
+    for col_start in range(0, out_features, col_span):
+        col_stop = min(col_start + col_span, out_features)
+        packed_cols = qweight[:, col_start:col_stop]
+        scale_cols = scales[:, col_start:col_stop].to(decode_dtype)
+        if levels is None:
+            packed, logical = _gptq_block_slice(col_start, col_stop, col_block)
+            zeros = unpack_cols(qzeros[:, packed], bits, planar=planar)[:, logical]
+            if correct_zeros:
+                # GPTQ v1 stores each logical zero point minus one, including
+                # the fields that straddle two words in the legacy 3-bit format.
+                zeros = (zeros + 1) & ((1 << bits) - 1)
+            zero_cols = zeros.to(decode_dtype)
+            del zeros
+        else:
+            zero_cols = buf["sinq_zero"][:, col_start:col_stop].to(decode_dtype)
+
+        row_span = (
+            max(total_rows, 1)
+            if fold_online_rotation is not None
+            else _gptq_chunk_span(total_rows, col_stop - col_start)
+        )
+        for row_start in range(0, total_rows, row_span):
+            row_stop = min(row_start + row_span, total_rows)
+            packed, logical = _gptq_block_slice(row_start, row_stop, row_block)
+            codes = unpack_rows(packed_cols[packed], bits, planar=planar)[logical]
+            groups = g_idx[row_start:row_stop]
+            if levels is not None:
+                codes = codes.to(torch.int64).clamp_(0, levels.numel() - 1)
+                codes = levels[codes]
+            else:
+                codes = codes.to(decode_dtype)
+            weight = (codes - zero_cols[groups]) * scale_cols[groups]
+            if sinq_scale is not None:
+                if sinq_tile_rows is None:
+                    weight.mul_(sinq_scale[row_start:row_stop].to(decode_dtype).unsqueeze(1))
+                else:
+                    first_tile = col_start // sinq_tile_rows
+                    last_tile = (col_stop - 1) // sinq_tile_rows
+                    for tile in range(first_tile, last_tile + 1):
+                        start = max(col_start, tile * sinq_tile_rows) - col_start
+                        stop = min(col_stop, (tile + 1) * sinq_tile_rows) - col_start
+                        scale = sinq_scale[tile, row_start:row_stop].to(decode_dtype)
+                        weight[:, start:stop].mul_(scale.unsqueeze(1))
+            if fold_online_rotation is not None:
+                weight = fold_online_rotation(prefix, weight)
+            output_in_out[row_start:row_stop, col_start:col_stop].copy_(weight.to(target_dtype))
+            del weight, codes
+        del scale_cols, zero_cols
+    return output
+
+
 def convert_gptq_file(
     path: Path,
     target_dtype: torch.dtype,
@@ -2709,6 +2942,9 @@ def convert_gptq_file(
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
     sinq: bool = False,
     transpose_weight: Callable[[str], bool] | None = None,
+    embedding_prefix: Callable[[str], bool] | None = None,
+    embedding_key_for_load: Callable[[str], str] | None = None,
+    fold_online_rotation: Callable[[str, torch.Tensor], torch.Tensor] | None = None,
 ) -> Dict[str, torch.Tensor]:
     def _sinq_codebook_name() -> str:
         from ..quantization.sinq import normalize_sinq_codebook
@@ -2723,123 +2959,101 @@ def convert_gptq_file(
         return normalize_sinq_codebook(value or "uniform")
 
     codebook = _sinq_codebook_name() if sinq else "uniform"
-    # SINQ folds two floating scales. A requested FP64 export needs both
-    # decodes and the product to run in the target range.
-    decode_dtype = torch.float64 if sinq and target_dtype == torch.float64 else torch.float32
+    # Preserve FP64 through both the affine decode and subsequent scale
+    # or rotation folding before the final output cast.
+    decode_wide = target_dtype == torch.float64 and (sinq or fold_online_rotation is not None)
+    decode_dtype = torch.float64 if decode_wide else torch.float32
     required = ("qweight", "qzeros", "scales", "g_idx")
     if sinq:
         required += ("sinq_scale",)
     if codebook != "uniform":
         required += ("sinq_zero",)
     tensors: Dict[str, torch.Tensor] = {}
-    module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
+    module_fields: Dict[str, set[str]] = defaultdict(set)
+    ignored_layers = tuple(ignored_layers)
     with safe_open(path, framework="pt", device=device) as reader:
         for key in reader.keys():
-            tensor = reader.get_tensor(key)
             if key.startswith(preserved_prefixes):
-                tensors[key] = tensor.cpu().contiguous()
-                continue
-            ignored_tensor = _handle_ignored_tensor(key, tensor, target_dtype, ignored_layers)
-            if ignored_tensor is not None:
-                tensors[key] = ignored_tensor
+                tensors[key] = reader.get_tensor(key).cpu().contiguous()
                 continue
             if _tensor_key_matches_ignored_layer(key, ignored_layers):
+                if _is_quant_auxiliary_tensor_key(key):
+                    LOG.debug("Dropping auxiliary quantization tensor '%s' for ignored layer", key)
+                else:
+                    tensors[key] = finalize_for_save(reader.get_tensor(key), target_dtype)
                 continue
 
             prefix, separator, field = key.rpartition(".")
             if separator and field in required:
-                module_buffers[prefix][field] = tensor
-                LOG.debug("Collected packed linear %s tensor '%s'", field, key)
+                module_fields[prefix].add(field)
             elif not (sinq and field == "qzeros_format"):
-                tensors[key] = finalize_for_save(tensor, target_dtype)
+                tensors[key] = finalize_for_save(reader.get_tensor(key), target_dtype)
 
-    for prefix, buf in module_buffers.items():
-        # The shard that carries the packed payload emits the one dense weight;
-        # a shard holding only a companion buffer must not duplicate it.
-        owns_module = "qweight" in buf
-        buf = _complete_module_buffers(prefix, buf, required, tensor_lookup)
-        missing = set(required).difference(buf)
-        if missing:
-            raise KeyError(f"Incomplete GPTQ buffers for module {prefix}: missing {missing}")
-        if not owns_module:
-            LOG.debug("GPTQ module '%s' is emitted by the shard that owns its qweight", prefix)
-            continue
+        for prefix, local_fields in module_fields.items():
+            missing = set(required).difference(local_fields)
+            if tensor_lookup is not None:
+                missing = {field for field in missing if not tensor_lookup.has_tensor(f"{prefix}.{field}")}
+            if missing:
+                raise KeyError(f"Incomplete GPTQ buffers for module {prefix}: missing {missing}")
+            # Companion-only shards validate the index without loading packed tensors.
+            if "qweight" not in local_fields:
+                LOG.debug("GPTQ module '%s' is emitted by the shard that owns its qweight", prefix)
+                continue
 
-        qweight = buf["qweight"]
-        qzeros = buf["qzeros"]
-        scales = buf["scales"]
-        g_idx = buf["g_idx"].to(torch.long)
+            buf = {}
+            for field in required:
+                key = f"{prefix}.{field}"
+                if field in local_fields:
+                    buf[field] = reader.get_tensor(key)
+                else:
+                    buf[field] = tensor_lookup.get_tensor(key)
+            name = f"{prefix}.weight"
+            is_embedding = embedding_prefix is not None and embedding_prefix(prefix)
+            default_bits = quant_bits_width(config.get("bits", 4))
+            bits_prefix = prefix
+            dynamic = config.get("dynamic")
+            if is_embedding and dynamic:
+                from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
-        bits = _gptq_module_int(config, prefix, "bits", quant_bits_width(config.get("bits", 4)))
-        format_value = str(
-            config.get("checkpoint_format") or config.get("format") or ""
-        ).strip().lower()
-        # 5/6/7-bit only exists planar with v2 zero semantics, so the format
-        # label is not trusted for those widths (it may be missing entirely).
-        planar = format_value == "gptq_p" or bits in PLANAR_BITS
-        if not sinq and _uses_gptq_v1_qzeros(config) and not planar:
-            qzeros = _correct_gptq_v1_qzeros(qzeros, bits, planar=planar)
-        weight_int = unpack_rows(qweight, bits, planar=planar)
-        zeros = unpack_cols(qzeros, bits, planar=planar)
-        if sinq:
-            # Group indices and affine scales describe the logical dimensions.
-            # Unpacking the last word can expose padding on both matrix axes.
-            weight_int = weight_int[:g_idx.numel()]
-            zeros = zeros[:, :scales.shape[1]]
-
-        scales_full = scales.to(decode_dtype)[g_idx]
-        if codebook != "uniform":
-            from ..quantization.sinq import codebook_tensor
-
-            levels = codebook_tensor(codebook, device=weight_int.device).to(decode_dtype)
-            codes = weight_int.to(torch.int64).clamp_(0, levels.numel() - 1)
-            zero_full = buf["sinq_zero"].to(decode_dtype)[g_idx]
-            weight = (levels[codes] - zero_full) * scales_full
-        else:
-            zeros_full = zeros.to(decode_dtype)[g_idx]
-            weight = (weight_int.to(decode_dtype) - zeros_full) * scales_full
-        if sinq:
-            from ..nn_modules.qlinear.sinq import validate_sinq_scale
-
-            column_scale = buf["sinq_scale"]
-            out_features = scales.shape[1]
-            if column_scale.ndim == 1:
-                validate_sinq_scale(
-                    column_scale, g_idx.numel(), f"{prefix}.sinq_scale"
-                )
-                weight.mul_(column_scale.to(decode_dtype).unsqueeze(1))
-            else:
-                default_group_size = int((config or {}).get("group_size", -1))
-                tile_rows = _gptq_module_int(
-                    config, prefix, "group_size", default_group_size
-                )
-                if tile_rows <= 0:
-                    tile_rows = g_idx.numel()
-                validate_sinq_scale(
-                    column_scale,
-                    g_idx.numel(),
-                    f"{prefix}.sinq_scale",
-                    out_features=out_features,
-                    tile_rows=tile_rows,
-                )
-                for row_tile in range(column_scale.shape[0]):
-                    start = row_tile * tile_rows
-                    stop = min(start + tile_rows, out_features)
-                    if start >= stop:
-                        break
-                    weight[:, start:stop].mul_(
-                        column_scale[row_tile].to(decode_dtype).unsqueeze(1)
-                    )
-        name = f"{prefix}.weight"
-        tensors[name] = _finalize_decoded_weight(name, weight.t(), target_dtype, transpose_weight)
-        LOG.debug(
-            "Dequantized GPTQ module '%s' with %d-bit groups to dtype %s",
-            prefix,
-            bits,
-            target_dtype,
-        )
-        if prefix + ".bias" in tensors:
-            tensors[prefix + ".bias"] = finalize_for_save(tensors[prefix + ".bias"], target_dtype)
+                runtime_key = embedding_key_for_load(name) if embedding_key_for_load is not None else name
+                canonical_prefix = canonicalize_checkpoint_leaf(runtime_key).removesuffix(".weight")
+                # Both names identify one table. A later catch-all matching the
+                # published name must not override an earlier runtime rule.
+                matches = {
+                    dynamic_matching_pattern(dynamic, alias): alias
+                    for alias in (prefix, canonical_prefix)
+                }
+                bits_prefix = next((matches[rule] for rule in dynamic if rule in matches), prefix)
+            bits = _gptq_module_int(config, bits_prefix, "bits", default_bits)
+            format_value = str(
+                config.get("checkpoint_format") or config.get("format") or ""
+            ).strip().lower()
+            # 5/6/7-bit only exists planar with v2 zero semantics, so the format
+            # label is not trusted for those widths (it may be missing entirely).
+            planar = format_value == "gptq_p" or bits in PLANAR_BITS
+            tensors[name] = _decode_gptq_module(
+                prefix,
+                buf,
+                bits=bits,
+                planar=planar,
+                target_dtype=target_dtype,
+                decode_dtype=decode_dtype,
+                codebook=codebook,
+                sinq=sinq,
+                is_embedding=is_embedding,
+                transpose_weight=transpose_weight,
+                fold_online_rotation=fold_online_rotation,
+                config=config,
+            )
+            del buf
+            LOG.debug(
+                "Dequantized GPTQ module '%s' with %d-bit groups to dtype %s",
+                prefix,
+                bits,
+                target_dtype,
+            )
+            if prefix + ".bias" in tensors:
+                tensors[prefix + ".bias"] = finalize_for_save(tensors[prefix + ".bias"], target_dtype)
 
     return tensors
 
@@ -2892,6 +3106,8 @@ def convert_compressed_pack_file(
 
     for prefix, buf in module_buffers.items():
         scheme = module_to_scheme.get(prefix)
+        if scheme is None:
+            scheme = module_to_scheme.get(canonicalize_attention_key(prefix))
         if scheme is None:
             raise KeyError(
                 f"No quantization scheme registered for compressed module '{prefix}'."
@@ -3101,6 +3317,103 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
     return _export_key
 
 
+def _resolve_dense_export_rotation(
+    config: Dict[str, Any],
+    quant_cfg: Dict[str, Any],
+) -> Callable[[str, torch.Tensor], torch.Tensor] | None:
+    """Return a decoder hook that folds model-wide rotation into dense weights.
+
+    A rotated GPTQ checkpoint stores weights after the fixed Hadamard transform,
+    while inference re-applies the same transform to the activations of each
+    ``down`` projection. Dense export must fold that transform into those
+    projections' weights so the exported model computes the same function.
+    """
+    rotation = quant_cfg.get("rotation")
+    if rotation is None:
+        return None
+    rotation = str(rotation).strip().lower()
+    if not rotation or rotation == "none":
+        return None
+    if rotation not in {"hadamard", "random"}:
+        raise ValueError(
+            f"Dense export cannot fold unsupported model-wide rotation `{rotation}`."
+        )
+
+    model_type = config.get("model_type") if isinstance(config, dict) else None
+    qmodel_cls = None
+    if model_type:
+        try:
+            from ..models.auto import MODEL_MAP_CASEFOLD
+
+            qmodel_cls = MODEL_MAP_CASEFOLD.get(str(model_type).lower())
+        except Exception:
+            qmodel_cls = None
+    module_tree = getattr(qmodel_cls, "module_tree", None) if qmodel_cls is not None else None
+    if qmodel_cls is None or not module_tree:
+        raise ValueError(
+            f"Dense export cannot fold model-wide rotation for model type "
+            f"`{model_type!r}`: the model definition is unavailable."
+        )
+
+    from ..models.module_plan import ModulePlan
+
+    plan = ModulePlan.from_tree(module_tree)
+    if not any("down" in spec.roles for spec in plan.specs):
+        raise ValueError(
+            f"Dense export cannot fold model-wide rotation for model type "
+            f"`{model_type!r}`: its module tree has no down projection."
+        )
+    layer_prefixes = tuple(qmodel_cls.extract_layers_node())
+    if not layer_prefixes:
+        raise ValueError(
+            f"Dense export cannot fold model-wide rotation for model type "
+            f"`{model_type!r}`: no decoder layer path is declared."
+        )
+
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
+    from ..quantization.rotation.hadamard_utils import (
+        fold_online_hadamard_weight,
+        get_hadK,
+    )
+
+    def _is_down_projection(prefix: str) -> bool:
+        canonical = canonicalize_checkpoint_key(f"{prefix}.weight")
+        if not canonical.endswith(".weight"):
+            return False
+        canonical = canonical[: -len(".weight")]
+        for layer_prefix in layer_prefixes:
+            if not canonical.startswith(f"{layer_prefix}."):
+                continue
+            relative = canonical[len(layer_prefix) + 1 :]
+            head, separator, remainder = relative.partition(".")
+            if separator and head.isdigit():
+                relative = remainder
+            return "down" in plan.roles(relative)
+        return False
+
+    def _fold(prefix: str, weight: torch.Tensor) -> torch.Tensor:
+        if not _is_down_projection(prefix):
+            return weight
+        in_features = int(weight.shape[0])
+        try:
+            had_K, K = get_hadK(in_features)
+        except AssertionError as exc:
+            raise ValueError(
+                f"Dense export cannot fold rotation for `{prefix}` with "
+                f"in_features={in_features}: no exact Hadamard transform."
+            ) from exc
+        return fold_online_hadamard_weight(
+            weight,
+            online_full_had=True,
+            online_partial_had=False,
+            had_K=had_K,
+            K=K,
+        )
+
+    return _fold
+
+
 def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str], bool] | None:
     """Return a predicate for published keys stored as Conv1D ``[in, out]`` matrices."""
     if not (isinstance(config, dict) and config.get("model_type")):
@@ -3118,6 +3431,96 @@ def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str]
         return None
     hook = getattr(qmodel_cls, "dense_export_transpose")
     return lambda name: bool(hook(name))
+
+
+_EMBEDDING_MODULE_LEAVES = (
+    "embed_tokens",
+    "wte",
+    "word_embeddings",
+    "word_embedding",
+    "tok_embeddings",
+    "embed_in",
+    "token_embedding",
+    "token_embeddings",
+    "tok_embedding",
+    "embedding",
+    "embeddings",
+    "embedding_tokens",
+)
+
+
+def _declared_gptq_embedding_prefixes(quant_cfg: dict) -> set[str] | None:
+    meta = quant_cfg.get("meta")
+    if not isinstance(meta, dict) or META_FIELD_EMBEDDING_MODULES not in meta:
+        return None
+    value = meta[META_FIELD_EMBEDDING_MODULES]
+    if not isinstance(value, (list, tuple)) or not all(
+        isinstance(item, str) and item.strip() for item in value
+    ):
+        raise ValueError(
+            f"quantization_config.meta.{META_FIELD_EMBEDDING_MODULES} "
+            "must be a list of non-empty module prefixes"
+        )
+    return {item.strip() for item in value}
+
+
+def _gptq_embedding_model_definition(config: Dict[str, Any]):
+    model_type = config.get("model_type")
+    if not model_type:
+        return None
+    try:
+        from ..models.auto import MODEL_MAP_CASEFOLD
+
+        return MODEL_MAP_CASEFOLD.get(str(model_type).lower())
+    except Exception:
+        return None
+
+
+def _resolve_legacy_dense_export_embedding_fn(
+    qmodel_cls: type | None, export_key: Callable[[str], str],
+) -> Callable[[str], bool]:
+    """Match token tables from checkpoints written before embedding metadata."""
+
+    layer_paths: list[str] = []
+    if qmodel_cls is not None:
+        extract = getattr(qmodel_cls, "extract_layers_node", None)
+        if callable(extract):
+            try:
+                paths = extract()
+            except Exception:
+                paths = ()
+            if isinstance(paths, str):
+                paths = [paths]
+            layer_paths = [str(path) for path in (paths or ()) if str(path)]
+
+    ancestors = {""}
+    for path in layer_paths:
+        parts = path.split(".")
+        for end in range(len(parts) - 1, -1, -1):
+            ancestors.add(".".join(parts[:end]))
+
+    # Some token tables live inside an embedding container or a sibling
+    # encoder, rather than directly beside the decoder layer stack.
+    relatives = {*_EMBEDDING_MODULE_LEAVES, "shared"}
+    relatives.update(
+        f"{container}.{leaf}"
+        for container in ("embedding", "embeddings", "encoder", "local_encoder")
+        for leaf in _EMBEDDING_MODULE_LEAVES
+    )
+    candidates = {
+        f"{ancestor}.{relative}" if ancestor else relative
+        for ancestor in ancestors
+        for relative in relatives
+    }
+    published = {export_key(f"{prefix}.weight").removesuffix(".weight") for prefix in candidates}
+    candidates.update(published)
+
+    def _is_embedding(prefix: str) -> bool:
+        if prefix in candidates:
+            return True
+        return not layer_paths and prefix.rsplit(".", 1)[-1] in _EMBEDDING_MODULE_LEAVES
+
+    return _is_embedding
 
 
 def _collect_source_file_keys(
@@ -3343,22 +3746,23 @@ def _remap_export_tensors(
 
 
 def dequantize_model(
-    model_path: Path | str,
-    output_path: Path | str,
+    src: Path | str,
+    dst: Path | str,
     *,
-    target_dtype: Optional[torch.dtype] = None,
+    dtype: Optional[torch.dtype] = None,
     device: Optional[str] = None,
     resume: bool = False,
     trust_remote_code: bool = False,
 ) -> None:
-    model_path = Path(model_path)
-    output_path = Path(output_path)
-    _reject_overlapping_directories(model_path, output_path)
+    """Export a local checkpoint to a separate dense directory, inferring dtype when omitted."""
+    src = Path(src)
+    dst = Path(dst)
+    _reject_overlapping_directories(src, dst)
 
-    if output_path.exists() and not resume:
-        raise FileExistsError(f"Output path {output_path} already exists")
+    if dst.exists() and not resume:
+        raise FileExistsError(f"Output path {dst} already exists")
 
-    config = load_json(model_path / "config.json")
+    config = load_json(src / "config.json")
     quant_cfg = config.get("quantization_config", {}) or {}
     # Legacy GPTQModel checkpoints persist the quantization payload only in a
     # sidecar. The loader accepts `quantize_config.json` and its
@@ -3370,7 +3774,7 @@ def dequantize_model(
     for sidecar_name in QUANT_CONFIG_FILENAME_COMPAT:
         if sidecar_name == "config.json":
             continue
-        legacy_quant_cfg = load_json(model_path / sidecar_name)
+        legacy_quant_cfg = load_json(src / sidecar_name)
         if legacy_quant_cfg:
             break
     if legacy_quant_cfg:
@@ -3379,8 +3783,11 @@ def dequantize_model(
         else:
             quant_cfg = {**legacy_quant_cfg, **quant_cfg}
         config["quantization_config"] = quant_cfg
-    fmt = detect_format(model_path, config)
-    vptq_shapes = read_vptq_weight_shapes(model_path) if fmt == FORMAT.VPTQ.value else None
+    fmt = detect_format(src, config)
+    # Only GPTQ exposes model-wide rotation. Other decoders own any local
+    # transform, including MACaQ checkpoints that store it as `rotation`.
+    rotation_fold = _resolve_dense_export_rotation(config, quant_cfg) if fmt == "gptq" else None
+    vptq_shapes = read_vptq_weight_shapes(src) if fmt == FORMAT.VPTQ.value else None
     macaq_config = QuantizeConfig.from_quant_config(quant_cfg) if fmt == METHOD.MACAQ.value else None
     raw_e4m3_scales = (
         str(quant_cfg.get("method") or quant_cfg.get("quant_method") or "").lower()
@@ -3394,12 +3801,15 @@ def dequantize_model(
             "GPTQModel, or export a format that has a dense decoder (GPTQ, AWQ, "
             "FP8, NVFP4/MXFP4, MACaQ, BitsAndBytes, compressed-tensors)."
         )
+    declared_embedding_prefixes = (
+        _declared_gptq_embedding_prefixes(quant_cfg) if fmt == "gptq" else None
+    )
     # Only mutate the filesystem once the checkpoint is known to be convertible.
-    output_path.mkdir(parents=True, exist_ok=resume)
-    if target_dtype is None:
-        target_dtype = resolve_dense_target_dtype(config)
+    dst.mkdir(parents=True, exist_ok=resume)
+    if dtype is None:
+        dtype = resolve_dense_target_dtype(config)
 
-    files, index = list_safetensor_files(model_path)
+    files, index = list_safetensor_files(src)
     if not files:
         raise RuntimeError("No safetensor files to convert")
     export_key_fn = _resolve_dense_export_key_fn(config)
@@ -3407,7 +3817,7 @@ def dequantize_model(
     source_file_keys = {}
     export_fusions = ()
     if fusion_hook is not None:
-        source_file_keys = _collect_source_file_keys(model_path, files, export_key_fn)
+        source_file_keys = _collect_source_file_keys(src, files, export_key_fn)
         export_fusions = _resolve_dense_export_fusions(
             fusion_hook, config, set().union(*source_file_keys.values())
         )
@@ -3438,7 +3848,7 @@ def dequantize_model(
                 "compressed-tensors model requires a populated 'quantization_config' entry."
             )
         _, compressed_module_to_scheme, compressed_compressor = _prepare_compressed_tensors_context(
-            model_path, quant_cfg, trust_remote_code=trust_remote_code
+            src, quant_cfg, trust_remote_code=trust_remote_code
         )
         LOG.debug(
             "Prepared compressed-tensors context with %d modules",
@@ -3447,10 +3857,10 @@ def dequantize_model(
 
     log = setup_logger()
     LOG.debug(
-        "Starting dequantization for model '%s' (format=%s, target_dtype=%s, device=%s)",
-        model_path,
+        "Starting dequantization for model '%s' (format=%s, dtype=%s, device=%s)",
+        src,
         fmt,
-        target_dtype,
+        dtype,
         open_device,
     )
     pb = log.pb(range(len(files))).manual().set(show_left_steps=False).title(f"Dequantizing ({fmt})")
@@ -3460,7 +3870,7 @@ def dequantize_model(
     total_size = 0
     tensor_lookup = (
         _ShardTensorLookup(
-            model_path=model_path,
+            model_path=src,
             device=open_device,
             weight_map=index.get("weight_map", {}) if isinstance(index, dict) else None,
         )
@@ -3478,28 +3888,47 @@ def dequantize_model(
         return export_transpose_fn is not None and export_transpose_fn(export_key_fn(name))
 
     transpose_weight = transpose_published_weight if export_transpose_fn is not None else None
+    embedding_prefix = None
+    embedding_key_for_load = None
+    if fmt == "gptq":
+        qmodel_cls = _gptq_embedding_model_definition(config)
+        if isinstance(inspect.getattr_static(qmodel_cls, "checkpoint_key_for_load", None), (classmethod, staticmethod)):
+            embedding_key_for_load = qmodel_cls.checkpoint_key_for_load
+        if declared_embedding_prefixes is None:
+            embedding_prefix = _resolve_legacy_dense_export_embedding_fn(qmodel_cls, export_key_fn)
+        else:
+            embedding_prefix = declared_embedding_prefixes.__contains__
 
     # A resume continues only the export this directory already holds. The
-    # manifest binds it to the source checkpoint, the shard layout and the
-    # target dtype; without one, an output file whose name matches a source
-    # shard may belong to a different model or dtype (#5396).
-    resume_identity = _resume_identity(model_path, files, target_dtype)
+    # manifest binds it to the source checkpoint, the shard layout, the
+    # target dtype, the detected format and the effective decode configuration.
+    resume_identity = _resume_identity(
+        src,
+        files,
+        dtype,
+        decode_config=config,
+        format_name=fmt,
+    )
+    if fmt == "gptq":
+        # Metadata-only edits can change the embedding role or its mixed-bit
+        # decode. Retain the order of first-match dynamic rules in the hash.
+        metadata = json.dumps([config.get("model_type"), quant_cfg]).encode("utf-8")
+        resume_identity["source"]["gptq_metadata_sha256"] = hashlib.sha256(metadata).hexdigest()
+    if rotation_fold is not None:
+        # Exports written before rotation folding must not be resumed as dense.
+        resume_identity["source"]["online_hadamard_fold"] = "v2" if dtype == torch.float64 else "v1"
     if fmt == "nvfp4":
         resume_identity["nvfp4_scale_product"] = "range_preserving"
     if raw_e4m3_scales:
         # Older exports could decode the same source shards as MXFP4.
         resume_identity["source"]["nvfp4_scale_encoding"] = "e4m3"
-    if fmt == "sinq":
-        # Older exports could decode SINQ as GPTQ and publish weights without
-        # the column scale. Their manifests have no SINQ format marker.
-        resume_identity["format"] = fmt
     if vptq_shapes is not None:
         # Shapes, layout options and inter-shard lookups affect the decoded
         # weights even if every safetensors file itself is unchanged.
         metadata = json.dumps([vptq_shapes, quant_cfg, index], sort_keys=True).encode("utf-8")
         resume_identity["source"]["vptq_metadata_sha256"] = hashlib.sha256(metadata).hexdigest()
     resume_shards = (
-        _reusable_resume_shards(output_path, resume_identity) if resume else set()
+        _reusable_resume_shards(dst, resume_identity) if resume else set()
     )
     if export_fusions:
         # Fused targets depend on fragments from every contributing shard, so
@@ -3509,7 +3938,7 @@ def dequantize_model(
     # index names only the new files, but `from_pretrained` prefers a bare
     # `model.safetensors` over an index, so a stale single-file export would
     # win over the new sharded one (#5502).
-    previous_resume_files = _previous_resume_files(output_path) if resume else set()
+    previous_resume_files = _previous_resume_files(dst) if resume else set()
     completed_shards: list = []
     fusion_collector: Optional[_DenseExportFusionCollector] = None
 
@@ -3518,12 +3947,12 @@ def dequantize_model(
             fusion_collector = _DenseExportFusionCollector(
                 export_fusions,
                 export_key_fn=export_key_fn,
-                output_path=output_path,
-                target_dtype=target_dtype,
+                output_path=dst,
+                target_dtype=dtype,
             )
         for idx, filename in enumerate(files):
-            path = model_path / filename
-            output_file = output_path / filename
+            path = src / filename
+            output_file = dst / filename
             # A per-layer layout keeps its shards in `model.layers.N/`
             # subdirectories, so the parent has to exist before the write.
             output_file.parent.mkdir(parents=True, exist_ok=True)
@@ -3562,7 +3991,7 @@ def dequantize_model(
                 with safe_open(path, framework="pt", device=open_device) as reader:
                     tensors = convert_fp8_shard(
                         reader,
-                        target_dtype,
+                        dtype,
                         block_shape=block_shape,
                         model_type=config.get("model_type"),
                         scale_semantics=fp8_scale_semantics,
@@ -3575,7 +4004,7 @@ def dequantize_model(
                 with safe_open(path, framework="pt", device=open_device) as reader:
                     tensors = convert_bitsandbytes_shard(
                         reader,
-                        target_dtype,
+                        dtype,
                         quant_cfg=quant_cfg,
                         ignored_layers=ignored_layers,
                         transpose_weight=transpose_weight,
@@ -3584,7 +4013,7 @@ def dequantize_model(
                 with safe_open(path, framework="pt", device=open_device) as reader:
                     tensors = convert_nvfp4_shard(
                         reader,
-                        target_dtype,
+                        dtype,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
                         transpose_weight=transpose_weight,
@@ -3594,7 +4023,7 @@ def dequantize_model(
                 with safe_open(path, framework="pt", device=open_device) as reader:
                     tensors = convert_mx_shard(
                         reader,
-                        target_dtype,
+                        dtype,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
                         transpose_weight=transpose_weight,
@@ -3602,7 +4031,7 @@ def dequantize_model(
             elif fmt == "vptq":
                 tensors = convert_vptq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3612,7 +4041,7 @@ def dequantize_model(
             elif fmt == "qqq":
                 tensors = convert_qqq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3622,7 +4051,7 @@ def dequantize_model(
             elif fmt == METHOD.MACAQ.value:
                 tensors = convert_macaq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     macaq_config,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3632,7 +4061,7 @@ def dequantize_model(
             elif fmt == "nf12":
                 tensors = convert_nf12_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3642,7 +4071,7 @@ def dequantize_model(
             elif fmt == "paro":
                 tensors = convert_paro_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
@@ -3652,7 +4081,7 @@ def dequantize_model(
             elif fmt == "awq":
                 tensors = convert_awq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     open_device,
                     config=quant_cfg,
                     ignored_layers=ignored_layers,
@@ -3662,13 +4091,16 @@ def dequantize_model(
             elif fmt in {"gptq", "sinq"}:
                 tensors = convert_gptq_file(
                     path,
-                    target_dtype,
+                    dtype,
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
                     transpose_weight=transpose_weight,
+                    embedding_prefix=embedding_prefix,
+                    embedding_key_for_load=embedding_key_for_load,
                     tensor_lookup=tensor_lookup,
                     sinq=fmt == "sinq",
+                    fold_online_rotation=rotation_fold,
                     preserved_prefixes=("model.mtp.",) if (
                         config.get("model_type") == "mimo_v2"
                         and config.get("mimo_mtp_source_quantization_config")
@@ -3679,7 +4111,7 @@ def dequantize_model(
                     raise RuntimeError("Compressed-tensors compressor was not initialized")
                 tensors = convert_compressed_pack_file(
                     path,
-                    target_dtype,
+                    dtype,
                     device=open_device,
                     module_to_scheme=compressed_module_to_scheme,
                     compressor=compressed_compressor,
@@ -3693,11 +4125,20 @@ def dequantize_model(
                 tensors = fusion_collector.process_shard(tensors)
             if tensors:
                 tensors = _remap_export_tensors(tensors, export_key_fn)
+                # Retire the old identity and track the in-flight filename
+                # before writing. A crash before the next progress update
+                # must neither certify replacement bytes under old settings
+                # nor orphan a new model.safetensors on layout rollback.
+                _write_resume_manifest(
+                    dst, resume_identity, completed_shards, previous_files=previous_resume_files | {filename}
+                )
                 save_file(tensors, str(output_file))
                 weight_map.update({str(name): filename for name in tensors})
                 total_size += sum(t.element_size() * t.numel() for t in tensors.values())
                 completed_shards.append(filename)
-                _write_resume_manifest(output_path, resume_identity, completed_shards)
+                _write_resume_manifest(
+                    dst, resume_identity, completed_shards, previous_files=previous_resume_files
+                )
             else:
                 # Auxiliary-only shards disappear once dense weights are emitted elsewhere.
                 LOG.debug("Skipping empty output shard '%s' after dequantization", filename)
@@ -3711,9 +4152,6 @@ def dequantize_model(
             tensor_lookup.close()
         pb.close()
 
-    # Publish the final set even when every shard was auxiliary-only.
-    _write_resume_manifest(output_path, resume_identity, completed_shards)
-
     if index is not None:
         new_index = dict(index)
     else:
@@ -3722,12 +4160,12 @@ def dequantize_model(
     metadata["total_size"] = total_size
     new_index["metadata"] = metadata
     new_index["weight_map"] = weight_map
-    write_json(output_path / "model.safetensors.index.json", new_index)
+    write_json(dst / "model.safetensors.index.json", new_index)
 
     # Publish the new layout first, then drop the files only the previous one
     # used. Deleting after the index exists means an interrupted rebuild keeps
     # the old files instead of losing them before the new export is complete.
-    output_root = output_path.resolve()
+    output_root = dst.resolve()
     for stale_name in sorted(previous_resume_files - set(completed_shards)):
         stale_path = output_root / stale_name
         if stale_path.resolve().is_relative_to(output_root) and stale_path.is_file():
@@ -3736,6 +4174,10 @@ def dequantize_model(
                 "Removed stale export shard `%s` left by the previous layout", stale_name
             )
 
+    # Clear pending cleanup only after the replacement layout is published
+    # and stale shards are gone. This also records auxiliary-only exports.
+    _write_resume_manifest(dst, resume_identity, completed_shards)
+
     new_config = dict(config)
     from .mimo import is_mimo_mixed_source
 
@@ -3743,12 +4185,12 @@ def dequantize_model(
         new_config["mimo_mtp_source_quantization_config"] = quant_cfg
     new_config.pop("quantization_config", None)
     new_config.pop("torch_dtype", None)
-    new_config["dtype"] = str(target_dtype).split(".")[-1]
-    write_json(output_path / "config.json", new_config)
+    new_config["dtype"] = str(dtype).split(".")[-1]
+    write_json(dst / "config.json", new_config)
 
     skip_files = (
         set(files)
         | {"config.json", "model.safetensors.index.json"}
         | _DENSE_OUTPUT_EXCLUDED_FILES
     )
-    copy_aux_files(model_path, output_path, skip_files, dirs_exist_ok=resume)
+    copy_aux_files(src, dst, skip_files, dirs_exist_ok=resume)

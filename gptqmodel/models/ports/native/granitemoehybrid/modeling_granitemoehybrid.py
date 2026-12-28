@@ -5,17 +5,17 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask, create_recurrent_attention_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
+    DynamicCache,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_recurrent_attention_mask,
     merge_with_config_defaults,
 )
 from ..granitemoe import modeling_granitemoe as granite
@@ -135,7 +135,6 @@ class GraniteMoeHybridModel(GraniteMoeHybridModelBase):
     def set_input_embeddings(self, value):
         self.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

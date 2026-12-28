@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Standalone DBRX with split packed projections and header-backed fused expert views."""
+"""Standalone DBRX with fused QKV and header-backed expert views."""
 
 import math
 from dataclasses import replace
@@ -8,8 +8,8 @@ from dataclasses import replace
 import pcre
 import torch
 from torch import nn
-from torch.nn import functional as F
 
+from .activations import dbrx_activation
 from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _Attention, _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 from .mixtral import apply_experts
@@ -29,9 +29,9 @@ class _DbrxAttention(_Attention):
         self.scale = None
         self.clip_qkv = attn.get("clip_qkv")
         kv = attn["kv_n_heads"] * self.head_dim
-        self.q = packed_linear(config, width, width, group, False)
-        self.k = packed_linear(config, width, kv, group, False)
-        self.v = packed_linear(config, width, kv, group, False)
+        self.is_fused_qkv = True
+        self.fused_qkv_sizes = (width, kv, kv)
+        self.fused_qkv = packed_linear(config, width, width + 2 * kv, group, False)
         self.out = packed_linear(config, width, width, group, False)
 
     def project_qkv(self, x):
@@ -47,18 +47,13 @@ class _Expert(nn.Module):
         width = config["d_model"]
         ffn = config["ffn_config"]
         inner = ffn["ffn_hidden_size"]
-        self.w1 = packed_linear(config, width, inner, group, False)
-        self.v1 = packed_linear(config, width, inner, group, False)
-        self.w2 = packed_linear(config, inner, width, group, False)
-        options = dict(ffn.get("ffn_act_fn") or {"name": "silu"})
-        name = options.pop("name", None)
-        if name not in {"silu", "gelu", "relu"}:
-            raise ValueError(f"Unsupported DBRX expert activation {name!r}")
-        self.activation = getattr(F, name)
-        self.options = options
+        self.gate = packed_linear(config, width, inner, group, False)
+        self.up = packed_linear(config, width, inner, group, False)
+        self.down = packed_linear(config, inner, width, group, False)
+        self.activation = dbrx_activation(ffn.get("ffn_act_fn"), standalone=True)
 
     def forward(self, x):
-        return self.w2(self.activation(self.w1(x), **self.options) * self.v1(x))
+        return self.down(self.activation(self.gate(x)) * self.up(x))
 
 
 class _Block(nn.Module):
@@ -72,23 +67,17 @@ class _Block(nn.Module):
         self.ffn = nn.Module()
         self.ffn.router = nn.Module()
         self.ffn.router.layer = nn.Linear(width, ffn["moe_num_experts"], bias=False)
-        self.ffn.experts = nn.Module()
-        self.ffn.experts.mlp = nn.ModuleList(_Expert(config, group) for _ in range(ffn["moe_num_experts"]))
+        self.ffn.experts = nn.ModuleList(_Expert(config, group) for _ in range(ffn["moe_num_experts"]))
         self.top_k = ffn["moe_top_k"]
         self.norm_order = ffn.get("moe_normalize_expert_weights", 1)
-        self.uniform = ffn.get("uniform_expert_assignment", False)
 
     def forward(self, x, rotations, mask, cache):
         attn = self.norm_attn_norm
         x = x + attn.self_attn(attn.norm_1(x), rotations, mask, cache)
         tokens = attn.norm_2(x).flatten(0, 1)
         probabilities = self.ffn.router.layer(tokens).softmax(-1, dtype=torch.float32)
-        weights, ids = dbrx_topk(probabilities, self.top_k, self.norm_order, self.uniform)
-        if self.uniform and getattr(cache, "is_paged_dispatch_cache", False) and x.size(0) > 1:
-            # Independent requests start their diagnostic round-robin assignment
-            # at zero, regardless of their position within a dispatch cohort.
-            ids = ids[: x.size(1)].repeat(x.size(0), 1)
-        return x + apply_experts(tokens, self.ffn.experts.mlp, ids, weights.to(tokens.dtype)).reshape_as(x)
+        weights, ids = dbrx_topk(probabilities, self.top_k, self.norm_order)
+        return x + apply_experts(tokens, self.ffn.experts, ids, weights.to(tokens.dtype)).reshape_as(x)
 
 
 class _Backbone(nn.Module):
@@ -102,8 +91,8 @@ class _Backbone(nn.Module):
         return self.final_layernorm
 
 
-class StandaloneDbrxConverted(_StandaloneDecoder):
-    family = "dbrx_converted"
+class StandaloneDbrx(_StandaloneDecoder):
+    family = "dbrx"
     tied_embedding_key = "transformer.token_embedding.weight"
 
     def __init__(self, config):
@@ -131,15 +120,10 @@ class StandaloneDbrxConverted(_StandaloneDecoder):
         clip = attn.get("clip_qkv")
         if clip is not None and (type(clip) not in (int, float) or not math.isfinite(clip) or clip < 0):
             raise ValueError("clip_qkv must be a finite nonnegative number")
-        theta = attn["rope_theta"]
-        if self.family == "dbrx":
-            # Modern fused DBRX declares rotary settings on the parent; original files used attn_config.
-            rope = config.get("rope_parameters") or {}
-            if rope.get("rope_type", "default") != "default":
-                raise ValueError("Converted DBRX supports default rotary embeddings")
-            theta = rope.get("rope_theta", theta)
-            attn["rope_theta"] = theta
-            ffn["uniform_expert_assignment"] = False
+        rope = config.get("rope_parameters") or {}
+        if rope.get("rope_type", "default") != "default":
+            raise ValueError("DBRX supports default rotary embeddings")
+        theta = rope.get("rope_theta", attn["rope_theta"])
         self.rope = {"type": "default", "theta": _positive_float(theta, "rope_theta")}
         self.config = {
             **config,
@@ -150,7 +134,6 @@ class StandaloneDbrxConverted(_StandaloneDecoder):
             "attn_config": attn,
             "ffn_config": ffn,
         }
-        self.packed_config = {**config, "model_type": "dbrx_converted", "attn_config": attn, "ffn_config": ffn}
         self.head_dim = width // heads
         self.window = None
         self.mixed_windows = False
@@ -170,22 +153,8 @@ class StandaloneDbrxConverted(_StandaloneDecoder):
     def project_logits(self, hidden):
         return self.lm_head(hidden).float()
 
-    def continuous_dispatch(self, **kwargs):
-        dispatch = super().continuous_dispatch(**kwargs)
-        if self.config["ffn_config"].get("uniform_expert_assignment"):
-            # This diagnostic policy restarts expert ordinals on each forward.
-            # Match a single native request's complete prompt then cached decode.
-            dispatch.full_prefill = True
-            dispatch.model_masks = True
-        return dispatch
-
-
-class StandaloneDbrx(StandaloneDbrxConverted):
-    family = "dbrx"
-
     def normalize_checkpoint_index(self, index):
         width = self.config["d_model"]
-        kv = self.head_dim * self.config["attn_config"]["kv_n_heads"]
         ffn = self.config["ffn_config"]
         inner, count = ffn["ffn_hidden_size"], ffn["moe_num_experts"]
         refs = {}
@@ -196,17 +165,10 @@ class StandaloneDbrx(StandaloneDbrxConverted):
             refs[key] = ref
 
         for name, ref in index.refs.items():
-            attn = pcre.fullmatch(
-                r"(transformer\.blocks\.\d+\.norm_attn_norm)\.(?:attn|self_attn)\.(?:Wqkv|fused_qkv)\.weight", name
-            )
-            expert = pcre.fullmatch(r"(transformer\.blocks\.\d+\.ffn\.experts\.mlp)\.(w1|v1|w2)", name)
-            if attn:
-                pieces = [
-                    (f"{attn[1]}.self_attn.{projection}.weight", rows)
-                    for projection, rows in (("q", width), ("k", kv), ("v", kv))
-                ]
-            elif expert:
-                pieces = [(f"{expert[1]}.{i}.{expert[2]}.weight", inner) for i in range(count)]
+            expert = pcre.fullmatch(r"(transformer\.blocks\.\d+\.ffn\.experts)\.mlp\.(w1|v1|w2)", name)
+            if expert:
+                projection = {"w1": "gate", "v1": "up", "w2": "down"}[expert[2]]
+                pieces = [(f"{expert[1]}.{i}.{projection}.weight", inner) for i in range(count)]
             else:
                 insert(name, ref)
                 continue

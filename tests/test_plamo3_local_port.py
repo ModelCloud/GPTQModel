@@ -26,7 +26,7 @@ from gptqmodel.models.ports.plamo3 import (
     Plamo3Tokenizer,
 )
 from gptqmodel.models.ports.plamo3.checkpoint import (
-    HF_CONVERSION_MAP_REVERSED,
+    CHECKPOINT_MAP,
     checkpoint_key_for_load,
     conversion_map,
 )
@@ -121,7 +121,7 @@ def test_public_registration_and_exports():
     assert loader.config_class == "gptqmodel.models.ports.plamo3.Plamo3Config"
     assert loader.model_class == "gptqmodel.models.ports.plamo3.Plamo3ForCausalLM"
     assert loader.tokenizer_class == "gptqmodel.models.ports.plamo3.Plamo3Tokenizer"
-    assert Plamo3Tokenizer.__module__ == "gptqmodel_torch.tokenization.plamo3"
+    assert Plamo3Tokenizer.__module__ == "tokenicer.compat.tokenization.plamo3"
     assert Plamo3Config.model_type == "plamo3"
     config = Plamo3Config()
     assert config.architectures == ["Plamo3ForCausalLM"]
@@ -477,8 +477,8 @@ def test_checkpoint_mapping_and_reverse_translation():
             )
     for released, runtime in pairs.items():
         assert checkpoint_key_for_load(released) == runtime
-        assert CheckpointTranslator.convert_hf_checkpoint_key(
-            runtime, HF_CONVERSION_MAP_REVERSED
+        assert CheckpointTranslator.convert_checkpoint_key(
+            runtime, CHECKPOINT_MAP
         ) == released
     assert checkpoint_key_for_load("model.layers.layers.0.unknown.weight") == (
         "model.layers.0.unknown.weight"

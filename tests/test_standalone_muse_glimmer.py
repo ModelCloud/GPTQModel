@@ -104,7 +104,7 @@ def test_muse_glimmer_packed_media_and_dispatch(tmp_path, mode, device):
             token = ref.logits[:, -1].argmax(-1).unsqueeze(-1)
             tokens.append(int(token))
             out = model(token, cache=out.cache, use_cache=True)
-            ref = oracle(token, cache=ref.past_key_values, use_cache=True)
+            ref = oracle(token, cache=ref.cache, use_cache=True)
         expected.append(tokens)
         dispatch.submit(label, ids[0].tolist(), processor_inputs=media or None, max_new_tokens=3)
     received = [[], [], []]

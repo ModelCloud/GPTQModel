@@ -81,7 +81,8 @@ def tiny_tokenizer():
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import WhitespaceSplit
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {f"token{i}": i for i in range(64)}
     for index, token in {0: "<pad>", 1: "<s>", 2: "</s>", 3: "<unk>", 50: "<|audio|>",
@@ -92,7 +93,7 @@ def tiny_tokenizer():
         vocab[token] = index
     backend = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
     backend.pre_tokenizer = WhitespaceSplit()
-    return PreTrainedTokenizerFast(
+    return TokenizersBackend(
         tokenizer_object=backend, pad_token="<pad>", bos_token="<s>", eos_token="</s>",
         unk_token="<unk>", additional_special_tokens=[token for token in vocab if token.startswith("<|")],
     )
@@ -281,7 +282,7 @@ def test_full_text_equations_cache_and_causality(kv_heads, bias, sandwich, dtype
         prefix = model(ids[:, :3], attention_mask=keep[:, :3], position_ids=positions[:, :3], use_cache=True)
         for start, end in ((3, 4), (4, 8)):
             suffix = model(ids[:, start:end], attention_mask=keep[:, :end], position_ids=positions[:, start:end],
-                           past_key_values=prefix.past_key_values, use_cache=True)
+                           cache=prefix.cache, use_cache=True)
             torch.testing.assert_close(suffix.logits, full[:, start:end], atol=atol, rtol=atol)
         altered = ids.clone()
         altered[:, -1] = 23
@@ -328,9 +329,9 @@ def test_text_generation_audio_depth_and_rejected_generation_retry():
         from transformers.cache_utils import DynamicCache
         cache = DynamicCache(config=model.config.text_config)
         with pytest.raises(ValueError, match="one greedy or sampled continuation"):
-            model.generate(ids, past_key_values=cache, max_new_tokens=2, num_beams=2)
+            model.generate(ids, cache=cache, max_new_tokens=2, num_beams=2)
         assert cache.get_seq_length() == 0
-        resumed = model.generate(ids, past_key_values=cache, max_new_tokens=2, generation_mode="text", do_sample=False)
+        resumed = model.generate(ids, cache=cache, max_new_tokens=2, generation_mode="text", do_sample=False)
         assert torch.equal(resumed.sequences, expected[:, :5])
         assert cache.get_seq_length() == 5
         frames = model.sample_audio_frame(torch.randn(2, 32), temperature=0)
@@ -345,7 +346,7 @@ def test_text_generation_audio_depth_and_rejected_generation_retry():
         assert mixed.sequences.shape[-1] >= 2 and mixed.audio_codes.shape[1] == 2
 
 
-def test_feature_stream_audio_encoder_stream_and_failure_retry():
+def test_feature_stream_and_failure_retry():
     extractor = tiny_processor().feature_extractor
     waveform = torch.sin(torch.arange(331) * 0.19)
     offline = extractor(waveform, sampling_rate=16000, return_tensors="pt")["input_features"]
@@ -365,6 +366,9 @@ def test_feature_stream_audio_encoder_stream_and_failure_retry():
     retried, _ = extractor.stream(waveform[11:], cache, is_final=True, sampling_rate=16000)
     torch.testing.assert_close(torch.cat((fresh["input_features"], retried["input_features"]), -1), offline,
                                atol=0, rtol=0)
+
+
+def test_audio_encoder_stream_cache():
     encoder = tiny_model().model.audio_encoder
     features = torch.randn(1, 8, 41)
     with torch.no_grad():

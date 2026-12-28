@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ...utils.model import MODALITY
+from ..local import LocalModelLoader
+from .native_media_decoders import GotOcr2QModel
+
+
+class PPChart2TableQModel(GotOcr2QModel):
+    modality = [MODALITY.IMAGE_TO_TEXT]
+    require_load_processor = True
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.pp_chart2table.configuration.PPChart2TableConfig",
+        model_class="gptqmodel.models.ports.pp_chart2table.modeling.PPChart2TableForConditionalGeneration",
+        processor_class="gptqmodel.models.ports.pp_chart2table.processing.PPChart2TableProcessor",
+        tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+    )

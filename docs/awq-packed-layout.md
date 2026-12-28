@@ -45,9 +45,13 @@ flowchart TD
 ## Marlin and Machete repack
 
 `awq_marlin_repack` and `awq_to_marlin_zero_points` read a packed AWQ word and
-write the Marlin tile layout. `AwqMacheteLinear` does the equivalent
-un-interleave in `_undo_awq_interleave` before `machete_prepack_B`. In all
-three places the lane index must stay natural for 8-bit.
+write the Marlin tile layout. `AwqMacheteLinear` and `AwqSwordfishLinear` do
+the equivalent un-interleave during post-init repack, using
+`_awq_undo_interleave_order` with `repack_awq_packed_to_gptq` in bounded 4 MiB
+tiles (no full `[K, N]` code matrix) before `machete_prepack_B` /
+`swordfish_prepack_B`. The Machete wrapper keeps the natural 8-bit lane order;
+the Swordfish wrapper preserves its historical `[0, 2, 1, 3]` 8-bit undo order
+so only the scratch memory changes.
 
 ```mermaid
 flowchart LR

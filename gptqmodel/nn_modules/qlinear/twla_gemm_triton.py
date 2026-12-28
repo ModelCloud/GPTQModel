@@ -49,6 +49,11 @@ _TILES = {
 #: a 4096-wide tile compiles in about a second and loops over the row.
 _NARROW_BLOCK_K = 4096
 
+#: Bound on the boolean mask scratch of the wide-column fallback. Above this
+#: width the narrowing cannot run in one Triton tile, so rows are narrowed in
+#: bounded chunks instead of materialising full-row isinf/zero masks at once.
+_NARROW_FALLBACK_TILE_BYTES = 8 * 1024 * 1024
+
 
 def twla_gemm_tile(
     rows: int, family: str, dtype: torch.dtype = torch.float16
@@ -274,9 +279,24 @@ def _narrow_rotated_activations_kernel(
 def _narrow_rotated_activations(x):
     rows, columns = x.shape
     if columns > 65536:
-        narrowed = x.to(torch.float16)
-        outside_range = torch.isinf(narrowed) | (x.ne(0) & narrowed.eq(0))
-        return narrowed, outside_range.any(dim=1)
+        narrowed = torch.empty_like(
+            x, dtype=torch.float16, memory_format=torch.contiguous_format
+        )
+        wide_rows = torch.empty(rows, dtype=torch.bool, device=x.device)
+        if rows == 0:
+            return narrowed, wide_rows
+        chunk_rows = max(1, _NARROW_FALLBACK_TILE_BYTES // columns)
+        for start in range(0, rows, chunk_rows):
+            stop = min(start + chunk_rows, rows)
+            source = x[start:stop]
+            narrowed_chunk = source.to(torch.float16)
+            narrowed[start:stop] = narrowed_chunk
+            outside_range = torch.isinf(narrowed_chunk)
+            outside_range.logical_or_(
+                narrowed_chunk.eq(0).logical_and_(source.ne(0))
+            )
+            wide_rows[start:stop] = outside_range.any(dim=1)
+        return narrowed, wide_rows
     narrowed = torch.empty_like(x, dtype=torch.float16, memory_format=torch.contiguous_format)
     wide_rows = torch.empty(rows, dtype=torch.bool, device=x.device)
     with torch.cuda.device(x.device):

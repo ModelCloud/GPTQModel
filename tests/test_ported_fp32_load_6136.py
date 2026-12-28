@@ -42,7 +42,7 @@ from gptqmodel.models.ports.native.qwen2_5_omni.modeling_qwen2_5_omni import Qwe
 from gptqmodel.models.ports.native.zamba.configuration_zamba import ZambaConfig
 from gptqmodel.models.ports.native.zamba.modeling_zamba import ZambaForCausalLM
 from gptqmodel.quantization import QuantizeConfig
-from gptqmodel.utils.hf import _compile_keep_in_fp32_matcher, assert_loaded_model_state
+from gptqmodel.utils.loading import _compile_keep_in_fp32_matcher, assert_loaded_model_state
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ports"

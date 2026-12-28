@@ -13,11 +13,11 @@ from __future__ import annotations
 from collections import UserDict
 from collections.abc import Callable, MutableMapping
 from contextlib import nullcontext
-from enum import Enum
 
 import numpy as np
 import pcre
 import torch
+from tokenicer.compat.runtime.generic import ExplicitEnum, PaddingStrategy, TensorType, TruncationStrategy
 
 
 class GeneralInterface(MutableMapping):
@@ -120,39 +120,12 @@ def to_py_obj(obj):
     return obj
 
 
-class ExplicitEnum(str, Enum):
-    """Enum with a more explicit error message for an unknown value."""
-
-    @classmethod
-    def _missing_(cls, value):
-        raise ValueError(
-            f"{value} is not a valid {cls.__name__}, please select one of {list(cls._value2member_map_.keys())}"
-        )
 
 
-class TensorType(ExplicitEnum):
-    """Values for ``return_tensors``, useful for IDE tab-completion."""
-
-    PYTORCH = "pt"
-    NUMPY = "np"
-    MLX = "mlx"
 
 
-class PaddingStrategy(ExplicitEnum):
-    """Values for the ``padding`` argument, useful for IDE tab-completion."""
-
-    LONGEST = "longest"
-    MAX_LENGTH = "max_length"
-    DO_NOT_PAD = "do_not_pad"
 
 
-class TruncationStrategy(ExplicitEnum):
-    """Values for the ``truncation`` argument, useful for IDE tab-completion."""
-
-    ONLY_FIRST = "only_first"
-    ONLY_SECOND = "only_second"
-    LONGEST_FIRST = "longest_first"
-    DO_NOT_TRUNCATE = "do_not_truncate"
 
 
 def is_flash_attention_requested(

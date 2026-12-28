@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.defusing.modeling.runtime_defusion import iter_sorted_routes
 from gptqmodel_torch.llama_layers import GatedMLP
 from gptqmodel_torch.mla import deepseek_v3_topk
 from gptqmodel_torch.nn import softmax_expert_topk
@@ -37,6 +38,7 @@ class DefusedSoftmaxRouter(nn.Module):
         self.num_experts = config.num_local_experts if mixtral else config.num_experts
         self.norm_topk_prob = mixtral or config.norm_topk_prob
         self.hidden_dim = config.hidden_size
+        # Mixtral keeps FP32 weights and resolves ties by expert index.
         self.keep_fp32 = mixtral
         factory = torch.empty if mixtral else torch.zeros
         self.weight = nn.Parameter(factory(self.num_experts, self.hidden_dim))
@@ -44,7 +46,9 @@ class DefusedSoftmaxRouter(nn.Module):
     def forward(self, hidden_states):
         logits = nn.functional.linear(hidden_states.reshape(-1, self.hidden_dim), self.weight)
         router_input = logits.float() if self.keep_fp32 else logits
-        weights, indices = softmax_expert_topk(router_input, self.top_k, self.norm_topk_prob)
+        weights, indices = softmax_expert_topk(
+            router_input, self.top_k, self.norm_topk_prob, stable=self.keep_fp32
+        )
         return logits, weights, indices
 
 
@@ -103,20 +107,6 @@ class DefusedQwenMoe(nn.Module):
         return output.reshape(shape)
 
 
-def router_logits_from_output(router_output):
-    """Return raw router logits from a router tensor or the Transformers 5.22 tuple.
-
-    Transformers 5.22 routers return ``(router_logits, topk_weights,
-    topk_indices)``. Defuser keeps its own grouped top-k selection, so it only
-    needs the raw logits; the router's precomputed top-k is intentionally
-    discarded so the routing math stays byte-identical across Transformers
-    versions.
-    """
-    if isinstance(router_output, tuple):
-        return router_output[0]
-    return router_output
-
-
 def run_routed_experts(
     experts: nn.ModuleList,
     hidden_states: torch.Tensor,
@@ -125,28 +115,40 @@ def run_routed_experts(
     num_experts: int,
 ) -> torch.Tensor:
     """Run a standard top-k routed MoE expert loop over explicit expert modules."""
-    hidden_dim = hidden_states.shape[-1]
-    final_hidden_states = torch.zeros(
-        (hidden_states.shape[0], hidden_dim), dtype=hidden_states.dtype, device=hidden_states.device
-    )
-
-    expert_mask = torch.nn.functional.one_hot(selected_experts, num_classes=num_experts).permute(2, 1, 0)
-    expert_hit = torch.nonzero(expert_mask.sum(dim=(-1, -2)), as_tuple=False).flatten()
-
-    for expert_idx in expert_hit.tolist():
-        expert_layer = experts[expert_idx]
-        idx, top_x = torch.where(expert_mask[expert_idx])
-        current_state = hidden_states[None, top_x].reshape(-1, hidden_dim)
-        current_hidden_states = expert_layer(current_state) * routing_weights[top_x, idx, None]
-        final_hidden_states.index_add_(0, top_x, current_hidden_states.to(hidden_states.dtype))
-
+    final_hidden_states = torch.zeros_like(hidden_states)
+    for expert_idx, slot, row in iter_sorted_routes(selected_experts.T, num_experts):
+        update = experts[expert_idx](hidden_states[row]) * routing_weights[row, slot, None]
+        final_hidden_states.index_add_(0, row, update.to(hidden_states.dtype))
     return final_hidden_states
 
 
-class DefusedGroupedSigmoidRouting:
-    """Grouped sigmoid routing shared by the GLM4 MoE and GLM4-MoE-Lite blocks."""
+class DefusedGlmMoe(nn.Module):
+    """Share GLM routing and shared experts while keeping family-specific accumulation."""
 
-    def route_tokens_to_experts(self, router_logits):
-        """Keep the released Defuser grouped selection mask for the routed block."""
-        weights, indices = self.gate.select(router_logits_from_output(router_logits), inactive_score=0)
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self.num_experts = self.n_routed_experts = config.n_routed_experts
+        self.experts = nn.ModuleList(
+            DefusedGatedMLP(config, config.moe_intermediate_size) for _ in range(self.num_experts)
+        )
+        self.gate = DefusedSigmoidRouter(config)
+        self.shared_experts = DefusedGatedMLP(config, config.moe_intermediate_size * config.n_shared_experts)
+        self.n_group = config.n_group
+        self.topk_group = config.topk_group
+        self.norm_topk_prob = config.norm_topk_prob
+        self.routed_scaling_factor = config.routed_scaling_factor
+        self.top_k = config.num_experts_per_tok
+
+    def route_tokens_to_experts(self, router_output):
+        if isinstance(router_output, tuple):
+            _, weights, indices = router_output
+        else:
+            weights, indices = self.gate.select(router_output, inactive_score=-torch.inf)
         return indices, weights
+
+    def forward(self, hidden_states):
+        indices, weights = self.route_tokens_to_experts(self.gate(hidden_states))
+        tokens = hidden_states.reshape(-1, hidden_states.size(-1))
+        routed = self.experts_forward(tokens, indices, weights)
+        return routed.reshape_as(hidden_states) + self.shared_experts(hidden_states)

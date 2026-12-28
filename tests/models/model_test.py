@@ -138,7 +138,7 @@ from gptqmodel.quantization.config import (  # noqa: E402
     WeightOnlyConfig,
     resolve_quant_format,
 )
-from gptqmodel.utils.hf import load_hf_tokenizer  # noqa: E402
+from gptqmodel.utils.loading import load_tokenizer  # noqa: E402
 from gptqmodel.utils.logger import render_table  # noqa: E402
 from gptqmodel.utils.model import MODALITY  # noqa: E402
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
@@ -308,7 +308,7 @@ def _checkpoint_is_prequantized(
         _is_supported_quantization_config,
     )
     from gptqmodel.models.loader import native_floatx_source_format
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     try:
         src = os.fspath(src).strip()
@@ -1603,7 +1603,7 @@ class ModelTest(unittest.TestCase):
 
     @classmethod
     def load_tokenizer(cls, src, trust_remote_code=False):
-        return load_hf_tokenizer(src, trust_remote_code=trust_remote_code)
+        return load_tokenizer(src, trust_remote_code=trust_remote_code)
 
     @classmethod
     def load_dataset(cls, tokenizer=None, rows: int = 0):

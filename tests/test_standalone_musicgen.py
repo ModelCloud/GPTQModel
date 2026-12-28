@@ -152,13 +152,18 @@ def test_sequential_musicgen_calibration(tmp_path, melody):
     fit = _inverse_factor(features.T @ features / features.size(0), 0.01, True)
     expected = _quantize_projection(original.weight, *fit, 16, "gptq_v2")
     packed = quantize_musicgen_decoder_checkpoint(
-        source, tmp_path / "packed", group_size=16, checkpoint_format="gptq_v2", calibration_data=samples, desc_act=True,
+        src=source, dst=tmp_path / "packed", group_size=16, checkpoint_format="gptq_v2", calibration_data=samples, desc_act=True,
     )
     tensors = dict(checkpoint_tensors(packed))
     for suffix, values in expected.items():
         torch.testing.assert_close(tensors[f"{key}.{suffix}"], values, rtol=0, atol=0)
     reference.load_state_dict(unpack_weights(tensors, "gptq_v2", 16, torch.float32))
     model = load_checkpoint(packed)
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    (settings / "generation_config.json").write_text(json.dumps({"guidance_scale": 2.75}))
+    model.load_generation_settings(src=settings)
+    assert model.generation_config.guidance_scale == 2.75
     for sample in samples:
         ids = sample["input_ids"].flatten(0, -2)
         condition = sample["encoder_hidden_states"]

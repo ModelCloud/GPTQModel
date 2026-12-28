@@ -36,7 +36,7 @@ reloaded = GPTQModel.load(src="./export")
 | Quantization config loading | Replace `save_dir=` with `src=` |
 | Saving checkpoints and assets | Replace `save_dir=`, `save_directory=`, `path=` or `directory=` with `dst=` |
 | MLX quantization | Use `GPTQModel.quantize_mlx(src=..., dst=...)` |
-| Adapter generation | Use `src=` for the reference model and `quantized_src=` for the checkpoint to compare |
+| Adapter generation | Use `src=` for the reference model and `packed=` for the checkpoint to compare |
 
 The old keywords have been removed. Positional load and save calls keep
 their argument order. A loader that requires local files still needs a
@@ -72,6 +72,11 @@ Downstream Transformers callers continue to own their own integration APIs.
 
 Load individual assets from a local directory without constructing the network.
 Use a checkpoint with processor metadata for the processor example.
+For private tokenizers, call `Tokenizer.load(src=repo_id, auth=credential)`. Definition loaders also accept `loader.load_tokenizer(src=repo_id, auth=credential)`. Pass a non-empty credential string or omit `auth`.
+
+For a private configuration, call `ModelConfig.load(src=repo_id, auth=credential)`. Native configuration classes use the same arguments. The loader consumes the credential during file resolution and excludes it from the saved configuration and unused options.
+
+For private repositories, pass a non-empty credential string with `Processor.load(src=repo_id, auth=credential)`. The processor forwards it to nested tokenizer and media downloads. Native image processors, video processors, and audio feature extractors also accept `load(src=repo_id, auth=credential)` directly.
 
 ```python
 from gptqmodel import ModelConfig, Processor, Tokenizer
@@ -84,6 +89,30 @@ processor = Processor.load(src=directory, config=config, tokenizer=tokenizer)
 config.save(dst=output)
 processor.save(dst=output)
 ```
+
+### Processor options
+
+Use `Processor.load(src=directory, backend="pil")` or `backend="torchvision"`
+to select the preferred image processor. By default the loader prefers torchvision
+when installed. If the model provides only one implementation, the loader uses it.
+This choice leaves the tokenizer and video processor unchanged.
+
+Pass processor controls directly to the processor. For example,
+`processor(text=prompt, images=image, return_mm_token_type_ids=True, text_kwargs={"padding": True})`
+requests multimodal token types and enables tokenizer padding.
+
+| Scope | Options |
+| --- | --- |
+| Shared processor controls | `return_mm_token_type_ids`, `return_text_replacement_offsets` |
+| Qwen Omni | `load_audio_from_video`, `seconds_per_chunk`, `position_id_per_seconds` |
+| Qwen3 Omni | `n_window` controls audio encoding and token counting |
+| GOT-OCR2 | `format`, `box`, `color`, `num_image_tokens`, `multi_page` |
+| LFM2-VL | `use_image_special_tokens` |
+| MiniCPM-V 4.6 | `use_image_id` |
+
+Use `text_kwargs`, `images_kwargs`, `audio_kwargs` and `videos_kwargs` for
+options specific to each component. Native processor implementations use
+`ProcessingKwargs` for shared fields and extend it for model-specific controls.
 
 ### Constructing a model from a configuration
 
@@ -130,6 +159,23 @@ flowchart LR
     D -->|Yes| E[Export model source]
     D -->|No| F[Skip source export]
 ```
+
+## Reuse a native model cache
+
+For native decoders that support caching, request `use_cache=True` on
+the first call. Read the returned state as `output.cache` or
+`output["cache"]`. The forward and generation keyword is `cache`.
+For original Qwen, reuse the returned `QWenCache` so the rotary scaling
+factors stay with their corresponding keys and values.
+
+Pass `cache=output.cache` and only the new tokens on the next forward call.
+If you supply an attention mask, cover both the cached prefix and the new
+tokens. Count expanded image tokens when sizing a multimodal mask.
+
+Nemotron Labs Diffusion reads the prefix during denoising. Use
+`cache=output.cache` with `use_cache=True` on the pass that commits
+the completed block. Raon1 Mini returns a hybrid cache that also holds
+convolution and recurrent state. Reuse it across chunks of the same request.
 
 ## Generation settings during checkpoint loading
 

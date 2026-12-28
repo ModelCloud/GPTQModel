@@ -5,9 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_recurrent_attention_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -15,13 +12,17 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_recurrent_attention_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
@@ -33,7 +34,6 @@ from ..llama.modeling_llama import (
     eager_attention_forward,
 )
 from .configuration_falcon_h1 import FalconH1Config
-from ...runtime import initialization as init
 
 
 def compute_mup_vector(config):
@@ -283,7 +283,6 @@ class FalconH1Model(FalconH1ModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -332,7 +331,6 @@ class FalconH1ForCausalLM(FalconH1ModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

@@ -25,7 +25,7 @@ from gptqmodel.models.ports.native.qwen2_vl.modeling_qwen2_vl import Qwen2VLForC
 from gptqmodel.models.ports.native.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor
 from gptqmodel.models.ports.native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.port_assets import read_port_asset, read_port_json
 
 
@@ -275,8 +275,8 @@ def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads,
         expected = output_tensor(reference, ids)
         torch.testing.assert_close(output_tensor(model, ids), expected)
         first = model(ids[:, :2], use_cache=True)
-        continued = model(ids[:, 2:5], past_key_values=first.past_key_values, use_cache=True)
-        tail = model(ids[:, 5:], past_key_values=continued.past_key_values, use_cache=True)
+        continued = model(ids[:, 2:5], cache=first.cache, use_cache=True)
+        tail = model(ids[:, 5:], cache=continued.cache, use_cache=True)
         actual = tail.last_hidden_state if text else tail.logits
         torch.testing.assert_close(
             actual,
@@ -284,7 +284,7 @@ def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads,
             atol=0.004 if dtype != torch.float32 else 1e-6,
             rtol=0.02 if dtype != torch.float32 else 1e-5,
         )
-        assert tail.past_key_values.get_seq_length() == 6
+        assert tail.cache.get_seq_length() == 6
         if not text:
             for beams in (1, 3):
                 assert torch.equal(
@@ -383,7 +383,7 @@ def test_native_image_video_cache_and_generation(tmp_path, dtype, implementation
     with torch.no_grad():
         first = model.model(**inputs, use_cache=True)
         last_token = torch.tensor([[11]])
-        continued = model.model(input_ids=last_token, past_key_values=first.past_key_values, use_cache=True)
+        continued = model.model(input_ids=last_token, cache=first.cache, use_cache=True)
         extended = dict(inputs)
         extended["input_ids"] = torch.cat([inputs.input_ids, last_token], -1)
         extended["attention_mask"] = torch.cat([inputs.attention_mask, torch.ones(1, 1, dtype=torch.long)], -1)

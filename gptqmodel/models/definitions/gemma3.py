@@ -90,14 +90,14 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Use the model's HF conversion map when writing checkpoint keys."""
-        return CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+        return CheckpointTranslator.convert_checkpoint_key(name, cls.CHECKPOINT_MAP)
 
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
         """Reverse the model's HF conversion map when loading checkpoint keys."""
-        return CheckpointTranslator.convert_hf_checkpoint_key(
+        return CheckpointTranslator.convert_checkpoint_key(
             name,
-            cls.HF_CONVERSION_MAP_REVERSED,
+            cls.CHECKPOINT_MAP,
             to_runtime=True,
         )
 
@@ -109,7 +109,7 @@ class Gemma3ForConditionalGenerationGPTQ(BaseQModel):
         dynamic.setdefault(r"-:multi_modal_projector\..*", {})
         quantize_config.dynamic = dynamic
 
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         # Gemma 3 shells expose `model.vision_tower.*`, but checkpoint tensors
         # live under `vision_tower.vision_model.*`, so restore that missing hop first.
         SimpleNamespace(

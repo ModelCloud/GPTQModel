@@ -201,6 +201,11 @@ flowchart TD
 
 ### Kernel declarations that pick the post-init, offload and pack route
 
+Processors pass the new kernel and the original layer directly to
+`pack_module(module, layer, name=name, scales=scales, zeros=zeros, g_idx=g_idx, quant=quant)`.
+The kernel class determines the packing arguments. The processor owns any
+parent lock and installs the kernel only after packing succeeds.
+
 `gptqmodel_post_init`, `_reselect_offloaded_marlin_kernels`,
 `_offload_replacement_class` and `pack_module` read class attributes declared
 on `BaseQuantLinear`. They do not test kernel classes or `QUANT_TYPE` names.

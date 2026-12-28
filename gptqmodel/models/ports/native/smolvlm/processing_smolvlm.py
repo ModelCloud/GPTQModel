@@ -19,13 +19,14 @@ Processor class for SmolVLM.
 
 from datetime import timedelta
 
-from ...runtime import make_nested_list_of_images
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import is_num2words_available
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
+from ...runtime import (
+    MultiModalData,
+    ProcessorMixin,
+    auto_docstring,
+    is_num2words_available,
+    logging,
+    make_nested_list_of_images,
+)
 
 
 # Adapted from gptqmodel.models.ports.native.smolvlm.video_processing_smolvlm.DEFAULT_VIDEO_INTRO
@@ -313,7 +314,5 @@ class SmolVLMProcessor(ProcessorMixin):
 
         return MultiModalData(**vision_data)
 
-
-__getattr__ = deprecate_attr(__name__, rename={"SmolVLMProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["SmolVLMProcessor"]

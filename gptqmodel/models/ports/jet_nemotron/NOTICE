@@ -1,0 +1,18 @@
+Jet-Nemotron port for GPT-QModel
+================================
+
+The Python modules in this directory are an independent implementation written by
+ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
+from a behavioral specification (configuration fields, tensor names and shapes, and the
+observable numerical behavior of the model), not from the original source code.
+
+The implementation is compatible with the format of published NVIDIA Jet-Nemotron
+checkpoints (jet-ai/Jet-Nemotron-2B, publisher revision
+afd4ee28fbb9db42cfd66b0db32602aa031767a3): it reads the same config.json fields and
+state-dict keys. Model weights are not part of this repository and remain under the
+NVIDIA model license ncslv1.
+
+The gated delta rule and gated normalization follow the published
+jet-ai-projects/flash-linear-attention reference at revision
+f0f3c8f0ce744f2c101d1c674f1eae615a50410d (NVIDIA, 2025). No source or pretrained
+data is bundled in this package.

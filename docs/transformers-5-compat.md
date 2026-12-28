@@ -24,8 +24,8 @@ HRM-Text, glmasr) are described after the A-D sections below.
 
 ## A. Checkpoint conversion maps are class-keyed
 
-`CheckpointSource.infer_hf_conversion_map_reversed()` in
-`gptqmodel/utils/structure.py:1725` resolves runtime names back to checkpoint
+`CheckpointTranslator.infer_checkpoint_map()` in
+`gptqmodel/weight_loader/translate.py` resolves runtime names back to checkpoint
 names. Before this change it queried the Transformers registry with
 `config.model_type` only (`gptqmodel/utils/structure.py:1693` on `main`).
 GPT-NeoX registers its `^embed_out\.` -> `lm_head.` rename under
@@ -39,13 +39,13 @@ then `type(model).__name__`, then `config.architectures`.
 
 ```mermaid
 flowchart TD
-    S["infer_hf_conversion_map_reversed"] --> K["_hf_conversion_lookup_keys"]
+    S["infer_checkpoint_map"] --> K["_checkpoint_lookup_keys"]
     K --> E{"explicit model_type alias?"}
     E -- Yes --> Q1["query registry with alias"]
     E -- No --> M["query registry with config.model_type"]
     Q1 --> R1{"mapping found?"}
     M --> R1
-    R1 -- Yes --> OK["reverse_hf_conversion_map"]
+    R1 -- Yes --> OK["reverse_checkpoint_map"]
     R1 -- No --> C{"model class name?"}
     C -- Yes --> Q2["query registry with class name"]
     C -- No --> A{"config.architectures?"}
@@ -299,7 +299,7 @@ chains the original exception (`gptqmodel/utils/structure.py:1215`).
 
 ```mermaid
 flowchart TD
-    A["CheckpointSource.from_checkpoint"] --> B{"safetensors weight map?"}
+    A["CheckpointSource.load"] --> B{"safetensors weight map?"}
     B -- Yes --> G["lazy checkpoint source"]
     B -- No --> C["_convert_checkpoint_source_to_safetensors"]
     C --> D["from_pretrained full CPU load"]
@@ -594,25 +594,20 @@ per-expert module whose `forward` passed the router result straight into
 return `(router_logits, topk_weights, topk_indices)`, so the first MoE layer
 raised `AttributeError: 'tuple' object has no attribute 'sigmoid'`.
 
-Defuser 0.0.31 owns the fix: `route_tokens_to_experts` unwraps the tuple to the
-raw logits and keeps its own grouped top-k selection, so the routing math is
-byte-identical to the tensor path. GPT-QModel consumed Defuser 0.0.31 when
-that fix shipped. The in-tree defusing implementation carries that behavior.
+Defuser 0.0.31 handled the tuple by extracting logits and repeating the
+selection. The in-tree blocks now consume the router's selected weights and
+indices directly. A raw logits tensor still goes through grouped selection.
+Both paths exclude inactive groups with negative infinity. Zero could outrank
+a retained expert when the correction bias made its score negative. The bias
+affects selection only. Weights come from the original sigmoid probabilities.
 
 ```mermaid
 flowchart TD
-    A["Transformers 5.22 router"] --> B["(router_logits, topk_weights, topk_indices)"]
-    B --> C["Defuser LinearGlm4MoeMoE / LinearGlm4MoeLiteMoE"]
-    C --> D["route_tokens_to_experts: unwrap [0]"]
-    D --> E["Defuser grouped top-k selection"]
-    E --> F["routed + shared experts"]
+    A["Router tuple"] --> B["Use weights and indices"]
+    C["Raw logits"] --> D["Grouped selection with inactive groups excluded"]
+    B --> E["Routed and shared experts"]
+    D --> E
 ```
-
-| Area | Before | After |
-| --- | --- | --- |
-| router input | 5.22 tuple reaches `.sigmoid()` | Defuser 0.0.31 unwraps `[0]` |
-| routing math | crashes before selection | Defuser's grouped top-k unchanged |
-| GPT-QModel | local `defuser_compat` shim | Defuser 0.0.31 tuple handling, now in tree |
 
 ## Text-only Mllama
 

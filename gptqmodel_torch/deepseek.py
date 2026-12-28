@@ -120,7 +120,7 @@ class _RoutedMLP(nn.Module):
     expert_class = _MLP
     shared_expert_class = None
     wide_expert_sum = False
-    inactive_router_score = 0
+    inactive_router_score = -torch.inf
     router_bias_path = "router.e_score_correction_bias"
     stable_routing = False
     softmax_routing = False

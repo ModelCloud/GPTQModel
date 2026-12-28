@@ -98,7 +98,7 @@ device. No dense weight or expanded cache is retained.
 
 ```mermaid
 flowchart TD
-    A["ModelLoader._load_quantized collects GGUF bias names"] --> B["load_checkpoint_in_model_then_tie_weights"]
+    A["ModelLoader._load_quantized collects GGUF bias names"] --> B["load_weights"]
     B --> C{"Requested dtype BF16?"}
     C -- "No" --> D["WeightLoader loads checkpoint; FP16 keep list applies"]
     C -- "Yes" --> E["WeightLoader loads checkpoint as BF16"]

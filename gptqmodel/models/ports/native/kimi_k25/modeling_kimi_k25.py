@@ -323,8 +323,6 @@ class Kimi_K25Model(Kimi_K25ModelBase):
                     int(kind == "video")
                 ]
                 inputs_embeds = inputs_embeds.masked_scatter(mask, features)
-        if cache is None:
-            cache = kwargs.pop("past_key_values", None)
         text = self.language_model(
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,

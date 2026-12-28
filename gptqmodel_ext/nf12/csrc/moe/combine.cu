@@ -48,7 +48,7 @@ __device__ __forceinline__ void accumulate(float (&acc)[8], const uint4& v) {
   }
 }
 
-__global__ void __launch_bounds__(kThreads) combine_kernel(CombineParams p) {
+__global__ void __launch_bounds__(kThreads) cutlass_combine_kernel(CombineParams p) {
   const int64_t idx = static_cast<int64_t>(blockIdx.x) * kThreads + threadIdx.x;
   const int64_t t = idx / p.vecs_per_row;
   const int64_t c = idx - t * p.vecs_per_row;
@@ -105,7 +105,7 @@ cudaError_t moe_combine(const __nv_bfloat16* y, int64_t ldy, int64_t num_tokens,
     lc.attrs = attr;
     lc.numAttrs = 1;
   }
-  return cudaLaunchKernelEx(&lc, combine_kernel, p);
+  return cudaLaunchKernelEx(&lc, cutlass_combine_kernel, p);
 }
 
 }  // namespace nf12::detail

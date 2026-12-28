@@ -17,7 +17,6 @@ from .codegen import CodeGenQModel
 from .cohere2_moe import Cohere2MoeQModel
 from .cohere_compass import CohereCompassQModel
 from .dbrx import DbrxQModel
-from .dbrx_converted import DbrxConvertedQModel
 from .decilm import DeciLMQModel
 from .decision_transformer import DecisionTransformerQModel
 from .deepseek_v2 import DeepSeekV2QModel
@@ -75,6 +74,7 @@ from .interns2_mobius import InternS2MobiusQModel
 from .interns1 import InternS1QModel
 from .internvl import InternVLQModel
 from .iquestloopcoder import IQuestLoopCoderQModel
+from .iquest_q1 import IQuestQ1QModel
 from .internvl_chat import InternVLChatQModel
 from .k2_horizon import K2HorizonGPTQ, K2HorizonQModel
 from .kimi_k3 import KimiK3QModel, KimiLinearQModel
@@ -177,6 +177,7 @@ from .granite_docling import GraniteDoclingQModel
 from .hy_v4_vl import HYV4VLQModel
 from .inkling2 import Inkling2QModel
 from .jev import JevQModel
+from .jet_nemotron import JetNemotronQModel
 from .kolibri1_1 import Kolibri1_1QModel
 from .language_variants import (
     InternLM3QModel,

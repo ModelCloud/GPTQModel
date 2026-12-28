@@ -304,7 +304,7 @@ class DenseProblem {
 
 // Only images with the SM120 body carry static shared memory in the probe.
 // Production kernels have none so dynamic shared memory starts 1024-byte aligned.
-__global__ void large_m_sm120_probe(int* out) {
+__global__ void cutlass_large_m_sm120_probe(int* out) {
 #if defined(NF12_SM120_DEVICE)
   __shared__ volatile int marker[32];  // volatile: must survive optimization
   marker[threadIdx.x % 32] = static_cast<int>(threadIdx.x);
@@ -357,7 +357,7 @@ PFN_cuTensorMapEncodeTiled_v12000 tensor_map_encoder() {
 template <int BN, int BM, int WN, int SX, WeightSource S>
 cudaError_t launch(const LinearArgs& a, const Plan& pl) {
   using C = sm120k::Cfg<BN, BM, WN, SX, S, 0>;
-  auto kernel = sm120k::large_m_sm120_kernel<BN, BM, WN, SX, S, DenseProblem>;
+  auto kernel = sm120k::cutlass_large_m_sm120_kernel<BN, BM, WN, SX, S, DenseProblem>;
   if (static_cast<size_t>(C::kSmemBytes) > a.dev->smem_optin_bytes) return cudaErrorNotSupported;
   // Cache successful per-device shared-memory grants, permitting retries on failure.
   static std::atomic<bool> granted[kMaxDevices];
@@ -637,7 +637,7 @@ bool large_m_sm120_supported(const DeviceInfo& dev) {
   }
   cudaFuncAttributes attr{};
   bool ok = false;
-  if (cudaFuncGetAttributes(&attr, large_m_sm120_probe) == cudaSuccess)
+  if (cudaFuncGetAttributes(&attr, cutlass_large_m_sm120_probe) == cudaSuccess)
     ok = attr.binaryVersion == dev.sm_arch && attr.sharedSizeBytes > 0;
   else
     cudaGetLastError();  // clear the non-sticky lookup error we caused

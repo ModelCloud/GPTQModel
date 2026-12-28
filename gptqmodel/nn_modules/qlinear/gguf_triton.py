@@ -1422,6 +1422,69 @@ def _select_q1_0_g128_u32_layout(
     }
 
 
+def _pack_q1_0_g128_sign_words(sign_bytes: torch.Tensor) -> torch.Tensor:
+    """Pack the 16 little-endian sign bytes of each block into four int32 words.
+
+    ``sign_bytes`` has shape ``(blocks, 16, out_features)``. Building the
+    widened source tensor in one ``to(torch.int32)`` pass temporarily held four
+    bytes per sign byte in addition to the packed words. Fill the final words
+    through their little-endian byte view instead, so the only allocation is
+    the returned ``int32`` tensor.
+    """
+
+    blocks, _, out_features = sign_bytes.shape
+    words = torch.empty((blocks, 4, out_features), dtype=torch.int32, device=sign_bytes.device)
+    word_bytes = words.view(torch.uint8).view(blocks, 4, out_features, 4)
+    for offset in range(4):
+        word_bytes[..., offset].copy_(sign_bytes[:, offset::4, :])
+    return words
+
+
+def _build_k_quant_scale_min(
+    blocks: torch.Tensor, scale_dtype: torch.dtype
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build Q4_K/Q5_K scale and minimum planes without extra product copies.
+
+    The packed scale/min bytes are widened into temporary planes, multiplied
+    by the block base, then transposed into their final contiguous layout.
+    Writing the product in place through that temporary avoids allocating a
+    second full product plane for both the scale and minimum sides.
+    """
+
+    d = blocks[..., :2].contiguous().view(torch.float16).squeeze(-1).to(scale_dtype)
+    dmin = blocks[..., 2:4].contiguous().view(torch.float16).squeeze(-1).to(scale_dtype)
+    sc, mins = _unpack_q4_k_scale_min_torch(blocks[..., 4:16])
+    sc = sc.to(scale_dtype).mul_(d.unsqueeze(-1))
+    scale = sc.permute(1, 2, 0).contiguous()
+    del sc, d
+    mins = mins.to(scale_dtype).mul_(dmin.unsqueeze(-1))
+    min_value = mins.permute(1, 2, 0).contiguous()
+    return scale, min_value
+
+
+def _build_q6_k_scale(blocks: torch.Tensor, *, wide_dot: bool) -> torch.Tensor:
+    """Build the Q6_K per-subblock scale plane in place.
+
+    Q6_K widens the signed subscales to FP32 to multiply by the FP16 block
+    scale and to decide whether any effective scale times 32 exceeds FP16
+    range. Reusing that widened plane for the product removes a full extra
+    FP32 plane, while ``amax``/``amin`` avoids the prior full-size abs,
+    multiply and compare temporaries.
+    """
+
+    subscales = blocks[..., 192:208].contiguous().view(torch.int8).to(torch.float32)
+    d = blocks[..., 208:210].contiguous().view(torch.float16).squeeze(-1).to(torch.float32)
+    subscales.mul_(d.unsqueeze(-1))
+    del d
+    # Q6_K codes are signed [-32, 31]. A finite matmul can require weights
+    # outside FP16 even when activations are FP16.
+    limit = torch.finfo(torch.float16).max / 32.0
+    wide = wide_dot or bool((subscales.amax() > limit) | (subscales.amin() < -limit))
+    scale = subscales.to(torch.float32 if wide else torch.float16)
+    del subscales
+    return scale.permute(1, 2, 0).contiguous()
+
+
 def _select_q1_0_g128_u32_fixed_launch_config(
     *,
     capability: tuple[int, int] | None,
@@ -2473,13 +2536,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
             ):
                 # Strided view of the packed sign bits (no second copy, #4748).
                 sign_bytes = blocks[..., 2:].permute(1, 2, 0)
-                sign_words_src = sign_bytes.to(torch.int32)
-                sign_words = (
-                    sign_words_src[:, 0::4, :]
-                    | torch.bitwise_left_shift(sign_words_src[:, 1::4, :], 8)
-                    | torch.bitwise_left_shift(sign_words_src[:, 2::4, :], 16)
-                    | torch.bitwise_left_shift(sign_words_src[:, 3::4, :], 24)
-                ).contiguous()
+                sign_words = _pack_q1_0_g128_sign_words(sign_bytes)
                 return {
                     "fixed_decode_config": None,
                     "sign_bytes": sign_bytes,
@@ -2504,11 +2561,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
 
         if self.gguf_tensor_qtype == "Q4_K":
             scale_dtype = torch.float32 if wide_dot or self._k_scale_overflows(blocks, torch.float16) else torch.float16
-            d = blocks[..., :2].contiguous().view(torch.float16).squeeze(-1).to(scale_dtype)
-            dmin = blocks[..., 2:4].contiguous().view(torch.float16).squeeze(-1).to(scale_dtype)
-            sc, mins = _unpack_q4_k_scale_min_torch(blocks[..., 4:16])
-            scale = (d.unsqueeze(-1) * sc.to(scale_dtype)).permute(1, 2, 0).contiguous()
-            min_value = (dmin.unsqueeze(-1) * mins.to(scale_dtype)).permute(1, 2, 0).contiguous()
+            scale, min_value = _build_k_quant_scale_min(blocks, scale_dtype)
             # Packed code bytes are a strided view into `qweight`; the
             # fused kernels index the block layout through the strides
             # passed to them. Materializing this used to keep a second
@@ -2522,11 +2575,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
 
         if self.gguf_tensor_qtype == "Q5_K":
             scale_dtype = torch.float32 if wide_dot or self._k_scale_overflows(blocks, torch.float16) else torch.float16
-            d = blocks[..., :2].contiguous().view(torch.float16).squeeze(-1).to(scale_dtype)
-            dmin = blocks[..., 2:4].contiguous().view(torch.float16).squeeze(-1).to(scale_dtype)
-            sc, mins = _unpack_q4_k_scale_min_torch(blocks[..., 4:16])
-            scale = (d.unsqueeze(-1) * sc.to(scale_dtype)).permute(1, 2, 0).contiguous()
-            min_value = (dmin.unsqueeze(-1) * mins.to(scale_dtype)).permute(1, 2, 0).contiguous()
+            scale, min_value = _build_k_quant_scale_min(blocks, scale_dtype)
             # Packed code bytes are a strided view into `qweight`; the
             # fused kernels index the block layout through the strides
             # passed to them. Materializing this used to keep a second
@@ -2547,17 +2596,9 @@ class GGUFTritonKernel(GGUFTorchLinear):
             # full copy of every packed weight resident (#4748).
             ql = blocks[..., :128].permute(1, 2, 0)
             qh = blocks[..., 128:192].permute(1, 2, 0)
-            subscales = blocks[..., 192:208].contiguous().view(torch.int8).to(torch.float32)
-            d = blocks[..., 208:210].contiguous().view(torch.float16).squeeze(-1).to(torch.float32)
-            scale = d.unsqueeze(-1) * subscales
             # Q6_K codes are signed [-32, 31]. A finite matmul can require
             # weights outside FP16 even when activations are FP16.
-            scale_dtype = (
-                torch.float32
-                if wide_dot or bool((scale.abs() * 32 > torch.finfo(torch.float16).max).any())
-                else torch.float16
-            )
-            scale = scale.to(scale_dtype).permute(1, 2, 0).contiguous()
+            scale = _build_q6_k_scale(blocks, wide_dot=wide_dot)
             return {
                 "ql": ql,
                 "qh": qh,

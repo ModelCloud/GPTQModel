@@ -170,7 +170,7 @@ def bound_forward_argument(
     """Value a decoder block received for `name`, positional or keyword.
 
     `GPT2Model.forward` (transformers 5) calls every block as
-    `block(hidden_states, past_key_values, causal_mask, encoder_hidden_states,
+    `block(hidden_states, cache, causal_mask, encoder_hidden_states,
     ...)`, so `attention_mask` only exists as `args[2]`. A hook that reads
     `kwargs` alone captures `None` and replays the layer without causality.
     Bind the block's own signature and read the parameter by name; fall back to

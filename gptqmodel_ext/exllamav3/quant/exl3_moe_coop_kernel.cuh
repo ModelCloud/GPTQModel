@@ -668,7 +668,7 @@ __device__ __forceinline__ void rotate_chunk(const MoeCoopParams& p, int row, co
 
 #ifdef EXL3_MOE_COOP_DEFINE_ROT
 __global__ __launch_bounds__(THREADS)
-void exl3_moe_coop_rot_kernel(const MoeCoopParams p)
+void cutlass_exl3_moe_coop_rot_kernel(const MoeCoopParams p)
 {
     __shared__ int16_t sh_order[MAX_SLOTS];
     __shared__ int16_t sh_local[MAX_SLOTS];
@@ -701,7 +701,7 @@ void exl3_moe_coop_rot_kernel(const MoeCoopParams p)
     rotate_chunk(p, si.row, suh, c, dst, lane);
 }
 #else
-__global__ void exl3_moe_coop_rot_kernel(const MoeCoopParams p);
+__global__ void cutlass_exl3_moe_coop_rot_kernel(const MoeCoopParams p);
 #endif
 
 // ---------------------------------------------------------------------------------------------
@@ -710,7 +710,7 @@ __global__ void exl3_moe_coop_rot_kernel(const MoeCoopParams p);
 
 template <int bits, int cb, bool WIDE, bool HALF = false>
 __global__ __launch_bounds__(THREADS)
-void exl3_moe_coop_a_kernel(const MoeCoopParams p)
+void cutlass_exl3_moe_coop_a_kernel(const MoeCoopParams p)
 {
     constexpr int TCOLS = tile_cols<WIDE>();
     constexpr int GPC = tile_gpc<WIDE>();
@@ -854,7 +854,7 @@ void exl3_moe_coop_a_kernel(const MoeCoopParams p)
 
 template <int bits, int cb, bool WIDE, bool HALF = false>
 __global__ __launch_bounds__(THREADS)
-void exl3_moe_coop_b_kernel(const MoeCoopParams p)
+void cutlass_exl3_moe_coop_b_kernel(const MoeCoopParams p)
 {
     constexpr int TCOLS = tile_cols<WIDE>();
     constexpr int GPC = tile_gpc<WIDE>();

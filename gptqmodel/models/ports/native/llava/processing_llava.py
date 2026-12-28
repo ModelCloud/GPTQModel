@@ -17,17 +17,9 @@
 Processor class for Llava.
 """
 
-from ...runtime import get_image_size, to_numpy_array
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-
 from gptqmodel_torch.llava_config import llava_image_token_count
 
-
-logger = logging.get_logger(__name__)
+from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, get_image_size, to_numpy_array
 
 
 @auto_docstring
@@ -100,7 +92,5 @@ class LlavaProcessor(ProcessorMixin):
 
         return MultiModalData(**vision_data)
 
-
-__getattr__ = deprecate_attr(__name__, rename={"LlavaProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["LlavaProcessor"]

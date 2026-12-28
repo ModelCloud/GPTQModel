@@ -4,18 +4,19 @@
 
 import torch
 from torch import nn
-from ...runtime import initialization as init
-from ...runtime import DynamicCache
-from ...runtime import create_masks_for_generate
+
+from gptqmodel_torch.mixtral import select_expert_scores
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
+    DynamicCache,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_masks_for_generate,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
 from ..mistral import modeling_mistral as mistral
 from ..qwen3 import modeling_qwen3 as qwen
@@ -102,11 +103,11 @@ class AfmoeTokenChoiceRouter(nn.Module):
         self.gate = nn.Linear(config.hidden_size, config.experts, bias=False)
 
     def forward(self, hidden_states, expert_bias):
-        logits = self.gate(hidden_states.flatten(0, 1))
-        probs = logits.float().sigmoid()
-        ids = (probs + expert_bias).topk(self.top_k).indices
-        weights = probs.gather(-1, ids)
-        return logits, weights / (weights.sum(-1, keepdim=True) + 1e-20) * self.route_scale, ids
+        logits = self.gate(hidden_states.flatten(0, 1)).float()
+        weights, ids = select_expert_scores(
+            logits.sigmoid(), expert_bias, self.top_k, normalize=True, stable=False, eps=1e-20
+        )
+        return logits, weights * self.route_scale, ids
 
 
 class AfmoeSparseMoeBlock(nn.Module):
@@ -173,7 +174,6 @@ class AfmoeModel(AfmoeModelBase, mla.DeepseekV3Model):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,

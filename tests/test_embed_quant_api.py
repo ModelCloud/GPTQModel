@@ -260,7 +260,7 @@ def test_checkpoint_source_uses_loader_selection_over_canonical_files(tmp_path, 
     if sharded:
         selected = tmp_path / f"{legacy}.index.json"
         selected.write_text(json.dumps({"weight_map": {"norm.weight": legacy}}))
-    source = CheckpointSession(str(tmp_path), checkpoint_file=str(selected))
+    source = CheckpointSession(src=selected)
     assert source.weight_map == {"norm.weight": legacy}
     assert source.index_filename == (selected.name if sharded else None)
 

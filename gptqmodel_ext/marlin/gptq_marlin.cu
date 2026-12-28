@@ -78,7 +78,7 @@ struct is_valid_value { static constexpr bool value = true; };
 
 namespace marlin {
 
-__global__ void MarlinDefault(MARLIN_KERNEL_PARAMS){};
+__global__ void cutlass_MarlinDefault(MARLIN_KERNEL_PARAMS){};
 
 using MarlinFuncPtr = void (*)(MARLIN_KERNEL_PARAMS);
 
@@ -116,7 +116,7 @@ void set_marlin_max_shared_mem(MarlinFuncPtr kernel, int device,
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
 
-__global__ void permute_cols_kernel(int4 const* __restrict__ a_int4_ptr,
+__global__ void cutlass_permute_cols_kernel(int4 const* __restrict__ a_int4_ptr,
                                     int const* __restrict__ perm_int_ptr,
                                     int4* __restrict__ out_int4_ptr, int size_m,
                                     int size_k, int lda, int block_rows) {}
@@ -145,7 +145,7 @@ torch::Tensor MARLIN_GEMM_EXPORT_NAME(
 
 // For a given "a" of size [M,K] performs a permutation of the K columns based
 // on the given "perm" indices.
-__global__ void permute_cols_kernel(int4 const* __restrict__ a_int4_ptr,
+__global__ void cutlass_permute_cols_kernel(int4 const* __restrict__ a_int4_ptr,
                                     int const* __restrict__ perm_int_ptr,
                                     int4* __restrict__ out_int4_ptr, int size_m,
                                     int size_k, int lda, int block_rows) {
@@ -473,11 +473,11 @@ MarlinFuncPtr marlin_kernel_for_schedule(bool hybrid) {
   // hybrid symbol for the others.
   if constexpr (thread_m_blocks == 4) {
     if (hybrid)
-      return Marlin<scalar_t, w_type_id, s_type_id, threads, thread_m_blocks,
+      return cutlass_Marlin<scalar_t, w_type_id, s_type_id, threads, thread_m_blocks,
                     thread_n_blocks, thread_k_blocks, m_block_size_8, stages,
                     group_blocks, is_zp_float, true>;
   }
-  return Marlin<scalar_t, w_type_id, s_type_id, threads, thread_m_blocks,
+  return cutlass_Marlin<scalar_t, w_type_id, s_type_id, threads, thread_m_blocks,
                 thread_n_blocks, thread_k_blocks, m_block_size_8, stages,
                 group_blocks, is_zp_float, false>;
 }
@@ -725,7 +725,7 @@ MarlinFuncPtr get_marlin_kernel(const vllm::ScalarType q_type,
                                 bool is_zp_float, int stages,
                                 bool hybrid = false) {
   int num_bits = q_type.size_bits();
-  auto kernel = MarlinDefault;
+  auto kernel = cutlass_MarlinDefault;
   if (stages == pipe_stages) {
     if (false) {
     }
@@ -820,7 +820,7 @@ exec_config_t determine_exec_config(const vllm::ScalarType& q_type, int prob_m,
         th_config.thread_k / 16, m_block_size_8, has_act_order, has_zp,
         group_blocks, th_config.num_threads, is_zp_float, stages);
 
-    if (kernel == MarlinDefault) continue;
+    if (kernel == cutlass_MarlinDefault) continue;
 
     // int m_tiles = div_ceil(prob_m, thread_m_blocks * 16);
     // int n_tiles = prob_n / th_config.thread_n;
@@ -946,7 +946,7 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
     int block_rows = div_ceil(prob_m, permute_blocks);
     // avoid ">>>" being formatted to "> > >"
     // clang-format off
-    permute_cols_kernel<<<permute_blocks, default_threads, 0, stream>>>(
+    cutlass_permute_cols_kernel<<<permute_blocks, default_threads, 0, stream>>>(
         A_ptr, perm_ptr, a_tmp_ptr, prob_m, prob_k, lda, block_rows);
     // clang-format on
     A_ptr = a_tmp_ptr;
@@ -1062,7 +1062,7 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
                 q_type, thread_m_blocks, small_grid_cfg.thread_n / 16,
                 small_grid_cfg.thread_k / 16, m_block_size_8, has_act_order,
                 has_zp, group_blocks, small_grid_cfg.num_threads, is_zp_float,
-                stages) != MarlinDefault) {
+                stages) != cutlass_MarlinDefault) {
           thread_tfg = small_grid_cfg;
           exec_cfg = exec_config_t{1, thread_tfg};
         }
@@ -1125,7 +1125,7 @@ void marlin_mm(const void* A, const void* B, void* C, void* C_tmp, void* b_bias,
         m_block_size_8, has_act_order, has_zp, group_blocks, num_threads,
         is_zp_float, stages, use_hybrid);
 
-    if (kernel == MarlinDefault) {
+    if (kernel == cutlass_MarlinDefault) {
       TORCH_CHECK(false, "Unsupported shapes: MNK = [", prob_m, ", ", prob_n,
                   ", ", prob_k, "]", ", has_act_order = ", has_act_order,
                   ", num_groups = ", num_groups, ", group_size = ", group_size,

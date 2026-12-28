@@ -51,7 +51,6 @@ from ..runtime import (
     TransformersKwargs,
     Unpack,
     can_return_tuple,
-    deprecate_kwarg,
 )
 from ..runtime import initialization as init
 from .checkpoint import ActiveKDAHeads, KimiCheckpointMixin
@@ -337,7 +336,7 @@ class KimiMLAAttention(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs,
     ) -> tuple[torch.Tensor, torch.Tensor | None, tuple[torch.Tensor] | None]:
         batch_size, seq_length = hidden_states.shape[:-1]
@@ -364,8 +363,8 @@ class KimiMLAAttention(nn.Module):
         query_states = torch.cat((q_pass, q_rot), dim=-1)
         key_states = torch.cat((k_pass, k_rot), dim=-1)
 
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         if self.config._attn_implementation == "flash_attention_2" and self.q_head_dim != self.v_head_dim:
             value_states = F.pad(value_states, [0, self.q_head_dim - self.v_head_dim])
@@ -467,7 +466,7 @@ class KimiDeltaAttention(nn.Module):
         self,
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
-        cache_params: KimiDynamicCache | None = None,
+        cache: KimiDynamicCache | None = None,
         **kwargs: Unpack[dict],
     ) -> tuple[torch.Tensor, torch.Tensor | None, Cache | None]:
         if attention_mask is not None:
@@ -479,9 +478,9 @@ class KimiDeltaAttention(nn.Module):
                     "attention_mask must be a 0-1 matrix of shape [batch_size, seq_len] "
                     "(0 = padding). 3D masks are not supported here.",
                 )
-        use_cache = cache_params is not None
+        use_cache = cache is not None
         batch_size, q_len, _ = hidden_states.shape
-        quant_layer = cache_params.layers[self.layer_idx] if cache_params is not None else None
+        quant_layer = cache.layers[self.layer_idx] if cache is not None else None
         state_quant = getattr(quant_layer, "state_quant", None)
         if state_quant is not None:
             validate_leapquant_inputs(attention_mask, kwargs)
@@ -494,12 +493,12 @@ class KimiDeltaAttention(nn.Module):
 
         conv_state_q, conv_state_k, conv_state_v = None, None, None
         recurrent_state = None
-        if cache_params is not None:
-            if is_dispatch_cache(cache_params):
-                conv_states = tuple(cache_params.get_conv_state(self.layer_idx, i) for i in range(3))
-                recurrent_state = cache_params.get_recurrent_state(self.layer_idx)
+        if cache is not None:
+            if is_dispatch_cache(cache):
+                conv_states = tuple(cache.get_conv_state(self.layer_idx, i) for i in range(3))
+                recurrent_state = cache.get_recurrent_state(self.layer_idx)
             else:
-                conv_states, recurrent_state = cache_params.layers[self.layer_idx].get_kda_states()
+                conv_states, recurrent_state = cache.layers[self.layer_idx].get_kda_states()
             if conv_states is not None:
                 conv_state_q, conv_state_k, conv_state_v = conv_states
 
@@ -581,15 +580,15 @@ class KimiDeltaAttention(nn.Module):
                 lower_bound=self.gate_lower_bound,
                 cu_seqlens=cu_seqlens,
             )
-        if cache_params is not None:
+        if cache is not None:
             conv_states = (conv_state_q, conv_state_k, conv_state_v)
-            if is_dispatch_cache(cache_params):
+            if is_dispatch_cache(cache):
                 for index, state in enumerate(conv_states):
                     if state is not None:
-                        cache_params._write_state(("conv", self.layer_idx, index), state)
-                cache_params.update_recurrent_state(recurrent_state, self.layer_idx)
+                        cache._write_state(("conv", self.layer_idx, index), state)
+                cache.update_recurrent_state(recurrent_state, self.layer_idx)
             else:
-                cache_params.layers[self.layer_idx].set_kda_states(conv_states, recurrent_state, q_len)
+                cache.layers[self.layer_idx].set_kda_states(conv_states, recurrent_state, q_len)
 
         if self.use_full_rank_gate:
             g = self.g_proj(hidden_states)
@@ -862,7 +861,7 @@ class KimiDecoderLayer(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         use_cache: bool | None = False,
         block_residual: torch.Tensor | None = None,
         **kwargs: Unpack[FlashAttentionKwargs],
@@ -872,7 +871,7 @@ class KimiDecoderLayer(nn.Module):
                 hidden_states,
                 attention_mask,
                 position_ids,
-                past_key_values,
+                cache,
                 use_cache,
                 block_residual,
                 **kwargs,
@@ -888,7 +887,7 @@ class KimiDecoderLayer(nn.Module):
                 hidden_states=hidden_states,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -896,7 +895,7 @@ class KimiDecoderLayer(nn.Module):
             hidden_states = self.self_attn(
                 hidden_states=hidden_states,
                 attention_mask=attention_mask,
-                cache_params=past_key_values,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -915,7 +914,7 @@ class KimiDecoderLayer(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         use_cache: bool | None = False,
         block_residual: torch.Tensor | None = None,
         **kwargs: Unpack[FlashAttentionKwargs],
@@ -943,7 +942,7 @@ class KimiDecoderLayer(nn.Module):
                 hidden_states=hidden_states,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -951,7 +950,7 @@ class KimiDecoderLayer(nn.Module):
             hidden_states = self.self_attn(
                 hidden_states=hidden_states,
                 attention_mask=attention_mask,
-                cache_params=past_key_values,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -984,7 +983,7 @@ class KimiModelBase(KimiCheckpointMixin, TypedModelBase):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _no_split_modules = ["KimiDecoderLayer"]
-    _skip_keys_device_placement = "past_key_values"
+    _skip_keys_device_placement = "cache"
     _supports_sdpa = True
     _supports_flash_attn = False
 
@@ -1057,7 +1056,6 @@ class KimiLinearModel(KimiModelBase):
         return linear_attn_mask
 
     # @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
@@ -1111,7 +1109,7 @@ class KimiLinearModel(KimiModelBase):
                 hidden_states, block_residual = decoder_layer(
                     hidden_states,
                     attention_mask=layer_mask,
-                    past_key_values=cache,
+                    cache=cache,
                     block_residual=block_residual,
                     **kwargs,
                 )
@@ -1119,7 +1117,7 @@ class KimiLinearModel(KimiModelBase):
                 hidden_states = decoder_layer(
                     hidden_states,
                     attention_mask=layer_mask,
-                    past_key_values=cache,
+                    cache=cache,
                     **kwargs,
                 )
 
@@ -1130,7 +1128,7 @@ class KimiLinearModel(KimiModelBase):
 
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache,
+            cache=cache,
         )
 
     def _apply_output_attn_res(self, hidden_states, block_residual):
@@ -1160,7 +1158,6 @@ class KimiLinearForCausalLM(KimiModelBase, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -1177,7 +1174,7 @@ class KimiLinearForCausalLM(KimiModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -1191,7 +1188,7 @@ class KimiLinearForCausalLM(KimiModelBase, GenerationMixin):
         if labels is not None:
             loss = self.loss_function(logits, labels, self.vocab_size, **kwargs)
 
-        return CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values)
+        return CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache)
 
 
 def _causal_mask(input_embeds, attention_mask, past):

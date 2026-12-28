@@ -37,7 +37,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     logging,
     merge_with_config_defaults,
 )
@@ -191,7 +190,7 @@ def _apply_depth_attention_then_update_cache(
     query_states: torch.Tensor,
     key_states: torch.Tensor,
     value_states: torch.Tensor,
-    past_key_values: Optional[Cache],
+    cache: Optional[Cache],
     loop_idx: int,
     loop_cache_layer_idx: Optional[int],
     skip_cache_update: bool = False,
@@ -206,11 +205,11 @@ def _apply_depth_attention_then_update_cache(
         value_states,
         softmax_scale=softmax_scale,
     )
-    if past_key_values is not None and (not skip_cache_update):
+    if cache is not None and (not skip_cache_update):
         cache_layer_idx = _get_loop_cache_layer_idx(
             layer_idx, loop_idx, config.layers_hidden, loop_cache_layer_idx
         )
-        key_states, value_states = past_key_values.update(key_states, value_states, cache_layer_idx)
+        key_states, value_states = cache.update(key_states, value_states, cache_layer_idx)
     return (key_states, value_states)
 
 
@@ -833,7 +832,7 @@ class NanbeigeAttention(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         record_attention: bool = True,
         **kwargs,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
@@ -855,11 +854,11 @@ class NanbeigeAttention(nn.Module):
         use_loop_shared_kv = loop_share_kv_cache is not None and loop_share_kv_repeat_idx is not None
         skip_cache_update = use_loop_shared_kv and loop_share_kv_repeat_idx > 0
         if depth_attention_kv_cache is None:
-            if past_key_values is not None and (not skip_cache_update):
+            if cache is not None and (not skip_cache_update):
                 cache_layer_idx = _get_loop_cache_layer_idx(
                     self.layer_idx, loop_idx, self.config.layers_hidden, loop_cache_layer_idx
                 )
-                key_states, value_states = past_key_values.update(key_states, value_states, cache_layer_idx)
+                key_states, value_states = cache.update(key_states, value_states, cache_layer_idx)
             key_states, value_states = _apply_loop_shared_kv(
                 loop_share_kv_cache, self.layer_idx, loop_share_kv_repeat_idx, key_states, value_states
             )
@@ -874,7 +873,7 @@ class NanbeigeAttention(nn.Module):
                 query_states,
                 key_states,
                 value_states,
-                past_key_values,
+                cache,
                 loop_idx,
                 loop_cache_layer_idx,
                 skip_cache_update=skip_cache_update,
@@ -1021,7 +1020,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
         hidden_states: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         loop_idx: int = 0,
         loop_cache_layer_idx: Optional[int] = None,
         mhc_loop_idx: Optional[int] = None,
@@ -1038,7 +1037,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
             hidden_states=hidden_states,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             loop_idx=loop_idx,
             loop_cache_layer_idx=loop_cache_layer_idx,
             loop_share_kv_cache=loop_share_kv_cache,
@@ -1184,18 +1183,17 @@ class NanbeigeModel(NanbeigeModelBase):
             )
         return NanbeigeHyperConnectionModule.output_contract(hidden_states, n_hidden_size // self.config.hidden_size)
 
-    def _get_cache_seq_length(self, past_key_values: Optional[Cache]) -> int:
-        if past_key_values is None:
+    def _get_cache_seq_length(self, cache: Optional[Cache]) -> int:
+        if cache is None:
             return 0
         max_seq_length = 0
         for loop_idx in range(self._get_num_loops()):
             layer_idx = loop_idx * self.config.layers_hidden
-            max_seq_length = max(max_seq_length, past_key_values.get_seq_length(layer_idx))
+            max_seq_length = max(max_seq_length, cache.get_seq_length(layer_idx))
         return max_seq_length
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
@@ -1215,7 +1213,7 @@ class NanbeigeModel(NanbeigeModelBase):
         if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise ValueError("Nanbeige requires a Transformers DynamicCache, not static/quantized caches.")
         if cache is not None and not use_cache:
-            raise ValueError("use_cache must be enabled when past_key_values is supplied.")
+            raise ValueError("use_cache must be enabled when cache is supplied.")
         input_tensor = input_ids if inputs_embeds is None else inputs_embeds
         batch_size, sequence_length = input_tensor.shape[:2]
         past_length = self._get_cache_seq_length(cache)
@@ -1279,7 +1277,7 @@ class NanbeigeModel(NanbeigeModelBase):
             config=self.config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=cache,
+            cache=cache,
             position_ids=position_ids,
         )
         hidden_states = inputs_embeds
@@ -1323,7 +1321,7 @@ class NanbeigeModel(NanbeigeModelBase):
                     hidden_states,
                     attention_mask=causal_mask,
                     position_ids=position_ids,
-                    past_key_values=cache,
+                    cache=cache,
                     loop_idx=loop_idx,
                     loop_cache_layer_idx=cache_layer_idx,
                     mhc_loop_idx=mhc_loop_idx,
@@ -1340,7 +1338,7 @@ class NanbeigeModel(NanbeigeModelBase):
         self.hidden_state_tap(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache if use_cache else None,
+            cache=cache if use_cache else None,
         )
 
 
@@ -1376,7 +1374,6 @@ class NanbeigeForCausalLM(NanbeigeModelBase, GenerationMixin):
         return self.model
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
@@ -1393,7 +1390,7 @@ class NanbeigeForCausalLM(NanbeigeModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -1406,7 +1403,7 @@ class NanbeigeForCausalLM(NanbeigeModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )
@@ -1418,8 +1415,8 @@ class NanbeigeForCausalLM(NanbeigeModelBase, GenerationMixin):
         if kwargs.get("use_cache", generation_config.use_cache):
             if kwargs.get("cache_implementation", generation_config.cache_implementation) is not None:
                 raise ValueError("Nanbeige generation requires the default DynamicCache.")
-            if kwargs.get("past_key_values") is None:
-                kwargs["past_key_values"] = (
+            if kwargs.get("cache") is None:
+                kwargs["cache"] = (
                     NgramCache(self.config) if self.model.ngram_embeddings is not None else DynamicCache()
                 )
         return super().generate(*args, **kwargs)

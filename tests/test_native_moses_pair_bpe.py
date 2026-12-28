@@ -7,7 +7,7 @@ import pytest
 
 from gptqmodel.models.ports.biogpt import BioGptConfig
 from gptqmodel.models.ports.xlm_causal import XLMConfig
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization.legacy_bpe import EndOfWordBPE
 
 
@@ -18,7 +18,7 @@ def make_provider(tmp_path, request):
     (tmp_path / "config.json").write_text(json.dumps({"model_type": request.param.model_type}), encoding="utf-8")
     (tmp_path / "vocab.json").write_text(json.dumps(vocab), encoding="utf-8")
     (tmp_path / "merges.txt").write_text("#version: 0.2\nb c</w>\na bc</w>\n", encoding="utf-8")
-    return lambda: load_hf_tokenizer(str(tmp_path), model_config=request.param)
+    return lambda: load_tokenizer(str(tmp_path), model_config=request.param)
 
 
 def test_normal_word_pair_bpe_uses_native_engine_when_available(make_provider, monkeypatch):

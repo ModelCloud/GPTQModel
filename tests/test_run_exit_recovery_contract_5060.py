@@ -275,12 +275,12 @@ def _inject_pack_fault(looper: str, monkeypatch, *, pack_call: int = 1) -> List[
     faults: List[str] = []
     calls = {"n": 0}
 
-    def boom(name, *args, **kwargs):
+    def boom(*args, name, **kwargs):
         calls["n"] += 1
         if not faults and calls["n"] == pack_call:
             faults.append(name)
             raise KeyboardInterrupt(PACK_FAULT)
-        return original(name, *args, **kwargs)
+        return original(*args, name=name, **kwargs)
 
     monkeypatch.setattr(module, "pack_module", boom)
     return faults

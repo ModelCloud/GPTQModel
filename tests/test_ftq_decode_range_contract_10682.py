@@ -94,19 +94,19 @@ def test_ftq_init_and_from_linear_enforce_shared_validator():
 
 
 @pytest.mark.parametrize("variable", [False, True], ids=["fixed", "variable"])
-def test_ftq_from_safetensors_validates_safe_and_overflow_payloads(tmp_path, variable):
+def test_ftq_load_validates_safe_and_overflow_payloads(tmp_path, variable):
     source = _variable_ftq_layer() if variable else _fixed_ftq_layer()
     path = tmp_path / f"ftq_{'var' if variable else 'fix'}.safetensors"
-    source.save_safetensors(path, weight_name="proj")
+    source.save(dst=path, key="proj")
 
-    loaded = FTQLinear.from_safetensors(path, "proj", backend="torch")
+    loaded = FTQLinear.load(src=path, key="proj", backend="torch")
     assert torch.isfinite(loaded.dequantize_weight()).all()
 
     # Force a nonzero payload code so max-scale overflow trips reconstruction check.
     _overwrite_safetensors_tensor(path, "proj.ftq.payload", torch.full_like(source.payload, 0xFF))
     _overwrite_safetensors_tensor(path, "proj.ftq.scales", torch.full_like(source.scales, _FP32_MAX))
     with pytest.raises(ValueError, match="FP32"):
-        FTQLinear.from_safetensors(path, "proj", backend="torch")
+        FTQLinear.load(src=path, key="proj", backend="torch")
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ import triton.language as tl
 
 
 @triton.jit
-def _split(values, digits, invalid, count: tl.constexpr):
+def cutlass_split(values, digits, invalid, count: tl.constexpr):
     idx = tl.program_id(0) * 256 + tl.arange(0, 256)
     bits = tl.load(values + idx).to(tl.uint64, bitcast=True)
     magnitude = bits & 0x7FFFFFFFFFFFFFFF
@@ -28,7 +28,7 @@ def _split(values, digits, invalid, count: tl.constexpr):
 
 
 @triton.jit
-def _combine(products, output, panel_start, rows: tl.constexpr, width: tl.constexpr, total: tl.constexpr):
+def cutlass_combine(products, output, panel_start, rows: tl.constexpr, width: tl.constexpr, total: tl.constexpr):
     idx = tl.program_id(0) * 128 + tl.arange(0, 128)
     row = idx // width
     col = idx % width
@@ -77,15 +77,15 @@ def accumulate(layer, x, output, invalid, width, decode, panel_mm):
     # free to release its allocator segment for the larger integer product.
     digits = torch.empty((12 * (rows + width), k), dtype=torch.int8, device=x.device)
     a, b = digits.split((12 * rows, 12 * width), dim=0)
-    _split[(rows * k // 256,)](x, a, invalid, rows * k)
+    cutlass_split[(rows * k // 256,)](x, a, invalid, rows * k)
     for start in range(0, n, width):
         packed = layer.packed[start:start + width]
         panel = decode(packed, layer.escapes, layer.exp_base, width, k).view(torch.float64)
-        _split[(width * k // 256,)](panel, b, invalid, width * k)
+        cutlass_split[(width * k // 256,)](panel, b, invalid, width * k)
         del panel
         products = panel_mm(a, b)
         if products is None:
             return False
-        _combine[(rows * width // 128,)](products, output, start, rows, width, n)
+        cutlass_combine[(rows * width // 128,)](products, output, start, rows, width, n)
         del products
     return True

@@ -132,7 +132,7 @@ class Qwen4QModel(_PlainQwen4AWQ, BaseQModel):
     pre_lm_head_norm_module = "model.language_model.hyper_connection_mixer"
     rotary_embedding = "model.language_model.rotary_emb"
     out_of_model_tensors = {"prefixes": ["mtp"]}
-    hf_conversion_model_type_alias = "qwen3_5_text"
+    checkpoint_map_type = "qwen3_5_text"
 
     module_tree = [
         "model", "language_model", "layers", "#",

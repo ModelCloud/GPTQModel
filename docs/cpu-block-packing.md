@@ -111,6 +111,11 @@ oracle test.
 | Threaded blocks equal single-thread blocks | `test_pack_block_threaded_matches_single_thread` |
 | Planar `gptq_p` packing still matches `planar_pack_rows` | `test_pack_block_gptq_p_planar_rows`, `test_pack_block_planar_batched_rows` |
 
+Native `pack_block_cpu` regressions in `tests/test_kernel_audit_regressions.py`
+compare packed words against an independent Torch oracle for every width and
+supported weight/scale dtype pair, and profile the call to reject a full-weight
+FP32 materialization.
+
 ## Native `pack_block_cpu` extension contract
 
 `gptqmodel_ext/pack_block_cpu.cpp` exposes an optional direct-call JIT op at
@@ -128,6 +133,6 @@ wrapper directly.
 | Numerics | Normal-range arithmetic is FP32 `nearbyint` (round-to-nearest-even). If `weight + zero * scale` overflows FP32 while the grid endpoints are finite, the same sum and quotient are evaluated in FP64 before clamping, preserving exact representable codes and the normal tie rule. |
 | Determinism | Every output element is independent of block scheduling; `threads` only partitions work. Results are bit-identical across thread counts. |
 | Arch coverage | CPU scalar implementation; no architecture-specific dispatch. Validated on x86-64 CPU. |
-| Resources | No persistent cache or device workspace. Temporary FP32/INT32 tensors are sized to the input and released after the call. |
+| Resources | No persistent cache or device workspace. Weight and scale inputs in FP32/FP64/FP16/BF16 are read directly (non-contiguous inputs are made contiguous once without widening); other dtypes fall back to FP32. `zeros` is converted to INT32 and `g_idx` to INT64. No full-weight FP32 copy is materialized; the transient `[groups, out]` `zero * scale` table and metadata are released after the call. |
 | Runtime contract | Direct synchronous packer call; no graph capture, stream, or autograd claim. Outputs are newly allocated. |
 | Selectability | No AUTO path. Callers explicitly use `pack_block_ext.pack_block_cpu`; the default packer remains `PackableQuantLinear.pack_block`. |

@@ -1,5 +1,7 @@
 # Generation config round trip
 
+To load generation settings directly, import `GenerationConfig` from `gptqmodel.models.ports.runtime` and call `GenerationConfig.load(src=repo_id, auth=credential)`. Pass a non-empty credential string or omit `auth`. The loader uses the credential for Hub requests and keeps it out of the saved settings.
+
 When a loaded quantized model is saved again, its `generation_config` is part
 of the checkpoint contract. The live model has the values read from the source
 `generation_config.json`; the save-time shell exists only to serialize the

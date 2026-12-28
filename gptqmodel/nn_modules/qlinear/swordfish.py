@@ -19,6 +19,7 @@ from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.marlin import replace_parameter
 from ...utils.marlin_scalar_type import scalar_types
+from ...utils.packed_repack import repack_awq_packed_to_gptq
 from ...utils.rocm import IS_ROCM
 from ...utils.swordfish import (
     _validate_swordfish_device_support,
@@ -158,7 +159,7 @@ class SwordfishLinear(GPTQQuantLinear):
         )
 
         # Pre-allocate checkpoint-compatible GPTQ buffer shapes so that
-        # `from_quantized` loading and manual `pack` both write to the same
+        # checkpoint loading and manual `pack` both write to the same
         # fields.  post_init() repacks qweight into the Swordfish ABI.
         self.register_parameter(
             "qweight",
@@ -462,14 +463,16 @@ def _unpack_cols_torch(
     return q_res.contiguous()
 
 
-def _undo_awq_interleave(values: torch.Tensor, num_bits: int) -> torch.Tensor:
+def _awq_undo_interleave_order(num_bits: int) -> tuple[int, ...]:
     if num_bits == 4:
-        undo_interleave = [0, 4, 1, 5, 2, 6, 3, 7]
-    elif num_bits == 8:
-        undo_interleave = [0, 2, 1, 3]
-    else:
-        raise ValueError(f"Unsupported AWQ num_bits={num_bits}")
+        return (0, 4, 1, 5, 2, 6, 3, 7)
+    if num_bits == 8:
+        return (0, 2, 1, 3)
+    raise ValueError(f"Unsupported AWQ num_bits={num_bits}")
 
+
+def _undo_awq_interleave(values: torch.Tensor, num_bits: int) -> torch.Tensor:
+    undo_interleave = _awq_undo_interleave_order(num_bits)
     return (
         values.reshape(-1, len(undo_interleave))[:, undo_interleave]
         .reshape(values.shape)
@@ -669,32 +672,14 @@ class AwqSwordfishLinear(AWQuantLinear):
     def post_init(self):
         device = self.qweight.device
 
-        # Convert AWQ-interleaved packed weights to GPTQ/Marlin layout.
-        qweight_int = _unpack_cols_torch(
-            self.qweight,
-            self.bits,
-            self.in_features,
-            self.out_features,
+        # Repack the AWQ N-packed words into the contiguous GPTQ K-packed
+        # layout expected by swordfish_prepack_B without materialising the
+        # full [K, N] int32/int64 code matrices.
+        packed = repack_awq_packed_to_gptq(
+            self.qweight.data,
+            self.weight_type,
+            _awq_undo_interleave_order(self.bits),
         )
-        qweight_int = _undo_awq_interleave(qweight_int, self.bits)
-
-        # Repack the AWQ-unpacked integer weights into the GPTQ row-major
-        # layout expected by gptq_marlin_repack inside swordfish_prepack_B.
-        pack_factor = 32 // self.bits
-        qweight_int = qweight_int.view(
-            self.in_features // 32, 32 // pack_factor, pack_factor, self.out_features
-        )
-        shifts = torch.arange(
-            0, 32, self.bits, dtype=torch.int32, device=qweight_int.device
-        )
-        # Accumulate in int64 so the shift/sum does not rely on signed int32
-        # overflow, then cast back to the packed int32 bit pattern.
-        packed = (qweight_int.to(torch.int64) << shifts.view(1, 1, pack_factor, 1)).sum(
-            dim=2, dtype=torch.int64
-        )
-        packed = packed.to(torch.int32).view(
-            self.in_features // pack_factor, self.out_features
-        ).contiguous()
 
         prepacked = swordfish_prepack_B(
             packed,

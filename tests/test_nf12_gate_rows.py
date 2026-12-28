@@ -3,8 +3,8 @@
 
 """Multi-row NF12 FP32 gate kernel: same bits as the B1 plane kernel, fewer reloads.
 
-``_linear_fp32_gate_planes`` (one gate row per CTA) re-reads every activation
-row in each of its ``n`` CTAs. ``_linear_fp32_gate_planes_rows`` decodes
+``cutlass_linear_fp32_gate_planes`` (one gate row per CTA) re-reads every activation
+row in each of its ``n`` CTAs. ``cutlass_linear_fp32_gate_planes_rows`` decodes
 ``rows_n`` gate rows per CTA for ``rows_m`` register-resident activation rows.
 Its contract is per-output bit identity with the plane kernel for every row
 count and geometry.
@@ -74,13 +74,13 @@ def _compile(fn, signature, constexprs, gluon=False):
 
 
 def _plane_ptx(m, exp_base, block_k=1024):
-    return _compile(_fp32._linear_fp32_gate_planes, PLANE_SIG, {
+    return _compile(_fp32.cutlass_linear_fp32_gate_planes, PLANE_SIG, {
         "n": N, "exp_base": exp_base, "has_bias": False, "m": m, "block_k": block_k,
     }).asm["ptx"]
 
 
 def _rows_kernel(m, exp_base, rows_n, rows_m, unroll):
-    return _compile(_fp32._linear_fp32_gate_planes_rows, ROWS_SIG, {
+    return _compile(_fp32.cutlass_linear_fp32_gate_planes_rows, ROWS_SIG, {
         "n": N, "exp_base": exp_base, "has_bias": False,
         "rows_n": rows_n, "rows_m": rows_m, "unroll": unroll,
         "full_tiles": m % rows_m == 0,
@@ -161,11 +161,17 @@ class _CpuTargetDriver:
 
 @pytest.fixture
 def cpu_sm80(tmp_path, monkeypatch):
+    from collections import defaultdict
+
     pytest.importorskip("triton.backends.nvidia")
     from triton.runtime.driver import driver
 
     monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
     previous = driver._active
+    # The emulated sm80 target and the physical GPU both use device index 0.
+    # Keep the emulated binaries out of the live launcher's in-memory cache.
+    for kernel in (_fp32.cutlass_linear_fp32_gate_planes_rows, _fp32.cutlass_linear_fp32_gate_planes):
+        monkeypatch.setattr(kernel, "device_caches", defaultdict(kernel.device_caches.default_factory))
     driver.set_active(_CpuTargetDriver())
     try:
         yield
@@ -189,7 +195,7 @@ def _warm_plane(kernel, m):
 
 def test_rows_widths_share_compiled_variants(cpu_sm80):
     """The row count is a runtime argument; only the mask-skip flag specializes."""
-    kernel = _fp32._linear_fp32_gate_planes_rows
+    kernel = _fp32.cutlass_linear_fp32_gate_planes_rows
     params = {p.name: p for p in kernel.params}
     assert not params["m"].is_constexpr and params["m"].do_not_specialize
     assert params["n"].is_constexpr and params["rows_m"].is_constexpr
@@ -209,7 +215,7 @@ def test_rows_widths_share_compiled_variants(cpu_sm80):
     # Negative control: a sibling kernel whose row count is still constexpr
     # compiles one variant per width, so the cache count above detects a
     # regression back to per-width specialization.
-    plane = _fp32._linear_fp32_gate_planes
+    plane = _fp32.cutlass_linear_fp32_gate_planes
     plane_before = set(plane.device_caches[0][0]) if 0 in plane.device_caches else set()
     plane_compiled = [_warm_plane(plane, m) for m in full_widths]
     assert len(set(plane.device_caches[0][0]) - plane_before) == len(full_widths)
@@ -237,7 +243,7 @@ def test_accumulator_layout_is_pinned_and_spill_free(rows_n, rows_m, unroll):
 
 def test_b1_plane_kernel_lane_layout_is_the_pinned_one():
     """The reference reduces a 1-D [1024] tile with the same per-thread lane mapping."""
-    ttgir = _compile(_fp32._linear_fp32_gate_planes, PLANE_SIG, {
+    ttgir = _compile(_fp32.cutlass_linear_fp32_gate_planes, PLANE_SIG, {
         "n": N, "exp_base": 55, "has_bias": False, "m": 6, "block_k": 1024}).asm["ttgir"]
     assert ("#ttg.blocked<{sizePerThread = [8], threadsPerWarp = [32], "
             "warpsPerCTA = [4], order = [0]}>") in ttgir

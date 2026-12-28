@@ -469,7 +469,7 @@ def _model_checks(model_path: str, trust_remote_code: bool = False) -> List[Chec
     try:
         # Definition-owned loader first: a package port (for example `xing4_0`)
         # is native even though Transformers' AutoConfig cannot read it.
-        from ..utils.hf import load_model_config
+        from ..utils.loading import load_model_config
 
         config = load_model_config(model_path, trust_remote_code=trust_remote_code)
     except Exception as exc:  # noqa: BLE001 - a bad path is a FAIL the user can act on

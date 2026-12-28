@@ -140,7 +140,7 @@ def _token_fp8_quant(X, Q, RowScale, K: tl.constexpr, BK: tl.constexpr):
 
 
 @_gluon_jit(do_not_specialize=["M"])
-def _grouped_fp8_gemm(
+def cutlass_grouped_fp8_gemm(
     A, W, Scales, RowScale, Bias, Out,
     M, N: gl.constexpr, K: gl.constexpr,
     HAS_BIAS: gl.constexpr, PACKED_WEIGHT: gl.constexpr,
@@ -323,7 +323,7 @@ def fp8_linear_prepacked(q: torch.Tensor, row_scale: torch.Tensor,
         bias = bias.contiguous()
     tile_n = 32 if n % 64 else 64
     with _launch_device(q.device):
-        _grouped_fp8_gemm[(triton.cdiv(rows, 16), triton.cdiv(n, tile_n))](
+        cutlass_grouped_fp8_gemm[(triton.cdiv(rows, 16), triton.cdiv(n, tile_n))](
             q, weight_e4m3, scales, row_scale, bias, output,
             rows, n, k, bias is not None, packed_weight, 16, tile_n, num_warps=4,
         )

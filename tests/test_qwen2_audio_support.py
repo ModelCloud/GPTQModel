@@ -147,7 +147,7 @@ def test_lazy_turtle_maps_nested_qwen2_audio_model_keys_to_checkpoint():
     with torch.device("meta"):
         model = NativeQwen2AudioForConditionalGeneration(config)
 
-    renamings = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=model)
+    renamings = CheckpointTranslator.infer_checkpoint_map(target_model=model)
 
     def to_checkpoint(name):
         for renaming in renamings:

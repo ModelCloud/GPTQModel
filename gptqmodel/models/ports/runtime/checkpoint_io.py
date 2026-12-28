@@ -24,7 +24,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
-from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_load_options
 
 from ...._model_global_state import model_global_state_lock
 from .checkpoint import (
@@ -1004,10 +1004,7 @@ def load(
     proxies = kwargs.pop("proxies", None)
     kwargs.pop("tqdm_class", None)
     output_loading_info = kwargs.pop("output_loading_info", False)
-    validate_checkpoint_auth(auth)
-    for key in ("token", "use_auth_token", "torch_dtype"):
-        if key in kwargs:
-            raise TypeError(f"Unexpected load option `{key}`")
+    validate_checkpoint_load_options(auth, kwargs)
     device_map = kwargs.pop("device_map", None)
     kwargs.pop("max_memory", None)
     kwargs.pop("offload_folder", None)
@@ -1066,15 +1063,16 @@ def load(
     if dtype is None:
         dtype = "auto"
 
-    download_kwargs = {
+    download_options = {
         "cache_dir": cache_dir,
         "force_download": force_download,
         "proxies": proxies,
         "local_files_only": local_files_only,
-        "token": auth,
         "revision": revision,
         "subfolder": subfolder,
     }
+
+    download_kwargs = {**download_options, "token": auth}
 
     from .configuration import ConfigBase
 
@@ -1086,7 +1084,7 @@ def load(
                 f"{cls.__name__} does not define `config_class`; pass an explicit config to `load`."
             )
         config, model_kwargs = config_class.load(
-            config_path, return_unused_kwargs=True, **download_kwargs, **kwargs
+            config_path, return_unused_kwargs=True, auth=auth, **download_options, **kwargs
         )
     else:
         config = copy.deepcopy(config)
@@ -1162,7 +1160,7 @@ def load(
         model.configure_generation(
             generation_config,
             src,
-            download_kwargs=download_kwargs,
+            download_kwargs={**download_options, "auth": auth},
         )
 
     if hf_quantizer is not None:
@@ -1342,6 +1340,11 @@ def _resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None
 
     if pad_to_multiple_of is not None:
         new_num_tokens = new_embeddings.weight.shape[0]
+    resize_output_embeddings(model, new_num_tokens, mean_resizing)
+    return model.get_input_embeddings()
+
+
+def resize_output_embeddings(model, new_num_tokens, mean_resizing=True):
     if model.get_output_embeddings() is not None:
         old_lm_head = model.get_output_embeddings()
         if isinstance(old_lm_head, nn.Embedding):
@@ -1357,7 +1360,6 @@ def _resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None
         old_lm_head_requires_grad = old_lm_head.weight.requires_grad
         new_lm_head.requires_grad_(old_lm_head_requires_grad)
         model.set_output_embeddings(new_lm_head)
-    return model.get_input_embeddings()
 
 
 def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None, mean_resizing=True):

@@ -272,13 +272,13 @@ def benchmark(method, path, args):
         return output.logits, time.perf_counter() - start
 
     def decode(wrapper):
-        cache = wrapper.model(input_ids=ids, use_cache=True).past_key_values
+        cache = wrapper.model(input_ids=ids, use_cache=True).cache
         outputs = []
         torch.cuda.synchronize()
         start = time.perf_counter()
         for index in range(args.decode_steps):
-            output = wrapper.model(input_ids=forced[:, index:index + 1], past_key_values=cache, use_cache=True)
-            cache = output.past_key_values
+            output = wrapper.model(input_ids=forced[:, index:index + 1], cache=cache, use_cache=True)
+            cache = output.cache
             outputs.append(output.logits)
         torch.cuda.synchronize()
         return torch.cat(outputs, dim=1), time.perf_counter() - start

@@ -70,7 +70,7 @@ class NemotronOmniQModel(NemotronHQModel):
     ]
 
     @classmethod
-    def resolve_hf_conversion_map_reversed(cls, target_model=None):
+    def resolve_checkpoint_map(cls, target_model=None):
         from ..ports.nemotron_omni.checkpoint import reversed_mapping
 
         return reversed_mapping()

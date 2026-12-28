@@ -182,8 +182,8 @@ class DeepseekVLV2Processor(ProcessorMixin):
     def load(cls, src, *, config=None, tokenizer=None, **kwargs):
         import json
 
-        from ....utils.hf import load_hf_tokenizer
         from ....utils.hub import cached_file
+        from ....utils.loading import load_tokenizer
         from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
 
         hub = {
@@ -191,9 +191,9 @@ class DeepseekVLV2Processor(ProcessorMixin):
             for key in ("revision", "cache_dir", "token", "local_files_only", "subfolder")
             if key in kwargs
         }
-        config = config or DeepseekVLV2Config.load(src, **hub)
+        config = config or DeepseekVLV2Config.load(src, **cls._component_options(hub))
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 str(src),
                 model_config=config,
                 config=config,

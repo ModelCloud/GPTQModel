@@ -118,12 +118,12 @@ def test_macaq_dense_export_matches_the_effective_weight(tmp_path, sharded):
     expected, _ = _kernel_state(model)
 
     checkpoint = tmp_path / "checkpoint"
-    save_kwargs = {"max_shard_size": "2KB"} if sharded else {}
-    model.save(str(checkpoint), **save_kwargs)
+    shard = ShardConfig(layout="flat", max_shard_size="2KB") if sharded else None
+    model.save(dst=checkpoint, shard=shard)
     assert detect_format(checkpoint, json.loads((checkpoint / "config.json").read_text())) == "macaq"
 
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     state = _read_dense(dense)
 
     for name, weight in expected.items():
@@ -143,9 +143,9 @@ def test_macaq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint), shard=ShardConfig(layout="flat", max_shard_size="2KB"))
+    model.save(dst=checkpoint, shard=ShardConfig(layout="flat", max_shard_size="2KB"))
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
 
     state = _read_dense(dense)
     for name, weight in expected.items():
@@ -167,12 +167,12 @@ def test_macaq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
 def test_macaq_dense_export_resume_keeps_the_same_tensors(tmp_path):
     model = _quantize(_source(tmp_path))
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint))
+    model.save(dst=checkpoint)
     dense = tmp_path / "dense"
 
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     first = _read_dense(dense)
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu", resume=True)
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu", resume=True)
     second = _read_dense(dense)
 
     assert set(first) == set(second)
@@ -187,13 +187,13 @@ def test_macaq_plain_mxfp4_exports_without_activation_transforms(tmp_path):
     expected, _ = _kernel_state(model)
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint))
+    model.save(dst=checkpoint)
     config = json.loads((checkpoint / "config.json").read_text())
     assert config["quantization_config"]["format"] == "mxfp4"
     assert detect_format(checkpoint, config) == "macaq"
 
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     state = _read_dense(dense)
     for name, weight in expected.items():
         canonical = _canonical_name(name)
@@ -216,7 +216,8 @@ def _write_packed_fixture(tmp_path, packed_tensors, **config_overrides):
     return source
 
 
-def test_macaq_dense_export_honors_local_rotation_and_preserves_shard_bias(tmp_path):
+@pytest.mark.parametrize("rotation_field", ["macaq_rotation", "rotation"])
+def test_macaq_dense_export_honors_local_rotation_and_preserves_shard_bias(tmp_path, rotation_field):
     packed = {
         "W_packed": torch.full((2, 16), 0x22, dtype=torch.uint8),
         "W_scales": torch.full((2, 1), 127, dtype=torch.uint8),
@@ -227,13 +228,12 @@ def test_macaq_dense_export_honors_local_rotation_and_preserves_shard_bias(tmp_p
     source = _write_packed_fixture(
         tmp_path,
         packed,
-        rotation=None,
-        macaq_rotation="none",
         pre_mode="none",
         dynamic={"^proj$": {"rotation": "hadamard", "pre_mode": "balance"}},
+        **{rotation_field: "hadamard" if rotation_field == "rotation" else "none"},
     )
     output = tmp_path / "dense"
-    dequantize_model(source, output, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=source, dst=output, dtype=torch.float32, device="cpu")
     state = _read_dense(output)
     torch.testing.assert_close(state["proj.weight"], 2 * torch.arange(1.0, 33.0).repeat(2, 1), rtol=0, atol=0)
     torch.testing.assert_close(state["proj.bias"], packed["bias"], rtol=0, atol=0)
@@ -255,7 +255,7 @@ def test_macaq_dense_export_publishes_split_bias_once(tmp_path):
         pre_mode="none",
     )
     output = tmp_path / "dense"
-    dequantize_model(source, output, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=source, dst=output, dtype=torch.float32, device="cpu")
     shards_with_bias = [
         path.name
         for path in output.glob("*.safetensors")
@@ -290,7 +290,7 @@ def test_macaq_dense_export_validates_dynamic_owner_layout(tmp_path, field, inva
         dynamic={"^proj$": {"rotation": "hadamard", "pre_mode": "balance", "had_block": 64}},
     )
     with pytest.raises(ValueError, match=f"invalid {field} tensor"):
-        dequantize_model(source, tmp_path / "dense", target_dtype=torch.float32, device="cpu")
+        dequantize_model(src=source, dst=tmp_path / "dense", dtype=torch.float32, device="cpu")
 
 
 @pytest.mark.parametrize("field", ["BH", "pre_scale"])
@@ -304,7 +304,7 @@ def test_macaq_dense_export_rejects_missing_declared_transform(tmp_path, field):
     del packed[field]
     source = _write_packed_fixture(tmp_path, packed, rotation=None, macaq_rotation="hadamard")
     with pytest.raises(KeyError, match=field):
-        dequantize_model(source, tmp_path / "dense", target_dtype=torch.float32, device="cpu")
+        dequantize_model(src=source, dst=tmp_path / "dense", dtype=torch.float32, device="cpu")
 
 
 @pytest.mark.parametrize(
@@ -330,7 +330,7 @@ def test_macaq_dense_export_folds_extreme_finite_weight_before_rounding(tmp_path
         macaq_rotation="hadamard",
     )
     output = tmp_path / "dense"
-    dequantize_model(source, output, target_dtype=torch.float32, device=device)
+    dequantize_model(src=source, dst=output, dtype=torch.float32, device=device)
     expected = torch.zeros((1, 64))
     expected[0, 0] = 6 * 2.0**123
     torch.testing.assert_close(_read_dense(output)["proj.weight"], expected, rtol=0, atol=0)

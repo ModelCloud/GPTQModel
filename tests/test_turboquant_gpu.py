@@ -131,13 +131,13 @@ def test_gpu_model_forward_parity():
     with torch.no_grad():
         dense = model(
             input_ids,
-            past_key_values=DynamicCache(config=config),
+            cache=DynamicCache(config=config),
             use_cache=True,
         )
         cache = make_turboquant_cache(config, TurboQuantConfig(key_bits=4, value_bits=3))
-        quantized = model(input_ids, past_key_values=cache, use_cache=True)
+        quantized = model(input_ids, cache=cache, use_cache=True)
 
-    assert quantized.past_key_values.get_seq_length() == input_ids.shape[1]
+    assert quantized.cache.get_seq_length() == input_ids.shape[1]
     difference = (dense.logits.float() - quantized.logits.float()).abs()
     assert float(difference.max()) < 0.5
     assert float(difference.mean()) < 0.05
@@ -147,7 +147,7 @@ def test_gpu_model_forward_parity():
             input_ids,
             max_new_tokens=4,
             do_sample=False,
-            past_key_values=make_turboquant_cache(
+            cache=make_turboquant_cache(
                 config, TurboQuantConfig(key_bits=4, value_bits=3)
             ),
         )

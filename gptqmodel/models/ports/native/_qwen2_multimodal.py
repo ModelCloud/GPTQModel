@@ -4,9 +4,6 @@
 
 import torch
 from torch import nn
-from ..runtime import DynamicCache
-from ..runtime import GenerationMixin
-from ..runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.nn import select_multimodal_rotary
 from gptqmodel_torch.qwen3_vl_ops import add_deepstack_residual, merge_deepstack
@@ -14,11 +11,14 @@ from gptqmodel_torch.qwen3_vl_ops import add_deepstack_residual, merge_deepstack
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -101,7 +101,6 @@ class MultimodalTextModel(Qwen2ModelBase):
 
     _deepstack_process = staticmethod(add_deepstack_residual)
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -230,7 +229,6 @@ class CompositeModel(Qwen2ModelBase):
             deltas.append(base - valid.numel())
         return positions, input_ids.new_tensor(deltas)[:, None]
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     def compute_3d_position_ids(
         self,
         input_ids=None,
@@ -284,7 +282,6 @@ class CompositeModel(Qwen2ModelBase):
 
         return mask(self.config.image_token_id, image_features), mask(self.config.video_token_id, video_features)
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @can_return_tuple
     def forward(
         self,
@@ -384,7 +381,6 @@ class ConditionalGeneration(Qwen2ModelBase, GenerationMixin):
         )
         return torch.cat([text[None], pos], dim=0)
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @can_return_tuple
     def forward(
         self,

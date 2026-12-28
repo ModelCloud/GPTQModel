@@ -22,7 +22,6 @@ from ..runtime import (
     GradientCheckpointingLayer,
     ModelOutput,
     can_return_tuple,
-    deprecate_kwarg,
     slice_logits_to_keep,
 )
 from .checkpoint import register_mapping
@@ -781,7 +780,6 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLModelBase, GenerationMixin)
         return model_inputs
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -928,7 +926,3 @@ class PaddleOCRVLOutput(ModelOutput):
     attentions: tuple[torch.Tensor, ...] | None = None
     positions: torch.Tensor | None = None
     delta: torch.Tensor | None = None
-
-    @property
-    def past_key_values(self):
-        return self.cache

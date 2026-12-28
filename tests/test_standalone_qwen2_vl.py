@@ -263,7 +263,7 @@ def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
         image_processor=Qwen2VLImageProcessor(**kwargs),
         video_processor=(Qwen3VLVideoProcessor if third else Qwen2VLVideoProcessor)(**kwargs),
     )
-    processor.save(path / "source")
+    processor.save_pretrained(path / "source")
     if fourth and family != "qwen4_exp":
         source = path / "source"
         compat = source / "tokenizer-compat"

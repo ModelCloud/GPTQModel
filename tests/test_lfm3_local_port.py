@@ -17,7 +17,7 @@ from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config as VendoredLfm3Config
 from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM as VendoredLfm3ForCausalLM
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -64,7 +64,7 @@ def test_native_definition_does_not_require_checkpoint_code():
 
 
 def test_awq_search_uses_only_verified_hybrid_norms():
-    model = VendoredLfm3ForCausalLM(tiny_config()).eval()
+    model = VendoredLfm3ForCausalLM(VendoredLfm3Config.from_dict(tiny_config().to_dict())).eval()
     wrapper = shell(model)
     for layer in model.model.layers:
         features = {name: torch.randn(2, 5, module.in_features)
@@ -158,11 +158,11 @@ def test_native_cache_continuation_generation_and_safetensors(tmp_path, kv_heads
         valid = mask[:, :-2].bool()
         torch.testing.assert_close(causal[:, :-2][valid], full[:, :-2][valid], rtol=0, atol=0)
         prefix = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-        cache = prefix.past_key_values
+        cache = prefix.cache
         pieces = [prefix.logits]
         for start, end in [(3, 5), (5, 8), (8, 9)]:
-            result = model(ids[:, start:end], attention_mask=mask[:, :end], past_key_values=cache, use_cache=True)
-            assert result.past_key_values is cache
+            result = model(ids[:, start:end], attention_mask=mask[:, :end], cache=cache, use_cache=True)
+            assert result.cache is cache
             pieces.append(result.logits)
         torch.testing.assert_close(torch.cat(pieces, dim=1)[mask.bool()], full[mask.bool()],
                                    rtol=tolerance, atol=tolerance)

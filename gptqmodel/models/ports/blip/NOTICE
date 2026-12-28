@@ -1,0 +1,11 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+Independent implementation of BLIP image captioning using the model described
+by Li et al., BLIP: Bootstrapping Language-Image Pre-training for Unified
+Vision-Language Understanding and Generation (ICML 2022).
+
+Architecture: https://proceedings.mlr.press/v162/li22n.html
+Base checkpoint: Salesforce/blip-image-captioning-base, 82a37760796d32b1411fe092ab5d4e227313294b
+Large checkpoint: Salesforce/blip-image-captioning-large, 353689b859fcf0523410b1806dace5fb46ecdf41
+Test oracle: Transformers 5.26.0, transformers.models.blip modeling and processing APIs.

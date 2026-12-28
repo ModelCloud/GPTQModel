@@ -119,8 +119,6 @@ from .decorators import (
     add_start_docstrings,
     auto_docstring,
     can_return_tuple,
-    deprecate_attr,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from .distributed import DistributedConfig, DistributedDeviceMesh, prepare_distribute_model
@@ -315,6 +313,7 @@ from .masking import (
     ALL_MASK_ATTENTION_FUNCTIONS,
     LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING,
     create_bidirectional_mask,
+    create_bidirectional_padding_mask,
     create_causal_mask,
     create_chunked_causal_mask,
     create_compression_mask,
@@ -483,8 +482,6 @@ __all__ = [
     "accepts_precomputed_kwargs",
     "auto_docstring",
     "can_return_tuple",
-    "deprecate_attr",
-    "deprecate_kwarg",
     "merge_with_config_defaults",
     "ExplicitEnum",
     "GeneralInterface",
@@ -762,6 +759,7 @@ __all__ = [
     "use_experts_implementation",
     "LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING",
     "create_bidirectional_mask",
+    "create_bidirectional_padding_mask",
     "create_causal_mask",
     "create_chunked_causal_mask",
     "create_compression_mask",

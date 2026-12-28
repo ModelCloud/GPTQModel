@@ -14,7 +14,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.llada2 import LLaDA2MoeQModel
 from gptqmodel.models.ports.llada2.configuration_llada2_moe import LLaDA2MoeConfig
 from gptqmodel.models.ports.llada2.modeling_llada2_moe import LLaDA2MoeModelLM
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 VERSIONS = ["2.0", "2.0-mini-preview", "2.0-flash-preview", "2.0-cap", "2.1", "2.2"]
@@ -491,12 +491,13 @@ def test_22_delete_split_tracking_final_round_and_loop_escape(monkeypatch):
 
 def write_tokenizer(path):
     from tokenizers import Tokenizer, models, pre_tokenizers
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {"[PAD]": 0, "[UNK]": 1, **{f"t{i}": i for i in range(2, 37)}}
     tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]").save(dst=path)
 
 
 @pytest.mark.parametrize(
@@ -581,12 +582,12 @@ def test_causal_cache_continuation_invalid_mask_retry_and_diffusion_visibility(v
     with torch.no_grad():
         full = model(ids, attention_mask=torch.ones_like(ids)).logits
         prefill = model(ids[:, :2], attention_mask=torch.ones(1, 2), use_cache=True)
-        cache = prefill.past_key_values
+        cache = prefill.cache
         assert isinstance(cache, DynamicCache)
         with pytest.raises(ValueError, match="shape"):
-            model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(1, 3), use_cache=True)
+            model(ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 3), use_cache=True)
         assert cache.get_seq_length() == 2
-        continued = model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(1, 4), use_cache=True)
+        continued = model(ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 4), use_cache=True)
         torch.testing.assert_close(continued.logits, full[:, 2:], rtol=1e-5, atol=2e-7)
         assert cache.get_seq_length() == 4
         changed = ids.clone()
@@ -774,7 +775,7 @@ def test_invalid_generation_retry_cache_rejection_and_22_batch_boundary():
     with pytest.raises(ValueError, match="shape"):
         model.generate(ids.expand(2, -1))
     with pytest.raises(ValueError, match="DynamicCache"):
-        model(ids, past_key_values=())
+        model(ids, cache=())
     assert model.generate(ids, gen_length=0).shape == (1, 0)
     result = model.generate(
         ids, gen_length=2, block_length=2, steps=2, mask_id=35, eos_id=None, max_post_steps=0, threshold=-1, top_k=1

@@ -542,10 +542,10 @@ def test_native_decoder_multimodal_cache_and_causality(definition, config_class,
         full = model(**inputs).logits
         first = model(**{**inputs, "input_ids": inputs["input_ids"][:, :6]}, use_cache=True)
         cached = [first.logits]
-        cache = first.past_key_values
+        cache = first.cache
         for token in inputs["input_ids"][:, 6:].split(1, dim=-1):
-            step = model(token, past_key_values=cache, use_cache=True)
-            cache = step.past_key_values
+            step = model(token, cache=cache, use_cache=True)
+            cache = step.cache
             cached.append(step.logits)
         tolerance = {torch.float32: 3e-6, torch.float16: 4e-3, torch.bfloat16: 3e-2}[dtype]
         torch.testing.assert_close(torch.cat(cached, 1), full, atol=tolerance, rtol=tolerance)
@@ -819,7 +819,7 @@ def test_real_released_tokenizer_assets_ids_chat_and_reload(size, case, trust, b
     from transformers import AutoTokenizer
 
     from gptqmodel.models.ports.ovis2_6_moe.processing_ovis2_6 import Ovis26Processor
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     definition, config_class = case
     port = Path(__file__).parents[1] / "gptqmodel/models/ports/ovis2_6_moe/fixtures"
@@ -838,7 +838,7 @@ def test_real_released_tokenizer_assets_ids_chat_and_reload(size, case, trust, b
     data["auto_map"] = {"AutoTokenizer": ["hostile.Tokenizer", "hostile.Fast"]}
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(data))
     (tmp_path / "hostile.py").write_text("raise AssertionError('remote tokenizer code must not execute')")
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust)
     for text in ["a b", "Hello, world!", "你好，世界！", "é Ελληνικά العربية\n\t", "<|im_start|>user\n<image>\nTest"]:
         expected = original.encode(text, add_special_tokens=False)
         assert tokenizer.encode(text, add_special_tokens=False) == expected
@@ -852,7 +852,7 @@ def test_real_released_tokenizer_assets_ids_chat_and_reload(size, case, trust, b
     assert isinstance(processor, Ovis26Processor)
     saved = tmp_path / "roundtrip"
     processor.save(saved)
-    reloaded = load_hf_tokenizer(saved, model_config=config, trust_remote_code=trust)
+    reloaded = load_tokenizer(saved, model_config=config, trust_remote_code=trust)
     assert reloaded.encode("Hello, world! 你好", add_special_tokens=False) == original.encode(
         "Hello, world! 你好", add_special_tokens=False
     )

@@ -82,11 +82,20 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.biogpt.BioGptConfig": [
         "biogpt"
     ],
+    "gptqmodel.models.ports.blip.configuration.BlipConfig": [
+        "blip"
+    ],
+    "gptqmodel.models.ports.blip2.configuration.Blip2Config": [
+        "blip-2"
+    ],
     "gptqmodel.models.ports.blt.BltConfig": [
         "blt"
     ],
     "gptqmodel.models.ports.brumby.configuration_brumby.BrumbyConfig": [
         "brumby"
+    ],
+    "gptqmodel.models.ports.canary.configuration.CanaryConfig": [
+        "canary"
     ],
     "gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig": [
         "chatglm"
@@ -109,8 +118,8 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.cwm.CwmConfig": [
         "cwm"
     ],
-    "gptqmodel.models.ports.dbrx_converted.configuration_dbrx.DbrxConfig": [
-        "dbrx_converted"
+    "gptqmodel.models.ports.data2vec_audio.configuration.Data2VecAudioConfig": [
+        "data2vec-audio"
     ],
     "gptqmodel.models.ports.decilm.configuration_decilm.DeciLMConfig": [
         "deci",
@@ -162,6 +171,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.doge.DogeConfig": [
         "doge"
     ],
+    "gptqmodel.models.ports.donut.configuration.DonutConfig": [
+        "donut"
+    ],
     "gptqmodel.models.ports.dory.DoryConfig": [
         "dory"
     ],
@@ -195,8 +207,17 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.exaone_moe.ExaoneMoeConfig": [
         "exaone_moe"
     ],
+    "gptqmodel.models.ports.fastvlm.configuration.FastVlmConfig": [
+        "fast_vlm"
+    ],
     "gptqmodel.models.ports.flex_olmo.FlexOlmoConfig": [
         "flex_olmo"
+    ],
+    "gptqmodel.models.ports.florence2.Florence2Config": [
+        "florence2"
+    ],
+    "gptqmodel.models.ports.fun_asr_nano.configuration.FunAsrNanoConfig": [
+        "fun_asr_nano"
     ],
     "gptqmodel.models.ports.fuyu.FuyuConfig": [
         "fuyu"
@@ -225,6 +246,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.granite_speech.configuration.GraniteSpeechConfig": [
         "granite_speech"
     ],
+    "gptqmodel.models.ports.granite_speech5.configuration.GraniteSpeech5CTCConfig": [
+        "granite_speech5_ctc"
+    ],
     "gptqmodel.models.ports.granite_speech_plus.configuration.GraniteSpeechPlusConfig": [
         "granite_speech_plus"
     ],
@@ -234,6 +258,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.grinmoe.configuration_grinmoe.GRINMoEConfig": [
         "grinmoe"
     ],
+    "gptqmodel.models.ports.hubert.configuration.HubertConfig": [
+        "hubert"
+    ],
     "gptqmodel.models.ports.hy_v4.HYV4Config": [
         "hy_v4"
     ],
@@ -242,6 +269,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.hymba.configuration_hymba.HymbaConfig": [
         "hymba"
+    ],
+    "gptqmodel.models.ports.idefics.configuration.IdeficsConfig": [
+        "idefics"
     ],
     "gptqmodel.models.ports.idefics3.configuration.Idefics3Config": [
         "idefics3"
@@ -254,6 +284,12 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.instella.InstellaConfig": [
         "instella"
+    ],
+    "gptqmodel.models.ports.instructblip.configuration.InstructBlipConfig": [
+        "instructblip"
+    ],
+    "gptqmodel.models.ports.instructblip.configuration.InstructBlipVideoConfig": [
+        "instructblipvideo"
     ],
     "gptqmodel.models.ports.intern_s2_preview.configuration_interns2_preview.InternS2PreviewConfig": [
         "intern_s2_preview"
@@ -273,11 +309,17 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.internvl_chat.configuration_internvl_chat.InternVLChatConfig": [
         "internvl_chat"
     ],
+    "gptqmodel.models.ports.iquest_q1.IQuestQ1Config": [
+        "iquest_q1"
+    ],
     "gptqmodel.models.ports.iquestloopcoder.IQuestLoopCoderConfig": [
         "iquestloopcoder"
     ],
     "gptqmodel.models.ports.jais2.Jais2Config": [
         "jais2"
+    ],
+    "gptqmodel.models.ports.jet_nemotron.JetNemotronConfig": [
+        "jet_nemotron"
     ],
     "gptqmodel.models.ports.jetmoe.JetMoeConfig": [
         "jetmoe"
@@ -304,6 +346,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.kolibri1_1.Kolibri1_1Config": [
         "kolibri1_1"
     ],
+    "gptqmodel.models.ports.kosmos2.configuration.Kosmos2Config": [
+        "kosmos-2"
+    ],
+    "gptqmodel.models.ports.kosmos25.configuration.Kosmos25Config": [
+        "kosmos-2.5"
+    ],
     "gptqmodel.models.ports.language_variants.IQuestCoderConfig": [
         "iquestcoder"
     ],
@@ -321,6 +369,12 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.lara_mini.LaraMiniConfig": [
         "lara_mini"
+    ],
+    "gptqmodel.models.ports.lasr.configuration.LasrCTCConfig": [
+        "lasr_ctc"
+    ],
+    "gptqmodel.models.ports.led.configuration.LEDConfig": [
+        "led"
     ],
     "gptqmodel.models.ports.lfm3_omni.configuration_lfm3_omni.Lfm3OmniConfig": [
         "lfm3_omni"
@@ -367,6 +421,12 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.locateanything.configuration_locateanything.LocateAnythingConfig": [
         "locateanything"
+    ],
+    "gptqmodel.models.ports.longt5.configuration.LongT5Config": [
+        "longt5"
+    ],
+    "gptqmodel.models.ports.m2m100.configuration.M2M100Config": [
+        "m2m_100"
     ],
     "gptqmodel.models.ports.mage_vl.configuration_mage_vl.MageVLConfig": [
         "mage_vl"
@@ -586,6 +646,15 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig": [
         "mllama_text_model"
     ],
+    "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetCTCConfig": [
+        "parakeet_ctc"
+    ],
+    "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetRNNTConfig": [
+        "parakeet_rnnt"
+    ],
+    "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetTDTConfig": [
+        "parakeet_tdt"
+    ],
     "gptqmodel.models.ports.native.whisper.configuration_whisper.WhisperConfig": [
         "whisper"
     ],
@@ -603,6 +672,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.nemotron_parse.modeling.NemotronParseConfig": [
         "nemotron_parse"
+    ],
+    "gptqmodel.models.ports.omniasr.OmniASRCTCConfig": [
+        "omniasr_ctc"
     ],
     "gptqmodel.models.ports.omniasr.OmniASRConfig": [
         "omniasr"
@@ -637,6 +709,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pangu_alpha.GPTPanguConfig": [
         "gpt_pangu"
     ],
+    "gptqmodel.models.ports.pegasus_x.configuration.PegasusXConfig": [
+        "pegasus_x"
+    ],
     "gptqmodel.models.ports.persimmon.PersimmonConfig": [
         "persimmon"
     ],
@@ -649,8 +724,20 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.phi4.configuration_phi4.Phi4MMConfig": [
         "phi4mm"
     ],
+    "gptqmodel.models.ports.pix2struct.configuration.Pix2StructConfig": [
+        "pix2struct"
+    ],
     "gptqmodel.models.ports.plamo3.Plamo3Config": [
         "plamo3"
+    ],
+    "gptqmodel.models.ports.pp_chart2table.configuration.PPChart2TableConfig": [
+        "pp_chart2table"
+    ],
+    "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
+        "pp_formulanet"
+    ],
+    "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
+        "pp_ocrv5_mobile_rec"
     ],
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
@@ -701,6 +788,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.sdar.SDARConfig": [
         "sdar"
     ],
+    "gptqmodel.models.ports.seamless_m4t.configuration.SeamlessM4TConfig": [
+        "seamless_m4t"
+    ],
+    "gptqmodel.models.ports.seamless_m4t_v2.configuration.SeamlessM4Tv2Config": [
+        "seamless_m4t_v2"
+    ],
     "gptqmodel.models.ports.sensenova_loop.SenseNovaLoopConfig": [
         "sensenova_loop"
     ],
@@ -731,6 +824,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.seq_decoders.TrOCRConfig": [
         "trocr"
     ],
+    "gptqmodel.models.ports.sew.configuration.SEWConfig": [
+        "sew"
+    ],
+    "gptqmodel.models.ports.sew_d.configuration.SEWDConfig": [
+        "sew-d"
+    ],
     "gptqmodel.models.ports.solar_open2.configuration_solar_open2.SolarOpen2Config": [
         "solar_open2"
     ],
@@ -755,18 +854,54 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.step_robotics.configuration_step_robotics.StepRoboticsConfig": [
         "step_robotics"
     ],
+    "gptqmodel.models.ports.t5.configuration.MT5Config": [
+        "mt5"
+    ],
+    "gptqmodel.models.ports.t5.configuration.T5Config": [
+        "t5"
+    ],
+    "gptqmodel.models.ports.t5.configuration.UMT5Config": [
+        "umt5"
+    ],
     "gptqmodel.models.ports.telechat2.configuration_telechat2.Telechat2Config": [
         "telechat"
+    ],
+    "gptqmodel.models.ports.trocr_vision.configuration.TrOCRImageTextConfig": [
+        "trocr_vision"
+    ],
+    "gptqmodel.models.ports.udop.configuration.UdopConfig": [
+        "udop"
+    ],
+    "gptqmodel.models.ports.unispeech.configuration.UniSpeechConfig": [
+        "unispeech"
+    ],
+    "gptqmodel.models.ports.unispeech_sat.configuration.UniSpeechSatConfig": [
+        "unispeech-sat"
     ],
     "gptqmodel.models.ports.unlimited_ocr.UnlimitedOcrConfigLoader": [
         "unlimited-ocr",
         "unlimited_ocr"
+    ],
+    "gptqmodel.models.ports.video_llama_3.configuration.VideoLlama3Config": [
+        "video_llama_3"
     ],
     "gptqmodel.models.ports.video_llava.configuration.VideoLlavaConfig": [
         "video_llava"
     ],
     "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
         "vipllava"
+    ],
+    "gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config": [
+        "wav2vec2"
+    ],
+    "gptqmodel.models.ports.wav2vec2_bert.configuration.Wav2Vec2BertConfig": [
+        "wav2vec2-bert"
+    ],
+    "gptqmodel.models.ports.wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig": [
+        "wav2vec2-conformer"
+    ],
+    "gptqmodel.models.ports.wavlm.configuration.WavLMConfig": [
+        "wavlm"
     ],
     "gptqmodel.models.ports.xglm.XGLMConfig": [
         "xglm"
@@ -821,5 +956,8 @@ LEGACY_ARCHITECTURES = {
     ],
     "StepVLForConditionalGeneration": [
         "step_robotics"
+    ],
+    "UMT5ForConditionalGeneration": [
+        "umt5"
     ]
 }

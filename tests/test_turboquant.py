@@ -11,9 +11,11 @@ quadrature/linear-algebra oracles, not from the implementation's own helpers.
 
 import dataclasses
 import math
+import weakref
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.models.ports.native.llama.modeling_llama import LlamaConfig
 from gptqmodel.models.ports.runtime import DynamicCache
@@ -191,6 +193,40 @@ def test_codebook_is_a_lloyd_max_fixed_point(bits):
     assert dim * distortion == pytest.approx(_GAUSSIAN_LLOYD_MSE[bits - 1], rel=0.03)
 
 
+def _iter_tensors(value):
+    if torch.is_tensor(value):
+        yield value
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_tensors(item)
+
+
+class _LiveStorageBytes(TorchDispatchMode):
+    """Track the peak of distinct tensor storages allocated by the block."""
+
+    def __init__(self):
+        self.storages = {}
+        self.peak = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        output = func(*args, **(kwargs or {}))
+        for tensor in _iter_tensors(output):
+            try:
+                storage = tensor.untyped_storage()
+            except (AttributeError, RuntimeError):
+                continue
+            key = (storage.data_ptr(), storage.nbytes())
+            self.storages.setdefault(key, []).append(weakref.ref(tensor))
+        for key, refs in list(self.storages.items()):
+            alive = [ref for ref in refs if ref() is not None]
+            if alive:
+                self.storages[key] = alive
+            else:
+                del self.storages[key]
+        self.peak = max(self.peak, sum(size for _, size in self.storages))
+        return output
+
+
 def test_hadamard_matches_dense_oracle():
     generator = torch.Generator().manual_seed(7)
     for dim in (8, 16, 32):
@@ -200,8 +236,85 @@ def test_hadamard_matches_dense_oracle():
         assert actual.dtype == torch.float32
         assert torch.allclose(actual.double(), expected, atol=1e-5, rtol=1e-5)
 
+    strided = torch.randn(4, 16)[:, ::2]
+    assert not strided.is_contiguous()
+    expected = strided.double() @ _dense_hadamard(8).t()
+    assert torch.allclose(_hadamard(strided).double(), expected, atol=1e-5, rtol=1e-5)
+
     with pytest.raises(ValueError):
         _hadamard(torch.randn(4, 12))
+
+
+def test_hadamard_reuses_two_fp32_buffers():
+    x = torch.randn(1, 2, 256, 64, dtype=torch.float16)
+    tracker = _LiveStorageBytes()
+    with tracker:
+        actual = _hadamard(x)
+    output_bytes = actual.numel() * actual.element_size()
+    # One output and one ping-pong buffer; the previous butterfly materialized
+    # separate sum, difference and concatenation tensors at every stage.
+    assert tracker.peak <= 2 * output_bytes
+
+
+def test_hadamard_keeps_autograd_path():
+    x = torch.randn(2, 8, requires_grad=True)
+    y = _hadamard(x)
+    assert y.requires_grad
+    y.sum().backward()
+    expected = torch.zeros(2, 8)
+    expected[:, 0] = 8.0
+    assert torch.equal(x.grad, expected)
+
+
+def test_unpack_codes_writes_final_buffer_once():
+    for bits in (1, 2, 3, 4):
+        codes = torch.randint(0, 1 << bits, (1, 2, 256, 64), dtype=torch.int64)
+        packed = _pack_codes(codes, bits)
+        tracker = _LiveStorageBytes()
+        with tracker:
+            actual = _unpack_codes(packed, bits, codes.shape[-1])
+        assert torch.equal(actual, codes)
+        output_bytes = actual.numel() * actual.element_size()
+        # The previous shift/mask chain held two full-size int64 tensors.
+        assert tracker.peak <= 2 * output_bytes
+
+
+def test_materialize_does_not_overlap_key_and_value_unpack():
+    key = torch.randn(1, 2, 32, 64)
+    value = torch.randn(1, 2, 32, 64)
+    cache = _make_cache(key_bits=4, value_bits=3)
+    _materialize(cache, key, value)
+    tracker = _LiveStorageBytes()
+    with tracker:
+        keys, values = cache.layers[0].materialize()
+    output_bytes = (
+        keys.numel() * keys.element_size() + values.numel() * values.element_size()
+    )
+    # Baseline unpacked both key and value indices and kept both dense scratch
+    # buffers alive together (~6x output bytes).
+    assert tracker.peak <= 5 * output_bytes
+
+
+def test_inplace_dequant_paths_keep_autograd():
+    signs = torch.tensor(_sign_values(8, 0), dtype=torch.float32)
+    for fn in (_unrotate, _qjl_inverse):
+        x = torch.randn(2, 8, requires_grad=True)
+        y = fn(x, signs)
+        assert y.requires_grad
+        y.sum().backward()
+        assert x.grad is not None
+
+    indices = torch.randint(0, 4, (2, 2, 4, 8))
+    rms = torch.randn(2, 2, 4, requires_grad=True)
+    residual_norm = torch.randn(2, 2, 4)
+    qjl = torch.randint(0, 2, (2, 2, 4, 8), dtype=torch.uint8)
+    centroids = torch.linspace(-1.0, 1.0, 4, dtype=torch.float32)
+    output = _dequantize_prod(
+        indices, rms, residual_norm, qjl, centroids, signs, signs
+    )
+    assert output.requires_grad
+    output.sum().backward()
+    assert rms.grad is not None and torch.isfinite(rms.grad).all()
 
 
 def test_rotation_and_qjl_are_orthogonal():

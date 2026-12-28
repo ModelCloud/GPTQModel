@@ -44,7 +44,7 @@ def test_vendored_provider_adopts_the_owned_saved_graph(tmp_path, monkeypatch, v
 
 def test_checkpoint_load_selects_the_owned_provider(tmp_path):
     from gptqmodel.models.ports.owned_serialized_providers import RobertaTokenizer
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.loading import load_model_config, load_tokenizer
 
     _write_tokenizer(tmp_path)
     (tmp_path / "config.json").write_text(
@@ -66,6 +66,6 @@ def test_checkpoint_load_selects_the_owned_provider(tmp_path):
         encoding="utf-8",
     )
 
-    tokenizer = load_hf_tokenizer(str(tmp_path), model_config=load_model_config(str(tmp_path)))
+    tokenizer = load_tokenizer(str(tmp_path), model_config=load_model_config(str(tmp_path)))
 
     assert type(tokenizer) is RobertaTokenizer

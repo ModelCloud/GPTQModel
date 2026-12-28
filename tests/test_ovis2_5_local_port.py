@@ -193,7 +193,7 @@ def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dty
         tol = .002 if dtype == torch.float16 else .02 if dtype == torch.bfloat16 else 2e-5
         torch.testing.assert_close(actual.logits, expected, atol=tol, rtol=tol)
         next_ids = torch.tensor([[7, 8, 9, 10]])
-        continued = model(input_ids=next_ids, past_key_values=actual.past_key_values, use_cache=True).logits
+        continued = model(input_ids=next_ids, cache=actual.cache, use_cache=True).logits
         full_inputs = dict(inputs, input_ids=torch.cat([inputs["input_ids"], next_ids], -1))
         full_inputs.pop("attention_mask")
         torch.testing.assert_close(continued, model(**full_inputs, use_cache=False).logits[:, -4:], atol=tol, rtol=tol)

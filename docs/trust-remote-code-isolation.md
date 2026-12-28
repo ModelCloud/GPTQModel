@@ -107,7 +107,7 @@ required.
 
 ```mermaid
 flowchart TD
-    A["load_model_config: selected config"] --> B["load_hf_tokenizer: model_config"]
+    A["load_model_config: selected config"] --> B["load_tokenizer: model_config"]
     B --> J{"local_model_loader selects package model?"}
     J -- yes --> K["Force tokenizer trust_remote_code=False"]
     J -- no --> C
@@ -209,7 +209,7 @@ flowchart TD
     A["validate_checkpoint_qweights"] --> B["packed_checkpoint_key maps packed names"]
     B --> C{"Required runtime keys present?"}
     C -->|No| X["Raise missing-weight error"]
-    C -->|Yes| D["load_checkpoint_in_model_then_tie_weights"]
+    C -->|Yes| D["load_weights"]
     D --> E{"Converter yields multiple names?"}
     E -->|No| F["Lazy key conversion when supported"]
     E -->|Yes| G["_remap_safetensors_checkpoint_keys"]
@@ -255,7 +255,7 @@ selection contract:
 | Missing legacy `model_type` | Only `payload.get("model_type")` could select package code (`9ebb28f07:gptqmodel/utils/hf.py:1030,1060`) | Explicit opt-in architecture metadata in the package; unique complete match or clear conflict error |
 | Re-save | Loaded config directly through AutoConfig (`gptqmodel/models/writer.py:2587`) | Uses the same local/native/security policy |
 | Remote pre-load hooks | Could import checkpoint modules on a native load (`gptqmodel/models/loader.py:917-933`) | Declared remote hooks require resolved trust and the bypass |
-| Tokenizer config discovery | AutoTokenizer could reload checkpoint `AutoConfig` despite a policy-selected local config | `load_hf_tokenizer` supplies the selected config through the in-tree tokenizer API |
+| Tokenizer config discovery | AutoTokenizer could reload checkpoint `AutoConfig` despite a policy-selected local config | `load_tokenizer` supplies the selected config through the in-tree tokenizer API |
 | Processor selection | Always entered `AutoProcessor.from_pretrained` (`464cfb05f:gptqmodel/models/base.py:1071`) | Optional definition-owned processor class receives selected config/tokenizer directly |
 | Processor asset selection | Lost subfolder/revision/cache options at wrapper construction (`8f472e139:gptqmodel/models/base.py:1080-1090`) | All four dense/quantized wrapper construction paths pass filtered selection kwargs to the definition-owned processor loader |
 | `auto_map` import at load | `prepare_remote_model_init_compat()` called `get_class_from_dynamic_module()` with no trust argument (`gptqmodel/utils/hf.py:1900-1923`) | Returns before the import unless `trust_remote_code=True` (`gptqmodel/utils/hf.py:1902`) |

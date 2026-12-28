@@ -2036,11 +2036,11 @@ def resolve_dequantize_dtype(
     loaded with. Deriving the dense dtype from ``scales.dtype`` therefore
     turned a BF16 model into FP16 dense layers whose forward mixed dtypes.
 
-    Prefer an explicit request, then the dtype of the surrounding non-quantized
-    parameters/persistent buffers (embeddings, norms, lm_head), which describe
-    the model's compute dtype. Only when the model owns no such tensors (a bare
-    quantized layer) fall back to the layer's bias/scales storage dtype.
+    Prefer an explicit request, then the quantized embedding's output dtype.
+    Otherwise infer from surrounding dense parameters and persistent buffers,
+    falling back to the layer's bias/scales storage dtype.
     """
+    from .torch import TorchQuantEmbeddings
 
     if dtype is not None:
         return dtype
@@ -2053,6 +2053,10 @@ def resolve_dequantize_dtype(
     }
     candidates = []
     for candidate in model.modules():
+        if isinstance(candidate, TorchQuantEmbeddings):
+            # The lookup supplies activations directly. An earlier auxiliary
+            # buffer can have a different storage dtype even in a single-dtype model.
+            return candidate.embedding_output_dtype()
         if id(candidate) in quantized_subtree:
             continue
         candidate_dtype = _own_float_dtype(candidate)
@@ -2740,12 +2744,7 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
                     self._own_assigned_qzeros()
                 from ...utils.model import convert_gptq_v1_to_v2_format_module
 
-                convert_gptq_v1_to_v2_format_module(
-                    self,
-                    bits=self.bits,
-                    pack_dtype=self.pack_dtype,
-                    module_name=module_name,
-                )
+                convert_gptq_v1_to_v2_format_module(self, module_name=module_name)
             else:
                 self._qzeros_format = 1
             return
@@ -2759,13 +2758,9 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
             if getattr(self, "qzeros", None) is not None and self.qzeros.numel() > 0:
                 if assign:
                     self._own_assigned_qzeros()
-                from ...quantization import QuantizeConfig
                 from ...utils.model import convert_gptq_v2_to_v1_format_module
 
-                convert_gptq_v2_to_v1_format_module(
-                    module=self,
-                    quantize_config=QuantizeConfig(bits=self.bits),
-                )
+                convert_gptq_v2_to_v1_format_module(self)
             self._qzeros_format = 1
 
     def _load_from_state_dict(self, *args, **kwargs):

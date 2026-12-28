@@ -243,6 +243,30 @@ def test_blocked_qr_handles_a_partial_last_panel(gpu_device, size):
     _check_factors(matrix, factor, triangular, 1e-13)
 
 
+def test_blocked_qr_peak_allocation(gpu_device):
+    generator = torch.Generator().manual_seed(318)
+    warmup = torch.randn((160, 160), generator=generator, dtype=torch.float64).to(gpu_device)
+    qr(warmup)
+    del warmup
+
+    size = 1024
+    matrix = torch.randn((size, size), generator=generator, dtype=torch.float64).to(gpu_device)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    q, r = qr(matrix)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - before
+    del q, r, matrix
+    torch.cuda.empty_cache()
+
+    # The previous blocked solver held V and W for every panel plus a separate
+    # copy of R (four full-size FP64 matrices). The panel reflectors now live in
+    # work, only W is retained, and work becomes R in place (2.5 matrices).
+    assert peak < 3 * size * size * 8
+
+
 @pytest.mark.parametrize("shape,mode", [((17, 9), "reduced"), ((8, 31, 64), "complete")])
 def test_qr_out_and_positional_mode(gpu_device, shape, mode):
     matrix = torch.randn(shape, generator=torch.Generator().manual_seed(246), dtype=torch.float64).to(gpu_device)

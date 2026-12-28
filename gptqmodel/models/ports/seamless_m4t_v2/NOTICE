@@ -1,0 +1,5 @@
+SeamlessM4T v2 speech-to-text is independently implemented in GPT-QModel.
+Reference behavior: Transformers 5.26.0 SeamlessM4Tv2ForSpeechToText,
+SeamlessM4TFeatureExtractor and SeamlessM4TTokenizer.
+Released checkpoint: facebook/seamless-m4t-v2-large at 5f8cc790b19fc3f67a61c105133b20b34e3dcb76.
+The checkpoint license is Creative Commons Attribution-NonCommercial 4.0.

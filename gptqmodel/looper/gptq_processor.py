@@ -32,7 +32,7 @@ from ..models.module_plan import _model_module_plan
 from ..models.writer import PROCESS_USED_MEMORY
 from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..nn_modules.qlinear.w4a_boundary import layer_mlp_policy
-from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ
+from ..quantization import ADMMQ, FOEM, G2PTQ, GPTAQ, GPTQ, JointQ, Qronos, QuantEase, ResComp, SignRound, VQRound
 from ..quantization.activation_floatx import (
     NVFP4ActivationHeadroom,
     fp8_token_qdq,
@@ -55,10 +55,16 @@ from ..quantization.config import (
     _normalize_g2ptq,
     _normalize_gptaq,
     _normalize_jointq,
+    _normalize_magr,
+    _normalize_qronos,
+    _normalize_rescomp,
     apply_scalar_module_overrides,
     normalize_gsq_config,
+    propagation_config_for_module,
 )
 from ..quantization.gptq import SharedHessianFactorCache
+from ..quantization.qep import QEP, QEPJointQ
+from ..quantization.tsgo import TSGO
 from ..utils.attn_mask import align_single_head_capture
 from ..utils.device import get_device
 from ..utils.fallback import normalize_fallback
@@ -66,6 +72,9 @@ from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
 from ..utils.torch import HAS_NPU
+from .lpcd_pairs import PAIR_CAPTURE_STATE_KEY, PairCapture, refine_pairs
+from .native_processor import NATIVE_INPUTS_STATE_KEY
+from .residual_capture import RESIDUAL_PATH_STATE_KEY, ResidualCapture
 
 
 log = setup_logger()
@@ -152,21 +161,33 @@ def clone_gptq_config_for_module(
                 raise ValueError("QuantizeConfig: dynamic `hessian` must be a HessianConfig or dict.")
         gptaq_override = resolved_cfg.get("gptaq", None)
         foem_override = resolved_cfg.get("foem", None)
+        rescomp_override = resolved_cfg.get("rescomp", None)
         g2ptq_override = resolved_cfg.get("g2ptq", None)
         qcfg_clone.gsq = normalize_gsq_config(resolved_cfg.get("gsq", qcfg_clone.gsq))
         if gptaq_override is not None:
             qcfg_clone.gptaq = _normalize_gptaq(gptaq_override)
         if foem_override is not None:
             qcfg_clone.foem = _normalize_foem(foem_override)
+        if rescomp_override is not None:
+            qcfg_clone.rescomp = _normalize_rescomp(rescomp_override)
         if g2ptq_override is not None:
             qcfg_clone.g2ptq = _normalize_g2ptq(g2ptq_override)
             if qcfg_clone.g2ptq is not None and qcfg.g2ptq is None:
                 raise ValueError("QuantizeConfig: dynamic `g2ptq` requires run-level `g2ptq`.")
         qcfg_clone.jointq = _normalize_jointq(resolved_cfg.get("jointq", qcfg_clone.jointq))
+        qcfg_clone.magr = _normalize_magr(resolved_cfg.get("magr", qcfg_clone.magr))
+        qcfg_clone.qronos = _normalize_qronos(
+            resolved_cfg.get("qronos", qcfg_clone.qronos)
+        )
 
         qcfg_clone.validate_g2ptq()
         qcfg_clone.validate_gsq()
         qcfg_clone.validate_jointq()
+        qcfg_clone.validate_magr()
+        qcfg_clone.validate_qronos()
+        qcfg_clone.validate_rescomp()
+        if qcfg_clone.qep is not None or qcfg_clone.lpcd is not None:
+            qcfg_clone.validate_propagation()
 
     return qcfg_clone
 
@@ -219,6 +240,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         self.calculate_w_wq_diff = calculate_w_wq_diff
         self.avg_losses = []
         self.admmq_diagnostics: Dict[str, dict] = {}
+        self.tsgo_diagnostics: Dict[str, dict] = {}
         # Preserve per-sample keep-mask semantics when batch quantization uses
         # padded calibration rows. GPTQ then consumes the original [B, S, H]
         # activations and applies the current batch mask itself.
@@ -377,6 +399,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         if qcfg_clone is None:
             return
         bind_resolved_module_config(module, resolved_cfg)
+        routed = module.state.get("is_routed_expert", False)
+        if qcfg_clone.rescomp is not None and (
+            not qcfg_clone.rescomp.active or routed or isinstance(module.module, torch.nn.Embedding)
+        ):
+            qcfg_clone.rescomp = None
         moe_affinity = getattr(self, "_moe_affinity", None)
         if moe_affinity is not None and module.state.get("is_routed_expert"):
             container = module.state.get("moe_container")
@@ -393,14 +420,37 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         region_timer = kwargs.get("region_timer", None)
 
-        if qcfg_clone.gptaq is not None:
+        residual_path = module.state.get(RESIDUAL_PATH_STATE_KEY)
+        qep, lpcd = propagation_config_for_module(qcfg_clone, module.full_name, residual_path=residual_path)
+        paired_expert = routed and bool(module.state.get(NATIVE_INPUTS_STATE_KEY))
+        if (qep is not None or lpcd is not None) and (
+            (not routed or paired_expert) and not isinstance(module.module, torch.nn.Embedding)
+        ):
+            task_type = QEPJointQ if qcfg_clone.jointq is not None else QEP
+            tmp = task_type(
+                module, qcfg_clone, region_timer, qep=qep, lpcd=lpcd,
+                residual_path=residual_path, paired_expert=paired_expert,
+            )
+        elif qcfg_clone.qronos is not None:
+            tmp = Qronos(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.gptaq is not None:
             tmp = GPTAQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.g2ptq is not None:
             tmp = G2PTQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.foem is not None:
             tmp = FOEM(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.rescomp is not None:
+            tmp = ResComp(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.method == METHOD.ADMMQ:
             tmp = ADMMQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.method == METHOD.QUANTEASE:
+            tmp = QuantEase(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.method == METHOD.SIGNROUND:
+            tmp = SignRound(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.method == METHOD.VQROUND:
+            tmp = VQRound(module=module, qcfg=qcfg_clone, region_timer=region_timer)
+        elif qcfg_clone.method == METHOD.TSGO:
+            tmp = TSGO(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         elif qcfg_clone.jointq is not None:
             tmp = JointQ(module=module, qcfg=qcfg_clone, region_timer=region_timer)
         else:
@@ -422,6 +472,48 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             perchannel=True,
         )
         self.tasks[module.name] = tmp
+
+    def install_residual_capture_hooks(self, layer_module, subset, handles):
+        targets = [
+            task.residual_path for name in subset
+            if isinstance(task := self.tasks.get(name), QEP) and task.lpcd is not None
+        ]
+        if targets:
+            self._residual_capture = ResidualCapture()
+            self._residual_capture.install(layer_module, handles, targets)
+
+    def refine_layer_before_replay(self, layer, processed, replay):
+        lpcd = getattr(self.qcfg, "lpcd", None)
+        if lpcd is None or not lpcd.pair_modes:
+            return
+        teacher = None
+        for named in processed.values():
+            capture = named.state.pop(PAIR_CAPTURE_STATE_KEY, None)
+            if capture is not None:
+                teacher = capture
+        if teacher is None:
+            return
+        modes = tuple(
+            mode for mode in teacher.modes
+            if all(name in processed and "q_scales" in processed[name].state for name in teacher.projection_names(mode))
+        )
+        if not modes:
+            return
+        def capture(modes):
+            live = PairCapture(lpcd, modes, teacher=False)
+            with live.installed(self, layer):
+                replay(lpcd.gd_batches)
+            return live
+
+        live = capture(modes)
+        if "ud" in modes and len(modes) > 1:
+            live.modes = tuple(mode for mode in modes if mode != "ud")
+            if refine_pairs(layer, processed, teacher, live, lpcd):
+                # Attention changes the sequential MLP input and its residual.
+                live = capture(("ud",))
+            else:
+                live.modes = ("ud",)
+        return refine_pairs(layer, processed, teacher, live, lpcd)
 
     def install_moe_affinity_hooks(self, layer_module, subset, handles, *, model) -> None:
         """Capture routes and observe the input projections of experts in this subset."""
@@ -515,12 +607,22 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         the activations before both ``H`` and ``dXXT`` (#5855).
         """
 
-        if type(task) in (GPTQ, ADMMQ):
+        if type(task) is SignRound:
+            # SignRound keeps its own calibration row reservoir, so siblings
+            # with the same input still capture their own rows.
+            return None
+        if type(task) in (GPTQ, ADMMQ, QuantEase, VQRound):
             return ("gptq", task.columns, *self._hessian_accumulation_settings(task))
+        if isinstance(task, QEP) and task.lpcd is None:
+            return (type(task), task.columns, task._paired_expert, task.sink_row_cap_median_multiple())
         if type(task) is GPTAQ:
             return ("gptaq", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
+        if type(task) is Qronos:
+            return ("qronos", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
         if type(task) is FOEM:
             return ("foem", task.columns, bool(task.gptaq), task.sink_row_cap_median_multiple())
+        if type(task) is ResComp:
+            return ("rescomp", task.columns, bool(task._use_native_delta), task.sink_row_cap_median_multiple())
         if type(task) is JointQ:
             # JointQ accumulates the same ``X^T X`` as GPTQ, but it keeps the
             # finalized Hessian across its warm start and refinement. Give it
@@ -579,7 +681,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             # plus a `nonzero` sync for every boolean index on CUDA (#5724).
             # A task that needs the output opts in with `needs_module_output`.
             needs_out = bool(getattr(g, "needs_module_output", False))
-            if not needs_out:
+            if isinstance(g, QEP) and g.lpcd is not None:
+                out = self._residual_capture.take(g.residual_path)
+            elif not needs_out:
                 out = None
             batch_idx = self.current_batch_index()
             inp_tensor = inp[0]
@@ -974,6 +1078,17 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             module.state["admmq_diagnostics"] = entry
             with self.lock:
                 self.admmq_diagnostics[module.full_name] = entry
+        tsgo_diagnostics = getattr(g, "tsgo_diagnostics", None)
+        if tsgo_diagnostics:
+            entry = dict(tsgo_diagnostics)
+            entry["module"] = module.full_name
+            entry["layer_index"] = module.layer_index
+            module.state["tsgo_diagnostics"] = entry
+            with self.lock:
+                self.tsgo_diagnostics[module.full_name] = entry
+
+        if PAIR_CAPTURE_STATE_KEY in module.state:
+            module.state["lpcd_pair_bits"] = int(g.qcfg.bits)
 
         workspace_summary = getattr(g, "_borrow_workspace_last_summary", None)
         workspace_totals = getattr(g, "_borrow_workspace_totals", None)
@@ -1159,6 +1274,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         if self.calculate_w_wq_diff:
             module.weight.data = module.state.pop("wq").to(CPU)
 
+        module.state.pop("lpcd_pair_bits", None)
         module.state.pop("w", None)  #
         module.state.pop("w_wq_diff", None)
 
@@ -1179,7 +1295,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         assert q_scales.device == CPU
         assert q_g_idx.device == CPU
 
-        layers = {module.full_name: model.model.get_submodule(module.full_name)}
+        packed_layer = model.model.get_submodule(module.full_name)
         # Exact FP32 reconstruction kept by the quantizer when the replay copy
         # cannot round-trip the packing codes (#5721).
         pack_wq = module.state.pop("pack_wq", None)
@@ -1210,11 +1326,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # pack module
         if self.qcfg.activation_mode == "w4a_nvfp4":
             qmodule.activation_global_scale.fill_(module.state.pop("activation_global_scale"))
-        qModules = (
-            {module.full_name: qmodule}
-            if isinstance(qmodule, (model.qlinear_kernel, TorchQuantEmbeddings))
-            else {}
-        )
+        if not isinstance(qmodule, (model.qlinear_kernel, TorchQuantEmbeddings)):
+            raise TypeError(f"Unexpected packing kernel for `{module.full_name}`: {type(qmodule).__name__}")
         pack_start = time.perf_counter() if timer is not None else None
         with log_time_block(
             "pack",
@@ -1222,7 +1335,6 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             module_name=module_label,
         ):
             with parent_module_lock(parent_key):
-                packed_layer = layers[module.full_name]
                 replay_weight = packed_layer.weight.data
                 if pack_wq is not None:
                     # Pack from the exact reconstruction, not the narrowed
@@ -1230,15 +1342,13 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                     packed_layer.weight.data = pack_wq
                 try:
                     packer_label = pack_module(
+                        module=qmodule,
+                        layer=packed_layer,
                         name=module.full_name,
-                        qModules=qModules,
-                        q_scales=q_scales,
-                        q_zeros=q_zeros,
-                        q_g_idx=q_g_idx,
-                        layers=layers,
-                        quant_linear_cls=model.qlinear_kernel,
-                        lock=self.lock,
-                        quantize_config=self.qcfg,
+                        scales=q_scales,
+                        zeros=q_zeros,
+                        g_idx=q_g_idx,
+                        quant=self.qcfg,
                         device=module.state.get("quant_device"),
                     )
                 finally:
@@ -1264,6 +1374,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # print_module_tree(model.model)
 
         self._publish_admmq_diagnostics(model)
+        self._publish_tsgo_diagnostics(model)
 
         # set quantized state
         model.quantized = True
@@ -1275,7 +1386,15 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         # checkpoint restore the solver settings it recorded in `meta`.
         # OSTQuant is also its own method that exports the GPTQ layout; keep
         # it so the checkpoint records the fused transformation provenance.
-        if model.quantize_config.method not in (METHOD.ADMMQ, METHOD.OSTQUANT, METHOD.TWLA):
+        if model.quantize_config.method not in (
+            METHOD.ADMMQ,
+            METHOD.QUANTEASE,
+            METHOD.SIGNROUND,
+            METHOD.VQROUND,
+            METHOD.OSTQUANT,
+            METHOD.TSGO,
+            METHOD.TWLA,
+        ):
             model.quantize_config.method = METHOD.GPTQ
 
         super().finalize(model=model, **kwargs)
@@ -1317,6 +1436,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 alert,
             )
 
+    def _publish_tsgo_diagnostics(self, model: BaseQModel) -> None:
+        with self.lock:
+            entries = dict(self.tsgo_diagnostics)
+        if entries:
+            model.tsgo_diagnostics = {"layers": entries}
+
     calibration_dataset_owner = "GPTQProcessor"
 
     def name(self) -> str:
@@ -1326,14 +1451,28 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         qcfg = self.qcfg_dynamic if self.qcfg_dynamic is not None else self.qcfg
         if qcfg.gptaq is not None:
             return "gptaq"
+        if qcfg.qronos is not None:
+            return "qronos"
         if qcfg.foem is not None:
             return "foem"
+        if qcfg.rescomp is not None:
+            return "rescomp"
         if qcfg.method == METHOD.ADMMQ:
             return "admmq"
+        if qcfg.method == METHOD.QUANTEASE:
+            return "quantease"
+        if qcfg.method == METHOD.SIGNROUND:
+            return "signround"
+        if qcfg.method == METHOD.VQROUND:
+            return "vqround"
+        if qcfg.method == METHOD.TSGO:
+            return "tsgo"
         if qcfg.method == METHOD.OSTQUANT:
             return "ostquant"
         if qcfg.jointq is not None:
             return "jointq"
+        if qcfg.magr is not None:
+            return "magr"
         return "gptq"
 
     def _release_host_buffers(self, *tensors: torch.Tensor) -> None:

@@ -16,17 +16,19 @@
 
 import numpy as np
 
-from ...runtime import ImageInput, make_flat_list_of_images
-from ...runtime import BatchFeature, ProcessorMixin
-from ...runtime import ProcessingKwargs
-from ...runtime import Unpack
-from ...runtime import PreTokenizedInput, TextInput
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import VideoInput, make_batched_videos
-
-
-logger = logging.get_logger(__name__)
+from ...runtime import (
+    BatchFeature,
+    ImageInput,
+    PreTokenizedInput,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    VideoInput,
+    auto_docstring,
+    make_batched_videos,
+    make_flat_list_of_images,
+)
 
 
 class MiniCPMV4_6ProcessorKwargs(ProcessingKwargs, total=False):
@@ -94,14 +96,7 @@ class MiniCPMV4_6Processor(ProcessorMixin):
             **kwargs,
         )
 
-        if "use_image_id" in merged_kwargs["images_kwargs"]:
-            logger.warning_once(
-                "Passing `use_image_id` in `images_kwargs` is deprecated "
-                "and will be removed in v5.29.0. Pass it directly to the processor instead."
-            )
-
-        # "images_kwargs" has priority for backwards compatibility
-        use_image_id = merged_kwargs["images_kwargs"].pop("use_image_id", merged_kwargs["use_image_id"])
+        use_image_id = merged_kwargs["use_image_id"]
         use_image_id = use_image_id if use_image_id is not None else self.default_use_image_id
 
         processed_images = processed_videos = {}
@@ -114,13 +109,8 @@ class MiniCPMV4_6Processor(ProcessorMixin):
         text_inputs = {}
         return_tensors = merged_kwargs["text_kwargs"].get("return_tensors", None)
         if text is not None:
-            # text_kwargs has priority for backwards compatibility
-            return_mm_token_type_ids = merged_kwargs["text_kwargs"].pop(
-                "return_mm_token_type_ids", merged_kwargs["return_mm_token_type_ids"]
-            )
-            return_text_replacement_offsets = merged_kwargs["text_kwargs"].pop(
-                "return_text_replacement_offsets", merged_kwargs["return_text_replacement_offsets"]
-            )
+            return_mm_token_type_ids = merged_kwargs["return_mm_token_type_ids"]
+            return_text_replacement_offsets = merged_kwargs["return_text_replacement_offsets"]
 
             if images_replacements and use_image_id:
                 images_replacements = self._prepend_local_ids(text, images_replacements, self.image_token)

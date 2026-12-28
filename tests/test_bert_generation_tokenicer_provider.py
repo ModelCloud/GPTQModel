@@ -5,7 +5,7 @@ import json
 
 from transformers.tokenization_python import PythonBackend
 
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization.engines import SentencePieceProcessor
 from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import (
     CONTROL,
@@ -35,7 +35,7 @@ def test_bert_generation_normal_provider_uses_native_decode(tmp_path, monkeypatc
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "bert-generation"}), encoding="utf-8")
     model_path = tmp_path / "spiece.model"
     _write_model(model_path)
-    wrapper = load_hf_tokenizer(str(tmp_path), return_tokenicer=True, local_files_only=True)
+    wrapper = load_tokenizer(str(tmp_path), return_tokenicer=True, local_files_only=True)
     provider = wrapper.tokenizer
     original = SentencePieceProcessor.DecodeIds
     native_calls = []

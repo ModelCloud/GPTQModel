@@ -22,14 +22,10 @@ def packed(request, tmp_path_factory):
     root = tmp_path_factory.mktemp(family)
     norm = mode == "convert" or family == "param2moe"
     fused_layout = family != "glm4_moe"
-    if fused_layout:
-        from gptqmodel.models.ports.language_variants import Param2MoeConfig, SarvamMoEConfig
-
-        config_class = Param2MoeConfig if family == "param2moe" else SarvamMoEConfig
-    else:
-        config_class = Glm4MoeConfig
+    # Use the reference model's own config ABI and select its family-specific exporter.
+    config_class = type("ExportConfig", (Glm4MoeConfig,), {"model_type": family}) if fused_layout else Glm4MoeConfig
     cfg = config_class(
-        vocab_size=96, hidden_size=64, intermediate_size=128, num_hidden_layers=2,
+        tie_word_embeddings=family == "param2moe", vocab_size=96, hidden_size=64, intermediate_size=128, num_hidden_layers=2,
         num_attention_heads=4, num_key_value_heads=2, head_dim=24,
         attention_bias=True, use_qk_norm=norm, rms_norm_eps=1e-5,
         n_routed_experts=4, n_group=2, topk_group=1, num_experts_per_tok=2,

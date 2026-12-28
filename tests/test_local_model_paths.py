@@ -13,7 +13,7 @@ from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
 from gptqmodel.utils import BACKEND, PROFILE
 from gptqmodel.utils import model as model_utils
-from gptqmodel.utils.hf import INTERNAL_HF_GGUF_FILE_KWARG
+from gptqmodel.utils.loading import INTERNAL_GGUF_FILE_KWARG
 from gptqmodel.weight_loader.source import CheckpointSource
 
 
@@ -299,7 +299,7 @@ def test_gptqmodel_load_normalizes_direct_gguf_path_for_config_probe(monkeypatch
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     class Definition:
@@ -331,7 +331,7 @@ def test_gptqmodel_load_normalizes_direct_gguf_path_for_config_probe(monkeypatch
 
     assert result is sentinel
     assert captured["path"] == "/tmp/fake-model"
-    assert captured["kwargs"][INTERNAL_HF_GGUF_FILE_KWARG] == "bonsai.gguf"
+    assert captured["kwargs"][INTERNAL_GGUF_FILE_KWARG] == "bonsai.gguf"
     assert "gguf_file" not in captured["kwargs"]
     assert config_calls[0]["gguf_file"] == "bonsai.gguf"
 
@@ -470,7 +470,7 @@ def test_gptqmodel_load_rejects_a_quantize_config_for_a_quantized_source(
 
 
 
-    with pytest.raises(ValueError, match="quantize_config.*quantized checkpoint"):
+    with pytest.raises(ValueError, match="`quant`.*quantized checkpoint"):
         GPTQModel.load(str(model_dir), quant=target_config)
 
 
@@ -601,7 +601,7 @@ def test_gptqmodel_source_load_normalizes_direct_gguf_path(monkeypatch, tmp_path
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", str(tmp_path)}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return str(tmp_path)
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False, **kw: trust_remote_code)
@@ -622,11 +622,14 @@ def test_gptqmodel_source_load_normalizes_direct_gguf_path(monkeypatch, tmp_path
     assert result is sentinel
     assert captured["path"] == str(tmp_path)
     assert config_calls[0]["gguf_file"] == "bonsai.gguf"
-    assert captured["kwargs"][INTERNAL_HF_GGUF_FILE_KWARG] == "bonsai.gguf"
+    assert captured["kwargs"][INTERNAL_GGUF_FILE_KWARG] == "bonsai.gguf"
     assert "gguf_file" not in captured["kwargs"]
 
 
-def test_quantized_load_forwards_dtype_kwarg(monkeypatch):
+def test_quantized_load_forwards_dtype_and_adapter(monkeypatch):
+    from gptqmodel import RemoteAdapter
+
+    selected = RemoteAdapter({"name": "lora", "path": "owner/adapter"}, revision="a" * 40, sha256="b" * 64)
     monkeypatch.setattr(auto, "_has_legacy_quant_sidecar", lambda *a, **kw: True)
     sentinel = SimpleNamespace(log_budget=lambda: None)
     captured = {}
@@ -639,17 +642,18 @@ def test_quantized_load_forwards_dtype_kwarg(monkeypatch):
             return sentinel
 
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda path, trust_remote_code=False, **kw: trust_remote_code)
-    monkeypatch.setattr(auto, "normalize_adapter", lambda adapter: adapter)
     monkeypatch.setattr(auto, "normalize_backend", lambda backend: backend)
     monkeypatch.setattr(auto, "check_and_get_model_definition", lambda *args, **kwargs: FakeModelDefinition)
 
     result = GPTQModel.load(
         "/tmp/fake-model",
+        adapter=selected,
         dtype=torch.bfloat16,
     )
 
     assert result is sentinel
     assert captured["path"] == "/tmp/fake-model"
+    assert captured["kwargs"]["adapter"] is selected
     assert captured["kwargs"]["dtype"] is torch.bfloat16
     assert "torch_dtype" not in captured["kwargs"]
 
@@ -692,6 +696,10 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
 
     @loader.ModelLoader
     class DummyQModel:
+        @staticmethod
+        def get_lazy_checkpoint_aliases(config):
+            return {}
+
         loader = FakeInnerLoader
         loader_requires_dtype = False
         require_fast_init = False
@@ -707,7 +715,7 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
             return None
 
         @staticmethod
-        def resolve_hf_conversion_map_reversed(*_args, **_kwargs):
+        def resolve_checkpoint_map(*_args, **_kwargs):
             return None
 
         def __init__(self, model, **kwargs):
@@ -721,10 +729,10 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.float16)
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: base_config)
-    monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
+    monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr("gptqmodel.utils.loading.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
-    monkeypatch.setattr(loader.CheckpointSource, "from_checkpoint", classmethod(lambda cls, **_kwargs: None))
+    monkeypatch.setattr(loader.CheckpointSource, "load", classmethod(lambda cls, **_kwargs: None))
 
     with pytest.raises(RuntimeError, match="can't open model path"):
         DummyQModel._load_source(
@@ -790,6 +798,10 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
 
     @loader.ModelLoader
     class DummyQModel:
+        @staticmethod
+        def get_lazy_checkpoint_aliases(config):
+            return {}
+
         loader = FakeInnerLoader
         loader_requires_dtype = False
         require_fast_init = False
@@ -798,7 +810,7 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
         # BaseQModel's default; the double must not lose the text path.
         require_load_tokenizer = True
         supports_desc_act = [True, False]
-        HF_CONVERSION_MAP_REVERSED = (
+        CHECKPOINT_MAP = (
             SimpleNamespace(source_patterns=["shell_model"], target_patterns=["model"]),
         )
         config_class = None
@@ -808,8 +820,8 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
             return None
 
         @classmethod
-        def resolve_hf_conversion_map_reversed(cls, *_args, **_kwargs):
-            return copy.deepcopy(cls.HF_CONVERSION_MAP_REVERSED)
+        def resolve_checkpoint_map(cls, *_args, **_kwargs):
+            return copy.deepcopy(cls.CHECKPOINT_MAP)
 
         def __init__(self, model, **kwargs):
             self.model = model
@@ -822,8 +834,8 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.float16)
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: base_config)
-    monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
+    monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr("gptqmodel.utils.loading.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
 
     instance = DummyQModel._load_source(
@@ -840,7 +852,7 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
         for entry in instance.checkpoint_source.translator._runtime_to_checkpoint_renamings
     ] == [
         (entry.source_patterns[0], entry.target_patterns[0])
-        for entry in DummyQModel.HF_CONVERSION_MAP_REVERSED
+        for entry in DummyQModel.CHECKPOINT_MAP
     ]
     assert instance.checkpoint_source.config._experts_implementation == "linear_loop"
     assert instance.checkpoint_source.config is not instance.model.config
@@ -894,7 +906,7 @@ def test_model_loader_source_forwards_dtype_kwarg(monkeypatch):
     monkeypatch.setattr(loader, "check_versions", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "get_model_local_path", lambda *_args, **_kwargs: "/tmp/fake-model")
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: FakeConfig())
-    monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
 
     instance = DummyQModel._load_source(
@@ -936,7 +948,7 @@ def test_model_loader_source_normalizes_direct_gguf_path(monkeypatch):
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     class FakeInnerLoader:
@@ -979,7 +991,7 @@ def test_model_loader_source_normalizes_direct_gguf_path(monkeypatch):
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **kwargs: tokenizer_calls.append(kwargs) or object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1027,7 +1039,7 @@ def test_model_loader_source_native_bonsai_fast_profiles_use_dense_path(monkeypa
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     @loader.ModelLoader
@@ -1076,7 +1088,7 @@ def test_model_loader_source_native_bonsai_fast_profiles_use_dense_path(monkeypa
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **kwargs: tokenizer_calls.append(kwargs) or object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1100,7 +1112,7 @@ def test_model_loader_source_native_bonsai_fast_profiles_use_dense_path(monkeypa
     assert result.quantized is False
     assert config_calls[0]["gguf_file"] == "bonsai.gguf"
     assert tokenizer_calls[0]["gguf_file"] == "bonsai.gguf"
-    assert auto_dtype_calls[0]["quant_inference"] is False
+    assert auto_dtype_calls == [{"config": result.config, "device": loader.DEVICE.CPU}]
     assert model_calls[0]["path"] == "/tmp/fake-model"
     assert model_calls[0]["kwargs"]["gguf_file"] == "bonsai.gguf"
     assert model_calls[0]["kwargs"]["dtype"] is torch.bfloat16
@@ -1137,7 +1149,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     @loader.ModelLoader
@@ -1185,7 +1197,7 @@ def test_model_loader_source_native_bonsai_fast_auto_enables_fa2_on_cuda(monkeyp
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1238,7 +1250,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
     )
 
     def fake_normalize(src, kwargs, *, api_name):
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     @loader.ModelLoader
@@ -1286,7 +1298,7 @@ def test_model_loader_source_native_bonsai_fast_keeps_explicit_attn_impl(monkeyp
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **_kwargs: object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1340,7 +1352,7 @@ def test_model_loader_source_native_bonsai_low_memory_redirects_with_backend(mon
 
     def fake_normalize(src, kwargs, *, api_name):
         assert src in {"/tmp/fake-model/bonsai.gguf", "/tmp/fake-model"}
-        kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "bonsai.gguf"
+        kwargs[INTERNAL_GGUF_FILE_KWARG] = "bonsai.gguf"
         return "/tmp/fake-model"
 
     @loader.ModelLoader
@@ -1371,7 +1383,7 @@ def test_model_loader_source_native_bonsai_low_memory_redirects_with_backend(mon
     )
     monkeypatch.setattr(
         loader,
-        "load_hf_tokenizer",
+        "load_tokenizer",
         lambda *_args, **kwargs: tokenizer_calls.append(kwargs) or object(),
     )
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
@@ -1396,7 +1408,7 @@ def test_model_loader_source_native_bonsai_low_memory_redirects_with_backend(mon
     assert config_calls[0]["gguf_file"] == "bonsai.gguf"
     assert tokenizer_calls[0]["gguf_file"] == "bonsai.gguf"
     assert captured["path"] == "/tmp/fake-model"
-    assert captured["kwargs"][INTERNAL_HF_GGUF_FILE_KWARG] == "bonsai.gguf"
+    assert captured["kwargs"][INTERNAL_GGUF_FILE_KWARG] == "bonsai.gguf"
     assert captured["kwargs"]["backend"] == expected_backend
     assert captured["kwargs"]["dtype"] is torch.bfloat16
 
@@ -1465,8 +1477,8 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
     monkeypatch.setattr(loader, "auto_dtype", lambda *_args, **_kwargs: torch.float16)
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: base_config)
-    monkeypatch.setattr(loader, "load_hf_tokenizer", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
+    monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr("gptqmodel.utils.loading.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
 
     instance = DummyQModel._load_source(

@@ -103,7 +103,7 @@ __device__ Key beam_cutoff(const Key* candidates)
 }
 
 template <int KV, int beam>
-__global__ void __launch_bounds__(tile_weights) quantize_kernel(
+__global__ void __launch_bounds__(tile_weights) cutlass_quantize_kernel(
     const float* input, float* output, int16_t* suffixes, uint32_t* history)
 {
     constexpr int class_count = 1 << (32 - 2 * KV);
@@ -293,7 +293,7 @@ __global__ void __launch_bounds__(tile_weights) quantize_kernel(
 }
 
 template <int KV>
-__global__ void pack_kernel(const int16_t* suffixes, uint16_t* packed, int64_t tile_count)
+__global__ void cutlass_pack_kernel(const int16_t* suffixes, uint16_t* packed, int64_t tile_count)
 {
     constexpr int words = KV * 2;
     constexpr int suffixes_per_window = (32 + 2 * KV - 2) / KV;
@@ -338,15 +338,15 @@ void quantize_tiles(const at::Tensor& input, at::Tensor& output, at::Tensor& suf
     auto* codes = suffixes.data_ptr<int16_t>();
     auto* back = reinterpret_cast<uint32_t*>(history.data_ptr<int32_t>());
     if (kv == 10 && scale_search)
-        quantize_kernel<10, 16><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
+        cutlass_quantize_kernel<10, 16><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
     else if (kv == 10)
-        quantize_kernel<10, 128><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
+        cutlass_quantize_kernel<10, 128><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
     else if (kv == 12 && scale_search)
-        quantize_kernel<12, 16><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
+        cutlass_quantize_kernel<12, 16><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
     else if (kv == 12)
-        quantize_kernel<12, 128><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
+        cutlass_quantize_kernel<12, 128><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
     else
-        quantize_kernel<14, 16><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
+        cutlass_quantize_kernel<14, 16><<<tiles, tile_weights, 0, stream>>>(in, out, codes, back);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -369,11 +369,11 @@ void pack_trellis(at::Tensor& packed, const at::Tensor& suffixes, int64_t kv)
     const auto* codes = suffixes.const_data_ptr<int16_t>();
     auto* words = reinterpret_cast<uint16_t*>(packed.data_ptr<int16_t>());
     if (kv == 10)
-        pack_kernel<10><<<blocks, 128, 0, stream>>>(codes, words, tiles);
+        cutlass_pack_kernel<10><<<blocks, 128, 0, stream>>>(codes, words, tiles);
     else if (kv == 12)
-        pack_kernel<12><<<blocks, 128, 0, stream>>>(codes, words, tiles);
+        cutlass_pack_kernel<12><<<blocks, 128, 0, stream>>>(codes, words, tiles);
     else
-        pack_kernel<14><<<blocks, 128, 0, stream>>>(codes, words, tiles);
+        cutlass_pack_kernel<14><<<blocks, 128, 0, stream>>>(codes, words, tiles);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

@@ -68,10 +68,10 @@ def test_nanbeige_real_generation_bridge_trims_positions_and_matches_cache_conti
     model = NanbeigeForCausalLM(tiny_config()).eval()
     ids = torch.tensor([[1, 3, 5, 7]])
     with torch.inference_mode():
-        cache = model(ids[:, :3], use_cache=True).past_key_values
+        cache = model(ids[:, :3], use_cache=True).cache
         prepared = model.prepare_inputs_for_generation(
             ids,
-            past_key_values=cache,
+            cache=cache,
             next_sequence_length=1,
             attention_mask=torch.ones_like(ids),
             position_ids=torch.arange(4).unsqueeze(0),

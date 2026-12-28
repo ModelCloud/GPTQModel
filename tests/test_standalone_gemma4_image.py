@@ -46,7 +46,7 @@ def test_gemma4_raw_image_processor_matches_reference(tmp_path, decision, budget
         torch.randint(256, (3, 5, 1091), dtype=torch.uint8, generator=torch.Generator().manual_seed(10)),
         Image.new("RGBA", (12, 23), (21, 51, 103, 181)),
     ]
-    processor = Gemma4ImageProcessor.from_checkpoint(tmp_path)
+    processor = Gemma4ImageProcessor.load(src=tmp_path)
     result = processor(_PROMPT, images=images, max_soft_tokens=budget, add_special_tokens=False)
     reference = Reference(**processor_config)(images, max_soft_tokens=budget, return_tensors="pt")
     for key in ("pixel_values", "image_position_ids"):

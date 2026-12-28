@@ -53,7 +53,6 @@ from .cache import (
     StaticCompressedLayer,
 )
 from .configuration import get_head_shapes
-from .decorators import deprecate_kwarg
 from .distributed_parallel import get_kv_heads_per_rank
 from .generation_candidate import (
     AssistantVocabTranslatorCache,
@@ -420,8 +419,10 @@ class GenerationMixin(ContinuousMixin):
             # Load custom generate function if `src` defines it (and override `generate`)
             if hasattr(self, "load_custom_generate") and trust_remote_code:
                 try:
+                    hub_options = download_kwargs.copy()
+                    hub_options["token"] = hub_options.pop("auth", None)
                     custom_generate = self.load_custom_generate(
-                        src, trust_remote_code=trust_remote_code, **download_kwargs
+                        src, trust_remote_code=trust_remote_code, **hub_options
                     )
                     self.generate = functools.partial(custom_generate, model=self)
                 except OSError:  # there is no custom generate function
@@ -504,7 +505,6 @@ class GenerationMixin(ContinuousMixin):
             **loading_kwargs,
         )
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def prepare_inputs_for_generation(
         self: "ModelBase",
         input_ids: torch.LongTensor,
@@ -2399,8 +2399,6 @@ class GenerationMixin(ContinuousMixin):
             generation_mode_kwargs = {k: kwargs.pop(k) for k in new_custom_keys if k in kwargs}
         return generation_mode_kwargs
 
-    @deprecate_kwarg("past_key_values", "6.0.0", new_name="cache")
-    @deprecate_kwarg("cache_params", "6.0.0", new_name="cache")
     @torch.no_grad()
     def generate(
         self: "ModelBase",
@@ -4394,4 +4392,3 @@ def _split_model_outputs(outputs, new_outputs, cur_len, added_len, is_decoder_at
                 new_tuple += (layer.narrow(dim, i, 1),)
         outputs += (new_tuple,)
     return outputs
-

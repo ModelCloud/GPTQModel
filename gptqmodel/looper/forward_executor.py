@@ -517,7 +517,7 @@ class ForwardExecutor:
                         additional_inputs["position_ids"] = move_nested_to_device(pos, device=exec_device)
 
                     for key, value in cached_layer_kwargs.items():
-                        if key in ["cache", "past_key_values", "past_key_value"]:
+                        if key == "cache":
                             continue
                         additional_inputs[key] = move_replay_kwarg_to_device(key, value, exec_device)
 

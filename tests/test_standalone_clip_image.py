@@ -32,7 +32,7 @@ def test_clip_pixels(tmp_path, options):
     native = NativeProcessor(**options)
     reference = CLIPImageProcessor(**options)
     (tmp_path / "preprocessor_config.json").write_text(json.dumps(reference.to_dict()))
-    process = ClipImagePreprocessor.from_checkpoint(tmp_path)
+    process = ClipImagePreprocessor.load(src=tmp_path)
     data = torch.randint(256, (2, 3, 13, 19), dtype=torch.uint8)
     rgba = Image.frombytes("RGBA", (9, 17), bytes((5, 97, 220, 127)) * (9 * 17))
     gray = Image.frombytes("L", (9, 17), bytes(range(153)))
@@ -48,12 +48,12 @@ def test_unsupported_image_inputs(tmp_path):
     sidecar = tmp_path / "preprocessor_config.json"
     sidecar.write_text('{"image_processor_type":"SiglipImageProcessor"}')
     with pytest.raises(ValueError, match="CLIP"):
-        ClipImagePreprocessor.from_checkpoint(tmp_path)
+        ClipImagePreprocessor.load(src=tmp_path)
     sidecar.write_text('{"image_processor_type":"CLIPImageProcessor","do_pad":true}')
     with pytest.raises(ValueError, match="unpadded"):
-        ClipImagePreprocessor.from_checkpoint(tmp_path)
+        ClipImagePreprocessor.load(src=tmp_path)
     sidecar.write_text('{"image_processor_type":"CLIPImageProcessor"}')
-    process = ClipImagePreprocessor.from_checkpoint(tmp_path)
+    process = ClipImagePreprocessor.load(src=tmp_path)
     with pytest.raises(ValueError, match="uint8"):
         process(torch.ones(3, 8, 8))
     with pytest.raises(ValueError, match="at least one"):
@@ -88,7 +88,7 @@ def _blocked_prompt(root):
     sys.meta_path.insert(0, BlockVision())
     from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
     raw = load_file(root / "raw.safetensors")
-    prompt = LlavaPromptProcessor.from_checkpoint(root / "source")((root / "prompt.txt").read_text(), raw["rgb"])
+    prompt = LlavaPromptProcessor.load(src=root / "source")((root / "prompt.txt").read_text(), raw["rgb"])
     save_file(prompt, root / "prompt.safetensors")
 
 
@@ -122,7 +122,7 @@ def test_raw_image_checkpoint_generation(tmp_path, device):
     _check_in_worker("standalone", tmp_path, device)
     from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
 
-    packed = LlavaPromptProcessor.from_checkpoint(tmp_path / "packed")(rendered, raw)
+    packed = LlavaPromptProcessor.load(src=tmp_path / "packed")(rendered, raw)
     for key in values:
         torch.testing.assert_close(packed[key], values[key], atol=0, rtol=0)
     save_file(
@@ -158,7 +158,7 @@ def test_rendered_llava_prompt(tmp_path, strategy):
     tok.save(str(tokenizer_file))
     reference = LlavaProcessor.from_pretrained(directory)
     native = NativeProcessor.load(directory)
-    prepare = LlavaPromptProcessor.from_checkpoint(directory)
+    prepare = LlavaPromptProcessor.load(src=directory)
     images = torch.randint(256, (2, 3, 18, 13), dtype=torch.uint8)
     for text, media in [("read image", None), ("USER: café <image><image> image. ASSISTANT:", images)]:
         for add in (True, False):
@@ -176,7 +176,7 @@ def test_rendered_llava_prompt(tmp_path, strategy):
     metadata = directory / "tokenizer_config.json"
     metadata.write_text(json.dumps({**json.loads(metadata.read_text()), "tokenizer_class": "CustomTokenizer"}))
     with pytest.raises(ValueError, match="generic serialized"):
-        LlavaPromptProcessor.from_checkpoint(directory)
+        LlavaPromptProcessor.load(src=directory)
 
 
 @pytest.mark.skipif(not os.environ.get("LLAVA_15_ASSETS"), reason="requires local released LLaVA 1.5 processor assets")
@@ -190,7 +190,7 @@ def test_released_llava_15_prompt(tmp_path):
     reference = LlavaProcessor.from_pretrained(directory, local_files_only=True)
     native_tokenizer = Tokenicer.load(directory)
     auto_tokenizer = AutoTokenizer.from_pretrained(directory, local_files_only=True)
-    prepare = LlavaPromptProcessor.from_checkpoint(directory)
+    prepare = LlavaPromptProcessor.load(src=directory)
     images = torch.arange(3 * 53 * 47, dtype=torch.int32).reshape(3, 53, 47).to(torch.uint8)
     conversation = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "What is this?"}]}]
     rendered = reference.apply_chat_template(conversation, tokenize=False, add_generation_prompt=True)

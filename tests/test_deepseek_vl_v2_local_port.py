@@ -97,7 +97,8 @@ def tokenizer_fixture(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     tokens = [
         "<pad>",
@@ -115,7 +116,7 @@ def tokenizer_fixture(path):
     ]
     backend = Tokenizer(WordLevel(dict(zip(tokens, range(len(tokens)))), unk_token="<unk>"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=backend,
         pad_token="<pad>",
         bos_token="<bos>",
@@ -123,7 +124,7 @@ def tokenizer_fixture(path):
         unk_token="<unk>",
         additional_special_tokens=["<image>", "<|User|>", "<|Assistant|>"],
     )
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
     return tokenizer
 
 
@@ -143,9 +144,9 @@ def test_cache_generation_and_safetensors_roundtrip(tmp_path, mla, q_lora, metho
     with torch.no_grad():
         full = model(ids, attention_mask=mask, use_cache=False).logits
         prefix = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-        assert prefix.past_key_values.get_seq_length() == 3
-        continuation = model(ids[:, 3:], attention_mask=mask, past_key_values=prefix.past_key_values)
-        assert continuation.past_key_values.get_seq_length() == 5
+        assert prefix.cache.get_seq_length() == 3
+        continuation = model(ids[:, 3:], attention_mask=mask, cache=prefix.cache)
+        assert continuation.cache.get_seq_length() == 5
         tolerance = 2e-3 if dtype != torch.float32 else 2e-6
         torch.testing.assert_close(continuation.logits, full[:, 3:], atol=tolerance, rtol=tolerance)
         assert torch.equal(
@@ -171,7 +172,7 @@ def test_poisoned_checkpoint_cannot_replace_packaged_components(tmp_path, monkey
 
     from gptqmodel import GPTQModel
     from gptqmodel.models.auto import check_and_get_model_definition
-    from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+    from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
     model = DeepseekVLV2ForCausalLM(tiny_config()).eval()
     model.save(tmp_path)
@@ -281,7 +282,7 @@ def test_failed_media_and_mask_input_can_retry_without_model_mutation(mla):
     with torch.no_grad():
         fresh = model(ids, use_cache=False).logits
         embeds, cache = model.incremental_prefilling(input_ids=ids, chunk_size=2)
-        continued = model(inputs_embeds=embeds[:, -1:], past_key_values=cache)
+        continued = model(inputs_embeds=embeds[:, -1:], cache=cache)
         torch.testing.assert_close(continued.logits, fresh[:, -1:], atol=1e-6, rtol=1e-6)
     for key, value in model.state_dict().items():
         assert torch.equal(value, before[key])

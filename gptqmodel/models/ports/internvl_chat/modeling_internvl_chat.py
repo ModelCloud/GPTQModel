@@ -13,7 +13,7 @@ from ..native.phi3.modeling_phi3 import Phi3ForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
-from ..runtime import GenerationMixin, deprecate_kwarg
+from ..runtime import GenerationMixin
 from .configuration_internvl_chat import InternVLChatConfig
 from .conversation import get_conv_template
 from .modeling_intern_vit import InternVisionModel
@@ -95,7 +95,6 @@ class InternVLChatModel(TypedModelBase, GenerationMixin):
         embeddings[selected] = features.to(device=embeddings.device, dtype=embeddings.dtype)
         return embeddings
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, pixel_values=None, input_ids=None, attention_mask=None, position_ids=None,
                 image_flags=None, cache=None, labels=None, use_cache=None,
                 inputs_embeds=None, **kwargs):
@@ -106,7 +105,7 @@ class InternVLChatModel(TypedModelBase, GenerationMixin):
                 raise ValueError("input_ids or inputs_embeds is required")
             inputs_embeds = self._image_embeddings(input_ids, pixel_values, image_flags)
         return self.language_model(inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-                                   position_ids=position_ids, past_key_values=cache, labels=labels,
+                                   position_ids=position_ids, cache=cache, labels=labels,
                                    use_cache=use_cache, **kwargs)
 
     def pixel_shuffle(self, x, scale_factor=0.5):

@@ -133,19 +133,24 @@
  class Glm5NextImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/glm5_next/processing_glm5_next.py
 +++ b/glm5_next/processing_glm5_next.py
-@@ -17,8 +17,10 @@
+@@ -17,9 +17,7 @@
  
  import numpy as np
  
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
-+from ...runtime import auto_docstring
-+from ...runtime import logging
- from ...runtime import deprecate_attr
+-from transformers.utils.deprecation import deprecate_attr
++from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, logging
  
  
+ logger = logging.get_logger(__name__)
+@@ -198,6 +196,4 @@
+         return f"<|begin_of_image|>{self.image_token * num_image_tokens}<|end_of_image|>{timestamp_sec:.1f} seconds"
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Glm5NextProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Glm5NextProcessor"]
 --- a/glm5_next/video_processing_glm5_next.py
 +++ b/glm5_next/video_processing_glm5_next.py
 @@ -22,16 +22,14 @@

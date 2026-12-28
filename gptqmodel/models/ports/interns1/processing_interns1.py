@@ -93,9 +93,9 @@ class InternS1Processor(ProcessorMixin):
             config = InternS1Config.load(src, **kwargs)
         tokenizer = kwargs.pop("tokenizer", None)
         if tokenizer is None:
-            from ....utils.hf import load_hf_tokenizer
+            from ....utils.loading import load_tokenizer
 
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 str(src),
                 model_config=config,
                 trust_remote_code=False,

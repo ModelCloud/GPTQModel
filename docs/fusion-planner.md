@@ -119,6 +119,10 @@ unfamiliar wrappers, instance forward overrides, unavailable source, and
 unsupported call shapes reject the group. Conditional projection calls and
 reassigned or in-place-mutated input arguments also reject the group.
 
+Native `lpcd_gqa` declarations attach layout metadata directly to the attention
+forward. Fusion preserves that layout and passes `cache` to the rewritten
+forward so each attention layer updates the same decoding state.
+
 `_parent_template` recognizes the runtime wrappers from Transformers
 `use_kernelized_func` and `deprecate_kwarg` and checks that they dispatch to
 the advertised underlying function. `_FusionGroup.install` keeps their

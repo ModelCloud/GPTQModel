@@ -11,6 +11,17 @@ Start with the layer as inference sees it. State tensor orientation, input and o
 - Write paired inputs with a known invariant. Hold live channels fixed while adding dead channels or changing their weights. Keep exact zero, tiny live values and an entirely unobserved module distinct. For a scale-invariant objective, multiply X by an exact power of two and compare decoded outputs on the original X. Include concentrated channel energy, correlated/rank-deficient inputs and a healthy dense control. Use H's diagonal for energy shares. RMS is appropriate when the decision actually calls for amplitude.
 - Check units of every floor, dead-channel replacement and damping term. Compare live-channel normalization and effective damping before and after the perturbation. Derive bounds from the method's format and objective. Examine actual serialized scales for zero, subnormals and overflow, and exercise replay and reload when a representation changes.
 - Compute an independent direct projection in FP64, widening operands before arithmetic. Compare the proxy on the *same* tokens first, then measure generalization on held-out tokens. Decode packed values or run the actual inference path and isolate any final cast. Run a near-nullspace example and total signal loss on a tiny nonzero reference. An undefined or cancellation-dominated ratio needs an explicit status or a separately labeled fallback.
+- For a damped correction about existing weights, solve for the update before
+  adding it to the source. Forming the full right-hand side and applying the
+  inverse can amplify roundoff in the source term. Give the source energy in
+  a nearly null direction and compare the continuous result with an FP64
+  direct solve, both with zero drift and a small nonzero drift. Check that a
+  spectral damping estimate scales with the Gram matrix across exact powers
+  of two, including where squaring an unnormalized iterate would overflow or
+  underflow.
+  For deterministic power iteration, test a rank-one Gram matrix whose range
+  is orthogonal to the seed. Check its estimate against the squared norm of
+  the calibration row and keep a zero matrix as the control.
 - For shared calibration, run sibling projections in both orders against fresh controls with matched random state. Vary one of scales, permutation, damping, or fallback at a time. Confirm same-policy reuse and changed-policy recomputation. Check the factor, actual decoded outputs and diagnostic metadata. Where concurrency exists, exercise cold private workers and shared captures separately.
 - Enumerate methods from the current public registry, then trace optional solvers, weight-only paths and platform-specific implementations. For a weight-only codec, check dead/outlier blocks, stored scales and decoded forward error. For an activation-aware method include the capture and solver. Identify native hardware exercised and distinguish code inspection, controlled interventions and measured regressions.
 

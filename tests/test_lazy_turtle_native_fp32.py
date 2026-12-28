@@ -37,9 +37,9 @@ def test_lazy_root_native_policy_exact_values_and_packed_storage_control(tmp_pat
     shell = PolicyModel().to(dtype=dtype)
     shell.block.to_empty(device="meta")
     packed = {name: tensor.clone() for name, tensor in shell.state_dict().items() if name.startswith(("packed.", "exl3."))}
-    kwargs = {"hf_conversion_map_reversed": {key: prefix + key for key in values}} if prefix else {}
+    kwargs = {"checkpoint_map": {key: prefix + key for key in values}} if prefix else {}
     turtle = CheckpointSource(session=CheckpointSession(str(tmp_path)), config=SimpleNamespace(),
-                        model_init_kwargs={"dtype": dtype}, target_model=shell, **kwargs)
+                        dtype=dtype, target_model=shell, **kwargs)
     for _ in range(2):
         materialize(turtle, shell, mode)
         for name, value in values.items():
@@ -60,7 +60,7 @@ def test_lazy_native_policy_missing_shard_repaired_retry_and_save(tmp_path, dtyp
     shell = PolicyModel().to(dtype=dtype)
     shell.block.to_empty(device="meta")
     turtle = CheckpointSource(session=CheckpointSession(str(tmp_path)), config=SimpleNamespace(),
-                        model_init_kwargs={"dtype": dtype}, target_model=shell)
+                        dtype=dtype, target_model=shell)
     shard = tmp_path / "model-0.safetensors"
     saved = shard.read_bytes()
     shard.unlink()
@@ -83,7 +83,7 @@ def test_late_target_model_and_auto_dtype_use_native_policy_not_checkpoint_dtype
     _, values = write_checkpoint(tmp_path)
     shell = PolicyModel().half()
     shell.block.to_empty(device="meta")
-    turtle = CheckpointSource(session=CheckpointSession(str(tmp_path)), config=SimpleNamespace(), model_init_kwargs={"dtype": "auto"})
+    turtle = CheckpointSource(session=CheckpointSession(str(tmp_path)), config=SimpleNamespace(), dtype="auto")
     materialize(turtle, shell, "recursive")
     for name, value in values.items():
         if name.startswith("block."):
@@ -97,7 +97,7 @@ def test_real_storage_slots_and_invalid_policy_repaired_retry(tmp_path, dtype):
     shell = PolicyModel().to(dtype=dtype)
     shell._keep_in_fp32_modules_strict = ["["]
     turtle = CheckpointSource(session=CheckpointSession(str(tmp_path)), config=SimpleNamespace(),
-                        model_init_kwargs={"torch_dtype": dtype})
+                        dtype=dtype)
     with pytest.raises(ValueError, match="invalid native FP32"):
         materialize(turtle, shell, "recursive")
     shell._keep_in_fp32_modules_strict = PolicyModel._keep_in_fp32_modules_strict

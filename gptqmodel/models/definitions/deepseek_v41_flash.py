@@ -8,11 +8,11 @@ import torch
 from ...quantization.config import METHOD, QuantizeConfig
 from ...reshard import ShardConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
-from ...utils.hf import (
+from ...utils.loading import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     get_config_selection_kwargs,
-    load_hf_tokenizer,
-    normalize_torch_dtype_kwarg,
+    load_tokenizer,
+    normalize_dtype,
 )
 from ...utils.model import MODALITY
 from ..base import BaseQModel
@@ -84,9 +84,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         _reject_accelerate_placement_kwargs("DeepSeekV41FlashQModel._load_quantized", kwargs)
         device = resolve_accel_device(device)
         checkpoint_selection = kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
-        if adapter is not None or any(kwargs.pop(name, None) for name in (
-            "allow_remote_adapter", "adapter_revision", "adapter_sha256",
-        )):
+        if adapter is not None:
             raise ValueError("DeepSeek V4.1 Flash does not support adapters")
         if fuse:
             require_fusable_config(cls, "deepseek_v41")
@@ -106,8 +104,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         src = fspath(src)
         tokenizer_trust = kwargs.pop("tokenizer_trust_remote_code", trust_remote_code)
         kwargs.pop("code_revision", None)
-        normalize_torch_dtype_kwarg(kwargs, api_name="DeepSeekV41FlashQModel._load_quantized")
-        dtype = kwargs.pop("dtype", "auto")
+        dtype = normalize_dtype(kwargs.pop("dtype", "auto"))
         # A caller-supplied tokenizer replaces the checkpoint's own (#6361).
         # It must be popped before the strict-argument check below, which
         # rejects every load kwarg this definition does not consume.
@@ -128,11 +125,11 @@ class DeepSeekV41FlashQModel(BaseQModel):
         )
         if explicit_tokenizer is not None:
             # Same validation and pad-token repair as a checkpoint tokenizer.
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 explicit_tokenizer, model_config=model.config, trust_remote_code=tokenizer_trust,
             )
         else:
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 src, model_config=model.config, trust_remote_code=tokenizer_trust, **selection,
             )
         model.initialize_engram(tokenizer)

@@ -1,0 +1,13 @@
+SEW CTC
+Independent implementation using the published architecture, released tensor
+inventory, and observed behavior. Reuses GPT-QModel acoustic encoder
+components and Tokenicer's character CTC tokenizer provider.
+
+Architecture
+https://arxiv.org/abs/2109.06870
+
+Published checkpoint
+https://huggingface.co/asapp/sew-tiny-100k-ft-ls100h/tree/282405e252aa2b62852aaee7c3f62b2ada94a36f
+
+Behavioral reference
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/sew

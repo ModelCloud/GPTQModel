@@ -217,7 +217,6 @@ _CLIP_MISSING_FEATURE = (
     "until that processor fix lands"
 )
 DATA_DEPENDENT_KEEPS: dict[str, str] = {
-    "dbrx_converted": _MHA_OUT,
     "deepseek_v3": _CLIP_MISSING_FEATURE,
     "deepseek_vl_v2": _MLA_LATENT,
     "kimi_k2": _CLIP_MISSING_FEATURE,

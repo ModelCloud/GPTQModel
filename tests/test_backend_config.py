@@ -88,7 +88,7 @@ def test_enum_and_string_compatibility(selector):
     (configs.SwordfishConfig, {"dense_m": -1}),
     (configs.GGUFCPPConfig, {"threads": False}),
     (configs.ParoTritonConfig, {"decode_max_rows": 0}),
-    (RuntimeConfig, {"max_packers": 0}),
+    (RuntimeConfig, {"cpu_pack_workers": -1}),
 ])
 def test_invalid_options_fail_at_construction(config_cls, options):
     with pytest.raises((TypeError, ValueError)):
@@ -97,9 +97,9 @@ def test_invalid_options_fail_at_construction(config_cls, options):
 
 def test_shared_runtime_and_backend_options_are_composed_without_global_mutation():
     previous = get_kernel_config()
-    _, policy = resolve_backend_config(MarlinConfig(fp32=False), runtime=RuntimeConfig(max_packers=2))
+    _, policy = resolve_backend_config(MarlinConfig(fp32=False), runtime=RuntimeConfig(cpu_pack_workers=2))
     assert policy.marlin_fp32 is False
-    assert policy.max_packers == 2
+    assert policy.cpu_pack_workers == 2
     assert get_kernel_config() is previous
 
 
@@ -116,8 +116,8 @@ def test_legacy_policy_and_shared_runtime_reject_ambiguity():
 
 
 def test_shared_runtime_is_not_checkpoint_metadata():
-    qcfg = QuantizeConfig(runtime=RuntimeConfig(max_packers=2))
-    assert resolve_kernel_config(qcfg).max_packers == 2
+    qcfg = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2))
+    assert resolve_kernel_config(qcfg).cpu_pack_workers == 2
     payload = qcfg.to_dict()
     assert "runtime" not in payload
     assert "runtime" not in payload.get("meta", {})
@@ -125,12 +125,12 @@ def test_shared_runtime_is_not_checkpoint_metadata():
 
 
 def test_quantization_retains_and_can_replace_a_typed_load_choice():
-    qcfg = QuantizeConfig(runtime=RuntimeConfig(max_packers=2))
+    qcfg = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2))
     resolve_quantize_backend(MarlinConfig(fp32=False), qcfg)
     selected, policy = resolve_quantize_backend("auto", qcfg, inherit=True)
     assert selected is BACKEND.MARLIN
     assert policy.marlin_fp32 is False
-    assert policy.max_packers == 2
+    assert policy.cpu_pack_workers == 2
     selected, policy = resolve_quantize_backend(TorchConfig(streaming=True), qcfg, inherit=True)
     assert selected is BACKEND.GPTQ_TORCH
     assert policy.torch_streaming is True
@@ -319,7 +319,11 @@ _DEFAULT_PACK_BACKEND_CASES = [
     (lambda d: qconfig.GPTQConfig(device=d), "cuda:0", False, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.GPTQConfig(gptaq={}, device=d), DEVICE.ROCM, True, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.ADMMQConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.QuantEaseConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.VQRoundConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.RTNConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.ReCastConfig(device=d), "cpu", False, False, BACKEND.RECAST_TORCH),
+    (lambda d: qconfig.ReCastConfig(device=d), "cuda:0", False, False, BACKEND.RECAST_TORCH),
 ]
 
 
@@ -420,7 +424,7 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, sour
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: not source)
     kwargs = {"backend": MarlinConfig(fp32=False)}
     if source:
-        kwargs["quant"] = QuantizeConfig(runtime=RuntimeConfig(max_packers=2))
+        kwargs["quant"] = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2))
     assert GPTQModel.load(str(tmp_path), **kwargs) is result
     if source:
         # The model definition re-resolves the caller's own arguments against
@@ -431,7 +435,7 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, sour
         assert qcfg.kernel is None
         assert qcfg._backend_config == kwargs["backend"]
         policy = resolve_kernel_config(qcfg)
-        assert policy.max_packers == 2
+        assert policy.cpu_pack_workers == 2
     else:
         assert captured["backend"] is BACKEND.MARLIN
         policy = captured["kernel"]

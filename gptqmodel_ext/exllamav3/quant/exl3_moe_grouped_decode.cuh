@@ -8,7 +8,8 @@
 //       h[p] = bf16( silu(min(bf16(g), L)) * clamp(bf16(u), +-L) * wt[p] ),
 //       g = x[t] @ W_gate[e], u = x[t] @ W_up[e]   (t = p / topk, e = eid[p])
 //   stage 2 (down, routed combine epilogue):
-//       ypair[p] = bf16( h[p] @ W_down[e] ),  y[t] = sum_{j < topk} ypair[t * topk + j]  (fp32, j order)
+//       ypair[p] = bf16( h[p] @ W_down[e] ) stored as BF16, y[t] = sum_{j < topk} ypair[t * topk + j]
+//       (fp32, j order)
 //
 // Every projection is GPTQModel's per-expert EXL3 tensor set (trellis [in/16, out/16, 16K] int16,
 // suh [in], svh [out] fp16), addressed through int64 pointer tables built once at load time.
@@ -66,7 +67,8 @@ struct DecodeArgs
     float ps13;                 // power-of-two prescale of the rotated gate/up input
     float ps2;                  // power-of-two prescale of the rotated down input
     __nv_bfloat16* h;           // [n_pairs, I]
-    float* ypair;               // [n_pairs, H]
+    float* ypair;               // [n_pairs, H], probe only (unrounded fp32)
+    __nv_bfloat16* ypair16;     // [n_pairs, H], rounded down rows (half the VRAM of fp32)
     float* y;                   // [tokens, H]
     float* part;                // stream-K partials
     int* tickets;               // [units], zero, self-resetting
@@ -455,9 +457,7 @@ __device__ __forceinline__ void segment(const DecodeArgs& a, Shared& S, int L, i
             const int m = i >> 5, l = i & 31;
             float v[4];
             load4(z + m * 128 + 4 * l, v);
-            #pragma unroll
-            for (int j = 0; j < 4; ++j) v[j] = round_bf16(v[j]);
-            store4(a.ypair + (long long)S.pair[m] * a.H + jb * 128 + 4 * l, v);
+            store4_bf16(a.ypair16 + (long long)S.pair[m] * a.H + jb * 128 + 4 * l, v);
         }
         // the last unit of this 128-column block sums each token's pair rows in slot order
         __threadfence();
@@ -478,8 +478,9 @@ __device__ __forceinline__ void segment(const DecodeArgs& a, Shared& S, int L, i
             float4 s = make_float4(0.f, 0.f, 0.f, 0.f);
             for (int k = 0; k < a.topk; ++k)
             {
-                const float4 v = __ldcg(reinterpret_cast<const float4*>(a.ypair + (long long)(t * a.topk + k) * a.H + jb * 128) + l);
-                s.x += v.x; s.y += v.y; s.z += v.z; s.w += v.w;
+                float v[4];
+                load4_bf16_cg(a.ypair16 + (long long)(t * a.topk + k) * a.H + jb * 128 + 4 * l, v);
+                s.x += v[0]; s.y += v[1]; s.z += v[2]; s.w += v[3];
             }
             reinterpret_cast<float4*>(a.y + (long long)t * a.H + jb * 128)[l] = s;
         }
@@ -514,7 +515,7 @@ __device__ __forceinline__ void list_leaders(const DecodeArgs& a, Shared& S)
 }
 
 template <int K, int CB, bool EXACT, int STG>
-__global__ void __launch_bounds__(EXL3G_THREADS, 4) decode_kernel(const DecodeArgs a)
+__global__ void __launch_bounds__(EXL3G_THREADS, 4) cutlass_decode_kernel(const DecodeArgs a)
 {
     using G = Geo<STG>;
     __shared__ Shared S;

@@ -11,7 +11,7 @@ from gptqmodel.models.ports.fuyu import FuyuConfig, tokenization_fuyu
 from gptqmodel.models.ports.native.phi3.configuration_phi3 import Phi3Config
 from gptqmodel.models.ports.persimmon import PersimmonConfig
 from gptqmodel.models.ports.runtime import TokenizersBackend as RustTokenizer
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization import owned_byte_fallback, owned_serialized, saved_graph_encode
 
 
@@ -105,7 +105,7 @@ def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_p
     baseline = RustTokenizer.load(tmp_path)
     calls = []
     _test_builders(monkeypatch, calls)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
     options = {
         "padding": True,
@@ -151,7 +151,7 @@ def test_owned_byte_fallback_shares_table_and_preserves_tokenizer_contract(tmp_p
     backend.decoder = decoders.Fuse()
     assert tokenizer.decode(long_ids) == backend.decode(long_ids, skip_special_tokens=False)
 
-    edited = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    edited = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert edited.decode(long_ids) == baseline.decode(long_ids)
     assert edited._owned_decode is not None
     assert edited.add_tokens(["<new-fuyu-token>"], special_tokens=True) == 1
@@ -169,13 +169,13 @@ def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, m
     baseline = RustTokenizer.load(tmp_path)
     calls = []
     _test_builders(monkeypatch, calls)
-    explicit = load_hf_tokenizer(
+    explicit = load_tokenizer(
         tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(tmp_path / "tokenizer.json"),
     )
     assert type(explicit) is RustTokenizer
     ids = baseline.encode("ab", add_special_tokens=False)
     assert explicit.decode(ids) == baseline.decode(ids)
-    slow = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True, use_fast=False)
+    slow = load_tokenizer(tmp_path, model_config=config, local_files_only=True, use_fast=False)
     assert type(slow) is RustTokenizer
     assert slow.decode(ids) == baseline.decode(ids)
     monkeypatch.setattr(owned_byte_fallback, "owned_byte_fallback_decode", lambda _backend: None)
@@ -185,7 +185,7 @@ def test_explicit_and_unavailable_native_paths_preserve_the_provider(tmp_path, m
         monkeypatch.setattr(tokenization_fuyu, "saved_graph_supported", lambda: False)
     if config_cls is PersimmonConfig:
         monkeypatch.setattr(owned_serialized, "saved_graph_supported", lambda: False)
-    fallback = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    fallback = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert type(fallback) is RustTokenizer
     assert fallback.decode(ids) == baseline.decode(ids)
     assert calls == []
@@ -197,7 +197,7 @@ def test_fuyu_keeps_the_owned_class_for_saved_graph_without_native_decode(tmp_pa
     monkeypatch.setattr(owned_byte_fallback, "owned_byte_fallback_decode", lambda _backend: None)
     monkeypatch.setattr(tokenization_fuyu, "saved_graph_supported", lambda: True)
 
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
     assert type(tokenizer) is tokenization_fuyu.TokenizersBackend
     assert tokenizer._owned_decode is None
@@ -212,7 +212,7 @@ def test_persimmon_uses_the_saved_graph_encoder_without_native_decode(tmp_path, 
     monkeypatch.setattr(owned_serialized, "saved_graph_supported", lambda: True)
     monkeypatch.setattr(saved_graph_encode, "_BUILD_AFTER_ROW_SECONDS", 0.0)
 
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
     assert type(tokenizer) is owned_serialized.TokenizersBackend
     assert tokenizer._owned_decode is None
@@ -229,7 +229,7 @@ def test_fuyu_tokenizer_uses_owned_provider_for_declared_gpt2_provider(tmp_path,
     monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: None)
     monkeypatch.setattr(gpt_bytelevel, "saved_graph_supported", lambda: True)
     path = _write_qwen_bpe(tmp_path / "ckpt", "fuyu", "GPT2Tokenizer")
-    tokenizer = FuyuTokenizer.load(path)
+    tokenizer = FuyuTokenizer.load(path, auth="fixture-credential")
     assert type(tokenizer) is gpt_bytelevel.GPT2Tokenizer
 
 
@@ -239,7 +239,7 @@ def test_large_bpe_byte_fallback_keeps_the_existing_provider(tmp_path, monkeypat
     _test_builders(monkeypatch, calls)
     monkeypatch.setattr(owned_byte_fallback, "_MAX_AMORTIZED_BPE_VOCAB_SIZE", 1)
 
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
 
     assert type(tokenizer) is RustTokenizer
     assert calls == []
@@ -251,7 +251,7 @@ def test_large_bpe_byte_fallback_waits_for_decode_volume(tmp_path, monkeypatch):
     calls = []
     _test_builders(monkeypatch, calls)
     monkeypatch.setattr(owned_byte_fallback, "_MAX_BPE_VOCAB_SIZE", 128)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     row = [1, 2] * 64
 
     for _ in range(5):
@@ -274,8 +274,8 @@ def test_ernie_byte_fallback_attaches_after_media_token_normalization(tmp_path, 
     config = ErnieVLConfig()
     calls = []
     _test_builders(monkeypatch, calls)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
-    explicit = load_hf_tokenizer(
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    explicit = load_tokenizer(
         tmp_path, model_config=config, local_files_only=True, tokenizer_file=str(tmp_path / "tokenizer.json"),
     )
     assert type(explicit) is RustTokenizer
@@ -298,7 +298,7 @@ def test_owned_byte_fallback_filters_every_id_for_a_special_spelling(tmp_path, m
     reference = RustTokenizer.load(tmp_path)
     calls = []
     _test_builders(monkeypatch, calls)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, local_files_only=True)
     row = [1, 2, 6] * 64
     assert reference.decode(row, skip_special_tokens=True) == " ".join(["a"] * 64)
     assert tokenizer.decode(row, skip_special_tokens=True) == reference.decode(row, skip_special_tokens=True)
