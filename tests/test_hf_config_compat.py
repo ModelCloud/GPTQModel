@@ -6,18 +6,18 @@ import torch
 
 from gptqmodel.utils import hf as hf_utils
 from gptqmodel.utils.hf import (
-    INTERNAL_HF_GGUF_FILE_KWARG,
-    get_hf_config_dtype,
-    get_hf_gguf_load_kwargs,
+    INTERNAL_GGUF_FILE_KWARG,
+    get_config_dtype,
+    get_gguf_load_kwargs,
     is_package_native_config_type,
+    normalize_dtype,
     normalize_gguf_src,
-    normalize_torch_dtype_kwarg,
     resolve_trust_remote_code,
 )
 from tests.log_capture import capture_log
 
 
-def test_get_hf_config_dtype_avoids_modern_deprecated_alias():
+def test_get_config_dtype_avoids_modern_deprecated_alias():
     class ModernConfig:
         dtype = None
 
@@ -25,44 +25,41 @@ def test_get_hf_config_dtype_avoids_modern_deprecated_alias():
         def torch_dtype(self):
             raise AssertionError("deprecated torch_dtype alias should not be read")
 
-    assert get_hf_config_dtype(ModernConfig()) is None
+    assert get_config_dtype(ModernConfig()) is None
 
 
-def test_get_hf_config_dtype_preserves_stored_legacy_value():
+def test_get_config_dtype_preserves_stored_legacy_value():
     config = SimpleNamespace(dtype=None, torch_dtype="float16")
 
-    assert get_hf_config_dtype(config) is torch.float16
+    assert get_config_dtype(config) is torch.float16
 
 
-def test_get_hf_config_dtype_accepts_the_torch_prefixed_string():
+def test_get_config_dtype_accepts_the_torch_prefixed_string():
     config = SimpleNamespace(dtype="torch.bfloat16")
 
-    assert get_hf_config_dtype(config) is torch.bfloat16
+    assert get_config_dtype(config) is torch.bfloat16
 
 
-def test_get_hf_config_dtype_rejects_a_non_dtype_torch_attribute():
+def test_get_config_dtype_rejects_a_non_dtype_torch_attribute():
     config = SimpleNamespace(dtype="torch.pi")
 
     with pytest.raises(ValueError, match="Invalid dtype string"):
-        get_hf_config_dtype(config)
+        get_config_dtype(config)
 
 
 @pytest.mark.parametrize("value", ["bfloat16", "torch.bfloat16"])
-def test_normalize_torch_dtype_kwarg_resolves_dtype_strings(value):
-    kwargs = {"dtype": value}
-
-    resolved = normalize_torch_dtype_kwarg(kwargs, api_name="test")
-
-    assert resolved is torch.bfloat16
-    assert kwargs == {"dtype": torch.bfloat16}
+def test_normalize_dtype_resolves_dtype_strings(value):
+    assert normalize_dtype(value) is torch.bfloat16
 
 
-def test_normalize_torch_dtype_kwarg_rejects_invalid_dtype_string():
+@pytest.mark.parametrize("value", [None, torch.float16, "auto"])
+def test_normalize_dtype_preserves_loader_choices(value):
+    assert normalize_dtype(value) == value
+
+
+def test_normalize_dtype_rejects_invalid_dtype_string():
     with pytest.raises(ValueError, match="Invalid dtype"):
-        normalize_torch_dtype_kwarg(
-            {"dtype": "not-a-torch-dtype"},
-            api_name="test",
-        )
+        normalize_dtype("not-a-torch-dtype")
 
 
 def test_normalize_gguf_src_rejects_public_kwarg():
@@ -80,8 +77,8 @@ def test_normalize_gguf_src_normalizes_local_file(tmp_path):
     model_root = normalize_gguf_src(str(gguf_path), kwargs, api_name="test")
 
     assert model_root == str(tmp_path)
-    assert kwargs[INTERNAL_HF_GGUF_FILE_KWARG] == "bonsai.gguf"
-    assert get_hf_gguf_load_kwargs(kwargs) == {"gguf_file": "bonsai.gguf"}
+    assert kwargs[INTERNAL_GGUF_FILE_KWARG] == "bonsai.gguf"
+    assert get_gguf_load_kwargs(kwargs) == {"gguf_file": "bonsai.gguf"}
 
 
 def test_is_package_native_config_type_checks_registry_membership():

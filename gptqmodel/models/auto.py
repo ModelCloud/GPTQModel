@@ -70,10 +70,10 @@ from ..utils.hf import (  # noqa: E402
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     CheckpointSelection,
     get_config_selection_kwargs,
-    get_hf_gguf_load_kwargs,
+    get_gguf_load_kwargs,
     load_model_config,
     normalize_gguf_src,
-    normalize_torch_dtype_kwarg,
+    normalize_dtype,
     resolve_trust_remote_code,
 )
 from ..utils.hub import list_repo_files  # noqa: E402
@@ -1022,7 +1022,7 @@ def _get_config_load_kwargs(kwargs: dict) -> dict:
     """
 
     config_kwargs = get_config_selection_kwargs(kwargs)
-    config_kwargs.update(get_hf_gguf_load_kwargs(kwargs))
+    config_kwargs.update(get_gguf_load_kwargs(kwargs))
     return config_kwargs
 
 
@@ -1548,7 +1548,8 @@ class GPTQModel:
         if tokenizer is not None:
             kwargs["tokenizer"] = tokenizer
 
-        normalize_torch_dtype_kwarg(kwargs, api_name="GPTQModel.load")
+        if "dtype" in kwargs:
+            kwargs["dtype"] = normalize_dtype(kwargs["dtype"])
         if quantize_config is None:
             from .. import resize_device_thread_pool
 

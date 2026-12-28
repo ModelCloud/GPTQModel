@@ -96,7 +96,7 @@ from .backend import BACKEND, normalize_backend
 from .checkpoint_paths import assert_auxiliary_copy_allowed
 from .ctx import ctx
 from .device import get_device
-from .hf import get_hf_config_dtype, resolve_checkpoint_subfolder
+from .hf import get_config_dtype, resolve_checkpoint_subfolder
 from .host import to_cpu, to_cpu_pinned_staged
 from .hub import cached_file, hf_hub_download, model_info
 from .importer import is_offload_placement, select_quant_linear, validate_quant_linear
@@ -3728,7 +3728,7 @@ def auto_dtype(config: ConfigBase, device: DEVICE) -> torch.dtype:
         log.info("Loader: Auto dtype (CPU + Torch Fused): `torch.bfloat16`")
         return torch.bfloat16
 
-    dtype = get_hf_config_dtype(config)
+    dtype = get_config_dtype(config)
     if dtype and not isinstance(dtype, torch.dtype):
         raise ValueError(f"dtype in config must be a torch.dtype, but got {dtype}")
 

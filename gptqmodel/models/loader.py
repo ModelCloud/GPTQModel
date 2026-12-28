@@ -92,21 +92,21 @@ from ..utils.backend_config import Backend, RuntimeConfig, resolve_backend_confi
 from ..utils.exllamav3 import replace_exllamav3_placeholders
 from ..utils.hf import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
-    INTERNAL_HF_GGUF_FILE_KWARG,
+    INTERNAL_GGUF_FILE_KWARG,
     CheckpointSelection,
     align_generation_config_pad_token,
     assert_loaded_model_state,
+    get_config_dtype,
     get_config_selection_kwargs,
-    get_hf_config_dtype,
-    get_hf_gguf_load_kwargs,
+    get_gguf_load_kwargs,
     has_native_model_port_support,
     load_model_config,
     load_tokenizer,
+    normalize_dtype,
     normalize_gguf_src,
-    normalize_torch_dtype_kwarg,
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
-    set_hf_config_dtype,
+    set_config_dtype,
 )
 from ..utils.importer import (
     _selector_devices,
@@ -615,7 +615,7 @@ def _auto_select_mlx_backend(
     if backend != BACKEND.AUTO or adapter is not None or qcfg.dynamic or resolve_model_rotation(qcfg):
         return backend
     if dtype is None:
-        dtype = get_hf_config_dtype(config)
+        dtype = get_config_dtype(config)
     if quant_method == METHOD.GGUF and getattr(getattr(qcfg, "runtime_bits", None), "name", None) not in {
             "q1_0", "q1_0_g128", "q2_0", "q4_0", "q8_0", "q4_k", "q4_k_s", "q4_k_m",
             "q5_k", "q5_k_s", "q5_k_m", "q6_k"}:
@@ -2921,7 +2921,7 @@ def get_model_local_path(src, *, checkpoint_selection=None, auto_bin_to_safetens
     if checkpoint_selection is None:
         return _resolve_model_local_path(src, **kwargs)
     gguf_file = checkpoint_selection.selection_kwargs.get("gguf_file")
-    kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = gguf_file
+    kwargs[INTERNAL_GGUF_FILE_KWARG] = gguf_file
     root = _resolve_model_local_path(src, **kwargs)
     validate_checkpoint_artifacts(
         resolve_checkpoint_subfolder(root, checkpoint_selection.subfolder),
@@ -2935,7 +2935,7 @@ def _resolve_model_local_path(src, **kwargs):
     is_local = os.path.isdir(src)
     if is_local or os.path.isabs(src):
         return os.path.normpath(src)
-    gguf_file = kwargs.pop(INTERNAL_HF_GGUF_FILE_KWARG, None)
+    gguf_file = kwargs.pop(INTERNAL_GGUF_FILE_KWARG, None)
 
     def _log_removed(removed: list[str]):
         log.debug("Loader: dropping unsupported snapshot_download kwargs: %s", ", ".join(removed))
@@ -2993,7 +2993,7 @@ def _get_tokenizer_load_kwargs(model_init_kwargs: Dict) -> Dict:
     """
 
     kwargs = get_config_selection_kwargs(model_init_kwargs)
-    kwargs.update(get_hf_gguf_load_kwargs(model_init_kwargs))
+    kwargs.update(get_gguf_load_kwargs(model_init_kwargs))
     return kwargs
 
 
@@ -3033,8 +3033,8 @@ def _set_model_seqlen(model) -> None:
     model.seqlen = config_seq_len
 
 
-def _resolve_local_gguf_checkpoint_path(model_local_path: str, hf_gguf_load_kwargs: Dict[str, str]) -> Optional[str]:
-    gguf_file = hf_gguf_load_kwargs.get("gguf_file")
+def _resolve_local_gguf_checkpoint_path(model_local_path: str, gguf_load_kwargs: Dict[str, str]) -> Optional[str]:
+    gguf_file = gguf_load_kwargs.get("gguf_file")
     if not gguf_file:
         return None
 
@@ -3055,14 +3055,14 @@ def _ensure_safe_gguf(checkpoint_path: str) -> None:
 
 def _resolve_native_quantized_gguf_checkpoint(
     model_local_path: str,
-    hf_gguf_load_kwargs: Dict[str, str],
+    gguf_load_kwargs: Dict[str, str],
     *,
     policy: Optional[KernelConfig] = None,
 ) -> tuple[Optional[str], Optional[internal_gguf.GGUFQuantizedCheckpointSpec]]:
     if not _native_quantized_loader_enabled(policy):
         return None, None
 
-    gguf_checkpoint_path = _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
+    gguf_checkpoint_path = _resolve_local_gguf_checkpoint_path(model_local_path, gguf_load_kwargs)
     if gguf_checkpoint_path is None:
         return None, None
 
@@ -3311,7 +3311,7 @@ def _apply_requested_module_tree(
 def _align_override_generation_pad_token(instance, tokenizer, tokenizer_override):
     """Apply a caller-supplied tokenizer's pad id to the loaded generation config.
 
-    ``autofix_hf_model_config`` preserves a ``pad_token_id`` that the
+    ``autofix_model_config`` preserves a ``pad_token_id`` that the
     checkpoint's ``generation_config.json`` declares (#6402). An explicit
     tokenizer is the documented #6361 repair for a checkpoint whose own
     tokenizer was empty or unusable, so it stays authoritative -- and only the
@@ -3365,20 +3365,16 @@ def ModelLoader(cls):
             api_name=f"{cls.__name__}._load_source",
         )
 
-        dtype = normalize_torch_dtype_kwarg(
-            model_init_kwargs,
-            api_name=f"{cls.__name__}._load_source",
-            explicit_dtype=dtype,
-        )
+        dtype = normalize_dtype(dtype)
         requested_dtype = dtype if isinstance(dtype, torch.dtype) else None
         backend = normalize_backend(backend)
         profile = normalize_profile(profile)
-        hf_gguf_load_kwargs = get_hf_gguf_load_kwargs(model_init_kwargs)
+        gguf_load_kwargs = get_gguf_load_kwargs(model_init_kwargs)
         model_init_kwargs_without_internal = dict(model_init_kwargs)
-        model_init_kwargs_without_internal.pop(INTERNAL_HF_GGUF_FILE_KWARG, None)
+        model_init_kwargs_without_internal.pop(INTERNAL_GGUF_FILE_KWARG, None)
 
         tokenizer_trust_remote_code = model_init_kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
-        config_load_kwargs = {**get_config_selection_kwargs(model_init_kwargs_without_internal), **hf_gguf_load_kwargs}
+        config_load_kwargs = {**get_config_selection_kwargs(model_init_kwargs_without_internal), **gguf_load_kwargs}
         # One selection for this load: Hub/Transformers calls keep the original
         # source plus selection kwargs; filesystem-only consumers receive the
         # materialized selected directory without a second `subfolder`.
@@ -3395,7 +3391,7 @@ def ModelLoader(cls):
         model_init_kwargs.pop("token", None)
         # Every GGUF source (dense import or native quantized) is validated
         # before transformers or GPT-QModel reads a tensor from it.
-        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
+        _resolve_local_gguf_checkpoint_path(model_local_path, gguf_load_kwargs)
         checkpoint_selection = checkpoint_selection.materialize(model_local_path)
         config_load_kwargs = checkpoint_selection.hub_kwargs
         checkpoint_dir = checkpoint_selection.require_local_path()
@@ -3405,7 +3401,7 @@ def ModelLoader(cls):
 
         model_init_kwargs_without_internal["trust_remote_code"] = trust_remote_code
 
-        config = load_model_config(model_local_path, **model_init_kwargs_without_internal, **hf_gguf_load_kwargs)
+        config = load_model_config(model_local_path, **model_init_kwargs_without_internal, **gguf_load_kwargs)
 
         from ..utils.mimo import is_mimo_mixed_source
 
@@ -3450,9 +3446,9 @@ def ModelLoader(cls):
                 explicit_dtype=requested_dtype is not None,
             )
 
-        if isinstance(dtype, torch.dtype) and get_hf_config_dtype(config) != dtype:
+        if isinstance(dtype, torch.dtype) and get_config_dtype(config) != dtype:
             # Align config metadata with the dtype we will materialize weights in.
-            set_hf_config_dtype(config, dtype)
+            set_config_dtype(config, dtype)
 
         # Do this before tokenizer/model construction so an unsupported target
         # fails immediately rather than after a lengthy checkpoint load.
@@ -3477,7 +3473,7 @@ def ModelLoader(cls):
 
         gguf_checkpoint_path, native_gguf_qspec = _resolve_native_quantized_gguf_checkpoint(
             checkpoint_dir,
-            hf_gguf_load_kwargs,
+            gguf_load_kwargs,
             policy=kernel,
         )
         effective_profile = _resolve_native_gguf_profile(
@@ -3526,7 +3522,7 @@ def ModelLoader(cls):
                         **redirect_kwargs,
                     )
 
-            if hf_gguf_load_kwargs:
+            if gguf_load_kwargs:
                 # The dense GGUF import runs inside transformers, whose checkpoint
                 # hook is process-wide. Install this call's policy first (we hold
                 # the model-load lock) so the dequant device and loader choice
@@ -3535,7 +3531,7 @@ def ModelLoader(cls):
             hf_model_init_kwargs = dict(model_init_kwargs_without_internal)
             dense_placement = _dense_placement(device, placement, resolved_device)
             hf_model_init_kwargs["dtype"] = dtype
-            hf_model_init_kwargs.update(hf_gguf_load_kwargs)
+            hf_model_init_kwargs.update(gguf_load_kwargs)
             if (
                 native_gguf_qspec is not None
                 and native_gguf_qspec.tensor_qtype == _ggml_quantization_type().Q1_0
@@ -3616,7 +3612,7 @@ def ModelLoader(cls):
                              f"but quantize_config.desc_act is {quantize_config.desc_act}.")
 
         native_support = has_native_model_port_support(
-            model_local_path, cls.loader, **get_config_selection_kwargs(model_init_kwargs_without_internal), **hf_gguf_load_kwargs
+            model_local_path, cls.loader, **get_config_selection_kwargs(model_init_kwargs_without_internal), **gguf_load_kwargs
         )
         if cls.require_trust_remote_code and not trust_remote_code and not native_support:
             raise ValueError(
@@ -3690,13 +3686,13 @@ def ModelLoader(cls):
                 # no-offload load below.
                 model = _direct_cpu_build(
                     cls, model_local_path, config, fallback_init_kwargs,
-                    hf_gguf_load_kwargs, stored_kwargs=fallback_init_kwargs,
+                    gguf_load_kwargs, stored_kwargs=fallback_init_kwargs,
                 )
                 checkpoint_source = None
             else:
                 _convert_model_with_defuser(cls, model, cleanup_original=False)
                 shell_model_init_kwargs = dict(model_init_kwargs_without_internal)
-                shell_model_init_kwargs.update(hf_gguf_load_kwargs)
+                shell_model_init_kwargs.update(gguf_load_kwargs)
                 model._model_init_kwargs = shell_model_init_kwargs
                 _maybe_print_module_tree(model=model)
                 checkpoint_source = CheckpointSource.load(
@@ -3726,7 +3722,7 @@ def ModelLoader(cls):
             log.info("Loader: loading model directly to CPU (not using meta device or checkpoint_source)")
             model = _direct_cpu_build(
                 cls, model_local_path, config, model_init_kwargs_without_internal,
-                hf_gguf_load_kwargs, stored_kwargs={**model_init_kwargs_without_internal, **hf_gguf_load_kwargs},
+                gguf_load_kwargs, stored_kwargs={**model_init_kwargs_without_internal, **gguf_load_kwargs},
             )
             checkpoint_source = None
 
@@ -3847,16 +3843,12 @@ def ModelLoader(cls):
             kwargs,
             api_name=f"{cls.__name__}._load_quantized",
         )
-        dtype = normalize_torch_dtype_kwarg(
-            kwargs,
-            api_name=f"{cls.__name__}._load_quantized",
-            explicit_dtype=dtype,
-        )
+        dtype = normalize_dtype(dtype)
         requested_dtype = dtype if isinstance(dtype, torch.dtype) else None
-        hf_gguf_load_kwargs = get_hf_gguf_load_kwargs(kwargs)
+        gguf_load_kwargs = get_gguf_load_kwargs(kwargs)
         kwargs_without_internal = _TrackedKwargs(kwargs)
         kwargs_without_internal.consumed.update(kwargs.consumed)
-        kwargs_without_internal.pop(INTERNAL_HF_GGUF_FILE_KWARG, None)
+        kwargs_without_internal.pop(INTERNAL_GGUF_FILE_KWARG, None)
         # A definition may declare model-config fields the unquantized load
         # forwards to the config constructor. Consume them here so the strict
         # unknown-kwarg check accepts them and the config sees the override.
@@ -3913,7 +3905,7 @@ def ModelLoader(cls):
             # The explicit placement determines placement and kernel targets.
             device = auto_select_device(normalize_device_placement(None, requested_placement), backend)
 
-        config_load_kwargs = {**get_config_selection_kwargs(kwargs_without_internal), **hf_gguf_load_kwargs}
+        config_load_kwargs = {**get_config_selection_kwargs(kwargs_without_internal), **gguf_load_kwargs}
         if checkpoint_selection is None:
             checkpoint_selection = CheckpointSelection.from_selection_kwargs(
                 src, config_load_kwargs
@@ -3925,7 +3917,7 @@ def ModelLoader(cls):
         kwargs_without_internal.pop("token", None)
         # Every GGUF source (dense import or native quantized) is validated
         # before transformers or GPT-QModel reads a tensor from it.
-        _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
+        _resolve_local_gguf_checkpoint_path(model_local_path, gguf_load_kwargs)
         checkpoint_selection = checkpoint_selection.materialize(model_local_path)
         config_load_kwargs = checkpoint_selection.hub_kwargs
         trust_remote_code = resolve_trust_remote_code(
@@ -4041,7 +4033,7 @@ def ModelLoader(cls):
             model_local_path,
             trust_remote_code=trust_remote_code,
             **cached_file_kwargs,
-            **hf_gguf_load_kwargs,
+            **gguf_load_kwargs,
             **config_overrides,
         )
 
@@ -4055,13 +4047,13 @@ def ModelLoader(cls):
             # TODO FIX ME for `dynamic`, non-quantized modules should be in native type
             dtype = auto_dtype(config=config, device=selector_device_family(device))
 
-        if isinstance(dtype, torch.dtype) and get_hf_config_dtype(config) != dtype:
+        if isinstance(dtype, torch.dtype) and get_config_dtype(config) != dtype:
             # Ensure flash attention kernels see an explicit dtype instead of relying on defaults.
-            set_hf_config_dtype(config, dtype)
+            set_config_dtype(config, dtype)
 
         gguf_checkpoint_path, native_gguf_qspec = _resolve_native_quantized_gguf_checkpoint(
             checkpoint_dir,
-            hf_gguf_load_kwargs,
+            gguf_load_kwargs,
             policy=kernel,
         )
         if native_gguf_qspec is not None:
@@ -4160,7 +4152,7 @@ def ModelLoader(cls):
                 "proxies": proxies, "local_files_only": local_files_only,
                 "revision": revision, "subfolder": subfolder,
             },
-            **hf_gguf_load_kwargs,
+            **gguf_load_kwargs,
         )
 
         if backend == BACKEND.VLLM or backend == BACKEND.SGLANG:

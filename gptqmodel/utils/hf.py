@@ -40,21 +40,21 @@ from .hub import cached_file
 
 __all__ = [
     "assert_loaded_model_state",
-    "get_hf_config_dtype",
-    "normalize_torch_dtype_kwarg",
+    "get_config_dtype",
+    "normalize_dtype",
     "has_native_model_port_support",
     "has_native_model_port_causallm_support",
     "is_package_native_config_type",
     "CONFIG_SELECTION_KWARGS",
     "get_config_selection_kwargs",
-    "get_hf_gguf_load_kwargs",
+    "get_gguf_load_kwargs",
     "CheckpointSelection",
     "INTERNAL_CHECKPOINT_SELECTION_KWARG",
     "normalize_checkpoint_subfolder",
     "normalize_gguf_src",
     "ensure_qwen_drive_registered",
     "resolve_trust_remote_code",
-    "set_hf_config_dtype",
+    "set_config_dtype",
     "load_tokenizer",
     "load_explicit_tokenizer",
     "tokenizer_is_usable",
@@ -65,7 +65,7 @@ log = setup_logger()
 _TRUST_REMOTE_CODE_OVERRIDE_WARNED: set[tuple[str, str, str]] = set()
 _MISSING = object()
 CONFIG_SELECTION_KWARGS = _CONFIG_SELECTION_KWARGS
-INTERNAL_HF_GGUF_FILE_KWARG = "_gptqmodel_hf_gguf_file"
+INTERNAL_GGUF_FILE_KWARG = "_gptqmodel_gguf_file"
 _DENSE_MODEL_FILE_EXTENSIONS = (".safetensors", ".bin", ".pt", ".pth", ".ckpt")
 
 _QWEN_DRIVE_MODEL_TYPE = "qwen_drive"
@@ -125,7 +125,7 @@ def ensure_qwen_drive_registered(src: Optional[str] = None) -> bool:
     return True
 
 
-def get_hf_config_dtype(config: Any) -> Optional[torch.dtype]:
+def get_config_dtype(config: Any) -> Optional[torch.dtype]:
     dtype = getattr(config, "dtype", _MISSING)
     if dtype is _MISSING:
         dtype = getattr(config, "torch_dtype", None)
@@ -156,8 +156,8 @@ def get_hf_config_dtype(config: Any) -> Optional[torch.dtype]:
     raise ValueError(f"dtype must be torch.dtype or str, but got {dtype} (type={type(dtype)})")
 
 
-def set_hf_config_dtype(config: Any, dtype: torch.dtype) -> None:
-    current_dtype = get_hf_config_dtype(config)
+def set_config_dtype(config: Any, dtype: torch.dtype) -> None:
+    current_dtype = get_config_dtype(config)
     if current_dtype == dtype:
         return
 
@@ -168,38 +168,19 @@ def set_hf_config_dtype(config: Any, dtype: torch.dtype) -> None:
             setattr(config, "torch_dtype", dtype)
 
 
-def normalize_torch_dtype_kwarg(
-    kwargs: dict[str, Any],
-    *,
-    api_name: str,
-    explicit_dtype: Any = _MISSING,
-) -> Any:
-    def _resolve_dtype(value: Any) -> Any:
-        if value is _MISSING or value is None:
-            return value
-        if isinstance(value, str):
-            if value.strip().lower() == "auto":
-                return "auto"
-        if isinstance(value, torch.dtype):
-            return value
-        if isinstance(value, str):
-            name = value.strip().removeprefix("torch.")
-            resolved = getattr(torch, name, None)
-            if isinstance(resolved, torch.dtype):
-                return resolved
-            raise ValueError(f"Invalid dtype string: {value}")
-        raise ValueError(
-            f"dtype must be torch.dtype, str, None, or 'auto', got {value!r}"
-        )
-
-    current_dtype = explicit_dtype
-    if explicit_dtype is _MISSING:
-        current_dtype = kwargs.pop("dtype", _MISSING)
-
-    current_dtype = _resolve_dtype(current_dtype)
-    if explicit_dtype is _MISSING and current_dtype is not _MISSING:
-        kwargs["dtype"] = current_dtype
-    return current_dtype
+def normalize_dtype(value: torch.dtype | str | None) -> torch.dtype | str | None:
+    """Resolve a loader dtype while preserving automatic precision selection."""
+    if value is None or isinstance(value, torch.dtype):
+        return value
+    if isinstance(value, str):
+        name = value.strip()
+        if name.lower() == "auto":
+            return "auto"
+        resolved = getattr(torch, name.removeprefix("torch."), None)
+        if isinstance(resolved, torch.dtype):
+            return resolved
+        raise ValueError(f"Invalid dtype string: {value}")
+    raise ValueError(f"dtype must be torch.dtype, str, None, or 'auto', got {value!r}")
 
 
 _KEEP_IN_FP32_ATTRS = ("_keep_in_fp32_modules", "_keep_in_fp32_modules_strict")
@@ -383,8 +364,8 @@ def _raise_public_gguf_file_arg_error(api_name: str) -> None:
     )
 
 
-def get_hf_gguf_load_kwargs(kwargs: dict[str, Any]) -> dict[str, str]:
-    gguf_file = kwargs.get(INTERNAL_HF_GGUF_FILE_KWARG)
+def get_gguf_load_kwargs(kwargs: dict[str, Any]) -> dict[str, str]:
+    gguf_file = kwargs.get(INTERNAL_GGUF_FILE_KWARG)
     if gguf_file is None:
         return {}
     return {"gguf_file": gguf_file}
@@ -420,7 +401,7 @@ def _iter_local_repo_files(root_dir: str) -> list[str]:
     return repo_files
 
 
-def _resolve_hf_gguf_artifact(src: str, selection: dict) -> Optional[tuple[str, str]]:
+def _resolve_gguf_artifact(src: str, selection: dict) -> Optional[tuple[str, str]]:
     if os.path.isfile(src) and src.lower().endswith(".gguf"):
         model_root = os.path.dirname(os.path.abspath(src))
         return model_root, os.path.basename(src)
@@ -474,7 +455,7 @@ def normalize_gguf_src(
     *,
     api_name: str,
 ) -> Optional[str]:
-    if INTERNAL_HF_GGUF_FILE_KWARG in kwargs:
+    if INTERNAL_GGUF_FILE_KWARG in kwargs:
         return src
 
     if kwargs.pop("gguf_file", None) is not None:
@@ -483,12 +464,12 @@ def normalize_gguf_src(
     if src is None:
         return None
 
-    resolved = _resolve_hf_gguf_artifact(str(src), get_config_selection_kwargs(kwargs))
+    resolved = _resolve_gguf_artifact(str(src), get_config_selection_kwargs(kwargs))
     if resolved is None:
         return src
 
     normalized_src, gguf_file = resolved
-    kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = gguf_file
+    kwargs[INTERNAL_GGUF_FILE_KWARG] = gguf_file
     return normalized_src
 
 
@@ -503,13 +484,13 @@ def _detect_native_model_port_causallm_support(src: str, **config_selection_kwar
     config_load_kwargs: dict[str, Any] = dict(config_selection_kwargs)
     gguf_file = config_load_kwargs.pop("gguf_file", None)
     if gguf_file is not None:
-        config_load_kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = gguf_file
+        config_load_kwargs[INTERNAL_GGUF_FILE_KWARG] = gguf_file
     normalized_src = normalize_gguf_src(
         src,
         config_load_kwargs,
         api_name="_detect_native_model_port_causallm_support",
     )
-    selected = {**get_config_selection_kwargs(config_selection_kwargs), **get_hf_gguf_load_kwargs(config_load_kwargs)}
+    selected = {**get_config_selection_kwargs(config_selection_kwargs), **get_gguf_load_kwargs(config_load_kwargs)}
     _validate_selected_gguf(normalized_src, selected)
     try:
         config = NativeConfig.load(
@@ -1440,7 +1421,7 @@ def _declares_generation_pad_token(path: str) -> bool:
 def align_generation_config_pad_token(model: ModelBase, tokenizer) -> bool:
     """Make a caller-supplied tokenizer own the model's generation pad id.
 
-    ``autofix_hf_model_config`` preserves a ``pad_token_id`` that the
+    ``autofix_model_config`` preserves a ``pad_token_id`` that the
     checkpoint's ``generation_config.json`` declares, because that file is the
     checkpoint's generation policy (#6402). A caller-supplied tokenizer is the
     documented repair for a checkpoint whose own tokenizer was empty or
@@ -1468,7 +1449,7 @@ def _is_standard_generation_config(value) -> bool:
     return type(value) is GenerationConfig
 
 
-def autofix_hf_model_config(model: ModelBase, path: str = None):
+def autofix_model_config(model: ModelBase, path: str = None):
     if model.can_generate():
         # Specialized generation implementations (for example DiffusionGemma)
         # attach a GenerationConfig subclass with structured, model-specific
@@ -1514,12 +1495,10 @@ def autofix_hf_model_config(model: ModelBase, path: str = None):
             except Exception:
                 log.info("Model: `generation_config.json` not found. Skipped checking.")
 
-        # print(f"Before autofix_hf_model_config: {model.generation_config}")
-        autofix_hf_generation_config(model.generation_config)
-        # print(f"After autofix_hf_model_config: {model.generation_config}")
+        autofix_generation_config(model.generation_config)
 
 
-def autofix_hf_generation_config(cfg: GenerationConfig):
+def autofix_generation_config(cfg: GenerationConfig):
     _sanitize_generation_config(cfg, drop_sampling_fields=False)
 
 
@@ -1687,7 +1666,7 @@ def build_shell_model(
     if isinstance(shell_dtype, str):
         shell_dtype = getattr(torch, shell_dtype.strip().removeprefix("torch."), None)
     if not isinstance(shell_dtype, torch.dtype):
-        shell_dtype = get_hf_config_dtype(config)
+        shell_dtype = get_config_dtype(config)
     pinned = (
         pin_keep_in_fp32_shell_tensors(shell, dtype=shell_dtype)
         if isinstance(shell, torch.nn.Module)

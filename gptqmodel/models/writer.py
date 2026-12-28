@@ -71,7 +71,7 @@ from ..utils.checkpoint_paths import (
 from ..utils.checkpoint_state import checkpoint_serialization
 from ..utils.exllamav3 import build_exllamav3_tensor_storage
 from ..utils.hf import (
-    get_hf_config_dtype,
+    get_config_dtype,
     is_package_native_config_type,
     load_model_config,
     resolve_trust_remote_code,
@@ -3301,7 +3301,7 @@ def ModelWriter(cls):
             trust_remote_code=trust_remote_code,
             **config_load_kwargs,
         )
-        model_dtype = get_hf_config_dtype(config)
+        model_dtype = get_config_dtype(config)
 
         with model_load_lock():
             # Only transformers' ``local_torch_dtype`` window mutates the

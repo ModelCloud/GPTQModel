@@ -12,7 +12,7 @@ from ...utils.hf import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     get_config_selection_kwargs,
     load_tokenizer,
-    normalize_torch_dtype_kwarg,
+    normalize_dtype,
 )
 from ...utils.model import MODALITY
 from ..base import BaseQModel
@@ -106,8 +106,7 @@ class DeepSeekV41FlashQModel(BaseQModel):
         src = fspath(src)
         tokenizer_trust = kwargs.pop("tokenizer_trust_remote_code", trust_remote_code)
         kwargs.pop("code_revision", None)
-        normalize_torch_dtype_kwarg(kwargs, api_name="DeepSeekV41FlashQModel._load_quantized")
-        dtype = kwargs.pop("dtype", "auto")
+        dtype = normalize_dtype(kwargs.pop("dtype", "auto"))
         # A caller-supplied tokenizer replaces the checkpoint's own (#6361).
         # It must be popped before the strict-argument check below, which
         # rejects every load kwarg this definition does not consume.

@@ -12,9 +12,8 @@ import json
 
 import pytest
 import torch
-from transformers import GenerationConfig
 
-from gptqmodel.models.ports.runtime import GenerationMode
+from gptqmodel.models.ports.runtime import GenerationConfig, GenerationMode
 from gptqmodel.models.writer import _save_generation_config, _save_model_configs_without_weights
 from gptqmodel.utils import hf as hf_utils
 
@@ -27,7 +26,8 @@ def _write_generation_config(directory, payload):
 
 def _tiny_causal_lm():
     """Build a tiny GPT-2 on CPU so ``generate()`` needs no download."""
-    from transformers import GPT2Config, GPT2LMHeadModel
+    from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config
+    from gptqmodel.models.ports.native.gpt2.modeling_gpt2 import GPT2LMHeadModel
 
     config = GPT2Config(
         vocab_size=32,
@@ -95,7 +95,7 @@ def test_explicit_do_sample_true_is_preserved(tmp_path):
     assert cfg.do_sample is True
     assert cfg.get_generation_mode() is GenerationMode.SAMPLE
 
-    hf_utils.autofix_hf_generation_config(cfg)
+    hf_utils.autofix_generation_config(cfg)
     assert cfg.do_sample is True
 
 
