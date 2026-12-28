@@ -9,6 +9,7 @@
 * [Together AI](https://www.together.ai/) and the NyoomFloat12 authors (Liberman, Fang, Zhang, Dao, and Fu) for the NF12 lossless 12-bit BF16 format, from *"NyoomFloat12: Accelerating LLM Inference via Lossless 12-bit Weight Compression"* (2026).
 * **Elias Frantar**, **Saleh Ashkboos**, **Torsten Hoefler** and **Dan Alistarh**: for creating [GPTQ](https://github.com/IST-DASLab/gptq) and [Marlin](https://github.com/IST-DASLab/marlin).
 * **Yamato Arai, Yuma Ichikawa, Yudai Fujimoto, Akira Sakai, Yoshihiko Fujisawa, and Katsuki Fujisawa** for the QEP, LPCD, and MDBF research. GPT-QModel's implementations were developed independently from the papers and public OneCompression documentation. [Papers and BibTeX](docs/citations.md) · [Fujitsu OneCompression](https://github.com/FujitsuResearch/OneCompression)
+* **Shuaiting Li, Juncan Deng, Kedong Xu, Rongtao Deng, Hong Gu, Minghan Jiang, Haibin Shen, and Kejie Huang** for the [ResComp](docs/rescomp.md) compensation-aware error objective. GPT-QModel's implementation was developed independently from the paper. [Paper and BibTeX](docs/citations.md) · [Reference implementation](https://github.com/list0830/ResComp)
 * **PanQiWei**: for creation of [AutoGPTQ](https://github.com/autogptq/AutoGPTQ) which this project code is based upon.
 * **FXMarty**: for maintaining and support of [AutoGPTQ](https://github.com/autogptq/AutoGPTQ).
 * **Qwopqwop200**: for quantization code used in this project adapted from [GPTQ-for-LLaMa](https://github.com/qwopqwop200/GPTQ-for-LLaMa/tree/cuda).
