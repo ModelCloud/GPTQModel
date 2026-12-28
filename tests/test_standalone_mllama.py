@@ -8,9 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker, compare_decoding
-from tests.test_standalone_rwkv import write_tokenizer
 
 
 @pytest.fixture(
@@ -19,12 +17,14 @@ from tests.test_standalone_rwkv import write_tokenizer
     ids=["text-awq", "image-awq", "text-gptqv2", "image-gptqv2"],
 )
 def checkpoint(request, tmp_path_factory):
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.native.mllama.configuration_mllama import (
         MllamaConfig,
         MllamaTextConfig,
         MllamaVisionConfig,
     )
     from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaForCausalLM, MllamaForConditionalGeneration
+    from tests.test_standalone_rwkv import write_tokenizer
 
     family, conversion = request.param
     root = tmp_path_factory.mktemp(family)
