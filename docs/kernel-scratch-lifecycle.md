@@ -237,6 +237,103 @@ can deadlock, corrupt a few outputs, or pass.
 Single-stream runs were bitwise identical to the serial reference in both
 builds.
 
+### EXL3 prefill row tiles and reconstruct release
+
+`LinearEXL3.forward` reaches two prefill paths.  The native `bc.run` path
+(Q4NX on CUDA, or an explicit `reconstruct=False`) used to allocate one
+rotated input `[rows, K]` FP16 and one FP32 accumulation buffer `[rows, N]`
+for the whole batch.  The reconstruct path (`torch_mode`) allocated the full
+`[K, N]` FP16 weight and `[rows, K]` rotated input, then kept both alive while
+casting the `[rows, N]` FP32 result to the output dtype.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole-batch native scratch"]
+        X0["x: M x K"] --> XH0["xh: M x K fp16"]
+        X0 --> ACC0["accum: M x N fp32"]
+        XH0 --> K0["exl3_gemm"]
+        ACC0 --> K0
+        K0 --> Y0["y: M x N"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: row-tiled native scratch"]
+        X1["x: M x K"] --> T1["row tiles 64..1024 rows"]
+        T1 --> XH1["xh: tile x K fp16"]
+        T1 --> ACC1["accum: tile x N fp32"]
+        XH1 --> K1["exl3_gemm"]
+        ACC1 --> K1
+        K1 --> Y1["y row slice"]
+    end
+```
+
+`bc_linear_exl3_run_configured` now splits CUDA rows above the tile budget
+into balanced tiles.  The tile size caps the FP32 accumulation buffer at
+16 MiB, clamped to 64-1024 rows and rounded down to the 16-row kernel
+granularity; one rotated input and one accumulation buffer are reused across
+the tiles.  The output stays the caller's full `y` tensor.  The Ampere Q4NX
+expanded-weight branch (4-24 Mi elements, which reconstructs one full weight
+per call) keeps the single full-batch call so it does not reconstruct the
+weight once per tile.  The ROCm path is unchanged.
+
+In the reconstruct path, `w` and `xh` are dropped immediately after
+`hgemm` and before the output Hadamard, bias and dtype cast:
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: weight and xh alive through cast"]
+        X2["x"] --> XH2["xh fp16"]
+        W2["w fp16"] --> G2["hgemm"]
+        XH2 --> G2
+        G2 --> Y2["y fp32"]
+        Y2 --> H2["had_r_128 + bias"]
+        H2 --> O2["to result dtype"]
+        W2 -.-> O2
+        XH2 -.-> O2
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: scratch released before cast"]
+        X3["x"] --> XH3["xh fp16"]
+        W3["w fp16"] --> G3["hgemm"]
+        XH3 --> G3
+        G3 --> Y3["y fp32"]
+        G3 --> R3["release w and xh"]
+        Y3 --> H3["had_r_128 + bias"]
+        H3 --> O3["to result dtype"]
+    end
+```
+
+Measured with [`scripts/bench_exl3_scratch.py`](../scripts/bench_exl3_scratch.py)
+on synthetic 4096x4096 projections (`torch 2.15.0+cu132`, median of five rounds
+of five calls, `torch.cuda.max_memory_allocated` delta including the required
+output tensor):
+
+| Device / path | Rows | Before peak | After peak | Before median | After median |
+| --- | --- | --- | --- | --- | --- |
+| RTX 4090 Q4NX native | 2048 | 64.0 MiB | 40.0 MiB | 1.134 ms | 1.121 ms |
+| RTX 4090 Q4NX native | 4096 | 128.0 MiB | 56.0 MiB | 2.305 ms | 2.264 ms |
+| RTX 4090 reconstruct | 2048 | 96.0 MiB | 84.0 MiB | 0.622 ms | 0.615 ms |
+| RTX 4090 reconstruct | 4096 | 160.0 MiB | 132.0 MiB | 0.998 ms | 0.982 ms |
+| RTX 5090 Q4NX native | 2048 | 64.0 MiB | 40.0 MiB | 1.402 ms | 1.410 ms |
+| RTX 5090 Q4NX native | 4096 | 128.0 MiB | 56.0 MiB | 2.822 ms | 2.822 ms |
+| RTX 5090 reconstruct | 2048 | 96.0 MiB | 84.0 MiB | 0.521 ms | 0.520 ms |
+| RTX 5090 reconstruct | 4096 | 160.0 MiB | 132.0 MiB | 0.958 ms | 0.959 ms |
+
+Rows 512 and below are unchanged because they stay under the native tile
+budget: 16.0 MiB Q4NX and 48.0 MiB reconstruct on both devices, with 0.287 /
+0.155 ms (RTX 4090) and 0.358 / 0.158 ms (RTX 5090).
+
+Outputs stayed bitwise identical to the pre-change tree across 36 cases
+spanning Q4NX and 3.0 bpw projections, `K x N` in `(2048, 8192)`,
+`(8192, 2048)` and `(4096, 4096)`, rows 16 through 2049, FP16/FP32 output
+and `include_bias=False`.  The regression is
+[`tests/kernels/test_exl3_row_tile_memory.py`](../tests/kernels/test_exl3_row_tile_memory.py).
+
 ## GGUF CUDA plan scratch
 
 `GGUFCudaKernel` builds a ggml graph per batch size.  The graph's input,

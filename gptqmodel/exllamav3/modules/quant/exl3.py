@@ -203,8 +203,15 @@ class LinearEXL3:
             y = torch.empty((x.shape[0], self.out_features), dtype=torch.float32, device=x.device)
             xh = torch.empty_like(x)
             ext.had_r_128(x, xh, self.suh, None, 1.0)
+            # ``x`` may be the local contiguous copy of a strided input. Its
+            # rotation is in ``xh``; release the copy before the weight grows.
+            del x
             w = self.get_inner_weight_tensor()
             ext.hgemm(xh, w, y)
+            # The reconstructed weight and rotated input are dead after the
+            # GEMM. Release them before the output cast so the fp16 result
+            # does not overlap the full transient scratch in peak accounting.
+            del w, xh
             ext.had_r_128(y, y, None, self.svh, 1.0)
             if include_bias and self.bias is not None:
                 y.add_(self.bias)
