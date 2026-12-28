@@ -197,21 +197,41 @@
  class Gemma4UnifiedImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/gemma4_unified/processing_gemma4_unified.py
 +++ b/gemma4_unified/processing_gemma4_unified.py
-@@ -19,9 +19,12 @@
+@@ -17,13 +17,20 @@
  
- from ...runtime import AudioInput
- from ...runtime import ImageInput, make_nested_list_of_images
+ import numpy as np
+ 
+-from ...runtime import AudioInput
+-from ...runtime import ImageInput, make_nested_list_of_images
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
-+from ...runtime import Unpack
- from ...runtime import PreTokenizedInput, TextInput
+-from ...runtime import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
-+from ...runtime import auto_docstring
-+from ...runtime import logging
- from ...runtime import deprecate_attr
- from ...runtime import VideoInput
+-from transformers.utils.deprecation import deprecate_attr
+-from ...runtime import VideoInput
++from ...runtime import (
++    AudioInput,
++    ImageInput,
++    MultiModalData,
++    PreTokenizedInput,
++    ProcessingKwargs,
++    ProcessorMixin,
++    TextInput,
++    Unpack,
++    VideoInput,
++    auto_docstring,
++    logging,
++    make_nested_list_of_images,
++)
  
+ 
+ logger = logging.get_logger(__name__)
+@@ -338,6 +345,4 @@
+         return ["num_soft_tokens_per_image", "num_soft_tokens_per_video"]
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Gemma4UnifiedProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Gemma4UnifiedProcessor"]
 --- a/gemma4_unified/video_processing_gemma4_unified.py
 +++ b/gemma4_unified/video_processing_gemma4_unified.py
 @@ -20,8 +20,10 @@

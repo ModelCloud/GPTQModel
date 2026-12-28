@@ -59,17 +59,29 @@
  def _num_image_tokens(image_size: tuple[int, int], patch_size: tuple[int, int]) -> int:
 --- a/pixtral/processing_pixtral.py
 +++ b/pixtral/processing_pixtral.py
-@@ -19,8 +19,11 @@
+@@ -19,17 +19,11 @@
  
  import numpy as np
  
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, is_vision_available, logging
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
-+from ...runtime import is_vision_available
-+from ...runtime import auto_docstring
-+from ...runtime import logging
- from ...runtime import deprecate_attr
- from ...runtime import requires
+-from transformers.utils.deprecation import deprecate_attr
+-from ...runtime import requires
++from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, is_vision_available, requires
  
+ 
+ if is_vision_available():
+     from .image_processing_pixtral import get_resize_output_image_size
+-
+-
+-logger = logging.get_logger(__name__)
+ 
+ 
+ @auto_docstring
+@@ -140,6 +134,4 @@
+         return tokenizer_input_names + image_processor_input_names + ["image_sizes"]
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"PixtralProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["PixtralProcessor"]

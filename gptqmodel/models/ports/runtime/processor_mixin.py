@@ -286,13 +286,8 @@ class ProcessorMixin(PushToHubMixin):
         text_inputs = {}
         return_tensors = merged_kwargs["text_kwargs"].get("return_tensors", None)
         if getattr(self, "tokenizer", None) is not None and text is not None:
-            # text_kwargs has priority for backwards compatibility. Remove in v5.29.0.
-            return_mm_token_type_ids = merged_kwargs["text_kwargs"].pop(
-                "return_mm_token_type_ids", merged_kwargs["return_mm_token_type_ids"]
-            )
-            return_text_replacement_offsets = merged_kwargs["text_kwargs"].pop(
-                "return_text_replacement_offsets", merged_kwargs["return_text_replacement_offsets"]
-            )
+            return_mm_token_type_ids = merged_kwargs["return_mm_token_type_ids"]
+            return_text_replacement_offsets = merged_kwargs["return_text_replacement_offsets"]
 
             text, text_replacement_offsets = self.get_text_with_replacements(
                 text,
@@ -1038,52 +1033,6 @@ class ProcessorMixin(PushToHubMixin):
         return processor_dict, kwargs
 
     @classmethod
-    def from_args_and_dict(cls, args, processor_dict: dict[str, Any], **kwargs):
-        """
-        Instantiates a type of [`~processing_utils.ProcessingMixin`] from a Python dictionary of parameters.
-        """
-        logger.warning_once(
-            "`ProcessorMixin.from_args_and_dict` is deprecated and will be removed in future versions. "
-            "Call `ProcessorMixin.from_dict` instead with keyword-only arguments!"
-        )
-
-        processor_dict = processor_dict.copy()
-        return_unused_kwargs = kwargs.pop("return_unused_kwargs", False)
-
-        # We have to pop up some unused (but specific) kwargs and then validate that it doesn't contain unused kwargs
-        # If we don't pop, some specific kwargs will raise a warning or error
-        for unused_kwarg in cls.get_attributes() + ["auto_map", "processor_class"]:
-            processor_dict.pop(unused_kwarg, None)
-
-        # override processor_dict with given kwargs
-        processor_dict.update(kwargs)
-
-        # check if there is an overlap between args and processor_dict
-        accepted_args_and_kwargs = cls.__init__.__code__.co_varnames[: cls.__init__.__code__.co_argcount][1:]
-
-        # validate both processor_dict and given kwargs
-        unused_kwargs, valid_kwargs = cls.validate_init_kwargs(
-            processor_config=processor_dict, valid_kwargs=accepted_args_and_kwargs
-        )
-
-        # update args that are already in processor_dict to avoid duplicate arguments
-        args_to_update = {
-            i: valid_kwargs.pop(arg)
-            for i, arg in enumerate(accepted_args_and_kwargs)
-            if (arg in valid_kwargs and i < len(args))
-        }
-        args = [args_to_update.get(i, arg) for i, arg in enumerate(args)]
-
-        # instantiate processor with used (and valid) kwargs only
-        processor = cls(*args, **valid_kwargs)
-
-        logger.info(f"Processor {processor}")
-        if return_unused_kwargs:
-            return processor, unused_kwargs
-        else:
-            return processor
-
-    @classmethod
     def from_dict(cls, processor_dict: dict[str, Any], **kwargs):
         """
         Instantiates a type of [`~processing_utils.ProcessingMixin`] from a Python dictionary of parameters.
@@ -1195,18 +1144,14 @@ class ProcessorMixin(PushToHubMixin):
         for modality in map_preprocessor_kwargs:
             output_kwargs[modality].update(common_kwargs)
 
-        # BC: processor kwargs that used to be text kwargs. Remove in v5.29.0.
-        mirrored_text_kwargs = ("return_mm_token_type_ids", "return_text_replacement_offsets")
-
         # kwargs passed by user
         for key, value in kwargs.items():
             if key in modality_valid_kwargs:
                 # 2) key is modality-specific kwarg, e.g. "text_kwargs"
                 modality = key
                 for subkey, subvalue in value.items():
-                    # BC: Remove in v5.29.0
-                    if subkey in mirrored_text_kwargs and kwargs.get(subkey) == subvalue:
-                        continue
+                    if subkey in ModelProcessorKwargs.__annotations__:
+                        raise TypeError(f"Pass `{subkey}` directly to the processor, outside `{modality}`.")
                     if subkey in kwargs and subkey in modality_valid_kwargs[modality]:
                         raise ValueError(
                             f"Keyword argument {subkey} was passed two times:\n"
@@ -1224,18 +1169,6 @@ class ProcessorMixin(PushToHubMixin):
                 logger.warning_once(
                     f"Keyword argument `{key}` is not a valid argument for this processor and will be ignored."
                 )
-
-        # BC: Copy legacy kwargs into text_kwargs. Remove in v5.29.0.
-        for key in mirrored_text_kwargs:
-            if key in kwargs.get("text_kwargs", {}) and key not in kwargs:
-                logger.warning_once(
-                    f"Passing `{key}` in `text_kwargs` is deprecated and will be removed in v5.29.0. "
-                    "Pass it directly to the processor instead."
-                )
-            if key in kwargs:
-                output_kwargs["text_kwargs"][key] = output_kwargs[key]
-            elif key in output_kwargs["text_kwargs"]:
-                output_kwargs[key] = output_kwargs["text_kwargs"][key]
 
         # Validate flat processor kwargs
         flat_kwargs = {
@@ -1919,18 +1852,7 @@ class OmniModalProcessorMixin(ProcessorMixin):
             **kwargs,
         )
 
-        if "load_audio_from_video" in merged_kwargs["videos_kwargs"]:
-            logger.warning_once(
-                "Passing `load_audio_from_video` in `videos_kwargs` is deprecated "
-                "and will be removed in v5.29.0. "
-                "Pass it directly to the processor instead."
-            )
-        # "videos_kwargs" has priority for backwards compatibility
-        # Without videos there is no audio track to load, so `audio` is processed as usual
-        load_audio_from_video = (
-            merged_kwargs["videos_kwargs"].pop("load_audio_from_video", merged_kwargs["load_audio_from_video"])
-            and videos is not None
-        )
+        load_audio_from_video = merged_kwargs["load_audio_from_video"] and videos is not None
         merged_kwargs["load_audio_from_video"] = load_audio_from_video
 
         # Audio of a video has no placeholder in text, so only standalone slots are counted against it
@@ -1972,13 +1894,8 @@ class OmniModalProcessorMixin(ProcessorMixin):
         text_inputs = {}
         return_tensors = merged_kwargs["text_kwargs"].get("return_tensors", None)
         if getattr(self, "tokenizer", None) is not None and text is not None:
-            # text_kwargs has priority for backwards compatibility. Remove in v5.29.0.
-            return_mm_token_type_ids = merged_kwargs["text_kwargs"].pop(
-                "return_mm_token_type_ids", merged_kwargs["return_mm_token_type_ids"]
-            )
-            return_text_replacement_offsets = merged_kwargs["text_kwargs"].pop(
-                "return_text_replacement_offsets", merged_kwargs["return_text_replacement_offsets"]
-            )
+            return_mm_token_type_ids = merged_kwargs["return_mm_token_type_ids"]
+            return_text_replacement_offsets = merged_kwargs["return_text_replacement_offsets"]
 
             text, text_replacement_offsets = self.get_text_with_replacements(
                 text,

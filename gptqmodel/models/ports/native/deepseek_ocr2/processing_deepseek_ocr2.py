@@ -19,16 +19,7 @@ Processor class for DeepSeek-OCR-2.
 
 import math
 
-from ...runtime import make_flat_list_of_images
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import TextInput
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-
-
-logger = logging.get_logger(__name__)
+from ...runtime import MultiModalData, ProcessorMixin, TextInput, auto_docstring, make_flat_list_of_images
 
 
 @auto_docstring
@@ -115,7 +106,5 @@ class DeepseekOcr2Processor(ProcessorMixin):
             vision_data.update({"num_image_tokens": num_image_tokens, "num_image_patches": num_image_patches})
         return MultiModalData(**vision_data)
 
-
-__getattr__ = deprecate_attr(__name__, rename={"DeepseekOcr2ProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["DeepseekOcr2Processor"]

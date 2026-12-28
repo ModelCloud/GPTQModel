@@ -9,9 +9,7 @@ modeling path independent of the framework's version gates.
 """
 
 import logging
-import warnings
 from functools import wraps
-from typing import Any
 
 import torch
 
@@ -78,40 +76,6 @@ def can_return_tuple(func):
         return output.to_tuple()
 
     return wrapper
-
-
-def deprecate_attr(
-    module_name: str,
-    remove: dict[str, tuple[Any, str]] | None = None,
-    rename: dict[str, tuple[Any, str]] | None = None,
-):
-    """Build a module-level ``__getattr__`` for deprecated module attributes.
-
-    ``remove`` maps a deprecated name to the object it still resolves to and the
-    version it disappears in; ``rename`` additionally suggests the replacement.
-    Module attributes that actually exist are unaffected.
-    """
-    remove = remove or {}
-    rename = rename or {}
-    if duplicates := remove.keys() & rename.keys():
-        raise ValueError(f"Attributes {sorted(duplicates)} are passed in both `remove` and `rename`.")
-
-    def __getattr__(name: str) -> Any:
-        if name in remove:
-            replacement, version = remove[name]
-            message = f"`{name}` is deprecated and will be removed in version {version}."
-        elif name in rename:
-            replacement, version = rename[name]
-            message = f"`{name}` is deprecated and will be removed in version {version}."
-            if hasattr(replacement, "__name__"):
-                message += f" Use `{replacement.__name__}` instead."
-        else:
-            raise AttributeError(f"module {module_name!r} has no attribute {name!r}")
-        # DeprecationWarning is ignored by default, so we use FutureWarning instead
-        warnings.warn(message, FutureWarning, stacklevel=2)
-        return replacement
-
-    return __getattr__
 
 
 def merge_with_config_defaults(func):

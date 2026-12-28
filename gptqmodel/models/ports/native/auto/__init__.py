@@ -950,17 +950,19 @@ class NativeProcessor:
                 if _checkpoint_json(src, "tokenizer_config.json", **hub_options):
                     return tokenizer if tokenizer is not None else NativeTokenizer.load(src, auth=auth, **component_options)
             processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
-        arguments = []
+        components = {}
         for attribute in processor_class.get_attributes():
             if "tokenizer" in attribute:
-                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer.load(src, auth=auth, **component_options))
+                components[attribute] = tokenizer if tokenizer is not None else NativeTokenizer.load(
+                    src, auth=auth, **component_options
+                )
                 continue
             sub_class = cls.sub_processor_class(
                 processor_class, attribute, src, model_type=model_type, config=config, backend=backend, **hub_options
             )
-            arguments.append(sub_class.load(src, auth=auth, **component_options))
+            components[attribute] = sub_class.load(src, auth=auth, **component_options)
         processor_dict, extra = processor_class.get_processor_dict(src, **hub_options)
-        return processor_class.from_args_and_dict(arguments, processor_dict, **extra)
+        return processor_class.from_dict(processor_dict, **{**extra, **components})
 
 
 _register_tokenizer_class_resolver(_by_name)

@@ -20,17 +20,20 @@ from typing import Union
 
 import numpy as np
 
-from ...runtime import load_audio
-from ...runtime import BatchFeature
-from ...runtime import ImageInput
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import Unpack
-from ...runtime import PreTokenizedInput, TextInput
-from ...runtime import is_torch_available
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
-from ...runtime import VideoInput
+from ...runtime import (
+    BatchFeature,
+    ImageInput,
+    MultiModalData,
+    PreTokenizedInput,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    VideoInput,
+    auto_docstring,
+    is_torch_available,
+    load_audio,
+)
 
 
 if is_torch_available():
@@ -304,9 +307,5 @@ class NemotronH_Omni_Reasoning_V3Processor(ProcessorMixin):
             **kwargs,
         )
 
-
-__getattr__ = deprecate_attr(
-    __name__, rename={"NemotronH_Omni_Reasoning_V3ProcessorKwargs": (ProcessingKwargs, "5.29.0")}
-)
 
 __all__ = ["NemotronH_Omni_Reasoning_V3Processor"]

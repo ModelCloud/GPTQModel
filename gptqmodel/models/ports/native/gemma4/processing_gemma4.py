@@ -18,16 +18,20 @@ import math
 
 import numpy as np
 
-from ...runtime import AudioInput
-from ...runtime import ImageInput, make_nested_list_of_images
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import Unpack
-from ...runtime import PreTokenizedInput, TextInput
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-from ...runtime import VideoInput
+from ...runtime import (
+    AudioInput,
+    ImageInput,
+    MultiModalData,
+    PreTokenizedInput,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    VideoInput,
+    auto_docstring,
+    logging,
+    make_nested_list_of_images,
+)
 
 
 logger = logging.get_logger(__name__)
@@ -362,7 +366,5 @@ class Gemma4Processor(ProcessorMixin):
     def unused_input_names(self) -> list[str]:
         return ["num_soft_tokens_per_image", "num_soft_tokens_per_video"]
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Gemma4ProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Gemma4Processor"]

@@ -18,14 +18,17 @@
 
 import numpy as np
 
-from ...runtime import BatchFeature
-from ...runtime import ImageInput, make_nested_list_of_images
-from ...runtime import ProcessorMixin
-from ...runtime import ProcessingKwargs
-from ...runtime import Unpack
-from ...runtime import PreTokenizedInput, TextInput
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
+from ...runtime import (
+    BatchFeature,
+    ImageInput,
+    PreTokenizedInput,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    auto_docstring,
+    make_nested_list_of_images,
+)
 
 
 def get_cross_attention_token_mask(input_ids: list[int], image_token_id: int) -> list[list[int]]:
@@ -309,7 +312,5 @@ class MllamaProcessor(ProcessorMixin):
         image_processor_input_names = [name for name in image_processor_input_names if name != "num_tiles"]
         return list(tokenizer_input_names + image_processor_input_names + ["cross_attention_mask"])
 
-
-__getattr__ = deprecate_attr(__name__, rename={"MllamaProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["MllamaProcessor"]

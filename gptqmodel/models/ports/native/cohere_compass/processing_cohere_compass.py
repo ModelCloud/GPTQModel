@@ -15,11 +15,7 @@
 # limitations under the License.
 import numpy as np
 
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
+from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, logging
 
 
 logger = logging.get_logger(__name__)
@@ -180,7 +176,5 @@ class CohereCompassProcessor(ProcessorMixin):
         ]
         return timestamps
 
-
-__getattr__ = deprecate_attr(__name__, rename={"CohereCompassProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["CohereCompassProcessor"]

@@ -19,15 +19,17 @@ from shutil import SameFileError, copyfile
 
 import numpy as np
 
-from ...runtime import ImageInput
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import Unpack
-from ...runtime import TextInput
 from .....utils.hub import resolve_revision
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
-from ...runtime import VideoInput
+from ...runtime import (
+    ImageInput,
+    MultiModalData,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    VideoInput,
+    auto_docstring,
+)
 from .video_processing_ernie4_5_vl_moe import Ernie4_5_VLMoeVideoProcessor
 
 
@@ -213,7 +215,5 @@ class Ernie4_5_VLMoeProcessor(ProcessorMixin):
         )
         return cls.from_dict(processor_dict, **kwargs)
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Ernie4_5_VLMoeProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Ernie4_5_VLMoeProcessor"]

@@ -249,25 +249,117 @@
      sub_configs_defaults = {
 --- a/qwen2_5_omni/processing_qwen2_5_omni.py
 +++ b/qwen2_5_omni/processing_qwen2_5_omni.py
-@@ -24,16 +24,12 @@
+@@ -22,28 +22,26 @@
  
- from ...runtime import BatchFeature
- from ...runtime import ImageInput
--from ...runtime import (
--    MultiModalData,
--    OmniModalProcessingKwargs,
--    OmniModalProcessorMixin,
--    ProcessingKwargs,
--    Unpack,
--    VideosKwargs,
--)
-+from ...runtime import OmniModalProcessorMixin
-+from ...runtime import MultiModalData, OmniModalProcessingKwargs, ProcessingKwargs, VideosKwargs
-+from ...runtime import Unpack
- from ...runtime import AudioInput, PreTokenizedInput, TextInput
+ import numpy as np
+ 
+-from ...runtime import BatchFeature
+-from ...runtime import ImageInput
+ from ...runtime import (
++    AudioInput,
++    BatchFeature,
++    ImageInput,
+     MultiModalData,
+     OmniModalProcessingKwargs,
+     OmniModalProcessorMixin,
++    PreTokenizedInput,
+     ProcessingKwargs,
++    TextInput,
+     Unpack,
++    VideoInput,
+     VideosKwargs,
++    auto_docstring,
+ )
+-from ...runtime import AudioInput, PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
-+from ...runtime import auto_docstring
-+from ...runtime import logging
- from ...runtime import deprecate_attr
- from ...runtime import VideoInput
+-from transformers.utils.deprecation import deprecate_attr
+-from ...runtime import VideoInput
+-
+-
+-logger = logging.get_logger(__name__)
  
+ 
+ # Redefine kwargs for videos because Qwen-Omni uses some kwargs for processing omni
+ # and does not use them in video processor class
+-class DeprecatedQwen2_5_OmniVideosKwargs(VideosKwargs, total=False):
++class Qwen2_5OmniVideoOptions(VideosKwargs, total=False):
+     """
+     min_pixels (`int`, *optional*):
+         Minimum number of pixels (height × width) for video frames after resizing. Frames smaller than this
+@@ -66,20 +64,6 @@
+     max_frames (`int`, *optional*):
+         Maximum number of frames to extract from the video. Longer videos will be truncated or sampled to fit
+         within this limit.
+-    load_audio_from_video (`bool`, *optional*, defaults to `False`):
+-        Deprecated, use [`Qwen2_5OmniProcessorKwargs.load_audio_from_video`] instead.
+-        Whether to incorporate audio information when processing videos. When enabled, audio tokens are
+-        interleaved with video tokens based on temporal alignment, creating a unified multimodal representation.
+-    use_audio_in_video (`bool`, *optional*, defaults to `False`):
+-        Deprecated arg - use `load_audio_from_video` instead.
+-    seconds_per_chunk (`float`, *optional*, defaults to `2.0`):
+-        Deprecated, use [`Qwen2_5OmniProcessorKwargs.seconds_per_chunk`] instead.
+-        The duration (in seconds) of each video chunk when splitting long videos. This parameter controls how
+-        videos are divided into temporal segments for processing.
+-    position_id_per_seconds (`int` or `float`, *optional*, defaults to `25`):
+-        Deprecated, use [`Qwen2_5OmniProcessorKwargs.position_id_per_seconds`] instead.
+-        The number of position IDs allocated per second of video. This parameter controls the temporal resolution
+-        of position embeddings and is used to align video tokens with audio tokens when `use_audio_in_video=True`.
+     """
+ 
+     min_pixels: int
+@@ -89,10 +73,6 @@
+     merge_size: int
+     min_frames: int
+     max_frames: int
+-    use_audio_in_video: bool
+-    load_audio_from_video: bool
+-    seconds_per_chunk: float
+-    position_id_per_seconds: int | float
+ 
+ 
+ class Qwen2_5OmniProcessorKwargs(OmniModalProcessingKwargs, total=False):
+@@ -105,7 +85,7 @@
+         of position embeddings and is used to align video tokens with audio tokens when `load_audio_from_video=True`.
+     """
+ 
+-    videos_kwargs: DeprecatedQwen2_5_OmniVideosKwargs
++    videos_kwargs: Qwen2_5OmniVideoOptions
+ 
+     seconds_per_chunk: float
+     position_id_per_seconds: int | float
+@@ -163,25 +143,7 @@
+         audio: AudioInput | None = None,
+         **kwargs: Unpack[Qwen2_5OmniProcessorKwargs],
+     ) -> BatchFeature:
+-        videos_kwargs = dict(kwargs.pop("videos_kwargs", {}))
+-        for key in ("seconds_per_chunk", "position_id_per_seconds"):
+-            if key in videos_kwargs:
+-                logger.warning_once(
+-                    f"Passing `{key}` in `videos_kwargs` is deprecated "
+-                    "and will be removed in v5.29.0. "
+-                    "Pass it directly to the processor instead."
+-                )
+-                # "videos_kwargs" has priority for backwards compatibility
+-                kwargs[key] = videos_kwargs.pop(key)
+-
+-        if kwargs.pop("use_audio_in_video", False) or videos_kwargs.pop("use_audio_in_video", False):
+-            logger.warning(
+-                "`use_audio_in_video` is depreacted and will be removed in v5.25, use `load_audio_from_video` instead"
+-            )
+-            kwargs["load_audio_from_video"] = True
+-        return super().__call__(
+-            images=images, text=text, videos=videos, audio=audio, videos_kwargs=videos_kwargs, **kwargs
+-        )
++        return super().__call__(images=images, text=text, videos=videos, audio=audio, **kwargs)
+ 
+     def validate_inputs(
+         self,
+@@ -474,8 +436,4 @@
+         )
+ 
+ 
+-__getattr__ = deprecate_attr(
+-    __name__,
+-    remove={"Qwen2_5_OmniVideosKwargs": (DeprecatedQwen2_5_OmniVideosKwargs, "5.29.0")},
+-)
+ __all__ = ["Qwen2_5OmniProcessor"]

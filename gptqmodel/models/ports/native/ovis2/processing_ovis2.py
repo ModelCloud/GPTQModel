@@ -15,10 +15,7 @@
 # limitations under the License.
 
 
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
+from ...runtime import MultiModalData, ProcessorMixin, auto_docstring
 
 
 @auto_docstring
@@ -88,7 +85,5 @@ class Ovis2Processor(ProcessorMixin):
     def unused_input_names(self) -> list[str]:
         return ["grids"]
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Ovis2ProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Ovis2Processor"]
