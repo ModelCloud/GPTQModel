@@ -703,6 +703,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
     ],
+    "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
+        "pp_formulanet"
+    ],
     "gptqmodel.models.ports.qwen.configuration_qwen.QWenConfig": [
         "qwen"
     ],
@@ -790,6 +793,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.spark2_5.configuration_spark.Spark2_5Config": [
         "spark2_5"
+    ],
+    "gptqmodel.models.ports.canary.configuration.CanaryConfig": [
+        "canary"
     ],
     "gptqmodel.models.ports.speech_to_text.configuration.Speech2TextConfig": [
         "speech_to_text"
