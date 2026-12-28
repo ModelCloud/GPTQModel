@@ -3480,7 +3480,7 @@ class GPTQ:
         self.module.weight.data = Q
         return scale, zero, g_idx, duration, avg_loss, damp_percent
 
-    def hessian_inverse(self, H: torch.Tensor):
+    def hessian_inverse(self, H: torch.Tensor, *, damp_percent_override: Optional[float] = None):
         timer = getattr(self, "region_timer", None)
         timer_cm = (
             timer.measure("hessian_inverse")
@@ -3499,9 +3499,12 @@ class GPTQ:
                     if H.device.type == "npu"
                     else None
                 )
+                damp_percent = float(self.qcfg.damp_percent)
+                if damp_percent_override is not None:
+                    damp_percent = float(damp_percent_override)
                 return recover_damped_hessian_factor(
                     H,
-                    damp_percent=float(self.qcfg.damp_percent),
+                    damp_percent=damp_percent,
                     damp_auto_increment=float(self.qcfg.damp_auto_increment),
                     name=self.name,
                     npu_block_size=npu_block_size,
@@ -3912,6 +3915,11 @@ class GPTQ:
 
         return scale, zero, loss_total
 
+    def _normalize_avg_loss(self, loss_sum: float) -> float:
+        """Convert the block loss sum to GPTQ's token-normalized average."""
+
+        return loss_sum / self.nsamples
+
     @torch.inference_mode()
     def _quantize_impl(
             self,
@@ -3923,6 +3931,10 @@ class GPTQ:
         # self.H = self.H.to(device=CUDA_0)
         # log.info(f"Quantization `{self.name}` using samples: `{self.nsamples}`")
         start = time.time()
+
+        qronos_active = bool(getattr(self, "_qronos_active", False))
+        qronos_correction = None
+        qronos_h00 = None
 
         target_device = getattr(self.module, "target_device", None)
         result_device = torch.device(self.module.weight.data.device)
@@ -4008,6 +4020,12 @@ class GPTQ:
             self.finalize_hessian(target_device=target_device)
             self._release_deferred_hessian_sources()
 
+        if qronos_active and self.dXXT is not None:
+            # GPTAQ captures (X - A)^T A. Rehome it with the finalized
+            # Hessian before applying Qronos's transpose and dead-column mask.
+            qronos_correction = safe_move_to(self.dXXT, self.H.device).transpose(0, 1)
+            self.dXXT = None
+
         if self.qcfg.mock_quantization:
             # Use simplified hessian inverse (identity matrix)
             self.hessian_inverse = self.mock_hessian_inverse
@@ -4060,6 +4078,7 @@ class GPTQ:
         dead_columns = self.prepare_block_grid(
             W,
             hessian=self.H if use_hessian else None,
+            correction=qronos_correction,
             fit_whole_row=self.qcfg.group_size == -1,
         )
 
@@ -4083,16 +4102,19 @@ class GPTQ:
         if self.qcfg.desc_act and use_hessian:
             perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
             try:
-                # Gather H first: its result allocation can exhaust the device. The
-                # weight permutation then runs in place through a bounded
-                # scratch, so it never doubles ``W`` and the fallback below
-                # still sees an unpermuted ``W`` when either step fails.
+                # Allocate the ordered statistics and bounded scratch before
+                # mutating W so the CPU retry starts with natural-order inputs.
                 H_permuted = gather_symmetric_permutation(self.H, perm)
+                correction_permuted = (
+                    None if qronos_correction is None else
+                    gather_symmetric_permutation(qronos_correction, perm)
+                )
                 W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
 
+                H_permuted = correction_permuted = None
                 self.log_cpu_fallback("Hessian permutation", self.H.device)
                 self._disable_shared_hessian_cache()
                 cpu_fallback_used = True
@@ -4100,6 +4122,10 @@ class GPTQ:
                 perm = perm.to(device=cpu_device)
                 W = W.to(device=cpu_device)[:, perm]
                 self.H = gather_symmetric_permutation(self.H.to(device=cpu_device), perm)
+                if qronos_correction is not None:
+                    qronos_correction = gather_symmetric_permutation(
+                        qronos_correction.to(device=cpu_device), perm
+                    )
                 self._fit_weight_params(W)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
@@ -4107,6 +4133,8 @@ class GPTQ:
                 _apply_column_permutation(W, perm, W_scratch, W_chunk)
                 del W_scratch
                 self.H = H_permuted
+                qronos_correction = correction_permuted
+                del correction_permuted
                 # ``self.H`` owns the tensor now; the local would otherwise
                 # keep the full fp32 Hessian resident through the block pass
                 # (#5717).
@@ -4127,15 +4155,18 @@ class GPTQ:
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
             try:
-                # See the desc_act branch above: a failed H gather or scratch
-                # allocation still leaves ``W`` unpermuted for the CPU
-                # fallback.
+                # Keep natural-order inputs available until every gather succeeds.
                 H_permuted = gather_symmetric_permutation(self.H, final_perm)
+                correction_permuted = (
+                    None if qronos_correction is None else
+                    gather_symmetric_permutation(qronos_correction, final_perm)
+                )
                 W_scratch, W_chunk = _permutation_scratch(W)
             except RuntimeError as exc:
                 if self.H.device.type != "cuda" or not _is_memory_allocation_failure(exc):
                     raise
 
+                H_permuted = correction_permuted = None
                 self.log_cpu_fallback("act-group Hessian permutation", self.H.device)
                 self._disable_shared_hessian_cache()
                 cpu_fallback_used = True
@@ -4143,6 +4174,10 @@ class GPTQ:
                 final_perm = final_perm.to(device=cpu_device)
                 W = W.to(device=cpu_device)[:, final_perm]
                 self.H = gather_symmetric_permutation(self.H.to(device=cpu_device), final_perm)
+                if qronos_correction is not None:
+                    qronos_correction = gather_symmetric_permutation(
+                        qronos_correction.to(device=cpu_device), final_perm
+                    )
                 self._fit_weight_params(W)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
@@ -4150,6 +4185,8 @@ class GPTQ:
                 _apply_column_permutation(W, final_perm, W_scratch, W_chunk)
                 del W_scratch
                 self.H = H_permuted
+                qronos_correction = correction_permuted
+                del correction_permuted
                 # See the desc_act branch: drop the local so only ``self.H``
                 # references the Hessian (#5717).
                 del H_permuted
@@ -4199,6 +4236,8 @@ class GPTQ:
                 cpu_device = torch.device("cpu")
                 self.H = self.H.to(device=cpu_device)
                 W = W.to(device=cpu_device)
+                if qronos_correction is not None:
+                    qronos_correction = qronos_correction.to(device=cpu_device)
                 self._fit_weight_params(W)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
@@ -4207,11 +4246,13 @@ class GPTQ:
         else:
             Hinv, damp = None, 0.0
 
-        # The block update uses Hinv, but never reads the Hessian again. The
-        # NaN -> mock-quantization retry rebuilds a diagonal matrix from the
+        # Qronos needs only the first Hessian diagonal for its first code.
+        # The NaN -> mock-quantization retry rebuilds a diagonal matrix from the
         # natural-order snapshot captured above, then re-runs neutralization and
         # activation ordering so it reproduces the primary column order.
         if Hinv is not None:
+            if qronos_correction is not None:
+                qronos_h00 = self.H[0, 0].clone()
             self.H = None
 
         # The block update and its W-sized scratch run after the inverse
@@ -4249,6 +4290,9 @@ class GPTQ:
                         self._fit_weight_params(W)
                 if Hinv is not None:
                     Hinv = Hinv.to(device=cpu_device)
+                if qronos_h00 is not None:
+                    qronos_h00 = qronos_h00.to(device=cpu_device)
+                    qronos_correction = qronos_correction.to(device=cpu_device)
                 if self.qcfg.static_groups:
                     # Static groups measured their parameters before the block
                     # pass; keep those entries but on the retry device.
@@ -4279,6 +4323,7 @@ class GPTQ:
                 if (
                     Hinv is not None
                     and W.device.type == "cuda"
+                    and not qronos_active
                     and blocksize == 128
                     and self.qcfg.bits in (2, 3, 4, 5, 6, 7, 8)
                     and self.quantizer._maxq_value == (1 << self.qcfg.bits) - 1
@@ -4294,8 +4339,10 @@ class GPTQ:
                 # Apple silicon has no fused column kernel, and the eager loop
                 # is dispatch-bound there: ~13 launches per column. The Metal
                 # pass runs the whole block with one threadgroup per row.
-                if Hinv is not None and self._mlx_block_update_supported(
-                    W, Hinv, blocksize
+                if (
+                    Hinv is not None
+                    and not qronos_active
+                    and self._mlx_block_update_supported(W, Hinv, blocksize)
                 ):
                     scale, zero, loss_total = self._quantize_blocks_mlx(
                         W, Q, Hinv, blocksize
@@ -4528,6 +4575,32 @@ class GPTQ:
                                         else:
                                             self.quantizer = groups[idx // self.qcfg.group_size]
 
+                                if qronos_h00 is not None and (i1 + i) == 0:
+                                    from .qronos import _solve_first_column
+
+                                    q_col, tail = _solve_first_column(
+                                        W,
+                                        qronos_h00,
+                                        qronos_correction,
+                                        Hinv,
+                                        lambda values: self.quantizer.quantize(
+                                            values.unsqueeze(1)
+                                        ).flatten(),
+                                        update_weight=True,
+                                    )
+                                    Q1[:, i] = q_col
+                                    if count > 1:
+                                        W1[:, 1:count] = tail[:, : count - 1]
+                                    del tail
+                                    delta = Err1[:, i]
+                                    torch.sub(W[:, 0], q_col, out=delta)
+                                    Losses1[:, i] = delta.square() / d.square()
+                                    # The first step already solved the whole
+                                    # trailing tail, so it must not be applied
+                                    # again by block propagation.
+                                    delta.zero_()
+                                    continue
+
                                 q = self.quantizer.quantize(w.unsqueeze(1)).flatten()
                                 Q1[:, i] = q
                                 if Hinv is not None:
@@ -4557,10 +4630,12 @@ class GPTQ:
                 cpu_fallback_used = True
                 block_retry = True
 
+        qronos_correction = None
+
         if Hinv is not None:
             del Hinv
             if self.nsamples != 0:
-                avg_loss = loss_total.item() / self.nsamples
+                avg_loss = self._normalize_avg_loss(loss_total.item())
 
                 if math.isnan(avg_loss):
                     print("Losses sum item:", loss_total.item())

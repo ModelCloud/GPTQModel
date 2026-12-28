@@ -316,6 +316,8 @@ from .definitions.step3p5 import Step3p5QModel  # noqa: E402
 from .definitions.step3p7 import Step3p7QModel  # noqa: E402
 from .definitions.step5 import Step5TextQModel, Step5VLQModel  # noqa: E402
 from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
+from .definitions.led import LEDQModel  # noqa: E402
+from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
 from .definitions.longt5 import LongT5QModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
 from .definitions.t5 import MT5QModel, T5QModel, UMT5QModel  # noqa: E402
@@ -382,9 +384,11 @@ from .definitions.blip import BlipQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
 from .definitions.florence2 import Florence2QModel  # noqa: E402
+from .definitions.fastvlm import FastVlmQModel  # noqa: E402
+from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
-from .definitions.instructblip import InstructBlipQModel  # noqa: E402
+from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
 from .definitions.hy_v4 import HYV4QModel  # noqa: E402
@@ -404,8 +408,11 @@ from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
 from .definitions.hubert import HubertCTCQModel  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
+from .definitions.sew import SEWCTCQModel  # noqa: E402
+from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
+from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
 from .definitions.lasr import LasrCTCQModel  # noqa: E402
 from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel  # noqa: E402
 from .definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel  # noqa: E402
@@ -510,9 +517,12 @@ MODEL_MAP = {
     "kosmos-2": Kosmos2QModel,
     "kosmos-2.5": Kosmos25QModel,
     "florence2": Florence2QModel,
+    "pp_chart2table": PPChart2TableQModel,
+    "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
     "blip-2": Blip2QModel,
     "instructblip": InstructBlipQModel,
+    "instructblipvideo": InstructBlipVideoQModel,
     "got_ocr2": GotOcr2QModel,
     "gpt-sw3": GPT2QModel,
     "gpt_neox_japanese": GPTNeoXJapaneseQModel,
@@ -546,9 +556,12 @@ MODEL_MAP = {
     "hubert": HubertCTCQModel,
     "unispeech": UniSpeechCTCQModel,
     "wav2vec2": Wav2Vec2CTCQModel,
+    "granite_speech5_ctc": GraniteSpeech5CTCQModel,
     "lasr_ctc": LasrCTCQModel,
     "wav2vec2-bert": Wav2Vec2BertCTCQModel,
     "wav2vec2-conformer": Wav2Vec2ConformerCTCQModel,
+    "sew": SEWCTCQModel,
+    "sew-d": SEWDCTCQModel,
     "wavlm": WavLMCTCQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
     "musicgen": MusicgenCompositeQModel,
@@ -560,6 +573,7 @@ MODEL_MAP = {
     "nemotron": NemotronQModel,
     "openai-gpt": OpenAIGPTQModel,
     "pegasus": PegasusQModel,
+    "pegasus_x": PegasusXQModel,
     "persimmon": PersimmonQModel,
     "phi4_multimodal": Phi4MultimodalQModel,
     "plbart": PLBartQModel,
@@ -578,6 +592,7 @@ MODEL_MAP = {
     "mt5": MT5QModel,
     "umt5": UMT5QModel,
     "longt5": LongT5QModel,
+    "led": LEDQModel,
     "m2m_100": M2M100QModel,
     "trocr": TrOCRQModel,
     "trocr_vision": TrOCRVisionQModel,
@@ -899,6 +914,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.GPTQ,
     METHOD.ADMMQ,
     METHOD.QUANTEASE,
+    METHOD.SIGNROUND,
     METHOD.VQROUND,
     METHOD.OSTQUANT,
     METHOD.TSGO,
@@ -913,6 +929,8 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.LLVQ,
     METHOD.FITQ,
     METHOD.CDQUANT,
+    METHOD.KRONQ,
+    METHOD.RECAST,
     METHOD.FTQ,
     METHOD.MDBF,
     METHOD.MACAQ,

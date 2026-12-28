@@ -1474,6 +1474,9 @@ class TorchLinear(PackableQuantLinear):
             and self.qweight.device == self.qzeros.device == self.scales.device == x.device
             and self._decoded_weight_fits(x.dtype)
             and adapter._lora_scale_folded
+            and adapter.lora_A is not None
+            and adapter.lora_A.dtype == x.dtype
+            and adapter.lora_A.shape == (self.in_features, 16)
             and adapter.lora_B is not None
             and adapter.lora_B.shape == (16, self.out_features)
             and adapter.lora_B.dtype == x.dtype

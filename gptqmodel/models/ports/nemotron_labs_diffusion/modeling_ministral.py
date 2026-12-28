@@ -20,7 +20,6 @@ from ..runtime import (
     DynamicCache,
     GradientCheckpointingLayer,
     capture_outputs,
-    deprecate_kwarg,
 )
 from ..runtime import initialization as init
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
@@ -108,7 +107,7 @@ class Ministral3Attention(nn.Module):
         self.v = nn.Linear(config.hidden_size, config.key_value_heads * self.head_dim, bias=False)
         self.out = nn.Linear(config.attention_heads * self.head_dim, config.hidden_size, bias=False)
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None, past_key_values=None,
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None,
                 use_cache=False, scale_position_ids=None, diffusion_lm=True, block_training=False, **kwargs):
         batch, length, _ = hidden_states.shape
         q, k, v = [proj(hidden_states).view(batch, length, -1, self.head_dim).transpose(1, 2)
@@ -122,12 +121,12 @@ class Ministral3Attention(nn.Module):
             scale_position_ids, rope["llama_4_scaling_beta"], rope["original_max_position_embeddings"]
         ).to(q.dtype)
         prefix = 0
-        if past_key_values is not None:
-            prefix = past_key_values.get_seq_length(self.layer_idx)
+        if cache is not None:
+            prefix = cache.get_seq_length(self.layer_idx)
             if use_cache:
-                k, v = past_key_values.update(k, v, self.layer_idx)
+                k, v = cache.update(k, v, self.layer_idx)
             elif prefix:
-                layer = past_key_values.layers[self.layer_idx]
+                layer = cache.layers[self.layer_idx]
                 k, v = torch.cat([layer.keys, k], dim=-2), torch.cat([layer.values, v], dim=-2)
         keep = attention_keep_mask(length, prefix, q.device, causal=not diffusion_lm,
                                    sliding_window=self.config.sliding_window,
@@ -222,7 +221,6 @@ class Ministral3Model(Ministral3ModelBase):
     # `use_cache` here means "append this call's K/V to the cache"; denoising calls read the prefix only,
     # so it deliberately does not default from config.use_cache.
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, inputs_embeds=None, attention_mask=None, position_ids=None,
                 cache=None, use_cache=False, diffusion_lm=None,
                 use_causal_mask=False, is_training=False, **kwargs):
@@ -257,9 +255,9 @@ class Ministral3Model(Ministral3ModelBase):
         hidden = inputs_embeds
         for layer in self.layers:
             hidden = layer(hidden, position_embeddings=position_embeddings, attention_mask=attention_mask,
-                           past_key_values=cache, use_cache=use_cache,
+                           cache=cache, use_cache=use_cache,
                            scale_position_ids=scale_position_ids, diffusion_lm=diffusion_lm,
                            block_training=block_training, **kwargs)
         hidden = self.norm(hidden)
         return BaseModelOutputWithPast(last_hidden_state=hidden,
-                                       past_key_values=cache if use_cache else None)
+                                       cache=cache if use_cache else None)

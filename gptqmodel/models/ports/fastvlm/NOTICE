@@ -1,0 +1,7 @@
+FastVLM support composes the package-owned LLaVA image-token interface,
+Qwen2 decoder, and existing timm wrapper around timm's FastViT backbone.
+
+The port was verified against the Transformers 5.26 native reference and
+the KamilaMila/FastVLM-0.5B conversion at revision
+2d7bc6dd5c1f5d7bafa99812f45b4db689209e50. Apple publishes the original
+FastVLM weights under the Apple Machine Learning Research license.

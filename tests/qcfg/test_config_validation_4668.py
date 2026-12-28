@@ -25,10 +25,12 @@ from gptqmodel.quantization.config import (
     FallbackStrategy,
     GGUFConfig,
     GPTQConfig,
+    KronQConfig,
     MacaqConfig,
     ParoConfig,
     QQQConfig,
     QuantizeConfig,
+    ReCastConfig,
     RTNConfig,
     SmootherConfig,
     SmoothMAD,
@@ -47,6 +49,8 @@ _CONFIG_FACTORIES = (
     (VPTQConfig, {}),
     (MacaqConfig, {"bits": 4, "group_size": 32}),
     (CDQuantConfig, {"bits": 3, "group_size": 128}),
+    (KronQConfig, {"bits": 4, "group_size": 128}),
+    (ReCastConfig, {"bits": 2, "group_size": 128}),
 )
 
 

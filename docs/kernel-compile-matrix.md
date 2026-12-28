@@ -118,6 +118,7 @@ python -m tests.kernels.gen_compile_matrix
 | `HummingFP8Linear` | `humming` | `EAGER` | `EAGER` | no | no | - |
 | `HummingLinear` | `humming` | `EAGER` | `EAGER` | no | no | - |
 | `HummingMXFP4Linear` | `humming` | `EAGER` | `EAGER` | no | no | - |
+| `KronQLinear` | `kronq` | `EAGER` | `EAGER` | no | no | KronQ decodes codes per tile and applies Hadamard online in forward. |
 | `LLMAwqLinear` | `gemv_fast_awq` | `EAGER` | `EAGER` | yes | no | - |
 | `LLMAwqMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `LLMAwqTorchLinear` | `gemv_fast_awq` | `INDUCTOR` | `INDUCTOR` | no | no | portable GEMV_FAST fallback; no measured static-cache win (#4984) |
@@ -142,6 +143,7 @@ python -m tests.kernels.gen_compile_matrix
 | `QQQLinear` | `qqq` | `EAGER` | `EAGER` | no | no | - |
 | `QQQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `QQQTorchLinear` | `qqq` | `CUDAGRAPH` | `INDUCTOR` | no | yes | - |
+| `ReCastLinear` | `recast` | `EAGER` | `EAGER` | no | no | ReCast decodes uniform tiles inside forward. |
 | `SINQMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `SinqLinear` | `sinq` | `EAGER` | `EAGER` | no | no | The first SINQ version keeps the portable Torch decode and does not opt into static-cache auto-compile; no compiled-generation win has been established for this path. |
 | `SwordfishLinear` | `swordfish` | `EAGER` | `EAGER` | no | no | - |

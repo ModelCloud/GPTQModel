@@ -72,12 +72,12 @@ class Speech2TextMLP(nn.Module):
 
 
 class Speech2TextLayer(GradientCheckpointingLayer):
-    def __init__(self, config, index):
+    def __init__(self, config, index, *, attention_bias=True):
         super().__init__()
         width = config.hidden_size
         attention = {
             "embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
-            "is_decoder": config.is_causal, "config": config, "layer_idx": index,
+            "is_decoder": config.is_causal, "config": config, "layer_idx": index, "bias": attention_bias,
         }
         self.self_attn = BartAttention(**attention, is_causal=config.is_causal)
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
@@ -100,6 +100,7 @@ class Speech2TextLayer(GradientCheckpointingLayer):
 
 class Speech2TextStack(TypedModelBase):
     config_class = Speech2TextStackConfig
+    layer_type = Speech2TextLayer
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": Speech2TextLayer,
@@ -109,7 +110,7 @@ class Speech2TextStack(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.layers = nn.ModuleList(Speech2TextLayer(config, index) for index in range(config.layers_hidden))
+        self.layers = nn.ModuleList(self.layer_type(config, index) for index in range(config.layers_hidden))
         self.position_embedding = self.build_position_embedding(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.dropout)

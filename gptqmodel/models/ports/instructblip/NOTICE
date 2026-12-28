@@ -7,3 +7,9 @@ with Instruction Tuning" (https://arxiv.org/abs/2305.06500). It reuses the
 package-owned BLIP-2 vision and language bridge and adds instruction tokens
 to the Q-Former. Transformer 5.26 is used as an external validation reference.
 Checkpoint: https://huggingface.co/Salesforce/instructblip-flan-t5-xl
+
+The independent video path runs the same vision and query towers over
+sampled frames, with a separate video placeholder prefix. Reference behavior
+was verified with Transformers 5.26.0 (instructblipvideo/modeling_instructblipvideo.py,
+processing_instructblipvideo.py and video_processing_instructblipvideo.py)
+and the Salesforce release at bf9bd58cb3bb06e88c03b80f9cc346b90094bc6d.

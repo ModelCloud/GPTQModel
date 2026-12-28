@@ -364,3 +364,112 @@ def test_fp8_bias_free_cuda_out_of_range_weights_stay_wide(monkeypatch):
     assert seen == [torch.float32]
     assert output.dtype == torch.float16
     assert torch.isfinite(output).all()
+
+
+def _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign, code):
+    module = TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        sym=True,
+        desc_act=False,
+        in_features=k,
+        out_features=n,
+        bias=True,
+        format="float8_e4m3fn",
+        weight_scale_method=method,
+        weight_scale_semantics=semantics,
+    )
+    module.weight.zero_()
+    module.weight[:, 0] = -bias_sign * code
+    module.weight_scale_inv.fill_(2.0**exp if semantics == "multiplier" else 2.0**(-exp))
+    module.bias.fill_(bias_sign * 2.0 ** (exp + 4))
+    return module.eval()
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")),
+])
+@pytest.mark.parametrize("semantics", ["multiplier", "inverse"])
+@pytest.mark.parametrize("method", ["tensor", "row"])
+@pytest.mark.parametrize("code", [16, 32])
+@pytest.mark.parametrize("exp,bias_sign", [(123, -1.0), (123, 1.0), (120, -1.0)])
+def test_fp8_epilogue_cancels_scaled_overflow_with_bias(device, semantics, method, exp, bias_sign, code, monkeypatch):
+    """Scaled FP32 product overflowing before bias cancellation keeps BF16 finite."""
+    if device == "cuda" and (
+        not torch.cuda.is_bf16_supported()
+        or not fp8_module._native_fp8_cast_supported(torch.device("cuda"), torch.float8_e4m3fn, torch.bfloat16)
+    ):
+        pytest.skip("Lean BF16 FP8 GEMM unavailable on this device")
+    k = n = 64
+    bias_mag = 2.0 ** (exp + 4)
+    module = _fp8_bias_cancellation_module(k, n, method, semantics, exp, bias_sign, code).to(device)
+
+    x = torch.zeros((1, k), device=device, dtype=torch.bfloat16)
+    x[0, 0] = 32.0 / code
+    expected = torch.full((1, n), (-bias_sign) * bias_mag, device=device, dtype=torch.bfloat16)
+
+    with torch.inference_mode():
+        assert module._lean_epilogue_eligible(x) == (device == "cuda")
+        output = module(x)
+
+    assert output.dtype == torch.bfloat16
+    assert torch.isfinite(output).all()
+    assert torch.equal(output, expected)
+
+    if device == "cuda":
+        # Exercise the Torch fallback even when Triton handles the first call.
+        monkeypatch.setattr(fp8_module, "fp8_lean_epilogue_supported", lambda *_: False)
+        with torch.inference_mode():
+            assert torch.equal(module(x), expected)
+
+
+@pytest.mark.parametrize("code", [16, 32])
+def test_fp8_cpu_inductor_recovers_nonfinite_epilogue(code):
+    module = _fp8_bias_cancellation_module(64, 32, "row", "inverse", 123, -1.0, code)
+    module.optimize(fullgraph=True)
+    x = torch.zeros((2, 64), dtype=torch.bfloat16)
+    with torch.inference_mode():
+        for activation, expected in ((1.0, 0.0), (2.0, 2.0**127)):
+            x[:, 0] = activation * 16 / code
+            result = module(x)
+            assert module._compiled_forward is not None
+            assert torch.equal(result, torch.full((2, 32), expected, dtype=torch.bfloat16))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm runtime required")
+@pytest.mark.parametrize("has_bias", [False, True])
+@pytest.mark.parametrize("fmt,code", [(torch.float8_e4m3fn, 16.0), (torch.float8_e5m2, float("inf"))])
+def test_fp8_lean_epilogue_preserves_genuine_overflow_without_cancel(fmt, code, has_bias):
+    """Without a cancelling bias, an overflowed scaled product still returns inf."""
+    if not torch.cuda.is_bf16_supported() or not fp8_module._native_fp8_cast_supported(
+        torch.device("cuda"), fmt, torch.bfloat16
+    ):
+        pytest.skip("Lean BF16 FP8 GEMM unavailable on this device")
+    k = n = 64
+    module = TorchFP8Linear(
+        bits=8,
+        group_size=-1,
+        sym=True,
+        desc_act=False,
+        in_features=k,
+        out_features=n,
+        bias=has_bias,
+        format=str(fmt).removeprefix("torch."),
+        weight_scale_method="tensor",
+        weight_scale_semantics="multiplier",
+    )
+    weight = torch.zeros((n, k), dtype=torch.float32)
+    weight[:, 0] = code
+    module.weight.copy_(weight.to(fmt))
+    module.weight_scale_inv.fill_(2.0**123)
+    if has_bias:
+        module.bias.fill_(2.0**127)
+    module = module.to("cuda").eval()
+
+    x = torch.zeros((1, k), device="cuda", dtype=torch.bfloat16)
+    x[0, 0] = 2.0
+    with torch.inference_mode():
+        assert module._lean_epilogue_eligible(x)
+        output = module(x)
+    assert torch.isposinf(output).all()

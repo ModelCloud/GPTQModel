@@ -82,6 +82,13 @@ An alias is an ingress or egress spelling. It is not a second modeling term.
 An alias map must identify one canonical runtime target and must reject
 conflicting declarations.
 
+LED encoder attention uses `q_global`, `k_global`, and `v_global` for its
+distinct full-source branch when querying a globally attending source token.
+Regular queries use the ordinary `q`, `k`, and `v` projections, including
+when attending to global source positions. Pegasus-X instead represents its
+learned global stream with `global_embedding` and applies
+`global_input_layernorm` before the same attention projections used for text.
+
 ## Config and checkpoint boundaries
 
 Modeling starts after config normalization and ends before checkpoint
@@ -675,8 +682,11 @@ buffer, scaling, or phase plumbing.
 | `downsample` | Reduce the vision grid after the encoder, for example with a sequence of strided convolutions. |
 | `patch_size`, `temporal_patch_size` | Spatial patch extent in pixels and temporal patch extent in frames. |
 | `attention_window`, `audio_window`, `streaming_audio_window` | Window geometry for a particular encoder or streaming cache. Give each field a defined unit at the owning config boundary. |
+| `self_conditioning` | Granite Speech 5 projects mid-encoder states to a CTC posterior, projects that posterior back to the acoustic width, and adds it before the next encoder block. |
 | `position_mode`, `conformer_kernel` | The Conformer positional encoding and depthwise convolution kernel in acoustic frames. |
 | `relative_key_embedding`, `relative_left`, `relative_right` | Wav2Vec2-BERT attention's learned table and its signed distance limits in acoustic frames. Keys beyond the limits share the corresponding boundary row. |
+| `relative_embedding`, `relative_layernorm`, `relative_positions` | SEW-D's learned distance table, its channel normalization, and the signed query-minus-key distance indices in squeezed acoustic frames. |
+| `q_position`, `k_position` | Dedicated relative-position projections in SEW-D when the configuration uses separate weights for acoustic and positional inputs. |
 | `chunk_size`, `left_chunks` | SeamlessM4T v2 uses this many acoustic frames per attention chunk and this many preceding chunks as left context. A negative `left_chunks` allows all preceding chunks. |
 | `depth_layernorm` | Wav2Vec2-BERT applies this channel normalization after the causal depthwise convolution. |
 | `pre_subsampler_mlp` | Add the optional half-step feed-forward residual before the Wav2Vec2-BERT subsampling adapter. |

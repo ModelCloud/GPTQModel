@@ -34,9 +34,15 @@
 
 **8.0.0 (Unreleased)**
 
+- **LED** adds native long-document summarization with global attention and GPTQ and AWQ decoder quantization. [LED](docs/supported-models.md#led-long-document-summarization)
+- **Pegasus-X** adds native long-document summarization with staggered block attention and GPTQ and AWQ decoder quantization. [Pegasus-X](docs/supported-models.md#pegasus-x-long-document-summarization)
 - **Breaking model I/O change**. Use [`GPTQModel.load(src=path)` and `model.save(dst=directory)`](docs/loader-quantized-redirect.md) for both source and packed checkpoints. Use `QuantizeConfig.load(src=directory)` and `config.save(dst=directory)` for quantization settings. Construct native configs with `ModelConfig.build(model_type, **settings)`. [Checkpoint API and asset examples](https://github.com/ModelCloud/GPTQModel/wiki/Checkpoint-API)
 - **Standalone PyTorch** now owns generation, continuous batching, paged KV caches, processor loading, and GGUF conversion for supported architectures. Transformers 5.26 moves to the test and parity requirements and is no longer required to install or run GPT-QModel. [Inbound GPTQ and AWQ integrations](docs/transformers5-model-ports.md#inbound-gptq-and-awq-integrations) · [Runtime coverage](docs/standalone-transformers-coverage.md) · [Test requirements](requirements/test.txt)
 - **Tokenization** delegates checkpoint tokenizer initialization, encode/decode, chat templates, and vocabulary conversion to Tokenicer. Existing GPT-QModel tokenizer imports resolve to the upstream providers. [Integration](docs/standalone-transformers-coverage.md#tokenicer-integration) · [Tokenicer](https://github.com/ModelCloud/Tokenicer)
+- **[SignRound](docs/signround.md)** learns rounding offsets and group clipping thresholds for 2–8 bit weights and exports GPTQ checkpoints.
+- **Granite Speech 5.0 TurboCTC** adds native multilingual recognition with GPTQ and AWQ acoustic encoder quantization. [Granite Speech 5.0 TurboCTC](docs/supported-models.md#granite-speech-50-turboctc)
+- **SEW CTC** adds native speech recognition with GPTQ and AWQ encoder quantization for the Tiny LibriSpeech checkpoint. [SEW CTC](docs/supported-models.md#sew-ctc)
+- **SEW-D CTC** adds native disentangled speech recognition with GPTQ and AWQ encoder quantization for the Tiny and Mid-K127 LibriSpeech checkpoints. [SEW-D CTC](docs/supported-models.md#sew-d-ctc)
 - **WavLM CTC** adds native speech recognition and GPTQ and AWQ quantization for the Base and Base Plus checkpoints. [WavLM CTC](docs/supported-models.md#wavlm-ctc)
 - **BLIP image captioning** adds native prompted and unprompted captions with GPTQ and AWQ decoder quantization for the Base and Large releases. [BLIP image captioning](docs/supported-models.md#blip-image-captioning)
 - **Kosmos-2 grounded captions** adds native image-to-text generation with phrase spans and boxes, plus GPTQ and AWQ decoder quantization. [Kosmos-2](docs/supported-models.md#kosmos-2-grounded-captioning)
@@ -44,8 +50,11 @@
 - **Florence-2 Base and Base FT** add native image captioning, OCR and object detection with GPTQ and AWQ quantization of the BART decoder. [Florence-2](docs/supported-models.md#florence-2)
 - **BLIP-2 OPT** adds native image captioning and image question answering for the 2.7B and COCO checkpoints with GPTQ and AWQ decoder quantization. [BLIP-2 OPT](docs/supported-models.md#blip-2-opt)
 - **InstructBLIP FLAN-T5 XL** adds instruction-conditioned image question answering and captioning with native GPTQ and AWQ decoder quantization. [InstructBLIP](docs/supported-models.md#instructblip-flan-t5-xl)
+- **InstructBLIPVideo** adds frame-conditioned question answering and captioning for the FLAN-T5 XL release with GPTQ and AWQ decoder quantization. [InstructBLIPVideo](docs/supported-models.md#instructblipvideo)
 - **BLIP-2 FLAN-T5 XL** adds native encoder-decoder captioning and image question answering with GPTQ and AWQ quantization of the T5 decoder. [BLIP-2 FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl)
 - **Pix2Struct** adds native image captioning and document question answering with GPTQ and AWQ decoder quantization. [Pix2Struct](docs/supported-models.md#pix2struct)
+- **FastVLM 0.5B** adds native image-to-text generation from the typed FastViT and Qwen2 safetensors release, with GPTQ and AWQ decoder quantization. [FastVLM](docs/supported-models.md#fastvlm-05b)
+- **PP-Chart2Table** adds native chart-to-table extraction for Chinese and English charts, with GPTQ and AWQ decoder quantization. [PP-Chart2Table](docs/supported-models.md#pp-chart2table)
 - **PP-FormulaNet L and Plus L** add native image-to-LaTeX recognition with GPTQ and AWQ decoder quantization. [PP-FormulaNet](docs/supported-models.md#pp-formulanet)
 - **TrOCR** adds native printed and handwritten line OCR with GPTQ and AWQ decoder quantization. [TrOCR](docs/supported-models.md#trocr-line-ocr)
 - **Donut** adds native receipt extraction and document question answering with GPTQ and AWQ decoder quantization. [Donut](docs/supported-models.md#donut)
@@ -58,6 +67,7 @@
 - **KV caches** gain a calibration script that compares retained dense, TurboQuant, and SealKV storage across context lengths. It reports dense logical payload separately from backing storage. Sliding-window caches handle zero retained tokens, and DeepSeek V2 and EXAONE can roll back supported caller caches after a failed forward. [Calibration script](scripts/calibrate_kv_cache.py) · [Cache rollback](docs/runtime-cache-rollback.md)
 - **Calibration** lets plain GPTQ recover from CUDA Hessian allocation failures by continuing capture in smaller chunks or on CPU and finishing the Hessian or solve on CPU if needed. GPTAQ and FOEM retain native inputs only for tasks that consume them. Gemma 4 keeps calibration replay causal when the vision attention policy is active. [Hessian recovery](docs/multi_gpu_quantization.md#shared-gptq-hessians-under-cuda-memory-pressure) · [Multimodal replay](docs/multimodal-calibration.md) · [Calibration Gram sums](docs/calibration-hessian-materialization.md#macaq-and-nvfp4-gram-sums)
 - **Quantization** adds opt-in OCP MXFP4 round-to-nearest-even for MACaQ. FTQ batches portable encoding and bounds scale and normalization scratch. TWLA and Tetra batch work and fuse column feedback, and NVFP4 bounds the scratch used by its RTN fallback. [MACaQ](docs/macaq.md) · [FTQ](docs/ftq.md) · [TWLA](docs/twla.md) · [Tetra](docs/tetra.md) · [NVFP4](docs/nvfp4.md)
+- **Qronos** uses paired calibration inputs to choose the first rounded weight in each row and adjust the remaining weights. It exports standard GPTQ checkpoints. [Qronos](docs/qronos.md)
 - **Inference kernels** add a large-prefill cuBLAS path for eligible grouped AllSpark weights, extend fused GPTQ on AMD RDNA4 to batches of up to 32 rows on qualified shapes, and keep QQQ W4A8 fused under `torch.compile`. AWQ Triton GEMM handles BF16 and wider checkpoint scales, VPTQ decodes in bounded tiles, and supported empty linear calls preserve gradients while skipping weight decode. [AllSpark](docs/allspark-checkpoint-layout.md) · [RDNA4 GPTQ](https://github.com/ModelCloud/GPTQModel/pull/10486) · [AWQ GEMM](docs/fp8-dequant-scaling.md#awq-triton-gemm-with-wide-checkpoint-scales) · [VPTQ](docs/vptq.md)
 - **Evaluation** releases each batch's logits before the next forward and improves KL divergence and RMSE handling and fractional attention-mask support. [Measurement](docs/measurement.md)
 
@@ -155,6 +165,7 @@ compatible deployment engine.
 | --- | --- |
 | **[GPTQ](https://github.com/ModelCloud/GPTQModel/wiki/GPTQ)** | Calibration-driven, low-bit weight quantization with mixed precision and broad checkpoint/runtime support. |
 | **[ADMM-Q](docs/admmq.md)** | Hessian-based weight quantization that replaces GPTQ's one-pass column sweep with an ADMM solve over the whole layer, then refines it with PairSwap. Exports standard GPTQ checkpoints. Supports 3–8 bits; 2-bit is not supported. |
+| **[SignRound](docs/signround.md)** | Learned rounding offsets and per-group clipping trained with SignSGD; exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[QuantEase](docs/quantease.md)** | Cyclic coordinate descent over the GPTQ affine grid with optional relaxed rounds. Exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[VQRound](docs/vqround.md)** | Hessian-aware residual initialization plus vector-quantized adaptive rounding over the GPTQ affine grid. Exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[OSTQuant](docs/ostquant.md)** | Calibration-time orthogonal and scaling transformations learned with KL-Top distillation, then fused before the ordinary GPTQ solve. Exports standard GPTQ W4A16 checkpoints for Llama/Qwen2. |
@@ -162,6 +173,7 @@ compatible deployment engine.
 | **[G²PTQ](docs/g2ptq.md)** | GPTQ-family solver with block-refresh first-order gradient compensation and a per-row trust region. Produces ordinary GPTQ checkpoints. |
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |
 | **[MagR](docs/magr.md)** | Calibration-Hessian magnitude preprocessing for GPTQ or RTN. Keeps the existing GPTQ/RTN checkpoint layout and kernels; opt-in through `GPTQConfig(magr=MagRConfig(...))`. |
+| **[Qronos](docs/qronos.md)** | First-code and damped-tail rounding solver for GPTQ. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(qronos=...)`. |
 | **[QEP and LPCD](docs/onecompression-ptq.md)** | Sequential GPTQ refinements for input drift, affine residuals, and alternating Q/K, V/O, and up/down projections across compatible dense, MoE, and hybrid decoders. |
 | **[ResComp](docs/rescomp.md)** | GPTQ refinement that corrects for input drift and weight changes during compensation. Keeps the GPTQ checkpoint layout. Enable with `GPTQConfig(rescomp=True)`. |
 | **[MDBF](docs/onecompression-ptq.md#mdbf)** | Model-independent affine weight packing with double-binary factors, FP16 envelopes, a per-projection bit budget, native CUDA/HIP kernels for RTX 4090, RTX 5090, and R9700, and Triton CUDA/ROCm fallback inference. |
@@ -187,6 +199,8 @@ compatible deployment engine.
 | **[Tetra](docs/tetra.md)** | Fixed 2-bit, 24-weight block quantization over the Leech lattice: one 48-bit Golay/trellis word per block with a shared rank table, rotation, two gain levels and a GPTQ-style block pass. |
 | **[FITQ](docs/fitq.md)** | Trellis-coded 16x16 tiles at 2, 2.5, 3, 3.5, 4, 5 or 6 bits per weight in a Hadamard-rotated basis ([format](https://github.com/Morrowmake/fitq)); integer-only decode with no lookup table. GPT-QModel's encoder is a tail-biting beam search inside block LDLQ. Native CUDA/RDNA4 kernels with `backend="fitq_cuda"` and a native CPU decoder with `backend="fitq_cpu"`. |
 | **[CDQuant](docs/cdquant.md)** | Calibrated affine group-grid quantization at 2, 3, or 4 bits per weight. Optimal weight clipping selects each group's scale and offset, then greedy coordinate descent and randomized block coordinate descent refine the codes against the calibration Hessian. Packed FP16 group parameters and unsigned codes load only through `GPTQModel.load`. |
+| **[KronQ](docs/kronq.md)** | Calibrated 2- or 4-bit weight quantization with bidirectional incoherence processing on the input and output dimensions, randomized signed Hadamard transforms, and GPTAQ-style drift feedback. Packed codes, FP16 affine grids and folded multipliers load only through `GPTQModel.load`; the portable Torch kernel runs on CPU, CUDA and ROCm. |
+| **[ReCast](docs/recast.md)** | Block-level weight shaping with fixed-grid rounding and prefix rescaling. Signed and asymmetric modes support 2, 3, or 4 bits per weight. Ternary mode requires `bits=2` and `sym=True`. Load packed `recast-uniform-v1` checkpoints through `GPTQModel.load`. |
 | **[BitsAndBytes](https://github.com/ModelCloud/GPTQModel/wiki/BitsAndBytes)** | NF4/FP4 and INT8 quantization options. |
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 | **[NF28 / NF57](gptqmodel_ext/nfx/README.md)** | Bit-exact FP32 and FP64 weight compression with native CPU, CUDA and ROCm projection kernels. |
@@ -369,6 +383,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Kosmos-2.5 OCR and Markdown](docs/supported-models.md#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](docs/supported-models.md#blip-2-opt) and [FLAN-T5 XL](docs/supported-models.md#blip-2-flan-t5-xl) | `blip-2` |
 | [InstructBLIP FLAN-T5 XL](docs/supported-models.md#instructblip-flan-t5-xl) | `instructblip` |
+| [InstructBLIPVideo](docs/supported-models.md#instructblipvideo) | `instructblipvideo` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -400,6 +415,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
+| [FastVLM 0.5B typed checkpoint](docs/supported-models.md#fastvlm-05b) | `fast_vlm` |
 | Fuyu | `fuyu` |
 | Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
 | Gemma 4 speculative assistants | `gemma4_assistant`, `gemma4_unified_assistant` |
@@ -548,18 +564,24 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
+| [PP-Chart2Table](docs/supported-models.md#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](docs/supported-models.md#pp-formulanet) | `pp_formulanet` |
 | [TrOCR line OCR](docs/supported-models.md#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
+| [Granite Speech 5.0 TurboCTC](docs/supported-models.md#granite-speech-50-turboctc) | `granite_speech5_ctc` |
+| [SEW CTC](docs/supported-models.md#sew-ctc) | `sew` |
+| [SEW-D CTC](docs/supported-models.md#sew-d-ctc) | `sew-d` |
 | [WavLM CTC](docs/supported-models.md#wavlm-ctc) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
 | LongT5 Local and Transient-Global | `longt5` |
+| [LED long-document summarization](docs/supported-models.md#led-long-document-summarization) | `led` |
+| [Pegasus-X long-document summarization](docs/supported-models.md#pegasus-x-long-document-summarization) | `pegasus_x` |
 | M2M100 and dense NLLB | `m2m_100` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
@@ -824,12 +846,14 @@ details are available in the [citation reference](docs/citations.md).
 | GPT-QModel | ModelCloud.ai and contributors | [Project](https://github.com/ModelCloud/GPTQModel) |
 | [GPTQ](https://github.com/ModelCloud/GPTQModel/wiki/GPTQ) | Elias Frantar et al., IST-DASLab | [Paper](https://arxiv.org/abs/2210.17323) |
 | [ADMM-Q](docs/admmq.md) | Ryan Lucas et al., MIT | [Paper](https://arxiv.org/abs/2605.11222) · [Code](https://github.com/mazumder-lab/admm-q) |
+| [SignRound](docs/signround.md) | Wenhua Cheng, Weiwei Zhang, Haihao Shen, Yiyang Cai, Xin He, Kaokao Lv, and Yi Liu | [Paper](https://arxiv.org/abs/2309.05516v5) · [Code](https://github.com/intel/auto-round) |
 | [QuantEase](docs/quantease.md) | Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder | [Paper](https://arxiv.org/abs/2309.01885v2) · [Code](https://github.com/linkedin/QuantEase) |
 | [OSTQuant](docs/ostquant.md) | Xing Hu et al., ICLR 2025 | [Paper](https://arxiv.org/abs/2501.13987) · [Code](https://github.com/BrotherHappy/OSTQuant) |
 | [TSGO](docs/tsgo.md) | Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, Yongkweon Jeon | [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) |
 | [VQRound](docs/vqround.md) | Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, and Yawei Li | [Paper](https://arxiv.org/abs/2602.02151v1) · [Code](https://github.com/zhoustan/VQRound) |
 | [JointQ](docs/jointq.md) | Keiji Kimura and Yuma Ichikawa, Fujitsu Limited | [Paper](https://arxiv.org/abs/2611.20384) · [Code](https://github.com/FujitsuResearch/OneCompression) |
 | [MagR](docs/magr.md) | Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin | [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Code](https://github.com/AozhongZhang/MagR) |
+| [Qronos](docs/qronos.md) | Shihao Zhang, Haoyu Zhang, Ian Colbert, and Rayan Saab | [Paper](https://arxiv.org/abs/2505.11695v3) · [ICLR 2026](https://proceedings.iclr.cc/paper_files/paper/2026/hash/8d22a09f18d9fc85dcbe6f482e13e1d7-Abstract-Conference.html) · [Code](https://github.com/i-colbert/brevitas/blob/8efc4b1305c5fdc1c1d0fee88b90e95e88b8f925/src/brevitas/graph/qronos.py) |
 | [QEP](docs/onecompression-ptq.md#qep-and-residual-lpcd) | Yamato Arai and Yuma Ichikawa, NeurIPS 2025 | [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression](https://github.com/FujitsuResearch/OneCompression) |
 | [LPCD](docs/onecompression-ptq.md#alternating-lpcd) | Yuma Ichikawa, Yudai Fujimoto, and Akira Sakai | [Paper](https://arxiv.org/abs/2512.01546) |
 | [MDBF](docs/onecompression-ptq.md#mdbf) | Yuma Ichikawa, Yoshihiko Fujisawa, Yudai Fujimoto, Akira Sakai, and Katsuki Fujisawa | [Paper](https://arxiv.org/abs/2512.24545) |
@@ -851,6 +875,8 @@ details are available in the [citation reference](docs/citations.md).
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |
 | [FITQ](docs/fitq.md) | Morrowmake | [Specification](https://github.com/Morrowmake/fitq) |
 | [CDQuant](docs/cdquant.md) | Pranav Ajit Nair and Arun Sai Suggala, NeurIPS 2024 Compression Workshop | [Paper](https://arxiv.org/abs/2406.17542) |
+| [KronQ](docs/kronq.md) | Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda | [Paper](https://arxiv.org/abs/2607.07964) · [Code](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) |
+| [ReCast](docs/recast.md) | Zi Yang, Naigang Wang, and Penghang Yin | [Paper](https://arxiv.org/abs/2612.19368) |
 | [FTQ](docs/ftq.md) | Feiteng Li | [Project](https://github.com/lifeiteng/FTQ) · [Citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) |
 | [YAQA (CPTC calibration)](docs/cptc.md#yaqa-calibration) | Albert Tseng, Zhaofeng Sun, and Christopher De Sa | [Paper](https://arxiv.org/abs/2505.22988) · [Code](https://github.com/Cornell-RelaxML/yaqa-quantization) |
 | [NF28 / NF57](gptqmodel_ext/nfx/README.md) | [@Qubitium](https://github.com/Qubitium) ([X](https://x.com/qubitum)), FP32 and FP64 formats and GPT-QModel inference kernels | [Design and prior work](gptqmodel_ext/nfx/README.md#credits-and-prior-work) |

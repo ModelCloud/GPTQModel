@@ -94,6 +94,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.brumby.configuration_brumby.BrumbyConfig": [
         "brumby"
     ],
+    "gptqmodel.models.ports.canary.configuration.CanaryConfig": [
+        "canary"
+    ],
     "gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig": [
         "chatglm"
     ],
@@ -204,10 +207,13 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.exaone_moe.ExaoneMoeConfig": [
         "exaone_moe"
     ],
+    "gptqmodel.models.ports.fastvlm.configuration.FastVlmConfig": [
+        "fast_vlm"
+    ],
     "gptqmodel.models.ports.flex_olmo.FlexOlmoConfig": [
         "flex_olmo"
     ],
-    "gptqmodel.models.ports.florence2.configuration.Florence2Config": [
+    "gptqmodel.models.ports.florence2.Florence2Config": [
         "florence2"
     ],
     "gptqmodel.models.ports.fuyu.FuyuConfig": [
@@ -237,6 +243,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.granite_speech.configuration.GraniteSpeechConfig": [
         "granite_speech"
     ],
+    "gptqmodel.models.ports.granite_speech5.configuration.GraniteSpeech5CTCConfig": [
+        "granite_speech5_ctc"
+    ],
     "gptqmodel.models.ports.granite_speech_plus.configuration.GraniteSpeechPlusConfig": [
         "granite_speech_plus"
     ],
@@ -258,6 +267,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.hymba.configuration_hymba.HymbaConfig": [
         "hymba"
     ],
+    "gptqmodel.models.ports.idefics.configuration.IdeficsConfig": [
+        "idefics"
+    ],
     "gptqmodel.models.ports.idefics3.configuration.Idefics3Config": [
         "idefics3"
     ],
@@ -272,6 +284,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.instructblip.configuration.InstructBlipConfig": [
         "instructblip"
+    ],
+    "gptqmodel.models.ports.instructblip.configuration.InstructBlipVideoConfig": [
+        "instructblipvideo"
     ],
     "gptqmodel.models.ports.intern_s2_preview.configuration_interns2_preview.InternS2PreviewConfig": [
         "intern_s2_preview"
@@ -351,6 +366,12 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.lara_mini.LaraMiniConfig": [
         "lara_mini"
+    ],
+    "gptqmodel.models.ports.lasr.configuration.LasrCTCConfig": [
+        "lasr_ctc"
+    ],
+    "gptqmodel.models.ports.led.configuration.LEDConfig": [
+        "led"
     ],
     "gptqmodel.models.ports.lfm3_omni.configuration_lfm3_omni.Lfm3OmniConfig": [
         "lfm3_omni"
@@ -682,6 +703,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pangu_alpha.GPTPanguConfig": [
         "gpt_pangu"
     ],
+    "gptqmodel.models.ports.pegasus_x.configuration.PegasusXConfig": [
+        "pegasus_x"
+    ],
     "gptqmodel.models.ports.persimmon.PersimmonConfig": [
         "persimmon"
     ],
@@ -700,11 +724,14 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.plamo3.Plamo3Config": [
         "plamo3"
     ],
-    "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
-        "prophetnet"
+    "gptqmodel.models.ports.pp_chart2table.configuration.PPChart2TableConfig": [
+        "pp_chart2table"
     ],
     "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
         "pp_formulanet"
+    ],
+    "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
+        "prophetnet"
     ],
     "gptqmodel.models.ports.qwen.configuration_qwen.QWenConfig": [
         "qwen"
@@ -788,14 +815,17 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.seq_decoders.TrOCRConfig": [
         "trocr"
     ],
+    "gptqmodel.models.ports.sew.configuration.SEWConfig": [
+        "sew"
+    ],
+    "gptqmodel.models.ports.sew_d.configuration.SEWDConfig": [
+        "sew-d"
+    ],
     "gptqmodel.models.ports.solar_open2.configuration_solar_open2.SolarOpen2Config": [
         "solar_open2"
     ],
     "gptqmodel.models.ports.spark2_5.configuration_spark.Spark2_5Config": [
         "spark2_5"
-    ],
-    "gptqmodel.models.ports.canary.configuration.CanaryConfig": [
-        "canary"
     ],
     "gptqmodel.models.ports.speech_to_text.configuration.Speech2TextConfig": [
         "speech_to_text"
@@ -851,9 +881,6 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config": [
         "wav2vec2"
-    ],
-    "gptqmodel.models.ports.lasr.configuration.LasrCTCConfig": [
-        "lasr_ctc"
     ],
     "gptqmodel.models.ports.wav2vec2_bert.configuration.Wav2Vec2BertConfig": [
         "wav2vec2-bert"

@@ -48,7 +48,7 @@ class GenerateChunkOutput:
     current_inputs_embeds: torch.Tensor
     input_last_hidden_states: Optional[torch.Tensor]  # for tts use_speaker_embedding
     last_hidden_states: Optional[torch.Tensor]  # for tts input feature (projector_semantic)
-    past_key_values: Optional[torch.Tensor]
+    cache: Optional[DynamicCache]
     finished: bool
 
 
@@ -127,7 +127,7 @@ class ChunkPrefillChunkGenerate:
     def chunk_generate(
         self,
         inputs_embeds: torch.Tensor,
-        past_key_values,
+        cache,
         is_first_generate_chunk: bool,
         chunk_size: int,
         return_hidden_states: bool,
@@ -142,7 +142,7 @@ class ChunkPrefillChunkGenerate:
         """
         Args:
             inputs_embeds: [1, seq_len, hidden_dim], Input embeddings of current chunk.
-            past_key_values: [num_layers, 2, batch_size, num_heads, seq_len, head_dim], Past key values for llm.
+            cache: DynamicCache holding the language model attention state.
             is_first_generate_chunk: bool, Whether this is the first generate chunk.
             chunk_size: int, The size of the current chunk, default is 10, and it is fixed during training.
             return_hidden_states: bool Whether to return the hidden states, default is True.
@@ -166,14 +166,14 @@ class ChunkPrefillChunkGenerate:
                 # first generate chunk, prefill inputs_embeds
                 model_inputs = {
                     "inputs_embeds": current_inputs_embeds,
-                    "past_key_values": past_key_values,
+                    "cache": cache,
                     "use_cache": True,
                     "output_hidden_states": return_hidden_states,
                 }
             else:  # for all other cases: prefill the latest generated token
                 model_inputs = {
                     "inputs_embeds": current_inputs_embeds[:, -1:, :],
-                    "past_key_values": past_key_values,
+                    "cache": cache,
                     "use_cache": True,
                     "output_hidden_states": return_hidden_states,
                 }
@@ -188,7 +188,7 @@ class ChunkPrefillChunkGenerate:
             if self.forbidden_token_ids:
                 logits[:, self.forbidden_token_ids] = float("-inf")
 
-            past_key_values = outputs.past_key_values
+            cache = outputs.cache
 
             PENALTY_WINDOW_SIZE = 128
 
@@ -309,7 +309,7 @@ class ChunkPrefillChunkGenerate:
             current_inputs_embeds=current_inputs_embeds,
             input_last_hidden_states=input_last_hidden_states,
             last_hidden_states=last_hidden_states,
-            past_key_values=past_key_values,
+            cache=cache,
             finished=finished,
         )
 
@@ -419,7 +419,7 @@ class SpeculativeSnapshot:
     mel_processor_snapshot: Optional[dict] = None
 
     # Audio encoder KV cache (requires cloning to ensure determinism after recovery)
-    audio_past_key_values: Optional[EncoderDecoderCache] = None
+    audio_cache: Optional[EncoderDecoderCache] = None
 
     # timestamp (for debugging)
     timestamp: float = 0.0
@@ -513,7 +513,7 @@ class TTSStreamingGenerator:
         self.logits_warpers = logits_warpers if logits_warpers is not None else []
 
         # initialize state
-        self.past_key_values = None
+        self.cache = None
         self.text_start_pos = 0
         self.idx = -1  # start from -1, become 0 when first called
         self.all_conditions = []
@@ -563,17 +563,17 @@ class TTSStreamingGenerator:
 
     def _truncate_kv_cache_sliding_window(self):
         """Truncate KV cache for sliding_window mode."""
-        if self.past_key_values is None:
+        if self.cache is None:
             return
 
-        current_kv_len = self.past_key_values.get_seq_length()
+        current_kv_len = self.cache.get_seq_length()
 
         if current_kv_len <= self.token_window_size:
             return
 
         window = self.token_window_size
-        self.past_key_values = cache_from_pairs(
-            (key[:, :, -window:, :], value[:, :, -window:, :]) for key, value in cache_pairs(self.past_key_values)
+        self.cache = cache_from_pairs(
+            (key[:, :, -window:, :], value[:, :, -window:, :]) for key, value in cache_pairs(self.cache)
         )
 
     @staticmethod
@@ -603,11 +603,11 @@ class TTSStreamingGenerator:
         3. Discard middle chunks
         4. Reindex the last chunk's key positions to be right after sink via RoPE rotation
         """
-        if self.past_key_values is None or len(self._chunk_info) < 2:
+        if self.cache is None or len(self._chunk_info) < 2:
             return
 
         # Get current KV cache length
-        current_kv_len = self.past_key_values.get_seq_length()
+        current_kv_len = self.cache.get_seq_length()
 
         # Calculate sink length (first chunk)
         sink_len = self._chunk_info[0]["condition_len"] + self._chunk_info[0]["audio_token_count"]
@@ -619,7 +619,7 @@ class TTSStreamingGenerator:
         keep_len = sink_len + last_chunk_len
 
         # Get device and dtype
-        pairs = cache_pairs(self.past_key_values)
+        pairs = cache_pairs(self.cache)
         device = pairs[0][0].device
         dtype = pairs[0][0].dtype
 
@@ -660,7 +660,7 @@ class TTSStreamingGenerator:
 
             new_cache.update(key, value, layer_idx)
 
-        self.past_key_values = new_cache
+        self.cache = new_cache
 
         # Update text_start_pos to reflect new positions
         self.text_start_pos = sink_len + last_chunk_len
@@ -701,7 +701,7 @@ class TTSStreamingGenerator:
         # Handle different attention types
         if self.attention_type == "sliding_recompute" and self.idx >= 1:
             # sliding_recompute: discard KV cache, recompute with previous + current chunk
-            self.past_key_values = None
+            self.cache = None
             current_condition = self._build_recompute_inputs(condition)
             self.text_start_pos = 0
         elif self.attention_type == "reindex" and self.idx >= 1:
@@ -709,8 +709,8 @@ class TTSStreamingGenerator:
             self._reindex_kv_cache()
             current_condition = condition
             # Always update text_start_pos based on actual KV cache length (like reference code)
-            if self.past_key_values is not None:
-                self.text_start_pos = self.past_key_values.get_seq_length()
+            if self.cache is not None:
+                self.text_start_pos = self.cache.get_seq_length()
         else:
             current_condition = condition
 
@@ -740,7 +740,7 @@ class TTSStreamingGenerator:
 
             outputs = self.tts.model(
                 position_ids=pos_ids,
-                past_key_values=self.past_key_values,
+                cache=self.cache,
                 inputs_embeds=inputs_embeds,
                 use_cache=True,
             )
@@ -748,10 +748,10 @@ class TTSStreamingGenerator:
 
             # Handle KV cache based on attention type
             if self.attention_type == "sliding_window":
-                self.past_key_values = outputs.past_key_values
+                self.cache = outputs.cache
                 self._truncate_kv_cache_sliding_window()
             else:
-                self.past_key_values = outputs.past_key_values
+                self.cache = outputs.cache
 
             with P.cached():
                 logits = torch.empty(
@@ -857,8 +857,8 @@ class TTSStreamingGenerator:
             self.text_start_pos += prefill_len + len(chunk_generated_tokens)
         elif self.attention_type == "reindex":
             # reindex: position based on actual KV cache length (positions have been reindexed to be continuous)
-            if self.past_key_values is not None:
-                self.text_start_pos = self.past_key_values.get_seq_length()
+            if self.cache is not None:
+                self.text_start_pos = self.cache.get_seq_length()
             else:
                 self.text_start_pos += condition.shape[1] + len(chunk_generated_tokens)
         else:
@@ -1582,18 +1582,18 @@ class StreamDecoder:
                     device=device,
                 ).unsqueeze(0)
 
-                # use prefix cache as past_key_values
+                # use prefix cache as cache
                 outputs = self.m(
                     inputs_embeds=(
                         prev_suffix_embeds.unsqueeze(0) if prev_suffix_embeds.dim() == 2 else prev_suffix_embeds
                     ),
                     position_ids=position_ids,
-                    past_key_values=prefix_cache,
+                    cache=prefix_cache,
                     use_cache=True,
                     return_dict=True,
                 )
                 # new cache contains prefix + new_previous + suffix
-                new_prefix_prev_suffix_cache = outputs.past_key_values
+                new_prefix_prev_suffix_cache = outputs.cache
 
         # 4. adjust units cache RoPE
         # new layout: [prefix] [new_prev] [suffix] [units]
@@ -1968,13 +1968,13 @@ class StreamDecoder:
         out = self.m(
             inputs_embeds=embeds.unsqueeze(0),  # [1, L, H]
             position_ids=pos_ids,
-            past_key_values=self.cache,
+            cache=self.cache,
             # use_cache = True,
             return_dict=True,
             output_hidden_states=True,
             # attention_mask=attention_mask
         )
-        self.cache = out.past_key_values
+        self.cache = out.cache
 
         if return_logits:
             logits = self.m.lm_head(out.hidden_states[-1])[:, -1]  # [1, vocab]

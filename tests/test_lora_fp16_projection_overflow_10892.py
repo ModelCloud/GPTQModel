@@ -290,3 +290,23 @@ def test_lora16_decode_preserves_cancellation_and_rank_order(transposed):
         assert lora16_decode(x, base[..., :-1], adapter) is None
         assert torch.all(base == 65536)
     assert lora16_decode(x, base, adapter) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMM")
+def test_lora_prefill_preserves_wide_first_projection_weights():
+    module = _torchlinear(1.0, "cuda", inputs=128, outputs=1024)
+    module.post_init()
+    module.enable_streaming(True, tile_cols=512)
+    a = torch.zeros((128, 16), device="cuda", dtype=torch.float32)
+    a[0, 0] = 131072
+    module.adapter = Lora(
+        rank=16,
+        lora_A=a,
+        lora_B=torch.full((16, 1024), -1 / 1024, device="cuda", dtype=torch.float16),
+    )
+    x = torch.ones((2048, 128), device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        assert module._lora_prefill_tile(x, True) == 0
+        result = module(x)
+    assert module.adapter.lora_A.dtype == torch.float32
+    torch.testing.assert_close(result, torch.zeros_like(result), rtol=0, atol=0)

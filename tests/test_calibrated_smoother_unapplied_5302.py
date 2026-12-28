@@ -53,6 +53,7 @@ CALIBRATED_UNSUPPORTED = [
     ("vptq", VPTQConfig),
     ("macaq", MacaqConfig),
     ("exl3", EXL3Config),
+    ("recast", C.ReCastConfig),
 ]
 
 
@@ -331,6 +332,7 @@ SMOOTHER_MATRIX = {
     "NF12Config": (True, True),
     "TTBlockfloatConfig": (True, True),
     "CPTCConfig": (True, True),
+    "ReCastConfig": (True, True),
 }
 
 

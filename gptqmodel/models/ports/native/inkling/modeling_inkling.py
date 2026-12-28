@@ -7,9 +7,6 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.inkling_ops import (
     InklingRelativeLogits,
@@ -23,6 +20,8 @@ from gptqmodel_torch.inkling_ops import (
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
     MultimodalBaseModelOutputWithPast,
@@ -30,14 +29,15 @@ from ...runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts
 from ..llama.modeling_llama import LlamaModelBase, LlamaRMSNorm, repeat_kv
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP
 from .configuration_inkling import InklingAudioConfig, InklingConfig, InklingTextConfig, InklingVisionConfig
-from ...runtime import initialization as init
 
 
 @dataclass
@@ -254,7 +254,6 @@ class InklingTextModel(InklingModelBase):
         self.post_init()
 
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -373,7 +372,6 @@ class InklingModel(InklingModelBase):
         return mask.unsqueeze(-1)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -429,7 +427,6 @@ class InklingForCausalLM(InklingModelBase, GenerationMixin):
         self._logit_rows = text_cfg.vocabulary.embedding_rows if tied else self.vocab_size
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -516,7 +513,6 @@ class InklingForConditionalGeneration(InklingForCausalLM):
         return data
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,

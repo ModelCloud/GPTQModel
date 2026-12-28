@@ -55,6 +55,10 @@ class Wav2Vec2Config(ModelingConfig):
     def feature_norm_eps(self):
         return self.layer_norm_eps
 
+    @property
+    def feature_projection_norm_eps(self):
+        return self.layer_norm_eps
+
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         if not self.conv_dim or len({len(self.conv_dim), len(self.conv_kernel), len(self.conv_stride)}) != 1:

@@ -268,7 +268,7 @@ def test_generate_scenarios(tts_model, sid, monkeypatch):
     torch.manual_seed(scenario["seed"])
     out = tts_model.generate(
         input_ids=tensors[f"{sid}.in.audio_input_ids"].clone(),
-        past_key_values=cache,
+        cache=cache,
         temperature=torch.tensor(kwargs["temperature"], dtype=torch.float32),
         eos_token=eos,
         streaming_tts_text_mask=tensors[f"{sid}.in.text_mask"],
@@ -287,7 +287,7 @@ def test_generate_scenarios(tts_model, sid, monkeypatch):
     assert torch.equal(out.new_ids, tensors[f"{sid}.out.new_ids"])
     assert out.audio_input_ids.shape[1] == scenario["audio_input_ids_len"]
     assert out.new_ids.shape[1] == scenario["new_ids_len"]
-    assert out.past_key_values is cache
+    assert out.cache is cache
     assert cache.get_seq_length() == scenario["cache_len_after"]
     (keys, values), = cache_pairs(cache)
     torch.testing.assert_close(keys, tensors[f"{sid}.out.cache.0.keys"], **EXACT)
@@ -302,7 +302,7 @@ def test_generate_rejects_inconsistent_cache(tts_model):
     with pytest.raises(AssertionError):
         tts_model.generate(
             input_ids=tensors["s2.in.audio_input_ids"],
-            past_key_values=_cache(tensors, "s1.in"),
+            cache=_cache(tensors, "s1.in"),
             temperature=tensors["inputs.temperature"],
             eos_token=15,
             streaming_tts_text_mask=tensors["s2.in.text_mask"],

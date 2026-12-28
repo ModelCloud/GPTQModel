@@ -112,6 +112,14 @@
       "definition": "Florence2QModel",
       "reason": "Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified."
     },
+    "fast_vlm": {
+      "definition": "FastVlmQModel",
+      "reason": "FastVLM projection fusion with FastViT-conditioned context remains unqualified."
+    },
+    "pp_chart2table": {
+      "definition": "PPChart2TableQModel",
+      "reason": "PP-Chart2Table's media-conditioned projection fusion remains unqualified."
+    },
     "pp_formulanet": {
       "definition": "PPFormulaNetQModel",
       "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."
@@ -123,6 +131,10 @@
     "instructblip": {
       "definition": "InstructBlipQModel",
       "reason": "InstructBLIP FLAN-T5 decoder fusion with instruction-conditioned image features remains unqualified."
+    },
+    "instructblipvideo": {
+      "definition": "InstructBlipVideoQModel",
+      "reason": "InstructBLIPVideo FLAN-T5 decoder fusion with frame-conditioned features remains unqualified."
     },
     "bloom": {
       "definition": "BloomQModel",
@@ -1787,6 +1799,10 @@
         "qkv"
       ]
     },
+    "granite_speech5_ctc": {
+      "definition": "GraniteSpeech5CTCQModel",
+      "reason": "Projection fusion has not been qualified for audio subsampling and CTC self-conditioning."
+    },
     "granite_speech_plus": {
       "definition": "GraniteSpeechPlusQModel",
       "reason": "Projection fusion has not been qualified for Granite Speech Plus."
@@ -3440,6 +3456,14 @@
     "unispeech": {
       "definition": "UniSpeechCTCQModel",
       "reason": "UniSpeech CTC keeps split projections in its acoustic encoder."
+    },
+    "sew": {
+      "definition": "SEWCTCQModel",
+      "reason": "Projection fusion has not been qualified for SEW's pooled acoustic encoder."
+    },
+    "sew-d": {
+      "definition": "SEWDCTCQModel",
+      "reason": "SEW-D attention projects both acoustic states and relative position embeddings through shared query and key weights."
     },
     "wavlm": {
       "definition": "WavLMCTCQModel",
@@ -5877,6 +5901,14 @@
     "umt5": {
       "definition": "UMT5QModel",
       "reason": "UMT5 uses split T5 attention projections with independently learned relative bias in every self-attention layer."
+    },
+    "pegasus_x": {
+      "definition": "PegasusXQModel",
+      "reason": "Pegasus-X decoder fusion with block-local encoder memory remains unqualified."
+    },
+    "led": {
+      "definition": "LEDQModel",
+      "reason": "LED decoder fusion with distinct self-attention and sparse-encoder cross-attention branches remains unqualified."
     },
     "longt5": {
       "definition": "LongT5QModel",

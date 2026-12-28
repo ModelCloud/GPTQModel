@@ -7,7 +7,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_attention, split_heads
+from gptqmodel_torch.attention import eager_attention, image_attention_bias, split_heads
+from gptqmodel_torch.baichuan_layers import RMSNorm
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPVisionModel
@@ -15,7 +16,6 @@ from ..native.llama.modeling_llama import (
     LlamaAttention,
     LlamaDecoderLayer,
     LlamaMLP,
-    LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
 from ..runtime import (
@@ -82,8 +82,8 @@ class IdeficsCrossAttention(nn.Module):
         self.k = nn.Linear(config.vision_config.hidden_size, config.hidden_size, bias=False)
         self.v = nn.Linear(config.vision_config.hidden_size, config.hidden_size, bias=False)
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
-        self.q_norm = LlamaRMSNorm(self.head_dim, config.rms_norm_eps) if config.qk_layer_norms else nn.Identity()
-        self.k_norm = LlamaRMSNorm(self.head_dim, config.rms_norm_eps) if config.qk_layer_norms else nn.Identity()
+        self.q_norm = RMSNorm(self.head_dim, config.rms_norm_eps) if config.qk_layer_norms else nn.Identity()
+        self.k_norm = RMSNorm(self.head_dim, config.rms_norm_eps) if config.qk_layer_norms else nn.Identity()
 
     def forward(self, hidden_states, image_states, image_attention_mask):
         q = self.q_norm(split_heads(self.q(hidden_states), self.head_dim).transpose(1, 2))
@@ -101,8 +101,8 @@ class IdeficsGatedCrossAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.cross_attn = IdeficsCrossAttention(config)
-        self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = LlamaMLP(config)
         self.dropout = nn.Dropout(config.dropout)
         gate_shape = (1, 1, config.hidden_size) if config.alpha_type == "vector" else (1,)
@@ -121,6 +121,8 @@ class IdeficsGatedCrossAttention(nn.Module):
 class IdeficsDecoderLayer(LlamaDecoderLayer):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
+        self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.gated_cross_attn = IdeficsGatedCrossAttention(config) if layer_idx % config.cross_layer_interval == 0 else None
         self.dropout = nn.Dropout(config.dropout)
 
@@ -188,7 +190,7 @@ class IdeficsModel(IdeficsModelBase):
         super().__init__(config)
         self.token_embedding = IdeficsTokenEmbedding(config)
         self.layers = nn.ModuleList(IdeficsDecoderLayer(config, i) for i in range(config.layers_hidden))
-        self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.vision_model = CLIPVisionModel(config.vision_config)
         self.perceiver_resampler = (
@@ -237,10 +239,8 @@ class IdeficsModel(IdeficsModelBase):
             features = self.perceiver_resampler(features)
         tokens = features.size(1)
         image_states = features.reshape(batch, images * tokens, features.size(-1))
-        visibility = image_attention_mask.to(device=device, dtype=torch.bool)
-        image_query_mask = visibility.any(dim=-1, keepdim=True)
-        visibility = visibility.repeat_interleave(tokens, dim=-1).unsqueeze(1)
-        additive = torch.zeros_like(visibility, dtype=dtype).masked_fill(~visibility, torch.finfo(dtype).min)
+        additive, visible_rows = image_attention_bias(image_attention_mask.to(device=device), tokens, dtype)
+        image_query_mask = visible_rows.squeeze(1)
         resampled = features.unflatten(0, (batch, images)) if self.perceiver_resampler is not None else None
         return image_states, additive, image_query_mask, image_outputs, resampled
 

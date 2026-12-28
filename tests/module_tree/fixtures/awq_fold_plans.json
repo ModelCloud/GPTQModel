@@ -246,6 +246,24 @@
       }
     }
   },
+  "fast_vlm": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_chart2table": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "pp_formulanet": {
     "default": {
       "layers": {
@@ -1359,6 +1377,15 @@
       }
     }
   },
+  "granite_speech5_ctc": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-15", "groups": []}
+        ]
+      }
+    }
+  },
   "granite_speech_plus": {
     "default": {
       "layers": {
@@ -1657,6 +1684,16 @@
   "instructblip": {
     "default": {
       "spec": {"fixture": "fixtures/ports/instructblip/flan_t5_xl_config.json"},
+      "layers": {
+        "language_model.decoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "instructblipvideo": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/instructblip/flan_t5_xl_config.json", "overrides": {"model_type": "instructblipvideo", "architectures": ["InstructBlipVideoForConditionalGeneration"]}},
       "layers": {
         "language_model.decoder.layers": [
         {"layers": "0-23", "groups": []}
@@ -2305,6 +2342,16 @@
       "layers": {
         "model.layers": [
         {"layers": "0-25", "groups": []}
+        ]
+      }
+    }
+  },
+  "led": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/led/base_16384_ms2_config.json"},
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-5", "groups": []}
         ]
       }
     }
@@ -3201,6 +3248,16 @@
       "layers": {
         "model.layers": [
         {"layers": "0-35", "groups": []}
+        ]
+      }
+    }
+  },
+  "pegasus_x": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pegasus_x/base_config.json"},
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-11", "groups": []}
         ]
       }
     }
@@ -4147,6 +4204,24 @@
       "spec": {"overrides": {"position_embeddings_type": "rotary"}},
       "layers": {
         "wav2vec2_conformer.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "sew": {
+    "default": {
+      "layers": {
+        "sew.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "sew-d": {
+    "default": {
+      "layers": {
+        "sew_d.encoder.layers": [
         {"layers": "0-11", "groups": []}
         ]
       }

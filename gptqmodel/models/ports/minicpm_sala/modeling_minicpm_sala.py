@@ -26,7 +26,6 @@ from ..runtime import (
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -694,7 +693,6 @@ class MiniCPMSALAForCausalLM(MiniCPMSALAModelBase, GenerationMixin):
         if model_kwargs.get("cache") is None:
             model_kwargs["cache"] = MiniCPMSALACache(self.config)
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @can_return_tuple
     def forward(
         self,
