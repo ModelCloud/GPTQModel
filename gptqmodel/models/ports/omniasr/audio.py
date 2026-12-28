@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import encoder_eager_attention
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -65,15 +66,6 @@ class ConvPositions(nn.Module):
         return x + self.activation(convolved.transpose(1, 2))
 
 
-def eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    scores = (query @ key.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    probabilities = scores.softmax(-1, dtype=torch.float32).to(query.dtype)
-    probabilities = F.dropout(probabilities, dropout, module.training)
-    return (probabilities @ value).transpose(1, 2), probabilities
-
-
 class AudioAttention(nn.Module):
     def __init__(self, c):
         super().__init__()
@@ -90,7 +82,7 @@ class AudioAttention(nn.Module):
             return proj(x).view(b, t, self.config.attention_heads, -1).transpose(1, 2)
 
         q, k, v = split(self.q), split(self.k), split(self.v)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attention)
         y, weights = fn(self, q, k, v, attention_mask, scaling=q.size(-1) ** -0.5,
                         dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(y.reshape(b, t, width)), weights
