@@ -180,7 +180,8 @@ def unpack_codes(
     mask = (1 << bits) - 1
     bytes_view = packed.unsqueeze(-1)
     shifts = torch.arange(per_byte, device=packed.device, dtype=torch.uint8) * bits
-    codes = (bytes_view >> shifts.view(1, 1, per_byte)) & mask
+    codes = bytes_view >> shifts.view(1, 1, per_byte)
+    codes &= mask
     return codes.reshape(out_features, in_features)
 
 
@@ -228,12 +229,19 @@ def _validate_affine_params(
                     f"KronQ per-group parameters must have shape {(rows, groups)}, "
                     f"got scale {tuple(scale.shape)} and zero {tuple(zero.shape)}."
                 )
-            effective = columns if group_size in (None, -1) else int(group_size)
-            group_of_col = torch.arange(
-                columns, device=device, dtype=torch.int64
-            ) // effective
-            scale_exp = scale.index_select(1, group_of_col)
-            zero_exp = zero.index_select(1, group_of_col)
+            if groups == 1:
+                # Broadcast the single group instead of expanding it to
+                # ``[rows, columns]``, which would materialize two full-size
+                # FP32 tensors for every decoded tile.
+                scale_exp = scale
+                zero_exp = zero
+            else:
+                effective = columns if group_size in (None, -1) else int(group_size)
+                group_of_col = torch.arange(
+                    columns, device=device, dtype=torch.int64
+                ) // effective
+                scale_exp = scale.index_select(1, group_of_col)
+                zero_exp = zero.index_select(1, group_of_col)
     else:
         if not isinstance(gid, torch.Tensor) or gid.dtype != torch.int32:
             raise ValueError("KronQ gid must be an int32 torch.Tensor.")
@@ -314,7 +322,8 @@ def decode_affine(
     if codes.dtype.is_floating_point or codes.dtype == torch.bool:
         raise TypeError("KronQ codes must be an integer tensor.")
     limit = 1 << bits
-    if bool(((codes < 0) | (codes >= limit)).any()):
+    code_min, code_max = torch.aminmax(codes)
+    if int(code_min) < 0 or int(code_max) >= limit:
         raise ValueError(f"KronQ code out of range for {bits}-bit grid.")
     out_dtype = torch.float64 if dtype == torch.float64 else torch.float32
     if dtype is not None and dtype not in (torch.float32, torch.float64):
