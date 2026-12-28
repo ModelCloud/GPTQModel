@@ -22,21 +22,19 @@ capture, and GPTQ checkpoint layout.
 Qronos is nested inside `GPTQConfig` like `gptaq`, `foem`, and `jointq`:
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
-from gptqmodel.quantization import QronosConfig
+from gptqmodel import GPTQConfig, QronosConfig
 
-model = GPTQModel.load(
-    src="Qwen/Qwen3-0.6B",
-    quant=GPTQConfig(
-        bits=4,
-        group_size=128,
-        desc_act=False,
-        qronos=QronosConfig(damp_alpha=1e-6, power_iterations=30),
-    ),
+config = GPTQConfig(
+    bits=4,
+    group_size=128,
+    desc_act=False,
+    qronos=QronosConfig(damp_alpha=1e-6, power_iterations=30),
 )
-model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
-model.save(dst="Qwen3-0.6B-Qronos-4bit")
 ```
+
+Pass `quant=config` to `GPTQModel.load` when loading the dense model. Call
+`model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))` with
+your calibration dataset, then save the model with `model.save(dst=...)`.
 
 `qronos` accepts a `QronosConfig`, a plain `dict`, `True` for the defaults, or
 `False`/`None` to disable it. A `dynamic` rule can use any of these values;
