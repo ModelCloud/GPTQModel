@@ -1223,6 +1223,98 @@ and autograd. The uniform 1D path still delegates its dense fallback to the
 shared Torch decoder; that path was not changed here.
 [Tests](../tests/kernels/test_sinq_tiled_scratch.py)
 
+## Humming conversion and wider-activation staging
+
+Humming owns the packed layout, so `post_init()` converts a GPTQ, AWQ, FP8 or
+MXFP4 checkpoint layer through humming's schema, pads its operands to the
+kernel tiles, and repacks the weight. Before this change the module kept the
+source checkpoint tensors and the converted-but-unpadded operands alive while
+humming allocated the padded and repacked copies. The full-size tensors
+overlapped, peaking at four packed-weight copies for GPTQ and three for FP8 and
+MXFP4. The unused GPTQ `g_idx` tensor also stayed registered after conversion.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: checkpoint and converted copies stay pinned"]
+        S0["module qweight, scales, qzeros"] --> C0["schema.convert_humming"]
+        C0 --> T0["converted operands"]
+        T0 --> P0["check_and_pad_tensors"]
+        P0 --> R0["transform_humming_tensors"]
+        S0 -. "module attribute" .-> O0["source live during repack"]
+        T0 -. "local mapping" .-> O0
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: release source and converted copies in order"]
+        S1["module checkpoint tensors"] --> C1["schema.convert_humming"]
+        C1 --> D1["drop module and source references"]
+        D1 --> P1["check_and_pad_tensors"]
+        P1 --> X1["drop converted operands"]
+        X1 --> R1["transform_humming_tensors"]
+    end
+```
+
+The release callback in `_HummingKernelMixin` empties the module's checkpoint
+fields once `schema.convert_humming` returns, and the source mapping is cleared
+before padding. `convert_humming(..., allow_inplace=True)` removes the extra
+converted-weight copy for symmetric GPTQ, while the padded operands are dropped
+before the final repack. GPTQ `g_idx` is unused after conversion and is
+released too.
+
+In the forward path, a strided activation whose dtype differs from the compute
+dtype now takes one `to(dtype=..., memory_format=contiguous_format)` copy
+instead of a contiguous copy followed by a dtype cast. The temporary fp16
+input and output references are released before the public result cast, so the
+fp16 result does not overlap the fp32 output.
+
+```mermaid
+flowchart LR
+    X1["x fp32 strided"] --> A1["contiguous fp32 copy"]
+    A1 --> B1["cast to fp16 copy"]
+    B1 --> K1["humming GEMM"]
+    K1 --> O1["fp16 result"]
+    O1 --> Z1["cast to fp32 output"]
+```
+
+```mermaid
+flowchart LR
+    X2["x fp32 strided"] --> B2["to fp16, contiguous"]
+    B2 --> K2["humming GEMM"]
+    K2 --> O2["fp16 result"]
+    O2 --> R2["drop input and fp16 result refs"]
+    R2 --> Z2["cast to fp32 output"]
+```
+
+Measured on an idle RTX 4090 (GPU 3, SM89, torch 2.15.0+cu132,
+`humming-kernels` 0.1.20) with `torch.cuda.max_memory_allocated` deltas around
+`post_init()` and the first forward, 4096x4096 fp16 layers:
+
+| Workload | Peak delta before | After | Retained before -> after |
+| --- | ---: | ---: | ---: |
+| GPTQ 4-bit g128 sym | 25.009 MiB | 8.493 MiB | 8.281 -> 8.266 MiB |
+| GPTQ 4-bit g128 asym | 25.259 MiB | 8.681 MiB | 8.344 -> 8.328 MiB |
+| AWQ 4-bit g128 | 32.000 MiB | 32.000 MiB | 8.328 -> 8.328 MiB |
+| FP8 E4M3 row-scale | 32.040 MiB | 16.017 MiB | 16.016 -> 16.016 MiB |
+| MXFP4 E2M1 block-32 | 19.500 MiB | 11.500 MiB | 8.508 -> 8.508 MiB |
+| Forward fp32 strided 512x4096 | 16.000 MiB | 12.000 MiB | n/a |
+
+The AWQ peak is unchanged because humming's own AWQ converter allocates a full
+unpacked and transposed weight before packing; GPTQModel releases the source
+tensors once that converter returns, but cannot shorten the external
+conversion itself. Forward peak memory for fp16 contiguous activations was
+unchanged (for example, 16.000 MiB for M=2048 output). Median batched forward
+latency stayed within run-to-run noise (at most 0.005 ms per call across M in
+{1, 16, 512, 2048} for every format; GPTQ sym M=2048 was 0.259 ms both before
+and after, and AWQ M=2048 moved 0.251 -> 0.254 ms).
+
+Converted operand hashes and batch-invariant forward outputs are byte-identical
+to the base commit for GPTQ sym/asym, AWQ, FP8 tensor/row/block, and MXFP4. The
+independent dequantized oracle cases in `tests/kernels/test_humming.py` still
+pass. [Memory regressions](../tests/kernels/test_humming_memory.py) and
+[benchmark](../scripts/bench_humming_memory.py).
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -1243,6 +1335,9 @@ shared Torch decoder; that path was not changed here.
 - BitBLAS repacking retains only the packed qweight, qzeros, scales and bias
   buffers.  Full unpacked GPTQ/AWQ code tensors are transient and never cached
   on the module.
+- Humming conversion releases checkpoint source tensors before padding and
+  drops converted operands before repacking; only transformed operands,
+  bias, and the per-layer Stream-K locks buffer remain retained.
 - BitBLAS forward staging casts and bias additions are local to the call; the
   adapter path still receives `x` in the module dtype.
 - SINQ's tiled inference forward writes each rounded tile into the visible
@@ -1257,7 +1352,8 @@ shared Torch decoder; that path was not changed here.
 - The integer-rate EXL3 tile scratch uses a compact `uint8` history and is
   cached under its own key, so it is never handed to the half-rate encoder,
   which still requires `int16` histories.
-- FP8 checkpoint-load peak (item 3 of #4387) is not addressed by this change.
+- FP8 checkpoint-load peak (item 3 of #4387) remains open outside Humming;
+  Humming's post-init conversion peak is bounded in the section above.
 - FP8 W8A8 activation quantization keeps at most one bounded FP32 row chunk in
   eager execution; no per-call scratch survives the forward.
 - FP4/NVFP4 activation encoding and wide fallbacks keep bounded row chunks or
