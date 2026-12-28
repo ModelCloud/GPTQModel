@@ -5,7 +5,6 @@
 
 import json
 import os
-import warnings
 from collections import Counter
 from typing import Any, Mapping, Optional
 
@@ -46,9 +45,6 @@ __all__ = [
     "has_native_model_port_support",
     "has_native_model_port_causallm_support",
     "is_package_native_config_type",
-    # Deprecated aliases kept for external compatibility.
-    "has_native_transformers_causallm_support",
-    "is_transformers_native_config_type",
     "CONFIG_SELECTION_KWARGS",
     "get_config_selection_kwargs",
     "get_hf_gguf_load_kwargs",
@@ -63,7 +59,6 @@ __all__ = [
     "load_explicit_tokenizer",
     "tokenizer_is_usable",
     "load_model_config",
-    "load_tokenizer",
 ]
 
 log = setup_logger()
@@ -778,64 +773,6 @@ def is_package_native_config_type(model_type: Optional[str]) -> bool:
     from ..models.ports.native.auto import CONFIG_MAPPING
 
     return str(model_type) in CONFIG_MAPPING
-
-
-def _detect_native_transformers_causallm_support(src: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
-    """Deprecated alias for :func:`_detect_native_model_port_causallm_support`."""
-
-    warnings.warn(
-        "gptqmodel.utils.hf._detect_native_transformers_causallm_support() is deprecated; "
-        "use _detect_native_model_port_causallm_support() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return _detect_native_model_port_causallm_support(src, **config_selection_kwargs)
-
-
-def has_native_transformers_model_support(src, loader, **config_load_kwargs) -> bool:
-    """Deprecated alias for :func:`has_native_model_port_support`."""
-
-    warnings.warn(
-        "gptqmodel.utils.hf.has_native_transformers_model_support() is deprecated; "
-        "use has_native_model_port_support() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return has_native_model_port_support(src, loader, **config_load_kwargs)
-
-
-def has_native_transformers_causallm_support(src: Optional[str]) -> bool:
-    """Deprecated alias for :func:`has_native_model_port_causallm_support`."""
-
-    warnings.warn(
-        "gptqmodel.utils.hf.has_native_transformers_causallm_support() is deprecated; "
-        "use has_native_model_port_causallm_support() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return has_native_model_port_causallm_support(src)
-
-
-def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
-    """Deprecated alias for :func:`is_package_native_config_type`."""
-
-    warnings.warn(
-        "gptqmodel.utils.hf.is_transformers_native_config_type() is deprecated; "
-        "use is_package_native_config_type() instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return is_package_native_config_type(model_type)
-
-
-def load_tokenizer(src, *, model_config: Any = None, **kwargs):
-    warnings.warn(
-        "gptqmodel.utils.hf.load_tokenizer() is deprecated. "
-        "Use gptqmodel_torch.tokenization.Tokenicer.load(..., model_config=...).",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    return load_hf_tokenizer(src, model_config=model_config, return_tokenicer=True, **kwargs)
 
 
 _REMOTE_ONLY_TOKENIZER_WARNED: set[tuple[str, str]] = set()

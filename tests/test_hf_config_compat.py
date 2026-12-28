@@ -98,32 +98,6 @@ def test_is_package_native_config_type_checks_registry_membership():
     assert is_package_native_config_type("") is False
 
 
-def test_deprecated_transformers_named_aliases_delegate(monkeypatch):
-    monkeypatch.setattr(
-        hf_utils,
-        "_detect_native_model_port_causallm_support",
-        lambda src, **kwargs: (True, "fixture", "FixtureForCausalLM"),
-    )
-    monkeypatch.setattr(
-        hf_utils,
-        "has_native_model_port_support",
-        lambda src, loader, **kwargs: True,
-    )
-
-    with pytest.warns(DeprecationWarning):
-        assert hf_utils._detect_native_transformers_causallm_support("fixture") == (
-            True,
-            "fixture",
-            "FixtureForCausalLM",
-        )
-    with pytest.warns(DeprecationWarning):
-        assert hf_utils.has_native_transformers_causallm_support("fixture") is True
-    with pytest.warns(DeprecationWarning):
-        assert hf_utils.has_native_transformers_model_support("fixture", object()) is True
-    with pytest.warns(DeprecationWarning):
-        assert hf_utils.is_transformers_native_config_type("llama") is True
-
-
 def test_local_brumby_runs_without_legacy_default_rope_init(monkeypatch):
     import transformers.modeling_rope_utils as rope_utils
 
