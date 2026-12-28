@@ -30,6 +30,25 @@ one token, with a 4.06 GiB cache against 3.66 GiB of packed weights. With the
 views the same model retains the packed weights plus about 0.5 GiB of
 scale/min metadata.
 
+## Q1_0_g128 SM80 u32 build scratch
+
+The SM80 `Q1_0_g128` specialization stores four `int32` sign words per block.
+Building those words used to cast the whole `(blocks, 16, out_features)` sign
+plane to `int32` and combine four byte lanes with shifts and ORs. For a
+`6144 x 2048` layer that added a 6 MiB widened source and transient shifted
+intermediates on top of the 1.69 MiB retained metadata.
+
+`_pack_q1_0_g128_sign_words` now fills the final `int32` words through their
+little-endian byte view, lane by lane. The only allocation is the returned
+word tensor, whose bit layout is unchanged. On an RTX 4090 with PyTorch
+2.15.0+cu132 and Triton 3.9.0, with `_cuda_device_capability` pinned to
+`(8, 0)` to exercise the SM80 cache layout without launching a kernel, the
+cache-build peak above the packed-weight baseline fell from 10.69 MiB to
+1.69 MiB. The retained cache stayed 1.69 MiB (1.5 MiB sign words plus
+0.19 MiB scales), and the forward kernels and dispatch are unchanged.
+`tests/kernels/test_gguf_triton_q1_u32_cache_memory.py` pins the peak and the
+bitwise word layout.
+
 ## Cache flow
 
 ```mermaid

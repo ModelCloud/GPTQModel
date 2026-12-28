@@ -1422,6 +1422,24 @@ def _select_q1_0_g128_u32_layout(
     }
 
 
+def _pack_q1_0_g128_sign_words(sign_bytes: torch.Tensor) -> torch.Tensor:
+    """Pack the 16 little-endian sign bytes of each block into four int32 words.
+
+    ``sign_bytes`` has shape ``(blocks, 16, out_features)``. Building the
+    widened source tensor in one ``to(torch.int32)`` pass temporarily held four
+    bytes per sign byte in addition to the packed words. Fill the final words
+    through their little-endian byte view instead, so the only allocation is
+    the returned ``int32`` tensor.
+    """
+
+    blocks, _, out_features = sign_bytes.shape
+    words = torch.empty((blocks, 4, out_features), dtype=torch.int32, device=sign_bytes.device)
+    word_bytes = words.view(torch.uint8).view(blocks, 4, out_features, 4)
+    for offset in range(4):
+        word_bytes[..., offset].copy_(sign_bytes[:, offset::4, :])
+    return words
+
+
 def _select_q1_0_g128_u32_fixed_launch_config(
     *,
     capability: tuple[int, int] | None,
@@ -2473,13 +2491,7 @@ class GGUFTritonKernel(GGUFTorchLinear):
             ):
                 # Strided view of the packed sign bits (no second copy, #4748).
                 sign_bytes = blocks[..., 2:].permute(1, 2, 0)
-                sign_words_src = sign_bytes.to(torch.int32)
-                sign_words = (
-                    sign_words_src[:, 0::4, :]
-                    | torch.bitwise_left_shift(sign_words_src[:, 1::4, :], 8)
-                    | torch.bitwise_left_shift(sign_words_src[:, 2::4, :], 16)
-                    | torch.bitwise_left_shift(sign_words_src[:, 3::4, :], 24)
-                ).contiguous()
+                sign_words = _pack_q1_0_g128_sign_words(sign_bytes)
                 return {
                     "fixed_decode_config": None,
                     "sign_bytes": sign_bytes,
