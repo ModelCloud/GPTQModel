@@ -8,7 +8,7 @@ from ..native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
 class LlavaOnevision15Processor(Qwen2_5_VLProcessor):
     @classmethod
     def _resolve_subprocessors(cls, path, processor_dict, *, backend=None, **kwargs):
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
         from .configuration import LlavaOnevision15Config
 
         kwargs.pop("trust_remote_code", None)

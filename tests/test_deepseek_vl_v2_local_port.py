@@ -172,7 +172,7 @@ def test_poisoned_checkpoint_cannot_replace_packaged_components(tmp_path, monkey
 
     from gptqmodel import GPTQModel
     from gptqmodel.models.auto import check_and_get_model_definition
-    from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+    from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
     model = DeepseekVLV2ForCausalLM(tiny_config()).eval()
     model.save(tmp_path)

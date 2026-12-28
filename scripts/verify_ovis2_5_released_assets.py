@@ -18,7 +18,7 @@ from tokenizers import AddedToken, Tokenizer
 
 from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Ovis2_5_Config
 from gptqmodel.models.ports.ovis2_5.processing_ovis2_5 import Ovis2_5Processor
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 
 
 def verify(assets):

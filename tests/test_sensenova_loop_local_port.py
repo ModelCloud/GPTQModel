@@ -45,7 +45,7 @@ from gptqmodel.models.ports.sensenova_loop.modeling_sensenova_loop import sinkho
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 @pytest.fixture(autouse=True)

@@ -96,11 +96,11 @@ from .backend import BACKEND, normalize_backend
 from .checkpoint_paths import assert_auxiliary_copy_allowed
 from .ctx import ctx
 from .device import get_device
-from .hf import get_config_dtype, resolve_checkpoint_subfolder
 from .host import to_cpu, to_cpu_pinned_staged
 from .hub import cached_file, hf_hub_download, model_info
 from .importer import is_offload_placement, select_quant_linear, validate_quant_linear
 from .kernel import snapshot_kernel_config
+from .loading import get_config_dtype, resolve_checkpoint_subfolder
 from .logger import log_time_block, setup_logger
 from .model_dequant import (
     _correct_gptq_v1_qzeros,

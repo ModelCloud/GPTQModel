@@ -14,7 +14,7 @@ from gptqmodel.models.definitions.moss import MossQModel
 from gptqmodel.models.ports.moss.configuration_moss import MossConfig
 from gptqmodel.models.ports.moss.modeling_moss import MossCache, MossForCausalLM
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.mark.parametrize("trust", [False, True])
@@ -564,7 +564,7 @@ def _write_original_tokenizer_metadata(path, eos_token="<eom>"):
 @pytest.mark.parametrize("eos_token", ["<|endoftext|>", "<eom>"])
 def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, monkeypatch, trust, bypass, eos_token):
     from gptqmodel import GPTQModel
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     model = _model()
     model.save(tmp_path)

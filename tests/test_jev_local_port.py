@@ -70,7 +70,7 @@ def test_legacy_sidecars_keep_weights_and_calibration(tmp_path, primary_has_head
 
 
 def test_normal_entrypoint_selects_only_the_legacy_decision_subfolder(tmp_path):
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     # A task sidecar is meaningful only alongside its own backbone config.
     backbone = {"model_type": "qwen3_5_text", "hidden_size": 16, "num_hidden_layers": 1,

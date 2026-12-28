@@ -13,7 +13,7 @@ from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
 from gptqmodel.utils import BACKEND, PROFILE
 from gptqmodel.utils import model as model_utils
-from gptqmodel.utils.hf import INTERNAL_GGUF_FILE_KWARG
+from gptqmodel.utils.loading import INTERNAL_GGUF_FILE_KWARG
 from gptqmodel.weight_loader.source import CheckpointSource
 
 
@@ -726,7 +726,7 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: base_config)
     monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
+    monkeypatch.setattr("gptqmodel.utils.loading.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
     monkeypatch.setattr(loader.CheckpointSource, "load", classmethod(lambda cls, **_kwargs: None))
 
@@ -831,7 +831,7 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: base_config)
     monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
+    monkeypatch.setattr("gptqmodel.utils.loading.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
 
     instance = DummyQModel._load_source(
@@ -1474,7 +1474,7 @@ def test_model_loader_falls_back_when_meta_shell_build_hits_meta_tensor_item(mon
     monkeypatch.setattr(loader, "print_module_tree", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_args, **_kwargs: base_config)
     monkeypatch.setattr(loader, "load_tokenizer", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", fake_build_shell_model)
+    monkeypatch.setattr("gptqmodel.utils.loading.build_shell_model", fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", fake_convert_model)
 
     instance = DummyQModel._load_source(

@@ -28,8 +28,8 @@ import torch
 
 from .. import _model_global_state
 from ..utils.artifact_security import UnsafeModelArtifactError, validate_checkpoint_artifacts
-from ..utils.hf import _compile_keep_in_fp32_matcher
 from ..utils.kernel import KernelConfig, configure_kernel
+from ..utils.loading import _compile_keep_in_fp32_matcher
 from ..utils.modelscope import ensure_modelscope_available
 from ..utils.p2p import P2PConfig, configure_p2p
 from ..utils.rocm import IS_ROCM, warn_unsupported_rocm
@@ -90,7 +90,18 @@ from ..utils.backend import (
 )
 from ..utils.backend_config import Backend, RuntimeConfig, resolve_backend_config, resolve_quantize_backend
 from ..utils.exllamav3 import replace_exllamav3_placeholders
-from ..utils.hf import (
+from ..utils.importer import (
+    _selector_devices,
+    auto_select_device,
+    coerce_placement,
+    expand_selector_device_family,
+    get_kernel_for_backend,
+    normalize_device_placement,
+    select_quant_linear,
+    selector_device_family,
+)
+from ..utils.inspect import safe_kwargs_call
+from ..utils.loading import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     INTERNAL_GGUF_FILE_KWARG,
     CheckpointSelection,
@@ -108,17 +119,6 @@ from ..utils.hf import (
     resolve_trust_remote_code,
     set_config_dtype,
 )
-from ..utils.importer import (
-    _selector_devices,
-    auto_select_device,
-    coerce_placement,
-    expand_selector_device_family,
-    get_kernel_for_backend,
-    normalize_device_placement,
-    select_quant_linear,
-    selector_device_family,
-)
-from ..utils.inspect import safe_kwargs_call
 from ..utils.logger import setup_logger
 from ..utils.model import (
     apply_no_placement,
@@ -3655,7 +3655,7 @@ def ModelLoader(cls):
             model_local_path=checkpoint_dir,
             load_quantized_model=False,
         )
-        from ..utils.hf import build_shell_model
+        from ..utils.loading import build_shell_model
 
         # XIELUActivation will use some weights when activation init, so can't use init_empty_weights
         if hasattr(config, "hidden_act") and config.hidden_act == "xielu":

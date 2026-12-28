@@ -66,7 +66,7 @@ from ..quantization import (  # noqa: E402
 from ..utils import BACKEND, PROFILE  # noqa: E402
 from ..utils.backend import normalize_backend, normalize_profile  # noqa: E402
 from ..utils.fd_limit import ensure_nofile_limit  # noqa: E402
-from ..utils.hf import (  # noqa: E402
+from ..utils.loading import (  # noqa: E402
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     CheckpointSelection,
     get_config_selection_kwargs,

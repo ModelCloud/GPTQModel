@@ -18,8 +18,8 @@ import json
 
 import numpy as np
 
-from ....utils.hf import load_tokenizer
 from ....utils.hub import cached_file
+from ....utils.loading import load_tokenizer
 from ..runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, auto_docstring, logging
 from .configuration_agnes import AgnesConfig
 from .image_processing_agnes import AgnesImageProcessor

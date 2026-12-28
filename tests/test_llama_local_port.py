@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 NATIVE_TYPES = [

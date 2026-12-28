@@ -8,7 +8,7 @@ from tokenizers import AddedToken, Tokenizer, decoders, models, pre_tokenizers
 
 from gptqmodel.models.ports.runtime import TokenizersBackend as RustTokenizersBackend
 from gptqmodel.models.ports.xverse import XverseConfig, tokenization_xverse
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization.owned_byte_fallback import _UNSET, _byte_fallback_descriptor
 
 

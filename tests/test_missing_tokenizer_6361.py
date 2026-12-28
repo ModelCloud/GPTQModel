@@ -40,7 +40,7 @@ from transformers import (
 )
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 
 
 REAL_CHECKPOINT = Path("/monster/data/model/Qwen2.5-0.5B-Instruct")

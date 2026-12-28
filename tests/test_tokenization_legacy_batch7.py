@@ -146,7 +146,7 @@ def _assert_parity(package, framework, texts=("ab", "a b", "hello world!")):
 def test_byt5_tokenizer_matches_framework(tmp_path):
     from transformers import ByT5Tokenizer as FrameworkByT5Tokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_byt5 import ByT5Tokenizer
 
     path = _write_byt5(tmp_path / "byt5")
@@ -175,7 +175,7 @@ def test_byt5_tokenizer_matches_framework(tmp_path):
 def test_dia_tokenizer_matches_framework(tmp_path):
     from transformers import DiaTokenizer as FrameworkDiaTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_dia import DiaTokenizer
 
     path = _write_dia(tmp_path / "dia")
@@ -195,7 +195,7 @@ def test_dia_tokenizer_matches_framework(tmp_path):
 def test_herbert_tokenizer_matches_framework(tmp_path):
     from transformers import HerbertTokenizer as FrameworkHerbertTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_herbert import HerbertTokenizer
 
     path = _write_herbert(tmp_path / "herbert")
@@ -221,7 +221,7 @@ def test_herbert_tokenizer_matches_framework(tmp_path):
 def test_nougat_tokenizer_matches_framework(tmp_path):
     from transformers import NougatTokenizer as FrameworkNougatTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_nougat import NougatTokenizer
 
     path = _write_nougat(tmp_path / "nougat")
@@ -309,7 +309,7 @@ def test_nougat_postprocessing_matches_framework(tmp_path):
     ),
 )
 def test_legacy_provider_loads_from_model_type(tmp_path, model_type, class_name):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     if model_type == "byt5":
         path = _write_byt5(tmp_path / model_type)

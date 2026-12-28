@@ -28,7 +28,7 @@ from gptqmodel.models.ports.native.kimi_k25.modeling_kimi_k25 import Kimi_K25For
 from gptqmodel.models.ports.native.kimi_k25.processing_kimi_k25 import Kimi_K25Processor
 from gptqmodel.models.ports.native.kimi_k25.video_processing_kimi_k25 import Kimi_K25VideoProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_model_config, load_tokenizer, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 

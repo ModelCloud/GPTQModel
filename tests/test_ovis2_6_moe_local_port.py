@@ -819,7 +819,7 @@ def test_real_released_tokenizer_assets_ids_chat_and_reload(size, case, trust, b
     from transformers import AutoTokenizer
 
     from gptqmodel.models.ports.ovis2_6_moe.processing_ovis2_6 import Ovis26Processor
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     definition, config_class = case
     port = Path(__file__).parents[1] / "gptqmodel/models/ports/ovis2_6_moe/fixtures"

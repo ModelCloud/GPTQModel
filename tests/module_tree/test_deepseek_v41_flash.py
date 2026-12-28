@@ -18,8 +18,8 @@ from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQMod
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import INTERNAL_CHECKPOINT_SELECTION_KWARG, CheckpointSelection
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
+from gptqmodel.utils.loading import INTERNAL_CHECKPOINT_SELECTION_KWARG, CheckpointSelection
 from gptqmodel.weight_loader import Placement
 
 

@@ -79,7 +79,7 @@ def trace_first_layer(checkpoint: Path, calibration: Path, output: Path, sequenc
 
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     from .w4a_calibration_data import file_digest
     from .w4a_gb10_memory import require_w4a_test_headroom

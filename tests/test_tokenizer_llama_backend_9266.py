@@ -4,7 +4,7 @@
 
 import json
 
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization.engines.sentencepiece_model_pb2 import (
     CONTROL,
     NORMAL,

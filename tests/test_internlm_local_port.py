@@ -11,7 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.internlm import InternLMQModel
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.mark.parametrize("trust", [False, True])

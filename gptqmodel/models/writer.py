@@ -70,14 +70,14 @@ from ..utils.checkpoint_paths import (
 )
 from ..utils.checkpoint_state import checkpoint_serialization
 from ..utils.exllamav3 import build_exllamav3_tensor_storage
-from ..utils.hf import (
+from ..utils.host import to_cpu
+from ..utils.loading import (
     get_config_dtype,
     is_package_native_config_type,
     load_model_config,
     resolve_trust_remote_code,
     sanitize_generation_config_file,
 )
-from ..utils.host import to_cpu
 from ..utils.logger import setup_logger
 from ..utils.model import (
     FUSED_PROJECTION_UNITS,

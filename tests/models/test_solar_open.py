@@ -25,7 +25,7 @@ from gptqmodel.models.ports.native.solar_open.configuration_solar_open import So
 from gptqmodel.models.ports.native.solar_open.modeling_solar_open import SolarOpenForCausalLM
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, VramStrategy
-from gptqmodel.utils.hf import build_shell_model
+from gptqmodel.utils.loading import build_shell_model
 from gptqmodel.weight_loader.session import CheckpointSession
 from gptqmodel.weight_loader.source import CheckpointSource
 

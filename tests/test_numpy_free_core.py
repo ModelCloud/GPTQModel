@@ -20,7 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 NUMPY_FREE_MODULES = (
     "gptqmodel/utils/tensor.py",
-    "gptqmodel/utils/hf.py",
+    "gptqmodel/utils/loading.py",
     "gptqmodel/utils/audio.py",
     "gptqmodel/utils/marlin.py",
     "gptqmodel/nn_modules/qlinear/__init__.py",
@@ -80,7 +80,7 @@ def test_numpy_is_declared_by_the_optional_extras() -> None:
 @pytest.mark.parametrize(
     "relative_path",
     (
-        "gptqmodel/utils/hf.py",
+        "gptqmodel/utils/loading.py",
         "gptqmodel/models/loader.py",
         "gptqmodel/looper/paro_processor.py",
         "gptqmodel/nn_modules/qlinear/fp8.py",

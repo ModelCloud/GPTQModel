@@ -9,7 +9,7 @@ from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import QuantizeConfig
-from gptqmodel.utils.hf import get_config_dtype
+from gptqmodel.utils.loading import get_config_dtype
 
 
 def _bf16_bits(tensor):

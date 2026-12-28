@@ -10,9 +10,9 @@ import json
 import numpy as np
 from PIL import Image
 
-from ....utils.hf import load_tokenizer
 from ....utils.hub import cached_file
 from ....utils.image import fetch_image
+from ....utils.loading import load_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from .configuration_paddleocr_vl import PaddleOCRVLConfig
 from .image_processing_paddleocr_vl import PaddleOCRVLImageProcessor

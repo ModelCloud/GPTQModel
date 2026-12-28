@@ -26,7 +26,7 @@ from gptqmodel.models.ports.native.qwen3.configuration_qwen3 import Qwen3Config 
 from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3ForCausalLM as VendoredQwen3ForCausalLM
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel_torch.attention_keys import resolve_embedding_name, resolve_projection
 from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 from tests.port_assets import read_port_asset

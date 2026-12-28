@@ -15,7 +15,7 @@ import torch
 
 from gptqmodel.models.ports.runtime import GenerationConfig, GenerationMode
 from gptqmodel.models.writer import _save_generation_config, _save_model_configs_without_weights
-from gptqmodel.utils import hf as hf_utils
+from gptqmodel.utils import loading
 
 
 def _write_generation_config(directory, payload):
@@ -68,7 +68,7 @@ def test_absent_do_sample_stays_unset_and_generates_greedily(tmp_path, monkeypat
         {"max_new_tokens": 3, "pad_token_id": 0, "eos_token_id": 1},
     )
 
-    cfg = hf_utils._load_sanitized_generation_config(str(tmp_path))
+    cfg = loading._load_sanitized_generation_config(str(tmp_path))
 
     assert cfg is not None
     assert cfg.do_sample is not True
@@ -90,12 +90,12 @@ def test_explicit_do_sample_true_is_preserved(tmp_path):
         {"do_sample": True, "temperature": 0.7, "top_p": 0.9},
     )
 
-    cfg = hf_utils._load_sanitized_generation_config(str(tmp_path))
+    cfg = loading._load_sanitized_generation_config(str(tmp_path))
 
     assert cfg.do_sample is True
     assert cfg.get_generation_mode() is GenerationMode.SAMPLE
 
-    hf_utils.autofix_generation_config(cfg)
+    loading.autofix_generation_config(cfg)
     assert cfg.do_sample is True
 
 
@@ -105,7 +105,7 @@ def test_explicit_do_sample_false_is_preserved_without_sampling_fields(tmp_path)
         {"do_sample": False, "max_new_tokens": 3},
     )
 
-    cfg = hf_utils._load_sanitized_generation_config(str(tmp_path))
+    cfg = loading._load_sanitized_generation_config(str(tmp_path))
 
     assert cfg.do_sample is False
 
@@ -117,7 +117,7 @@ def test_explicit_greedy_with_sampling_fields_is_repaired(tmp_path):
         {"do_sample": False, "temperature": 0.5},
     )
 
-    cfg = hf_utils._load_sanitized_generation_config(str(tmp_path))
+    cfg = loading._load_sanitized_generation_config(str(tmp_path))
 
     assert cfg.do_sample is True
 
@@ -133,7 +133,7 @@ def test_checkpoint_write_does_not_add_do_sample(tmp_path):
     assert "do_sample" not in payload
 
     # The writer's post-save sanitizer must not add it either.
-    assert hf_utils.sanitize_generation_config_file(str(path)) is False
+    assert loading.sanitize_generation_config_file(str(path)) is False
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert "do_sample" not in payload
 
@@ -162,7 +162,7 @@ def test_loaded_absent_do_sample_roundtrips_without_do_sample(tmp_path):
         },
     )
 
-    cfg = hf_utils._load_sanitized_generation_config(str(source))
+    cfg = loading._load_sanitized_generation_config(str(source))
     assert cfg.do_sample is not True
 
     output = tmp_path / "output"
@@ -177,7 +177,7 @@ def test_saved_explicit_greedy_with_sampling_fields_is_repaired(tmp_path):
         {"do_sample": False, "temperature": 0.5},
     )
 
-    assert hf_utils.sanitize_generation_config_file(str(path)) is True
+    assert loading.sanitize_generation_config_file(str(path)) is True
 
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload["do_sample"] is True

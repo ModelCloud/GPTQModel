@@ -230,7 +230,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
         # strings never participate in model, codec or processor selection.
         if args:
             raise TypeError("Pass processor options by keyword")
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
         from .configuration_lfm3_omni import Lfm3OmniConfig
         from .feature_extraction_lfm3_omni import Lfm3OmniFeatureExtractor
         from .image_processing_lfm3_vl import Lfm3VlImageProcessor

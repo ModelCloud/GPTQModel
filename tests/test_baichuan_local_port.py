@@ -18,7 +18,7 @@ from gptqmodel.models.ports.baichuan.modeling_baichuan import (
     NormHead,
 )
 from gptqmodel.models.ports.runtime import StaticCache
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 VARIANTS = [(position, normalized) for position in ("rope", "alibi") for normalized in (False, True)]

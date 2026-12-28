@@ -392,7 +392,7 @@ def _hostile(path):
 def test_public_model_tokenizer_hostile_maps_fail_repair_retry_and_two_reloads(tmp_path, monkeypatch, trust, bypass):
     from gptqmodel import GPTQModel
     from gptqmodel.models.ports.raon1_mini.tokenization_raon1_mini import Raon1MiniTokenizer
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -803,7 +803,7 @@ def test_saved_generation_sampling_presence_and_multiple_eos_policies(tmp_path):
 def test_pinned_actual_release_tokenizer_ids_chat_security_and_reload(tmp_path, monkeypatch, trust, bypass):
     import hashlib
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     port = Path(__file__).parents[1] / "gptqmodel/models/ports/raon1_mini"
     reference = json.loads(read_port_asset(port / "tokenizer_reference.json"))

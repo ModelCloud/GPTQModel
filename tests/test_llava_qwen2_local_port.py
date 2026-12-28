@@ -412,7 +412,7 @@ def test_input_capture_preserves_image_sentinel_but_sanitizes_real_invalid_token
 def test_public_config_model_tokenizer_and_processor_ignore_hostile_auto_maps(tmp_path, monkeypatch, trust, bypass):
     from gptqmodel import GPTQModel
     from gptqmodel.models.auto import check_and_get_model_definition
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
     model = _model("clip")
     model.save(tmp_path)
     _write_tokenizer(tmp_path)

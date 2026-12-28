@@ -23,7 +23,7 @@ from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 FIXTURES = Path(__file__).parent / "fixtures/ports/lfm3_vl"

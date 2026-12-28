@@ -58,7 +58,7 @@ def run(checkpoint: Path, calibration: Path, output: Path, *, rows: int,
     _, data_manifest = load_calibration_artifact(calibration, required_evaluations=required_evaluations)
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.quantization.activation_calibration import measure_nvfp4_producers
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     fit = _calibration_ids(tokenizer, calibration, rows, sequence_length)

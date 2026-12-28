@@ -13,7 +13,7 @@ from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.klear import KlearQModel
 from gptqmodel.models.ports.klear.configuration_klear import KlearConfig
 from gptqmodel.models.ports.klear.modeling_klear import KlearMoeForCausalLM
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 

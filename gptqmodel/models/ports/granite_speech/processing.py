@@ -34,7 +34,7 @@ class GraniteSpeechProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, subfolder="", **kwargs):
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
 
         root = Path(src) / subfolder
         if config is None:

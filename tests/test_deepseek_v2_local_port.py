@@ -43,7 +43,7 @@ from gptqmodel.models.ports.runtime import (
     StaticCache as RuntimeStaticCache,
 )
 from gptqmodel.quantization.config import AWQConfig, QuantizeConfig
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 from tests.module_tree.test_deepseek_v2_local_port import tiny_config
 from tests.tiny_tokenizer import write_tiny_tokenizer

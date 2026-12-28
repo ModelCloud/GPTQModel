@@ -11,7 +11,7 @@ from gptqmodel.models.ports.fuyu import FuyuConfig, tokenization_fuyu
 from gptqmodel.models.ports.native.phi3.configuration_phi3 import Phi3Config
 from gptqmodel.models.ports.persimmon import PersimmonConfig
 from gptqmodel.models.ports.runtime import TokenizersBackend as RustTokenizer
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization import owned_byte_fallback, owned_serialized, saved_graph_encode
 
 

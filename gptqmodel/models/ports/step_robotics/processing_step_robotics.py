@@ -7,8 +7,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ....utils.hf import load_tokenizer
 from ....utils.hub import cached_file
+from ....utils.loading import load_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from .configuration_step_robotics import StepRoboticsConfig
 from .image_processing_step_robotics import Step3VLImageProcessor

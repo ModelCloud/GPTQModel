@@ -87,7 +87,7 @@ class PrismaticProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, *, tokenizer=None, config=None, **kwargs):
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
         from .configuration_prismatic import OpenVLAConfig
 
         kwargs.pop("trust_remote_code", None)

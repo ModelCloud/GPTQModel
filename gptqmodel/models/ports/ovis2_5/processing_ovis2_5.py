@@ -43,7 +43,7 @@ class Ovis2_5Processor(ProcessorMixin):
             from ..native.auto import NativeProcessor
             return NativeProcessor.load(src, config=config, tokenizer=tokenizer, **selected)
         if tokenizer is None:
-            from ....utils.hf import load_tokenizer
+            from ....utils.loading import load_tokenizer
             tokenizer = load_tokenizer(src, trust_remote_code=False, config=config, **selected)
         image = SiglipImageProcessorPil.load(src, **selected)
         return cls(image, tokenizer, config)

@@ -20,7 +20,7 @@ from gptqmodel.models.ports.hymba.modeling_hymba import (
     selective_scan_reference,
 )
 from gptqmodel.models.ports.runtime.cache import Cache, CacheLayerMixin
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 def tiny_config(**overrides):

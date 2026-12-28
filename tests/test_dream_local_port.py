@@ -14,7 +14,7 @@ from gptqmodel.models.ports.dream.configuration_dream import DreamConfig
 from gptqmodel.models.ports.dream.generation_utils import DreamGenerationConfig
 from gptqmodel.models.ports.dream.modeling_dream import DreamModel
 from gptqmodel.models.ports.runtime import DynamicCache
-from gptqmodel.utils.hf import load_model_config, load_tokenizer, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 from gptqmodel_torch.dream_sampling import sample_tokens
 

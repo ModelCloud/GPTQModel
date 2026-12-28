@@ -744,7 +744,7 @@ def _run_model_cell(
             **config["quant"].get("params", {}),
         )
     if qcfg is not None and config["debug"].get("max_quant_layers") is not None:
-        from gptqmodel.utils.hf import load_model_config
+        from gptqmodel.utils.loading import load_model_config
 
         native_config = load_model_config(
             config["model_path"],

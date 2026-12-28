@@ -71,7 +71,7 @@ the root config.
   cache, authentication, download, proxy and commit selectors. Explicit false
   and empty values keep their existing helper semantics.
 - The public load entry builds one immutable
-  `gptqmodel.utils.hf.CheckpointSelection` and hands it to the model
+  `gptqmodel.utils.loading.CheckpointSelection` and hands it to the model
   definition. It exposes exactly two views:
   - `hub_kwargs` is the original source (Hub id or caller root) plus the
     selection kwargs that Hub/Transformers calls expect. `subfolder` and

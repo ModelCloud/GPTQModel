@@ -208,7 +208,7 @@ def test_text_safetensors_two_cycles_assignment_and_failure_repair(tmp_path, dty
         path = tmp_path / str(cycle)
         model.save(path)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-        from gptqmodel.utils.hf import load_model_config
+        from gptqmodel.utils.loading import load_model_config
 
         config = load_model_config(path, trust_remote_code=True)
         model = Qwen2_5_VLQModel.loader.load(

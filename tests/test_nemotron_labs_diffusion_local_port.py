@@ -21,7 +21,7 @@ from gptqmodel.models.ports.nemotron_labs_diffusion.generation import (
 )
 from gptqmodel.models.ports.nemotron_labs_diffusion.modeling_ministral import attention_keep_mask
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.fixture(autouse=True)

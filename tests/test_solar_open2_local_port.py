@@ -15,7 +15,7 @@ from gptqmodel.models.definitions.solar_open2 import SolarOpen2QModel
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.runtime.cache import Cache
 from gptqmodel.models.ports.solar_open2 import SolarOpen2Config, SolarOpen2DynamicCache, SolarOpen2ForCausalLM
-from gptqmodel.utils.hf import build_shell_model, load_model_config
+from gptqmodel.utils.loading import build_shell_model, load_model_config
 
 
 def tiny_values(**kwargs):

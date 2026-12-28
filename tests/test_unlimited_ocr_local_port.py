@@ -12,7 +12,7 @@ import torch
 from gptqmodel.models.definitions.unlimited_ocr import UnlimitedOCRQModel
 from gptqmodel.models.ports.native.unlimited_ocr.configuration_unlimited_ocr import UnlimitedOcrConfig
 from gptqmodel.models.ports.native.unlimited_ocr.modeling_unlimited_ocr import UnlimitedOcrForConditionalGeneration
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.port_assets import PORTS, read_port_asset
 
 

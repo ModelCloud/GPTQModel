@@ -16,7 +16,7 @@ from gptqmodel.models.ports.native.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe impo
     Ernie4_5_VLMoeForConditionalGeneration,
     Ernie4_5_VLMoeTextRotaryEmbedding,
 )
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -186,7 +186,7 @@ def test_public_tokenizer_processor_with_hostile_metadata(public_bundle, tmp_pat
     import numpy as np
     from PIL import Image
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     shutil.copytree(public_bundle, tmp_path, dirs_exist_ok=True)
     marker = tmp_path / "EXECUTED"

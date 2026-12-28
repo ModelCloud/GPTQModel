@@ -537,7 +537,7 @@ def _discover_compressed_tensors_module_schemes(
     apply_quantization_config = deps["apply_quantization_config"]
     map_module_to_scheme = deps["map_module_to_scheme"]
     from ..models.local import local_model_loader, local_model_loader_for_config
-    from .hf import load_model_config, resolve_trust_remote_code
+    from .loading import load_model_config, resolve_trust_remote_code
 
     # A compressed-tensors checkpoint needs a package-owned model port to build
     # the module inventory. Reject unsupported model types before attempting a

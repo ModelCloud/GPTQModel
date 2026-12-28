@@ -22,7 +22,7 @@ def main():
     )
     from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
     from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)

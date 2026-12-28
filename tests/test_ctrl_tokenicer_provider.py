@@ -6,7 +6,7 @@ import json
 import pytest
 
 from gptqmodel.models.ports.ctrl import CTRLConfig
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 
 
 def _checkpoint(path):

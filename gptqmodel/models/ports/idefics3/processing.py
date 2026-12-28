@@ -28,7 +28,7 @@ class Idefics3Processor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, subfolder="", auth: str | None = None, **kwargs):
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
         from ..native.auto import _hub_options
 
         kwargs = _hub_options(auth, kwargs)

@@ -22,7 +22,7 @@ from gptqmodel.models.ports.apertus.modeling_apertus1p5 import (
 from gptqmodel.models.ports.native.apertus.configuration_apertus import ApertusConfig
 from gptqmodel.models.ports.native.apertus.modeling_apertus import ApertusForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 

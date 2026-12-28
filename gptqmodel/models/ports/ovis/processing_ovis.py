@@ -174,7 +174,7 @@ class OvisProcessor(ProcessorMixin):
         kwargs.pop("code_revision", None)
         config = config if config is not None else OvisConfig.load(src, **kwargs)
         if tokenizer is None:
-            from ....utils.hf import load_tokenizer
+            from ....utils.loading import load_tokenizer
             tokenizer = load_tokenizer(src, model_config=config, trust_remote_code=False, **kwargs)
             tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         image_cls = CLIPImageProcessor if config.visual_tokenizer_config.model_type == "clip_visual_tokenizer" else SiglipImageProcessor

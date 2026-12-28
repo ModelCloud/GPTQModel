@@ -141,7 +141,7 @@ def test_legacy_batch16_class_resolution():
 def test_speech2text_matches_framework(tmp_path):
     from transformers import Speech2TextTokenizer as FrameworkSpeech2TextTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_speech2text import Speech2TextTokenizer
 
     path = _speech2text_checkpoint(tmp_path / "speech2text")
@@ -203,7 +203,7 @@ def test_tapas_matches_framework(tmp_path):
     pd = pytest.importorskip("pandas")
     from transformers import TapasTokenizer as FrameworkTapasTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_tapas import TapasTokenizer
 
     path = _tapas_checkpoint(tmp_path / "tapas")

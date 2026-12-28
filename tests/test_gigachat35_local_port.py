@@ -16,7 +16,7 @@ from gptqmodel.models.ports.gigachat35 import (
 )
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.runtime.cache import Cache
-from gptqmodel.utils.hf import build_shell_model, load_model_config
+from gptqmodel.utils.loading import build_shell_model, load_model_config
 
 
 def tiny_values(**kwargs):

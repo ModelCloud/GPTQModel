@@ -9,7 +9,7 @@ import torch
 from ...quantization.config import METHOD, QuantizeConfig
 from ...reshard import ShardConfig
 from ...utils.backend import BACKEND, PROFILE, normalize_backend
-from ...utils.hf import (
+from ...utils.loading import (
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     get_config_selection_kwargs,
     load_tokenizer,

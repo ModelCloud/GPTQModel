@@ -215,7 +215,7 @@ def test_retired_gguf_env_vars_warn_and_have_no_effect(monkeypatch):
 def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, monkeypatch):
     """Same call, same checkpoint: the option, not the environment, decides."""
 
-    from gptqmodel.utils.hf import INTERNAL_GGUF_FILE_KWARG
+    from gptqmodel.utils.loading import INTERNAL_GGUF_FILE_KWARG
 
     checkpoint = _write_qwen3_gguf(tmp_path / "qwen3-q8_0.gguf")
     model_dir = str(tmp_path)

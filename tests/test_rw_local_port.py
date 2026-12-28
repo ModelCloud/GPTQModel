@@ -15,7 +15,7 @@ from gptqmodel.models.definitions.rw import FalconQModel
 from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
 from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconForCausalLM
 from gptqmodel.models.ports.rw import RWConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.fixture(autouse=True, scope="module")

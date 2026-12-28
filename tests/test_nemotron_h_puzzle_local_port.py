@@ -16,7 +16,7 @@ from gptqmodel.models.ports.nemotron_h_puzzle import NemotronHPuzzleConfig, Nemo
 from gptqmodel.models.ports.nemotron_h_puzzle.modeling_nemotron_h_puzzle import NemotronHPuzzleCache
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 TOKENS = torch.tensor([[1, 5, 8, 4, 7, 6, 3], [1, 9, 3, 5, 6, 4, 7]])

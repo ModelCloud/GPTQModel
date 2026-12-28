@@ -21,7 +21,7 @@ from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.runtime.cache import DynamicCache, StaticCache
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, ExpertsRoutingOverride, MoEConfig, QuantizeConfig
-from gptqmodel.utils.hf import load_model_config, load_tokenizer
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 
 
 @pytest.fixture(autouse=True)

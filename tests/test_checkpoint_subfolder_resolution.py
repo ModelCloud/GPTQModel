@@ -20,7 +20,7 @@ import pytest
 import gptqmodel.utils.model as model_utils
 from gptqmodel.models import loader as loader_module
 from gptqmodel.quantization.config import QuantizeConfig
-from gptqmodel.utils.hf import resolve_checkpoint_subfolder
+from gptqmodel.utils.loading import resolve_checkpoint_subfolder
 
 
 def _write_nested_quantize_config(root: Path, bits: int = 4) -> Path:
@@ -321,7 +321,7 @@ def test_public_dispatch_rejects_an_escaping_subfolder(tmp_path):
 
 
 def test_normalize_checkpoint_subfolder_canonicalizes_without_touching_the_root():
-    from gptqmodel.utils.hf import normalize_checkpoint_subfolder
+    from gptqmodel.utils.loading import normalize_checkpoint_subfolder
 
     assert normalize_checkpoint_subfolder(None) == ""
     assert normalize_checkpoint_subfolder("") == ""
@@ -734,7 +734,7 @@ def distinguishable_gemma3_pair(tmp_path):
 
 
 def test_checkpoint_selection_exposes_two_views_and_redacts_credentials(tmp_path):
-    from gptqmodel.utils.hf import CONFIG_SELECTION_KWARGS, CheckpointSelection
+    from gptqmodel.utils.loading import CONFIG_SELECTION_KWARGS, CheckpointSelection
     from gptqmodel_torch.checkpoint_paths import CONFIG_SELECTION_KWARGS as SHARED_CONFIG_SELECTION_KWARGS
     from gptqmodel_torch.checkpoint_paths import CheckpointSelection as SharedCheckpointSelection
 
@@ -783,7 +783,7 @@ def test_checkpoint_selection_exposes_two_views_and_redacts_credentials(tmp_path
 
 
 def test_root_only_selection_keeps_the_root_as_both_views(tmp_path):
-    from gptqmodel.utils.hf import CheckpointSelection
+    from gptqmodel.utils.loading import CheckpointSelection
 
     selection = CheckpointSelection.from_kwargs(str(tmp_path), {})
     local = selection.materialize(tmp_path)

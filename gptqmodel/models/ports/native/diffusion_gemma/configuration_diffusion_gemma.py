@@ -177,7 +177,7 @@ class DiffusionGemmaConfig(ModelingConfig):
             data.get("self_conditioning_intermediate_size"),
         )
         if width is None and Path(src).is_dir():
-            from gptqmodel.utils.hf import resolve_checkpoint_subfolder
+            from gptqmodel.utils.loading import resolve_checkpoint_subfolder
             from gptqmodel_torch.checkpoint import _checkpoint_index
             from gptqmodel_torch.checkpoint_metadata import source_file
 
@@ -193,7 +193,7 @@ class DiffusionGemmaConfig(ModelingConfig):
         data, unused = super().get_config_dict(src, **kwargs)
         width = kwargs.get("self_conditioning_intermediate_size", data.get("self_conditioning_intermediate_size"))
         if width is None and Path(src).is_dir():
-            from gptqmodel.utils.hf import resolve_checkpoint_subfolder
+            from gptqmodel.utils.loading import resolve_checkpoint_subfolder
             from gptqmodel_torch.checkpoint import _checkpoint_index
             from gptqmodel_torch.checkpoint_metadata import source_file
 

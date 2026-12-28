@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from gptqmodel.models.definitions.internlm import InternLMQModel
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization import Tokenicer
 from tests.test_local_tokenizer_loading import (
     _ban_auto,

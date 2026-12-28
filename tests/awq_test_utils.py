@@ -25,7 +25,7 @@ from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear  # noqa
 from gptqmodel.nn_modules.qlinear.machete_awq import AwqMacheteLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear  # noqa: E402
 from gptqmodel.quantization import FORMAT, METHOD, QUANT_CONFIG_FILENAME  # noqa: E402
-from gptqmodel.utils.hf import load_tokenizer  # noqa: E402
+from gptqmodel.utils.loading import load_tokenizer  # noqa: E402
 
 
 PROMPT = "The capital city of France is named"

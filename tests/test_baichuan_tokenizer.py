@@ -16,7 +16,7 @@ from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.baichuan import BaiChuanQModel
 from gptqmodel.models.ports.baichuan.configuration_baichuan import BaichuanConfig
 from gptqmodel.models.ports.baichuan.modeling_baichuan import BaichuanForCausalLM
-from gptqmodel.utils.hf import load_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel.utils.security import BYPASS_ENV
 
 

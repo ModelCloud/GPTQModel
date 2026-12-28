@@ -14,7 +14,7 @@ from gptqmodel.models.definitions.qwen_drive import QwenDriveQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.qwen_drive import QwenDriveConfig, QwenDriveForConditionalGeneration
 from gptqmodel.quantization import QuantizeConfig
-from gptqmodel.utils import hf
+from gptqmodel.utils import loading
 from tests.test_qwen_drive_local_port import media_inputs, tiny_config, write_checkpoint
 
 
@@ -57,10 +57,10 @@ def test_qwen_drive_public_selection_precedes_optional_registration(tmp_path, mo
             raise AssertionError("owned Qwen-Drive must not import the official package")
         return original_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(hf, "ensure_qwen_drive_registered", deny_registration)
+    monkeypatch.setattr(loading, "ensure_qwen_drive_registered", deny_registration)
     monkeypatch.setattr(builtins, "__import__", deny_official)
     selection = {"subfolder": subfolder} if subfolder else {}
-    assert type(hf.load_model_config(source, trust_remote_code=trust, **selection)) is QwenDriveConfig
+    assert type(loading.load_model_config(source, trust_remote_code=trust, **selection)) is QwenDriveConfig
     assert auto.check_and_get_model_definition(source, trust_remote_code=trust, **selection) is QwenDriveQModel
     loaded = GPTQModel.load(str(source), trust_remote_code=trust, device="cpu", dtype=torch.float32, **selection)
     assert type(loaded.model) is QwenDriveForConditionalGeneration

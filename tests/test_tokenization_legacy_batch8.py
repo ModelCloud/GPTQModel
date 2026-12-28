@@ -197,7 +197,7 @@ def test_legacy_batch8_class_resolution():
 def test_funnel_matches_framework(tmp_path):
     from transformers import FunnelTokenizer as FrameworkFunnelTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_funnel import FunnelTokenizer
 
     path = _funnel_checkpoint(tmp_path / "funnel")
@@ -230,7 +230,7 @@ def test_funnel_matches_framework(tmp_path):
 def test_cpm_matches_framework_with_rjieba(tmp_path, monkeypatch):
     from transformers import CpmTokenizer as FrameworkCpmTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization import legacy_cpm
 
     fake_rjieba = types.ModuleType("rjieba")
@@ -308,7 +308,7 @@ def test_flaubert_helpers_match_framework():
 def test_flaubert_matches_framework(tmp_path, monkeypatch):
     from transformers import FlaubertTokenizer as FrameworkFlaubertTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_flaubert import FlaubertTokenizer
 
     _fake_sacremoses(monkeypatch)
@@ -348,7 +348,7 @@ def test_flaubert_requires_sacremoses(tmp_path, monkeypatch):
 def test_layoutlmv2_matches_framework(tmp_path):
     from transformers import LayoutLMv2Tokenizer as FrameworkLayoutLMv2Tokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_layoutlmv2 import LayoutLMv2Tokenizer
 
     path = _layoutlmv2_checkpoint(tmp_path / "layoutlmv2")
@@ -390,7 +390,7 @@ def test_layoutlmv2_matches_framework(tmp_path):
 def test_layoutlmv3_matches_framework(tmp_path):
     from transformers import LayoutLMv3Tokenizer as FrameworkLayoutLMv3Tokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_layoutlmv3 import LayoutLMv3Tokenizer
 
     path = _layoutlmv3_checkpoint(tmp_path / "layoutlmv3")

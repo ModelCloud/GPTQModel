@@ -17,7 +17,7 @@ from gptqmodel.models.ports.bailing_moe.modeling_bailing import (
     RotaryEmbedding,
 )
 from gptqmodel.models.ports.runtime import LinearAttentionLayer
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 def recurrent_states(cache):

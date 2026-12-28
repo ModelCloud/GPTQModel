@@ -109,7 +109,7 @@ def _mvp_checkpoint(path):
 def test_mvp_is_package_roberta_alias(tmp_path):
     from transformers import MvpTokenizer as FrameworkMvpTokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_roberta import (
         RobertaTokenizer,
     )
@@ -183,7 +183,7 @@ def test_gpt_sw3_matches_framework(tmp_path):
 
 
 def test_gpt_sw3_loads_through_legacy_provider(tmp_path):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_gpt_sw3 import GPTSw3Tokenizer
 
     _sentencepiece(tmp_path / "spiece.model")

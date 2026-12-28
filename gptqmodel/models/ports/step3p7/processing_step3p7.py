@@ -10,8 +10,8 @@ from pathlib import Path
 
 from gptqmodel_torch.checkpoint_paths import get_config_selection_kwargs
 
-from ....utils.hf import load_tokenizer
 from ....utils.hub import cached_file
+from ....utils.loading import load_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from ..runtime.io import safe_load_json_file
 from .configuration_step3p7 import Step3p7Config

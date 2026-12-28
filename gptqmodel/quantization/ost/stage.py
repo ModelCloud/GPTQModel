@@ -62,7 +62,7 @@ def stage_fused_model(owner, model: nn.Module, *, logger=None) -> bool:
     and returns ``False``.
     """
 
-    from ...utils.hf import build_shell_model, load_model_config
+    from ...utils.loading import build_shell_model, load_model_config
     from ...weight_loader.source import CheckpointSource
 
     logger = logger or log

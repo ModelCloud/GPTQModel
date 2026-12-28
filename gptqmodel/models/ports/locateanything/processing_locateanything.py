@@ -290,8 +290,8 @@ class LocateAnythingProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, **kwargs):
-        from ....utils.hf import load_tokenizer
         from ....utils.hub import cached_file
+        from ....utils.loading import load_tokenizer
 
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)

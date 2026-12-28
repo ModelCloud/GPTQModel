@@ -14,7 +14,7 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel.utils.hf import assert_loaded_model_state
+from gptqmodel.utils.loading import assert_loaded_model_state
 
 
 class _Tiny(nn.Module):

@@ -146,7 +146,7 @@ def test_fnet_loads_without_transformers(tmp_path):
         sys.meta_path.insert(0, BlockTransformers())
 
         from gptqmodel.models.ports.native.auto import NativeTokenizer, _tokenizer_by_name
-        from gptqmodel.utils.hf import load_tokenizer
+        from gptqmodel.utils.loading import load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import (
             package_tokenizer_class_from_name,
             tokenizer_class_from_name,

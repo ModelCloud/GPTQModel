@@ -64,7 +64,7 @@ class Florence2Processor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, **kwargs):
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
 
         if config is None:
             config = Florence2Config.load(src, **kwargs)

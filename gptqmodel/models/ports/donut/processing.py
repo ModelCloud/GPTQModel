@@ -143,7 +143,7 @@ class DonutProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, config=None, tokenizer=None, **kwargs):
-        from ....utils.hf import load_tokenizer
+        from ....utils.loading import load_tokenizer
         from ..nougat.processing import NougatImageProcessor, NougatProcessor
 
         if tokenizer is None:

@@ -73,7 +73,7 @@ def test_t5_tokenizer_class_resolution():
 def test_t5_tokenizer_matches_framework(tmp_path):
     from transformers import T5Tokenizer as FrameworkT5Tokenizer
 
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
     path = _write_t5_checkpoint(tmp_path / "t5")
@@ -113,7 +113,7 @@ def test_t5_tokenizer_matches_framework(tmp_path):
     ("t5", "mt5", "longt5", "musicgen", "musicgen_melody", "switch_transformers"),
 )
 def test_t5_family_model_types_load_package_tokenizer(tmp_path, model_type):
-    from gptqmodel.utils.hf import load_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
     path = tmp_path / model_type
