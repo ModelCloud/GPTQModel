@@ -3142,6 +3142,15 @@
       }
     }
   },
+  "pix2struct": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "plamo3": {
     "default": {
       "layers": {

@@ -69,12 +69,13 @@ class T5RelativeAttentionBias(nn.Embedding):
 
 
 class T5Attention(nn.Module):
-    def __init__(self, config, layer_idx, *, cross=False, relative=False):
+    def __init__(self, config, layer_idx, *, cross=False, relative=False, attention_dropout=None):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
         self.is_causal = config.is_causal and not cross
         self.cross = cross
+        self.attention_dropout = config.dropout if attention_dropout is None else attention_dropout
         self.num_key_value_groups = 1
         self.heads = config.attention_heads
         self.head_dim = config.attention_head_dim
@@ -116,7 +117,7 @@ class T5Attention(nn.Module):
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attention)
         context, weights = attend(
             self, query, key, value, attention_mask, scaling=1.0,
-            dropout=self.config.dropout if self.training else 0.0, **kwargs,
+            dropout=self.attention_dropout if self.training else 0.0, **kwargs,
         )
         return self.out(context.flatten(-2)), weights
 

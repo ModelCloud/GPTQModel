@@ -346,6 +346,7 @@ forward path use the canonical leaf.
 | Output head | `lm_head` | A task-specific classifier uses a qualified head name. |
 | Routing | `router`, `experts`, `shared_experts` | A routed expert population and a shared population are separate concepts. |
 | Vision patch encoder | `patch_embedding` | Use `patch_grid` for grid geometry. |
+| Patch coordinate embeddings | `row_embedding`, `column_embedding` | Learn independent additive embeddings for each axis of the patch grid. |
 | State-space block | `mixer`, `conv`, `dt_proj`, `state` | Qualify the state when more than one recurrence exists. |
 | Quantized linear parameters | `weight`, `bias`, `qweight`, `qzeros`, `scales`, `g_idx` | Parameter leaves describe storage, not a second module identity. |
 
