@@ -92,6 +92,11 @@ processor.save(dst=output)
 
 ### Processor options
 
+Use `Processor.load(src=directory, backend="pil")` or `backend="torchvision"`
+to select the preferred image processor. By default the loader prefers torchvision
+when installed. If the model provides only one implementation, the loader uses it.
+This choice leaves the tokenizer and video processor unchanged.
+
 Pass processor controls directly to the processor. For example,
 `processor(text=prompt, images=image, return_mm_token_type_ids=True, text_kwargs={"padding": True})`
 requests multimodal token types and enables tokenizer padding.

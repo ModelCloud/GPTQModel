@@ -127,7 +127,7 @@ class GraniteDoclingProcessor(ProcessorMixin):
         super().__init__(image_processor, tokenizer, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from .configuration import GraniteDoclingConfig
 

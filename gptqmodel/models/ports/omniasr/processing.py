@@ -60,7 +60,7 @@ class _SpeechProcessor(ProcessorMixin):
     tokenizer_type = TokenizersBackend
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         kwargs.pop("config", None)
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)

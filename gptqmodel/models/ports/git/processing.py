@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-from ..native.auto import NativeTokenizer
-from ..native.clip.image_processing_clip import CLIPImageProcessor
+from ..native.auto import NativeTokenizer, _image_processor_by_name
 from ..runtime import BatchFeature, ProcessorMixin
 
 
@@ -9,7 +8,7 @@ class GitProcessor(ProcessorMixin):
         super().__init__(image_processor, tokenizer, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
 
         tokenizer = kwargs.pop("tokenizer", None)
@@ -17,8 +16,9 @@ class GitProcessor(ProcessorMixin):
         if tokenizer is None:
             tokenizer = NativeTokenizer.load(src, **cls._component_options(kwargs))
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
+        image_class = _image_processor_by_name("CLIPImageProcessor", backend)
         processor_dict.update(
-            image_processor=CLIPImageProcessor.load(src, **cls._component_options(kwargs)),
+            image_processor=image_class.load(src, **cls._component_options(kwargs)),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

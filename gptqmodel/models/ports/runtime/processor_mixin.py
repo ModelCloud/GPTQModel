@@ -20,7 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from itertools import accumulate
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar, is_typeddict
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, is_typeddict
 
 import numpy as np
 import pcre
@@ -1204,13 +1204,16 @@ class ProcessorMixin(PushToHubMixin):
         local_files_only: bool = False,
         auth: str | None = None,
         revision: str = "main",
+        *,
+        backend: Literal["pil", "torchvision"] | None = None,
         **kwargs,
     ) -> SpecificProcessorType:
         """
         Load a processor and its components from a checkpoint using optional Hub credentials.
         """
-        from ..native.auto import _hub_options
+        from ..native.auto import _hub_options, _validate_processor_options
 
+        _validate_processor_options(backend, kwargs)
         kwargs = _hub_options(auth, kwargs)
         kwargs["cache_dir"] = cache_dir
         kwargs["force_download"] = force_download
@@ -1225,6 +1228,8 @@ class ProcessorMixin(PushToHubMixin):
         )
 
         original_kwargs = kwargs.copy()
+        if backend is not None:
+            original_kwargs["backend"] = backend
 
         # Get processor_dict first so we can use it to instantiate non-tokenizer sub-processors
         processor_dict, kwargs = cls.get_processor_dict(src, **kwargs)
@@ -1298,7 +1303,7 @@ class ProcessorMixin(PushToHubMixin):
         return tokenizer
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         """
         Identify and instantiate the subcomponents of Processor classes, such as image processors, tokenizers,
         and feature extractors.
@@ -1325,10 +1330,9 @@ class ProcessorMixin(PushToHubMixin):
                 from ..native.auto import NativeProcessor
 
                 config = kwargs.get("config")
-                backend = kwargs.get("backend")
                 model_type = kwargs.get("model_type") or getattr(config, "model_type", None)
                 sub_processor_kwargs = {
-                    key: value for key, value in kwargs.items() if key not in {"config", "backend", "model_type"}
+                    key: value for key, value in kwargs.items() if key not in {"config", "model_type"}
                 }
                 sub_processor_class = NativeProcessor.sub_processor_class(
                     cls,
@@ -1339,15 +1343,6 @@ class ProcessorMixin(PushToHubMixin):
                     backend=backend,
                     **sub_processor_kwargs,
                 )
-                if hasattr(cls, sub_processor_type + "_class"):
-                    declared = getattr(cls, sub_processor_type + "_class")
-                    if isinstance(declared, str):
-                        logger.warning_once(
-                            f"`{cls.__name__}` defines `{sub_processor_type}_class = '{declared}'`, "
-                            "which is deprecated. Register the correct mapping in the package auto registry instead.",
-                        )
-                        sub_processor_class = cls.get_possibly_dynamic_module(declared)
-
                 sub_processor = sub_processor_class.load(
                     src,
                     **{**cls._component_options(kwargs), "return_unused_kwargs": True},

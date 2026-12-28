@@ -37,7 +37,7 @@ class Apertus1p5Processor(ProcessorMixin):
         return super().load(src, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from .configuration_apertus1p5 import Apertus1p5Config
         from .feature_extraction_wavtokenizer import WavTokenizerFeatureExtractor
