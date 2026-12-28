@@ -216,6 +216,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.florence2.Florence2Config": [
         "florence2"
     ],
+    "gptqmodel.models.ports.fun_asr_nano.configuration.FunAsrNanoConfig": [
+        "fun_asr_nano"
+    ],
     "gptqmodel.models.ports.fuyu.FuyuConfig": [
         "fuyu"
     ],

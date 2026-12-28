@@ -219,6 +219,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
+| [Fun-ASR-Nano](#fun-asr-nano) | `fun_asr_nano` |
 | [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
 | [SEW CTC](#sew-ctc) | `sew` |
 | [SEW-D CTC](#sew-d-ctc) | `sew-d` |
@@ -1601,6 +1602,29 @@ The Base checkpoint uses group normalization in the waveform frontend and
 omits a padding mask by default. Large uses layer normalization and a padding
 mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
 positional convolution, and CTC head stay dense.
+
+### Fun-ASR-Nano
+
+Transcribe 16 kHz mono waveforms with the published Fun-ASR-Nano-2512
+checkpoint. The processor uses the checkpoint's Kaldi log-mel frontend,
+low-frame-rate stacking, and Tokenicer's template and tokenizer. Transcription
+requests accept Chinese, English, or Japanese language hints, context, and
+hotwords. [Fun-ASR-Nano-2512-hf](https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-2512-hf/tree/418ca82f6ae519ef4d16e0510252dfb65923c5e2)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("FunAudioLLM/Fun-ASR-Nano-2512-hf", device="cuda:0")
+inputs = model.processor.apply_transcription_request(waveform, language="en").to("cuda:0")
+sequences = model.generate(**inputs, max_new_tokens=128)
+transcripts = model.processor.batch_decode(
+    sequences[:, inputs.input_ids.shape[1]:], skip_special_tokens=True,
+)
+```
+
+Use processor batches as calibration rows. GPTQ and plain AWQ pack the
+28-layer Qwen3 decoder. The SAN-M acoustic encoder, adaptor, and tied text
+embedding and output head stay dense.
 
 ### Granite Speech 5.0 TurboCTC
 
