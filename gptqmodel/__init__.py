@@ -499,6 +499,7 @@ from .quantization import (
     QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
+    ReCastConfig,
     RTNConfig,
     SinkTokenPolicy,
     SINQConfig,

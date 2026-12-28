@@ -158,6 +158,9 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "cdquant_codes",
     "cdquant_scales",
     "cdquant_offsets",
+    "recast_codes",
+    "recast_scales",
+    "recast_zeros",
 )
 
 
@@ -2879,6 +2882,15 @@ def ModelWriter(cls):
                 layout_version=quantize_config.layout_version,
                 cdquant_bits=str(quantize_config.bits),
                 cdquant_group_size=str(quantize_config.group_size),
+            )
+        elif quant_method == METHOD.RECAST:
+            metadata_dict.update(
+                quant_method=METHOD.RECAST.value,
+                checkpoint_format=FORMAT.RECAST.value,
+                layout_version=quantize_config.layout_version,
+                recast_bits=str(quantize_config.bits),
+                recast_group_size=str(quantize_config.group_size),
+                recast_mode=quantize_config.recast_mode,
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

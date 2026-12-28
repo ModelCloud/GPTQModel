@@ -363,6 +363,44 @@ def cdquant_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def recast_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the ReCast uniform group-grid module."""
+
+    from ...quantization.recast_codec import (
+        recast_group_count,
+        recast_mode_for,
+        recast_packed_bytes,
+    )
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    group_size = module_config.get("group_size")
+    group_size = -1 if group_size is None else int(group_size)
+    mode = module_config.get("recast_mode")
+    if mode is None:
+        mode = recast_mode_for(
+            sym=bool(module_config.get("sym", True)),
+            ternary=bool(module_config.get("ternary", False)),
+            bits=bits,
+        )
+    groups = recast_group_count(in_features, group_size)
+    rules = {
+        "recast_codes": TensorRule.fixed(
+            (out_features, recast_packed_bytes(in_features, bits, mode)),
+            (torch.uint8,),
+        ),
+        "recast_scales": TensorRule.fixed((out_features, groups), (torch.float16,)),
+    }
+    if mode == "asymmetric":
+        rules["recast_zeros"] = TensorRule.fixed(
+            (out_features, groups), (torch.float16,)
+        )
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
@@ -488,6 +526,7 @@ __all__ = [
     "macaq_tensor_rules",
     "nf12_tensor_rules",
     "nvfp4_tensor_rules",
+    "recast_tensor_rules",
     "tetra_tensor_rules",
     "torch_dtype",
     "twla_tensor_rules",

@@ -30,6 +30,7 @@ from .config import (
                      CPTCConfig,
                      CPTCodebookConfig,
                      CDQuantConfig,
+                     ReCastConfig,
                      EBSSConfig,
                      EXL3Config,
                      Fallback,

@@ -8,7 +8,7 @@ Each constructor supplies its method and default checkpoint format.
 | --- | --- |
 | GPTQ and related solvers | `GPTQConfig`, `ADMMQConfig`, `OstQuantConfig`, `QQQConfig`, `TWLAConfig` |
 | AWQ and rotation-based methods | `AWQConfig`, `ParoConfig` |
-| Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config`, `CDQuantConfig` |
+| Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config`, `CDQuantConfig`, `ReCastConfig` |
 | Floating-point and block formats | `MacaqConfig`, `NVFP4Config`, `NF12Config`, `TTBlockfloatConfig`, `FP8Config` |
 | Other weight formats and encoders | `RTNConfig`, `SINQConfig`, `GGUFConfig`, `BitsAndBytesConfig` |
 
@@ -78,7 +78,7 @@ flowchart TD
 | base classes | `None`, coerced to `GPTQ` | `()` | `None` |
 | GPTQ, RTN | `GPTQ` | `()` | `None` (RTN: `_normalize_rtn_kwargs`) |
 | ADMMQ, AWQ, CPTC | own method | `()` | `None` |
-| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3, CDQuant | own method | `<X>_EXPORT_FORMATS` | `None` |
+| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3, CDQuant, ReCast | own method | `<X>_EXPORT_FORMATS` | `None` |
 | MACaQ | `MACAQ` | `MACAQ_EXPORT_FORMATS` | `None` |
 | FP8, BitsAndBytes, GGUF | own method | `()` | `_normalize_{fp8,bitsandbytes,gguf}_kwargs` |
 
@@ -133,7 +133,7 @@ flowchart TD
     class X fail
 ```
 
-VPTQ, MACaQ, FP8, BnB, EXL3 and CDQuant declare `_OUTPUT_FIELDS`; Paro, ADMM-Q
+VPTQ, MACaQ, FP8, BnB, EXL3, CDQuant and ReCast declare `_OUTPUT_FIELDS`; Paro, ADMM-Q
 and TSGO declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
 (`_EXECUTION_ONLY_META_KEYS`, plus `fallback` for GGUF).
 

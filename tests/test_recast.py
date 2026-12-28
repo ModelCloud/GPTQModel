@@ -1,0 +1,331 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""ReCast config, kernel, codec, solver, and processor registration tests."""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+from gptqmodel.looper.recast_processor import ReCastProcessor
+from gptqmodel.models._const import DEVICE
+from gptqmodel.models.quantization_run_plan import (
+    ProcessorStep,
+    QuantizationRunPlan,
+    processor_class,
+)
+from gptqmodel.nn_modules.qlinear.recast import ReCastLinear
+from gptqmodel.quantization import recast
+from gptqmodel.quantization.config import (
+    FORMAT,
+    METHOD,
+    QuantizeConfig,
+    ReCastConfig,
+)
+from gptqmodel.quantization.recast_codec import RECAST_LAYOUT_VERSION
+from gptqmodel.utils.backend import BACKEND
+from gptqmodel.utils.importer import iter_quant_linear_kernels, select_quant_linear
+
+
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+def test_config_defaults_and_validation():
+    config = ReCastConfig()
+    assert config.method is METHOD.RECAST
+    assert config.format is FORMAT.RECAST
+    assert config.bits == 2
+    assert config.group_size == 128
+    assert config.desc_act is False
+    assert config.sym is True
+    assert config.ternary is False
+    assert config.quantizer == "gptq"
+    assert config.steps == 1000
+    assert config.prefix_width == 2
+    assert config.micro_batch == 2
+    assert config.learning_rate == pytest.approx(2e-5)
+    assert config.token_floor == pytest.approx(1e-8)
+    assert config.clip_min == pytest.approx(0.35)
+    assert config.clip_max == pytest.approx(1.0)
+    assert config.clip_step == pytest.approx(0.05)
+    assert config.layout_version == RECAST_LAYOUT_VERSION
+    assert config.damp_percent == pytest.approx(0.01)
+
+    for bits in (2, 3, 4):
+        assert ReCastConfig(bits=bits).bits == bits
+    for bad in (1, 5, 8, 2.5, True):
+        with pytest.raises(ValueError):
+            ReCastConfig(bits=bad)
+    for bad in (0, -2):
+        with pytest.raises(ValueError):
+            ReCastConfig(group_size=bad)
+    assert ReCastConfig(group_size=-1).group_size == -1
+    with pytest.raises(ValueError, match="desc_act"):
+        ReCastConfig(desc_act=True)
+    with pytest.raises(ValueError):
+        ReCastConfig(ternary=True, bits=3)
+    with pytest.raises(ValueError):
+        ReCastConfig(ternary=True, sym=False)
+    assert ReCastConfig(ternary=True, bits=2, sym=True).ternary is True
+    assert ReCastConfig(sym=False, ternary=False).sym is False
+    with pytest.raises(ValueError):
+        ReCastConfig(layout_version="recast-uniform-v0")
+    for field in ("steps", "prefix_width", "micro_batch"):
+        with pytest.raises((TypeError, ValueError)):
+            ReCastConfig(**{field: "bad"})
+    for field, bad in (
+        ("steps", -1),
+        ("prefix_width", -1),
+        ("micro_batch", 0),
+        ("learning_rate", 0.0),
+        ("token_floor", 0.0),
+        ("clip_min", 0.0),
+        ("clip_max", 0.3),
+        ("clip_step", 0.0),
+        ("damp_percent", -0.1),
+        ("damp_auto_increment", -0.1),
+    ):
+        with pytest.raises(ValueError):
+            ReCastConfig(**{field: bad})
+    with pytest.raises(ValueError):
+        ReCastConfig(quantizer="unknown")
+    with pytest.raises((TypeError, ValueError)):
+        ReCastConfig(ternary="yes")
+    assert ReCastConfig(true_sequential=False).true_sequential is False
+
+
+def test_clip_ratio_grid_from_config():
+    assert recast.recast_clip_ratios(0.4, 0.9, 0.1) == pytest.approx(
+        [0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    )
+    assert recast.recast_clip_ratios(0.5, 0.5, 0.1) == pytest.approx([0.5])
+    with pytest.raises(ValueError):
+        recast.recast_clip_ratios(0.9, 0.4, 0.1)
+
+
+def test_collect_input_energies_averages_all_tokens():
+    block = torch.nn.Sequential(
+        torch.nn.Linear(4, 3, bias=False),
+        torch.nn.Linear(3, 2, bias=False),
+    )
+    with torch.no_grad():
+        block[0].weight.fill_(1.0)
+        block[1].weight.fill_(1.0)
+    batches = [
+        [torch.tensor([[1.0, 2.0, 3.0, 4.0]])],
+        [torch.tensor([[1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0]])],
+    ]
+    targets = [
+        ("0", "linear0"),
+        ("1", "linear1"),
+    ]
+    energies = ReCastProcessor._collect_input_energies(
+        block,
+        targets,
+        batches,
+        [{} for _ in batches],
+        [None for _ in batches],
+        [None for _ in batches],
+        torch.device("cpu"),
+    )
+    # Linear0 sees three rows of [1, 2, 3, 4]; mean squares are [1, 4, 9, 16].
+    torch.testing.assert_close(
+        energies["0"],
+        torch.tensor([1.0, 4.0, 9.0, 16.0]),
+        rtol=0,
+        atol=1e-6,
+    )
+    # Linear1 sees the same rows transformed by linear0: [10, 10, 10].
+    torch.testing.assert_close(
+        energies["1"],
+        torch.tensor([100.0, 100.0, 100.0]),
+        rtol=0,
+        atol=1e-5,
+    )
+
+
+def test_config_serialization_and_factory_dispatch():
+    config = ReCastConfig(
+        bits=3,
+        group_size=64,
+        sym=False,
+        quantizer="rtn",
+        steps=8,
+        prefix_width=1,
+        micro_batch=1,
+        learning_rate=1e-4,
+        token_floor=1e-6,
+        clip_min=0.4,
+        clip_max=0.9,
+        clip_step=0.1,
+        damp_percent=0.02,
+    )
+    payload = config.to_dict()
+    assert payload["method"] == "recast"
+    assert payload["format"] == "recast"
+    assert payload["layout_version"] == RECAST_LAYOUT_VERSION
+    assert payload["quantizer"] == "rtn"
+    reloaded = QuantizeConfig.from_quant_config(payload)
+    assert isinstance(reloaded, ReCastConfig)
+    assert reloaded.to_dict() == payload
+
+    direct = QuantizeConfig(method="recast", bits=2, group_size=128)
+    assert isinstance(direct, ReCastConfig)
+
+
+def test_dynamic_overrides_only_bits():
+    config = ReCastConfig(bits=3, dynamic={r"+:.*down.*": {"bits": 2}})
+    assert config.dynamic[r"+:.*down.*"]["bits"] == 2
+    with pytest.raises(ValueError):
+        ReCastConfig(dynamic={r"+:.*down.*": {"group_size": 64}})
+
+
+def test_kernel_selection_and_declarations():
+    for sym in (True, False):
+        kernel = select_quant_linear(
+            bits=2,
+            group_size=128,
+            desc_act=False,
+            sym=sym,
+            device=DEVICE.CPU,
+            backend=BACKEND.AUTO,
+            format=FORMAT.RECAST,
+            quant_method=METHOD.RECAST,
+            pack=True,
+        )
+        assert kernel is ReCastLinear
+    assert ReCastLinear.SUPPORTS_METHODS == [METHOD.RECAST]
+    assert ReCastLinear.SUPPORTS_BITS == [2, 3, 4]
+    assert ReCastLinear.SUPPORTS_SYM == [True, False]
+    assert ReCastLinear.SUPPORTS_DESC_ACT == [False]
+    assert ReCastLinear.SUPPORTS_BACKENDS == [BACKEND.RECAST_TORCH]
+    assert BACKEND.RECAST_TORCH.value == "recast_torch"
+    assert any(cls is ReCastLinear for cls in iter_quant_linear_kernels())
+    ReCastLinear.verify_supports_params()
+
+
+def test_kernel_validation_rejects_unsupported_options():
+    ok, err = ReCastLinear.validate(
+        bits=2,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        pack_dtype=torch.int32,
+        dtype=torch.float32,
+    )
+    assert ok and err is None
+    for kwargs in (
+        {"desc_act": True},
+        {"group_size": 0},
+        {"group_size": -2},
+        {"bits": 5},
+    ):
+        args = {
+            "bits": 2,
+            "group_size": 128,
+            "desc_act": False,
+            "sym": True,
+            "pack_dtype": torch.int32,
+            "dtype": torch.float32,
+        }
+        args.update(kwargs)
+        ok, err = ReCastLinear.validate(**args)
+        assert not ok and isinstance(err, NotImplementedError), kwargs
+
+
+def test_processor_plan_registration():
+    config = ReCastConfig(bits=2, group_size=128)
+    plan = QuantizationRunPlan.build(
+        config,
+        format_code=FORMAT.RECAST,
+        pack_backend=BACKEND.RECAST_TORCH,
+        loop_backend=BACKEND.AUTO,
+        batch_size=1,
+        needs_lora=False,
+    )
+    assert plan.method is METHOD.RECAST
+    assert plan.format is FORMAT.RECAST
+    assert plan.processors == (ProcessorStep.RECAST,)
+    assert processor_class(ProcessorStep.RECAST) is ReCastProcessor
+    assert ReCastProcessor.method is METHOD.RECAST
+    assert ReCastProcessor.format is FORMAT.RECAST
+    assert ReCastProcessor.name() == "recast"
+
+
+@pytest.mark.parametrize("mode", ("signed", "asymmetric", "ternary"))
+def test_task_quantize_and_pack(mode):
+    torch.manual_seed(3)
+    rows, columns, group_size = 6, 16, 8
+    linear = torch.nn.Linear(columns, rows, bias=True)
+    bits = 2
+    weight = linear.weight.detach().to(torch.float32)
+    h = torch.linspace(0.5, 2.0, columns, dtype=torch.float32)
+    grid = recast.initialize_recast_grid(
+        weight, h, bits=bits, group_size=group_size, mode=mode
+    )
+    result = recast.finalize_recast_quantization(
+        weight,
+        grid.scales,
+        grid.zeros if mode == "asymmetric" else None,
+        bits=bits,
+        group_size=group_size,
+        mode=mode,
+        quantizer="rtn",
+    )
+    module = ReCastLinear(
+        bits=bits,
+        in_features=columns,
+        out_features=rows,
+        group_size=group_size,
+        bias=True,
+        format=FORMAT.RECAST,
+        sym=mode != "asymmetric",
+        recast_mode=mode,
+    )
+    module.pack(linear, recast_result=result)
+    module.post_init()
+    sample = torch.randn(4, columns)
+    expected = torch.nn.functional.linear(
+        sample, result.quantized_weight, linear.bias
+    )
+    torch.testing.assert_close(module(sample), expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("mode", ("signed", "asymmetric", "ternary"))
+def test_linear_forward_matches_decoded_weight_on_device(device, mode):
+    torch.manual_seed(5)
+    rows, columns, group_size, bits = 6, 16, 8, 2
+    linear = torch.nn.Linear(columns, rows, bias=True).to(device)
+    weight = linear.weight.detach().to(torch.float32)
+    h = torch.linspace(0.5, 2.0, columns, dtype=torch.float32, device=device)
+    grid = recast.initialize_recast_grid(
+        weight, h, bits=bits, group_size=group_size, mode=mode
+    )
+    result = recast.finalize_recast_quantization(
+        weight,
+        grid.scales,
+        grid.zeros if mode == "asymmetric" else None,
+        bits=bits,
+        group_size=group_size,
+        mode=mode,
+        quantizer="rtn",
+    )
+    module = ReCastLinear(
+        bits=bits,
+        in_features=columns,
+        out_features=rows,
+        group_size=group_size,
+        bias=True,
+        format=FORMAT.RECAST,
+        sym=mode != "asymmetric",
+        recast_mode=mode,
+        device=device,
+    ).to(device)
+    module.pack(linear, recast_result=result)
+    module.post_init()
+    sample = torch.randn(4, columns, device=device, dtype=torch.float32)
+    decoded = module.dequantize_weight(torch.float32)
+    expected = torch.nn.functional.linear(sample, decoded, linear.bias)
+    torch.testing.assert_close(module(sample), expected, rtol=1e-5, atol=1e-5)

@@ -38,6 +38,7 @@ from gptqmodel.quantization.config import (
     QQQConfig,
     QuantEaseConfig,
     QuantizeConfig,
+    ReCastConfig,
     RTNConfig,
     TetraConfig,
     TSGOConfig,
@@ -404,6 +405,10 @@ OPTION_MATRIX = [
     (FITQConfig, "static_groups", True, False),
     (CDQuantConfig, "static_groups", True, False),
     (CDQuantConfig, "gptaq", {"alpha": 0.25}, None),
+    (ReCastConfig, "static_groups", True, False),
+    (ReCastConfig, "act_group_aware", True, False),
+    (ReCastConfig, "damp_auto_increment", 0.01, 0.0),
+    (ReCastConfig, "gptaq", {"alpha": 0.25}, None),
 ]
 
 

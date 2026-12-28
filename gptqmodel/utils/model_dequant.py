@@ -70,6 +70,7 @@ _UNDECODABLE_METHODS = frozenset(
         "llvq",
         "fitq",
         "cdquant",
+        "recast",
         "exl3",
         "tt_blockfloat",
     }

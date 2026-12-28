@@ -43,6 +43,13 @@ from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
 from .gsq_training_config import GSQTrainingConfig
 from .nvfp4 import _validate_half_window
+from .recast_codec import (
+    RECAST_LAYOUT_VERSION,
+    recast_mode_for,
+)
+from .recast_codec import (
+    SUPPORTED_BITS as RECAST_SUPPORTED_BITS,
+)
 
 
 log = setup_logger()
@@ -183,6 +190,8 @@ class FORMAT(str, Enum):
     FITQ = "fitq"
     # CDQuant greedy coordinate descent affine grid (layout cdquant-affine-v1).
     CDQUANT = "cdquant"
+    # ReCast uniform group grid (layout recast-uniform-v1).
+    RECAST = "recast"
     FTQ = "ftq"
     MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -248,6 +257,8 @@ class METHOD(str, Enum):
     FITQ = "fitq"
     # CDQuant: greedy coordinate descent on affine group grids.
     CDQUANT = "cdquant"
+    # ReCast: block-level weight shaping with fixed-grid rounding.
+    RECAST = "recast"
     FTQ = "ftq"
     MDBF = "mdbf"
     MACAQ = "macaq"
@@ -339,6 +350,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.FITQ: (2, 2.5, 3, 3.5, 4, 5, 6),
     # CDQuant stores 2/3/4-bit affine grids with FP16 group parameters.
     METHOD.CDQUANT: (2, 3, 4),
+    # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
+    METHOD.RECAST: (2, 3, 4),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
@@ -1512,6 +1525,8 @@ def resolve_quant_format(
         return FORMAT.SINQ
     if method == METHOD.CDQUANT:
         return FORMAT.CDQUANT
+    if method == METHOD.RECAST:
+        return FORMAT.RECAST
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -3498,6 +3513,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.CDQUANT: {
         FORMAT.CDQUANT,
     },
+    METHOD.RECAST: {
+        FORMAT.RECAST,
+    },
     METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MDBF: {FORMAT.MDBF},
     METHOD.MACAQ: {
@@ -3576,6 +3594,9 @@ FITQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 CDQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.CDQUANT,
 )
+RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.RECAST,
+)
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
 MACAQ_ROUNDING_MODES: Tuple[str, ...] = ("reference", "rne")
@@ -3635,6 +3656,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.LLVQ: METHOD.LLVQ,
     FORMAT.FITQ: METHOD.FITQ,
     FORMAT.CDQUANT: METHOD.CDQUANT,
+    FORMAT.RECAST: METHOD.RECAST,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -6297,7 +6319,7 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO):
+    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -6310,7 +6332,7 @@ def _default_damp_percent(method: METHOD) -> float:
 
 
 def _default_damp_auto_increment(method: METHOD) -> float:
-    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.TSGO):
+    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.TSGO, METHOD.RECAST):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
         # would only be persisted in the checkpoint (#5583).
@@ -6908,6 +6930,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.TETRA,
         METHOD.LLVQ,
         METHOD.CDQUANT,
+        METHOD.RECAST,
         METHOD.MACAQ,
         METHOD.TWLA,
         METHOD.EXL3,
@@ -7381,6 +7404,60 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq",
         lambda value: value not in (None, False),
         "CDQuant does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.RECAST,
+        "static_groups",
+        lambda value: value is True,
+        "ReCast uses one group grid per row; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.RECAST,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "ReCast uses one configured Hessian damping value; leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.RECAST,
+        "act_group_aware",
+        lambda value: value is True,
+        "ReCast has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.RECAST,
+        "gptaq",
+        lambda value: value is not None,
+        "ReCast does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "foem",
+        lambda value: value is not None,
+        "ReCast does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "g2ptq",
+        lambda value: value is not None,
+        "ReCast does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "jointq",
+        lambda value: value is not None,
+        "ReCast does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "moequant",
+        lambda value: value is not None,
+        "ReCast does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RECAST,
+        "gsq",
+        lambda value: value not in (None, False),
+        "ReCast does not run GSQ; remove `gsq`.",
     ),
 )
 
@@ -11628,6 +11705,191 @@ class CDQuantConfig(GPTQConfig):
         return {"kernel": resolve_kernel_config(self)}
 
 
+RECAST_VALID_BITS: Tuple[int, ...] = tuple(RECAST_SUPPORTED_BITS)
+RECAST_QUANTIZERS: Tuple[str, ...] = ("gptq", "rtn")
+
+
+@dataclass
+class ReCastConfig(GPTQConfig):
+    """Configuration for ReCast block-level weight shaping and prefix rescaling.
+
+    ReCast (arXiv:2612.19368v1) optimizes a float copy of a decoder block
+    together with the fixed-code scale/zero grids of the preceding blocks, then
+    rounds the shaped weights on the chosen group grid. The checkpoint layout
+    ``recast-uniform-v1`` stores packed uniform codes plus FP16 scales and, for
+    asymmetric mode, FP16 zero points.
+    """
+
+    method: METHOD = field(default=METHOD.RECAST)
+    format: FORMAT = field(default=FORMAT.RECAST)
+    bits: int = field(default=2, metadata={"choices": list(RECAST_VALID_BITS)})
+    group_size: int = field(default=128)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=True)
+    ternary: bool = field(default=False)
+    quantizer: str = field(default="gptq", metadata={"choices": list(RECAST_QUANTIZERS)})
+    steps: int = field(default=1000)
+    prefix_width: int = field(default=2)
+    micro_batch: int = field(default=2)
+    learning_rate: float = field(default=2e-5)
+    token_floor: float = field(default=1e-8)
+    clip_min: float = field(default=0.35)
+    clip_max: float = field(default=1.0)
+    clip_step: float = field(default=0.05)
+    layout_version: str = field(default=RECAST_LAYOUT_VERSION)
+    recast_mode: Optional[str] = field(default=None)
+
+    _METHOD = METHOD.RECAST
+    _EXPORT_FORMATS = RECAST_EXPORT_FORMATS
+    _FACTORY_FORMATS = RECAST_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "ternary",
+        "quantizer",
+        "steps",
+        "prefix_width",
+        "micro_batch",
+        "learning_rate",
+        "token_floor",
+        "clip_min",
+        "clip_max",
+        "clip_step",
+        "layout_version",
+        "recast_mode",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        if not isinstance(self.ternary, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `ternary` must be a bool, "
+                f"got {type(self.ternary).__name__} ({self.ternary!r})."
+            )
+        super().__post_init__()
+        if self.bits not in RECAST_VALID_BITS:
+            raise ValueError(
+                f"ReCastConfig: `bits` must be one of {list(RECAST_VALID_BITS)}, got {self.bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("ReCastConfig: `desc_act` is not supported; use desc_act=False.")
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int):
+            raise ValueError(
+                f"ReCastConfig: `group_size` must be -1 or a positive integer, got {self.group_size!r}."
+            )
+        if self.group_size == 0 or self.group_size < -1:
+            raise ValueError(
+                f"ReCastConfig: `group_size` must be -1 or a positive integer, got {self.group_size!r}."
+            )
+        if self.ternary and (not self.sym or self.bits != 2):
+            raise ValueError(
+                "ReCastConfig: ternary mode requires `sym=True` and `bits=2`."
+            )
+        mode = recast_mode_for(sym=self.sym, ternary=self.ternary, bits=self.bits)
+        if self.recast_mode is None:
+            self.recast_mode = mode
+        elif self.recast_mode != mode:
+            raise ValueError(
+                f"ReCastConfig: `recast_mode={self.recast_mode!r}` conflicts with "
+                f"sym={self.sym!r}, ternary={self.ternary!r}, bits={self.bits!r} "
+                f"(resolved mode {mode!r})."
+            )
+        if self.quantizer not in RECAST_QUANTIZERS:
+            raise ValueError(
+                f"ReCastConfig: `quantizer` must be one of {RECAST_QUANTIZERS}, "
+                f"got {self.quantizer!r}."
+            )
+        if self.layout_version != RECAST_LAYOUT_VERSION:
+            raise ValueError(
+                f"ReCastConfig: `layout_version` must be {RECAST_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        for name, minimum in (
+            ("steps", 0),
+            ("prefix_width", 0),
+            ("micro_batch", 1),
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"ReCastConfig: `{name}` must be an integer, got {value!r}."
+                )
+            if value < minimum:
+                raise ValueError(
+                    f"ReCastConfig: `{name}` must be >= {minimum}, got {value!r}."
+                )
+        for name in ("learning_rate", "token_floor", "clip_min", "clip_max", "clip_step"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) <= 0
+            ):
+                raise ValueError(
+                    f"ReCastConfig: `{name}` must be a finite positive number, got {value!r}."
+                )
+        if self.clip_min > self.clip_max:
+            raise ValueError(
+                "ReCastConfig: `clip_min` must not exceed `clip_max`."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "ReCastConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
+            )
+        if self.offload_to_disk:
+            log.warn(
+                "ReCastConfig: block-level prefix optimization requires resident "
+                "modules; disabling `offload_to_disk`."
+            )
+            self.offload_to_disk = False
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return RECAST_VALID_BITS
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"ReCastConfig: dynamic overrides for layer {layer_name!r} may only set `bits` "
+                f"(got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+            if self.ternary and layer_dict["bits"] != 2:
+                raise ValueError(
+                    f"ReCastConfig: dynamic overrides for layer {layer_name!r} "
+                    "cannot change ternary mode away from bits=2."
+                )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "recast_mode": recast_mode_for(
+                sym=self.sym, ternary=self.ternary, bits=self.bits
+            ),
+        }
+
+
 @dataclass
 class MacaqConfig(PreProcessorConfig):
     """Configuration for MACaQ MXFP4 (W4A4) quantization.
@@ -13603,6 +13865,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (METHOD.CDQUANT, FORMAT.CDQUANT, CDQuantConfig),
+    (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
@@ -13710,7 +13973,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, TSGOConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
