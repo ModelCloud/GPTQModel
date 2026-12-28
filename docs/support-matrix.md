@@ -34,6 +34,7 @@ reference inventories, not a promise that every combination works on every devic
 | Rotation                  | ✅          | x | x | x | x             |
 | GPTAQ                     | ✅          | ✅ | ✅ | ✅ | ✅             |
 | FOEM                      | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [ResComp](rescomp.md)     | ✅          | ✅ | ✅ | ✅ | ✅             |
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | [LeapQuant](leapquant.md) (recurrent state) | ✅ | x | x | x | x |

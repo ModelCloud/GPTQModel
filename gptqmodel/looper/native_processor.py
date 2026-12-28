@@ -295,6 +295,8 @@ class NativeProcessor(LoopProcessor):
                 gptaq_device = self.qcfg.gptaq.device
             elif self.qcfg.foem is not None:
                 gptaq_device = self.qcfg.foem.device
+            elif getattr(self.qcfg, "rescomp", None) is not None:
+                gptaq_device = self.qcfg.rescomp.device
             else:
                 gptaq_device = "auto"
             gptaq_device = self._native_devices.get(name, gptaq_device)

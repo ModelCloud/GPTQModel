@@ -21,7 +21,11 @@ from datashoal import SafeTensors as st
 
 from ..adapter.adapter import Lora
 from ..models.ports.runtime import config_format_version
-from ..quantization.config import METHOD, resolve_model_rotation
+from ..quantization.config import (
+    METHOD,
+    _rescomp_active_from_override,
+    resolve_model_rotation,
+)
 from ..utils.auto_dtype_cast import AutoNF12HookedLinear
 from ..utils.checkpoint_paths import (
     CheckpointPathError,
@@ -343,9 +347,17 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or not config.true_sequential
         or getattr(config, "gptaq", None) is not None
         or getattr(config, "foem", None) is not None
+        or getattr(config, "rescomp", None) is not None
         or getattr(config, "jointq", None) is not None
         or any(
             isinstance(rule, Mapping) and rule.get("jointq") not in (None, False)
+            for pattern, rule in (config.dynamic or {}).items()
+            if not pattern.startswith("-")
+        )
+        or any(
+            isinstance(rule, Mapping)
+            and rule.get("rescomp") is not None
+            and _rescomp_active_from_override(rule["rescomp"])
             for pattern, rule in (config.dynamic or {}).items()
             if not pattern.startswith("-")
         )
@@ -357,7 +369,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
     ):
         raise NotImplementedError(
             "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ "
-            "or embedding/lm_head quantization"
+            "(or ResComp) or embedding/lm_head quantization"
         )
     model_type = model.model.config.model_type
     # MDBF only restores packed affine projections and untouched source

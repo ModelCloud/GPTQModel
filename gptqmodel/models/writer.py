@@ -47,6 +47,7 @@ from ..quantization.config import (
     META_FIELD_JOINTQ_ENABLED,
     META_FIELD_MSE,
     META_FIELD_QUANTIZER,
+    META_FIELD_RESCOMP_ENABLED,
     META_FIELD_STATIC_GROUPS,
     META_FIELD_TRUE_SEQUENTIAL,
     META_FIELD_URI,
@@ -926,6 +927,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
     (META_FIELD_ACT_GROUP_AWARE, lambda cfg: getattr(cfg, "act_group_aware", None)),
+    (META_FIELD_RESCOMP_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "rescomp", None), "alpha", "beta")),
 )
 
 

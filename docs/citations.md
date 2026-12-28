@@ -37,6 +37,7 @@
 * **TurboQuant** by Amir Zandieh, Majid Daliri, Majid Hadian and Vahab Mirrokni introduced the rotated Lloyd-Max and one-bit QJL residual constructions used by GPT-QModel's `gptqmodel/utils/turboquant.py`. The implementation is clean-room from the paper; no code was copied from public implementations. [Paper](https://arxiv.org/abs/2504.19874) · [TurboQuant guide](turboquant.md)
 * **G²PTQ** by Ruikang Liu, Haoli Bai, Yuxuan Sun, Qian Zhang, Wenzheng Cai, Yanqi Hao, Feiyu Wang, Weidong Zhong, Zhuang Wang, Tong Yang, and Xiangsheng Zhou introduced the block-refresh first-order gradient compensation with a per-row trust region used by GPT-QModel's `gptqmodel/quantization/g2ptq.py`. The implementation is clean-room from the paper. [Paper](https://arxiv.org/abs/2609.31009) · [G²PTQ guide](g2ptq.md)
 * **TWLA** by Zhixiong Zhao, Zukang Xu, Zhixuan Chen, Xing Hu, Zhe Jiang, and Dawei Yang introduced E2M-ATQ, KOTMS, and ILA-AMP, implemented clean-room in `gptqmodel/quantization/twla.py`, `gptqmodel/nn_modules/qlinear/twla.py`, and `gptqmodel/looper/twla_processor.py`. No code was copied from the authors' reference repository. [Paper](https://arxiv.org/abs/2606.13054) · [Reference implementation](https://github.com/Kishon-zzx/TWLA) · [TWLA guide](twla.md)
+* **ResComp** by Shuaiting Li, Juncan Deng, Kedong Xu, Rongtao Deng, Hong Gu, Minghan Jiang, Haibin Shen, and Kejie Huang introduced the compensation-aware error objective used by GPT-QModel's `gptqmodel/quantization/rescomp.py`. The implementation is clean-room from the paper; no code was copied from the authors' reference repository. [Paper](https://arxiv.org/abs/2604.07955) · [Reference implementation](https://github.com/list0830/ResComp) · [ResComp guide](rescomp.md)
 
 ## Citations
 
@@ -376,6 +377,15 @@
   howpublished = {\url{https://github.com/vllm-project/vllm/tree/main/csrc/quantization/machete}},
   note = {CUTLASS-based mixed-precision kernel implementation},
   year = {2024}
+}
+
+# ResComp
+@inproceedings{li2026rescomp,
+  title={Rethinking Residual Errors in Compensation-based LLM Quantization},
+  author={Li, Shuaiting and Deng, Juncan and Xu, Kedong and Deng, Rongtao and Gu, Hong and Jiang, Minghan and Shen, Haibin and Huang, Kejie},
+  booktitle={The Fourteenth International Conference on Learning Representations},
+  year={2026},
+  url={https://arxiv.org/abs/2604.07955}
 }
 
 ```

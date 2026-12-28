@@ -155,6 +155,7 @@ class QuantizationRunPlan:
 
         has_gptaq = getattr(config, "gptaq", None) is not None
         has_foem = getattr(config, "foem", None) is not None
+        has_rescomp = getattr(config, "rescomp", None) is not None
         has_g2ptq = getattr(config, "g2ptq", None) is not None
         has_jointq = getattr(config, "jointq", None) is not None
         weight_only = getattr(config, "uses_weight_only_lifecycle", lambda: False)()
@@ -166,6 +167,8 @@ class QuantizationRunPlan:
                 raise NotImplementedError("Weight-only quantization does not support GPTAQ/native activation capture.")
             if has_foem:
                 raise NotImplementedError("Weight-only quantization does not support FOEM/native activation capture.")
+            if has_rescomp:
+                raise NotImplementedError("Weight-only quantization does not support ResComp/native activation capture.")
             if has_g2ptq:
                 raise NotImplementedError(
                     "Weight-only quantization does not support G2PTQ block-wise gradient capture."
@@ -181,6 +184,8 @@ class QuantizationRunPlan:
                     raise NotImplementedError("EXL3 quantization does not support GPTAQ/native activation capture.")
                 if has_foem:
                     raise NotImplementedError("EXL3 quantization does not support FOEM/native activation capture.")
+                if has_rescomp:
+                    raise NotImplementedError("EXL3 quantization does not support ResComp/native activation capture.")
                 if has_g2ptq:
                     raise NotImplementedError(
                         "EXL3 quantization does not support G2PTQ block-wise gradient capture."
