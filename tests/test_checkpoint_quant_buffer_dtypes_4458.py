@@ -251,6 +251,11 @@ def _fill_floating_buffers(module: nn.Module, seed: int) -> None:
     for name, buffer in module.named_buffers():
         if not buffer.is_floating_point() or buffer.numel() == 0:
             continue
+        if name in ("twla_l", "twla_r"):
+            random = torch.randn(buffer.shape, generator=generator)
+            orthogonal, _ = torch.linalg.qr(random)
+            buffer.copy_(orthogonal.to(buffer.dtype))
+            continue
         values = torch.rand(buffer.shape, generator=generator) * 0.5 + 0.25
         buffer.copy_((values + 1e-3 / 3).to(buffer.dtype))
 

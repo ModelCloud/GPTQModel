@@ -264,6 +264,7 @@ def quantize_projections(wrapper, calibration, projections):
             if (
                 resolved.gptaq is not None
                 or resolved.foem is not None
+                or resolved.rescomp is not None
                 or resolved.jointq is not None
                 or resolved.adapter
             ):

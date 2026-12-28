@@ -90,8 +90,8 @@ class MiniCPMO26(MiniCPMO):
         self.new_user_msg = True
         self.llm_generated = False
         self.llm_generate_completed = False
-        self.llm_past_key_values = None
-        self.audio_past_key_values = None  # apm kv cache
+        self.llm_cache = None
+        self.audio_cache = None  # apm kv cache
 
     def init_tts(self, **kwargs):
         raise NotImplementedError(
@@ -267,7 +267,7 @@ class MiniCPMO26(MiniCPMO):
         r"""
         Extract audio embeddings in a streaming manner using cached key-value pairs.
 
-        This method processes incoming audio features incrementally and stores/updates `past_key_values`
+        This method processes incoming audio features incrementally and stores/updates `cache`
         for faster inference on subsequent audio frames. It only supports batch_size=1 and is intended
         for streaming scenarios.
 
@@ -289,18 +289,18 @@ class MiniCPMO26(MiniCPMO):
             assert batch_size == 1
             max_seq_len = (max_mel_seq_len - 1) // 2 + 1
 
-            if self.audio_past_key_values is not None:
-                cache_length = self.audio_past_key_values.get_seq_length()
+            if self.audio_cache is not None:
+                cache_length = self.audio_cache.get_seq_length()
                 apm_max_len = self.apm.embed_positions.weight.shape[0]
                 if cache_length + max_seq_len >= apm_max_len:
                     logger.warning(
-                        f"audio_past_key_values length {cache_length + max_seq_len} exceed {apm_max_len}, reset."
+                        f"audio_cache length {cache_length + max_seq_len} exceed {apm_max_len}, reset."
                     )
-                    self.audio_past_key_values = None
+                    self.audio_cache = None
 
-            audio_outputs = self.apm(wavforms, past_key_values=self.audio_past_key_values, use_cache=True)
+            audio_outputs = self.apm(wavforms, cache=self.audio_cache, use_cache=True)
             audio_states = audio_outputs.last_hidden_state  # [:, :audio_feat_lengths, :]
-            self.audio_past_key_values = audio_outputs.past_key_values
+            self.audio_cache = audio_outputs.cache
 
             audio_embeds = self.audio_projection_layer(audio_states)
 
@@ -929,7 +929,7 @@ class MiniCPMO26(MiniCPMO):
 
         if msg["role"] in ["system", "assistant"]:
             self.new_user_msg = True
-            self.audio_past_key_values = None  # apm kv cache
+            self.audio_cache = None  # apm kv cache
 
         if self.is_first:
             # init pask_key_values
@@ -960,17 +960,17 @@ class MiniCPMO26(MiniCPMO):
 
         # 1. prepare input embeddings
         model_inputs["inputs_embeds"], _ = self.get_vllm_embedding(model_inputs)
-        # get audio embedding with audio_past_key_values
+        # get audio embedding with audio_cache
         inputs_embeds = self.get_omni_embedding(
             model_inputs, input_embeddings=model_inputs["inputs_embeds"], stream_input=True
         )
 
         if self.is_first:
-            # clean audio_past_key_values after first prefill
-            self.audio_past_key_values = None
+            # clean audio_cache after first prefill
+            self.audio_cache = None
 
-        if self.llm_past_key_values is not None:
-            cache_length = self.llm_past_key_values.get_seq_length()
+        if self.llm_cache is not None:
+            cache_length = self.llm_cache.get_seq_length()
         else:
             cache_length = 0
 
@@ -978,14 +978,14 @@ class MiniCPMO26(MiniCPMO):
 
         # 2. do prefill and predict listen/speak label
         outputs = self.llm(
-            past_key_values=self.llm_past_key_values,
+            cache=self.llm_cache,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
             position_ids=None,  # position_ids,
             use_cache=True,
             return_dict=True,
         )
-        self.llm_past_key_values = outputs["past_key_values"]
+        self.llm_cache = outputs["cache"]
         return
 
     @torch.inference_mode()
@@ -1025,7 +1025,7 @@ class MiniCPMO26(MiniCPMO):
         self.new_user_msg = True
         self.llm_generated = True
         self.llm_generate_completed = False
-        self.audio_past_key_values = None  # apm kv cache
+        self.audio_cache = None  # apm kv cache
 
         terminators = [tokenizer.convert_tokens_to_ids(i) for i in self.terminators]
         generate_prompt = "<|im_end|>\n<|im_start|>assistant\n<|spk_bos|><|spk|><|spk_eos|><|tts_bos|>"
@@ -1039,7 +1039,7 @@ class MiniCPMO26(MiniCPMO):
             torch.hstack([(spk_start_idx + 1).unsqueeze(-1), spk_end_idx.unsqueeze(-1)])
         ]  # List[Tensor], (1,2)
 
-        cache_length = self.llm_past_key_values.get_seq_length()
+        cache_length = self.llm_cache.get_seq_length()
         attention_mask = torch.ones((1, cache_length + input_ids.shape[1]), dtype=torch.bool, device=self.device)
 
         generation_config["max_new_tokens"] = max_new_tokens
@@ -1073,7 +1073,7 @@ class MiniCPMO26(MiniCPMO):
         while True:
             outputs = self.llm.generate(
                 input_ids=input_ids,
-                past_key_values=self.llm_past_key_values,
+                cache=self.llm_cache,
                 attention_mask=attention_mask,
                 use_cache=True,
                 max_new_tokens=3,  # reduce first token delay
@@ -1096,9 +1096,9 @@ class MiniCPMO26(MiniCPMO):
             cur_ids = cur_ids[:, :end]
             text = self._decode_text(cur_ids, tokenizer)[0] if end > 0 else ""
 
-            self.llm_past_key_values = outputs.past_key_values
+            self.llm_cache = outputs.cache
             input_ids = outputs.sequences[:, -1:]
-            cache_length = self.llm_past_key_values.get_seq_length()
+            cache_length = self.llm_cache.get_seq_length()
             attention_mask = torch.ones((1, cache_length + input_ids.shape[1]), dtype=torch.bool, device=self.device)
 
             res = {"text": text}
@@ -1179,7 +1179,7 @@ class MiniCPMO26(MiniCPMO):
 
         dtype = self.tts.emb_text.weight.dtype
         emb = torch.zeros(1, condition_length, self.tts.num_vq, dtype=dtype, device=self.tts.device)
-        past_key_values = cache_from_pairs(
+        cache = cache_from_pairs(
             (
                 torch.zeros(
                     1,
@@ -1230,20 +1230,20 @@ class MiniCPMO26(MiniCPMO):
                 position_ids = torch.arange(begin, end, dtype=torch.long, device=self.tts.device).unsqueeze(0)
 
                 if begin == 0:
-                    past_key_values = self.tts.prefill_text(
+                    cache = self.tts.prefill_text(
                         input_ids=text_input_ids,
                         position_ids=position_ids,
-                        past_key_values=past_key_values,
+                        cache=cache,
                         lm_spk_emb_last_hidden_states=spk_embeds,
                     )
                 else:
-                    past_key_values = self.tts.prefill_text(
-                        input_ids=text_input_ids, position_ids=position_ids, past_key_values=past_key_values
+                    cache = self.tts.prefill_text(
+                        input_ids=text_input_ids, position_ids=position_ids, cache=cache
                     )
 
             outputs = self.tts.generate(
                 input_ids=audio_input_ids,
-                past_key_values=past_key_values,
+                cache=cache,
                 streaming_tts_text_mask=streaming_tts_text_mask,
                 max_new_token=output_chunk_size,
                 force_no_stop=self.force_no_stop,
@@ -1253,7 +1253,7 @@ class MiniCPMO26(MiniCPMO):
                 logits_processors=logits_processors,
             )
             audio_input_ids = outputs.audio_input_ids
-            past_key_values = outputs.past_key_values
+            cache = outputs.cache
 
             if outputs.finished:
                 logger.debug("Generation finished.")
@@ -1265,7 +1265,7 @@ class MiniCPMO26(MiniCPMO):
             while True:
                 outputs = self.tts.generate(
                     input_ids=audio_input_ids,
-                    past_key_values=past_key_values,
+                    cache=cache,
                     streaming_tts_text_mask=streaming_tts_text_mask,
                     max_new_token=output_chunk_size,
                     force_no_stop=self.force_no_stop,
@@ -1276,7 +1276,7 @@ class MiniCPMO26(MiniCPMO):
                 )
 
                 audio_input_ids = outputs.audio_input_ids
-                past_key_values = outputs.past_key_values
+                cache = outputs.cache
 
                 if outputs.finished:
                     logger.debug("Generation finished.")
@@ -1343,7 +1343,7 @@ class MiniCPMO26(MiniCPMO):
             last_hidden_states = r["hidden_states"][0][-1][0]  # output: (input_seq_len, dim)
             spk_embeds = last_hidden_states[spk_bound[0] : spk_bound[1]]
 
-        # init past_key_values
+        # init cache
         logits_warpers, logits_processors = gen_logits(
             num_code=626, top_P=self.tts.top_p, top_K=self.tts.top_k, repetition_penalty=self.tts.repetition_penalty
         )
@@ -1352,7 +1352,7 @@ class MiniCPMO26(MiniCPMO):
         )
         tts_start_token_len = 1 + self.tts.use_speaker_embedding * self.tts.num_spk_embs
         dtype = self.tts.emb_text.weight.dtype
-        past_key_values = cache_from_pairs(
+        cache = cache_from_pairs(
             (
                 torch.zeros(
                     1,
@@ -1389,16 +1389,16 @@ class MiniCPMO26(MiniCPMO):
 
             text_input_ids = self.get_tts_text_start_token_ids()
             text_input_ids = torch.cat([text_input_ids, prev_seg_text_ids], dim=1)
-            past_key_values = self.tts.prefill_text(
+            cache = self.tts.prefill_text(
                 input_ids=text_input_ids,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                cache=cache,
                 lm_spk_emb_last_hidden_states=spk_embeds,
             )
-            past_key_values = self.tts.prefill_audio_ids(
+            cache = self.tts.prefill_audio_ids(
                 input_ids=prev_seg_audio_ids[:, :-1, :],
                 # not prefill last id, which will be input_id of next generation
-                past_key_values=past_key_values,
+                cache=cache,
                 streaming_tts_text_mask=streaming_tts_text_mask,
             )
 
@@ -1468,15 +1468,15 @@ class MiniCPMO26(MiniCPMO):
                 streaming_tts_text_mask = self._build_streaming_mask(tts_token_lens).to(device=self.tts.device)
                 position_ids = torch.arange(begin, end, dtype=torch.long, device=self.tts.device).unsqueeze(0)
 
-                past_key_values = self.tts.prefill_text(
+                cache = self.tts.prefill_text(
                     input_ids=text_input_ids,
                     position_ids=position_ids,
-                    past_key_values=past_key_values,
+                    cache=cache,
                     lm_spk_emb_last_hidden_states=spk_embeds if chunk_idx == 0 else None,
                 )
                 outputs = self.tts.generate(
                     input_ids=audio_input_ids,
-                    past_key_values=past_key_values,
+                    cache=cache,
                     streaming_tts_text_mask=streaming_tts_text_mask,
                     max_new_token=output_chunk_size,
                     force_no_stop=self.force_no_stop,
@@ -1488,7 +1488,7 @@ class MiniCPMO26(MiniCPMO):
                 audio_input_ids = (
                     outputs.audio_input_ids
                 )  # [1,seq_len,4] seq_len=tts.streaming_text_reserved_len + 3 + len(new_ids)
-                past_key_values = outputs.past_key_values
+                cache = outputs.cache
                 chunk_idx += 1
 
                 mel_spec = self.tts.decode_to_mel_specs(outputs.new_ids[:, max(new_ids_len - 4, 0) :, :])
@@ -1508,11 +1508,11 @@ class MiniCPMO26(MiniCPMO):
                     # regenerate
                     N = output_chunk_size if prev_wav is None else output_chunk_size * 2
                     past_kv = cache_from_pairs(
-                        (keys[:, :, :-N, :], values[:, :, :-N, :]) for keys, values in cache_pairs(past_key_values)
+                        (keys[:, :, :-N, :], values[:, :, :-N, :]) for keys, values in cache_pairs(cache)
                     )
                     outputs = self.tts.generate(
                         input_ids=audio_input_ids[:, :-N, :],
-                        past_key_values=past_kv,
+                        cache=past_kv,
                         streaming_tts_text_mask=streaming_tts_text_mask,
                         max_new_token=N,
                         force_no_stop=self.force_no_stop,
@@ -1522,7 +1522,7 @@ class MiniCPMO26(MiniCPMO):
                         logits_processors=logits_processors,
                     )
                     audio_input_ids = outputs.audio_input_ids
-                    past_key_values = outputs.past_key_values
+                    cache = outputs.cache
 
                     new_ids_len -= N
                     mel_spec = self.tts.decode_to_mel_specs(outputs.new_ids[:, new_ids_len:, :])
@@ -1572,10 +1572,10 @@ class MiniCPMO26(MiniCPMO):
                 streaming_tts_text_mask = self._build_streaming_mask(tts_token_lens).to(device=self.tts.device)
                 position_ids = torch.arange(begin, end, dtype=torch.long, device=self.tts.device).unsqueeze(0)
 
-                past_key_values = self.tts.prefill_text(
+                cache = self.tts.prefill_text(
                     input_ids=text_input_ids,
                     position_ids=position_ids,
-                    past_key_values=past_key_values,
+                    cache=cache,
                     lm_spk_emb_last_hidden_states=spk_embeds if chunk_idx == 0 else None,
                 )
 
@@ -1583,7 +1583,7 @@ class MiniCPMO26(MiniCPMO):
                 # temp = [0.1, 0.3, 0.1, 0.3] if chunk_idx < 21 else [0.1] * self.tts.num_vq
                 outputs = self.tts.generate(
                     input_ids=audio_input_ids,
-                    past_key_values=past_key_values,
+                    cache=cache,
                     streaming_tts_text_mask=streaming_tts_text_mask,
                     max_new_token=output_chunk_size,
                     force_no_stop=self.force_no_stop,
@@ -1594,7 +1594,7 @@ class MiniCPMO26(MiniCPMO):
                     logits_processors=logits_processors,
                 )
                 audio_input_ids = outputs.audio_input_ids
-                past_key_values = outputs.past_key_values
+                cache = outputs.cache
                 chunk_idx += 1
 
                 mel_spec = self.tts.decode_to_mel_specs(outputs.new_ids[:, max(new_ids_len - 4, 0) :, :])
@@ -1614,11 +1614,11 @@ class MiniCPMO26(MiniCPMO):
                     # regenerate
                     N = output_chunk_size if prev_wav is None else output_chunk_size * 2
                     past_kv = cache_from_pairs(
-                        (keys[:, :, :-N, :], values[:, :, :-N, :]) for keys, values in cache_pairs(past_key_values)
+                        (keys[:, :, :-N, :], values[:, :, :-N, :]) for keys, values in cache_pairs(cache)
                     )
                     outputs = self.tts.generate(
                         input_ids=audio_input_ids[:, :-N, :],
-                        past_key_values=past_kv,
+                        cache=past_kv,
                         streaming_tts_text_mask=streaming_tts_text_mask,
                         max_new_token=N,
                         force_no_stop=self.force_no_stop,
@@ -1628,7 +1628,7 @@ class MiniCPMO26(MiniCPMO):
                         logits_processors=logits_processors,
                     )
                     audio_input_ids = outputs.audio_input_ids
-                    past_key_values = outputs.past_key_values
+                    cache = outputs.cache
 
                     new_ids_len -= N
                     mel_spec = self.tts.decode_to_mel_specs(outputs.new_ids[:, new_ids_len:, :])

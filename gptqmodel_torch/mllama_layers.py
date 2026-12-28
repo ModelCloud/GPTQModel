@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Mllama gated text cross-attention over projected image tiles."""
 
-import torch
-
-from .attention import split_heads
+from .attention import image_attention_bias, split_heads
 
 
 def cross_qkv(layer, hidden, states, cache):
@@ -31,6 +29,4 @@ def gated_cross_residual(layer, hidden, attended, row_mask):
 
 
 def image_visibility(mask, patches, length, dtype):
-    allowed = mask[:, -length:].bool().flatten(2).repeat_interleave(patches, dim=-1).unsqueeze(1)
-    row_mask = allowed.any(dim=-1, keepdim=True)
-    return (~allowed & row_mask).to(dtype) * torch.finfo(dtype).min, row_mask
+    return image_attention_bias(mask[:, -length:].flatten(2), patches, dtype, unmask_empty_queries=True)

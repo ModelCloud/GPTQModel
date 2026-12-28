@@ -12,6 +12,7 @@ from ...runtime import initialization as init
 from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder
 from gptqmodel_torch.gemma4_media import (
     AudioTowerLayers as AudioTowerLayers,
 )
@@ -85,7 +86,6 @@ from ..gemma4_unified.modeling_gemma4_unified import (
     Gemma4UnifiedForConditionalGeneration,
     Gemma4UnifiedModel,
     Gemma4UnifiedModelOutputWithPast,
-    Gemma4UnifiedMultimodalEmbedder,
     Gemma4UnifiedModelBase,
     Gemma4UnifiedTextAttention,
     Gemma4UnifiedTextDecoderLayer,

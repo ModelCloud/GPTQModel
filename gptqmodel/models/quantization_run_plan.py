@@ -31,6 +31,9 @@ class ProcessorStep(str, Enum):
     TETRA = "tetra"
     LLVQ = "llvq"
     FITQ = "fitq"
+    CDQUANT = "cdquant"
+    KRONQ = "kronq"
+    RECAST = "recast"
     MACAQ = "macaq"
     NVFP4 = "nvfp4"
     AWQ = "awq"
@@ -45,15 +48,24 @@ _CALIBRATED_PRIMARY = {
     # ADMM-Q shares the GPTQ calibration processor and swaps only the
     # per-module weight solver.
     METHOD.ADMMQ: ProcessorStep.GPTQ,
+    # QuantEase likewise reuses GPTQ capture, packing and checkpoint layout.
+    METHOD.QUANTEASE: ProcessorStep.GPTQ,
+    # SignRound likewise reuses GPTQ capture, packing and checkpoint layout.
+    METHOD.SIGNROUND: ProcessorStep.GPTQ,
+    METHOD.VQROUND: ProcessorStep.GPTQ,
     # OSTQuant fuses its transformations before the GPTQ calibration loop and
     # then shares the GPTQ processor unchanged.
     METHOD.OSTQUANT: ProcessorStep.GPTQ,
+    METHOD.TSGO: ProcessorStep.GPTQ,
     METHOD.QQQ: ProcessorStep.QQQ,
     METHOD.TWLA: ProcessorStep.TWLA,
     METHOD.VPTQ: ProcessorStep.VPTQ,
     METHOD.TETRA: ProcessorStep.TETRA,
     METHOD.LLVQ: ProcessorStep.LLVQ,
     METHOD.FITQ: ProcessorStep.FITQ,
+    METHOD.CDQUANT: ProcessorStep.CDQUANT,
+    METHOD.KRONQ: ProcessorStep.KRONQ,
+    METHOD.RECAST: ProcessorStep.RECAST,
     METHOD.MACAQ: ProcessorStep.MACAQ,
     METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
@@ -72,6 +84,8 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.TETRA: "primary",
     ProcessorStep.LLVQ: "primary",
     ProcessorStep.FITQ: "primary",
+    ProcessorStep.CDQUANT: "primary",
+    ProcessorStep.KRONQ: "primary",
     ProcessorStep.AWQ: "primary",
     ProcessorStep.PARO: "primary",
     ProcessorStep.MACAQ: "primary",
@@ -91,6 +105,9 @@ _PROCESSOR_TYPES = {
     ProcessorStep.TETRA: ("tetra_processor", "TetraProcessor"),
     ProcessorStep.LLVQ: ("llvq_processor", "LLVQProcessor"),
     ProcessorStep.FITQ: ("fitq_processor", "FITQProcessor"),
+    ProcessorStep.CDQUANT: ("cdquant_processor", "CDQuantProcessor"),
+    ProcessorStep.KRONQ: ("kronq_processor", "KronQProcessor"),
+    ProcessorStep.RECAST: ("recast_processor", "ReCastProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),
@@ -154,7 +171,9 @@ class QuantizationRunPlan:
             )
 
         has_gptaq = getattr(config, "gptaq", None) is not None
+        has_qronos = getattr(config, "qronos", None) is not None
         has_foem = getattr(config, "foem", None) is not None
+        has_rescomp = getattr(config, "rescomp", None) is not None
         has_g2ptq = getattr(config, "g2ptq", None) is not None
         has_jointq = getattr(config, "jointq", None) is not None
         weight_only = getattr(config, "uses_weight_only_lifecycle", lambda: False)()
@@ -164,8 +183,12 @@ class QuantizationRunPlan:
                 raise NotImplementedError("Weight-only quantization does not support adapter/EoRA generation.")
             if has_gptaq:
                 raise NotImplementedError("Weight-only quantization does not support GPTAQ/native activation capture.")
+            if has_qronos:
+                raise NotImplementedError("Weight-only quantization does not support Qronos/native activation capture.")
             if has_foem:
                 raise NotImplementedError("Weight-only quantization does not support FOEM/native activation capture.")
+            if has_rescomp:
+                raise NotImplementedError("Weight-only quantization does not support ResComp/native activation capture.")
             if has_g2ptq:
                 raise NotImplementedError(
                     "Weight-only quantization does not support G2PTQ block-wise gradient capture."
@@ -179,8 +202,12 @@ class QuantizationRunPlan:
                     raise NotImplementedError("EXL3 quantization does not support adapter/EoRA generation.")
                 if has_gptaq:
                     raise NotImplementedError("EXL3 quantization does not support GPTAQ/native activation capture.")
+                if has_qronos:
+                    raise NotImplementedError("EXL3 quantization does not support Qronos/native activation capture.")
                 if has_foem:
                     raise NotImplementedError("EXL3 quantization does not support FOEM/native activation capture.")
+                if has_rescomp:
+                    raise NotImplementedError("EXL3 quantization does not support ResComp/native activation capture.")
                 if has_g2ptq:
                     raise NotImplementedError(
                         "EXL3 quantization does not support G2PTQ block-wise gradient capture."
@@ -229,9 +256,9 @@ class QuantizationRunPlan:
             checkpoint_chain_supported,
         )
 
-        if self.method == METHOD.OSTQUANT:
-            # The GPTQ processor can resume its own state, but the preceding
-            # model-wide OST fusion is absent from layer checkpoints.
+        if self.method in (METHOD.OSTQUANT, METHOD.TSGO, METHOD.VQROUND):
+            # Layer checkpoints omit OSTQuant's model-wide fusion and
+            # TSGO's solver state.
             return False
         roles = tuple(
             CheckpointSupport(

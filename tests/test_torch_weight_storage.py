@@ -292,3 +292,61 @@ def test_streaming_releases_tiles_on_nondefault_stream(monkeypatch, dtype):
             torch.empty((module.in_features, 64), dtype=dtype, device="cuda").fill_(99)
             stream.synchronize()
             torch.testing.assert_close(output.cpu(), weight.sum(0).to(dtype).expand(7, -1), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("fused", [True, False])
+@pytest.mark.parametrize("streaming", [True, False])
+def test_torch_forward_prefers_fused_then_streaming(monkeypatch, fused, streaming):
+    module, weight = build_case()
+    activation = torch.ones((1, module.in_features), dtype=torch.float16)
+    expected = (activation.float() @ weight).to(activation.dtype)
+    stream_calls = []
+
+    def try_fused(x, out_shape, input_scale, *, streaming_workspace):
+        assert (streaming_workspace is not None) is streaming
+        return expected if fused else None
+
+    def stream(x, out_shape):
+        stream_calls.append(1)
+        return expected
+
+    monkeypatch.setattr(module, "_should_use_streaming", lambda x: streaming)
+    monkeypatch.setattr(module, "_try_forward_fused", try_fused)
+    monkeypatch.setattr(module, "_forward_streaming", stream)
+    dense = track_dequant(module, monkeypatch)
+    with torch.inference_mode():
+        torch.testing.assert_close(module(activation), expected, rtol=0, atol=0)
+    assert bool(stream_calls) is (streaming and not fused)
+    assert bool(dense) is (not streaming and not fused)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA streaming hardware required")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_streaming_prefers_fused_decode_on_gpu(monkeypatch, dtype):
+    module, weight = build_case(dtype=dtype, out_features=320)
+    module.to("cuda").enable_streaming(tile_cols=64)
+    activation = torch.ones((1, module.in_features), dtype=dtype, device="cuda")
+    if not (module._can_use_rocm_gemv(activation) or module._can_use_rocm_gemm(activation)):
+        pytest.skip("fused decode not eligible on this device")
+
+    calls = []
+    original = module._forward_streaming
+
+    def tracked(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_forward_streaming", tracked)
+    dense = track_dequant(module, monkeypatch)
+    oracle = (activation.float() @ weight.float().to(device=activation.device)).to(dtype)
+    with torch.inference_mode():
+        output = module(activation)
+    assert not calls and not dense
+    torch.testing.assert_close(output, oracle, rtol=2e-3, atol=2e-3)
+
+    module._triton_dequant_enabled = False
+    assert module._should_use_streaming(activation)
+    with torch.inference_mode():
+        streamed = module(activation)
+    assert len(calls) == 1 and not dense
+    torch.testing.assert_close(streamed, oracle, rtol=2e-3, atol=2e-3)

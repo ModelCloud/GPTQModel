@@ -142,7 +142,7 @@ class SelfAttention(core.SelfAttention):
         super().__init__(config, layer_number, device=device)
         self.core_attention = CORE_ATTENTION_CLASSES[config._attn_implementation](config, self.layer_number)
 
-    def forward(self, hidden_states, attention_mask, rotary_pos_emb, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask, rotary_pos_emb, cache=None, **kwargs):
         # hidden_states: [b, sq, h]
 
         # =================================================
@@ -191,8 +191,8 @@ class SelfAttention(core.SelfAttention):
             query_layer = apply_rotary_pos_emb(query_layer, rotary_pos_emb)
             key_layer = apply_rotary_pos_emb(key_layer, rotary_pos_emb)
 
-        if past_key_values is not None:
-            key_layer, value_layer = past_key_values.update(key_layer, value_layer, self.layer_idx)
+        if cache is not None:
+            key_layer, value_layer = cache.update(key_layer, value_layer, self.layer_idx)
 
         if self.multi_query_attention:
             key_layer = key_layer.unsqueeze(2)

@@ -259,6 +259,10 @@ NOT_EXECUTED_BLOCKS = {
           "060bd24bd91a", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/kernel-config.md", 1): (
           "2cbfe7e3d36a", "downloads placeholder Hub ids (`org/model`)"),
+    ("docs/quantease.md", 0): (
+        "a83f99fe1130", "uses placeholder `/path/to/model` checkpoint paths"),
+    ("docs/signround.md", 0): (
+        "0a8be79adabb", "uses placeholder `/path/to/model` checkpoint paths"),
     ("docs/leapquant.md", 0): (
           "dce56ec99148", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
     ("docs/turboquant.md", 0): (
@@ -323,6 +327,8 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/sinq.md", 1): (
             "920bbe1d9706",
             "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
+    ("docs/rescomp.md", 0): (
+        "ef98cd94448f", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
     ("docs/supported-models.md", 0): (
         "58e2f6d6dc06", "requires a local MusicGen decoder checkpoint and calibration_batches"),
     ("docs/tenstorrent.md", 1): (

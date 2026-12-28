@@ -8,7 +8,7 @@ Each constructor supplies its method and default checkpoint format.
 | --- | --- |
 | GPTQ and related solvers | `GPTQConfig`, `ADMMQConfig`, `OstQuantConfig`, `QQQConfig`, `TWLAConfig` |
 | AWQ and rotation-based methods | `AWQConfig`, `ParoConfig` |
-| Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config` |
+| Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config`, `CDQuantConfig`, `KronQConfig`, `ReCastConfig` |
 | Floating-point and block formats | `MacaqConfig`, `NVFP4Config`, `NF12Config`, `TTBlockfloatConfig`, `FP8Config` |
 | Other weight formats and encoders | `RTNConfig`, `SINQConfig`, `GGUFConfig`, `BitsAndBytesConfig` |
 
@@ -78,7 +78,7 @@ flowchart TD
 | base classes | `None`, coerced to `GPTQ` | `()` | `None` |
 | GPTQ, RTN | `GPTQ` | `()` | `None` (RTN: `_normalize_rtn_kwargs`) |
 | ADMMQ, AWQ, CPTC | own method | `()` | `None` |
-| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3 | own method | `<X>_EXPORT_FORMATS` | `None` |
+| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3, CDQuant, KronQ, ReCast | own method | `<X>_EXPORT_FORMATS` | `None` |
 | MACaQ | `MACAQ` | `MACAQ_EXPORT_FORMATS` | `None` |
 | FP8, BitsAndBytes, GGUF | own method | `()` | `_normalize_{fp8,bitsandbytes,gguf}_kwargs` |
 
@@ -133,13 +133,14 @@ flowchart TD
     class X fail
 ```
 
-VPTQ, MACaQ, FP8, BnB and EXL3 declare `_OUTPUT_FIELDS`; Paro and ADMM-Q
-declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
+VPTQ, MACaQ, FP8, BnB, EXL3, CDQuant, KronQ and ReCast declare `_OUTPUT_FIELDS`; Paro, ADMM-Q,
+VQRound and TSGO declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
 (`_EXECUTION_ONLY_META_KEYS`, plus `fallback` for GGUF).
 
 `_lift_serialized_meta_fields` reads `_SERIALIZED_META_FIELD_NAMES`, which
-includes `_PARO_OPT_FIELDS` and `_ADMMQ_SOLVER_FIELDS`. A name added to either
-tuple is therefore written to `meta` and lifted back by both
+includes `_PARO_OPT_FIELDS`, `_ADMMQ_SOLVER_FIELDS`, `_VQROUND_META_KEYS`, and
+`_TSGO_META_KEYS`. A name added to any of these tuples is therefore written to
+`meta` and lifted back by both
 `from_quant_config` and `QuantizeConfig(**config.to_dict())`.
 
 ## EXL3 normalisation

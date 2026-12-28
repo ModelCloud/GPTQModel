@@ -170,6 +170,7 @@ from .definitions.hymba import HymbaQModel  # noqa: E402
 from .definitions.instella import InstellaQModel  # noqa: E402
 from .definitions.inkling import InklingMMQModel  # noqa: E402
 from .definitions.inkling2_loop import Inkling2LoopQModel  # noqa: E402
+from .definitions.idefics import IdeficsQModel  # noqa: E402
 from .definitions.idefics2 import Idefics2QModel  # noqa: E402
 from .definitions.idefics3 import Idefics3QModel  # noqa: E402
 from .definitions.internlm import InternLMQModel  # noqa: E402
@@ -256,6 +257,7 @@ from .definitions.nemotron_omni import NemotronOmniQModel  # noqa: E402
 from .definitions.cohere_asr_v2 import CohereAsrV2QModel  # noqa: E402
 from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
 from .definitions.pix2struct import Pix2StructQModel  # noqa: E402
+from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
 from .definitions.donut import DonutQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
@@ -314,9 +316,12 @@ from .definitions.step3p5 import Step3p5QModel  # noqa: E402
 from .definitions.step3p7 import Step3p7QModel  # noqa: E402
 from .definitions.step5 import Step5TextQModel, Step5VLQModel  # noqa: E402
 from .definitions.step_robotics import StepRoboticsQModel  # noqa: E402
+from .definitions.led import LEDQModel  # noqa: E402
+from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
 from .definitions.longt5 import LongT5QModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
 from .definitions.t5 import MT5QModel, T5QModel, UMT5QModel  # noqa: E402
+from .definitions.udop import UdopQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
 from .definitions.unlimited_ocr import UnlimitedOCRQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
@@ -378,7 +383,12 @@ from .definitions.git import GitQModel  # noqa: E402
 from .definitions.blip import BlipQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
+from .definitions.florence2 import Florence2QModel  # noqa: E402
+from .definitions.fastvlm import FastVlmQModel  # noqa: E402
+from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
+from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
+from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
 from .definitions.granitemoeshared import GraniteMoeSharedQModel  # noqa: E402
 from .definitions.hy_v4 import HYV4QModel  # noqa: E402
@@ -390,6 +400,7 @@ from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E40
 from .definitions.moshi import MoshiQModel  # noqa: E402
 from .definitions.moonshine import MoonshineQModel  # noqa: E402
 from .definitions.moonshine_streaming import MoonshineStreamingQModel  # noqa: E402
+from .definitions.canary import CanaryQModel  # noqa: E402
 from .definitions.speech_to_text import Speech2TextQModel  # noqa: E402
 from .definitions.seamless_m4t import SeamlessM4TQModel  # noqa: E402
 from .definitions.seamless_m4t_v2 import SeamlessM4Tv2QModel  # noqa: E402
@@ -397,8 +408,12 @@ from .definitions.data2vec_audio import Data2VecAudioCTCQModel  # noqa: E402
 from .definitions.unispeech_sat import UniSpeechSatCTCQModel  # noqa: E402
 from .definitions.hubert import HubertCTCQModel  # noqa: E402
 from .definitions.unispeech import UniSpeechCTCQModel  # noqa: E402
+from .definitions.sew import SEWCTCQModel  # noqa: E402
+from .definitions.sew_d import SEWDCTCQModel  # noqa: E402
 from .definitions.wavlm import WavLMCTCQModel  # noqa: E402
 from .definitions.wav2vec2 import Wav2Vec2CTCQModel  # noqa: E402
+from .definitions.granite_speech5 import GraniteSpeech5CTCQModel  # noqa: E402
+from .definitions.lasr import LasrCTCQModel  # noqa: E402
 from .definitions.wav2vec2_bert import Wav2Vec2BertCTCQModel  # noqa: E402
 from .definitions.wav2vec2_conformer import Wav2Vec2ConformerCTCQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
@@ -501,7 +516,13 @@ MODEL_MAP = {
     "blip": BlipQModel,
     "kosmos-2": Kosmos2QModel,
     "kosmos-2.5": Kosmos25QModel,
+    "florence2": Florence2QModel,
+    "pp_chart2table": PPChart2TableQModel,
+    "fast_vlm": FastVlmQModel,
+    "pp_formulanet": PPFormulaNetQModel,
     "blip-2": Blip2QModel,
+    "instructblip": InstructBlipQModel,
+    "instructblipvideo": InstructBlipVideoQModel,
     "got_ocr2": GotOcr2QModel,
     "gpt-sw3": GPT2QModel,
     "gpt_neox_japanese": GPTNeoXJapaneseQModel,
@@ -527,6 +548,7 @@ MODEL_MAP = {
     "moonshine": MoonshineQModel,
     "moonshine_streaming": MoonshineStreamingQModel,
     "speech_to_text": Speech2TextQModel,
+    "canary": CanaryQModel,
     "seamless_m4t": SeamlessM4TQModel,
     "seamless_m4t_v2": SeamlessM4Tv2QModel,
     "data2vec-audio": Data2VecAudioCTCQModel,
@@ -534,8 +556,12 @@ MODEL_MAP = {
     "hubert": HubertCTCQModel,
     "unispeech": UniSpeechCTCQModel,
     "wav2vec2": Wav2Vec2CTCQModel,
+    "granite_speech5_ctc": GraniteSpeech5CTCQModel,
+    "lasr_ctc": LasrCTCQModel,
     "wav2vec2-bert": Wav2Vec2BertCTCQModel,
     "wav2vec2-conformer": Wav2Vec2ConformerCTCQModel,
+    "sew": SEWCTCQModel,
+    "sew-d": SEWDCTCQModel,
     "wavlm": WavLMCTCQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
     "musicgen": MusicgenCompositeQModel,
@@ -547,6 +573,7 @@ MODEL_MAP = {
     "nemotron": NemotronQModel,
     "openai-gpt": OpenAIGPTQModel,
     "pegasus": PegasusQModel,
+    "pegasus_x": PegasusXQModel,
     "persimmon": PersimmonQModel,
     "phi4_multimodal": Phi4MultimodalQModel,
     "plbart": PLBartQModel,
@@ -561,11 +588,14 @@ MODEL_MAP = {
     "roformer": RoFormerDecoderQModel,
     "rwkv": RwkvQModel,
     "t5": T5QModel,
+    "udop": UdopQModel,
     "mt5": MT5QModel,
     "umt5": UMT5QModel,
     "longt5": LongT5QModel,
+    "led": LEDQModel,
     "m2m_100": M2M100QModel,
     "trocr": TrOCRQModel,
+    "trocr_vision": TrOCRVisionQModel,
     "vaultgemma": VaultGemmaQModel,
     "whisper": WhisperDecoderQModel,
     "xglm": XGLMQModel,
@@ -650,6 +680,7 @@ MODEL_MAP = {
     "falcon": FalconQModel,
     "falcon_mamba": FalconMambaQModel,
     "baichuan": BaiChuanQModel,
+    "idefics": IdeficsQModel,
     "idefics2": Idefics2QModel,
     "idefics3": Idefics3QModel,
     "internlm": InternLMQModel,
@@ -882,7 +913,11 @@ def _unsupported_quantization_metadata(quantization_config: dict):
 _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.GPTQ,
     METHOD.ADMMQ,
+    METHOD.QUANTEASE,
+    METHOD.SIGNROUND,
+    METHOD.VQROUND,
     METHOD.OSTQUANT,
+    METHOD.TSGO,
     METHOD.GGUF,
     METHOD.FP8,
     METHOD.BITSANDBYTES,
@@ -893,6 +928,9 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.TETRA,
     METHOD.LLVQ,
     METHOD.FITQ,
+    METHOD.CDQUANT,
+    METHOD.KRONQ,
+    METHOD.RECAST,
     METHOD.FTQ,
     METHOD.MDBF,
     METHOD.MACAQ,

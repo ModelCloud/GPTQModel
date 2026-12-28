@@ -20,7 +20,7 @@
 import logging
 import math
 from dataclasses import dataclass
-from typing import List, Literal, Optional, Tuple, Union
+from typing import List, Literal, Optional, Union
 
 import numpy as np
 import torch
@@ -450,14 +450,14 @@ class ConditionalChatTTSGenerationOutput(ModelOutput):
     Args:
         new_ids (torch.LongTensor): Newly generated audio code sequence, shape (batch_size, sequence_length, num_vq).
         audio_input_ids (torch.LongTensor): Updated input IDs including condition and generated audio codes, shape (batch_size, full_sequence_length, num_vq).
-        past_key_values (Tuple[Tuple[torch.FloatTensor]]): Tuple containing pre-computed keys and values used for attention mechanism. Each element has shape (batch_size, num_heads, sequence_length, embed_size_per_head).
+        cache (DynamicCache): Attention keys and values for the next decoding step.
         finished (bool): Boolean indicating whether generation is complete.
 
     """
 
     new_ids: torch.LongTensor = None
     audio_input_ids: torch.LongTensor = None
-    cache: Optional[Tuple[Tuple[torch.FloatTensor]]] = None
+    cache: Optional[DynamicCache] = None
     finished: bool = None
 
 
@@ -492,16 +492,16 @@ class ConditionalChatTTS(TypedModelBase):
     Usage:
     To support streaming generation, two global variables should be maintained outside of the model.
         1. `audio_input_ids`: stores *discrete* audio codes. It is a tensor with shape [1, sequence length+1, num_vq].
-        2. `past_key_values`: a `DynamicCache` storing the KV cache for both text tokens and audio codes. Each layer holds keys/values with shape [1, num_attention_heads, sequence length, hidden_size // num_attention_heads]
+        2. `cache`: a `DynamicCache` storing the KV cache for both text tokens and audio codes. Each layer holds keys/values with shape [1, num_attention_heads, sequence length, hidden_size // num_attention_heads]
 
     where `num_vq` is the number of audio codebooks, in default setting, it is `4`.
 
-    1. Create an empty `past_key_values` with
+    1. Create an empty `cache` with
     ```python
     initial_kv_cache_length = 1 + model.num_spk_embs + model.streaming_text_reserved_len # where `1` denotes the `bos` token
     dtype = model.emb_text.weight.dtype
     device = model.emb_text.weight.device
-    past_key_values = cache_from_pairs(
+    cache = cache_from_pairs(
         (
             torch.zeros(1, model.config.num_attention_heads, initial_kv_cache_length, model.config.hidden_size // model.config.num_attention_heads, dtype=dtype, device=device),
             torch.zeros(1, model.config.num_attention_heads, initial_kv_cache_length, model.config.hidden_size // model.config.num_attention_heads, dtype=dtype, device=device)
@@ -529,10 +529,10 @@ class ConditionalChatTTS(TypedModelBase):
     end = 9+1
     position_ids = torch.arange(begin, end, dtype=torch.long, device=device)
 
-    past_key_values = model.prefill_text(
+    cache = model.prefill_text(
         input_ids=tts_text_input_ids,
         position_ids=position_ids,
-        past_key_values=past_key_values,
+        cache=cache,
         lm_spk_emb_last_hidden_states=lm_spk_emb_last_hidden_states,
     )
     ```
@@ -549,17 +549,17 @@ class ConditionalChatTTS(TypedModelBase):
     ```python
     outputs = model.generate(
         input_ids=audio_input_ids,
-        past_key_values=past_key_values,
+        cache=cache,
         streaming_tts_text_mask=streaming_tts_text_mask,
         max_new_token=50,
     )
 
-    # update past_key_values and input_ids
-    past_key_values = outputs.past_key_values
+    # update cache and input_ids
+    cache = outputs.cache
     audio_input_ids = outputs.input_ids
     ```
 
-    The `past_key_values` is extended by `max_new_token=50`, and `audio_input_ids` is also extended by `max_new_token=50` after `generate` calling.
+    The `cache` is extended by `max_new_token=50`, and `audio_input_ids` is also extended by `max_new_token=50` after `generate` calling.
 
     4. Notice that after prefilling `10` text tokens, the model can generate up to `50` audio tokens, if you want to generate more audio tokens, you need to prefill next `10` text tokens. And it is okay to only generate `25` audio tokens for faster initial response.
 
@@ -674,23 +674,23 @@ class ConditionalChatTTS(TypedModelBase):
         self,
         input_ids: torch.Tensor,
         position_ids: torch.LongTensor,
-        past_key_values: DynamicCache,
+        cache: DynamicCache,
         lm_spk_emb_last_hidden_states: Optional[torch.Tensor] = None,
     ):
         """Prefill a chunk of new text tokens in streaming setting.
-        Specifically speaking, update `past_key_values` using new text tokens, then the model will read the new text tokens.
+        Specifically speaking, update `cache` using new text tokens, then the model will read the new text tokens.
 
         Args:
             input_ids (Tensor): Tensor of shape [batch_size, seq_len]
             position_ids (LongTensor): Tensor of shape [batch_size, seq_len]
-            past_key_values (DynamicCache): KV Cache of all layers; each layer holds keys and values. Each tensor is of seq_len = `self.streaming_text_reserved_len`. `past_key_values` will be updated.
+            cache (DynamicCache): KV Cache of all layers; each layer holds keys and values. Each tensor is of seq_len = `self.streaming_text_reserved_len`. `cache` will be updated.
             lm_spk_emb_last_hidden_states (Tensor, optional): Tensor of shape [batch_size, num_spk_emb, llm_dim]. Defaults to None.
             lm_last_hidden_states (Tensor, optional): _description_. Defaults to None.
 
         Note that all `batch_size` should be `1`.
         """
         assert input_ids.shape[0] == 1
-        assert past_key_values is not None
+        assert cache is not None
 
         # Merge text and LLM embeddings
         inputs_embeds = self.merge_inputs_embeds(
@@ -699,41 +699,41 @@ class ConditionalChatTTS(TypedModelBase):
         )
 
         # Clone KV Cache
-        past_key_values_for_prefill = cache_from_pairs(
+        prefill_cache = cache_from_pairs(
             (keys[:, :, : position_ids[:, 0], :].clone(), values[:, :, : position_ids[:, 0], :].clone())
-            for keys, values in cache_pairs(past_key_values)
+            for keys, values in cache_pairs(cache)
         )
 
         # Model forward
         outputs_prefill: BaseModelOutputWithPast = self.model(
             attention_mask=None,  # because for text, it is standard causal attention mask, do nothing
             position_ids=position_ids,  # position_ids denotes the position of new text tokens in the sequence
-            past_key_values=past_key_values_for_prefill,  # `past_key_values` will be updated by the model
+            cache=prefill_cache,  # `cache` will be updated by the model
             inputs_embeds=inputs_embeds,  # contains text and language model embedding
             use_cache=True,
         )
 
         # Get model updated KV Cache
-        past_key_values_for_prefill_updated = outputs_prefill.past_key_values
+        prefill_cache_updated = outputs_prefill.cache
 
-        # Update generated KV Cache to input `past_key_values` (in place, inside the reserved text window)
+        # Update generated KV Cache to input `cache` (in place, inside the reserved text window)
         start, end = position_ids[:, 0], position_ids[:, -1] + 1
         for (keys, values), (new_keys, new_values) in zip(
-            cache_pairs(past_key_values), cache_pairs(past_key_values_for_prefill_updated)
+            cache_pairs(cache), cache_pairs(prefill_cache_updated)
         ):
             keys[:, :, start:end, :] = new_keys[:, :, start:end].clone()
             values[:, :, start:end, :] = new_values[:, :, start:end].clone()
 
-        # TODO: del past_key_values_for_prefill_updated recursively
+        # TODO: del prefill_cache_updated recursively
         # TODO: del outputs_prefill recursively
 
-        return past_key_values
+        return cache
 
     @torch.inference_mode()
     def prefill_audio_ids(
         self,
         input_ids: torch.Tensor,
-        past_key_values: DynamicCache,
+        cache: DynamicCache,
         streaming_tts_text_mask=None,
         add_audio_bos: bool = True,
     ):
@@ -742,10 +742,10 @@ class ConditionalChatTTS(TypedModelBase):
 
         Args:
             input_ids (torch.Tensor): (1, seq_len, num_vq) Audio input token ids.
-            past_key_values (DynamicCache): Past key values for attention mechanism.
+            cache (DynamicCache): Past key values for attention mechanism.
         """
         assert input_ids.shape[0] == 1
-        assert past_key_values is not None
+        assert cache is not None
 
         code_emb = [self.emb_code[i](input_ids[:, :, i]) for i in range(self.num_vq)]
         inputs_embeds = torch.stack(code_emb, 3).sum(3)  # [1,seq_len,768]
@@ -757,29 +757,29 @@ class ConditionalChatTTS(TypedModelBase):
             inputs_embeds = torch.cat([bos_inputs_embeds, inputs_embeds], dim=1)
             input_len += 1
 
-        past_key_values_length = past_key_values.get_seq_length()
+        cache_length = cache.get_seq_length()
         position_ids = torch.arange(
-            past_key_values_length, past_key_values_length + input_len, dtype=torch.long, device=self.device
+            cache_length, cache_length + input_len, dtype=torch.long, device=self.device
         ).unsqueeze(0)
 
         causal_mask = make_streaming_chunk_mask_generation(
             inputs_embeds=inputs_embeds,
-            past_seen_tokens=past_key_values_length,
+            past_seen_tokens=cache_length,
             streaming_tts_text_mask=streaming_tts_text_mask,
             streaming_reserved_length=self.streaming_text_reserved_len,
             streaming_text_chunk_size=self.streaming_text_chunk_size,
-        )  # [1, 1, 1, past_key_values_length + input_len]
+        )  # [1, 1, 1, cache_length + input_len]
 
         # Model forward
         outputs: BaseModelOutputWithPast = self.model(
             attention_mask=causal_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=True,
         )
-        past_key_values = outputs.past_key_values
-        return past_key_values
+        cache = outputs.cache
+        return cache
 
     # Clean-room implementation (ModelCloud.ai, Apache-2.0) written from a behavioral specification;
     # see NOTICE.
@@ -787,7 +787,7 @@ class ConditionalChatTTS(TypedModelBase):
     def generate(
         self,
         input_ids: torch.Tensor,
-        past_key_values: DynamicCache,
+        cache: DynamicCache,
         temperature: torch.Tensor,
         eos_token: Union[int, torch.Tensor],
         streaming_tts_text_mask=None,
@@ -798,12 +798,12 @@ class ConditionalChatTTS(TypedModelBase):
         logits_processors: List[CustomRepetitionPenaltyLogitsProcessorRepeat] = [],
         show_tqdm=False,
     ):
-        """Sample audio codes step by step, continuing the streaming state in `past_key_values`.
+        """Sample audio codes step by step, continuing the streaming state in `cache`.
 
         Args:
             input_ids: `(1, P, num_vq)` codes; rows `[0, C)` are the condition placeholders, rows
                 `[C, P)` are audio codes generated so far.
-            past_key_values: cache holding `P - 1` positions; extended in place.
+            cache: cache holding `P - 1` positions; extended in place.
             temperature: per-codebook temperature `(num_vq,)` (or a single value).
             eos_token: audio eos id.
             streaming_tts_text_mask: validity mask over the condition positions.
@@ -818,7 +818,7 @@ class ConditionalChatTTS(TypedModelBase):
             ConditionalChatTTSGenerationOutput
         """
         assert input_ids.shape[0] == 1
-        assert past_key_values is not None
+        assert cache is not None
 
         condition_length = 1 + self.num_spk_embs * self.use_speaker_embedding + self.streaming_text_reserved_len + 1
         batch_size, start_length, num_vq = input_ids.shape
@@ -835,7 +835,7 @@ class ConditionalChatTTS(TypedModelBase):
 
         progress = tqdm(total=max_new_token, desc="code") if show_tqdm else None
         for step in range(max_new_token):
-            past_length = past_key_values.get_seq_length()
+            past_length = cache.get_seq_length()
             if cur != past_length + 1:
                 raise AssertionError(
                     f"generate expects a cache of {cur - 1} positions for {cur} code rows, got {past_length}"
@@ -861,7 +861,7 @@ class ConditionalChatTTS(TypedModelBase):
             outputs: BaseModelOutputWithPast = self.model(
                 attention_mask=causal_mask,
                 position_ids=position_ids,
-                past_key_values=past_key_values,
+                cache=cache,
                 inputs_embeds=inputs_embeds,
                 use_cache=True,
             )
@@ -910,7 +910,7 @@ class ConditionalChatTTS(TypedModelBase):
         return ConditionalChatTTSGenerationOutput(
             new_ids=new_ids,
             audio_input_ids=audio_input_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             finished=finished.all(),
         )
 

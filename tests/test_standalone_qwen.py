@@ -10,12 +10,12 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker
 
 
 @pytest.fixture(scope="module", params=["convert", "convert_gptq"])
 def checkpoint(request, tmp_path_factory):
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.qwen.configuration_qwen import QWenConfig
     from gptqmodel.models.ports.qwen.modeling_qwen import QWenLMHeadModel
     from tests.port_assets import read_port_asset

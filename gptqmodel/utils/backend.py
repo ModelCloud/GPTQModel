@@ -100,10 +100,17 @@ class BACKEND(str, Enum):
     FITQ_TORCH = "fitq_torch"
     FITQ_CPU = "fitq_cpu"
     FITQ_CUDA = "fitq_cuda"
+    # CDQuant affine group-grid decoder
+    CDQUANT_TORCH = "cdquant_torch"
+    # KronQ bidirectional incoherence affine decoder
+    KRONQ_TORCH = "kronq_torch"
+    # ReCast uniform group-grid decoder
+    RECAST_TORCH = "recast_torch"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
     MDBF_TRITON = "mdbf_triton"
+    MDBF_NATIVE = "mdbf_native"
 
     # NF12 (NyoomFloat12) lossless 12-bit BF16 weights
     NF12 = "nf12"
@@ -209,6 +216,15 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "fitq": {
         BACKEND.TORCH: BACKEND.FITQ_TORCH,
+    },
+    "cdquant": {
+        BACKEND.TORCH: BACKEND.CDQUANT_TORCH,
+    },
+    "kronq": {
+        BACKEND.TORCH: BACKEND.KRONQ_TORCH,
+    },
+    "recast": {
+        BACKEND.TORCH: BACKEND.RECAST_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "mdbf": {

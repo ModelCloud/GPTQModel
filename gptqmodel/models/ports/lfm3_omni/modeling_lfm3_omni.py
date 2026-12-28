@@ -50,7 +50,6 @@ from ..runtime import (
     auto_docstring,
     can_return_tuple,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     is_tracing,
     torch_compilable_check,
 )
@@ -68,10 +67,10 @@ from .modeling_lfm3_vl import Lfm3VlVisionModel
 @dataclass
 class Lfm3OmniModelOutputWithPast(BaseModelOutputWithPast):
     r"""
-    past_key_values (`Cache`, *optional*, returned when `use_cache=True` is passed or when `config.use_cache=True`):
+    cache (`Cache`, *optional*, returned when `use_cache=True` is passed or when `config.use_cache=True`):
         It is a [`~cache_utils.Cache`] instance. For more details, see our [kv cache guide](https://huggingface.co/docs/transformers/en/kv_cache).
         Contains pre-computed hidden-states (key and values in the self-attention blocks) that can be used (see
-        `past_key_values` input) to speed up sequential decoding.
+        `cache` input) to speed up sequential decoding.
     audio_hidden_states (`torch.FloatTensor`, *optional*):
         A `torch.FloatTensor` of size `(num_audio_tokens, hidden_size)`.
         audio_hidden_states of the model produced by the speech encoder and after projecting the last hidden state.
@@ -111,7 +110,7 @@ class Lfm3OmniEncoderStreamingCache:
         cache_config.layer_types = [
             "sliding_attention" if kind == "full_attention" else kind for kind in cache_config.layer_types
         ]
-        self.past_key_values = DynamicCache(config=cache_config)
+        self.kv_cache = DynamicCache(config=cache_config)
         self.features: torch.Tensor | None = None
         self.offset = 0
         self.num_frames = 0
@@ -149,7 +148,7 @@ class Lfm3OmniGenerateOutput(ModelOutput):
 @dataclass
 class Lfm3OmniStreamingOutput(ModelOutput):
     r"""
-    past_key_values (`Cache`, *optional*):
+    cache (`Cache`, *optional*):
         Language-model cache including all completed audio tokens. Updated in place by subsequent calls.
     encoder_cache (`Lfm3OmniEncoderStreamingCache`, *optional*):
         Streaming encoder state for the current utterance. Start a new encoder cache for each utterance.
@@ -170,7 +169,7 @@ class Lfm3OmniLiveTranscriptionState:
 
     def __init__(self):
         self.encoder_cache: Lfm3OmniEncoderStreamingCache | None = None
-        self.past_key_values: Cache | None = None
+        self.cache: Cache | None = None
         self.attention_mask: torch.LongTensor | None = None
         # fed before the next chunk's audio: the prompt of a new context, or the `<|text_end|>` closing the last block
         self.pending: torch.FloatTensor | None = None
@@ -297,11 +296,11 @@ class Lfm3OmniModelBase(TypedModelBase):
         config: ConfigBase,
         inputs_embeds: torch.Tensor,
         attention_mask: torch.Tensor | None,
-        past_key_values: Cache | None,
+        cache: Cache | None,
         position_ids: torch.Tensor | None = None,
         **kwargs,
     ) -> dict:
-        return create_masks_by_layer_type(config, inputs_embeds, attention_mask, past_key_values, position_ids)
+        return create_masks_by_layer_type(config, inputs_embeds, attention_mask, cache, position_ids)
 
 
 class Lfm3OmniMultiModalProjector(nn.Module):
@@ -385,7 +384,7 @@ class Lfm3OmniEncoder(nn.Module):
             config=self.lfm.config,
             inputs_embeds=hidden_states,
             attention_mask=None,
-            past_key_values=None,
+            cache=None,
             position_ids=None,
         )
         outputs = self.lfm(
@@ -427,7 +426,7 @@ class Lfm3OmniEncoder(nn.Module):
                 config=self.lfm.config,
                 inputs_embeds=hidden_states,
                 attention_mask=None,
-                past_key_values=cache.past_key_values,
+                cache=cache.kv_cache,
                 position_ids=positions,
                 layer_idx=self.lfm.config.layer_types.index("full_attention"),
             )
@@ -435,7 +434,7 @@ class Lfm3OmniEncoder(nn.Module):
                 outputs = self.lfm(
                     inputs_embeds=hidden_states,
                     attention_mask={"full_attention": mask, "conv": None},
-                    past_key_values=cache.past_key_values,
+                    cache=cache.kv_cache,
                     position_ids=positions,
                     use_cache=True,
                     sliding_window=self.config.sliding_window,
@@ -595,7 +594,6 @@ class Lfm3OmniModel(Lfm3OmniModelBase):
 
     @can_return_tuple
     @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -674,14 +672,14 @@ class Lfm3OmniModel(Lfm3OmniModelBase):
         outputs = self.language_model(
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
         )
         return Lfm3OmniModelOutputWithPast(
             last_hidden_state=outputs.last_hidden_state,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
             audio_hidden_states=audio_features,
@@ -777,7 +775,6 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
 
     @can_return_tuple
     @auto_docstring
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -828,7 +825,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             input_features=input_features,
             feature_attention_mask=feature_attention_mask,
@@ -866,7 +863,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
             text_loss=text_loss,
             audio_loss=audio_loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
             audio_hidden_states=outputs.audio_hidden_states,
@@ -1016,7 +1013,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
     def prefill_audio(
         self,
         input_features: torch.FloatTensor,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         encoder_cache: Lfm3OmniEncoderStreamingCache | None = None,
         attention_mask: torch.Tensor | None = None,
         is_final: bool = False,
@@ -1027,12 +1024,12 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
         Args:
             input_features (`torch.FloatTensor` of shape `(batch_size, num_mel_bins, num_frames)`):
                 New mel frames, without padding. Batched streams must have synchronized chunk lengths.
-            past_key_values (`Cache`, *optional*):
+            cache (`Cache`, *optional*):
                 Cache from a text-prefix forward pass or the preceding `prefill_audio` call. Updated in place.
             encoder_cache (`Lfm3OmniEncoderStreamingCache`, *optional*):
                 Encoder state from the preceding call. Omit at the start of each new utterance.
             attention_mask (`torch.Tensor` of shape `(batch_size, cached_sequence_length)`, *optional*):
-                Mask of the tokens already in `past_key_values`, required for a nonempty cache. Pass the returned
+                Mask of the tokens already in `cache`, required for a nonempty cache. Pass the returned
                 mask to the next call. Audio tokens are appended as valid positions.
             is_final (`bool`, *optional*, defaults to `False`):
                 Flush the encoder's trailing token and finalize this utterance, including for an empty final chunk.
@@ -1048,21 +1045,21 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
         if input_features.ndim != 3 or input_features.shape[1] != self.config.audio_encoder_config.mel_bins:
             raise ValueError("Expected features of shape (batch_size, num_mel_bins, num_frames)")
         batch_size = input_features.shape[0]
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+        past_length = cache.get_seq_length() if cache is not None else 0
         if attention_mask is None:
             if past_length:
-                raise ValueError("Pass attention_mask covering the tokens already in past_key_values")
+                raise ValueError("Pass attention_mask covering the tokens already in cache")
             attention_mask = torch.ones((batch_size, 0), dtype=torch.long, device=input_features.device)
         if attention_mask.shape != (batch_size, past_length):
-            raise ValueError("attention_mask must cover exactly the tokens already in past_key_values")
+            raise ValueError("attention_mask must cover exactly the tokens already in cache")
         not_binary = ((attention_mask != 0) & (attention_mask != 1)).any()
         not_monotonic = ((attention_mask[:, 1:].long() - attention_mask[:, :-1].long()) < 0).any()
         if bool(not_binary | not_monotonic):
             raise ValueError("attention_mask must describe contiguous left-padded prompts")
         if past_length and not bool(attention_mask[:, -1].all()):
             raise ValueError("Each cached prompt must end in a valid token")
-        if past_key_values is None:
-            past_key_values = DynamicCache(config=self.config.text_config)
+        if cache is None:
+            cache = DynamicCache(config=self.config.text_config)
         embeddings, encoder_cache = self.model.get_audio_features_stream(input_features, encoder_cache, is_final)
         num_tokens = embeddings.shape[1]
         hidden_states = None
@@ -1071,14 +1068,14 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
             position_ids = attention_mask.long().cumsum(-1).sub(1).clamp_min(0)[:, -num_tokens:]
             outputs = self.model.language_model(
                 inputs_embeds=embeddings,
-                past_key_values=past_key_values,
+                cache=cache,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
                 use_cache=True,
             )
-            hidden_states, past_key_values = outputs.last_hidden_state, outputs.past_key_values
+            hidden_states, cache = outputs.last_hidden_state, outputs.cache
         return Lfm3OmniStreamingOutput(
-            past_key_values=past_key_values,
+            cache=cache,
             encoder_cache=encoder_cache,
             attention_mask=attention_mask,
             last_hidden_state=hidden_states,
@@ -1092,7 +1089,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
         position_ids = torch.arange(past_length, state.attention_mask.shape[1], device=inputs_embeds.device)[None]
         outputs = self.model.language_model(
             inputs_embeds=inputs_embeds,
-            past_key_values=state.past_key_values,
+            cache=state.cache,
             attention_mask=state.attention_mask,
             position_ids=position_ids,
             use_cache=True,
@@ -1189,7 +1186,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
         # an offloaded table sits on `meta`: the device comes from the embedding output it is joined with
         embeddings = embeddings.to(dtype=token_embedding.weight.dtype)
         if input_ids is not None:
-            state.past_key_values = DynamicCache(config=self.config.text_config)
+            state.cache = DynamicCache(config=self.config.text_config)
             state.attention_mask = torch.zeros((1, 0), dtype=torch.long, device=input_features.device)
             state.pending = token_embedding(input_ids)
         num_audio_tokens = embeddings.shape[1]
@@ -1248,7 +1245,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
         return_audio_eos: bool = False,
         streamer: BaseStreamer | list[BaseStreamer | None] | None = None,
         audio_streamer: BaseStreamer | list[BaseStreamer | None] | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs,
     ) -> Lfm3OmniGenerateOutput | torch.LongTensor:
         r"""
@@ -1264,7 +1261,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
         Args:
             input_ids (`torch.LongTensor` of shape `(batch_size, sequence_length)`):
                 The uncached prompt tokens, with one `audio_token_id` per encoded frame of each input clip and one
-                `audio_out_token_id` per speech frame. With `past_key_values`, supply only the new suffix; returned
+                `audio_out_token_id` per speech frame. With `cache`, supply only the new suffix; returned
                 sequences contain this suffix and generated tokens, excluding the cached prefix.
             input_features (`torch.FloatTensor` of shape `(num_clips, num_mel_bins, num_frames)`, *optional*):
                 The log-mel spectrograms of the input clips.
@@ -1312,7 +1309,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
             audio_streamer ([`~generation.BaseStreamer`], *optional*):
                 Receives every generated speech frame, `(num_codebooks,)`, as soon as it is sampled. For batches,
                 pass one streamer per row. An entry may be `None`.
-            past_key_values (`Cache`, *optional*):
+            cache (`Cache`, *optional*):
                 Cache from a prefix forward pass or `prefill_audio`, updated in place to cover the prompt and every
                 generated slot, end-of-audio frames included (`return_audio_eos=True` returns them); a batch whose rows
                 finished at different steps holds masked slots and cannot be continued. Pass `attention_mask`
@@ -1346,7 +1343,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
                 return_audio_eos=return_audio_eos,
                 streamer=streamer,
                 audio_streamer=audio_streamer,
-                past_key_values=past_key_values,
+                cache=cache,
                 **kwargs,
             )
         except BaseException:
@@ -1385,7 +1382,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
         return_audio_eos: bool = False,
         streamer: BaseStreamer | list[BaseStreamer | None] | None = None,
         audio_streamer: BaseStreamer | list[BaseStreamer | None] | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs,
     ) -> Lfm3OmniGenerateOutput | torch.LongTensor:
         if input_ids.ndim != 2 or not input_ids.shape[0] or not input_ids.shape[1]:
@@ -1426,8 +1423,8 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
         )
         attention_mask = model_kwargs.pop("attention_mask", None)
         # only a caller that keeps the cache pays the decode step of the last sampled slot
-        caller_cache = past_key_values is not None
-        past_length = past_key_values.get_seq_length() if past_key_values is not None else 0
+        caller_cache = cache is not None
+        past_length = cache.get_seq_length() if cache is not None else 0
         if attention_mask is None and past_length:
             raise ValueError("Cached generation requires attention_mask covering the cached prefix and input_ids")
         if attention_mask is None:
@@ -1564,8 +1561,8 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
             feature_attention_mask=feature_attention_mask,
             audio_out_codes=audio_out_codes,
             use_cache=True,
-            past_key_values=past_key_values
-            if past_key_values is not None
+            cache=cache
+            if cache is not None
             else DynamicCache(config=config.text_config),
             **model_kwargs,
         )
@@ -1577,7 +1574,7 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
                 if input_ids[row, -1] == config.audio_out_token_id:
                     if bool((audio_out_codes[last_frame] == config.audio_eos_code).any()):
                         modes[row] = Lfm3OmniGenerationMode.TEXT
-        hidden, cache = outputs.last_hidden_state[:, -1], outputs.past_key_values
+        hidden, cache = outputs.last_hidden_state[:, -1], outputs.cache
         token_embedding = self.get_input_embeddings()
         for row, stream in enumerate(text_streams):
             if stream is not None:
@@ -1691,12 +1688,12 @@ class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
                 inputs_embeds=next_embeds,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 use_cache=True,
             )
             if last_step:
                 break
-            hidden, cache = outputs.last_hidden_state[:, -1], outputs.past_key_values
+            hidden, cache = outputs.last_hidden_state[:, -1], outputs.cache
         generated = input_ids.new_full((batch_size, max(map(len, text_out))), pad_token_id)
         audio_codes = input_ids.new_full((batch_size, config.codebooks, max(map(len, frames))), -1)
         for row in range(batch_size):

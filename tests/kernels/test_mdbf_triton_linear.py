@@ -10,6 +10,7 @@ import torch.nn.functional as F
 
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
+from gptqmodel.nn_modules.qlinear.mdbf_native import MDBFNativeLinear
 from gptqmodel.nn_modules.qlinear.mdbf_triton import MDBFTritonLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.mdbf import decode_factor
@@ -18,8 +19,10 @@ from gptqmodel.quantization.mdbf_triton_kernel import (
     mdbf_triton_decode,
     mdbf_triton_decode_pair,
 )
+from gptqmodel.utils import mdbf_native
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import normalize_backend, select_quant_linear
+from tests.kernels._mdbf_accuracy import assert_mdbf_close
 
 
 requires_gpu = pytest.mark.skipif(
@@ -59,7 +62,7 @@ def _pair(in_features, out_features, *, dtype, target_bits=2.5, paths=2, envelop
 def _dense_oracle(module, inputs):
     weight = module.dequantize_weight().double()
     bias = None if module.bias is None else module.bias.double()
-    return F.linear(inputs.double(), weight, bias).to(inputs.dtype)
+    return F.linear(inputs.double(), weight, bias)
 
 
 @requires_gpu
@@ -117,7 +120,7 @@ def test_forward_matches_independent_dense_oracle(dtype, in_features, out_featur
         assert actual.dtype == dtype
         assert actual.shape == (tokens, out_features)
         if tokens:
-            torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+            assert_mdbf_close(actual, expected)
         else:
             assert actual.numel() == 0
 
@@ -269,7 +272,17 @@ def test_backend_alias_and_auto_selection():
             pack_dtype=torch.int32,
             dtype=torch.float16,
         )
-        assert gpu_kernel is MDBFTritonLinear
+        native_targets = [
+            torch.device("cuda", index)
+            for index in range(torch.cuda.device_count())
+        ]
+        if native_targets and all(
+            mdbf_native.supported(target) and mdbf_native.available(target)
+            for target in native_targets
+        ):
+            assert gpu_kernel is MDBFNativeLinear
+        else:
+            assert gpu_kernel is MDBFTritonLinear
 
 
 def test_kernel_declares_explicit_device_families():

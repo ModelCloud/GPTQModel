@@ -1391,13 +1391,21 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         implicit 8-bit/g32 head therefore produces a checkpoint those loaders
         cannot read (#6195), so AWQ leaves the head at the base contract.
         OSTQuant trains the head against the global grid and must pack it
-        with the same settings. Ordinary GPTQ keeps its 8-bit default.
+        with the same settings. Ordinary GPTQ keeps its 8-bit default; TSGO
+        keeps the 8-bit default without GPTQ's MSE shrink-grid option, which
+        TSGO does not apply.
         """
 
         if self.gptq_model.quantize_config.method in (METHOD.AWQ, METHOD.OSTQUANT):
             return None
 
-        return {"bits": 8, "group_size": 32, "sym": True, "desc_act": False, "mse": 2.4}
+        override = {"bits": 8, "group_size": 32, "sym": True, "desc_act": False}
+        config = self.gptq_model.quantize_config
+        if config.method == METHOD.TSGO:
+            override["sym"] = not config.literal
+        else:
+            override["mse"] = 2.4
+        return override
 
     def _prepare_layer_direct_state_for_forward(
         self,
@@ -1874,7 +1882,14 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         if not getattr(processor, "reuses_native_capture", False):
             return None
         qcfg = self.gptq_model.quantize_config
-        if all(getattr(qcfg, name, None) is None for name in ("gptaq", "foem", "qep", "lpcd")):
+        native_pairing = (
+            getattr(qcfg, "method", None) == METHOD.KRONQ
+            and float(getattr(qcfg, "alpha", 0.0) or 0.0) > 0.0
+        )
+        if not native_pairing and all(
+            getattr(qcfg, name, None) is None
+            for name in ("gptaq", "foem", "rescomp", "qep", "lpcd")
+        ):
             return None
         # A distinct adapter/rotation dataset must run its own capture; only the
         # shared prepared object can stand in for the second pass.

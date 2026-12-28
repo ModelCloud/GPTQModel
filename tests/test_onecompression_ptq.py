@@ -59,6 +59,36 @@ def test_propagation_reuses_gram_and_preserves_inputs_under_autocast(device, out
         torch.testing.assert_close(actual.cpu().double(), expected, atol=3e-5, rtol=3e-5)
 
 
+def test_propagation_uses_gptqmodel_cholesky_dispatch(monkeypatch):
+    from gptqmodel.quantization import qep
+
+    calls = []
+    real_dispatch = qep.linalg_dispatch
+
+    def dispatch(name, *args, **kwargs):
+        calls.append(name)
+        return real_dispatch(name, *args, **kwargs)
+
+    monkeypatch.setattr(qep, "linalg_dispatch", dispatch)
+    replay = torch.randn(12, 5, dtype=torch.float64)
+    delta = torch.randn(12, 5, dtype=torch.float64)
+    residual = torch.randn(12, 3, dtype=torch.float64)
+    weight = torch.randn(3, 5, dtype=torch.float64)
+    gram = replay.T @ replay
+    original_gram = gram.clone()
+    corrected_weight(
+        weight,
+        gram,
+        delta.T @ replay,
+        replay.T @ residual,
+        alpha=0.5,
+        beta=0.7,
+        damp=0.03,
+    )
+    assert calls == ["cholesky"]
+    assert torch.equal(gram, original_gram)
+
+
 def test_propagation_config_round_trip():
     original = GPTQConfig(qep=QEPConfig(perccorr=0.37, exclude_layer_keywords=["mlp.down"]),
                           lpcd=LPCDConfig(percdamp=0.02), offload_to_disk=False)
@@ -483,11 +513,29 @@ def test_mdbf_quantize_save_reload(tmp_path, family, narrow, record_property):
     reason="requires a CUDA or ROCm GPU",
 )
 def test_mdbf_triton_reload_and_model_forward(tmp_path, record_property):
+    _test_mdbf_gpu_reload(tmp_path, record_property, BACKEND.MDBF_TRITON)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(),
+    reason="requires a CUDA or ROCm GPU",
+)
+def test_mdbf_native_reload_and_model_forward(tmp_path, record_property):
+    from gptqmodel.utils import mdbf_native
+
+    if not mdbf_native.any_available():
+        pytest.skip("requires a native MDBF SM89, SM120, or gfx1201 GPU")
+    _test_mdbf_gpu_reload(tmp_path, record_property, BACKEND.AUTO)
+
+
+def _test_mdbf_gpu_reload(tmp_path, record_property, backend):
     from gptqmodel import CheckpointConfig, MDBFConfig
+    from gptqmodel.nn_modules.qlinear.mdbf_native import MDBFNativeLinear
     from gptqmodel.nn_modules.qlinear.mdbf_triton import MDBFTritonLinear
     from gptqmodel.quantization.mdbf_triton_kernel import TRITON_AVAILABLE
 
-    if not TRITON_AVAILABLE:
+    kernel_type = MDBFNativeLinear if backend == BACKEND.AUTO else MDBFTritonLinear
+    if backend == BACKEND.MDBF_TRITON and not TRITON_AVAILABLE:
         pytest.skip("requires Triton")
 
     source = tmp_path / "tiny"
@@ -526,7 +574,7 @@ def test_mdbf_triton_reload_and_model_forward(tmp_path, record_property):
     model.save(output)
 
     loaded = GPTQModel.load(
-        str(output), device="cuda", dtype=torch.bfloat16, backend=BACKEND.AUTO
+        str(output), device="cuda", dtype=torch.bfloat16, backend=backend
     )
     reference_kernel = GPTQModel.load(
         str(output),
@@ -537,7 +585,7 @@ def test_mdbf_triton_reload_and_model_forward(tmp_path, record_property):
     modules = [
         module
         for module in loaded.model.modules()
-        if isinstance(module, MDBFTritonLinear)
+        if isinstance(module, kernel_type)
     ]
     assert modules
     ids = torch.randint(4, 128, (3, 29), generator=torch.Generator().manual_seed(192))
