@@ -65,11 +65,13 @@ class SpeechEncoderOutput(BaseModelOutput):
     @classmethod
     def from_tuple(cls, values):
         memory, *traces = values
-        # Native outputs insert the frame mask before the optional recording
-        # hooks append their traces. Standard encoder tuples omit the mask.
+        # Recording hooks append traces after the mask. Encoders that supply
+        # traces directly serialize the same fields in dataclass order.
         mask = None
-        if traces and torch.is_tensor(traces[0]) and traces[0].ndim == 2:
-            mask = traces.pop(0)
+        for index, value in enumerate(traces):
+            if torch.is_tensor(value) and value.ndim == 2:
+                mask = traces.pop(index)
+                break
         # When only attentions were requested, no hidden-state slot is present.
         if traces and isinstance(traces[0], tuple):
             first = traces[0]
