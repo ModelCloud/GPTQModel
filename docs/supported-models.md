@@ -165,7 +165,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | PaddleOCR-VL | `paddleocr_vl` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
-| [Donut CORD and DocVQA](#donut) | `donut` |
+| [Donut CORD and DocVQA](#donut), [Nougat Small and Base](#nougat) | `donut` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
@@ -662,6 +662,43 @@ flowchart LR
     T[Tokenicer task token IDs] --> D[MBartDecoder]
     E --> D
     D --> H[Language modeling head]
+```
+
+### Nougat
+
+Load either released safetensors checkpoint with `GPTQModel.load`. Nougat
+reads a rasterized scientific document page and generates Markdown and LaTeX
+from the decoder's beginning-of-sequence token. The checkpoint uses the `donut`
+registry entry for its Donut-Swin encoder and mBART decoder. The processor
+metadata selects margin cropping, page resizing and normalization for Nougat.
+[Small](https://huggingface.co/facebook/nougat-small) · [Base](https://huggingface.co/facebook/nougat-base)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/nougat-small")
+with Image.open("paper-page.png") as image:
+    inputs = model.processor(images=image).to(model.model.device)
+ids = model.generate(**inputs, max_new_tokens=512)
+pages = model.processor.batch_decode(ids, skip_special_tokens=True)
+print(pages[0])
+```
+
+For optional Markdown cleanup, call `model.processor.post_process_generation(pages)`.
+Tokenicer provides this method with the optional `nltk` and `Levenshtein`
+packages. Calibrate GPTQ or AWQ with `pixel_values` and `decoder_input_ids`
+from representative pages and their text. Quantization covers 40 decoder
+projections on Small and 100 on Base, keeping the Swin encoder and untied
+output head dense.
+
+```mermaid
+flowchart LR
+    C[Donut-Swin and mBART config] --> D[DonutQModel]
+    D --> P[DonutImageProcessor.from_dict]
+    P -->|Nougat processor metadata| N[NougatImageProcessor]
+    P -->|Donut processor metadata| I[DonutImageProcessor]
+    N --> S[NougatProcessor and Tokenicer]
 ```
 
 ### Pix2Struct
