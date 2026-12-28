@@ -121,6 +121,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Video-LLaVA | `video_llava` |
 | ViP-LLaVA | `vipllava` |
 | LLaVA-OneVision | `llava_onevision` |
+| IDEFICS | `idefics` |
 | Idefics2 | `idefics2` |
 | Idefics3 | `idefics3` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
@@ -172,6 +173,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
 | PaddleOCR-VL | `paddleocr_vl` |
+| [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
 | [Donut CORD and DocVQA](#donut), [Nougat Small and Base](#nougat) | `donut` |
@@ -1101,6 +1103,46 @@ The original checkpoints identify their architecture as LightOnOCR under the
 `mistral3` model type. GPT-QModel reads that combination as `lighton_ocr` and
 uses the canonical type when saving. GPTQ and AWQ pack the Qwen3 linears while
 the image tower, patch merger, and projector stay in floating point.
+
+### IDEFICS
+
+Load the original `HuggingFaceM4/idefics-9b-instruct` with `GPTQModel.load`.
+Pass an interleaved prompt to the processor. It uses Tokenicer for text,
+batches the images, and builds a visibility mask from the image positions.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("HuggingFaceM4/idefics-9b-instruct")
+inputs = model.processor(
+    text=["User:", Image.open("birds.png"), "How many birds are in this image?\nAssistant:"],
+    return_tensors="pt",
+).to(model.model.device)
+output = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(output[:, inputs.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    A[Interleaved prompt] --> B[IdeficsProcessor]
+    B --> C[Tokenicer IDs and image visibility]
+    B --> D[CLIP visual tokens]
+    D --> E[Perceiver latents]
+    C --> F[IdeficsDecoderLayer]
+    E --> G[Periodic gated visual attention]
+    G --> F
+    F --> H[Self-attention KV cache]
+    F --> I[Base and added vocabulary logits]
+    E --> J[Reuse image latents on decode]
+    J --> G
+```
+
+| Checkpoint component | GPT-QModel behavior |
+| --- | --- |
+| Ordered visual attention blocks | Resolve each gate ordinal to its decoder layer using the checkpoint's interval. Replay the gate with the same visual latents during calibration. |
+| Self-attention and decoder MLP projections | Pack seven projections per layer with GPTQ or plain AWQ. Calibration accepts processor output dictionaries. |
+| CLIP tower, Perceiver, visual gates, and output head | Keep the released weights dense. |
 
 ### Idefics2
 
