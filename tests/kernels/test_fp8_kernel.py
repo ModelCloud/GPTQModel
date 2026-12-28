@@ -525,7 +525,7 @@ def test_fp8_per_token_forward_matches_the_dense_contract(dtype, weight_scale_me
 
 
 def _per_token_projection_kernel(
-    in_features: int, *, bias: bool
+    in_features: int, *, bias: bool, weight_scale_method: str = "tensor"
 ) -> fp8_module.TorchFP8Linear:
     """Weights read only channel 1; the projection is the quantized channel 1."""
 
@@ -538,7 +538,8 @@ def _per_token_projection_kernel(
         out_features=16,
         bias=bias,
         format="float8_e4m3fn",
-        weight_scale_method="tensor",
+        weight_scale_method=weight_scale_method,
+        weight_block_size=(16, 32) if weight_scale_method == "block" else None,
         weight_scale_semantics="inverse",
         activation_quant_method="per_token",
     )
@@ -546,7 +547,7 @@ def _per_token_projection_kernel(
     weight[:, 1] = 1.0
     state = {
         "weight": weight.to(torch.float8_e4m3fn),
-        "weight_scale_inv": torch.ones((), dtype=torch.float32),
+        "weight_scale_inv": torch.ones_like(kernel.weight_scale_inv),
     }
     if bias:
         state["bias"] = torch.zeros(16, dtype=torch.float32)
@@ -595,6 +596,112 @@ def test_fp8_w8a8_per_token_fallback_quantizes_activations(
     torch.testing.assert_close(output, expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("weight_scale_method", ["tensor", "row", "block"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")),
+])
+def test_fp8_w8a8_fallback_keeps_activation_scale_wide_through_bias(weight_scale_method, dtype, device):
+    kernel = _per_token_projection_kernel(65, bias=True, weight_scale_method=weight_scale_method)
+    kernel.bias.fill_(-17.125)
+    kernel = kernel.to(device)
+    x = torch.zeros((2, 65), device=device, dtype=dtype)
+    x[:, 0] = 320.0
+    x[:, 1] = 17.0
+    assert not kernel._can_use_scaled_mm(x)
+
+    # Scale 320 / 448 maps 17 to code 24. The scaled activation minus the
+    # bias is 1 / 56; rounding the activation first loses part or all of it.
+    expected = torch.full((2, 16), 1 / 56, device=device, dtype=dtype)
+    with torch.inference_mode(), torch.autocast(device, dtype=dtype):
+        actual = kernel(x)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or not fp8_module.IS_ROCM, reason="ROCm required")
+def test_fp8_w8a8_hip_fp16_skips_bf16_output_kernel():
+    kernel = _per_token_projection_kernel(64, bias=False).to("cuda")
+    x = torch.zeros((2, 64), device="cuda", dtype=torch.float16)
+    x[0, 1] = 257.0
+    x[1, 1] = -257.0
+
+    with torch.inference_mode():
+        actual = kernel(x)
+    expected = x[:, 1:2].expand_as(actual)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert not kernel._can_use_scaled_mm(x)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")),
+])
+def test_fp8_w8a8_block_fallback_keeps_scaled_product_in_range(device):
+    kernel = _per_token_projection_kernel(65, bias=True, weight_scale_method="block")
+    kernel.weight_scale_inv.fill_(0.5)
+    kernel.bias.fill_(-(2.0 ** 127))
+    kernel = kernel.to(device)
+    x = torch.zeros((1, 65), device=device, dtype=torch.bfloat16)
+    x[0, 1] = 2.0 ** 127
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, x.new_full((1, 16), 2.0 ** 127), rtol=0, atol=0)
+
+    kernel = _per_token_projection_kernel(65, bias=False, weight_scale_method="block")
+    kernel.weight_scale_inv.fill_(2.0 ** -130)
+    kernel = kernel.to(device)
+    x[0, 1] = 2.0 ** -122
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, x.new_full((1, 16), 256.0), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+@pytest.mark.parametrize("fmt,min_exponent", [("float8_e5m2", -16), ("float8_e5m2fnuz", -17)])
+def test_fp8_w8a8_fallback_retains_fp16_subnormal_operands(fmt, min_exponent):
+    kernel = fp8_module.TorchFP8Linear(
+        bits=8, group_size=-1, desc_act=False, sym=True, in_features=65, out_features=16,
+        format=fmt, weight_scale_method="tensor", activation_quant_method="per_token",
+    )
+    smallest = 2.0 ** min_exponent
+    weight = torch.zeros((16, 65))
+    weight[:, 1] = smallest
+    kernel.weight.copy_(weight.to(kernel.fp8_dtype))
+    kernel.weight_scale_inv.fill_(2.0 ** -30)
+    kernel = kernel.to("cuda")
+    x = torch.zeros((1, 65), device="cuda", dtype=torch.bfloat16)
+    x[0, 0] = torch.finfo(kernel.fp8_dtype).max
+    x[0, 1] = smallest
+
+    with torch.inference_mode():
+        actual = kernel(x)
+    torch.testing.assert_close(actual, x.new_full((1, 16), smallest ** 2 * 2.0 ** 30), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("failure", [NotImplementedError, torch.OutOfMemoryError])
+def test_fp8_w8a8_scaled_mm_failure_preserves_quantization_policy(monkeypatch, failure):
+    kernel = _per_token_projection_kernel(64, bias=False)
+    x = torch.zeros((1, 64), dtype=torch.float16)
+    x[0, :2] = torch.tensor([448.0, 17.0])
+    monkeypatch.setattr(kernel, "_can_use_scaled_mm", lambda _: not kernel._scaled_mm_hard_disabled)
+
+    def reject(_):
+        raise failure("injected scaled_mm failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kernel, "_forward_scaled_mm", reject)
+        if failure is torch.OutOfMemoryError:
+            with pytest.raises(failure, match="injected scaled_mm failure"):
+                kernel(x)
+            assert not kernel._scaled_mm_hard_disabled
+        else:
+            expected = x.new_full((1, 16), 16.0)
+            torch.testing.assert_close(kernel(x), expected, rtol=0, atol=0)
+            assert kernel._scaled_mm_hard_disabled
+            torch.testing.assert_close(kernel(x), expected, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_fp8_w8a16_default_does_not_quantize_activations(dtype):
     """The W8A8 fallback fix must leave the default W8A16 path wide."""
@@ -610,6 +717,22 @@ def test_fp8_w8a16_default_does_not_quantize_activations(dtype):
 
     expected = torch.full((1, 16), 17.0, dtype=dtype)
     torch.testing.assert_close(output, expected, rtol=0, atol=0)
+
+
+def test_fp8_w8a8_fallback_uses_wide_activations_for_input_gradients():
+    kernel = _per_token_projection_kernel(65, bias=False)
+    x = torch.zeros((1, 65), dtype=torch.float16)
+    x[0, :2] = torch.tensor([448.0, 17.0])
+    x.requires_grad_()
+    with torch.no_grad():
+        torch.testing.assert_close(kernel(x), x.new_full((1, 16), 16.0))
+
+    actual = kernel(x)
+    torch.testing.assert_close(actual, x.new_full((1, 16), 17.0))
+    actual.sum().backward()
+    expected_grad = torch.zeros_like(x)
+    expected_grad[0, 1] = 16.0
+    torch.testing.assert_close(x.grad, expected_grad)
 
 
 @pytest.mark.skipif(
@@ -647,7 +770,7 @@ def test_fp8_w8a8_per_token_rejects_unsigned_e8m0_format():
     "cpu",
     pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")),
 ])
-def test_fp8_w8a8_wide_fallback_keeps_range(monkeypatch, weight_scale_method, case, device):
+def test_fp8_w8a8_wide_fallback_keeps_range(weight_scale_method, case, device):
     kernel = _packed_gpu_kernel(
         bias=case == "bias",
         weight_scale_method=weight_scale_method,
@@ -663,10 +786,6 @@ def test_fp8_w8a8_wide_fallback_keeps_range(monkeypatch, weight_scale_method, ca
     if kernel.bias is not None:
         state["bias"] = torch.full_like(kernel.bias, -(2.0**127))
     kernel.load_state_dict(state)
-    if device == "cpu":
-        # Simulate the hardware gate so CPU can exercise the same fallback.
-        monkeypatch.setattr(kernel, "_can_use_scaled_mm", lambda _: True)
-
     magnitude = 2.0**-2 if case == "bias" else 2.0**-16
     x = torch.zeros((3, kernel.in_features), dtype=torch.bfloat16)
     x[:, 0] = torch.tensor([1.03125, 0.5, 0.0]) * magnitude
@@ -682,15 +801,17 @@ def test_fp8_w8a8_wide_fallback_keeps_range(monkeypatch, weight_scale_method, ca
     if device == "cuda":
         kernel = kernel.to(device)
         x = x.to(device)
-        if not kernel._can_use_scaled_mm(x):
-            pytest.skip("Native FP8 rowwise scaled matmul unavailable for this layer")
 
     weight_scratch = []
 
     class TrackWeightScratch(TorchDispatchMode):
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
             result = func(*args, **(kwargs or {}))
-            if isinstance(result, torch.Tensor) and result.shape == weight.shape and result.dtype == torch.float32:
+            if (
+                isinstance(result, torch.Tensor)
+                and result.shape == weight.shape
+                and result.dtype in (torch.float16, torch.float32)
+            ):
                 weight_scratch.append(weakref.ref(result))
             return result
 
@@ -762,7 +883,7 @@ def test_fp8_w8a8_fallback_failure_keeps_native_dispatch_enabled(monkeypatch):
     kernel.weight_scale_inv.fill_(2.0**-130)
     monkeypatch.setattr(kernel, "_can_use_scaled_mm", lambda _: True)
 
-    def fail(_):
+    def fail(_, bias):
         raise torch.OutOfMemoryError("W8A8 fallback allocation failed")
 
     x = torch.zeros((1, kernel.in_features), dtype=torch.bfloat16)
@@ -872,8 +993,9 @@ def test_fp8_w8a8_is_opt_in_and_uses_per_token_scales():
         bias=False, activation_quant_method="per_token"
     ).to("cuda")
 
-    rows = torch.randn(4, 64, device="cuda", dtype=torch.float16)
-    outlier = torch.full((1, 64), 2000.0, device="cuda", dtype=torch.float16)
+    dtype = torch.bfloat16 if fp8_module.IS_ROCM else torch.float16
+    rows = torch.randn(4, 64, device="cuda", dtype=dtype)
+    outlier = torch.full((1, 64), 2000.0, device="cuda", dtype=dtype)
 
     assert not default._can_use_scaled_mm(rows)
     # The method is the switch; whether the device's rowwise `_scaled_mm` is
@@ -913,8 +1035,9 @@ def test_fp8_w8a8_forward_is_batch_invariant(fmt: str):
     kernel = _packed_gpu_kernel(
         fmt=fmt, bias=False, activation_quant_method="per_token"
     ).to("cuda")
-    rows = torch.randn(4, 64, device="cuda", dtype=torch.float16)
-    outlier = torch.full((1, 64), 2000.0, device="cuda", dtype=torch.float16)
+    dtype = torch.bfloat16 if fp8_module.IS_ROCM else torch.float16
+    rows = torch.randn(4, 64, device="cuda", dtype=dtype)
+    outlier = torch.full((1, 64), 2000.0, device="cuda", dtype=dtype)
 
     if not kernel._can_use_scaled_mm(rows):
         pytest.skip("Native FP8 rowwise scaled matmul unavailable on this GPU")
@@ -1090,7 +1213,8 @@ def test_fp8_scaled_mm_matches_dense_reference(fmt: str, weight_scale_method: st
     pack_fp8_module(kernel, linear)
     kernel = kernel.to(device="cuda").eval()
 
-    x = torch.randn(7, 64, device="cuda", dtype=torch.float16)
+    dtype = torch.bfloat16 if fp8_module.IS_ROCM else torch.float16
+    x = torch.randn(7, 64, device="cuda", dtype=dtype)
     if not kernel._can_use_scaled_mm(x):
         pytest.skip("scaled_mm is not available for this environment.")
 
@@ -1102,10 +1226,10 @@ def test_fp8_scaled_mm_matches_dense_reference(fmt: str, weight_scale_method: st
 
     with torch.inference_mode():
         x_q, scale_a = kernel._quantize_input_for_scaled_mm(x)
-        x_q_dequant = x_q.to(torch.float16) * scale_a.to(torch.float16)
+        x_q_dequant = x_q.float() * scale_a
         dense_out = torch.matmul(
             x_q_dequant,
-            kernel.dequantize_weight(device="cuda", dtype=torch.float16),
-        )
+            kernel.dequantize_weight(device="cuda", dtype=torch.float32),
+        ).to(dtype)
 
     torch.testing.assert_close(scaled_mm_out, dense_out, rtol=5e-2, atol=5e-2)

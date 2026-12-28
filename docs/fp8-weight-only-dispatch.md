@@ -45,23 +45,34 @@ flowchart TD
 
 ## New flow
 
-The default module never quantizes activations. The W8A8 opt-in is a separate,
-explicit request, and every inference fallback keeps its per-token activation
-quantization. Autograd stays on the differentiable W8A16 fallback.
+`activation_quant_method="none"` keeps the default W8A16 path. The explicit
+W8A8 mode uses the same per-token FP8 activation codes in the native and Torch
+paths. Gradients through the input, weight, or weight scales use W8A16.
 
 ```mermaid
 flowchart TD
     A["TorchFP8Linear.forward"] --> B{"_can_use_scaled_mm"}
-    B -- "activation_quant_method == none<br/>default, or autograd" --> F["_forward_dequant_matmul W8A16"]
-    B -- "activation_quant_method == per_token<br/>and tensor or row weight scales" --> C["_forward_scaled_mm"]
-    C --> D["_quantize_input_for_scaled_mm<br/>one amax per token"]
-    D --> E["torch._scaled_mm rowwise W8A8"]
-    B -- "per_token inference fallback:<br/>block scales, padded shape, biased HIP" --> G["_forward_dequant_matmul<br/>per-token activation quantization"]
+    B -- "native rowwise kernel eligible" --> S{"_scaled_mm_weight_scale_is_finite"}
+    S -- "yes" --> C["_forward_scaled_mm"]
+    C --> E["torch._scaled_mm rowwise W8A8"]
+    B -- "native kernel ineligible" --> F["_forward_dequant_matmul"]
+    F --> D{"_uses_per_token_activations"}
+    D -- "none or base operand requires grad" --> W["W8A16 matmul"]
+    D -- "per_token" --> G["_forward_quantized_wide_matmul"]
+    S -- "no" --> G
     E -- "kernel rejects the format" --> H["one-time warning<br/>_scaled_mm_hard_disabled = True"]
-    H --> G
+    H --> F
+    E -- "allocation fails" --> X["propagate the error"]
     classDef failure fill:#fdd,stroke:#c00,color:#000
-    class H failure
+    class H,X failure
 ```
+
+`_quantize_input_for_scaled_mm` computes FP8 codes and one FP32 scale per
+activation row. The Torch fallback applies block weight scales before reducing
+over the input channels. Tensor and row weight scales can be applied after the
+reduction. It applies the activation scale and checkpoint bias in FP64 before
+casting to the input dtype. The block path uses an FP64 reduction when the
+decoded weights and unscaled activation codes could exceed the FP32 range.
 
 The opt-in is the module method `set_activation_quant_method`, or the
 `activation_quant_method` constructor keyword:
@@ -77,7 +88,7 @@ weight_only.set_activation_quant_method("per_token")  # explicit W8A8
 ```
 
 `FP8Config` does not emit this keyword, so loaded checkpoints
-stays on the W8A16 default. The opt-in is an inference-time module switch for
+stay on the W8A16 default. The opt-in is an inference-time module switch for
 callers that want W8A8 and accept its accuracy contract.
 
 ## Failure and ambiguity contract
@@ -87,10 +98,12 @@ callers that want W8A8 and accept its accuracy contract.
 | Default tensorwise FP8 on GPU | W8A8 with a per-tensor activation scale | W8A16; `_can_use_scaled_mm` returns `False` |
 | `activation_quant_method="per_token"`, e4m3, bias-free | not expressible | W8A8 with per-token scales |
 | `activation_quant_method="per_token"`, e5m2 | e5m2 W8A8 on ROCm; unsupported on CUDA | `_scaled_mm` rejects it, one warning, per-token quantized fallback |
-| `activation_quant_method="per_token"`, padded width or HIP with bias | fallback did not quantize activations | per-token quantized fallback; HIP adds the bias after the wide reduction |
+| `activation_quant_method="per_token"`, native kernel ineligible | fallback used wide activations | per-token FP8 codes and wide scaling and bias epilogue |
+| `activation_quant_method="per_token"`, HIP with FP16 inputs or bias | native FP16 requests rounded through BF16; biased requests fell back to W8A16 | Torch W8A8 fallback rounds once to the input dtype |
 | `activation_quant_method="per_token"`, `float8_e8m0fnu` | silently ran W8A16 | `ValueError` at construction or `set_activation_quant_method` |
 | Unknown `activation_quant_method` | silently per-tensor W8A8 | `ValueError` at construction or `set_activation_quant_method` |
-| Autograd or empty input | dequant fallback | unchanged: dequant fallback (empty input stays empty) |
+| Input, weight, or scale requires gradients | differentiable W8A16 | differentiable W8A16 |
+| Empty input | returns an empty output | returns an empty output |
 
 ## Hardware support for the W8A8 opt-in
 
@@ -99,10 +112,11 @@ callers that want W8A8 and accept its accuracy contract.
 | CUDA (RTX 4090, torch 2.16+cu130) | FP16, BF16, and FP32 output | rejected by cuBLASLt |
 | ROCm (R9700/gfx1201, torch 2.16+rocm10.1) | BF16 output only | rejected by hipBLASLt |
 
-Inference fallbacks for unsupported `_scaled_mm` combinations keep the explicit
-W8A8 request by quantizing activations per token before the dequantize + matmul
-fallback. They never switch silently to W8A16 or to a per-tensor activation
-scale. Autograd stays on the differentiable W8A16 fallback.
+Native rowwise `_scaled_mm` requires aligned tensor or row scales and a passing
+capability probe for the requested output. The HIP path additionally requires a
+bias-free layer with BF16 input. Other inference calls in `per_token` mode use
+the Torch fallback. FP8 conversion and the FP64 epilogue run on CPU when the
+input is on a device outside the CPU and CUDA/HIP paths.
 
 ## Validation
 
@@ -114,6 +128,9 @@ scale. Autograd stays on the differentiable W8A16 fallback.
 | `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_forward_is_batch_invariant` | The explicit W8A8 path is batch-invariant too |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_forward_matches_dequantized_reference` | The shipped default path is tested without disabling `_scaled_mm` |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_per_token_fallback_quantizes_activations` | Padded widths and a zero bias keep the same per-token quantized projection on CPU and GPU |
+| `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_fallback_keeps_activation_scale_wide_through_bias` | Tensor, row, and block scales preserve the exact cancellation residual with autocast enabled |
+| `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_block_fallback_keeps_scaled_product_in_range` | An overflowing FP32 intermediate can still yield a finite BF16 output |
+| `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_hip_fp16_skips_bf16_output_kernel` | Aligned FP16 calls on HIP preserve values between BF16 outputs |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_w8a16_default_does_not_quantize_activations` | The default W8A16 path keeps activations wide |
 | `tests/kernels/test_fp8_kernel.py::test_fp8_w8a8_per_token_rejects_unsigned_e8m0_format` | `per_token` rejects the unsigned E8M0 weight format |
 
