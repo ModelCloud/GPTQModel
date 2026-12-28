@@ -11,6 +11,7 @@ import torch
 
 from gptqmodel.quantization.mdbf import decode_factor
 from gptqmodel.utils import mdbf_native_hip
+from tests.kernels._mdbf_accuracy import assert_mdbf_close
 
 
 _NATIVE_SUPPORTED = (
@@ -69,26 +70,20 @@ def _oracle(
     v_rank: torch.Tensor,
     bias: torch.Tensor,
 ) -> torch.Tensor:
-    """Independent Torch decode + FP32 projection, rounded once to x.dtype."""
+    """Independent Torch decode + FP64 projection oracle."""
 
-    x_f32 = x.float()
-    output = torch.zeros((x.shape[0], u_row.shape[1]), dtype=torch.float32, device=x.device)
+    x64 = x.double()
+    output = torch.zeros((x.shape[0], u_row.shape[1]), dtype=torch.float64, device=x.device)
     for path in range(u_signs.shape[0]):
-        left = decode_factor(u_signs[path], u_row[path], u_rank[path])
-        right = decode_factor(v_signs[path], v_row[path], v_rank[path])
-        output.addmm_(x_f32 @ right, left.T)
-    output.add_(bias)
-    return output.to(x.dtype)
+        left = decode_factor(u_signs[path], u_row[path], u_rank[path]).double()
+        right = decode_factor(v_signs[path], v_row[path], v_rank[path]).double()
+        output.add_(x64 @ right @ left.T)
+    output.add_(bias.double())
+    return output
 
 
 def _assert_gate(actual: torch.Tensor, expected: torch.Tensor) -> None:
-    assert actual.shape == expected.shape
-    assert actual.dtype == expected.dtype
-    error = (actual.float() - expected.float()).abs()
-    tolerance = 2e-3 + 2e-3 * expected.float().abs()
-    assert bool((error <= tolerance).all()), (
-        f"native MDBF error exceeded 2e-3: max ratio {float((error / tolerance).max()):.4f}"
-    )
+    assert_mdbf_close(actual, expected)
 
 
 @requires_native

@@ -120,7 +120,7 @@ _EXTENSION = TorchOpsJitExtension(
 
 
 def mdbf_native_hip_supported(device: torch.device | str | None = None) -> bool:
-    """Whether the current ROCm runtime targets RDNA4 gfx1200/gfx1201."""
+    """Whether the current ROCm runtime targets the validated gfx1201 target."""
 
     if not torch.cuda.is_available() or torch.version.hip is None:
         return False
@@ -131,21 +131,27 @@ def mdbf_native_hip_supported(device: torch.device | str | None = None) -> bool:
     except Exception:  # noqa: BLE001 - device probe
         return False
     arch = (getattr(props, "gcnArchName", "") or "").split(":", 1)[0]
-    return arch in ("gfx1200", "gfx1201")
+    return arch == "gfx1201"
 
 
 def available(device: torch.device | str | None = None) -> bool:
-    """Whether the extension can load on this device."""
+    """Whether the extension is loaded or can be built on this device."""
 
     if not mdbf_native_hip_supported(device):
         return False
-    return _EXTENSION.load()
+    if _EXTENSION.loadable_without_build():
+        return True
+    if _EXTENSION.configured_prebuilt_library() is not None:
+        return False
+    return _EXTENSION.cuda_source_build_available()
 
 
 def prewarm() -> bool:
     """Compile/load the extension ahead of the first inference call."""
 
-    return available()
+    if not mdbf_native_hip_supported():
+        return False
+    return _EXTENSION.load()
 
 
 def linear(

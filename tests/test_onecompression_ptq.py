@@ -513,11 +513,29 @@ def test_mdbf_quantize_save_reload(tmp_path, family, narrow, record_property):
     reason="requires a CUDA or ROCm GPU",
 )
 def test_mdbf_triton_reload_and_model_forward(tmp_path, record_property):
+    _test_mdbf_gpu_reload(tmp_path, record_property, BACKEND.MDBF_TRITON)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(),
+    reason="requires a CUDA or ROCm GPU",
+)
+def test_mdbf_native_reload_and_model_forward(tmp_path, record_property):
+    from gptqmodel.utils import mdbf_native
+
+    if not mdbf_native.any_available():
+        pytest.skip("requires a native MDBF SM89, SM120, or gfx1201 GPU")
+    _test_mdbf_gpu_reload(tmp_path, record_property, BACKEND.AUTO)
+
+
+def _test_mdbf_gpu_reload(tmp_path, record_property, backend):
     from gptqmodel import CheckpointConfig, MDBFConfig
+    from gptqmodel.nn_modules.qlinear.mdbf_native import MDBFNativeLinear
     from gptqmodel.nn_modules.qlinear.mdbf_triton import MDBFTritonLinear
     from gptqmodel.quantization.mdbf_triton_kernel import TRITON_AVAILABLE
 
-    if not TRITON_AVAILABLE:
+    kernel_type = MDBFNativeLinear if backend == BACKEND.AUTO else MDBFTritonLinear
+    if backend == BACKEND.MDBF_TRITON and not TRITON_AVAILABLE:
         pytest.skip("requires Triton")
 
     source = tmp_path / "tiny"
@@ -556,7 +574,7 @@ def test_mdbf_triton_reload_and_model_forward(tmp_path, record_property):
     model.save(output)
 
     loaded = GPTQModel.load(
-        str(output), device="cuda", dtype=torch.bfloat16, backend=BACKEND.AUTO
+        str(output), device="cuda", dtype=torch.bfloat16, backend=backend
     )
     reference_kernel = GPTQModel.load(
         str(output),
@@ -567,7 +585,7 @@ def test_mdbf_triton_reload_and_model_forward(tmp_path, record_property):
     modules = [
         module
         for module in loaded.model.modules()
-        if isinstance(module, MDBFTritonLinear)
+        if isinstance(module, kernel_type)
     ]
     assert modules
     ids = torch.randint(4, 128, (3, 29), generator=torch.Generator().manual_seed(192))

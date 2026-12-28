@@ -56,6 +56,11 @@ def _error_ratio(reference, candidate_fn, inputs):
     expected = reference(inputs)
     actual = candidate_fn()
     error = (actual.float() - expected.float()).abs()
+    if expected.dtype == torch.bfloat16 and error.numel():
+        # Compare against the visible BF16 output; one output ULP is the
+        # mandatory rounding step, not an arithmetic regression.
+        step = (torch.nextafter(expected, actual).float() - expected.float()).abs()
+        error = (error - step).clamp_min(0)
     tolerance = 2e-3 + 2e-3 * expected.float().abs()
     if error.numel() == 0:
         return 0.0

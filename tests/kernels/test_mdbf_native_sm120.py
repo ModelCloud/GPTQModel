@@ -14,6 +14,7 @@ from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
 from gptqmodel.quantization.mdbf import decode_factor
 from gptqmodel.utils import mdbf_native_sm120 as native
 from tests.accelerator_gates import cuda_only_skip_reason
+from tests.kernels._mdbf_accuracy import assert_mdbf_close
 
 
 def _skip_reason() -> str | None:
@@ -302,11 +303,11 @@ def test_bfloat16_two_path_case_matches_independent_dense_oracle():
     )
     inputs = torch.randn(512, 129, dtype=torch.bfloat16, device="cuda")
     weight = reference.dequantize_weight().double()
-    expected = F.linear(inputs.double(), weight, reference.bias.double()).to(torch.bfloat16)
     with torch.inference_mode():
         actual, path = native.linear_debug(inputs, *_module_args(reference), use_fp16_factors=True, mode=0)
     assert path == 3
-    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    oracle64 = F.linear(inputs.double(), weight, reference.bias.double())
+    assert_mdbf_close(actual, oracle64)
 
 
 def test_native_entry_rejects_invalid_arguments():

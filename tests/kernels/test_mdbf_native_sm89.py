@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
 from gptqmodel.quantization.mdbf import decode_factor
 from gptqmodel.utils import mdbf_native_sm89 as native
+from tests.kernels._mdbf_accuracy import assert_mdbf_close
 
 
 SM89_AVAILABLE = native.supported()
@@ -47,7 +48,7 @@ def _random_module(in_features, out_features, *, dtype, target_bits=8.0, paths=2
 def _dense_oracle(module, inputs):
     weight = module.dequantize_weight().double()
     bias = None if module.bias is None else module.bias.double()
-    return F.linear(inputs.double(), weight, bias).to(inputs.dtype)
+    return F.linear(inputs.double(), weight, bias)
 
 
 @requires_sm89
@@ -102,7 +103,6 @@ def test_native_forward_matches_independent_dense_oracle(dtype, envelopes, paths
         envelope_rank=envelopes,
     )
     generator = torch.Generator().manual_seed(31 + in_features)
-    worst_ratio = 0.0
     for tokens in (0, 1, 4, 7, 8, 9, 16, 17, 512, 2048):
         inputs = torch.randn(tokens, in_features, generator=generator, dtype=dtype).cuda()
         expected = _dense_oracle(module, inputs)
@@ -111,13 +111,9 @@ def test_native_forward_matches_independent_dense_oracle(dtype, envelopes, paths
         assert actual.dtype == dtype
         assert actual.shape == (tokens, out_features)
         if tokens:
-            tolerance = 2e-3 + 2e-3 * expected.float().abs()
-            ratio = float(((actual.float() - expected.float()).abs() / tolerance).max())
-            worst_ratio = max(worst_ratio, ratio)
-            assert ratio <= 1.0, (tokens, ratio)
+            assert_mdbf_close(actual, expected)
         else:
             assert actual.numel() == 0
-    assert worst_ratio <= 1.0
 
 
 @requires_sm89
@@ -131,7 +127,7 @@ def test_native_forward_preserves_leading_dimensions_and_empty_batch(dtype):
         assert actual.dtype == dtype
         assert actual.shape == (*shape[:-1], 29)
         if inputs.numel():
-            torch.testing.assert_close(actual, _dense_oracle(module, inputs), rtol=2e-3, atol=2e-3)
+            assert_mdbf_close(actual, _dense_oracle(module, inputs))
 
 
 @requires_sm89
@@ -177,7 +173,7 @@ def test_native_generic_envelope_rank_and_no_bias():
             actual = native.forward_module(module, inputs)
         assert actual.shape == (tokens, 65)
         if tokens:
-            torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+            assert_mdbf_close(actual, expected)
 
 
 @requires_sm89

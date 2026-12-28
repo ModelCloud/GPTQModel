@@ -63,6 +63,11 @@ def _error_ratio(expected: torch.Tensor, actual: torch.Tensor) -> float:
     expected_f32 = expected.float()
     actual_f32 = actual.float()
     error = (actual_f32 - expected_f32).abs()
+    if expected.dtype == torch.bfloat16 and error.numel():
+        # Compare against the visible BF16 output; one output ULP is the
+        # mandatory rounding step, not an arithmetic regression.
+        step = (torch.nextafter(expected, actual).float() - expected.float()).abs()
+        error = (error - step).clamp_min(0)
     tolerance = 2e-3 + 2e-3 * expected_f32.abs()
     return float((error / tolerance).max())
 

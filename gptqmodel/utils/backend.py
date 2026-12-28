@@ -106,6 +106,7 @@ class BACKEND(str, Enum):
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
     MDBF_TRITON = "mdbf_triton"
+    MDBF_NATIVE = "mdbf_native"
 
     # NF12 (NyoomFloat12) lossless 12-bit BF16 weights
     NF12 = "nf12"
