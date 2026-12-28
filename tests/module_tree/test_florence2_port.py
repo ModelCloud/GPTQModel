@@ -11,6 +11,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
 from gptqmodel.models.definitions.florence2 import Florence2QModel
+from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.florence2 import Florence2Config, Florence2ForConditionalGeneration
 from gptqmodel.models.ports.florence2.checkpoint import checkpoint_key
 from gptqmodel.models.ports.florence2.processing import Florence2ImageProcessor, Florence2Processor
@@ -47,6 +48,11 @@ def test_released_base_tensor_inventory():
     assert len(tensors) == 665
     digest = hashlib.sha256(json.dumps(tensors, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "b5c7d35583f700b06e78ec8c477fb365a73f58f41140b27711a56d5f0df359a0"
+    plan = ModulePlan.from_tree(Florence2QModel.module_tree)
+    owners = {name.rpartition(".")[0] for name in model.model.language_model.decoder.layers[0].state_dict()}
+    specs = [plan.find(owner) for owner in owners]
+    assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
+    assert sum(spec.quantize for spec in specs) == 10
     shared = model.model.language_model.shared.weight
     assert shared is model.lm_head.weight
     assert shared is model.model.language_model.decoder.token_embedding.weight
@@ -136,7 +142,10 @@ def test_released_key_aliases_quantize_save_reload(source, tmp_path, config_clas
     wrapper = GPTQModel.load(root, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH, local_files_only=True)
     image = torch.arange(3 * 16 * 20).remainder(256).reshape(3, 16, 20).to(torch.uint8)
     row = dict(wrapper.processor(images=image, text="<CAPTION>"))
-    row["decoder_input_ids"] = torch.tensor([[2, 0, 10]])
+    if config_class is GPTQConfig:
+        row["decoder_input_ids"] = torch.tensor([[2, 0, 10]])
+    else:
+        row["labels"] = torch.tensor([[0, 10, 2]])
     wrapper.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dst = tmp_path / "packed"
     wrapper.save(dst)
