@@ -1092,8 +1092,25 @@ class TorchLinear(PackableQuantLinear):
                         x, weights, bias=bias, out_dtype=out_dtype
                     )
             else:
+                # For these eager prefill shapes the row-major FP16 pair
+                # selects a slow wide-output GEMM. Change only the activation
+                # strides for the base reduction, leaving LoRA and tiles alone.
+                column_major = (
+                    IS_ROCM
+                    and out_dtype == torch.float32
+                    and x.dtype == torch.float16
+                    and x.shape[0] in (512, 2048)
+                    and weights.shape == (4096, 4096)
+                    and x.is_contiguous()
+                    and weights.is_contiguous()
+                    and not torch.is_grad_enabled()
+                    and rocm_arch(x.device) == "gfx1201"
+                )
                 out = matmul_fp32_reduce(
-                    x, weights, bias=bias, out_dtype=out_dtype
+                    x.t().contiguous().t() if column_major else x,
+                    weights,
+                    bias=bias,
+                    out_dtype=out_dtype,
                 )
             out = out.reshape(out_shape)
         del weights

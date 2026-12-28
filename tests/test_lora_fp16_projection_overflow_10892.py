@@ -26,8 +26,10 @@ INPUT_VALUE = 2048.0
 LORA_B_VALUE = 0.5
 
 
-def _torchlinear(weight: float, device: str, *, dtype=torch.float16) -> TorchLinear:
-    source = nn.Linear(INPUT_WIDTH, OUTPUT_WIDTH, bias=False, dtype=dtype)
+def _torchlinear(
+    weight: float, device: str, *, dtype=torch.float16, inputs=INPUT_WIDTH, outputs=OUTPUT_WIDTH
+) -> TorchLinear:
+    source = nn.Linear(inputs, outputs, bias=False, dtype=dtype)
     with torch.no_grad():
         source.weight.fill_(weight)
 
@@ -36,17 +38,17 @@ def _torchlinear(weight: float, device: str, *, dtype=torch.float16) -> TorchLin
         group_size=32,
         sym=False,
         desc_act=False,
-        in_features=INPUT_WIDTH,
-        out_features=OUTPUT_WIDTH,
+        in_features=inputs,
+        out_features=outputs,
         bias=False,
         format=FORMAT.GPTQ_V2,
         compile=False,
     ).eval()
     module.pack_block(
         source,
-        torch.full((OUTPUT_WIDTH, 1), 1.0 / 15.0, dtype=dtype),
-        torch.zeros((OUTPUT_WIDTH, 1), dtype=dtype),
-        torch.arange(INPUT_WIDTH, dtype=torch.int32) // 32,
+        torch.full((outputs, inputs // 32), 1.0 / 15.0, dtype=dtype),
+        torch.zeros((outputs, inputs // 32), dtype=dtype),
+        torch.arange(inputs, dtype=torch.int32) // 32,
         workers=1,
     )
     if hasattr(module, "_init_wf_unsqueeze_buffers"):
@@ -180,3 +182,27 @@ def test_torchlinear_keeps_base_and_bias_wide_through_lora(
     # contributes 65536 * 511 and all terms cancel except the bias's last bit.
     assert result.dtype == x.dtype
     torch.testing.assert_close(result, torch.full_like(result, expected), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMM")
+@pytest.mark.parametrize("rows", [512, 2048])
+def test_eager_lora_prefill_preserves_row_order_and_cancellation(rows):
+    width = 4096
+    module = _torchlinear(1.0, "cuda", inputs=width, outputs=width)
+    module.enable_streaming(False)
+    module.adapter = Lora(
+        rank=1,
+        lora_A=torch.ones((width, 1), dtype=torch.float16, device="cuda"),
+        lora_B=torch.full((1, width), -0.5, dtype=torch.float16, device="cuda"),
+    )
+    # Distinct rows and columns expose accidental transposition. Each row
+    # sums to 65536 + 2*i before cancellation, beyond the FP16 range.
+    x = torch.full((rows, width), 16.0, dtype=torch.float16, device="cuda")
+    offsets = torch.arange(rows, device="cuda", dtype=torch.float32)
+    x[:, :2] = offsets[:, None]
+    x[:, 2] = 48
+    with torch.inference_mode():
+        result = module(x)
+
+    expected = (32768 + offsets).half()[:, None].expand_as(result)
+    torch.testing.assert_close(result, expected, rtol=0, atol=0)
