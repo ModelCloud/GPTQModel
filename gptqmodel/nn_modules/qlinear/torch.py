@@ -1001,6 +1001,20 @@ class TorchLinear(PackableQuantLinear):
         out = self._try_forward_fused(x, out_shape, input_scale, streaming_workspace=streaming_workspace)
         if out is not None:
             return out
+        if (
+            type(self) is TorchLinear
+            and type(self.adapter) is Lora
+            and x.is_cuda
+            and x.shape[0] >= 2048
+            and not torch.is_grad_enabled()
+            and not dynamo_is_compiling()
+            and x.dtype == torch.float16
+            and self.bias is None
+            and input_scale is None
+        ):
+            tile = self._lora_prefill_tile(x, streaming)
+            if tile:
+                return self._forward_lora_tiles(x, tile).reshape(out_shape)
         if streaming:
             return self._forward_streaming(x, out_shape)
         return self._forward_dequantized(x, out_shape, input_scale)
@@ -1161,6 +1175,21 @@ class TorchLinear(PackableQuantLinear):
         """Apply the adapter and return the module's activation dtype."""
         if self.adapter is None:
             return out
+        if (
+            type(self) is TorchLinear
+            and type(self.adapter) is Lora
+            and x.shape == (1, 4096)
+            and x.is_cuda
+            and not torch.is_grad_enabled()
+            and not dynamo_is_compiling()
+            and self._triton_dequant_enabled
+            and _fused_arch_key(x.device) in ("sm_89", "gfx1201")
+        ):
+            from ..triton_utils.lora import lora16_decode
+
+            result = lora16_decode(x, out, self.adapter)
+            if result is not None:
+                return result
         out = self.adapter.apply(x=x, out=out)
         if out.dtype != x.dtype:
             out = out.to(dtype=x.dtype)
@@ -1415,6 +1444,74 @@ class TorchLinear(PackableQuantLinear):
 
     def _stream_tile_width(self):
         return max(64, min(self._stream_tile_cols, self.out_features))
+
+    def _lora_prefill_tile(self, x, streaming):
+        """Select a range-safe tile for rank-16 inference. See docs/torch-streaming-decode-dtype.md."""
+        arch = _fused_arch_key(x.device)
+        if streaming:
+            tile = self._stream_tile_width()
+            if arch not in ("gfx1201", "sm_89") or not 512 <= tile <= 2048:
+                return 0
+        elif (
+            arch == "gfx1201"
+            and x.shape == (2048, 4096)
+            and self.out_features == 4096
+        ):
+            tile = 2048
+        else:
+            return 0
+        adapter = self.adapter
+        if (
+            self.bits == 4
+            and self.pack_dtype == torch.int32
+            and self._triton_dequant_enabled
+            and self._can_use_triton_dequant()
+            and self.scales.dtype == x.dtype
+            and self.g_idx.shape == (self.in_features,)
+            and self.qweight.shape == (math.ceil(self.in_features / 8), self.out_features)
+            and self.qzeros.shape == (self.scales.shape[0], self.out_features // 8)
+            and max(self.in_features * tile, self.qweight.numel(), self.scales.numel()) < 2**31
+            and self.qweight.device == self.qzeros.device == self.scales.device == x.device
+            and self._decoded_weight_fits(x.dtype)
+            and adapter._lora_scale_folded
+            and adapter.lora_B is not None
+            and adapter.lora_B.shape == (16, self.out_features)
+            and adapter.lora_B.dtype == x.dtype
+            and adapter.lora_B.is_contiguous()
+            and x.shape[0] % 32 == 0
+            and self.out_features % 64 == tile % 64 == 0
+            and x.shape[0] * self.out_features < 2**31
+        ):
+            return tile
+        return 0
+
+    def _forward_lora_tiles(self, x, tile):
+        """Reduce and finish one output tile at a time on the caller's stream."""
+        from ..triton_utils.lora import lora16_into
+
+        adapter = self.adapter
+        adapter._align_forward_dtype(x)
+        with fp32_epilogue_context(x.device.type):
+            projection = torch.mm(x, adapter.lora_A, out_dtype=torch.float32)
+            out = x.new_empty((x.shape[0], self.out_features))
+            for start in range(0, self.out_features, tile):
+                end = min(start + tile, self.out_features)
+                weights = triton_dequant(
+                    x.dtype,
+                    self.qweight,
+                    self.scales,
+                    self.qzeros,
+                    self.g_idx,
+                    self.bits,
+                    self.pack_dtype_bits,
+                    self.maxq,
+                    columns=(start, end),
+                )
+                base = torch.mm(x, weights, out_dtype=torch.float32)
+                del weights
+                lora16_into(base, projection, adapter.lora_B[:, start:end], out[:, start:end])
+                del base
+        return out
 
     def _forward_streaming(self, x: torch.Tensor, out_shape):
         tile = self._stream_tile_width()

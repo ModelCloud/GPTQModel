@@ -206,3 +206,87 @@ def test_eager_lora_prefill_preserves_row_order_and_cancellation(rows):
 
     expected = (32768 + offsets).half()[:, None].expand_as(result)
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMM")
+@pytest.mark.parametrize("tile", [512, 1024, 2048])
+def test_streamed_lora_prefill_finishes_partial_tile_once(tile):
+    rows, inputs, outputs = 2048, 128, 2112
+    module = _torchlinear(1.0, "cuda", inputs=inputs, outputs=outputs)
+    from gptqmodel.nn_modules.qlinear.torch import _fused_arch_key
+
+    if _fused_arch_key(torch.device("cuda")) not in ("gfx1201", "sm_89"):
+        pytest.skip("Requires a tuned LoRA prefill target")
+    module.scales[:, -64:].mul_(0.5)
+    module.post_init()
+    module.enable_streaming(True, tile_cols=tile)
+    # Each column has its own cancellation factor. The final 64 columns
+    # start on a packed-word boundary and must use their own B slice.
+    factors = torch.arange(outputs, device="cuda").remainder(4).half().add_(1).div_(-4)
+    module.adapter = Lora(
+        rank=16,
+        lora_A=torch.ones((inputs, 16), dtype=torch.float16, device="cuda"),
+        lora_B=(factors / 16).expand(16, -1).contiguous(),
+    )
+    x = torch.full((rows, inputs), 512.0, dtype=torch.float16, device="cuda")
+    if not module._triton_dequant_enabled or not module._can_use_triton_dequant():
+        pytest.skip("Requires Triton dequantization")
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
+        assert module._should_use_streaming(x)
+        assert module._lora_prefill_tile(x, True) == tile
+        result = module(x.view(2, -1, inputs))
+        base = torch.full((outputs,), 65536.0, device="cuda")
+        base[-64:] = 32768.0
+        expected = (base + 65536 * factors.float()).half()
+        torch.testing.assert_close(result, expected.expand(2, rows // 2, outputs), rtol=0, atol=0)
+
+        # A partial packed word must fall back without losing the final columns.
+        module.enable_streaming(True, tile_cols=tile - 1)
+        assert module._lora_prefill_tile(x, True) == 0
+        torch.testing.assert_close(module(x), expected.expand(rows, outputs), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMM")
+def test_lora16_pitched_epilogue_matches_fp64_and_rejects_partial_blocks():
+    pytest.importorskip("triton")
+    from gptqmodel.nn_modules.triton_utils.lora import lora16_into
+
+    with torch.inference_mode():
+        # Dyadic operands make the entire FP64 oracle exact in FP32, but
+        # narrowing the first projection to FP16 would lose its low bits.
+        p = torch.arange(32 * 16, device="cuda").view(32, 16).float() + 2048
+        b = torch.arange(16 * 192, device="cuda").view(16, 192).remainder(13).half() / 16
+        base = torch.full((32, 64), -12288.0, device="cuda")
+        out = torch.zeros((32, 192), device="cuda", dtype=torch.float16)
+        lora16_into(base, p, b[:, 64:128], out[:, 64:128])
+        expected = torch.zeros_like(out)
+        expected[:, 64:128] = (base.double() + p.double() @ b[:, 64:128].double()).half()
+        torch.testing.assert_close(out, expected, rtol=0, atol=0)
+        with pytest.raises(ValueError, match="tile"):
+            lora16_into(base[:-1], p[:-1], b[:, :64], out[:-1, :64])
+        with pytest.raises(ValueError, match="tile"):
+            lora16_into(base[:, :-1].contiguous(), p, b[:, :63], out[:, :63])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator GEMV")
+@pytest.mark.parametrize("transposed", [True, False])
+def test_lora16_decode_preserves_cancellation_and_rank_order(transposed):
+    pytest.importorskip("triton")
+    from gptqmodel.nn_modules.triton_utils.lora import lora16_decode
+
+    x = torch.full((1, 4096), 16.0, device="cuda", dtype=torch.float16)
+    ranks = torch.arange(1, 17, device="cuda", dtype=torch.float16)
+    a = ranks[:, None].expand(16, 4096).contiguous().t()
+    b = torch.zeros((16, 4096), device="cuda", dtype=torch.float16)
+    cols = torch.arange(4096, device="cuda")
+    b[cols % 16, cols] = -1 / 16
+    adapter = Lora(rank=16, lora_A=a if transposed else a.contiguous(), lora_B=b)
+    base = torch.full((1, 1, 4096), 65536.0, device="cuda")
+    with torch.inference_mode():
+        result = lora16_decode(x, base, adapter)
+        expected = (65536 - 4096 * ranks.float()).half().repeat(256).view_as(base)
+        torch.testing.assert_close(result, expected, atol=0, rtol=0)
+        assert lora16_decode(x[:, :-1], base, adapter) is None
+        assert lora16_decode(x, base[..., :-1], adapter) is None
+        assert torch.all(base == 65536)
+    assert lora16_decode(x, base, adapter) is None
