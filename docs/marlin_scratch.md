@@ -11,7 +11,10 @@ Kernel tiles, packing, arithmetic and reduction precision are unchanged.
 `marlin_scratch_sizes(a, M, K, use_fp32_reduce, has_act_order)` returns **element
 counts**, not bytes. The query and GEMM use one shared C++ implementation:
 
-* Reduction: `SMs * min(ceil(M / 16) * 16, 64) * max_thread_n` FP32 elements.
+* Reduction: `SMs * min(ceil(M / 16) * 16, 64) * effective_thread_n` FP32
+  elements. `effective_thread_n` is `128` for `M <= 16` because the only
+  instantiated `thread_m_blocks=1` tiles have `thread_n <= 128`, and is
+  `max_thread_n` (256) for larger `M`.
 * Permutation: `M * K` elements of the activation dtype.
 * An inactive feature, or M=0, needs zero elements for its corresponding buffer.
 
@@ -76,6 +79,37 @@ ten replays with changing inputs, rather than a single successful capture.
 No GPU is available in this development environment, so numerical correctness,
 low-level graph replay and performance remain **unverified on GPU**.
 
+## Small-M reduction scratch
+
+Marlin's generated kernel inventory has no 256-wide N tile for
+`thread_m_blocks=1`: small batches (`M <= 16`) launch `thread_n` 64 or 128.
+The capacity helper now applies that ceiling, so default and caller-owned
+reduction scratch is half the previous size for decode-sized batches while
+the GEMM, launch geometry, and reduction arithmetic are unchanged.
+
+Measured on an RTX 4090 (128 SMs, torch 2.15.0+cu132), 4-bit GPTQ/AWQ
+`K = N = 4096`, FP16, FP32 reduction on. Peak is the
+`torch.cuda.max_memory_allocated` delta for one GEMM call (output plus
+reduction scratch). Timing is the median of 9 batched GPU-event rounds
+(30-100 calls per round) measured in separate base and changed processes.
+
+| M | Before peak | After peak | Change | Before time | After time |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 2,105,344 B (2.01 MiB) | 1,056,768 B (1.01 MiB) | -1,048,576 B | 0.0098 ms | 0.0097 ms |
+| 8 | 2,162,688 B (2.06 MiB) | 1,114,112 B (1.06 MiB) | -1,048,576 B | 0.0097 ms | 0.0094 ms |
+| 16 | 2,228,224 B (2.13 MiB) | 1,179,648 B (1.13 MiB) | -1,048,576 B | 0.0117 ms | 0.0095 ms |
+| 17 | 4,333,568 B (4.13 MiB) | 4,333,568 B (4.13 MiB) | 0 B | 0.0106 ms | 0.0106 ms |
+| 64 | 8,912,896 B (8.50 MiB) | 8,912,896 B (8.50 MiB) | 0 B | 0.0173 ms | 0.0173 ms |
+
+The saved 1,048,576 bytes is exactly the reduction buffer (`128 SMs x 16 rows
+x 128 floats x 4 bytes`), halved from 2,097,152 bytes. On an RTX 5090 (sm120,
+170 SMs) the same 4-bit GPTQ shape moved M=1 peak from 2,793,472 B to
+1,400,832 B (-1,392,640 B), while M=17 (5,709,824 B) and M=64 (11,665,408 B)
+were unchanged. `M = 17` keeps the 256-wide capacity because
+`thread_m_blocks=2` kernels do instantiate the 256-wide tile. The regression is pinned by
+`tests/kernels/test_marlin_small_m_scratch.py` and the shared C++ sizing helper
+is checked by `tests/test_marlin_scratch_capacity.py`.
+
 ## Why not allocate scratch per layer?
 
 Illustrative costs, not measurements: with 132 SMs and `max_thread_n=256`,
@@ -99,7 +133,8 @@ context. Affinity remains fixed across repeated entries into the same context.
 python -m pytest -q tests/test_marlin_jit.py tests/test_marlin_permute.py \
     tests/test_marlin_scratch_capacity.py tests/test_marlin_scratch_interface.py \
     tests/test_marlin_scratch_context.py tests/test_marlin_scratch_regressions.py \
-    tests/test_marlin_scratch_benchmark.py tests/test_marlin_scratch_cuda.py
+    tests/test_marlin_scratch_benchmark.py tests/test_marlin_scratch_cuda.py \
+    tests/kernels/test_marlin_small_m_scratch.py
 python scripts/benchmark_marlin_scratch.py --list-cases
 python scripts/benchmark_marlin_scratch.py --graph --output /tmp/marlin-scratch-ab
 ```
