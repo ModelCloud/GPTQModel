@@ -331,6 +331,35 @@ __device__ __forceinline__ void store4(float* p, const float (&v)[4])
     *reinterpret_cast<float4*>(p) = make_float4(v[0], v[1], v[2], v[3]);
 }
 
+// BF16 storage keeps an already-rounded intermediate bit-for-bit while using
+// half the VRAM of an FP32 staging tensor. The conversion back to FP32 is exact.
+__device__ __forceinline__ void unpack4_bf16(uint2 u, float (&v)[4])
+{
+    const __nv_bfloat162 a = *reinterpret_cast<const __nv_bfloat162*>(&u.x);
+    const __nv_bfloat162 b = *reinterpret_cast<const __nv_bfloat162*>(&u.y);
+    const float2 fa = __bfloat1622float2(a);
+    const float2 fb = __bfloat1622float2(b);
+    v[0] = fa.x; v[1] = fa.y; v[2] = fb.x; v[3] = fb.y;
+}
+
+__device__ __forceinline__ void load4_bf16(const __nv_bfloat16* p, float (&v)[4])
+{
+    unpack4_bf16(*reinterpret_cast<const uint2*>(p), v);
+}
+
+__device__ __forceinline__ void load4_bf16_cg(const __nv_bfloat16* p, float (&v)[4])
+{
+    unpack4_bf16(__ldcg(reinterpret_cast<const uint2*>(p)), v);
+}
+
+__device__ __forceinline__ void store4_bf16(__nv_bfloat16* p, const float (&v)[4])
+{
+    uint2 u;
+    *reinterpret_cast<__nv_bfloat162*>(&u.x) = __floats2bfloat162_rn(v[0], v[1]);
+    *reinterpret_cast<__nv_bfloat162*>(&u.y) = __floats2bfloat162_rn(v[2], v[3]);
+    *reinterpret_cast<uint2*>(p) = u;
+}
+
 __device__ __forceinline__ float round_bf16(float v) { return __bfloat162float(__float2bfloat16_rn(v)); }
 
 // V4.1 routed-expert activation in the reference's rounding order: the gate/up projections
