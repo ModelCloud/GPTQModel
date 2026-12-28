@@ -10,7 +10,7 @@ compensated working weight `W`.
 
 Reference: Shuaiting Li, Juncan Deng, Kedong Xu, Rongtao Deng, Hong Gu, Minghan
 Jiang, Haibin Shen, and Kejie Huang, *Rethinking Residual Errors in
-Compensation-based LLM Quantization*, [arXiv:2604.07955](https://arxiv.org/abs/2604.07955)
+Compensation-based LLM Quantization*, [arXiv:2604.07955v1](https://arxiv.org/abs/2604.07955v1)
 (ICLR 2026).
 
 `gptqmodel/quantization/rescomp.py` is a clean-room implementation written from
@@ -38,14 +38,16 @@ model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
 ```
 
 `rescomp` accepts a `ResCompConfig`, a plain `dict`, `True` for the defaults,
-or `False`/`None` to disable it. A `dynamic` rule can use any of these values
-and inherits the run-level setting when omitted.
+or `False`/`None` to disable it. In a `dynamic` rule, set `rescomp=False`
+to disable it for that projection. An omitted or `None` value inherits the
+run-level config.
 
 `alpha` weights the GPTAQ input-delta residual `W (X~ - X)`. `beta` weights the
 compensation-aware residual `(W0 - W) X~`. The paper's Eq. (21) uses one for
-both terms, which is the default here. The authors' reference scripts
-hard-code `0.25` for both; select those values explicitly when reproducing
-that recipe.
+both terms, which is the default here. The [released fake-quantization
+recipe](https://github.com/list0830/ResComp/tree/354a96255e1738e4063212599402503e43e2013d/fake_quant)
+uses a default `alpha` of 0.25 and a fixed `beta` of 0.25. Set both to
+0.25 to match those coefficients.
 
 Special cases:
 
@@ -54,6 +56,24 @@ Special cases:
 - `alpha = 0, beta = 0`: equivalent to plain GPTQ.
 
 ## Implementation contract
+
+| Stage | GPTQ and GPTAQ | With ResComp |
+| --- | --- | --- |
+| `QuantizationRunPlan.build` | GPTAQ requests native input capture for its input-delta correction. | A ResComp run or dynamic rule requests capture if either coefficient is positive. |
+| `GPTQProcessor.preprocess` | Resolves per-module settings and selects the quantization task. | Selects ResComp for an enabled, pairable projection. A zero-coefficient rule, routed expert, or embedding table uses plain GPTQ. |
+| `GPTAQ._quantize_calibrated` | Updates working weights with quantization error and, for GPTAQ, the input-delta correction. | Retains the initial weight snapshot for compensation-aware updates inside each block and across block boundaries. |
+
+```mermaid
+flowchart TD
+    Config["GPTQConfig and dynamic rules"] --> Plan["QuantizationRunPlan.build"]
+    Plan -->|Any active ResComp| Native["NativeProcessor captures paired inputs"]
+    Plan -->|No active correction| Task["GPTQProcessor.preprocess"]
+    Native --> Task
+    Task -->|Active pairable projection| ResComp["ResComp via GPTAQ._quantize_calibrated"]
+    Task -->|Zero coefficients, routed expert, or embedding table| GPTQ["GPTQ"]
+    ResComp --> Pack["GPTQ packing and checkpoint export"]
+    GPTQ --> Pack
+```
 
 ResComp accumulates the same calibration statistics as GPTAQ:
 `H = X X^T` and `D = (X~ - X) X^T`. The second correction uses
@@ -65,9 +85,11 @@ updates, matching the per-column equations exactly for every block size.
 Dead calibration channels are neutralized once, before the original-weight
 snapshot is taken and before any `desc_act` or `act_group_aware` permutation.
 
-The exported tensors are ordinary GPTQ `qweight`, `qzeros`, `scales`, and
-`g_idx`; no new runtime kernel is required. `quant_method` stays `gptq` and
-the solver settings are recorded under `meta.rescomp`.
+The exported tensors use the GPTQ layout with `qweight`, `qzeros`, `scales`,
+and `g_idx`. The checkpoint records `quant_method=gptq`, run-level settings
+under `meta.rescomp`, and any per-module settings under `dynamic`. The
+reference recipe evaluates fake-quantized weights. GPT-QModel packs its
+chosen codes for the existing GPTQ inference kernels.
 
 ## Limitations
 
@@ -76,7 +98,7 @@ the solver settings are recorded under `meta.rescomp`.
 - ResComp requires native activation capture and cannot be combined with
   `gptaq`, `foem`, `qep`, `lpcd`, `g2ptq`, `jointq`, `moequant`, GSQ, ADMM-Q,
   QQQ, TWLA, or OSTQuant.
-- Checkpoint resume (`checkpoint=`) is not supported for ResComp runs.
+- Checkpoint resume (`checkpoint=`) requires the correction to be disabled.
 - The authors' `org`/`allw` cross-block variants are approximations of the
   exact per-column update and are not implemented; this implementation uses
   the pre-update snapshot from Algorithm 1.

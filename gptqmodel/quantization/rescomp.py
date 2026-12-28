@@ -22,12 +22,9 @@ from .gptaq import GPTAQ
 class ResComp(GPTAQ):
     """GPTAQ-family solver with the compensation-aware error term."""
 
-    def _native_delta_requested(self, qcfg=None) -> bool:
-        qcfg = self.qcfg if qcfg is None else qcfg
+    def _native_delta_requested(self, qcfg) -> bool:
         config = getattr(qcfg, "rescomp", None)
-        if config is None:
-            return False
-        return float(config.alpha) > 0.0 or float(config.beta) > 0.0
+        return config is not None and config.active
 
     def _correction_coefficients(self) -> tuple[float, float]:
         config = getattr(self.qcfg, "rescomp", None)

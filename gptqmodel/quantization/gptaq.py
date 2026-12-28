@@ -384,10 +384,9 @@ class GPTAQ(NativeHessianGPTQ):
     token-normalized average loss so logs remain comparable with GPTQ.
     """
 
-    def _native_delta_requested(self, qcfg: Optional[QuantizeConfig] = None) -> bool:
+    def _native_delta_requested(self, qcfg: Optional[QuantizeConfig]) -> bool:
         """Whether the configured correction needs paired native inputs."""
 
-        qcfg = self.qcfg if qcfg is None else qcfg
         gptaq_config = getattr(qcfg, "gptaq", None)
         # A config without a ``gptaq`` section keeps the historical behaviour
         # for direct callers.

@@ -389,6 +389,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         if qcfg_clone is None:
             return
         bind_resolved_module_config(module, resolved_cfg)
+        routed = module.state.get("is_routed_expert", False)
+        if qcfg_clone.rescomp is not None and (
+            not qcfg_clone.rescomp.active or routed or isinstance(module.module, torch.nn.Embedding)
+        ):
+            qcfg_clone.rescomp = None
         moe_affinity = getattr(self, "_moe_affinity", None)
         if moe_affinity is not None and module.state.get("is_routed_expert"):
             container = module.state.get("moe_container")
@@ -407,7 +412,6 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         residual_path = module.state.get(RESIDUAL_PATH_STATE_KEY)
         qep, lpcd = propagation_config_for_module(qcfg_clone, module.full_name, residual_path=residual_path)
-        routed = module.state.get("is_routed_expert", False)
         paired_expert = routed and bool(module.state.get(NATIVE_INPUTS_STATE_KEY))
         if (qep is not None or lpcd is not None) and (
             (not routed or paired_expert) and not isinstance(module.module, torch.nn.Embedding)

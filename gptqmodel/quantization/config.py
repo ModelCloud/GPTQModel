@@ -2984,7 +2984,7 @@ class ResCompConfig:
     - ``beta`` weights the compensation-aware term ``(W0 - W) X~``.
 
     Eq. (21) of the paper sets both coefficients to one.  The published
-    reference scripts hard-coded ``0.25`` for both terms; callers can select
+    reference scripts use ``0.25`` for both terms; callers can select
     those values explicitly with ``ResCompConfig(alpha=0.25, beta=0.25)``.
     Setting ``beta=0`` reproduces GPTAQ at the same ``alpha``, and setting
     both to zero reproduces plain GPTQ.
@@ -3013,6 +3013,10 @@ class ResCompConfig:
                 raise ValueError("ResCompConfig: `device` must be a non-empty string or torch.device.")
         elif not isinstance(self.device, torch.device):
             raise ValueError("ResCompConfig: `device` must be a string or torch.device.")
+
+    @property
+    def active(self) -> bool:
+        return self.alpha > 0.0 or self.beta > 0.0
 
 
 @dataclass
@@ -5131,17 +5135,8 @@ def _gptaq_alpha_from_override(override: Any) -> float:
 def _rescomp_active_from_override(override: Any) -> bool:
     """Return whether a ResComp config or ``dynamic`` value has a live term."""
 
-    if isinstance(override, bool):
-        return override
-    default = ResCompConfig()
-    if isinstance(override, dict):
-        return (
-            float(override.get("alpha", default.alpha)) > 0.0
-            or float(override.get("beta", default.beta)) > 0.0
-        )
-    alpha = getattr(override, "alpha", default.alpha)
-    beta = getattr(override, "beta", default.beta)
-    return float(alpha) > 0.0 or float(beta) > 0.0
+    setting = override if isinstance(override, ResCompConfig) else _normalize_rescomp(override)
+    return setting is not None and setting.active
 
 
 def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
@@ -5167,14 +5162,13 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     foem = getattr(config, "foem", None)
     if foem is not None and getattr(foem, "alpha", 0.0) > 0:
         return True
-    rescomp = getattr(config, "rescomp", None)
-    if rescomp is not None and _rescomp_active_from_override(rescomp):
+    if _rescomp_active_from_override(getattr(config, "rescomp", None)):
         return True
 
     dynamic = getattr(config, "dynamic", None)
     if not dynamic:
         return False
-    for values in dynamic.values():
+    for pattern, values in dynamic.items():
         if not isinstance(values, dict):
             continue
         override = values.get("gptaq")
@@ -5189,8 +5183,7 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
             )
             if alpha is not None and float(alpha) > 0:
                 return True
-        override = values.get("rescomp")
-        if override is not None and _rescomp_active_from_override(override):
+        if not pattern.startswith("-") and _rescomp_active_from_override(values.get("rescomp")):
             return True
     return False
 
@@ -5241,7 +5234,7 @@ def native_correction_config_for_module(
     if foem is not None and foem.alpha > 0:
         return foem, device
     rescomp, device = setting("rescomp", _normalize_rescomp, ResCompConfig)
-    if rescomp is not None and (rescomp.alpha > 0 or rescomp.beta > 0):
+    if rescomp is not None and rescomp.active:
         return rescomp, device
     return None, None
 
@@ -7216,12 +7209,6 @@ _UNAPPLIED_OPTION_RULES = (
     ),
     (
         METHOD.QQQ,
-        "rescomp",
-        lambda value: value is not None,
-        "QQQ does not run the ResComp calibration; remove `rescomp` or use a GPTQ config.",
-    ),
-    (
-        METHOD.QQQ,
         "act_group_aware",
         lambda value: value is True,
         "QQQ has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
@@ -7309,6 +7296,9 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
     if layer_dict.get("jointq") not in (None, False):
         if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
             raise ValueError(f"{owner_name}: `{label}.jointq` requires method `gptq` with calibration.")
+    if layer_dict.get("rescomp") not in (None, False):
+        if method is not METHOD.GPTQ or _is_weight_only_lifecycle(owner):
+            raise ValueError(f"{owner_name}: `{label}.rescomp` requires method `gptq` with calibration.")
 
     rules = [(f"{label}.{key}", remedy) for key, remedy in _unapplied_options(method, layer_dict.get)]
     # Raise order: the AWQ rule, `mse`, the ADMM-Q incompatibility list, then
@@ -7328,7 +7318,7 @@ def _validate_dynamic_applied_options(owner, layer_name: str, layer_dict: Mappin
 
     if method is METHOD.ADMMQ:
         incompatible = [
-            key for key in ("activation", "gptaq", "foem", "rescomp")
+            key for key in ("activation", "gptaq", "foem")
             if layer_dict.get(key) is not None
         ]
         g2ptq = layer_dict.get("g2ptq")
@@ -8394,14 +8384,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return False
 
     def is_quantized_by_foem(self) -> bool:
-        result = self.meta_get_versionable(META_FIELD_QUANTIZER)
-        if len(result) > 0:
-            for producer, _version in result:
-                if producer == META_QUANTIZER_GPTQMODEL:
-                    return version.parse(_version) >= version.parse(MIN_VERSION_WITH_V2)
-        return False
-
-    def is_quantized_by_rescomp(self) -> bool:
         result = self.meta_get_versionable(META_FIELD_QUANTIZER)
         if len(result) > 0:
             for producer, _version in result:

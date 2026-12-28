@@ -347,7 +347,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or not config.true_sequential
         or getattr(config, "gptaq", None) is not None
         or getattr(config, "foem", None) is not None
-        or getattr(config, "rescomp", None) is not None
+        or _rescomp_active_from_override(getattr(config, "rescomp", None))
         or getattr(config, "jointq", None) is not None
         or any(
             isinstance(rule, Mapping) and rule.get("jointq") not in (None, False)
@@ -356,8 +356,7 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         )
         or any(
             isinstance(rule, Mapping)
-            and rule.get("rescomp") is not None
-            and _rescomp_active_from_override(rule["rescomp"])
+            and _rescomp_active_from_override(rule.get("rescomp"))
             for pattern, rule in (config.dynamic or {}).items()
             if not pattern.startswith("-")
         )
@@ -368,8 +367,8 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
         or (config.adapter is not None and type(config.adapter) is not Lora)
     ):
         raise NotImplementedError(
-            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ "
-            "(or ResComp) or embedding/lm_head quantization"
+            "checkpoint requires sequential quantization without GPTAQ/FOEM/JointQ/ResComp "
+            "or embedding/lm_head quantization"
         )
     model_type = model.model.config.model_type
     # MDBF only restores packed affine projections and untouched source

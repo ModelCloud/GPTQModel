@@ -21,6 +21,7 @@ from ..quantization.config import (
     CalibrationConfig,
     QEPConfig,
     QuantizeConfig,
+    ResCompConfig,
     native_correction_config_for_module,
     native_correction_requested,
 )
@@ -238,6 +239,8 @@ class NativeProcessor(LoopProcessor):
         consumer, device = native_correction_config_for_module(
             self.qcfg, module.full_name, residual_path=path,
         )
+        if isinstance(consumer, ResCompConfig) and isinstance(module.module, torch.nn.Embedding):
+            consumer, device = None, None
         routed = module.state.get("is_routed_expert", False)
         paired_expert = routed and isinstance(consumer, QEPConfig) and self.qcfg.moe_routing_bypass()
         if paired_expert:

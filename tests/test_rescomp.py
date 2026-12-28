@@ -19,6 +19,8 @@ from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.native_processor import NATIVE_INPUTS_STATE_KEY
 from gptqmodel.quantization.config import (
     ADMMQConfig,
+    AWQConfig,
+    EXL3Config,
     FOEMConfig,
     G2PTQConfig,
     GPTAQConfig,
@@ -26,8 +28,11 @@ from gptqmodel.quantization.config import (
     JointQConfig,
     LPCDConfig,
     QEPConfig,
+    QQQConfig,
     QuantizeConfig,
     ResCompConfig,
+    RTNConfig,
+    TWLAConfig,
     native_correction_config_for_module,
     native_correction_requested,
 )
@@ -258,6 +263,26 @@ def test_rescomp_rejects_competing_solvers(extra):
 def test_rescomp_rejected_by_other_method_configs():
     with pytest.raises(ValueError, match="rescomp"):
         ADMMQConfig(bits=4, rescomp=ResCompConfig())
+
+
+@pytest.mark.parametrize(
+    "config_type", [AWQConfig, EXL3Config, RTNConfig, TWLAConfig, ADMMQConfig, QQQConfig]
+)
+def test_rescomp_dynamic_rule_requires_calibrated_gptq(config_type):
+    rule = r".*\.q$"
+    with pytest.raises(ValueError, match="rescomp"):
+        config_type(offload_to_disk=False, dynamic={rule: {"rescomp": True}})
+    config_type(offload_to_disk=False, dynamic={rule: {"rescomp": False}})
+
+
+def test_gptaq_defaults_to_native_capture_without_explicit_config():
+    named = _named_layer(_SPEC_W0)
+    named.state[NATIVE_INPUTS_STATE_KEY] = [(0, _SPEC_F.T.contiguous())]
+    task = GPTAQ(named)
+    task.add_batch(_SPEC_X.T.contiguous(), None, batch_index=0)
+    assert task._use_native_delta and task.nsamples == _SPEC_X.shape[1]
+    assert torch.count_nonzero(task.dXXT)
+    task.free()
 
 
 @pytest.mark.parametrize(

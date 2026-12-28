@@ -29,6 +29,7 @@ from gptqmodel.quantization.config import (
     GPTQConfig,
     ResCompConfig,
 )
+from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.rescomp import ResComp
 
 
@@ -64,6 +65,39 @@ def test_processor_selects_rescomp_task():
     assert type(task) is ResComp
     assert task._use_native_delta is True
     assert processor.name() == "rescomp"
+    task.free()
+
+
+@pytest.mark.parametrize("target", ["zero_coefficients", "routed_expert", "embedding"])
+def test_rescomp_uses_plain_gptq_when_correction_does_not_apply(target):
+    if target == "zero_coefficients":
+        config = GPTQConfig(offload_to_disk=False, rescomp={"alpha": 0, "beta": 0})
+    else:
+        config = _config()
+    if target == "embedding":
+        named = NamedModule(nn.Embedding(16, 8), name="embed", full_name="model.embed", layer_index=0)
+        activation = torch.tensor([[0, 1, 1, 2]])
+    else:
+        named = _named_linear()
+        activation = torch.eye(8)
+        if target == "routed_expert":
+            named.state["is_routed_expert"] = True
+
+    calibration = CalibrationConfig()
+    capture = NativeProcessor(tokenizer=None, qcfg=config, calibration=calibration)
+    capture.preprocess(named)
+    hook = capture.pre_process_fwd_hook(named.name)
+    hook(named.module, (activation,), None)
+    capture.process(named)
+    assert named.state[NATIVE_INPUTS_STATE_KEY] == []
+
+    processor = GPTQProcessor(tokenizer=None, qcfg=config, calibration=calibration)
+    processor.preprocess(named)
+    task = processor.tasks[named.name]
+    assert type(task) is GPTQ
+    task.add_batch(activation, None)
+    expected_samples = activation.numel() if target == "embedding" else activation.shape[0]
+    assert task.nsamples == expected_samples
     task.free()
 
 
@@ -175,19 +209,23 @@ def test_rescomp_zero_coefficients_run_plan_omits_native_capture():
     assert ProcessorStep.NATIVE not in plan.processors
 
 
-def test_checkpoint_resume_rejects_rescomp():
+@pytest.mark.parametrize("alpha", [0.0, 0.5])
+def test_checkpoint_resume_rejects_active_rescomp(alpha):
     config = GPTQConfig(
         bits=4,
         group_size=8,
         true_sequential=True,
         offload_to_disk=True,
-        rescomp=ResCompConfig(alpha=1.0, beta=1.0),
+        rescomp=ResCompConfig(alpha=alpha, beta=0.0),
     )
     model = SimpleNamespace(
         quantize_config=config,
         model=SimpleNamespace(config=SimpleNamespace(model_type="llama")),
     )
-    with pytest.raises(NotImplementedError, match="checkpoint"):
+    if alpha:
+        with pytest.raises(NotImplementedError, match="checkpoint"):
+            validate_checkpoint_support(model)
+    else:
         validate_checkpoint_support(model)
 
 
@@ -350,6 +388,7 @@ def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path):
     config = GPTQConfig(
         bits=4,
         group_size=32,
+        sym=False,
         device="cpu",
         offload_to_disk=False,
         rescomp=ResCompConfig(alpha=0.5, beta=0.75, device="cpu"),
@@ -363,7 +402,11 @@ def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path):
     )
     projection = model.model.model.layers[0].self_attn.q
     assert isinstance(projection, BaseQuantLinear)
-    assert torch.isfinite(projection.qweight.float()).all()
+    assert torch.isfinite(projection.scales).all()
+
+    input_ids = torch.tensor([[4, 5, 6, 7]])
+    with torch.inference_mode():
+        expected_logits = model.model(input_ids=input_ids).logits
 
     destination = tmp_path / "quantized"
     model.save(destination)
@@ -373,9 +416,11 @@ def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path):
     assert isinstance(reloaded.quantize_config.rescomp, ResCompConfig)
     assert reloaded.quantize_config.rescomp.alpha == pytest.approx(0.5)
     assert reloaded.quantize_config.rescomp.beta == pytest.approx(0.75)
-    assert isinstance(
-        reloaded.model.model.layers[0].self_attn.q, BaseQuantLinear
-    )
+    assert reloaded.quantize_config.sym is False
+    with torch.inference_mode():
+        logits = reloaded.model(input_ids=input_ids).logits
+    assert torch.isfinite(logits).all()
+    torch.testing.assert_close(logits, expected_logits, rtol=0, atol=0)
 
 
 def test_dynamic_rescomp_rule_quantizes_tiny_model(tmp_path):
