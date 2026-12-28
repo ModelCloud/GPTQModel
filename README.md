@@ -73,6 +73,7 @@
 - **FITQ and FTQ** add two trellis formats. FITQ offers seven rates from 2 to 6 bits per weight, native CPU encoding, and packed inference on CPU, CUDA, ROCm, and MLX. FTQ offers 1 to 8 bits per weight, Safetensors v1 projection interchange, and GB10 kernels for encoding, decode, prefill, and grouped experts. [FITQ](docs/fitq.md) · [FTQ](docs/ftq.md)
 - **Checkpoint loading** adds native dense GGUF loading for 12 architectures, including Llama, Mistral, Gemma 3, and Qwen3. GPT-QModel can also quantize supported block-FP8 sources such as DeepSeek V3, Kimi K2, LongCat Flash, and A.X-K2 to 4 bits without materializing the full source weights in dense form. [Dense GGUF loader](gptqmodel/models/ports/runtime/gguf_quantizer.py) · [FP8 block-scale decode](docs/fp8-block-scale-decode.md)
 - **Calibration** uses `CalibrationConfig.attention_sink` for per-token policies. Use `SinkTokenPolicy(exclude=True)` to drop selected rows from calibration statistics or `SinkTokenPolicy(weight=...)` to keep them and adjust their contribution to the GPTQ Hessian. In-place activation-order permutation and fewer embedding-table copies reduce peak memory with bit-identical results. [Attention-sink policy](docs/calibration-attention-sinks.md) · [Quantization memory](docs/quantization-memory.md)
+- **VQRound** adds Hessian-aware residual initialization and vector-quantized adaptive rounding over the GPTQ grid, then exports ordinary GPTQ checkpoints for 2–8 bits. [VQRound](docs/vqround.md)
 - **Apple silicon** gains Metal packed inference for LLVQ, Tetra, CPTC, NVFP4, SINQ, TWLA, VPTQ, EXL3 Q4NX/R4NX, and Tenstorrent block-float weights. Metal also accelerates the Hessian factorization used by GPTQ and related quantizers. [MLX runtime](docs/mlx-runtime.md) · [Hessian factorization](docs/mlx-runtime.md#exact-fp32-metal-linear-algebra-for-the-hessian)
 - **GPU kernels** add fused FP16/BF16 NVFP4 inference, native EXL3 R4NX encoding on CUDA and ROCm, and grouped AllSpark W8A16 inference on CUDA and RDNA4. EXL3’s persistent Viterbi encoder reduces scratch memory at integer bit rates. [NVFP4](docs/nvfp4.md) · [EXL3](docs/exl3-native-decode.md) · [AllSpark](docs/allspark-checkpoint-layout.md)
 - **Dependencies** move calibration datasets and SafeTensors I/O to DataShoal. The `media` extra replaces `vision` and enables optional vision and remote media support.
@@ -155,6 +156,7 @@ compatible deployment engine.
 | **[GPTQ](https://github.com/ModelCloud/GPTQModel/wiki/GPTQ)** | Calibration-driven, low-bit weight quantization with mixed precision and broad checkpoint/runtime support. |
 | **[ADMM-Q](docs/admmq.md)** | Hessian-based weight quantization that replaces GPTQ's one-pass column sweep with an ADMM solve over the whole layer, then refines it with PairSwap. Exports standard GPTQ checkpoints. Supports 3–8 bits; 2-bit is not supported. |
 | **[QuantEase](docs/quantease.md)** | Cyclic coordinate descent over the GPTQ affine grid with optional relaxed rounds. Exports standard GPTQ checkpoints. Supports 2–8 bits. |
+| **[VQRound](docs/vqround.md)** | Hessian-aware residual initialization plus vector-quantized adaptive rounding over the GPTQ affine grid. Exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[OSTQuant](docs/ostquant.md)** | Calibration-time orthogonal and scaling transformations learned with KL-Top distillation, then fused before the ordinary GPTQ solve. Exports standard GPTQ W4A16 checkpoints for Llama/Qwen2. |
 | **[TSGO](docs/tsgo.md)** | Two-stage grid optimization: a per-row, per-group affine grid from a coarse beta ladder, frozen-grid GPTQ error feedback, and Hessian/drift scale refinement. Exports standard GPTQ checkpoints for 2–8 bits. |
 | **[G²PTQ](docs/g2ptq.md)** | GPTQ-family solver with block-refresh first-order gradient compensation and a per-row trust region. Produces ordinary GPTQ checkpoints. |
@@ -802,7 +804,7 @@ The in-tree tokenizer and expert defusing implementations build on work by the M
 
 GPT-QModel builds on the research and open-source projects below. Please cite
 GPT-QModel and the methods you use; full author lists, BibTeX, and attribution
-details are available in the [citation reference](https://github.com/ModelCloud/GPTQModel/blob/main/docs/citations.md).
+details are available in the [citation reference](docs/citations.md).
 
 <details>
 <summary>Cite GPT-QModel (BibTeX)</summary>
@@ -826,6 +828,7 @@ details are available in the [citation reference](https://github.com/ModelCloud/
 | [QuantEase](docs/quantease.md) | Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder | [Paper](https://arxiv.org/abs/2309.01885v2) · [Code](https://github.com/linkedin/QuantEase) |
 | [OSTQuant](docs/ostquant.md) | Xing Hu et al., ICLR 2025 | [Paper](https://arxiv.org/abs/2501.13987) · [Code](https://github.com/BrotherHappy/OSTQuant) |
 | [TSGO](docs/tsgo.md) | Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, Yongkweon Jeon | [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) |
+| [VQRound](docs/vqround.md) | Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, and Yawei Li | [Paper](https://arxiv.org/abs/2602.02151v1) · [Code](https://github.com/zhoustan/VQRound) |
 | [JointQ](docs/jointq.md) | Keiji Kimura and Yuma Ichikawa, Fujitsu Limited | [Paper](https://arxiv.org/abs/2611.20384) · [Code](https://github.com/FujitsuResearch/OneCompression) |
 | [MagR](docs/magr.md) | Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin | [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Code](https://github.com/AozhongZhang/MagR) |
 | [QEP](docs/onecompression-ptq.md#qep-and-residual-lpcd) | Yamato Arai and Yuma Ichikawa, NeurIPS 2025 | [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression](https://github.com/FujitsuResearch/OneCompression) |

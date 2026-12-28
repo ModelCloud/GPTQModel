@@ -42,6 +42,7 @@ from gptqmodel.quantization.config import (
     RTNConfig,
     TetraConfig,
     TSGOConfig,
+    VQRoundConfig,
 )
 
 
@@ -113,6 +114,7 @@ def test_gptq_qqq_and_rtn_keep_the_mse_they_apply():
     for config in (
         GPTQConfig(bits=4, group_size=128, mse=2.0),
         QuantEaseConfig(bits=4, group_size=128, mse=2.0),
+        VQRoundConfig(bits=4, group_size=128, mse=2.0),
         QQQConfig(bits=4, group_size=128, mse=2.0),
         RTNConfig(bits=4, group_size=128, mse=2.0),
     ):
@@ -397,6 +399,7 @@ OPTION_MATRIX = [
     (AWQConfig, "desc_act", True, False),
     (ADMMQConfig, "damp_auto_increment", 0.01, 0.0),
     (QuantEaseConfig, "damp_auto_increment", 0.01, 0.0),
+    (VQRoundConfig, "damp_auto_increment", 0.01, 0.0),
     (TSGOConfig, "damp_auto_increment", 0.01, 0.0),
     (QQQConfig, "gptaq", {"alpha": 0.25}, None),
     (QQQConfig, "act_group_aware", True, False),

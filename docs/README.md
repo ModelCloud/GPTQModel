@@ -25,6 +25,7 @@ pages below document specific features, compatibility boundaries, and implementa
 
 - [ADMM-Q weight quantization](admmq.md)
 - [QuantEase weight quantization](quantease.md)
+- [VQRound weight quantization](vqround.md)
 - [OSTQuant weight quantization](ostquant.md)
 - [Two-stage grid optimization (TSGO)](tsgo.md)
 - [TWLA ternary weights with low-bit activations](twla.md)

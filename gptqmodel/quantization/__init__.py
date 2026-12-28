@@ -66,6 +66,7 @@ from .config import (
                      QuantizeEmbedConfig,
                      RTNConfig,
                      CodeBookSearchConfig,
+                     VQRoundConfig,
                      SINQConfig,
                      SINQ_SUPPORTED_GROUP_SIZES,
                      SmootherConfig,
@@ -96,6 +97,7 @@ from .config import (
 )
 from .admmq import ADMMQ
 from .quantease import QuantEase
+from .vqround import VQRound
 from .foem import FOEM
 from .g2ptq import G2PTQ
 from .gptaq import GPTAQ

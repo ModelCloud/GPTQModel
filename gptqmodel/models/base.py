@@ -10156,6 +10156,7 @@ class BaseQModel(nn.Module):
             METHOD.GPTQ,
             METHOD.ADMMQ,
             METHOD.QUANTEASE,
+            METHOD.VQROUND,
             METHOD.OSTQUANT,
             METHOD.TSGO,
             METHOD.GGUF,
@@ -10178,7 +10179,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/OSTQUANT/TSGO/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/VQROUND/OSTQUANT/TSGO/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 
