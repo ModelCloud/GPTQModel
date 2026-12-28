@@ -32,7 +32,9 @@ except Exception:
 # Bound for the transient decoded-weight scratch of the wide fallback. A full
 # FP32 copy of a large projection would be hundreds of MiB, so the fallback
 # decodes output-channel tiles and releases each one after its own product.
-_WIDE_DECODE_TILE_BYTES = 64 * 1024 * 1024
+# The tile is kept small because the decoder holds several equally sized
+# intermediates while it unpacks codes and applies block scales.
+_WIDE_DECODE_TILE_BYTES = 16 * 1024 * 1024
 
 # Magnitudes of the E2M1 code set. ``6`` is the largest and ``0.5`` the smallest
 # non-zero code, so ``scale * code`` for one block is bounded by these.
@@ -381,34 +383,38 @@ class TorchFP4Linear(ForwardDtypeLockMixin, nn.Module):
         out_features = int(self.weight.shape[0])
         out_shape = x.shape[:-1] + (out_features,)
         if x.numel() == 0 or out_features == 0:
-            output = torch.empty(out_shape, dtype=compute_dtype, device=x.device)
-        else:
-            flat_in = x.shape[-1]
-            # A layout the tiled decoder cannot express is decoded in one piece.
-            tile_rows = (
-                max(1, _WIDE_DECODE_TILE_BYTES // max(1, flat_in * 4))
-                if self._block_scaled_tiles()
-                else out_features
+            return torch.empty(out_shape, dtype=x.dtype, device=x.device)
+        flat_in = x.shape[-1]
+        rows = x.numel() // flat_in
+        element_size = 8 if compute_dtype == torch.float64 else 4
+        # A layout the tiled decoder cannot express is decoded in one piece.
+        if self._block_scaled_tiles():
+            # Bound both the decoded weight tile and the wide product tile.
+            tile_rows = max(
+                1,
+                _WIDE_DECODE_TILE_BYTES // max(1, flat_in * element_size, rows * element_size),
             )
-            # Autocast would narrow the FP32 operands again, which is exactly
-            # the round this path exists to defer.
-            with torch.autocast(device_type=x.device.type, enabled=False):
-                flat_x = x.reshape(-1, flat_in).to(compute_dtype)
-                pieces = [
-                    torch.mm(
-                        flat_x,
-                        self._wide_weight_tile(start, stop).to(compute_dtype).t(),
-                    )
-                    for start, stop in (
-                        (start, min(out_features, start + tile_rows))
-                        for start in range(0, out_features, tile_rows)
-                    )
-                ]
-                output = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
-                output = output.reshape(out_shape)
-                if isinstance(bias, torch.Tensor):
-                    output = output + bias.to(device=output.device, dtype=compute_dtype)
-        return output.to(x.dtype)
+        else:
+            tile_rows = out_features
+        output = torch.empty((rows, out_features), dtype=x.dtype, device=x.device)
+        # Autocast would narrow the FP32 operands again, which is exactly
+        # the round this path exists to defer.
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            flat_x = x.reshape(-1, flat_in).to(compute_dtype)
+            if isinstance(bias, torch.Tensor):
+                wide_bias = bias.to(device=x.device, dtype=compute_dtype)
+            else:
+                wide_bias = None
+            for start in range(0, out_features, tile_rows):
+                stop = min(out_features, start + tile_rows)
+                tile = self._wide_weight_tile(start, stop).to(compute_dtype)
+                piece = torch.mm(flat_x, tile.t())
+                if wide_bias is not None:
+                    piece.add_(wide_bias[start:stop])
+                # ``copy_`` rounds straight to the activation dtype, so the wide
+                # piece never overlaps a second full-precision output.
+                output[:, start:stop].copy_(piece)
+        return output.reshape(out_shape)
 
     def _cpu_forward(self, x: torch.Tensor, bias: Optional[torch.Tensor]) -> torch.Tensor:
         """Decode live FP4 buffers on CPU and round only the visible output."""

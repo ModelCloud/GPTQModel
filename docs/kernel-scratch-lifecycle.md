@@ -792,6 +792,81 @@ On an RTX 5090 (SM 12.0), the 4096 x 4096 quantizer peak drops from 192.0 MiB to
 192.0 MiB to 48.1 MiB (644.4 us to 592.2 us). Inference outputs are bit-identical.
 [Tests](../tests/kernels/test_fp8_w8a8_quantize_scratch.py)
 
+## FP4 and NVFP4 transient scratch
+
+The portable NVFP4 activation encoder (`nvfp4_input`) cast a whole prefill
+batch to FP32 and ran the block-scale search with several full-size FP32 block
+temporaries. The wide fallbacks of `TorchFP4Linear` and `NVFP4Linear` decoded
+one output-channel tile, retained every FP32 product piece, concatenated them,
+and allocated another full-size FP32 output for the bias add.
+
+Rows are independent in the activation encoder and output channels are
+independent in the wide fallbacks, so both now work in bounded chunks or tiles.
+The encoder keeps one 16 MiB FP32 row chunk and writes packed codes and E4M3
+scales into preallocated outputs; small batches stay on the single-pass path.
+The wide fallbacks bound both the decoded weight tile and the wide product tile
+to 16 MiB, write each product straight into the output, add the bias in place,
+and for FP4 round each tile directly into the activation-dtype output.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole-batch and concatenated outputs"]
+        X0["x: rows x K"] --> B0["x.float() whole batch"]
+        B0 --> S0["block-scale search<br/>full-size FP32 temporaries"]
+        S0 --> P0["packed codes + scales"]
+        W0["packed weights"] --> D0["decode 64 MiB output-channel tile"]
+        D0 --> M0["FP32 mm piece"]
+        M0 --> C0["retain all pieces, then torch.cat"]
+        C0 --> A0["out-of-place bias add"]
+        A0 --> R0["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded rows and in-place output tiles"]
+        X1["x: rows x K"] --> B1{"rows * K <= 4 Mi elements?"}
+        B1 -- "yes" --> S1["single-pass encoder"]
+        B1 -- "no" --> C1["row chunks sized to a 16 MiB FP32 working set"]
+        C1 --> S2["block-scale search on one chunk"]
+        S2 --> P1["write codes and scales into preallocated outputs"]
+        W1["packed weights"] --> D1["decode tile bounded by 16 MiB"]
+        D1 --> M1["FP32 mm piece"]
+        M1 --> A1["add bias in place on the tile"]
+        A1 --> O1["write into preallocated activation-dtype output"]
+        O1 --> R1["FP4: copy_ rounds once per tile<br/>NVFP4: FP32 output kept for range repair"]
+    end
+```
+
+| Path | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| `nvfp4_input` activation blocks | Whole-batch FP32 `blocks` and block-scale temporaries | One 16 MiB FP32 row chunk; outputs written in place |
+| `NVFP4Linear._wide_forward` | 64 MiB decoded tile, all product pieces, concatenated output, bias-add output | 16 MiB decode/product tiles written into one output; in-place bias |
+| `TorchFP4Linear._wide_forward` | Same retained pieces plus a final activation-dtype cast | 16 MiB decode/product tiles cast directly into the activation-dtype output |
+
+Chunking rows or output channels does not change per-block or per-channel
+arithmetic, so both paths stay bit-identical to the unbounded implementation.
+The chunked encoder matches the single-pass output byte for byte across every
+recipe, strided inputs and chunk boundaries; the tiled wide fallbacks match the
+pre-change implementation bitwise and an independent dense oracle within the
+`2e-3` inference limit.
+
+Measured on an idle RTX 4090 (SM89, torch 2.15.0+cu132, Triton 3.9.0) with
+`torch.cuda.max_memory_allocated` deltas and the alternating
+`scripts/bench_ab.py` protocol (A/A noise floor 3.0%):
+
+| Workload | Before peak | After peak | Before median | After median | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `nvfp4_input`, 4096 x 4096 BF16 | 693.0 MiB | 184.5 MiB | 20.44 ms | 11.59 ms | 1.76x faster |
+| `NVFP4Linear._wide_forward`, 2048 x 4096 to 14336 BF16 | 368.0 MiB | 224.0 MiB | 9.80 ms | 8.33 ms | 1.18x faster |
+| `TorchFP4Linear._wide_forward`, 2048 x 4096 to 14336 BF16 | 576.0 MiB | 232.0 MiB | 12.31 ms | 8.92 ms | 1.38x faster |
+
+The benchmark is reproducible with
+`python -m scripts.bench_fp4_nvfp4_scratch`. The compiled Triton fused
+`nvfp4_w4a16_linear` path is unchanged and still decodes weights inside the K
+loop; it never materializes a dense weight.
+[Tests](../tests/kernels/test_fp4_nvfp4_scratch_memory.py)
+
 ## TritonV2 and AWQ transient buffers
 
 Two Triton-backed linear paths kept an extra full-sized tensor alive while
@@ -1038,3 +1113,6 @@ dense Torch oracle also agrees within the `2e-3` inference tolerance.
 - FP8 checkpoint-load peak (item 3 of #4387) is not addressed by this change.
 - FP8 W8A8 activation quantization keeps at most one bounded FP32 row chunk in
   eager execution; no per-call scratch survives the forward.
+- FP4/NVFP4 activation encoding and wide fallbacks keep bounded row chunks or
+  output-channel tiles; no temporary dense weight or packed activation scratch
+  survives the call.
