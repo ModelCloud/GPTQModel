@@ -139,9 +139,10 @@ flowchart LR
   branch with a declared residual. Up/down needs a gated MLP and a declared
   residual. Each coordinate must be present in the selected GPTQ module
   plan, including when multiple coordinates share one fused tensor.
-- End-to-end pair fixtures cover Llama, Mistral, Qwen3, Qwen3-Next, Phi-3,
-  StableLM, Cohere and Cohere2, Gemma 2, and OLMo 2. The native declarations
-  also cover compatible inherited forwards and additional shared layouts.
+- End-to-end pair fixtures cover Llama, Mistral, Qwen2, Qwen3, Qwen3-Next,
+  Phi-3, StableLM, Cohere and Cohere2, Gemma and Gemma 2, Granite, OLMo,
+  OLMo 2, OLMo 3, and SmolLM3. The native declarations also cover compatible
+  inherited forwards.
 - Supported layouts include full and sliding attention, split and fused
   QKV, partial and interleaved RoPE, and gated query projections. Pair
   optimization can apply a declared output normalization in V/O or up/down,
@@ -263,9 +264,11 @@ Held-out metrics reflect how those layer updates affect the language model.
 
 MDBF at a 1.5 BPW projection budget and four outer ADMM updates measured
 14.5665 KLD and zero top-1 agreement on this holdout. Initialization alone
-produced the same scores. This weight-only recipe passes the packed
-reconstruction checks and performed poorly in the pretrained quality check.
-Rate–quality comparisons require matched physical bits per weight.
+and the default 16 updates produced the same scores. Setting
+`--mdbf-admm-reg 1.0` with 16 updates reduced KLD to 12.9224 and top-1
+agreement remained zero. The packed reconstruction checks passed. These
+pretrained results indicate poor quality at this budget. Rate–quality
+comparisons require matched physical bits per weight.
 
 ## ARC
 

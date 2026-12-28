@@ -194,7 +194,13 @@ _ALL_LPCD_PAIRS = ("qk", "vo", "ud")
 
 @pytest.mark.parametrize(("family", "modes", "fields"), [
     ("llama", ("qk",), {}), ("llama", ("vo",), {}), ("llama", ("ud",), {}),
+    ("qwen2", _ALL_LPCD_PAIRS, {}),
     ("qwen3", _ALL_LPCD_PAIRS, {}),
+    ("gemma", _ALL_LPCD_PAIRS, {}),
+    ("granite", _ALL_LPCD_PAIRS, {"residual_multiplier": 0.65}),
+    ("olmo", _ALL_LPCD_PAIRS, {"clip_qkv": 0.35}),
+    ("olmo3", _ALL_LPCD_PAIRS, {}),
+    ("smollm3", _ALL_LPCD_PAIRS, {"no_rope_layers": [1, 0]}),
     ("mistral", _ALL_LPCD_PAIRS, {"sliding_window": 8}),
     ("phi3", _ALL_LPCD_PAIRS, {"sliding_window": 16}),
     ("stablelm", _ALL_LPCD_PAIRS, {"qk_layernorm": True, "use_parallel_residual": True}),

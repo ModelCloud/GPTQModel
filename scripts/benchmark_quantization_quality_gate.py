@@ -103,7 +103,7 @@ def _token_ids(tokenizer, text: str, limit: int) -> torch.Tensor:
     ).input_ids[0]
 
 
-def _build_config(name: str, device: str, *, mdbf_target_bits=1.5, mdbf_admm_steps=16):
+def _build_config(name: str, device: str, *, mdbf_target_bits=1.5, mdbf_admm_steps=16, mdbf_admm_reg=0.03):
     common = {
         "bits": 4,
         "group_size": 128,
@@ -132,7 +132,7 @@ def _build_config(name: str, device: str, *, mdbf_target_bits=1.5, mdbf_admm_ste
         return GPTQConfig(**common, lpcd=lpcd), BACKEND.GPTQ_TORCH
     if name == "mdbf":
         return MDBFConfig(
-            target_bits=mdbf_target_bits, admm_steps=mdbf_admm_steps,
+            target_bits=mdbf_target_bits, admm_steps=mdbf_admm_steps, admm_reg=mdbf_admm_reg,
             device=device, offload_to_disk=False,
         ), BACKEND.MDBF_TORCH
     if name == "awq4":
@@ -221,6 +221,7 @@ def _first_divergence(reference: Sequence[int], candidate: Sequence[int]) -> Opt
 def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[str, Any]:
     qcfg, backend = _build_config(
         name, args.device, mdbf_target_bits=args.mdbf_target_bits, mdbf_admm_steps=args.mdbf_admm_steps,
+        mdbf_admm_reg=args.mdbf_admm_reg,
     )
     torch.cuda.empty_cache()
     started = time.perf_counter()
@@ -300,6 +301,7 @@ def main() -> None:
     )
     parser.add_argument("--mdbf-target-bits", type=float, default=1.5)
     parser.add_argument("--mdbf-admm-steps", type=int, default=16)
+    parser.add_argument("--mdbf-admm-reg", type=float, default=0.03)
     parser.add_argument("--calibration-text", type=Path, help="local calibration text instead of WikiText-2 train")
     parser.add_argument("--eval-text", type=Path, help="separate local evaluation text instead of WikiText-2 test")
     parser.add_argument("--calibration-tokens", type=int, default=2048)
