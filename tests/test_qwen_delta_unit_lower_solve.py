@@ -321,15 +321,16 @@ def test_cuda_solver_rejects_ineligible_operands():
     for chunk in (8, 48, 128):
         system = _gdn_system((2,), chunk, "cuda")
         rhs = torch.randn(2, chunk, 40, device="cuda")
-        expected = torch.linalg.solve_triangular(system, rhs, upper=False, unitriangular=True)
         actual = unit_lower_solve(system.clone(), rhs.clone())
         assert not _native_ran(actual)
         if chunk in (8, 48):
             # No accelerator kernel serves these sizes, so "auto" is the Torch solve.
+            expected = torch.linalg.solve_triangular(system, rhs, upper=False, unitriangular=True)
             torch.testing.assert_close(actual, expected, rtol=0, atol=0)
         else:
-            # Chunk 128 is a power of two, so Triton serves it.
-            torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-7)
+            # Triton and Torch round differently in FP32. Compare to the FP64 solution.
+            expected = torch.linalg.solve_triangular(system.double(), rhs.double(), upper=False, unitriangular=True)
+            torch.testing.assert_close(actual, expected.float(), rtol=1e-6, atol=1e-7)
         with pytest.raises(RuntimeError, match="solver='cuda'"):
             unit_lower_solve(system.clone(), rhs.clone(), solver="cuda")
 
