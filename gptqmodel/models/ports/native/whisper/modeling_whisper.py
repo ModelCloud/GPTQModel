@@ -31,6 +31,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
+from ...runtime.loss import seq2seq_logits_and_loss
 from ..auto import NativeModelBase
 from ..bart.modeling_bart import _eager_attention, shift_tokens_right
 from .configuration_whisper import WhisperConfig
@@ -344,7 +345,7 @@ class WhisperForConditionalGeneration(_WhisperLM, WhisperGenerationMixin):
     @can_return_tuple
     def forward(self, input_features=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
                 encoder_outputs=None, cache=None, decoder_inputs_embeds=None, decoder_position_ids=None, labels=None,
-                use_cache=None, *, input_ids=None, **kwargs):
+                use_cache=None, *, input_ids=None, logits_to_keep=0, **kwargs):
         if decoder_input_ids is None and decoder_inputs_embeds is None:
             decoder_input_ids = input_ids
         if labels is not None:
@@ -354,8 +355,7 @@ class WhisperForConditionalGeneration(_WhisperLM, WhisperGenerationMixin):
                 decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
         output = self.model(input_features, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs, cache,
                             decoder_inputs_embeds, decoder_position_ids, use_cache, **kwargs)
-        logits = self.proj_out(output.last_hidden_state)
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.proj_out, output.last_hidden_state, labels, logits_to_keep)
         fields = {k: v for k, v in output.items() if k != "last_hidden_state"}
         return Seq2SeqLMOutput(loss=loss, logits=logits, **fields)
 
@@ -379,12 +379,11 @@ class WhisperForCausalLM(_WhisperLM, GenerationMixin):
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, encoder_outputs=None, cache=None, inputs_embeds=None,
-                labels=None, use_cache=None, **kwargs):
+                labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         audio = encoder_outputs[0] if encoder_outputs is not None else None
         output = self.model.decoder(input_ids, attention_mask=attention_mask, encoder_hidden_states=audio, cache=cache,
                                     inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
-        logits = self.proj_out(output.last_hidden_state)
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.proj_out, output.last_hidden_state, labels, logits_to_keep)
         fields = {k: v for k, v in output.items() if k != "last_hidden_state"}
         return CausalLMOutputWithCrossAttentions(loss=loss, logits=logits, **fields)
 
