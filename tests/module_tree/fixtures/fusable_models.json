@@ -108,6 +108,10 @@
       "definition": "Kosmos25QModel",
       "reason": "Kosmos-2.5 keeps split decoder projections around its normalized expanded activations."
     },
+    "florence2": {
+      "definition": "Florence2QModel",
+      "reason": "Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified."
+    },
     "blip-2": {
       "definition": "Blip2QModel",
       "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."

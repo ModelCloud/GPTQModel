@@ -207,6 +207,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.flex_olmo.FlexOlmoConfig": [
         "flex_olmo"
     ],
+    "gptqmodel.models.ports.florence2.configuration.Florence2Config": [
+        "florence2"
+    ],
     "gptqmodel.models.ports.fuyu.FuyuConfig": [
         "fuyu"
     ],

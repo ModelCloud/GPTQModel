@@ -26,6 +26,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
 | [BLIP image captioning](#blip-image-captioning) | `blip` |
 | [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
+| [Florence-2](#florence-2) | `florence2` |
 | [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
 | BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
 | [InstructBLIP FLAN-T5 XL](#instructblip-flan-t5-xl) | `instructblip` |
@@ -609,6 +610,33 @@ flowchart LR
     M --> H["Text decoder and cache"]
     H --> O["Kosmos2Processor post_process_generation"]
 ```
+
+### Florence-2
+
+Load the Florence Community Base or Base FT safetensors checkpoint. The
+processor assembles image slots and task prompts and uses Tokenicer for
+encoding and decoding. GPTQ and plain AWQ quantize ten BART decoder
+projections per layer. The image tower and BART encoder retain floating-point
+weights. The original Microsoft release uses a separate DaViT tensor layout.
+[Base](https://huggingface.co/florence-community/Florence-2-base) · [Base FT](https://huggingface.co/florence-community/Florence-2-base-ft)
+
+```python
+from gptqmodel import GPTQModel
+from PIL import Image
+
+model = GPTQModel.load("florence-community/Florence-2-base-ft", device="cuda:0")
+image = Image.open("photo.png").convert("RGB")
+task = "<OD>"
+batch = model.processor(images=image, text=task).to("cuda:0")
+ids = model.generate(**batch, max_new_tokens=64)
+text = model.processor.decode(ids[0], skip_special_tokens=False)
+print(model.processor.post_process_generation(text=text, task=task, image_size=image.size))
+```
+
+For quantization, pass processor-prepared rows with `decoder_input_ids`
+or `labels` containing target token IDs. Decode caption and OCR output as
+text. Object detection returns image coordinates using the original image
+dimensions.
 
 ### Kosmos-2.5 OCR and Markdown
 

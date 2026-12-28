@@ -378,6 +378,7 @@ from .definitions.git import GitQModel  # noqa: E402
 from .definitions.blip import BlipQModel  # noqa: E402
 from .definitions.kosmos2 import Kosmos2QModel  # noqa: E402
 from .definitions.kosmos25 import Kosmos25QModel  # noqa: E402
+from .definitions.florence2 import Florence2QModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
 from .definitions.instructblip import InstructBlipQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
@@ -503,6 +504,7 @@ MODEL_MAP = {
     "blip": BlipQModel,
     "kosmos-2": Kosmos2QModel,
     "kosmos-2.5": Kosmos25QModel,
+    "florence2": Florence2QModel,
     "blip-2": Blip2QModel,
     "instructblip": InstructBlipQModel,
     "got_ocr2": GotOcr2QModel,
