@@ -207,7 +207,7 @@ _KL_FP32_TILE_BYTES = 32 * 1024 * 1024
 def _kl_tile_rows(vocab: int) -> int:
     """Rows per KL tile, bounded by the FP32 temporaries it creates."""
 
-    return max(1, _KL_FP32_TILE_BYTES // (8 * vocab * 4))
+    return max(1, _KL_FP32_TILE_BYTES // (8 * max(1, vocab) * 4))
 
 
 def _kl_tile_per_position(
@@ -240,6 +240,9 @@ def _kl_tile_per_position(
     return terms.sum(dim=-1)
 
 
+# Both callers return Python scalars. Keep autograd from retaining earlier
+# tiles when logits come from a forward with gradients enabled.
+@torch.no_grad()
 def _kl_per_position(
     reference_logits: torch.Tensor,
     candidate_logits: torch.Tensor,
