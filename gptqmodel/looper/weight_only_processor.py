@@ -10,6 +10,9 @@ import time
 from typing import Optional
 
 import torch
+from torch import nn
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.loop_processor import (
     CheckpointSupport,
@@ -45,6 +48,7 @@ from ..quantization.config import (
     resolve_quant_format,
     resolved_module_config_for_clone,
 )
+from ..quantization.mdbf import MDBFBudgetError, mdbf_rank
 from ..quantization.rtn import RTN
 from ..quantization.sinq import SINQ
 from ..utils.backend import BACKEND
@@ -53,6 +57,7 @@ from ..utils.logger import log_time_block, setup_logger
 from ..utils.looper_helpers import normalize_device_like
 from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
+from .module_coverage import record_runtime_dynamic_exclusion
 
 
 log = setup_logger()
@@ -121,9 +126,28 @@ class WeightOnlyProcessor(LoopProcessor):
         self.sinq_awq_scales = sinq_awq_scales or {}
 
     def is_skipped(self, module: NamedModule) -> bool:
-        """Report whether dynamic configuration excludes this module."""
+        """Skip explicit exclusions and projections outside MDBF's contract."""
+        if self.qcfg.dynamic_get(layer_name=module.full_name) is False:
+            return True
+        if not isinstance(self.qcfg, MDBFConfig):
+            return False
 
-        return self.qcfg.dynamic_get(layer_name=module.full_name) is False
+        if isinstance(module.module, (nn.Linear, Conv1D)):
+            try:
+                mdbf_rank(
+                    module.state["out_features"], module.state["in_features"],
+                    self.qcfg.target_bits, self.qcfg.envelope_rank, self.qcfg.paths,
+                )
+            except MDBFBudgetError as error:
+                reason = str(error)
+            else:
+                return False
+        else:
+            reason = f"{type(module.module).__name__} is outside the affine projection format."
+
+        record_runtime_dynamic_exclusion(self.qcfg, module.full_name, exact=True)
+        log.info("MDBF retains %s at its source dtype. %s", module.full_name, reason)
+        return True
 
     @staticmethod
     def _uses_direct_pack(
@@ -568,6 +592,8 @@ class WeightOnlyProcessor(LoopProcessor):
             return "weight_only_cptc"
         if self.qcfg.method == METHOD.FTQ:
             return "weight_only_ftq"
+        if self.qcfg.method == METHOD.MDBF:
+            return "weight_only_mdbf"
         if self.qcfg.method == METHOD.SINQ:
             return "weight_only_sinq"
         return "weight_only_rtn"

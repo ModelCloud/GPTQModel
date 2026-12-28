@@ -2,10 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import torch
-from ..runtime import DynamicCache
-from ..runtime import create_causal_mask, create_sliding_window_causal_mask
 
-from ..runtime import BaseModelOutputWithPast, capture_outputs, deprecate_kwarg, merge_with_config_defaults
+from ..residual_paths import lpcd_residual_paths, postnorm_residual_paths, sequential_residual_paths
+from ..runtime import (
+    BaseModelOutputWithPast,
+    DynamicCache,
+    capture_outputs,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
+    deprecate_kwarg,
+    merge_with_config_defaults,
+)
 
 
 class _DenseDecoderForward:
@@ -71,6 +78,7 @@ class LayerTypeMaskDecoderForward:
 
 
 class PreNormDecoderForward:
+    @lpcd_residual_paths(sequential_residual_paths)
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
                 use_cache=False, position_embeddings=None, **kwargs):
         update, _ = self.self_attn(
@@ -86,6 +94,7 @@ class CacheAliasPreNormForward(PreNormDecoderForward):
 
 
 class PostNormDecoderForward:
+    @lpcd_residual_paths(postnorm_residual_paths)
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         update, _ = self.self_attn(hidden_states, position_embeddings=position_embeddings,

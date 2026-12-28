@@ -16,18 +16,24 @@ from ..looper.loop_processor import (
 )
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
+from ..models.moe_lifecycle import is_all_token_expert_replay
 from ..quantization.config import (
     CalibrationConfig,
+    QEPConfig,
     QuantizeConfig,
-    lpcd_residual_target,
     native_correction_config_for_module,
     native_correction_requested,
-    propagation_config_for_module,
 )
 from ..utils.attn_mask import align_single_head_capture
 from ..utils.logger import setup_logger
 from ..utils.torch import CPU, DEVICE_1
-from .residual_capture import NATIVE_RESIDUAL_STATE_KEY, ResidualCapture
+from .lpcd_pairs import PAIR_CAPTURE_STATE_KEY, PairCapture, available_pairs
+from .residual_capture import (
+    NATIVE_RESIDUAL_STATE_KEY,
+    RESIDUAL_PATH_STATE_KEY,
+    ResidualCapture,
+    resolve_residual_path,
+)
 
 
 log = setup_logger()
@@ -71,9 +77,12 @@ class NativeProcessor(LoopProcessor):
 
         self.native_inp_caches = {}
         self._native_devices = {}
+        self._routed_qep_targets = set()
         self._residual_capture = ResidualCapture()
         self._residual_targets = {}
         self._residual_inputs = {}
+        self._residual_module_count = 0
+        self._pair_capture = None
         # GPTAQ and FOEM (alpha > 0) consume one native entry per *sample*:
         # GPTQProcessor preserves the batch keep-mask and calls `add_batch`
         # once per sample, while this processor captures one entry per
@@ -221,12 +230,23 @@ class NativeProcessor(LoopProcessor):
         empty list keeps ``module.state`` shape-compatible for the consumers.
         """
 
-        self.native_inp_caches[module.name] = (
-            None if module.state.get("is_routed_expert", False) else []
+        lpcd = getattr(self.qcfg, "lpcd", None)
+        path = None
+        if lpcd is not None and lpcd.enable_residual and lpcd.perccorr > 0:
+            path = resolve_residual_path(module)
+        consumer, device = native_correction_config_for_module(
+            self.qcfg, module.full_name, residual_path=path,
         )
-        consumer, device = native_correction_config_for_module(self.qcfg, module.full_name)
-        if consumer is None:
-            self.native_inp_caches[module.name] = None
+        routed = module.state.get("is_routed_expert", False)
+        paired_expert = routed and isinstance(consumer, QEPConfig) and self.qcfg.moe_routing_bypass()
+        if paired_expert:
+            self._routed_qep_targets.add(module.name)
+        else:
+            self._routed_qep_targets.discard(module.name)
+        self.native_inp_caches[module.name] = [] if consumer is not None and (not routed or paired_expert) else None
+        if path is not None and not routed and consumer is not None:
+            module.state[RESIDUAL_PATH_STATE_KEY] = path
+
         # Module short names repeat across layers; discard an earlier rule's device.
         if device is None:
             self._native_devices.pop(module.name, None)
@@ -235,12 +255,17 @@ class NativeProcessor(LoopProcessor):
 
     def install_residual_capture_hooks(self, layer_module, subset, handles):
         self._residual_targets = {
-            name: lpcd_residual_target(named.full_name)
-            for name, named in subset.items()
-            if not self.qcfg.resolve_module_config(named.full_name).excluded
-            and propagation_config_for_module(self.qcfg, named.full_name)[1] is not None
+            name: named.state[RESIDUAL_PATH_STATE_KEY] for name, named in subset.items()
+            if RESIDUAL_PATH_STATE_KEY in named.state
         }
         self._residual_capture.install(layer_module, handles, self._residual_targets.values())
+        self._pair_capture = None
+        lpcd = getattr(self.qcfg, "lpcd", None)
+        if lpcd is not None and lpcd.pair_modes:
+            modes = available_pairs(layer_module, subset, lpcd)
+            if modes:
+                self._pair_capture = PairCapture(lpcd, modes, teacher=True)
+                self._pair_capture.install(self, layer_module, handles)
 
     def is_skipped(self, module: NamedModule) -> bool:
         """Keep dense replay enabled even when this module does not store inputs."""
@@ -256,6 +281,8 @@ class NativeProcessor(LoopProcessor):
 
             if self.native_inp_caches.get(name) is None:
                 # No native-input consumer, or routed expert with different token routing.
+                return
+            if name in self._routed_qep_targets and not is_all_token_expert_replay():
                 return
 
             # gptq is mutable.
@@ -321,14 +348,23 @@ class NativeProcessor(LoopProcessor):
         self._release_native_share_cache()
         module.state[NATIVE_INPUTS_STATE_KEY] = self.native_inp_caches.pop(module.name) or []
         if module.name in self._residual_targets:
-            module.state[NATIVE_RESIDUAL_STATE_KEY] = self._residual_inputs.pop(module.name, [])
-
+            captures = self._residual_inputs.pop(module.name, [])
+            module.state[NATIVE_RESIDUAL_STATE_KEY] = captures
+            if captures:
+                with self._native_share_lock:
+                    self._residual_module_count += 1
+        if self._pair_capture is not None and any(
+            module.name in self._pair_capture.projection_names(mode) for mode in self._pair_capture.modes
+        ):
+            module.state[PAIR_CAPTURE_STATE_KEY] = self._pair_capture
 
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         """Clears cached native inputs after module finalization."""
 
         module.state.pop(NATIVE_INPUTS_STATE_KEY, None)
         module.state.pop(NATIVE_RESIDUAL_STATE_KEY, None)
+        module.state.pop(RESIDUAL_PATH_STATE_KEY, None)
+        module.state.pop(PAIR_CAPTURE_STATE_KEY, None)
 
     def finalize(self, model: BaseQModel, **kwargs):
         """Releases processor-level caches once the full loop has completed.
@@ -347,8 +383,16 @@ class NativeProcessor(LoopProcessor):
         # before the first layer), so do not require the cache to exist.
         self.native_inp_caches = {}
         self._native_devices = {}
+        self._routed_qep_targets.clear()
         self._residual_inputs.clear()
         self._residual_targets.clear()
+        self._pair_capture = None
+        lpcd = getattr(self.qcfg, "lpcd", None)
+        if lpcd is not None and lpcd.enable_residual and lpcd.perccorr > 0:
+            if self._residual_module_count:
+                log.info("LPCD captured residuals for %d projections.", self._residual_module_count)
+            else:
+                log.warn("LPCD found no active affine residual paths; using the base quantization recipe.")
         super().finalize(model=model, **kwargs)
 
     calibration_dataset_owner = "NativeProcessor"

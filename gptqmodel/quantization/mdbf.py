@@ -21,6 +21,10 @@ def mdbf_shapes(rows, columns, rank, envelopes, paths):
     }
 
 
+class MDBFBudgetError(ValueError):
+    """The requested MDBF representation cannot fit a projection."""
+
+
 def mdbf_rank(rows, columns, target_bits, envelopes, paths):
     """Largest inner rank whose physically stored payload fits the BPW budget."""
     numerator, denominator = target_bits.as_integer_ratio()
@@ -35,7 +39,7 @@ def mdbf_rank(rows, columns, target_bits, envelopes, paths):
         if used <= budget:
             return rank
         rank -= 1
-    raise ValueError(
+    raise MDBFBudgetError(
         f"MDBF cannot fit {envelopes} envelopes and {paths} paths for "
         f"a {rows}x{columns} projection at {target_bits} bits per weight."
     )

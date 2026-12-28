@@ -50,7 +50,7 @@ class NativeHessianGPTQ(GPTQ):
 
     def __init__(
         self, module: NamedModule, qcfg: Optional[QuantizeConfig] = None,
-        region_timer=None, *, use_native_delta: bool,
+        region_timer=None, *, use_native_delta: bool, paired_expert: bool = False,
     ):
         from ..looper.native_processor import NATIVE_INPUTS_STATE_KEY  # avoid import loop
 
@@ -72,8 +72,8 @@ class NativeHessianGPTQ(GPTQ):
         # than they did on the full-precision pass, so `native_inps` cannot be
         # paired by call order. Fall back to dXXT = 0 (plain GPTQ) for them;
         # the structural mark comes from the model's module plan.
-        self._use_native_delta = use_native_delta and not bool(
-            module.state.get("is_routed_expert", False)
+        self._use_native_delta = use_native_delta and (
+            paired_expert or not module.state.get("is_routed_expert", False)
         )
         if self._use_native_delta:
             self.native_inps = module.state.pop(NATIVE_INPUTS_STATE_KEY)

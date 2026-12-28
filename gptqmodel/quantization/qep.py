@@ -5,6 +5,7 @@
 
 import torch
 
+from ..models.moe_lifecycle import is_all_token_expert_replay
 from ..utils.fallback import should_use_fallback
 from ..utils.p2p import safe_move_to
 from .gptaq import NativeHessianGPTQ
@@ -39,18 +40,22 @@ def corrected_weight(weight, gram, input_delta, residual_delta, *, alpha, beta, 
 class QEP(NativeHessianGPTQ):
     """Correct the layer target, then delegate projection and packing to GPTQ."""
 
-    def __init__(self, module, qcfg, region_timer=None, *, qep, lpcd):
+    def __init__(self, module, qcfg, region_timer=None, *, qep, lpcd, residual_path=None, paired_expert=False):
         from ..looper.residual_capture import NATIVE_RESIDUAL_STATE_KEY
 
-        super().__init__(module, qcfg, region_timer, use_native_delta=True)
+        super().__init__(module, qcfg, region_timer, use_native_delta=True, paired_expert=paired_expert)
+        self._paired_expert = paired_expert
         self.qep = qep
         self.lpcd = lpcd
+        self.residual_path = residual_path
         self._residual_products = {}
         self.native_residual = (
             _NativeInputQueue(module.state.pop(NATIVE_RESIDUAL_STATE_KEY)) if lpcd is not None else None
         )
 
     def add_batch(self, inp, out, batch_index=None, row_weights=None):
+        if self._paired_expert and not is_all_token_expert_replay():
+            raise RuntimeError(f"QEP expert {self.name!r} requires matched all-token replay.")
         if self.native_residual is None:
             with native_correction_precision(inp.device):
                 return super().add_batch(inp, out, batch_index=batch_index, row_weights=row_weights)
@@ -61,7 +66,10 @@ class QEP(NativeHessianGPTQ):
             native = self.native_residual.take(batch_index, self.name)
             replay = out.reshape(-1, out.shape[-1]).float()
             native = safe_move_to(native, replay.device, dtype=torch.float32).reshape_as(replay)
-            self.process_batch(inp, batch_index=batch_index, residual_delta=native - replay)
+            self.process_batch(
+                inp, batch_index=batch_index,
+                residual_delta=(native - replay) / self.residual_path.multiplier,
+            )
 
     def _accumulate_residual(self, inp, residual_delta):
         # Normalized alongside H and C after the last replay batch.

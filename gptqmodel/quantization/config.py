@@ -2875,33 +2875,51 @@ class QEPConfig:
 
 @dataclass
 class LPCDConfig:
-    """Closed-form refinement of attention and MLP residual projections."""
+    """Residual and alternating submodule refinements over a GPTQ grid."""
 
     perccorr: float = 0.5
     percdamp: float = 0.01
     device: Union[str, torch.device] = "cpu"
+    enable_residual: bool = True
+    enable_qk: bool = False
+    enable_vo: bool = False
+    enable_ud: bool = False
+    alt_steps: int = 1
+    gd_steps: int = 12
+    gd_base_lr: float = 0.15
+    gd_batches: int = 4
+    gd_tokens: int = 128
 
     def __post_init__(self):
         _validate_propagation_options(self)
+        for name in ("enable_residual", "enable_qk", "enable_vo", "enable_ud"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"LPCDConfig: {name} must be a boolean.")
+        for name in ("alt_steps", "gd_steps", "gd_batches", "gd_tokens"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"LPCDConfig: {name} must be a positive integer.")
+        self.gd_base_lr = _validate_finite_float("LPCDConfig", "gd_base_lr", self.gd_base_lr, minimum=0.0)
+        if self.gd_base_lr == 0:
+            raise ValueError("LPCDConfig: gd_base_lr must be positive.")
+
+    @property
+    def pair_modes(self) -> tuple[str, ...]:
+        return tuple(
+            name for name in ("qk", "vo", "ud")
+            if self.perccorr > 0 and getattr(self, f"enable_{name}")
+        )
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"perccorr": self.perccorr, "percdamp": self.percdamp, "device": str(self.device)}
+        return {**asdict(self), "device": str(self.device)}
 
 
-# Canonical module paths of the supported native Llama residual endpoints.
-LPCD_RESIDUAL_TARGETS = {"self_attn.out": None, "mlp.down": "post_attention_layernorm"}
-
-
-def lpcd_residual_target(name: str) -> Optional[str]:
-    return next((target for target in LPCD_RESIDUAL_TARGETS if name.endswith("." + target)), None)
-
-
-def propagation_config_for_module(config, module_name: str):
+def propagation_config_for_module(config, module_name: str, *, residual_path=None):
     qep = getattr(config, "qep", None)
     lpcd = getattr(config, "lpcd", None)
     if qep is not None and not qep.applies_to(module_name):
         qep = None
-    if lpcd is not None and (lpcd.perccorr == 0 or lpcd_residual_target(module_name) is None):
+    if lpcd is not None and (not lpcd.enable_residual or lpcd.perccorr == 0 or residual_path is None):
         lpcd = None
     return qep, lpcd
 
@@ -5075,10 +5093,10 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
     model, so one such rule is enough to require it (#5762).
     """
 
-    if any(
-        option is not None and option.perccorr > 0
-        for option in (getattr(config, "qep", None), getattr(config, "lpcd", None))
-    ):
+    qep, lpcd = getattr(config, "qep", None), getattr(config, "lpcd", None)
+    if qep is not None and qep.perccorr > 0:
+        return True
+    if lpcd is not None and lpcd.perccorr > 0 and (lpcd.enable_residual or lpcd.pair_modes):
         return True
 
     gptaq = getattr(config, "gptaq", None)
@@ -5111,7 +5129,7 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
 
 
 def native_correction_config_for_module(
-    config: "BaseQuantizeConfig", module_name: str
+    config: "BaseQuantizeConfig", module_name: str, *, residual_path=None
 ) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig, QEPConfig, LPCDConfig]], Optional[Union[str, torch.device]]]:
     """Return the native-input consumer and its staging device override.
 
@@ -5137,7 +5155,7 @@ def native_correction_config_for_module(
             device = override.device if isinstance(override, cls) and override.device != cls.device else None
         return value, inherited_device if device is None else device
 
-    qep, lpcd = propagation_config_for_module(config, module_name)
+    qep, lpcd = propagation_config_for_module(config, module_name, residual_path=residual_path)
     propagation = lpcd or qep
     if propagation is not None:
         return propagation, propagation.device
@@ -9012,6 +9030,8 @@ class GPTQConfig(PreProcessorConfig):
             raise ValueError("QEP/LPCD cannot be combined with GSQ.")
         if self.lpcd is not None and self.jointq is not None:
             raise ValueError("LPCD requires the GPTQ projector.")
+        if self.lpcd is not None and self.lpcd.pair_modes and self.adapter is not None:
+            raise ValueError("Alternating LPCD requires GPTQ calibration without EoRA.")
 
     def validate_g2ptq(self) -> None:
         if self.g2ptq is not None and self.jointq is not None:

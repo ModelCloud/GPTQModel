@@ -5,6 +5,8 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel, JointQConfig, LPCDConfig, QEPConfig
+from gptqmodel.measure import kl_divergence
+from gptqmodel.models.ports.native.auto import CONFIG_MAPPING, MODEL_FOR_CAUSAL_LM_MAPPING
 from gptqmodel.quantization import QuantizeConfig
 from gptqmodel.quantization.qep import corrected_weight
 from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -42,41 +44,91 @@ def test_propagation_config_round_trip():
         GPTQConfig(lpcd=LPCDConfig(), jointq=JointQConfig())
 
 
-@pytest.mark.parametrize(("mode", "family"), [
-    ("qep", "llama"), ("qep_jointq", "llama"), ("lpcd", "llama"), ("qep_lpcd", "llama"),
-    ("lpcd", "qwen3"),
-])
-def test_propagation_quantize_save_reload(tmp_path, mode, family):
-    if family == "llama":
-        from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig as Config
-        from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM as Model
-    else:
-        from gptqmodel.models.ports.native.qwen3.configuration_qwen3 import Qwen3Config as Config
-        from gptqmodel.models.ports.native.qwen3.modeling_qwen3 import Qwen3ForCausalLM as Model
+def _held_out_logits(model):
+    generator = torch.Generator().manual_seed(192)
+    ids = torch.randint(4, 128, (3, 29), generator=generator)
+    with torch.inference_mode():
+        return model(ids, use_cache=False).logits
 
+
+def _assert_kl(reference, candidate, maximum):
+    reference_logprob = reference.double().log_softmax(-1)
+    candidate_logprob = candidate.double().log_softmax(-1)
+    expected = (reference_logprob.exp() * (reference_logprob - candidate_logprob)).sum(-1).mean()
+    observed = kl_divergence(reference, candidate)
+    assert observed == pytest.approx(float(expected), abs=1e-7)
+    assert 0 < observed < maximum
+    return observed
+
+
+@pytest.mark.parametrize(("mode", "family", "fields"), [
+    ("qep", "llama", {}), ("qep_jointq", "llama", {}), ("lpcd", "llama", {}), ("qep_lpcd", "llama", {}),
+    ("lpcd", "qwen3", {}), ("lpcd", "qwen2", {}), ("lpcd", "mistral", {}),
+    ("lpcd", "granite", {"residual_multiplier": 0.65}),
+    ("lpcd", "cohere2", {"sliding_window": 32}),
+    ("lpcd", "gemma", {}),
+    ("lpcd_hybrid", "qwen3_next", {
+        "linear_num_key_heads": 2, "linear_num_value_heads": 2,
+        "linear_key_head_dim": 8, "linear_value_head_dim": 8, "linear_conv_kernel_dim": 4,
+        "layer_types": ["linear_attention", "full_attention"], "num_experts": 2,
+        "num_experts_per_tok": 2, "moe_intermediate_size": 64, "shared_expert_intermediate_size": 64,
+        "mlp_only_layers": [0],
+    }),
+    ("lpcd_no_paths", "gemma2", {}),
+    ("qep_lpcd_pairs", "llama", {}),
+    ("qep_lpcd_moe", "qwen3_moe", {
+        "num_experts": 3, "num_experts_per_tok": 2, "moe_intermediate_size": 64, "mlp_only_layers": [0],
+    }),
+])
+def test_propagation_quantize_save_reload(tmp_path, mode, family, fields, record_property, monkeypatch):
+    from gptqmodel.quantization.config import ExpertsRoutingBypass, MoEConfig
+    from gptqmodel.quantization.qep import QEP
+
+    config_cls = CONFIG_MAPPING[family]
+    model_cls = MODEL_FOR_CAUSAL_LM_MAPPING[family]
     source = tmp_path / "tiny"
     torch.manual_seed(83)
-    Model(Config(
+    teacher = model_cls(config_cls(
         vocab_size=128, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
         num_attention_heads=4, num_key_value_heads=2, pad_token_id=0,
-        max_position_embeddings=256, head_dim=8,
-    )).to(torch.bfloat16).save(source)
+        max_position_embeddings=256, head_dim=8, **fields,
+    )).to(torch.bfloat16).eval()
+    teacher.save(source)
     build_wordlevel_tokenizer().save(source)
+    reference = _held_out_logits(teacher)
 
+    observed_tasks = {}
+    prepare = QEP._prepare_target
+
+    def track_correction(task):
+        if mode == "qep_lpcd_moe":
+            observed_tasks[task._named_module.full_name] = (
+                task._paired_expert, float(task.dXXT.abs().max())
+            )
+        prepare(task)
+
+    monkeypatch.setattr(QEP, "_prepare_target", track_correction)
     generator = torch.Generator().manual_seed(27)
     dataset = [
         {"input_ids": torch.randint(4, 128, (length,), generator=generator),
          "attention_mask": torch.ones(length, dtype=torch.long)}
         for length in (21, 24, 25, 28)
     ]
+    integrated_pairs = mode == "qep_lpcd_pairs"
     options = {
         "qep": QEPConfig() if "qep" in mode else None,
-        "lpcd": LPCDConfig() if "lpcd" in mode else None,
+        "lpcd": LPCDConfig(
+            enable_qk=integrated_pairs, enable_vo=integrated_pairs, enable_ud=integrated_pairs,
+        ) if "lpcd" in mode else None,
         "jointq": JointQConfig() if "jointq" in mode else None,
     }
 
     def quantize(**params):
-        config = GPTQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False, **params)
+        moe = MoEConfig(routing=ExpertsRoutingBypass(batch_size=2)) if mode == "qep_lpcd_moe" else None
+        config = GPTQConfig(
+            bits=4, group_size=32, device="cpu", offload_to_disk=integrated_pairs,
+            desc_act=integrated_pairs, moe=moe, **params,
+        )
         model = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=torch.bfloat16)
         model.quantize(CalibrationConfig(dataset=dataset, batch_size=2, min_length=1), backend=BACKEND.TORCH)
         return model
@@ -86,19 +138,153 @@ def test_propagation_quantize_save_reload(tmp_path, mode, family):
     baseline_states = baseline.model.state_dict()
     changed = {name for name, tensor in model.model.state_dict().items()
                if name.endswith(("qweight", "scales")) and not torch.equal(tensor, baseline_states[name])}
-    assert changed
+    if mode == "lpcd_no_paths":
+        assert not changed
+    else:
+        assert changed
     if mode == "lpcd":
         assert any(".self_attn.out." in name for name in changed)
         assert any(".mlp.down." in name for name in changed)
+    if mode == "lpcd_hybrid":
+        assert any(".linear_attn.out_proj." in name for name in changed)
+        assert any(".self_attn.out." in name for name in changed)
+    if mode == "qep_lpcd_moe":
+        assert any(paired and magnitude > 0 for paired, magnitude in observed_tasks.values())
+        assert any(".experts." in name for name in changed)
 
     output = tmp_path / "quantized"
     model.save(output)
     loaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtype=torch.bfloat16)
     assert loaded.quantize_config.qep == options["qep"]
     assert loaded.quantize_config.lpcd == options["lpcd"]
-    ids = dataset[0]["input_ids"].unsqueeze(0)
-    with torch.inference_mode():
-        torch.testing.assert_close(loaded.model(ids).logits, model.model(ids).logits, rtol=0, atol=0)
+    candidate = _held_out_logits(model.model)
+    restored = _held_out_logits(loaded.model)
+    torch.testing.assert_close(restored, candidate, rtol=0, atol=0)
+    baseline_logits = _held_out_logits(baseline.model)
+    baseline_kl = _assert_kl(reference, baseline_logits, 0.02)
+    candidate_kl = _assert_kl(reference, restored, min(0.02, 1.5 * baseline_kl + 1e-6))
+    if family == "llama" and mode == "qep":
+        assert candidate_kl < baseline_kl
+    record_property("baseline_gptq_kld", baseline_kl)
+    record_property("candidate_kld", candidate_kl)
+
+
+def test_lpcd_alternates_both_coordinates_on_the_grid():
+    from gptqmodel.quantization.lpcd import GPTQGrid, alternating_projection
+
+    grid = GPTQGrid(torch.ones(1, 1), torch.zeros(1, 1), 7)
+    weights = {"left": torch.ones(1, 1), "right": torch.ones(1, 1)}
+
+    def objective(current):
+        left, right = current["left"], current["right"]
+        return (0.1 * (left * right - 6).square() + (left - 3).square() + (right - 2).square()).mean()
+
+    accepted, initial, final = alternating_projection(
+        weights, dict.fromkeys(weights, grid), tuple(weights), [objective],
+        LPCDConfig(alt_steps=3, gd_steps=16, gd_base_lr=0.5),
+    )
+    assert accepted == set(weights)
+    assert final == 0 < initial
+    assert weights["left"].item() == 3
+    assert weights["right"].item() == 2
+
+
+_ALL_LPCD_PAIRS = ("qk", "vo", "ud")
+
+
+@pytest.mark.parametrize(("family", "modes", "fields"), [
+    ("llama", ("qk",), {}), ("llama", ("vo",), {}), ("llama", ("ud",), {}),
+    ("qwen3", _ALL_LPCD_PAIRS, {}),
+    ("mistral", _ALL_LPCD_PAIRS, {"sliding_window": 8}),
+    ("phi3", _ALL_LPCD_PAIRS, {"sliding_window": 16}),
+    ("stablelm", _ALL_LPCD_PAIRS, {"qk_layernorm": True, "use_parallel_residual": True}),
+    ("cohere", _ALL_LPCD_PAIRS, {"use_qk_norm": True}),
+    ("cohere2", _ALL_LPCD_PAIRS, {"sliding_window": 8, "layer_types": ["sliding_attention", "full_attention"]}),
+    ("gemma2", _ALL_LPCD_PAIRS, {}),
+    ("olmo2", _ALL_LPCD_PAIRS, {}),
+    ("qwen3_next", _ALL_LPCD_PAIRS, {
+        "linear_num_key_heads": 2, "linear_num_value_heads": 2, "linear_key_head_dim": 8,
+        "linear_value_head_dim": 8, "linear_conv_kernel_dim": 4, "layer_types": ["linear_attention", "full_attention"],
+        "num_experts": 2, "num_experts_per_tok": 2, "moe_intermediate_size": 64,
+        "shared_expert_intermediate_size": 64, "mlp_only_layers": [0, 1],
+    }),
+])
+def test_alternating_lpcd_quantize_save_reload(tmp_path, family, modes, fields, monkeypatch, record_property):
+    from gptqmodel.looper import lpcd_pairs
+
+    source = tmp_path / "source"
+    torch.manual_seed(83)
+    config = CONFIG_MAPPING[family](
+        vocab_size=128, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+        num_attention_heads=4, num_key_value_heads=2, pad_token_id=0,
+        max_position_embeddings=256, head_dim=8, **fields,
+    )
+    teacher = MODEL_FOR_CAUSAL_LM_MAPPING[family](config).to(torch.bfloat16).eval()
+    teacher.save(source)
+    build_wordlevel_tokenizer().save(source)
+    reference = _held_out_logits(teacher)
+
+    measured = {}
+    solve = lpcd_pairs.alternating_projection
+
+    def track(weights, grids, names, losses, recipe):
+        accepted, before, after = solve(weights, grids, names, losses, recipe)
+        assert after <= before
+        assert bool(accepted) == (after < before)
+        for name in accepted:
+            torch.testing.assert_close(weights[name], grids[name].project(weights[name]), rtol=0, atol=0)
+        measured.setdefault(names, set()).update(accepted)
+        return accepted, before, after
+
+    monkeypatch.setattr(lpcd_pairs, "alternating_projection", track)
+    generator = torch.Generator().manual_seed(27)
+    dataset = [
+        {"input_ids": torch.randint(4, 128, (length,), generator=generator),
+         "attention_mask": torch.ones(length, dtype=torch.long)}
+        for length in (15, 16, 19, 22)
+    ]
+
+    def quantize(lpcd=None):
+        quant = GPTQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False, lpcd=lpcd)
+        model = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+        model.quantize(CalibrationConfig(dataset=dataset, batch_size=2, min_length=1), backend=BACKEND.TORCH)
+        return model
+
+    baseline = quantize()
+    recipe = LPCDConfig(
+        enable_residual=False, **{f"enable_{mode}": True for mode in modes},
+        alt_steps=2, gd_steps=12, gd_base_lr=0.5, gd_batches=2, gd_tokens=16,
+    )
+    model = quantize(recipe)
+    expected = {lpcd_pairs.PAIRS[mode] for mode in modes}
+    assert measured.keys() == expected
+    assert all(measured.values())
+    baseline_states = baseline.model.state_dict()
+    first_layer_changes = {
+        name.removeprefix("model.layers.0.").removesuffix(".qweight")
+        for name, weight in model.model.state_dict().items()
+        if name.startswith("model.layers.0.") and name.endswith(".qweight")
+        and not torch.equal(weight, baseline_states[name])
+    }
+    expected_paths = {name for pair in expected for name in pair}
+    if family == "phi3":
+        expected_paths = {"self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down"}
+    assert first_layer_changes <= expected_paths
+    assert any(
+        name.endswith(".qweight") and not torch.equal(weight, baseline_states[name])
+        for name, weight in model.model.state_dict().items()
+    )
+
+    output = tmp_path / "quantized"
+    model.save(output)
+    loaded = GPTQModel.load(str(output), device="cpu", backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    assert loaded.quantize_config.lpcd == recipe
+    restored = _held_out_logits(loaded.model)
+    torch.testing.assert_close(restored, _held_out_logits(model.model), rtol=0, atol=0)
+    baseline_kl = _assert_kl(reference, _held_out_logits(baseline.model), 0.02)
+    candidate_kl = _assert_kl(reference, restored, min(0.02, 1.5 * baseline_kl + 1e-6))
+    record_property("baseline_gptq_kld", baseline_kl)
+    record_property("candidate_kld", candidate_kl)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
@@ -167,20 +353,23 @@ def test_mdbf_retains_the_best_fp16_candidate():
     assert errors[1] < errors[0]
 
 
-def test_mdbf_quantize_save_reload(tmp_path):
+@pytest.mark.parametrize(("family", "narrow"), [("llama", False), ("mistral", True)])
+def test_mdbf_quantize_save_reload(tmp_path, family, narrow, record_property):
     from gptqmodel import CheckpointConfig, MDBFConfig
-    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
-    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
     from gptqmodel.weight_loader import safe_open
 
     source = tmp_path / "tiny"
     torch.manual_seed(81)
-    LlamaForCausalLM(LlamaConfig(
+    model_cls = MODEL_FOR_CAUSAL_LM_MAPPING[family]
+    config_cls = CONFIG_MAPPING[family]
+    teacher = model_cls(config_cls(
         vocab_size=128, hidden_size=128, intermediate_size=192, num_hidden_layers=1,
-        num_attention_heads=4, num_key_value_heads=4, pad_token_id=0,
-        max_position_embeddings=256, attention_bias=True,
-    )).to(torch.bfloat16).save(source)
+        num_attention_heads=8 if narrow else 4, num_key_value_heads=1 if narrow else 4,
+        pad_token_id=0, max_position_embeddings=256, attention_bias=True,
+    )).to(torch.bfloat16).eval()
+    teacher.save(source)
+    reference = _held_out_logits(teacher)
     build_wordlevel_tokenizer().save(source)
     config = MDBFConfig(
         target_bits=1.75, admm_steps=1, device="cpu", offload_to_disk=True,
@@ -189,7 +378,11 @@ def test_mdbf_quantize_save_reload(tmp_path):
     model = GPTQModel.load(str(source), quant=config, dtype=torch.bfloat16)
     checkpoint = tmp_path / "progress"
     model.quantize(backend=BACKEND.TORCH, checkpoint=CheckpointConfig(checkpoint, interval="subset:1"))
-    resumed = GPTQModel.load(str(source), quant=config, dtype=torch.bfloat16)
+    fresh_recipe = MDBFConfig(
+        target_bits=1.75, admm_steps=1, device="cpu", offload_to_disk=True,
+        offload_to_disk_path=str(tmp_path / "offload"),
+    )
+    resumed = GPTQModel.load(str(source), quant=fresh_recipe, dtype=torch.bfloat16)
     resumed.quantize(
         backend=BACKEND.TORCH, checkpoint=CheckpointConfig(checkpoint, interval="subset:1", resume="required")
     )
@@ -202,7 +395,13 @@ def test_mdbf_quantize_save_reload(tmp_path):
     assert loaded.quantize_config.target_bits == config.target_bits
     assert loaded.quantize_config.envelope_rank == config.envelope_rank
     modules = {name: mod for name, mod in loaded.model.named_modules() if isinstance(mod, MDBFLinear)}
-    assert len(modules) == 7
+    assert len(modules) == (5 if narrow else 7)
+    if narrow:
+        for projection in ("k", "v"):
+            name = f"model.layers.0.self_attn.{projection}"
+            assert loaded.quantize_config.dynamic_get(name) is False
+            assert isinstance(loaded.model.get_submodule(name), torch.nn.Linear)
+            assert torch.equal(loaded.model.get_submodule(name).weight, teacher.get_submodule(name).weight)
     with safe_open(str(output / "model.safetensors"), framework="pt") as file:
         assert file.metadata()["checkpoint_format"] == "mdbf_v1"
         stored_bytes = 0
@@ -215,9 +414,9 @@ def test_mdbf_quantize_save_reload(tmp_path):
                     assert torch.equal(saved, tensor)
                     stored_bytes += saved.numel() * saved.element_size()
             covered_weights += mod.in_features * mod.out_features
-    assert stored_bytes == 30416
-    assert covered_weights == 139264
+    assert stored_bytes == (23248 if narrow else 30416)
+    assert covered_weights == (106496 if narrow else 139264)
     assert 8 * stored_bytes / covered_weights <= config.target_bits
-    ids = torch.tensor([[1, 7, 9, 5]])
-    with torch.inference_mode():
-        torch.testing.assert_close(loaded.model(ids).logits, model.model(ids).logits, rtol=0, atol=0)
+    logits = _held_out_logits(loaded.model)
+    torch.testing.assert_close(logits, _held_out_logits(model.model), rtol=0, atol=0)
+    record_property("candidate_kld", _assert_kl(reference, logits, 0.10))

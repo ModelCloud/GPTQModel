@@ -1,14 +1,14 @@
-# QEP, residual LPCD, and MDBF
+# QEP, LPCD, and MDBF
 
-GPT-QModel implements these algorithms from the published equations. QEP and
-LPCD change the calibration target and use the existing GPTQ checkpoint layouts.
-MDBF has a separate packed format.
+GPT-QModel implements these algorithms from the published equations. QEP,
+closed-form residual LPCD, and alternating LPCD use the existing GPTQ
+checkpoint layouts. MDBF has its own packed format.
 
 | Algorithm | Supported workflow |
 | --- | --- |
-| QEP | Sequential GPTQ or GPTQ with JointQ. Calibration pairs dense and replay activations. Routed experts and embeddings use the base quantizer. |
-| Residual LPCD | Sequential GPTQ on native Llama and Qwen3. Refines the attention output and MLP down projections. Can run with QEP. |
-| MDBF | Calibration-free weight-only packing and eager Torch inference. Each projection has a budget covering signs and envelopes. |
+| QEP | Sequential GPTQ or GPTQ with JointQ across model families. Routed experts qualify when the native MoE lifecycle supplies the same ordered batch to every expert. |
+| LPCD | Sequential GPTQ with closed-form residual refinement and optional alternating Q/K, V/O, and up/down refinements. Can run with QEP. |
+| MDBF | Calibration-free packing and eager Torch inference for eligible affine projections in GPT-QModel model plans. Each projection has a budget covering signs and envelopes. |
 
 ## QEP and residual LPCD
 
@@ -30,6 +30,35 @@ Use `qep` alone for GPTQ plus JointQ. Both options support `device` for
 staging the dense calibration captures and default to CPU staging. Set
 `perccorr=0` to disable an option. QEP applies to eligible projections by
 default. Use `exclude_layer_keywords` to omit layers from QEP.
+
+### Model coverage
+
+QEP follows GPT-QModel's per-module calibration plan. Dense and shared-expert
+projections qualify when the dense and replay inputs contain the same token
+positions in the same order. Routed expert projections qualify when
+`MoEConfig(routing=ExpertsRoutingBypass())` runs the model's supported all-token
+expert lifecycle. This lifecycle still uses the original router for the layer
+output. With ordinary routing, changing expert assignments makes the two
+expert input sets incomparable, so those projections use the base quantizer.
+Input embeddings use the base quantizer because they consume token IDs.
+
+Closed-form LPCD checks each native block's forward declaration. Compatible declarations
+cover shared sequential blocks such as Llama, Qwen2, Qwen3, Mistral, Mixtral,
+OLMo, Gemma, Phi-3, and DeepSeek V2/V3, parallel Cohere and StableLM blocks,
+scaled Granite residual paths, and full- and linear-attention paths in the
+Qwen hybrid decoder. Dense MLP paths can qualify in mixed dense/MoE stacks.
+For a routed MLP, an individual expert output is only one contribution to the
+aggregate MLP output. LPCD therefore applies to eligible projections in the
+surrounding block while expert projections follow QEP or base GPTQ.
+
+For closed-form LPCD, a native forward registers each affine projection and
+where its residual operands are available. Two parallel branches can share the block input, with the
+first branch's output captured as an additional operand for the second branch.
+A constant projection multiplier is handled by dividing the residual
+difference by that multiplier before solving. Layers without a declared
+affine path, such as Gemma 2's post-normalized outputs, continue with QEP or
+base GPTQ. The native pass reports how many projections supplied LPCD
+statistics.
 
 For replay inputs `Xq`, dense inputs `X`, and row-major source weights
 `W[out, in]`, form `H = Xq.T @ Xq` and
@@ -57,12 +86,75 @@ flowchart LR
     projector --> pack["Existing GPTQ replay and packing"]
 ```
 
-Residual LPCD uses the single-update residual objective from Section 4.3 of
-the paper. Support covers the default closed-form residual mode. Alternating
-Q/K, V/O, and up/down sweeps are outside this implementation. The paired
-calibration recipes require sequential replay. The native pass prevents
-durable calibration resume. Rotation, weighted sink rows, and other
-calibration refinements with overlapping objectives are unsupported.
+## Alternating LPCD
+
+Enable the scopes individually or together. `enable_residual` defaults to
+`True`. Set it to `False` to benchmark the paired updates in isolation.
+
+```python
+recipe = GPTQConfig(
+    bits=4,
+    group_size=128,
+    lpcd=LPCDConfig(enable_qk=True, enable_vo=True, enable_ud=True),
+)
+```
+
+| Optimization scope | Reconstruction target | Held fixed |
+| --- | --- | --- |
+| Q/K | Dense attention scores before softmax on valid query/key positions. The score includes native Q/K normalization, position encoding, and logit transforms where declared. | Other attention projections and any output gate. |
+| V/O | Dense attention output after residual addition. | Attention probabilities from the current Q/K and any attention output gate. |
+| Up/down | Dense MLP output after residual addition. | The gated MLP's gate projection and its activation. |
+
+The initial GPTQ pass fits the grid for each projection. For each requested
+pair, LPCD alternates between the two weights, takes FP32 Adam steps on a
+copy, then projects candidates onto the existing group scales and zero
+points. It accepts a projected coordinate only when it improves that
+scope's calibration objective. V/O takes the current Q/K, and a change to
+attention triggers a fresh capture before up/down. The final layer replay
+propagates the accepted weights through the calibration stream and GPTQ
+packs the same integer codes.
+
+`alt_steps` is the number of sweeps over each pair. `gd_steps` is the
+number of optimizer steps per coordinate. `gd_base_lr * perccorr` is the
+Adam learning rate in units of each weight's GPTQ grid spacing. By default,
+the solver uses one sweep, 12 steps, and up to four calibration batches with
+128 tokens per sample, via `gd_batches` and `gd_tokens`. The solver defaults
+to CPU. These are GPT-QModel tuning defaults.
+
+```mermaid
+flowchart LR
+    teacher["PairCapture records dense scope targets"] --> select["GPTQProcessor.refine_layer_before_replay"]
+    gptq["GPTQProcessor fits and installs GPTQ weights"] --> select
+    select --> eligible{"Both coordinates have GPTQ grids?"}
+    eligible -->|Yes| replay["Bounded replay captures current scope inputs"]
+    eligible -->|No| next["Normal layer replay and GPTQ packing"]
+    replay --> solver["alternating_projection accepts projected improvements"]
+    solver --> next
+```
+
+### Pair coverage
+
+- The same loop serves every decoder with a compatible native declaration.
+  Q/K needs a declared attention score layout. V/O also needs an output
+  branch with a declared residual. Up/down needs a gated MLP and a declared
+  residual. Each coordinate must be present in the selected GPTQ module
+  plan, including when multiple coordinates share one fused tensor.
+- End-to-end pair fixtures cover Llama, Mistral, Qwen3, Qwen3-Next, Phi-3,
+  StableLM, Cohere and Cohere2, Gemma 2, and OLMo 2. The native declarations
+  also cover compatible inherited forwards and additional shared layouts.
+- Supported layouts include full and sliding attention, split and fused
+  QKV, partial and interleaved RoPE, and gated query projections. Pair
+  optimization can apply a declared output normalization in V/O or up/down,
+  including in Gemma 2 and OLMo 2.
+- Linear-attention blocks and routed experts receive the base quantizer or
+  the applicable QEP or closed-form corrections. A hybrid decoder can use
+  Q/K and V/O on its full-attention blocks and up/down on its compatible dense
+  MLPs. A pair with a skipped coordinate uses the base recipe on that block.
+
+QEP and LPCD require sequential replay. Their native calibration pass does
+not support durable calibration resume. Rotation, weighted sink tokens,
+and overlapping calibration refinements are unsupported. Alternating LPCD
+requires a run without EoRA adapters.
 
 [QEP paper, sections 5.1–5.3](https://arxiv.org/html/2504.09629v3) ·
 [LPCD paper, sections 3.4 and 4.3](https://arxiv.org/html/2512.01546v1) ·
@@ -106,8 +198,12 @@ For `P` paths and envelope rank `l`, the weight payload occupies
 `P * (ceil(N*r/8) + ceil(K*r/8) + 2*l*(N + K + 2*r))` bytes. Multiply
 by eight and divide by `N*K` for the physical bits per weight of that
 projection. The budget excludes bias, untouched tensors, and file headers.
-A projection that cannot fit the requested envelope rank raises a shape
-and budget error. Dynamic exclusions can leave small projections dense.
+Linear and transposed-storage Conv1D projections use the same factorization
+across model families. The weight-only pipeline retains incompatible operators
+and projections too small for the budget at their source dtype, records the
+exclusions, and carries them through save, reload, and resume. Calling the
+projection packer directly with an impossible budget raises a shape and budget
+error.
 
 The saved one-layer Llama fixture uses 30,416 bytes for 139,264 projection
 weights, or 1.747 BPW at a 1.75 BPW budget. This count includes each sign
@@ -119,6 +215,31 @@ persistent weight storage.
 
 [MDBF paper, section 4](https://arxiv.org/html/2512.24545v1) ·
 [OneCompression MDBF options](https://fujitsuresearch.github.io/OneCompression/algorithms/mdbf/)
+
+## Quality checks
+
+The offline end-to-end tests compare held-out logits from tiny native models
+with their dense references. They cross-check mean `KL(dense ‖ quantized)`
+against an independent FP64 calculation, compare QEP and each LPCD scope
+against the matching GPTQ recipe, and require identical logits after
+reloading. The alternating tests also verify the selected coordinates, the
+fixed GPTQ grid, and improvement of each accepted calibration objective.
+
+The quality gate runs the same comparison on a pretrained model and reports
+held-out perplexity, KLD, top-k overlap, RMSE, and greedy token agreement.
+Use WikiText-2 or provide two separate text files with `--calibration-text`
+and `--eval-text`.
+
+```sh
+python -m scripts.benchmark_quantization_quality_gate \
+  --model HuggingFaceTB/SmolLM2-135M-Instruct --device mps \
+  --configs gptq4,qep4,lpcd4,qep_lpcd4,lpcd_qk4,lpcd_vo4,lpcd_ud4,lpcd_pairs4,mdbf \
+  --output artifacts/onecompression-quality.json
+```
+
+Compare each correction against `gptq4` at the same GPTQ rate. MDBF has a
+separate storage budget and should be compared at matched physical BPW for
+rate–quality conclusions.
 
 ## ARC
 

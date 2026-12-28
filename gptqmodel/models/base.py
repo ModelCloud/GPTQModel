@@ -3852,8 +3852,8 @@ class BaseQModel(nn.Module):
         rotation = None if self.quantized else resolve_model_rotation(self.quantize_config)
         qep = getattr(self.quantize_config, "qep", None)
         lpcd = getattr(self.quantize_config, "lpcd", None)
-        if lpcd is not None and lpcd.perccorr > 0 and self.model.config.model_type not in ("llama", "qwen3"):
-            raise ValueError("Residual LPCD requires a native Llama or Qwen3 decoder.")
+        if lpcd is not None and lpcd.pair_modes and self.quantize_config.adapter is not None:
+            raise ValueError("Alternating LPCD does not support EoRA adapters.")
         if any(option is not None and option.perccorr > 0 for option in (qep, lpcd)):
             if rotation or calibration.has_attention_sink_weight:
                 raise ValueError("QEP/LPCD do not support rotation or weighted sink tokens.")

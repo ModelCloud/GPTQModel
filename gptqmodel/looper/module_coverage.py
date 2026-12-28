@@ -26,6 +26,7 @@ from typing import Dict, Optional
 
 import pcre
 
+from ..quantization.config import _dynamic_lock_for
 from ..utils.logger import setup_logger
 
 
@@ -196,3 +197,28 @@ __all__ = [
     "LayerModuleCoverageTracker",
     "normalize_layer_module_name",
 ]
+
+
+def record_runtime_dynamic_exclusion(qcfg, full_name: str, *, exact: bool = False) -> None:
+    """Publish a coverage exclusion without changing checkpoint identity."""
+
+    if qcfg.dynamic is None:
+        qcfg.dynamic = {}
+    with _dynamic_lock_for(qcfg.dynamic):
+        escaped = pcre.escape(full_name)
+        pattern = f"-:^{escaped}$" if exact else f"-:{escaped}"
+        if pattern not in qcfg.dynamic:
+            qcfg.dynamic[pattern] = {}
+            runtime_exclusions = getattr(
+                qcfg,
+                "_runtime_dynamic_exclusions",
+                None,
+            )
+            if runtime_exclusions is None:
+                runtime_exclusions = set()
+                setattr(
+                    qcfg,
+                    "_runtime_dynamic_exclusions",
+                    runtime_exclusions,
+                )
+            runtime_exclusions.add(pattern)

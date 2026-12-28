@@ -4,20 +4,22 @@
 
 import torch
 from torch import nn
-from ..runtime import initialization as init
-from ..runtime import create_causal_mask, create_recurrent_attention_mask
 
 from gptqmodel.utils.leapquant import make_leapquant_cache, validate_leapquant_inputs
 from gptqmodel_torch.nn import apply_rotary_prefix
 
+from ..residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     GradientCheckpointingLayer,
     capture_outputs,
+    create_causal_mask,
+    create_recurrent_attention_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from ._qwen_delta import GatedDeltaNet, OffsetRMSNorm
 from .qwen2.modeling_qwen2 import Qwen2RotaryEmbedding, eager_attention_forward
 from .qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
@@ -66,6 +68,7 @@ class HybridAttention(nn.Module):
         self.q_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
         self.k_norm = self.norm_class(self.head_dim, config.rms_norm_eps)
 
+    @lpcd_gqa(gated_query=True)
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         if cache is None:
             cache = kwargs.pop("past_key_values", None)
@@ -125,6 +128,14 @@ class HybridDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
 
+    def residual_paths(self):
+        projection = (
+            f"linear_attn.{self.linear_attn.out_name}"
+            if self.block_type == "linear_attention" else "self_attn.out"
+        )
+        return sequential_residual_paths(self, attention_projection=projection)
+
+    @lpcd_residual_paths(residual_paths)
     def forward(self, hidden_states, position_embeddings, attention_mask=None, position_ids=None, cache=None, **kwargs):
         if cache is None:
             cache = kwargs.pop("past_key_values", None)
