@@ -79,7 +79,7 @@ Graph capture, compilation and training are not supported.
 | Dispatch | `METHOD.RECAST` and `FORMAT.RECAST` select `BACKEND.RECAST_TORCH` through `AUTO` or explicit selection. The portable Torch path declares CPU, CUDA and ROCm. |
 | Shapes | Decode and prefill share the same path. Positive input and output widths may have tails. Group size is positive or `-1` for one group per row. Signed and asymmetric modes support 2, 3 and 4 bits. Ternary uses `bits=2`. |
 | Arithmetic | FP16, BF16 or FP32 activation input and matching output dtype. Decode `(code - zero) * scale` and reduce in FP32, then add the FP32 bias before output rounding. The first eager forward fixes the activation dtype. |
-| Storage | Row-major `uint8` codes, FP16 group grids and optional FP32 bias. Output-row tiles decode on demand on the current Torch stream. The module retains the packed payload between calls. |
+| Storage | Row-major `uint8` codes, FP16 group grids and optional FP32 bias. Output-row tiles decode on demand on the current Torch stream. The FP32 activation copy is released before output tiles are concatenated, and the chunk list is released before the final dtype cast. The module retains only the packed payload between calls. |
 
 ## Configuration
 
