@@ -39,6 +39,11 @@ overflows, a base cancellation outside the activation range, and a finite
 control on every adapter-bearing dispatch path, including fused and streaming
 paths.
 
+Carry any wider stored bias through the adapter addition. Test a wide base
+plus bias whose low bit would disappear in an FP32 temporary, with an
+adapter delta that cancels the other bits and makes the low bit visible in
+the final output.
+
 ## Deferred scaling
 
 When a kernel applies a weight scale in an epilogue instead of to the weight,

@@ -12,8 +12,16 @@ from gptqmodel.quantization import FORMAT
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+LINEAR_PATHS = [("cpu", "dequantized", 1)]
+if "cuda" in DEVICES:
+    LINEAR_PATHS += [
+        ("cuda", "dequantized", 128),
+        ("cuda", "streaming", 128),
+        ("cuda", "gemv", 1),
+        ("cuda", "gemm", 2),
+    ]
 INPUT_WIDTH = 32
-OUTPUT_WIDTH = 32
+OUTPUT_WIDTH = 96
 INPUT_VALUE = 2048.0
 LORA_B_VALUE = 0.5
 
@@ -46,12 +54,12 @@ def _torchlinear(weight: float, device: str, *, dtype=torch.float16) -> TorchLin
     return module.to(device=device).eval()
 
 
-def _lora(device: str, b_value: float) -> Lora:
+def _lora(device: str, b_value: float, *, output_width: int = 1) -> Lora:
     return Lora(
         rank=1,
         lora_A=torch.ones((INPUT_WIDTH, 1), dtype=torch.float16, device=device),
         lora_B=torch.full(
-            (1, 1), b_value, dtype=torch.float16, device=device
+            (1, output_width), b_value, dtype=torch.float16, device=device
         ),
     )
 
@@ -139,3 +147,36 @@ def test_fp16_torchlinear_lora_zero_base_does_not_overflow(device, rows):
     torch.testing.assert_close(
         result, torch.full_like(result, 32768.0), rtol=0, atol=0
     )
+
+
+@pytest.mark.parametrize(("device", "path", "rows"), LINEAR_PATHS)
+@pytest.mark.parametrize(
+    ("bias_dtype", "bias_value", "b_value", "expected"),
+    [
+        (torch.float32, -32767.0, -0.5, 1.0),
+        (torch.float64, 1.0 - 2**25, 511.0, 1.0),
+    ],
+)
+def test_torchlinear_keeps_base_and_bias_wide_through_lora(
+    device, path, rows, bias_dtype, bias_value, b_value, expected
+):
+    module = _torchlinear(1.0, device)
+    module.bias = torch.full((OUTPUT_WIDTH,), bias_value, dtype=bias_dtype, device=device)
+    module.adapter = _lora(device, b_value, output_width=OUTPUT_WIDTH)
+    module.enable_streaming(path == "streaming", tile_cols=64)
+    module._rocm_gemv_enabled = path == "gemv"
+    module._rocm_gemm_enabled = path == "gemm"
+    x = torch.full((rows, INPUT_WIDTH), INPUT_VALUE, dtype=torch.float16, device=device)
+
+    with torch.inference_mode():
+        if path == "gemv" and not module._can_use_rocm_gemv(x):
+            pytest.skip("Fused GPTQ GEMV is unavailable on this device")
+        if path == "gemm" and not module._can_use_rocm_gemm(x):
+            pytest.skip("Fused GPTQ GEMM is unavailable on this device")
+        assert module._should_use_streaming(x) == (path == "streaming")
+        result = module(x)
+
+    # The base contributes 65536. For the FP64 bias case, the adapter
+    # contributes 65536 * 511 and all terms cancel except the bias's last bit.
+    assert result.dtype == x.dtype
+    torch.testing.assert_close(result, torch.full_like(result, expected), rtol=0, atol=0)

@@ -1007,10 +1007,7 @@ class TorchLinear(PackableQuantLinear):
 
     def _forward_dequantized(self, x: torch.Tensor, out_shape, input_scale):
         num_itr = self.g_idx.shape[0] // x.shape[-1]
-        adapter_wide = (
-            self.adapter is not None and x.dtype in (torch.float16, torch.bfloat16)
-        )
-        out_dtype = torch.float32 if adapter_wide else x.dtype
+        out_dtype = self._adapter_base_dtype(x)
         if input_scale is not None:
             # Fold the column factor before narrowing. Either factor can be
             # outside the activation dtype's range while their product fits.
@@ -1042,11 +1039,13 @@ class TorchLinear(PackableQuantLinear):
             # the sibling dense fallbacks use.
             if weights.device != x.device:
                 weights = weights.to(device=x.device)
+            if out_dtype != x.dtype:
+                out_dtype = torch.promote_types(out_dtype, weights.dtype)
             out = linear_wide_bias(
                 x, weights.t(), bias, out_dtype=out_dtype
             ).reshape(out_shape)
         elif (
-            not adapter_wide
+            out_dtype == x.dtype
             and x.device.type == "cpu"
             and x.dtype in (torch.float16, torch.bfloat16)
             and bias is not None
@@ -1149,6 +1148,14 @@ class TorchLinear(PackableQuantLinear):
         if out.dtype != x.dtype:
             out = out.to(dtype=x.dtype)
         return out
+
+    def _adapter_base_dtype(self, x: torch.Tensor) -> torch.dtype:
+        """Keep the reduced base at least as wide as its bias until LoRA adds."""
+        if self.adapter is None or x.dtype not in (torch.float16, torch.bfloat16):
+            return x.dtype
+        if self.bias is None:
+            return torch.float32
+        return torch.promote_types(torch.float32, self.bias.dtype)
 
     def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
         if not self._rocm_gemv_enabled:
@@ -1403,10 +1410,7 @@ class TorchLinear(PackableQuantLinear):
             else _decode_248_work_dtype(self.scales.dtype, self._forward_decode_dtype(x.dtype))
         )
 
-        adapter_wide = (
-            self.adapter is not None and x.dtype in (torch.float16, torch.bfloat16)
-        )
-        out_dtype = torch.float32 if adapter_wide else x.dtype
+        out_dtype = self._adapter_base_dtype(x)
         out = torch.empty((x.shape[0], self.out_features), dtype=out_dtype, device=device)
         buffers = self._stream_get_workspace(device=device, dtype=x.dtype, tile=tile)
         widths = [0 for _ in range(self._stream_double_buffers)]
@@ -1415,7 +1419,7 @@ class TorchLinear(PackableQuantLinear):
         bias = self.bias
         # Keep a wider stored bias in the wide reduction, as in eager.
         wide_bias = linear_needs_wide_bias(x, bias)
-        wide_epilogue = _wants_fp32_reduce(x) or wide_bias or adapter_wide
+        wide_epilogue = _wants_fp32_reduce(x) or wide_bias or out_dtype != x.dtype
         if (
             not wide_epilogue
             and bias is not None
