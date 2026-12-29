@@ -31,6 +31,7 @@ import torch.nn as nn
 from packaging import version
 from torch.nn.modules.conv import _ConvNd
 
+from gptqmodel_torch.layout import is_transformers_conv1d
 from gptqmodel_torch.model_nodes import inherit_module_node
 
 from ..adapter.adapter import LORA_MERGED_WEIGHT_PATHS, Adapter
@@ -930,7 +931,7 @@ def create_quant_module(
     elif isinstance(submodule, _ConvNd):
         in_features = submodule.in_channels
         out_features = submodule.out_channels
-    elif isinstance(submodule, Conv1D):
+    elif is_transformers_conv1d(submodule):
         in_features = submodule.weight.shape[0]
         out_features = submodule.weight.shape[1]
     elif isinstance(submodule, BaseQuantLinear):
