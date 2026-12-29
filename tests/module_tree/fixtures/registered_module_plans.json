@@ -9,6 +9,7 @@
     "pp_formulanet": "PPFormulaNetQModel",
     "audio-spectrogram-transformer": "ASTQModel",
     "swinv2": "Swinv2QModel",
+    "focalnet": "FocalNetQModel",
     "convnext": "ConvNextQModel",
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
@@ -1409,6 +1410,16 @@
         ["self_attn.out"],
         ["pre_mlp_layernorm:!"],
         ["mlp.depthwise:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "FocalNetQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["norm1:!"],
+        ["modulation.projection_in:!", "modulation.projection_out"],
+        ["norm2:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

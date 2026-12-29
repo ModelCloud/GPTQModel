@@ -136,6 +136,10 @@
       "definition": "Swinv2QModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."
     },
+    "focalnet": {
+      "definition": "FocalNetQModel",
+      "reason": "FocalNet has no attention projections."
+    },
     "convnext": {
       "definition": "ConvNextQModel",
       "reason": "ConvNeXt has no attention projections."

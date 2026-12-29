@@ -738,6 +738,16 @@
       }
     }
   },
+  "focalnet": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/focalnet/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "convnext": {
     "default": {
       "spec": {"fixture": "fixtures/ports/convnext/config.json"},

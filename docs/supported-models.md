@@ -194,6 +194,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DINOv3 ConvNeXt Tiny](#dinov3-convnext-tiny) | `dinov3_convnext` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [BEiT Base](#beit-base) | `beit` |
+| [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
 | [Hiera Tiny](#hiera-tiny) | `hiera` |
 | [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
@@ -1193,6 +1194,21 @@ of 32 to accommodate the 96-channel first stage. Both methods pack 48
 projections across all 12 blocks, including the combined query, key and
 value projection in each block. Patch embeddings, residual projections,
 normalization and the classifier stay dense.
+
+### FocalNet Tiny
+
+[Microsoft FocalNet Tiny](https://huggingface.co/microsoft/focalnet-tiny/tree/20d638e48e9b0f915874420a937b55f0a104f85c)
+classifies RGB images with short-range focal modulation. Load the PyTorch ZIP
+weights with `model = GPTQModel.load("microsoft/focalnet-tiny", device="cpu", convert_bin=True)`.
+DataShoal caches the converted safetensors. The processor resizes the short edge
+to 256 pixels and takes a 224 × 224 center crop. Get the predicted classes with
+`model(**model.processor(images=image)).logits.argmax(-1)`.
+
+For calibration, pass processor outputs containing `pixel_values`. GPTQ and
+plain AWQ pack the modulation output and both MLP projections in each of
+the 12 blocks. The joint modulation input stays dense because its three gate
+outputs make its width unaligned. Convolutions, norms and the classifier also
+stay dense. CPU validation used 4 bits and group size 32.
 
 ### ConvNeXt Tiny
 
