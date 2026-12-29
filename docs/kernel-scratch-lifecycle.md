@@ -334,6 +334,134 @@ spanning Q4NX and 3.0 bpw projections, `K x N` in `(2048, 8192)`,
 and `include_bias=False`.  The regression is
 [`tests/kernels/test_exl3_row_tile_memory.py`](../tests/kernels/test_exl3_row_tile_memory.py).
 
+## MDBF forward scratch
+
+`MDBFLinear.forward` and `MDBFTritonLinear.forward` keep only the packed sign
+masks and FP16 envelopes resident. Each forward decodes local factors and
+accumulates the projection in FP32 before rounding once to the activation
+dtype. The pre-change paths duplicated both the factor-decode sign masks and
+the FP32 output-sized products.
+
+The Torch reference called `decode_factor` for both factors at once. Each call
+materialized a full `[rows, rank]` uint8 sign mask, its float copy, a second
+FP32 broadcast result, and the signed amplitude, while the forward also held a
+full FP32 activation, a full FP32 output, an out-of-place per-path
+`torch.addmm`, and an out-of-place bias add.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: MDBFLinear.forward"]
+        X0["x"] --> ROWS0["rows = x.float()"]
+        ROWS0 --> OUT0["FP32 output"]
+        ROWS0 --> LEFT0["decode_factor u"]
+        ROWS0 --> RIGHT0["decode_factor v"]
+        RIGHT0 --> PROJ0["rows @ right"]
+        LEFT0 --> ADD0["torch.addmm out-of-place"]
+        PROJ0 --> ADD0
+        OUT0 --> ADD0
+        ADD0 --> BIAS0["output + bias out-of-place"]
+        BIAS0 --> CAST0["cast to x.dtype"]
+    end
+```
+
+`_decode_factor` now computes the amplitude once in its final buffer and
+unpacks sign bits in bounded row chunks (at most 16 MiB of sign scratch and
+1024 rows). The forward decodes the right factor, projects, releases it,
+decodes the left factor, and accumulates with `output.addmm_`; the bias is
+added in place. The result is bitwise identical to the pre-change Torch path.
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: MDBFLinear.forward"]
+        X1["x"] --> ROWS1["rows = x.float()"]
+        ROWS1 --> OUT1["FP32 output"]
+        ROWS1 --> RIGHT1["_decode_factor v"]
+        RIGHT1 --> PROJ1["rows @ right"]
+        PROJ1 --> RELEASE1["release right"]
+        ROWS1 --> LEFT1["_decode_factor u"]
+        LEFT1 --> ADD1["output.addmm_ in place"]
+        PROJ1 --> ADD1
+        OUT1 --> ADD1
+        ADD1 --> BIAS1["output.add_ bias"]
+        BIAS1 --> CAST1["cast to x.dtype"]
+        SIGN1["bounded row chunks"] -.-> RIGHT1
+        SIGN1 -.-> LEFT1
+    end
+```
+
+The Triton FP16 path previously called `torch.mm` for each factor product,
+allocating a full FP32 `[M, N]` product beside the full FP32 output and adding
+it with `add_`. It now uses `torch.addmm(..., out=output, out_dtype=torch.float32)`
+for the three reconstruction terms and `out=projected` for the second
+projection term, so no full-sized product tensor is materialized. The omitted
+`low x low` term and FP32 accumulation order are unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: Triton FP16 product"]
+        A0["projected_hi / lo"] --> MM0["torch.mm full FP32 result"]
+        B0["left pair"] --> MM0
+        MM0 --> ADD0["output.add_"]
+        OUT0["FP32 output"] --> ADD0
+        ADD0 --> CAST0["cast to x.dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: Triton in-place accumulation"]
+        A1["projected_hi / lo"] --> ACC1["torch.addmm out=output"]
+        B1["left pair"] --> ACC1
+        OUT1["FP32 output"] --> ACC1
+        ACC1 --> CAST1["cast to x.dtype"]
+    end
+```
+
+Measured with [`scripts/bench_mdbf_scratch.py`](../scripts/bench_mdbf_scratch.py)
+on synthetic `N = K = 4096`, target `1.5` BPW, one path, rank `3016`, bias,
+FP16 activations, `torch 2.15.0+cu132`, median of ten calls, peak
+`torch.cuda.max_memory_allocated` delta. The same script ran on base
+`4de17d186` and this tree.
+
+| Device | Backend | M | Peak before | Peak after | Saved | Median before | Median after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | Torch | 1 | 200.31 MiB | 73.68 MiB | 126.63 MiB | 1.1806 ms | 0.7481 ms |
+| RTX 4090 | Torch | 16 | 200.78 MiB | 74.32 MiB | 126.46 MiB | 1.2006 ms | 0.7096 ms |
+| RTX 4090 | Torch | 512 | 216.28 MiB | 95.52 MiB | 120.76 MiB | 1.7007 ms | 1.2701 ms |
+| RTX 4090 | Torch | 2048 | 264.28 MiB | 161.20 MiB | 103.08 MiB | 3.3202 ms | 2.9473 ms |
+| RTX 4090 | Triton | 512 | 77.14 MiB | 69.14 MiB | 8.00 MiB | 0.6348 ms | 0.6061 ms |
+| RTX 4090 | Triton | 2048 | 142.81 MiB | 114.47 MiB | 28.34 MiB | 2.0075 ms | 1.7290 ms |
+| RTX 5090 | Torch | 1 | 200.31 MiB | 79.22 MiB | 121.09 MiB | 0.5712 ms | 0.4517 ms |
+| RTX 5090 | Torch | 16 | 200.78 MiB | 79.86 MiB | 120.92 MiB | 0.6157 ms | 0.5188 ms |
+| RTX 5090 | Torch | 512 | 216.28 MiB | 101.07 MiB | 115.21 MiB | 1.0244 ms | 0.9649 ms |
+| RTX 5090 | Torch | 2048 | 264.28 MiB | 166.74 MiB | 97.54 MiB | 2.3063 ms | 2.2093 ms |
+| RTX 5090 | Triton | 512 | 101.02 MiB | 93.02 MiB | 8.00 MiB | 0.6373 ms | 0.6215 ms |
+| RTX 5090 | Triton | 2048 | 166.69 MiB | 134.69 MiB | 32.00 MiB | 1.8255 ms | 1.7735 ms |
+
+At `M = 1` and `M = 16`, Triton FP16 peaks stay near `55` MiB on RTX 4090
+(`55.28` / `55.68` MiB) and `79` MiB on RTX 5090 (`79.15` / `79.56` MiB)
+because the FP32 output and decoded factors dominate. At `M = 2048`, Torch BF16 improves from
+`264.28` to `161.20` MiB on RTX 4090 and to `166.74` MiB on RTX 5090; Torch
+FP32 improves from `232.28` to `129.20` / `134.74` MiB. Triton BF16 and FP32
+take the unchanged FP32 decode path and keep their previous peaks
+(`142.81` / `110.81` MiB on RTX 4090 and `166.69` / `134.69` MiB on RTX 5090
+at `M = 2048`).
+
+An interleaved same-process A/B check with `scripts/bench_ab.py` (eight
+rounds, alternating arm order, self-check noise floor `3.8%` on RTX 4090 and
+`3.0%` on RTX 5090) found no regression: Torch FP16 improved by `1.12x` to
+`1.77x` on RTX 4090 and `1.04x` to `1.26x` on RTX 5090, while Triton FP16 was
+`1.16x` faster at `M = 2048` on RTX 4090, `1.06x` at `M = 512`, and within the
+noise floor at every RTX 5090 shape and at decode batches. Triton BF16 and
+FP32, whose code path is unchanged, stayed within the noise floor. Triton
+FP16 independent FP64-oracle error remained under `0.20` of the `2e-3`
+tolerance ratio at `M = 512` and `M = 2048`.
+
+`tests/kernels/test_mdbf_forward_scratch.py` pins the bounded live-storage
+peak on CPU and CUDA, bitwise Torch parity against the pre-change algorithm,
+the bounded decode against `decode_factor`, Triton determinism, and the
+pre-change failures at the intended memory assertions.
+
 ## GGUF CUDA plan scratch
 
 `GGUFCudaKernel` builds a ggml graph per batch size.  The graph's input,

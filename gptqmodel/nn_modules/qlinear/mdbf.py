@@ -8,7 +8,7 @@ from gptqmodel_torch.conv1d import Conv1D
 
 from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD, MDBFConfig
-from ...quantization.mdbf import decode_factor, encode_mdbf, mdbf_rank, mdbf_shapes
+from ...quantization.mdbf import encode_mdbf, mdbf_rank, mdbf_shapes
 from ...utils.backend import BACKEND
 from ...utils.p2p import safe_move_to
 from ...utils.torch import as_torch_device
@@ -16,6 +16,44 @@ from . import WeightOnlyQuantLinear, empty_linear_output
 from ._checkpoint_layout import TensorRule
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
+
+
+_DECODE_CHUNK_BYTES = 16 * 1024 * 1024
+_DECODE_CHUNK_MAX_ROWS = 1024
+
+
+def _decode_factor(signs, row_envelopes, rank_envelopes):
+    """Decode one factor while bounding the sign-mask scratch.
+
+    ``decode_factor`` materializes the full ``[rows, rank]`` sign mask, its
+    float copy, and the signed amplitude product together.  Here the amplitude
+    is computed once in its final buffer, then sign bits are unpacked and
+    applied in bounded row chunks.  The result is bitwise identical to
+    ``decode_factor``.
+    """
+
+    rows, rank = row_envelopes.shape[0], rank_envelopes.shape[0]
+    amplitude = row_envelopes.float() @ rank_envelopes.float().T
+    if rows == 0 or rank == 0:
+        return amplitude
+
+    chunk_rows = min(
+        _DECODE_CHUNK_MAX_ROWS,
+        max(1, _DECODE_CHUNK_BYTES // (rank * 4)),
+    )
+    shifts = torch.arange(8, dtype=torch.uint8, device=signs.device)
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        start_bit = start * rank
+        stop_bit = stop * rank
+        packed = signs[start_bit // 8 : (stop_bit + 7) // 8]
+        bits = ((packed[:, None] >> shifts) & 1).flatten()
+        offset = start_bit % 8
+        negative = bits[offset : offset + (stop - start) * rank].view(stop - start, rank)
+        sign = negative.float()
+        sign.mul_(-2.0).add_(1.0)
+        amplitude[start:stop].mul_(sign)
+    return amplitude
 
 
 class MDBFLinear(WeightOnlyQuantLinear):
@@ -122,8 +160,8 @@ class MDBFLinear(WeightOnlyQuantLinear):
 
     def _factors(self, path):
         return (
-            decode_factor(self.mdbf_u_signs[path], self.mdbf_u_row[path], self.mdbf_u_rank[path]),
-            decode_factor(self.mdbf_v_signs[path], self.mdbf_v_row[path], self.mdbf_v_rank[path]),
+            _decode_factor(self.mdbf_u_signs[path], self.mdbf_u_row[path], self.mdbf_u_rank[path]),
+            _decode_factor(self.mdbf_v_signs[path], self.mdbf_v_row[path], self.mdbf_v_rank[path]),
         )
 
     def dequantize_weight(self, dtype=None):
@@ -146,8 +184,12 @@ class MDBFLinear(WeightOnlyQuantLinear):
             rows = x.reshape(-1, self.in_features).float()
             output = rows.new_zeros((rows.shape[0], self.out_features))
             for path in range(self._recipe.paths):
-                left, right = self._factors(path)
-                output = torch.addmm(output, rows @ right, left.T)
+                right = _decode_factor(self.mdbf_v_signs[path], self.mdbf_v_row[path], self.mdbf_v_rank[path])
+                projected = rows @ right
+                del right
+                left = _decode_factor(self.mdbf_u_signs[path], self.mdbf_u_row[path], self.mdbf_u_rank[path])
+                output.addmm_(projected, left.T)
+                del left, projected
             if self.bias is not None:
-                output = output + self.bias.float()
+                output.add_(self.bias.float())
         return output.to(x.dtype).reshape(*x.shape[:-1], self.out_features)
