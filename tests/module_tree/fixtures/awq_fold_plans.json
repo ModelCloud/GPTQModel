@@ -82,6 +82,16 @@
       }
     }
   },
+  "audioflamingo3": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/audioflamingo3/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "axk1": {
     "default": {
       "layers": {
