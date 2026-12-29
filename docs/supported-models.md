@@ -196,6 +196,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [VideoMAE Base](#videomae-video-classification) | `videomae` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [ViT Base](#vit-image-classification) | `vit` |
+| [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
 | [DPT Large](#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
@@ -1192,6 +1193,20 @@ print(model.model.config.id2label[label])
 For calibration, pass a list of processor outputs as tensor dictionaries,
 one per image. The released checkpoint uses 224 × 224 pixels. To run a
 different patch grid, pass `interpolate_pos_encoding=True` in the forward call.
+
+### PVTv2 B0
+
+[OpenGVLab PVTv2 B0](https://huggingface.co/OpenGVLab/pvt_v2_b0/tree/bafa29fe7664535848bf1b64b72ade2ab27b9360)
+resizes RGB images to 224 × 224 and returns 1,000 ImageNet logits per image.
+Pass `output_hidden_states=True` for all four spatial feature maps.
+
+Load the classifier with `model = GPTQModel.load("OpenGVLab/pvt_v2_b0", device="cpu")`.
+Use `model(**model.processor(image)).logits.argmax(dim=-1)` for class IDs.
+
+For calibration, use batches from `model.processor(image)`. GPTQ and plain AWQ
+pack the 12 attention and MLP projections in the last two blocks. The first
+three stages, convolutions, normalization and classifier stay dense. The
+supported checkpoint uses spatial reduction attention and biased QKV projections.
 
 ### SegFormer B0
 

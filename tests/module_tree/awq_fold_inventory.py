@@ -121,6 +121,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "videomae": {"default": _released("videomae/config.json")},
     "vit_mae": {"default": _released("vit_mae/config.json")},
     "vit": {"default": _released("vit/config.json")},
+    "pvt_v2": {"default": _released("pvt_v2/config.json")},
     "segformer": {"default": _released("segformer/config.json")},
     "depth_anything": {"default": _released("depth_anything/config.json")},
     "dpt": {"default": _released("dpt/config.json")},
