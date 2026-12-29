@@ -1,0 +1,50 @@
+{
+  "architectures": [
+    "MaskFormerForInstanceSegmentation"
+  ],
+  "backbone_config": {
+    "depths": [
+      2,
+      2,
+      6,
+      2
+    ],
+    "embed_dim": 96,
+    "image_size": 224,
+    "model_type": "swin",
+    "num_heads": [
+      3,
+      6,
+      12,
+      24
+    ],
+    "patch_size": 4,
+    "window_size": 7
+  },
+  "ce_weight": 1.0,
+  "cross_entropy_weight": 1.0,
+  "decoder_config": {
+    "d_model": 256,
+    "decoder_attention_heads": 8,
+    "decoder_ffn_dim": 2048,
+    "decoder_layers": 6,
+    "model_type": "detr",
+    "num_queries": 100,
+    "activation_function": "relu"
+  },
+  "dice_weight": 1.0,
+  "fpn_feature_size": 256,
+  "init_std": 0.02,
+  "init_xavier_std": 1.0,
+  "mask_feature_size": 256,
+  "mask_weight": 20.0,
+  "model_type": "maskformer",
+  "no_object_weight": 0.1,
+  "num_attention_heads": 8,
+  "num_hidden_layers": 6,
+  "num_queries": 100,
+  "torch_dtype": "float32",
+  "transformers_version": null,
+  "use_auxiliary_loss": false,
+  "num_labels": 150
+}

@@ -20,6 +20,7 @@
     "mobilevit": "MobileViTQModel",
     "levit": "LevitQModel",
     "cvt": "CvtQModel",
+    "maskformer": "MaskFormerQModel",
     "swin": "SwinQModel",
     "beit": "BeitQModel",
     "data2vec-vision": "Data2VecVisionQModel",
@@ -1532,6 +1533,18 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "MaskFormerQModel/gptq": {
+      "layers": ["encoder.stages.3.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

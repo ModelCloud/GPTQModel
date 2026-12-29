@@ -211,6 +211,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
 | [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
+| [MaskFormer Swin Tiny](#maskformer-swin-tiny) | `maskformer` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple) | `vitpose` |
@@ -1463,6 +1464,15 @@ For calibration, use batches from `model.processor(image)`. GPTQ and plain AWQ
 pack the 12 attention and MLP projections in the last two blocks. The first
 three stages, convolutions, normalization and classifier stay dense. The
 supported checkpoint uses spatial reduction attention and biased QKV projections.
+
+### MaskFormer Swin Tiny
+
+[MaskFormer Swin Tiny ADE20K](https://huggingface.co/facebook/maskformer-swin-tiny-ade/tree/ea43bbf72d30ee4278deb93bc3d8bd2856c4c6ec)
+supports semantic segmentation. Pass RGB images through the loaded processor for calibration
+and inference. Decode the class and mask query logits using
+`model.processor.image_processor.post_process_semantic_segmentation(outputs, target_sizes=[(height, width)])`.
+GPTQ and plain AWQ (4 bits, group size 32) quantize the last Swin stage’s 12 attention
+and MLP projections. The earlier stages, feature pyramid, DETR decoder and heads stay dense.
 
 ### SegFormer B0
 
