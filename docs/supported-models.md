@@ -211,6 +211,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
 | [Audio Flamingo 3](#audio-flamingo-3) | `audioflamingo3` |
+| [Music Flamingo](#music-flamingo) | `musicflamingo` |
 | Qwen2-Audio | `qwen2_audio` |
 | RecursiveSI Flint | `flint` |
 | RefinedWeb | `refinedWeb`, `refinedWebModel` |
@@ -2649,6 +2650,50 @@ flowchart LR
     D --> E
     E --> F["Qwen2 text generation"]
     E -->|Count mismatch| G["ValueError"]
+```
+
+### Music Flamingo
+
+GPT-QModel supports audio-conditioned text generation, GPTQ, and plain AWQ for
+[NVIDIA Music Flamingo 2601](https://huggingface.co/nvidia/music-flamingo-2601-hf/tree/6b5be086d52f65a1e204cb0faf70bf54e2741ecd).
+The processor accepts one 16 kHz mono recording per prompt and keeps up to
+1,200 seconds in 30-second windows. Tokenicer renders the released chat template
+and encodes the audio boundary and content tokens. Audio times restart for each
+recording, including when a batch contains clips of different lengths.
+
+```python
+import torch
+from gptqmodel import DtypeConfig, GPTQModel
+
+model = GPTQModel.load(
+    "nvidia/music-flamingo-2601-hf", device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16),
+)
+conversation = [{"role": "user", "content": [
+    {"type": "audio", "audio": samples},
+    {"type": "text", "text": "Describe the sound in one short sentence."},
+]}]
+batch = model.processor.apply_chat_template(
+    conversation, tokenize=True, return_dict=True, add_generation_prompt=True,
+)
+tokens = model.generate(**batch.to(model.model.device), max_new_tokens=64, use_cache=True)
+texts = model.processor.batch_decode(tokens[:, batch.input_ids.shape[1]:], skip_special_tokens=True)
+```
+
+Pass processor batches through `CalibrationConfig(dataset=batches)` to quantize
+the 196 Qwen2 decoder projections. The Whisper encoder, audio projector, text
+embedding and language-model head remain dense.
+
+```mermaid
+flowchart LR
+    A["Waveform windows"] --> B["Whisper encoder and pooling"]
+    C["Tokenicer prompt with bounded audio spans"] --> D["Assign pooled windows to clip spans"]
+    B --> D
+    D --> E["Rotate frames using clip-relative time"]
+    E --> F["Audio projector"]
+    F --> G["Insert audio at content marker positions"]
+    C --> G
+    G --> H["Qwen2 text generation"]
+    D -->|Span mismatch| I["ValueError"]
 ```
 
 ### Voxtral Realtime

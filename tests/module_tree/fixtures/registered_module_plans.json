@@ -399,6 +399,7 @@
     "voxtral": "VoxtralGPTQ",
     "vibevoice_asr": "VibeVoiceAsrQModel",
     "audioflamingo3": "AudioFlamingo3QModel",
+    "musicflamingo": "MusicFlamingoQModel",
     "voxtral_realtime": "VoxtralRealtimeQModel",
     "xing4_0": "Xing4_0QModel",
     "xverse": "XverseQModel",
