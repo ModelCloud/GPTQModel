@@ -7,11 +7,12 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.deltanet_config import LaraDeltaNetConfig
+from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 from ..native.llama.modeling_llama import LlamaRotaryEmbedding
-from ..native.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3RMSNorm, eager_attention_forward
+from ..native.qwen3.modeling_qwen3 import Qwen3Attention, eager_attention_forward
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeGatedDeltaNet
 from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeExperts,
@@ -110,6 +111,11 @@ class LaraMiniMoE(Qwen3MoeSparseMoeBlock):
 class LaraMiniAttention(Qwen3Attention):
     """The global layers attend without positional encoding; local layers use RoPE."""
 
+    def __init__(self, config, layer_idx):
+        super().__init__(config, layer_idx)
+        self.q_norm = Float32GainRMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        self.k_norm = Float32GainRMSNorm(self.head_dim, eps=config.rms_norm_eps)
+
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         if self.layer_type == "sliding_attention":
             return super().forward(hidden_states, position_embeddings, attention_mask, cache=cache, **kwargs)
@@ -141,8 +147,8 @@ class LaraMiniLayer(GradientCheckpointingLayer):
             self.linear_attn = Qwen3_5MoeGatedDeltaNet(config, layer_idx)
         else:
             self.self_attn = LaraMiniAttention(config, layer_idx)
-        self.input_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attn_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.input_layernorm = Float32GainRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Float32GainRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = LaraMiniMoE(config)
 
     def forward(self, hidden_states, attention_mask, position_embeddings, cache=None, **kwargs):
@@ -169,7 +175,7 @@ class LaraMiniModel(Qwen3MoeModelBase):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(LaraMiniLayer(config, i) for i in range(config.layers_hidden))
-        self.norm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.norm = Float32GainRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()

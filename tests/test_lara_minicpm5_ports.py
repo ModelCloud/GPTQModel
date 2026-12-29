@@ -168,3 +168,32 @@ def test_pack_declared_linears_and_reload(tmp_path, family, quantizer):
             str(tmp_path / "packed"), backend=backend, device="cpu", dtype=torch.float16
         )
         torch.testing.assert_close(reloaded.model(ids, use_cache=False).logits, result, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_lara_mini_norms_apply_gain_in_float32(dtype):
+    from gptqmodel.models.ports.lara_mini import LaraMiniConfig, LaraMiniModel
+    from gptqmodel_torch.llama_layers import Float32GainRMSNorm
+
+    config = LaraMiniConfig(**dimensions("lara_mini"))
+    model = LaraMiniModel(config).to(dtype).eval()
+
+    assert isinstance(model.norm, Float32GainRMSNorm)
+    attn_layer = model.layers[1]
+    assert isinstance(attn_layer.input_layernorm, Float32GainRMSNorm)
+    assert isinstance(attn_layer.post_attn_layernorm, Float32GainRMSNorm)
+    assert isinstance(attn_layer.self_attn.q_norm, Float32GainRMSNorm)
+    assert isinstance(attn_layer.self_attn.k_norm, Float32GainRMSNorm)
+
+    torch.manual_seed(0)
+    x = torch.randn(2, 4, config.hidden_size, dtype=dtype)
+    with torch.inference_mode():
+        model.norm.weight.copy_(torch.randn(config.hidden_size, dtype=dtype))
+        actual = model.norm(x)
+        x_fp32 = x.float()
+        expected = (
+            model.norm.weight.float()
+            * (x_fp32 * torch.rsqrt(x_fp32.pow(2).mean(-1, keepdim=True) + model.norm.variance_epsilon))
+        ).to(dtype)
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
