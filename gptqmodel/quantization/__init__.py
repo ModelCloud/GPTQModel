@@ -30,6 +30,7 @@ from .config import (
                      CPTCConfig,
                      CPTCodebookConfig,
                      CDQuantConfig,
+                     RPTQConfig,
                      KronQConfig,
                      SqueezeLLMConfig,
                      ReCastConfig,
@@ -157,5 +158,6 @@ from .recipe import KEEP, DynamicModuleTargeting, RecipeMix, T
 from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant
+from .rptq import RPTQ
 from .kronq import KronQ
 from .squeezellm import SqueezeLLM

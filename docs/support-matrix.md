@@ -33,6 +33,7 @@ reference inventories, not a promise that every combination works on every devic
 | [Tetra](tetra.md)          | ✅          | x | x | x | x             |
 | [FITQ](fitq.md)            | ✅          | x | x | x | x             |
 | [CDQuant](cdquant.md)      | ✅          | x | x | x | x             |
+| [RPTQ](rptq.md)            | ✅          | x | x | x | x             |
 | [KronQ](kronq.md)          | ✅          | x | x | x | x             |
 | [SqueezeLLM](squeezellm.md) | ✅         | x | x | x | x             |
 | [ReCast](recast.md)        | ✅          | x | x | x | x             |
@@ -185,6 +186,7 @@ which can mix precisions inside a merged module.
 | `METHOD.CPTC` (`cptc`) | `FORMAT.CPTC` (`cptc`) | `BACKEND.CPTC` (`cptc`) with a native CPU encoder (AVX2/AVX-512 when available), SM80+ CUDA, gfx1200/gfx1201 ROCm, `BACKEND.MLX` on Apple Silicon (direct and YAQA layouts), and Torch fallback |
 | `METHOD.SINQ` (`sinq`) | `FORMAT.SINQ` (`sinq`) | `BACKEND.GPTQ_TORCH` (portable Torch decode; CPU, NVIDIA CUDA, and AMD ROCm), `BACKEND.MLX` for uniform 1D tiling on Apple Silicon |
 | `METHOD.CDQUANT` (`cdquant`) | `FORMAT.CDQUANT` (`cdquant`) | `BACKEND.CDQUANT_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
+| `METHOD.RPTQ` (`rptq`) | `FORMAT.RPTQ` (`rptq`) | `BACKEND.RPTQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.KRONQ` (`kronq`) | `FORMAT.KRONQ` (`kronq`) | `BACKEND.KRONQ_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.SQUEEZELLM` (`squeezellm`) | `FORMAT.SQUEEZELLM` (`squeezellm`) | `BACKEND.SQUEEZELLM_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |
 | `METHOD.RECAST` (`recast`) | `FORMAT.RECAST` (`recast`) | `BACKEND.RECAST_TORCH` (portable Torch decode; CPU, CUDA, and ROCm) |

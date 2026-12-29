@@ -59,6 +59,15 @@ from .recast_codec import (
 from .recast_codec import (
     SUPPORTED_BITS as RECAST_SUPPORTED_BITS,
 )
+from .rptq_codec import (
+    LAYOUT_ID as RPTQ_LAYOUT_ID,
+)
+from .rptq_codec import (
+    SUPPORTED_ACTIVATION_BITS as RPTQ_SUPPORTED_ACTIVATION_BITS,
+)
+from .rptq_codec import (
+    SUPPORTED_BITS as RPTQ_SUPPORTED_BITS,
+)
 from .squeezellm_codec import (
     SQUEEZELLM_BITS,
     SQUEEZELLM_LAYOUT_VERSION,
@@ -218,6 +227,8 @@ class FORMAT(str, Enum):
     SQUEEZELLM = "squeezellm"
     # ReCast uniform group grid (layout recast-uniform-v1).
     RECAST = "recast"
+    # RPTQ channel-cluster affine grid (layout rptq-cluster-v1).
+    RPTQ = "rptq"
     # GPTVQ 2D vector quantization (layout gptvq-d2-v1).
     GPTVQ = "gptvq"
     FTQ = "ftq"
@@ -305,6 +316,8 @@ class METHOD(str, Enum):
     SQUEEZELLM = "squeezellm"
     # ReCast: block-level weight shaping with fixed-grid rounding.
     RECAST = "recast"
+    # RPTQ: activation-range channel clustering with per-cluster affine grids.
+    RPTQ = "rptq"
     # GPTVQ: GPTQ-style error compensation with per-group 2D codebooks.
     GPTVQ = "gptvq"
     FTQ = "ftq"
@@ -420,6 +433,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.SQUEEZELLM: (3, 4),
     # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
     METHOD.RECAST: (2, 3, 4),
+    # RPTQ stores packed signed codes with per-cluster FP16 scales and INT16 zeros.
+    METHOD.RPTQ: tuple(RPTQ_SUPPORTED_BITS),
     # GPTVQ v1 stores 2D vectors with a 4-bit index per vector (2 bits/weight).
     METHOD.GPTVQ: (2,),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
@@ -1605,6 +1620,8 @@ def resolve_quant_format(
         return FORMAT.SQUEEZELLM
     if method == METHOD.RECAST:
         return FORMAT.RECAST
+    if method == METHOD.RPTQ:
+        return FORMAT.RPTQ
     if method == METHOD.GPTVQ:
         return FORMAT.GPTVQ
 
@@ -4011,6 +4028,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.RECAST: {
         FORMAT.RECAST,
     },
+    METHOD.RPTQ: {
+        FORMAT.RPTQ,
+    },
     METHOD.GPTVQ: {
         FORMAT.GPTVQ,
     },
@@ -4108,6 +4128,10 @@ SQUEEZELLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RECAST,
 )
+RPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.RPTQ,
+)
+
 GPTVQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.GPTVQ,
 )
@@ -4177,6 +4201,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.KRONQ: METHOD.KRONQ,
     FORMAT.SQUEEZELLM: METHOD.SQUEEZELLM,
     FORMAT.RECAST: METHOD.RECAST,
+    FORMAT.RPTQ: METHOD.RPTQ,
     FORMAT.GPTVQ: METHOD.GPTVQ,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
@@ -6103,6 +6128,9 @@ def apply_scalar_module_overrides(config: "BaseQuantizeConfig", resolved_cfg: Re
     act_group_aware = resolved_cfg.get("act_group_aware", None)
     if act_group_aware is not None:
         config.act_group_aware = act_group_aware
+    activation_bits = resolved_cfg.get("activation_bits", None)
+    if activation_bits is not None and hasattr(config, "activation_bits"):
+        config.activation_bits = activation_bits
     # Dynamic integer validation accepts integer strings and integral floats.
     # QuantEase/SignRound need converted counts for loops and sampling.
     for field_name in (*_ADMMQ_SOLVER_FIELDS, *_QUANTEASE_SOLVER_FIELDS, *_SIGNROUND_META_KEYS):
@@ -7023,7 +7051,7 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.GPTVQ, METHOD.TESSERAQ):
+    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.RPTQ, METHOD.GPTVQ, METHOD.TESSERAQ):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -7747,6 +7775,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.RECAST,
         METHOD.GPTVQ,
         METHOD.OMNIQUANT,
+        METHOD.RPTQ,
         METHOD.MACAQ,
         METHOD.TWLA,
         METHOD.EXL3,
@@ -8523,6 +8552,60 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq",
         lambda value: value not in (None, False),
         "ReCast does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.RPTQ,
+        "static_groups",
+        lambda value: value is True,
+        "RPTQ clusters input columns from calibration ranges; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.RPTQ,
+        "act_group_aware",
+        lambda value: value is True,
+        "RPTQ clusters channels directly; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.RPTQ,
+        "gptaq",
+        lambda value: value is not None,
+        "RPTQ does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RPTQ,
+        "foem",
+        lambda value: value is not None,
+        "RPTQ does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RPTQ,
+        "g2ptq",
+        lambda value: value is not None,
+        "RPTQ does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RPTQ,
+        "jointq",
+        lambda value: value is not None,
+        "RPTQ does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RPTQ,
+        "moequant",
+        lambda value: value is not None,
+        "RPTQ does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.RPTQ,
+        "gsq",
+        lambda value: value not in (None, False),
+        "RPTQ does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.RPTQ,
+        "gsq_training",
+        lambda value: value not in (None, False),
+        "RPTQ does not run staged GSQ; remove `gsq_training`.",
     ),
     (
         METHOD.GPTVQ,
@@ -14537,6 +14620,216 @@ class CDQuantConfig(GPTQConfig):
         return {"kernel": resolve_kernel_config(self)}
 
 
+RPTQ_VALID_ACTIVATION_BITS: Tuple[int, ...] = tuple(RPTQ_SUPPORTED_ACTIVATION_BITS)
+RPTQ_SOLVERS: Tuple[str, ...] = ("gptq", "rtn")
+RPTQ_HESSIAN_MODES: Tuple[str, ...] = ("full", "block")
+
+
+@dataclass
+class RPTQConfig(GPTQConfig):
+    """Configuration for RPTQ channel-cluster affine quantization.
+
+    Channels are clustered by calibration activation ``(min, max)`` ranges,
+    reordered into contiguous clusters, and quantized with one asymmetric
+    affine grid per input cluster and output row.  Activation quantization is
+    enabled when ``activation_bits`` is below 16.
+    """
+
+    method: METHOD = field(default=METHOD.RPTQ)
+    format: FORMAT = field(default=FORMAT.RPTQ)
+    bits: int = field(default=4, metadata={"choices": list(RPTQ_SUPPORTED_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    activation_bits: int = field(
+        default=4, metadata={"choices": list(RPTQ_VALID_ACTIVATION_BITS)}
+    )
+    activation_dynamic: bool = field(default=True)
+    clusters: int = field(default=32)
+    solver: str = field(default="gptq", metadata={"choices": list(RPTQ_SOLVERS)})
+    hessian_mode: str = field(default="full", metadata={"choices": list(RPTQ_HESSIAN_MODES)})
+    cluster_iters: int = field(default=25)
+    cluster_seed: int = field(default=0)
+    blocksize: int = field(default=128)
+    layout_version: str = field(default=RPTQ_LAYOUT_ID)
+
+    _METHOD = METHOD.RPTQ
+    _EXPORT_FORMATS = RPTQ_EXPORT_FORMATS
+    _FACTORY_FORMATS = RPTQ_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "activation_bits",
+        "activation_dynamic",
+        "clusters",
+        "solver",
+        "hessian_mode",
+        "cluster_iters",
+        "cluster_seed",
+        "blocksize",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"RPTQConfig: `bits` must be one of {list(RPTQ_SUPPORTED_BITS)}, got {self.bits!r}."
+            )
+        if self.bits not in RPTQ_SUPPORTED_BITS:
+            raise ValueError(
+                f"RPTQConfig: `bits` must be one of {list(RPTQ_SUPPORTED_BITS)}, got {self.bits!r}."
+            )
+        if bool(self.desc_act):
+            raise ValueError("RPTQConfig: `desc_act` is not supported; use desc_act=False.")
+        if bool(self.sym):
+            raise ValueError("RPTQConfig: RPTQ grids are asymmetric; `sym` must be False.")
+        if self.group_size != -1:
+            raise ValueError(
+                f"RPTQConfig: `group_size` must be -1 (cluster grids replace fixed groups), "
+                f"got {self.group_size!r}."
+            )
+        if (
+            isinstance(self.activation_bits, bool)
+            or not isinstance(self.activation_bits, int)
+            or self.activation_bits not in RPTQ_SUPPORTED_ACTIVATION_BITS
+        ):
+            raise ValueError(
+                f"RPTQConfig: `activation_bits` must be one of "
+                f"{list(RPTQ_SUPPORTED_ACTIVATION_BITS)}, got {self.activation_bits!r}."
+            )
+        if not isinstance(self.activation_dynamic, bool):
+            raise TypeError(
+                f"RPTQConfig: `activation_dynamic` must be a bool, "
+                f"got {type(self.activation_dynamic).__name__} ({self.activation_dynamic!r})."
+            )
+        if (
+            isinstance(self.clusters, bool)
+            or not isinstance(self.clusters, int)
+            or self.clusters <= 0
+        ):
+            raise ValueError(
+                f"RPTQConfig: `clusters` must be a positive integer, got {self.clusters!r}."
+            )
+        if self.solver not in RPTQ_SOLVERS:
+            raise ValueError(
+                f"RPTQConfig: `solver` must be one of {RPTQ_SOLVERS}, got {self.solver!r}."
+            )
+        if self.hessian_mode not in RPTQ_HESSIAN_MODES:
+            raise ValueError(
+                f"RPTQConfig: `hessian_mode` must be one of {RPTQ_HESSIAN_MODES}, "
+                f"got {self.hessian_mode!r}."
+            )
+        if (
+            isinstance(self.cluster_iters, bool)
+            or not isinstance(self.cluster_iters, int)
+            or self.cluster_iters <= 0
+        ):
+            raise ValueError(
+                "RPTQConfig: `cluster_iters` must be a positive integer, "
+                f"got {self.cluster_iters!r}."
+            )
+
+        if (
+            isinstance(self.cluster_seed, bool)
+            or not isinstance(self.cluster_seed, int)
+            or self.cluster_seed < 0
+        ):
+            raise ValueError(
+                "RPTQConfig: `cluster_seed` must be a non-negative integer, "
+                f"got {self.cluster_seed!r}."
+            )
+
+        if (
+            isinstance(self.blocksize, bool)
+            or not isinstance(self.blocksize, int)
+            or self.blocksize <= 0
+        ):
+            raise ValueError(
+                "RPTQConfig: `blocksize` must be a positive integer, "
+                f"got {self.blocksize!r}."
+            )
+
+        if self.layout_version != RPTQ_LAYOUT_ID:
+            raise ValueError(
+                "RPTQConfig: `layout_version` must be "
+                f"{RPTQ_LAYOUT_ID!r}, got {self.layout_version!r}."
+            )
+
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return RPTQ_SUPPORTED_BITS
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                "RPTQConfig: "
+                f"`{field}` must be one of {list(RPTQ_SUPPORTED_BITS)}, got {bits_value!r}."
+            )
+
+        if bits_value not in RPTQ_SUPPORTED_BITS:
+            raise ValueError(
+                "RPTQConfig: "
+                f"`{field}` must be one of {list(RPTQ_SUPPORTED_BITS)}, got {bits_value!r}."
+            )
+
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(
+            key for key in layer_dict if key not in ("bits", "activation_bits")
+        )
+        if unsupported:
+            raise ValueError(
+                "RPTQConfig: dynamic overrides for layer "
+                f"{layer_name!r} may only set `bits` or `activation_bits` "
+                f"(got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+        if "activation_bits" in layer_dict:
+            value = layer_dict["activation_bits"]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value not in RPTQ_SUPPORTED_ACTIVATION_BITS
+            ):
+                raise ValueError(
+                    "RPTQConfig: "
+                    f"`dynamic['{layer_name}'].activation_bits` must be one of "
+                    f"{list(RPTQ_SUPPORTED_ACTIVATION_BITS)}, got {value!r}."
+                )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "activation_bits": self.activation_bits,
+            "activation_dynamic": self.activation_dynamic,
+            "clusters": self.clusters,
+        }
+
+
 RECAST_VALID_BITS: Tuple[int, ...] = tuple(RECAST_SUPPORTED_BITS)
 RECAST_QUANTIZERS: Tuple[str, ...] = ("gptq", "rtn")
 
@@ -17158,6 +17451,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (METHOD.CDQUANT, FORMAT.CDQUANT, CDQuantConfig),
+    (METHOD.RPTQ, FORMAT.RPTQ, RPTQConfig),
     (METHOD.KRONQ, FORMAT.KRONQ, KronQConfig),
     (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
@@ -17274,7 +17568,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

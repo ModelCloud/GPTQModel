@@ -1,0 +1,563 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""RPTQ linear layer for the ``rptq-cluster-v1`` packed layout.
+
+Persistent state is packed signed weight codes in cluster-reordered column
+order, per-output-row/per-cluster FP16 scales and INT16 zeros, the input
+channel permutation, cluster boundaries, and optional static per-cluster
+activation parameters. ``forward`` gathers the input channels, applies the
+calibrated per-cluster activation fake-quant when enabled, and decodes weight
+row tiles in FP32. No dense decoded weight is retained.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+import torch
+import torch.nn as nn
+
+from ...models._const import DEVICE, PLATFORM
+from ...quantization import FORMAT, METHOD
+from ...quantization.rptq_codec import (
+    SUPPORTED_ACTIVATION_BITS,
+    SUPPORTED_BITS,
+    balanced_bounds,
+    packed_bytes,
+    quantize_dequantize_activations_dynamic,
+    unpack_codes,
+    validate_rptq_tensors,
+)
+from ...utils.backend import BACKEND
+from . import WeightOnlyQuantLinear
+from ._checkpoint_layout import rptq_tensor_rules
+from ._compile_support import COMPILE_LEVEL
+from ._numerics import fp32_epilogue_context
+
+
+class RPTQLinear(WeightOnlyQuantLinear):
+    """RPTQ per-cluster affine linear (portable Torch decode)."""
+
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = (
+        "bias",
+        "rptq_codes",
+        "rptq_scales",
+        "rptq_zeros",
+        "rptq_perm",
+        "rptq_bounds",
+        "rptq_act_scales",
+        "rptq_act_zeros",
+    )
+    CHECKPOINT_REQUIRED_BUFFERS = (
+        "rptq_codes",
+        "rptq_scales",
+        "rptq_zeros",
+        "rptq_perm",
+        "rptq_bounds",
+        "rptq_act_scales",
+        "rptq_act_zeros",
+    )
+
+    SUPPORTS_BACKENDS = [BACKEND.RPTQ_TORCH]
+    SUPPORTS_METHODS = [METHOD.RPTQ]
+    SUPPORTS_FORMATS = {FORMAT.RPTQ: 100}
+    SUPPORTS_BITS = list(SUPPORTED_BITS)
+    SUPPORTS_DESC_ACT = [False]
+    SUPPORTS_SYM = [False]
+    SUPPORTS_SHARDS = True
+    SUPPORTS_TRAINING = False
+    SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
+    SUPPORTS_GRAPH_CAPTURE = False
+    SUPPORTS_COMPILE_EAGER_REASON = "RPTQ decodes cluster grids per tile inside forward."
+    SUPPORTS_AUTO_PADDING = False
+    SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
+    SUPPORTS_DEVICES = [DEVICE.CPU, DEVICE.CUDA, DEVICE.ROCM]
+    SUPPORTS_PLATFORM = [PLATFORM.ALL]
+    SUPPORTS_PACK_DTYPES = [torch.int32]
+    SUPPORTS_ADAPTERS = []
+    SUPPORTS_DTYPES = [torch.float16, torch.bfloat16, torch.float32]
+
+    REQUIRES_FORMAT_V2 = False
+    QUANT_TYPE = "rptq"
+
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.float32
+    MODEL_DTYPE_BUFFERS = ()
+
+    DECODE_TILE_VALUES = 1 << 20
+
+    @classmethod
+    def checkpoint_tensor_rules(cls, module_config):
+        return rptq_tensor_rules(module_config)
+
+    @classmethod
+    def validate(
+        cls,
+        bits: int,
+        group_size: int = -1,
+        desc_act: bool = False,
+        sym: bool = False,
+        in_features: Optional[int] = None,
+        out_features: Optional[int] = None,
+        pack_dtype: Optional[torch.dtype] = None,
+        dtype: Optional[torch.dtype] = None,
+        dynamic: Optional[dict] = None,
+        device=None,
+        trainable: Optional[bool] = None,
+        adapter=None,
+        activation_bits: Optional[int] = None,
+        clusters: Optional[int] = None,
+    ):
+        ok_once, exp_once = cls.cached_validate_once()
+        if not ok_once:
+            return False, exp_once
+        return cls._validate(
+            bits=bits,
+            group_size=group_size,
+            desc_act=desc_act,
+            sym=sym,
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            dynamic=dynamic,
+            in_features=in_features,
+            out_features=out_features,
+            device=device,
+            trainable=trainable,
+            adapter=adapter,
+            activation_bits=activation_bits,
+            clusters=clusters,
+        )
+
+    @classmethod
+    def _validate(
+        cls,
+        bits: int = 4,
+        group_size: int = -1,
+        desc_act: bool = False,
+        sym: bool = False,
+        pack_dtype: Optional[torch.dtype] = None,
+        dtype: Optional[torch.dtype] = None,
+        dynamic: Optional[dict] = None,
+        in_features: Optional[int] = None,
+        out_features: Optional[int] = None,
+        device=None,
+        trainable: Optional[bool] = None,
+        adapter=None,
+        check_platform: bool = True,
+        activation_bits: Optional[int] = None,
+        clusters: Optional[int] = None,
+    ):
+        ok, err = super()._validate(
+            bits=bits,
+            group_size=group_size,
+            desc_act=desc_act,
+            sym=sym,
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            dynamic=dynamic,
+            in_features=in_features,
+            out_features=out_features,
+            device=device,
+            trainable=trainable,
+            adapter=adapter,
+            check_platform=check_platform,
+        )
+        if not ok:
+            return ok, err
+        if desc_act not in (False, None):
+            return False, NotImplementedError(
+                f"{cls} only supports desc_act `[False]`: actual desc_act = `{desc_act}`"
+            )
+        if sym is not False:
+            return False, NotImplementedError(
+                f"{cls} only supports symmetric `[False]` quantization: actual sym = `{sym}`"
+            )
+        if group_size not in (-1, None):
+            return False, NotImplementedError(
+                f"{cls} only supports group_size `-1`: actual group_size = `{group_size}`"
+            )
+        if bits not in cls.SUPPORTS_BITS:
+            return False, NotImplementedError(
+                f"{cls} only supports bits `{cls.SUPPORTS_BITS}`: actual bits = `{bits}`"
+            )
+        if activation_bits is not None and activation_bits not in SUPPORTED_ACTIVATION_BITS:
+            return False, NotImplementedError(
+                f"{cls} only supports activation_bits `{SUPPORTED_ACTIVATION_BITS}`: "
+                f"actual activation_bits = `{activation_bits}`"
+            )
+        if clusters is not None and (
+            isinstance(clusters, bool) or not isinstance(clusters, int) or clusters <= 0
+        ):
+            return False, ValueError(
+                f"{cls}: `clusters` must be a positive integer, got {clusters!r}."
+            )
+        if clusters is not None and in_features is not None and clusters > in_features:
+            return False, ValueError(
+                f"{cls}: `clusters` ({clusters}) cannot exceed in_features ({in_features})."
+            )
+        return True, None
+
+    def __init__(
+        self,
+        bits: int,
+        in_features: int,
+        out_features: int,
+        bias: bool = False,
+        group_size: int = -1,
+        desc_act: bool = False,
+        sym: bool = False,
+        format: FORMAT = FORMAT.RPTQ,
+        pack_dtype: torch.dtype = torch.int32,
+        adapter=None,
+        register_buffers: bool = True,
+        dtype: Optional[torch.dtype] = None,
+        bias_dtype: Optional[torch.dtype] = None,
+        backend: BACKEND = BACKEND.RPTQ_TORCH,
+        name: Optional[str] = None,
+        lm_head_name: Optional[str] = None,
+        activation_bits: int = 4,
+        activation_dynamic: bool = True,
+        clusters: int = 32,
+        **kwargs,
+    ):
+        del lm_head_name
+        super().__init__(
+            bits=bits,
+            in_features=int(in_features),
+            out_features=int(out_features),
+            bias=bias,
+            backend=backend,
+            adapter=adapter,
+            name=name,
+            register_buffers=False,
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            bias_dtype=bias_dtype,
+            **kwargs,
+        )
+        _, err = self.validate(
+            bits=bits,
+            group_size=group_size,
+            desc_act=bool(desc_act),
+            sym=bool(sym),
+            in_features=int(in_features),
+            out_features=int(out_features),
+            pack_dtype=pack_dtype,
+            dtype=dtype,
+            adapter=adapter,
+            activation_bits=activation_bits,
+            clusters=clusters,
+        )
+        if err is not None:
+            raise err
+        self.format = FORMAT(format) if not isinstance(format, FORMAT) else format
+        self.requested_group_size = int(group_size)
+        # RPTQ replaces fixed groups with input-channel clusters; preserve the
+        # requested sentinel so checkpoint reconstruction matches the config.
+        self.group_size = self.requested_group_size
+        self.desc_act = bool(desc_act)
+        self.sym = bool(sym)
+        self.activation_bits = int(activation_bits)
+        if not isinstance(activation_dynamic, bool):
+            raise TypeError(
+                f"RPTQLinear: `activation_dynamic` must be a bool, got "
+                f"{type(activation_dynamic).__name__} ({activation_dynamic!r})."
+            )
+        self.activation_dynamic = activation_dynamic
+        self.clusters = int(clusters)
+        self._packed_validated = False
+        if register_buffers:
+            self._allocate_buffers(bias=bias)
+        elif not bias:
+            self.bias = None
+
+    def _allocate_buffers(self, *, bias: bool) -> None:
+        rows, columns = self.out_features, self.in_features
+        device = getattr(self, "device", None)
+        if not isinstance(device, (torch.device, str)):
+            device = torch.get_default_device()
+        with torch.inference_mode(False):
+            self.register_buffer(
+                "rptq_codes",
+                torch.zeros(
+                    (rows, packed_bytes(columns, self.bits)),
+                    dtype=torch.uint8,
+                    device=device,
+                ),
+            )
+            self.register_buffer(
+                "rptq_scales",
+                torch.ones((rows, self.clusters), dtype=torch.float16, device=device),
+            )
+            self.register_buffer(
+                "rptq_zeros",
+                torch.zeros((rows, self.clusters), dtype=torch.int16, device=device),
+            )
+            self.register_buffer(
+                "rptq_perm",
+                torch.arange(columns, dtype=torch.int32, device=device),
+            )
+            self.register_buffer(
+                "rptq_bounds",
+                balanced_bounds(columns, self.clusters, device=device),
+            )
+            self.register_buffer(
+                "rptq_act_scales",
+                torch.ones(self.clusters, dtype=torch.float16, device=device),
+            )
+            self.register_buffer(
+                "rptq_act_zeros",
+                torch.zeros(self.clusters, dtype=torch.int16, device=device),
+            )
+            if bias:
+                self.register_buffer(
+                    "bias", torch.zeros(rows, dtype=torch.float32, device=device)
+                )
+            else:
+                self.bias = None
+
+    def clear_weight_cache(self) -> None:
+        """RPTQ keeps no decoded weight cache; nothing to clear."""
+
+    def pack(self, linear: nn.Module = None, *, rptq_result=None, **kwargs):
+        """Copy an ``RPTQQuantResult`` payload into the persistent buffers."""
+
+        del kwargs
+        if rptq_result is None:
+            raise ValueError(
+                "RPTQLinear.pack requires an `rptq_result` from the RPTQ quantizer."
+            )
+        if int(rptq_result.bits) != int(self.bits):
+            raise ValueError(
+                f"RPTQLinear `{self.name}`: built for {self.bits}-bit codes but the "
+                f"result is {rptq_result.bits}-bit."
+            )
+        if int(rptq_result.activation_bits) != int(self.activation_bits):
+            raise ValueError(
+                f"RPTQLinear `{self.name}`: built for activation_bits={self.activation_bits} "
+                f"but the result has {rptq_result.activation_bits}."
+            )
+        if self.activation_bits < 16 and rptq_result.activation_dynamic != self.activation_dynamic:
+            raise ValueError(
+                f"RPTQLinear `{self.name}`: built for activation_dynamic={self.activation_dynamic} "
+                f"but the result has {rptq_result.activation_dynamic}."
+            )
+        if int(rptq_result.in_features) != self.in_features:
+            raise ValueError(
+                f"RPTQLinear `{self.name}`: in_features {self.in_features} != "
+                f"result {rptq_result.in_features}."
+            )
+        if int(rptq_result.out_features) != self.out_features:
+            raise ValueError(
+                f"RPTQLinear `{self.name}`: out_features {self.out_features} != "
+                f"result {rptq_result.out_features}."
+            )
+        if int(rptq_result.clusters) != self.clusters:
+            raise ValueError(
+                f"RPTQLinear `{self.name}`: clusters {self.clusters} != "
+                f"result {rptq_result.clusters}."
+            )
+        validate_rptq_tensors(
+            rptq_result.codes,
+            rptq_result.scales,
+            rptq_result.zeros,
+            rptq_result.perm,
+            rptq_result.bounds,
+            rptq_result.act_scales,
+            rptq_result.act_zeros,
+            in_features=self.in_features,
+            out_features=self.out_features,
+            clusters=self.clusters,
+            bits=self.bits,
+            activation_bits=self.activation_bits,
+        )
+        bias = None if linear is None else getattr(linear, "bias", None)
+        stored_bias = None
+        if bias is not None:
+            if tuple(bias.shape) != (self.out_features,):
+                raise ValueError(
+                    f"RPTQLinear `{self.name}`: bias must have {self.out_features} entries."
+                )
+            if hasattr(self, "rptq_codes") and self.bias is None:
+                raise ValueError(
+                    f"RPTQLinear `{self.name}`: received a bias but was built without one."
+                )
+            source = bias.detach().to(dtype=torch.float64)
+            stored_bias = source.to(dtype=torch.float32)
+            if not bool(torch.isfinite(stored_bias).all()):
+                raise ValueError(f"RPTQLinear `{self.name}`: bias must be finite.")
+            if not torch.equal(stored_bias.to(torch.float64), source):
+                raise ValueError(
+                    f"RPTQLinear `{self.name}`: bias values cannot be stored exactly as float32."
+                )
+        if not hasattr(self, "rptq_codes"):
+            self._allocate_buffers(bias=bias is not None)
+        self._packed_validated = False
+        device = self.rptq_codes.device
+        self.rptq_codes.data.copy_(rptq_result.codes.to(device=device))
+        self.rptq_scales.data.copy_(rptq_result.scales.to(device=device))
+        self.rptq_zeros.data.copy_(rptq_result.zeros.to(device=device))
+        self.rptq_perm.data.copy_(rptq_result.perm.to(device=device))
+        self.rptq_bounds.data.copy_(rptq_result.bounds.to(device=device))
+        self.rptq_act_scales.data.copy_(rptq_result.act_scales.to(device=device))
+        self.rptq_act_zeros.data.copy_(rptq_result.act_zeros.to(device=device))
+        if stored_bias is not None:
+            self.bias.data.copy_(stored_bias.to(device=device))
+        self._packed_validated = True
+        self.clear_weight_cache()
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._packed_validated = False
+        super()._load_from_state_dict(*args, **kwargs)
+
+    def _validate_loaded_state(self) -> None:
+        self._packed_validated = False
+        if self.checkpoint_payload_is_meta():
+            return
+        validate_rptq_tensors(
+            self.rptq_codes,
+            self.rptq_scales,
+            self.rptq_zeros,
+            self.rptq_perm,
+            self.rptq_bounds,
+            self.rptq_act_scales,
+            self.rptq_act_zeros,
+            in_features=self.in_features,
+            out_features=self.out_features,
+            clusters=self.clusters,
+            bits=self.bits,
+            activation_bits=self.activation_bits,
+        )
+        bias = getattr(self, "bias", None)
+        if bias is not None:
+            if tuple(bias.shape) != (self.out_features,):
+                raise ValueError(
+                    f"RPTQLinear `{self.name}`: bias must have {self.out_features} entries."
+                )
+            if bias.dtype != torch.float32:
+                raise ValueError(
+                    f"RPTQLinear `{self.name}`: bias must be float32, got {bias.dtype}."
+                )
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError(f"RPTQLinear `{self.name}`: bias must be finite.")
+        self._packed_validated = True
+
+    def validate_decode_range(self) -> None:
+        self._validate_loaded_state()
+
+    def _cluster_columns(self, device: torch.device) -> torch.Tensor:
+        sizes = (self.rptq_bounds[1:] - self.rptq_bounds[:-1]).to(
+            device=device, dtype=torch.int64
+        )
+        return torch.repeat_interleave(
+            torch.arange(self.clusters, dtype=torch.int64, device=device), sizes
+        )
+
+    def _decoded_rows(
+        self,
+        start: int,
+        stop: int,
+        cluster_columns: torch.Tensor,
+        *,
+        dtype: torch.dtype = torch.float32,
+    ) -> torch.Tensor:
+        rows = stop - start
+        signed = unpack_codes(
+            self.rptq_codes[start:stop],
+            rows,
+            self.in_features,
+            self.bits,
+        )
+        scales = self.rptq_scales[start:stop].to(device=signed.device, dtype=dtype)
+        zeros = self.rptq_zeros[start:stop].to(device=signed.device, dtype=dtype)
+        scale_cols = scales[:, cluster_columns]
+        zero_cols = zeros[:, cluster_columns]
+        return scale_cols * (signed.to(dtype) - zero_cols)
+
+    def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        """Decode the full projection into original input-column order."""
+
+        dtype = torch.float32 if dtype is None else dtype
+        self._validate_loaded_state()
+        device = self.rptq_codes.device
+        cluster_columns = self._cluster_columns(device)
+        decoded = self._decoded_rows(
+            0, self.out_features, cluster_columns, dtype=torch.float64
+        )
+        original = torch.empty_like(decoded)
+        original[:, self.rptq_perm.to(torch.int64)] = decoded
+        return original.to(dtype)
+
+    def _apply_activation_quant(self, values: torch.Tensor) -> torch.Tensor:
+        if self.activation_bits == 16:
+            return values
+        if self.activation_dynamic:
+            return quantize_dequantize_activations_dynamic(
+                values, self.rptq_bounds, self.activation_bits
+            )
+        device = values.device
+        scales = self.rptq_act_scales.to(device=device, dtype=torch.float32)
+        zeros = self.rptq_act_zeros.to(device=device, dtype=torch.float32)
+        bounds = [int(value) for value in self.rptq_bounds.tolist()]
+        for index in range(self.clusters):
+            start = bounds[index]
+            stop = bounds[index + 1]
+            segment = values[:, start:stop]
+            codes = torch.round(segment / scales[index]) + zeros[index]
+            codes = codes.clamp(
+                min=-(1 << (self.activation_bits - 1)),
+                max=(1 << (self.activation_bits - 1)) - 1,
+            )
+            values[:, start:stop] = scales[index] * (codes - zeros[index])
+        return values
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        empty = self.empty_linear_output(x)
+        if empty is not None:
+            return empty
+        rows = self.input_rows(x)
+        if x.shape[-1] != self.in_features:
+            raise RuntimeError(
+                f"{type(self).__name__}({self.name}) expected input width "
+                f"{self.in_features}, got {x.shape[-1]}."
+            )
+        if not self._packed_validated:
+            self._validate_loaded_state()
+        dtype = x.dtype
+        flat = x.reshape(rows, self.in_features).to(torch.float32)
+        perm = self.rptq_perm.to(device=flat.device, dtype=torch.int64)
+        flat = flat.index_select(1, perm)
+        flat = self._apply_activation_quant(flat)
+
+        cluster_columns = self._cluster_columns(self.rptq_codes.device)
+        rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))
+        chunks = []
+        with fp32_epilogue_context(x.device.type):
+            for start in range(0, self.out_features, rows_per_tile):
+                stop = min(start + rows_per_tile, self.out_features)
+                weight = self._decoded_rows(start, stop, cluster_columns)
+                y = torch.nn.functional.linear(flat, weight)
+                if self.bias is not None:
+                    y = y + self.bias[start:stop]
+                chunks.append(y)
+                del weight
+        del flat
+        if len(chunks) == 1:
+            out = chunks[0]
+        else:
+            out = torch.cat(chunks, dim=-1)
+        del chunks
+        return out.reshape(*x.shape[:-1], self.out_features).to(dtype)
+
+    def extra_repr(self) -> str:
+        return (
+            f"in_features={self.in_features}, out_features={self.out_features}, "
+            f"bits={self.bits}, activation_bits={self.activation_bits}, "
+            f"activation_dynamic={self.activation_dynamic}, clusters={self.clusters}, "
+            f"bias={getattr(self, 'bias', None) is not None}"
+        )
+
+
+__all__ = ["RPTQLinear"]

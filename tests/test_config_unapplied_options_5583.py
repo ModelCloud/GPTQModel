@@ -40,6 +40,7 @@ from gptqmodel.quantization.config import (
     QuantEaseConfig,
     QuantizeConfig,
     ReCastConfig,
+    RPTQConfig,
     RTNConfig,
     TetraConfig,
     TSGOConfig,
@@ -86,6 +87,24 @@ REJECTED = [
         lambda: QQQConfig(bits=4, group_size=128, act_group_aware=True),
         "act_group_aware",
         "act_group_aware=False",
+    ),
+    (
+        "rptq-static-groups",
+        lambda: RPTQConfig(static_groups=True),
+        "static_groups",
+        "static_groups=False",
+    ),
+    (
+        "rptq-act-group-aware",
+        lambda: RPTQConfig(act_group_aware=True),
+        "act_group_aware",
+        "act_group_aware=False",
+    ),
+    (
+        "rptq-mse",
+        lambda: RPTQConfig(mse=2.0),
+        "mse.norm",
+        "remove `mse`",
     ),
 ]
 
@@ -185,6 +204,11 @@ DYNAMIC_REJECTED = [
             bits=4, group_size=128, dynamic={".*o_proj": {"act_group_aware": True}}
         ),
         "dynamic['.*o_proj'].act_group_aware",
+    ),
+    (
+        "rptq-dynamic-static-groups",
+        lambda: RPTQConfig(dynamic={".*o_proj": {"static_groups": True}}),
+        "dynamic['.*o_proj'].static_groups",
     ),
 ]
 

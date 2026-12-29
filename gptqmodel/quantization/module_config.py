@@ -254,6 +254,9 @@ def resolve_module_constructor_config(
             ):
                 if key in overrides:
                     options[key] = overrides[key]
+        elif format == FORMAT.RPTQ:
+            if "activation_bits" in overrides:
+                options["activation_bits"] = overrides["activation_bits"]
 
     return ModuleConstructorConfig(
         bits=tmp_bits,
@@ -342,6 +345,12 @@ def module_constructor_config(
         }
     elif quant_type == "recast":
         options = {"recast_mode": module.recast_mode}
+    elif quant_type == "rptq":
+        options = {
+            "activation_bits": int(module.activation_bits),
+            "activation_dynamic": bool(module.activation_dynamic),
+            "clusters": int(module.clusters),
+        }
     elif quant_type == "aqlm":
         options = {
             "num_codebooks": module.num_codebooks,
