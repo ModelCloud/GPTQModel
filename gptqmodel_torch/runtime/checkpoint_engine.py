@@ -749,6 +749,14 @@ def _direct_checkpoint_keys(state_dict):
                 # Use insertion for tiny tails or distant moves to bound sort memory.
                 if short and (remaining < 4 or index - start > 32):
                     del names[index:]
+                    if remaining >= 4:
+                        # The minimum fits at start. A tie at the upper bound
+                        # must follow the prefix entry, so require a strict gap.
+                        upper = key(names[start])
+                        if all(key(item) < upper for item in tail):
+                            tail.sort(key=key)
+                            names[start:start] = tail
+                            return names
                     for item in tail:
                         insort_right(names, item, key=key)
                     return names

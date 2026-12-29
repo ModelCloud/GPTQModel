@@ -460,7 +460,9 @@ keys before reading values. Ordered inputs need no full sort. After at least 64
 ordered names, the loader handles up to 32 remaining names locally. It inserts
 one to three names directly. For larger groups it finds where the smallest
 remaining key belongs and sorts the affected suffix if it spans at most 32
-prefix names. More distant moves use stable insertion to bound memory.
+prefix names. For more distant moves, the loader sorts and inserts the group
+as a block if all its keys fit in the same gap. A key equal to the next prefix
+key must follow it, so ties at that boundary require individual insertions.
 Longer tails within the final eighth use a suffix sort. Other inversions
 trigger a full sort.
 
@@ -475,12 +477,11 @@ mapping. Dense plans with renames or custom converters replay resolved entries o
 
 ```mermaid
 flowchart LR
-    A[Short unordered tail] -->|Before| B[Insert each name]
-    A -->|Now| C{At least four names?}
-    C -->|No| B
-    C -->|Yes| D[Find first affected position]
-    D -->|Within 32 prefix names| E[Stable suffix sort]
-    D -->|Farther back| B
+    A[Distant move of 4 to 32 names] -->|Before| B[Insert each name]
+    A -->|Now| C[Find the gap for the smallest key]
+    C --> D{All keys below the next prefix key?}
+    D -->|Yes| E[Stable sort and insert one block]
+    D -->|No| B
 ```
 
 The loader adds or removes a nonempty base model prefix only when the
