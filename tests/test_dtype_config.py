@@ -348,3 +348,32 @@ def test_transitive_ties_resolve_from_any_saved_copy(stored, kind):
     state[f"{(stored + 1) % 3}.weight"] = model[0].weight
     with pytest.raises(ValueError, match="tied"):
         DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+
+
+def test_dynamic_rules_are_immutable_and_reusable():
+    from copy import deepcopy
+    from dataclasses import asdict, replace
+
+    from gptqmodel import DtypeConfig
+
+    rules = {"head": torch.float16, "*": torch.bfloat16}
+    config = DtypeConfig(dynamic=rules)
+    rules["head"] = torch.float32
+    assert config.dynamic["head"] == torch.float16
+    with pytest.raises(TypeError):
+        config.dynamic["head"] = torch.int64
+    assert deepcopy(config) == config
+    assert DtypeConfig(**asdict(config)) == config
+    assert replace(config, compute=torch.float32).dynamic == config.dynamic
+
+
+def test_dynamic_rule_order_affects_config_equality():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    specific = DtypeConfig(dynamic={"0": torch.float16, "*": torch.bfloat16})
+    general = DtypeConfig(dynamic={"*": torch.bfloat16, "0": torch.float16})
+    assert DtypePlan.resolve(model, specific, torch.float32).for_module("0") == torch.float16
+    assert DtypePlan.resolve(model, general, torch.float32).for_module("0") == torch.bfloat16
+    assert specific != general
+    assert len({specific, general, DtypeConfig(dynamic=specific.dynamic)}) == 2

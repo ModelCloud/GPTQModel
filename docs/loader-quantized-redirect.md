@@ -180,6 +180,19 @@ flowchart TD
     G --> H
 ```
 
+#### Reusing dtype rules
+
+`DtypeConfig` takes a read-only snapshot of `dynamic`. Rule order affects
+both matching and config equality. Put specific patterns before broad ones.
+To change a policy, use `dataclasses.replace(config, dynamic=new_rules)`.
+
+```mermaid
+flowchart LR
+    A[Validated rules] -->|Before| B[Mutable mapping with order-insensitive equality]
+    A -->|Now| C[Read-only ordered snapshot]
+    C --> D[Compare and hash in matching order]
+```
+
 #### Shared layers and parameters
 
 - A dynamic rule can select a shared layer through any registered path.
