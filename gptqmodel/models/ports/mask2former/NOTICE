@@ -1,0 +1,5 @@
+GPT-QModel independently implements Mask2Former inference.
+Behavior references
+- Cheng et al., Masked-attention Mask Transformer for Universal Image Segmentation, https://arxiv.org/abs/2112.01527
+- https://huggingface.co/facebook/mask2former-swin-tiny-ade-semantic/tree/c8cf1b5e823aee214d937d0d001c1850ba44ef6a
+- Transformers 5.26 Mask2FormerForUniversalSegmentation and Mask2FormerImageProcessor outputs

@@ -131,6 +131,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "levit": {"default": _released("levit/config.json")},
     "cvt": {"default": _released("cvt/config.json")},
     "maskformer": {"default": _released("maskformer/config.json")},
+    "mask2former": {"default": _released("mask2former/config.json")},
     "swin": {"default": _released("swin/config.json")},
     "beit": {"default": _released("beit/config.json")},
     "data2vec-vision": {"default": _released("data2vec_vision/config.json")},

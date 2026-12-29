@@ -7,8 +7,11 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel.models.definitions.mask2former import Mask2FormerQModel
 from gptqmodel.models.definitions.maskformer import MaskFormerQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.mask2former.configuration import Mask2FormerConfig
+from gptqmodel.models.ports.mask2former.modeling import Mask2FormerForUniversalSegmentation
 from gptqmodel.models.ports.maskformer.configuration import MaskFormerConfig
 from gptqmodel.models.ports.maskformer.modeling import MaskFormerForInstanceSegmentation
 from gptqmodel.models.ports.maskformer.processing import MaskFormerImageProcessor
@@ -38,7 +41,37 @@ _TINY = {
     "fpn_feature_size": 32,
     "mask_feature_size": 32,
 }
+_SECOND = {
+    "backbone_config": {**_TINY["backbone_config"], "out_features": ["stage1", "stage2", "stage3", "stage4"]},
+    "hidden_dim": 32,
+    "feature_size": 32,
+    "mask_feature_size": 32,
+    "num_queries": 4,
+    "num_labels": 5,
+    "num_attention_heads": 8,
+    "encoder_feedforward_dim": 64,
+    "dim_feedforward": 64,
+    "decoder_layers": 5,
+    "encoder_layers": 2,
+}
+_VARIANTS = pytest.mark.parametrize(
+    ("model_cls", "options"),
+    [(MaskFormerForInstanceSegmentation, _TINY), (Mask2FormerForUniversalSegmentation, _SECOND)],
+)
 _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+def test_mask2former_released_layout():
+    cfg = Mask2FormerConfig.load(_RELEASE.with_name("mask2former"))
+    with torch.device("meta"):
+        model = Mask2FormerForUniversalSegmentation(cfg)
+    assert len(model.state_dict()) == 566
+    assert len(model.decoder.layers) == 9
+    assert model.decoder.layers[0].cross_attn.in_proj_weight.shape == (768, 256)
+    assert model.pyramid.input_projections[0][0].weight.shape == (256, 768, 1, 1)
+    assert Mask2FormerQModel.module_tree == MaskFormerQModel.module_tree
+    with pytest.raises(ValueError, match="widths"):
+        Mask2FormerConfig(feature_size=128)
 
 
 def test_maskformer_released_layout_and_plan():
@@ -75,22 +108,23 @@ def test_maskformer_semantics_and_mask_head():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_maskformer_packed_reload(tmp_path, method):
+@_VARIANTS
+def test_maskformer_packed_reload(tmp_path, method, model_cls, options):
     src = tmp_path / "assets"
     with torch.random.fork_rng():
         torch.manual_seed(33)
-        model = MaskFormerForInstanceSegmentation(MaskFormerConfig(**_TINY)).eval()
+        model = model_cls(model_cls.config_class(**options)).eval()
     model.save(src)
     MaskFormerImageProcessor.load(_RELEASE, size={"shortest_edge": 64, "longest_edge": 96}).save(src)
-    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
+    loading = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(offload_to_disk=method == GPTQConfig, bits=4, group_size=32, device="cpu", fallback=None)
-    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **options)
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **loading)
     image = torch.arange(3 * 56 * 70).reshape(3, 56, 70).byte()
     rows = [dict(wrapper.processor(image.roll(i, 1))) for i in range(3)]
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1, batch_size=1), backend=BACKEND.TORCH)
     saved = tmp_path / "packed"
     wrapper.save(saved)
-    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **options)
+    loaded = GPTQModel.load(saved, hub=HubConfig(offline=True), device="cpu", **loading)
     assert {k for k, v in loaded.model.named_modules() if isinstance(v, BaseQuantLinear)} == {
         f"encoder.stages.3.layers.{i}.{name}" for i in range(2) for name in _TARGETS
     }
@@ -101,18 +135,30 @@ def test_maskformer_packed_reload(tmp_path, method):
 
 
 @torch.inference_mode()
-def test_maskformer_checkpoint_and_rectangular_logits():
+@_VARIANTS
+def test_maskformer_checkpoint_and_rectangular_logits(tmp_path, model_cls, options):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    from gptqmodel.models.ports.maskformer.checkpoint import normalize_checkpoint_state
 
-    config = oracle.MaskFormerConfig(**_TINY, attn_implementation="eager")
-    reference = oracle.MaskFormerForInstanceSegmentation(config).eval()
-    native = MaskFormerForInstanceSegmentation(MaskFormerConfig(**_TINY, attn_implementation="eager")).eval()
-    report = native.load_state_dict(normalize_checkpoint_state(reference.state_dict()), strict=False)
-    assert not report.unexpected_keys
-    assert all(k.endswith("relative_position_index") for k in report.missing_keys)
+    config = getattr(oracle, model_cls.config_class.__name__)(**options, attn_implementation="eager")
+    reference = getattr(oracle, model_cls.__name__)(config).eval()
+    if model_cls is Mask2FormerForUniversalSegmentation:
+        reference.save_pretrained(tmp_path)
+        native, report = model_cls.load(tmp_path, local_files_only=True, output_loading_info=True)
+        # Newer oracle exports include a classifier-only norm absent from the released backbone.
+        assert set(report["unexpected_keys"]) <= {"encoder.swin.layernorm.weight", "encoder.swin.layernorm.bias"}
+        assert all(k.endswith("relative_position_index") for k in report["missing_keys"])
+    else:
+        native = model_cls(model_cls.config_class(**options, attn_implementation="eager")).eval()
+        report = native.load_state_dict(native._normalize_checkpoint_state_dict(reference.state_dict()), strict=False)
+        assert not report.unexpected_keys
+        assert all(k.endswith("relative_position_index") for k in report.missing_keys)
     x = torch.randn(1, 3, 96, 128)
     expected = reference(x)
     actual = native(x)
-    for key in ("class_queries_logits", "masks_queries_logits"):
+    for key in (
+        "class_queries_logits",
+        "masks_queries_logits",
+        "pixel_decoder_last_hidden_state",
+        "transformer_decoder_last_hidden_state",
+    ):
         torch.testing.assert_close(actual[key], expected[key], atol=1e-4, rtol=1e-4)

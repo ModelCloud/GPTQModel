@@ -888,6 +888,16 @@
       }
     }
   },
+  "mask2former": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/mask2former/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "swin": {
     "default": {
       "spec": {"fixture": "fixtures/ports/swin/config.json"},

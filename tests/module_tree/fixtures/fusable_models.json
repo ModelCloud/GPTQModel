@@ -196,6 +196,10 @@
       "definition": "MaskFormerQModel",
       "reason": "MaskFormer patch attention has no qualified fusion profile."
     },
+    "mask2former": {
+      "definition": "Mask2FormerQModel",
+      "reason": "Mask2Former patch attention has no qualified fusion profile."
+    },
     "swin": {
       "definition": "SwinQModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."
