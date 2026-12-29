@@ -688,6 +688,14 @@ def _checkpoint_load_entries(
         yield entry
 
 
+def _storage_dtype_inputs(state_dict, entries):
+    """Reuse checkpoint metadata unless a direct rename changes a lookup key."""
+    for original, target, pattern, _ in entries:
+        if pattern is None and original != target:
+            return {dst if rule is None else src: tensor for src, dst, rule, tensor in entries}
+    return state_dict
+
+
 def convert_and_load_state_dict_in_model(
     model, state_dict, load_config, disk_offload_index=None, *, ordered_converters=()
 ):
@@ -741,9 +749,9 @@ def convert_and_load_state_dict_in_model(
         # Resolve names once: renamings may be stateful. Keep lazy tensor
         # handles and preserve original keys for converter inputs.
         load_entries = list(load_entries)
-        storage_dtypes = load_config.resolve_storage_dtypes(
-            model, {target if pattern is None else original: tensor for original, target, pattern, tensor in load_entries}
-        )
+        storage_dtypes = load_config.resolve_storage_dtypes(model, _storage_dtype_inputs(state_dict, load_entries))
+        # Release the entry list when iteration ends, before tensor conversion.
+        load_entries = iter(load_entries)
     for original_key, renamed_key, source_pattern, tensor in load_entries:
         if renamed_key in meta_model_state_dict:
             empty_param = meta_model_state_dict.get(renamed_key)

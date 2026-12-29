@@ -775,3 +775,26 @@ def test_owned_special_operations_reverse_is_owned():
     ):
         assert isinstance(operation, checkpoint.ConversionOps)
         assert isinstance(operation.reverse_op, checkpoint.ConversionOps)
+
+
+def test_dense_planning_reuses_canonical_checkpoint_mapping():
+    model = _engine_model()
+    state = {"first": torch.ones(2, 2), "second": torch.zeros(2, 2)}
+    config = _engine_load_config([])
+    config.dense_dtypes = object()
+    seen = []
+
+    def resolve_storage_dtypes(model, tensors):
+        seen.append(tensors)
+        return {}
+
+    config.resolve_storage_dtypes = resolve_storage_dtypes
+    checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    assert len(seen) == 1 and seen[0] is state
+
+    config.weight_mapping = [checkpoint.WeightRenaming(r"^old\.", "")]
+    renamed = {"old.first": state["first"], "second": state["second"]}
+    checkpoint.convert_and_load_state_dict_in_model(model, renamed, config)
+    assert set(seen[1]) == set(state)
+    assert seen[1]["first"] is state["first"]
+    assert "old.first" in renamed
