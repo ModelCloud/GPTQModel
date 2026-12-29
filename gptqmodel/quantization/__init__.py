@@ -33,6 +33,7 @@ from .config import (
                      KronQConfig,
                      ReCastConfig,
                      EBSSConfig,
+                     DRQConfig,
                      EXL3Config,
                      Fallback,
                      FallbackStrategy,

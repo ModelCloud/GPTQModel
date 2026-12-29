@@ -21,7 +21,7 @@ from torch import nn
 
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState, _TokenRowPlan
 from gptqmodel.looper.paro_processor import ParoProcessor, _ParoLayerState
-from gptqmodel.quantization.config import CalibrationConfig, SinkTokenPolicy
+from gptqmodel.quantization.config import AWQConfig, CalibrationConfig, DRQConfig, SinkTokenPolicy
 
 
 def _create_mock_cache(batch_lengths, hidden=64):
@@ -105,6 +105,25 @@ def test_awq_token_rows_bounded_capture_does_not_scale_with_batch_count():
     assert processor._feature_stats[module_name]["raw_tokens"] == 16384
     assert processor._feature_stats[module_name]["retained_tokens"] == 256
     assert processor._feature_stats[module_name]["batches"] == 32
+
+
+def test_awq_drq_preserves_the_base_token_budget_for_scale_and_clip_search():
+    cache = _create_mock_cache([32, 32], hidden=4)
+    module_name = "self_attn.q_proj"
+
+    def capture(drq):
+        processor = _create_awq_processor(cache, max_tokens=8)
+        processor.qcfg = AWQConfig(bits=4, group_size=32, drq=drq, offload_to_disk=False)
+        for batch_index, (rows,) in enumerate(cache.layer_inputs):
+            processor._set_current_batch_index(batch_index)
+            processor._record_input_feature(module_name, rows)
+        state = _AWQLayerState(modules={module_name: nn.Linear(4, 4)})
+        return processor._layer_input_features(state)[module_name]
+
+    base_rows = capture(None)
+    drq_rows = capture(DRQConfig(search_size=16, check_size=8))
+    assert base_rows.shape == (1, 8, 4)
+    torch.testing.assert_close(drq_rows, base_rows, rtol=0, atol=0)
 
 
 def test_awq_token_rows_bounded_capture_sibling_sharing():

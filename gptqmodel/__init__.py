@@ -480,6 +480,7 @@ from .quantization import (
     CodeBookSearchConfig,
     CPTCConfig,
     CPTCodebookConfig,
+    DRQConfig,
     DynamicModuleTargeting,
     EBSSConfig,
     EXL3Config,
