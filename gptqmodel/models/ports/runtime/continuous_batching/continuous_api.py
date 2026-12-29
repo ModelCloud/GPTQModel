@@ -19,7 +19,7 @@ import queue
 import threading
 from abc import abstractmethod
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from time import perf_counter
 from typing import Any
@@ -1445,18 +1445,17 @@ class ContinuousMixin:
             warmup=warmup,
             workload_hints=workload_hints,
         )
-        pbar_cm = tqdm(
-            total=num_requests,
-            disable=(not progress_bar),
-            desc=f"Solving {num_requests} requests",
-            unit="request",
-        )
-
         # Main loop
         results = {}
         finished_count = 0
         request_ids = []  # if the manager fails before add_requests returns, request_ids should not be unbounded
-        with manager_cm as manager, pbar_cm as pbar:
+        with (
+            manager_cm as manager,
+            (
+                tqdm(total=num_requests, desc=f"Solving {num_requests} requests", unit="request")
+                if progress_bar else nullcontext()
+            ) as pbar,
+        ):
             try:
                 request_ids = manager.add_requests(
                     inputs=inputs, max_new_tokens=max_new_tokens, record_timestamps=record_timestamps
@@ -1468,7 +1467,8 @@ class ContinuousMixin:
                         if result.is_finished():
                             results[req_id] = result
                             finished_count += 1
-                            pbar.update(1)
+                            if pbar is not None:
+                                pbar.update(1)
                     elif not manager.is_running():
                         logger.error("Generation thread terminated unexpectedly.")
                         # This helps get some information in stdout
