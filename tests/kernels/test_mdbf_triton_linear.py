@@ -18,6 +18,7 @@ from gptqmodel.quantization.mdbf_triton_kernel import (
     TRITON_AVAILABLE,
     mdbf_triton_decode,
     mdbf_triton_decode_pair,
+    mdbf_triton_split_or_accumulate,
 )
 from gptqmodel.utils import mdbf_native
 from gptqmodel.utils.backend import BACKEND
@@ -391,3 +392,14 @@ def test_kernel_declares_explicit_device_families():
     assert MDBFTritonLinear.SUPPORTS_GRAPH_CAPTURE is False
     assert MDBFTritonLinear.SUPPORTS_METHODS == [METHOD.MDBF]
     assert MDBFTritonLinear.SUPPORTS_FORMATS == {FORMAT.MDBF: 110}
+
+
+@requires_gpu
+def test_split_rejects_strided_accumulator_before_wide_write():
+    projection = torch.full((2, 1), 70000.0, device="cuda")
+    storage = torch.zeros((2, 4), device="cuda")
+    signs = torch.zeros(1, dtype=torch.uint8, device="cuda")
+    row = torch.ones((2, 1), dtype=torch.float16, device="cuda")
+    with pytest.raises(ValueError, match="contiguous"):
+        mdbf_triton_split_or_accumulate(projection, storage[:, ::2], signs, row, row[:1])
+    assert not storage.count_nonzero()

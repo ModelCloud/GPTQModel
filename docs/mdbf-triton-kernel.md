@@ -23,6 +23,10 @@ without a validated native kernel; `MDBFNativeLinear` is preferred on RTX 4090
 
 ## FP16 projection range
 
+The split helper requires contiguous FP32 projection and accumulator matrices
+with shapes `[M, rank]` and `[M, N]`, contiguous uint8 signs and contiguous FP16
+envelopes on the same GPU. It checks these before writing the accumulator.
+
 | Projection | Second product | Accumulation |
 | --- | --- | --- |
 | Previous path | Convert the FP32 projection to FP16 high and low parts directly. | A high part outside the finite FP16 range can produce `NaN` in the low part. |

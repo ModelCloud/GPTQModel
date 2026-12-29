@@ -275,6 +275,18 @@ def mdbf_triton_split_or_accumulate(
 ) -> torch.Tensor:
     """Split a contiguous FP32 projection, or accumulate its wide product and emit zeros."""
 
+    columns, rank, _ = _validate_factor(signs, row_envelopes, rank_envelopes)
+    if projection.ndim != 2 or projection.shape[1] != rank or output.shape != (projection.shape[0], columns):
+        raise ValueError("MDBF expected projection [M, rank] and output [M, columns].")
+    if not projection.is_cuda or projection.device != signs.device or output.device != signs.device:
+        raise ValueError("MDBF projection, output and factors must share a GPU.")
+    if projection.dtype != torch.float32 or output.dtype != torch.float32:
+        raise ValueError("MDBF projection and output must be FP32.")
+    if signs.dtype != torch.uint8 or row_envelopes.dtype != torch.float16 or rank_envelopes.dtype != torch.float16:
+        raise ValueError("MDBF expected uint8 signs and FP16 envelopes.")
+    if not all(t.is_contiguous() for t in (projection, output, signs, row_envelopes, rank_envelopes)):
+        raise ValueError("MDBF split and accumulation require contiguous tensors.")
+
     total = projection.numel()
     if total == 0:
         return torch.empty((2, *projection.shape), dtype=torch.float16, device=projection.device)
