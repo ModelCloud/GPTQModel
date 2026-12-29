@@ -1499,6 +1499,16 @@
       }
     }
   },
+  "grounding-dino": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/grounding_dino/config.json"},
+      "layers": {
+        "model.text_backbone.encoder.layer": [
+        {"layers": "0-11", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "helium": {
     "default": {
       "layers": {

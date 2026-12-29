@@ -195,6 +195,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-OCRv6 small and tiny recognition](#pp-ocrv6-small-and-tiny-recognition) | `pp_ocrv6_small_rec`, `pp_ocrv6_tiny_rec` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
+| [Grounding DINO Tiny](#grounding-dino) | `grounding-dino` |
 | [Donut CORD and DocVQA](#donut), [Nougat Small and Base](#nougat) | `donut` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
@@ -1129,6 +1130,35 @@ Both methods pack the decoder's self-attention, cross-attention and MLP
 projections. The ViT encoder and tied token embedding and output head stay
 dense. Tokenicer loads the released RoBERTa tokenizer files and encodes and
 decodes text.
+
+### Grounding DINO
+
+GPT-QModel loads [Grounding DINO Tiny](https://huggingface.co/IDEA-Research/grounding-dino-tiny/tree/a2bb814dd30d776dcf7e30523b00659f4f141c71)
+for zero-shot object detection. Its processor takes an image and candidate phrases and
+uses Tokenicer for text encoding and label decoding. The model returns token logits
+and normalized center-format boxes. Postprocessing returns detected phrases and
+corner-format boxes in the image's original pixel coordinates.
+
+```python
+from PIL import Image
+
+from gptqmodel import GPTQModel
+
+image = Image.open("garden.jpg").convert("RGB")
+model = GPTQModel.load("IDEA-Research/grounding-dino-tiny", device="cpu")
+inputs = model.processor(images=image, text=["flower pot", "watering can"])
+outputs = model(**inputs)
+detections = model.processor.post_process_grounded_object_detection(
+    outputs, target_sizes=[(image.height, image.width)]
+)[0]
+```
+
+GPTQ and AWQ calibrate the six attention and feed-forward projections in each BERT
+block with the same bidirectional phrase mask and position IDs used by detection.
+Use processor batches with representative candidate phrases as calibration input.
+The Swin backbone, multimodal encoder and detector decoder, proposal and box heads,
+and text embeddings stay dense. Packed checkpoints reload through `GPTQModel.load`
+with the same processor and detection API.
 
 ### Donut
 

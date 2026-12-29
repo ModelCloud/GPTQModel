@@ -1907,6 +1907,10 @@
       "definition": "GrinMoeQModel",
       "reason": "Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified."
     },
+    "grounding-dino": {
+      "definition": "GroundingDinoQModel",
+      "reason": "The phrase-conditioned detector uses separate BERT attention and feed-forward projections. Projection fusion awaits qualification."
+    },
     "helium": {
       "definition": "LlamaQModel",
       "profiles": {
