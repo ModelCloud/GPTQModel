@@ -410,3 +410,22 @@ def test_installed_dtype_metadata_is_read_only():
     with pytest.raises(TypeError):
         plan.parameters["0.weight"] = torch.float32
     assert model._planned_storage_dtypes["0.weight"] == model[0].weight.dtype
+
+
+def test_renamed_checkpoint_preserves_weight_and_bias_storage(tmp_path):
+    from safetensors.torch import load_file, save_file
+    from test_resave_preserves_checkpoint_dtypes_4379 import _tiny_source
+
+    from gptqmodel import DtypeConfig
+
+    source = _tiny_source(tmp_path / "renamed")
+    path = source / "model.safetensors"
+    state = load_file(path)
+    prefix = "model.layers.0.self_attn.q_proj"
+    state[f"{prefix}.bias"] = torch.randn_like(state[f"{prefix}.bias"], dtype=torch.float16)
+    save_file(state, path, metadata={"format": "pt"})
+    wrapped = GPTQModel.load(source, device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    projection = wrapped.model.model.layers[0].self_attn.q
+    torch.testing.assert_close(projection.weight, state[f"{prefix}.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(projection.bias, state[f"{prefix}.bias"], rtol=0, atol=0)
+    assert wrapped.model(torch.tensor([[1, 2, 3]])).logits.dtype == torch.float32
