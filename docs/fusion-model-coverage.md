@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **423 registered model types**: **75 qualified** and **348 not
+accounts for all **424 registered model types**: **75 qualified** and **349 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -343,6 +343,7 @@ layout alone does not authorize it.
 | `kolibri1_1` | `Kolibri1_1QModel` | Definition does not opt this model type into projection fusion. |
 | `kosmos-2` | `Kosmos2QModel` | Kosmos-2 decoder fusion remains unqualified for its attention-context and expanded activation normalization. |
 | `kosmos-2.5` | `Kosmos25QModel` | Kosmos-2.5 keeps split decoder projections around its normalized expanded activations. |
+| `kyutai_speech_to_text` | `KyutaiSpeechToTextQModel` | The audio-conditioned decoder uses split attention projections and a fused gate/up matrix. Whole-model fusion remains unqualified. |
 | `laguna` | `LagunaQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `lara_mini` | `LaraMiniQModel` | Definition does not opt this model type into projection fusion. |
 | `lasr_ctc` | `LasrCTCQModel` | LASR CTC uses split rotary attention in a bidirectional acoustic encoder. |

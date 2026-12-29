@@ -37,6 +37,7 @@
     "recurrent_gemma": "RecurrentGemmaQModel",
     "prophetnet": "ProphetNetQModel",
     "nemotron": "NemotronQModel",
+    "kyutai_speech_to_text": "KyutaiSpeechToTextQModel",
     "moshi": "MoshiQModel",
     "modernbert-decoder": "ModernBertDecoderQModel",
     "ministral": "MinistralQModel",
@@ -1388,6 +1389,33 @@
         ["mlp_norm:!"],
         ["mlp.fused_gate_up"],
         ["mlp.down"]
+      ]
+    },
+    "KyutaiSpeechToTextQModel/gptq": {
+      "layers": [
+        "model.layers"
+      ],
+      "blocks": [
+        [
+          "input_layernorm:!"
+        ],
+        [
+          "self_attn.q",
+          "self_attn.k",
+          "self_attn.v"
+        ],
+        [
+          "self_attn.out"
+        ],
+        [
+          "post_attention_layernorm:!"
+        ],
+        [
+          "mlp.fused_gate_up"
+        ],
+        [
+          "mlp.down"
+        ]
       ]
     },
     "MoshiQModel/gptq": {

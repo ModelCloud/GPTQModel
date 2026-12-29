@@ -130,6 +130,7 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "kyutai_speech_to_text": "kyutai_speech_to_text.configuration.KyutaiSpeechToTextConfig",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig",
     "nemotron_asr_streaming_encoder": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingEncoderConfig",
     "minicpm_ocr": "minicpm_ocr.configuration.MiniCPMOcrConfig",
@@ -416,6 +417,7 @@ _CONDITIONAL = _entries({
 })
 IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({
+    "kyutai_speech_to_text": "kyutai_speech_to_text.modeling.KyutaiSpeechToTextForConditionalGeneration",
     "canary": "canary.modeling.CanaryForConditionalGeneration",
     "omniasr": "omniasr.OmniASRForConditionalGeneration",
     "voxtral_realtime": "voxtral_realtime.modeling.VoxtralRealtimeForConditionalGeneration",
@@ -457,6 +459,7 @@ TEXT_RECOGNITION = _entries({
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "kyutai_speech_to_text": "kyutai_speech_to_text.processing.KyutaiSpeechToTextProcessor",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
     "minicpmv4_7": "minicpmv4_7.processing.MiniCPMV4_7Processor",
@@ -533,7 +536,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "canary", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
-    "granite4_vision",
+    "granite4_vision", "kyutai_speech_to_text",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "pp_ocrv5_server_rec",

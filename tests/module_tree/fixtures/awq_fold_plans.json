@@ -2085,6 +2085,16 @@
       }
     }
   },
+  "kyutai_speech_to_text": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/kyutai_speech_to_text/config.json"},
+      "layers": {
+        "model.layers": [
+        {"layers": "0-47", "groups": []}
+        ]
+      }
+    }
+  },
   "laguna": {
     "default": {
       "layers": {
