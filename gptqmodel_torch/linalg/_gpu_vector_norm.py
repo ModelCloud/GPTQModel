@@ -31,6 +31,18 @@ _HIP_GLOBAL_BANDS = {
     torch.bfloat16: ((1 << 20, 2 << 20), (8 << 20, 12 << 20), (32 << 20, 128 << 20)),
 }
 
+#: Torch's non-last-axis CUDA reduction widens the whole low-precision input
+#: before reducing. Above this many FP32 bytes, prefer the measured native
+#: feature-axis kernel even when its speed band does not include the shape.
+_FEATURE_NORM_FALLBACK_BYTES = 8 << 20
+
+#: Maximum elements in one Torch fallback tile for the remaining feature-axis
+#: orders and dtypes.
+_FEATURE_NORM_TILE_ELEMENTS = 1 << 20
+
+#: Maximum rows copied for one CPU exceptional-norm recomputation.
+_CPU_EXCEPTIONAL_ROW_ELEMENTS = 1 << 20
+
 
 def _global_norm_supported(count: int, dtype: torch.dtype) -> bool:
     bands = _HIP_GLOBAL_BANDS if torch.version.hip else _CUDA_GLOBAL_BANDS
@@ -286,13 +298,88 @@ def _unchecked_vector_norm(x, ord=2, dim=None, keepdim=False, *, dtype=None, out
     return kernel.vector_norm(x, dim is None, ord == math.inf, keepdim, dtype)
 
 
+def vector_norm_fallback(x: torch.Tensor, ord=2, dim=None, keepdim=False, *, dtype=None, out=None, **kwargs):
+    """Bounded-memory fallback for large feature-axis low-precision norms.
+
+    Torch's CUDA ``vector_norm`` widens a non-last-axis FP16/BF16 input to a
+    full FP32 tensor before reducing.  The measured native feature kernel
+    reads the input directly and writes only one FP32 value per column, so it
+    is the bounded-memory path for L2 shapes outside the speed band.  Other
+    orders or wider output dtypes tile the reduced columns so one call never
+    materializes the whole widened operand.  Small tensors and every other
+    call keep Torch's exact semantics.
+    """
+
+    if (
+        kwargs
+        or out is not None
+        or type(x) is not torch.Tensor
+        or x.device.type != "cuda"
+        or x.dtype not in _LOW_PRECISION
+        or x.dim() != 2
+        or type(dim) is not int
+        or dim not in (0, -2)
+        or x.shape[0] == 0
+        or x.shape[1] == 0
+        or x.stride(1) != 1
+        or x.stride(0) < x.shape[1]
+        or type(ord) not in (int, float)
+        or type(keepdim) is not bool
+        or dtype not in (None, torch.float32, torch.float64)
+        or x.requires_grad
+        or x.is_neg()
+        or torch.compiler.is_compiling()
+        or torch.autograd.forward_ad._current_level >= 0
+        or torch._C._are_functorch_transforms_active()
+        or torch.is_autocast_enabled("cuda")
+    ):
+        return None
+    elements = x.numel()
+    if elements * torch.float32.itemsize < _FEATURE_NORM_FALLBACK_BYTES:
+        return None
+    if float(ord) == 2.0 and dtype in (None, torch.float32) and supported_device(x, kernel="vector_norm"):
+        try:
+            kernel = load_kernel("vector_norm", x.device)
+        except KernelBuildError:
+            pass
+        else:
+            result = kernel.feature_norm(x, keepdim)
+            return result.to(x.dtype) if dtype is None else result
+
+    # Torch always widens to the full FP64 operand for a float64 result.  A
+    # tile's widened reduction needs up to three tile-sized buffers, so only
+    # replace the full cast when that tile peak is smaller.
+    if dtype != torch.float64:
+        return None
+    if elements < 3 * _FEATURE_NORM_TILE_ELEMENTS:
+        return None
+    rows, width = x.shape
+    columns = max(1, _FEATURE_NORM_TILE_ELEMENTS // max(1, rows))
+    tiles = [
+        torch.linalg.vector_norm(
+            x[:, start : start + columns],
+            ord=ord,
+            dim=0,
+            keepdim=False,
+            dtype=dtype,
+        )
+        for start in range(0, width, columns)
+    ]
+    result = torch.cat(tiles, dim=0)
+    return result.reshape(1, width) if keepdim else result
+
+
 def range_safe_vector_norm_rows(x: torch.Tensor) -> torch.Tensor:
     """Compute FP64 row norms, accumulating wide only on exceptional native rows."""
     if x.device.type == "cpu" and x.dtype in (torch.bfloat16, torch.float32):
         norms = torch.linalg.vector_norm(x, dim=1, dtype=torch.float32).double()
         exceptional = torch.where(norms.isinf() | (norms < 2.0**-63))[0]
-        rows = x.index_select(0, exceptional)
-        norms.index_copy_(0, exceptional, torch.linalg.vector_norm(rows, dim=1, dtype=torch.float64))
+        width = x.shape[1]
+        step = max(1, _CPU_EXCEPTIONAL_ROW_ELEMENTS // max(1, width))
+        for start in range(0, exceptional.numel(), step):
+            indices = exceptional[start : start + step]
+            rows = x.index_select(0, indices)
+            norms.index_copy_(0, indices, torch.linalg.vector_norm(rows, dim=1, dtype=torch.float64))
         return norms
     if (
         x.dtype in (torch.bfloat16, torch.float32)

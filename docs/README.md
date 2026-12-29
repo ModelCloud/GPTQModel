@@ -267,6 +267,8 @@ pages below document specific features, compatibility boundaries, and implementa
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
 - [Qronos first-column scratch](kernel-scratch-lifecycle.md#qronos-first-column-scratch)
 - [VQRound solver scratch](kernel-scratch-lifecycle.md#vqround-solver-scratch)
+- [GPU linear algebra scratch](kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows)
+- [CUDA and HIP linear algebra](gpu-linalg.md)
 - [ROCm default process environment](rocm-default-environment.md)
 - [ROCm JIT toolkit path resolution](rocm-jit-toolkit-paths.md)
 - [AMD RDNA4 (gfx1200 / gfx1201 / gfx1250) support](rocm-rdna4.md)

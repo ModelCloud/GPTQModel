@@ -596,20 +596,17 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
   auto stream = at::cuda::getCurrentCUDAStream();
   // Keep the packed factor and reflectors in transposed (column-major)
   // storage throughout both passes. The lower triangle of each panel is V
-  // itself, so only W and the small Gram/tau tables survive between passes.
+  // itself, so only the small Gram/tau tables and one WY scratch panel
+  // survive between passes.
   auto work = matrix.transpose(0, 1).contiguous();
   const int panel_count = (n + kPanelColumns - 1) / kPanelColumns;
   auto tau = at::empty({panel_count, kPanelColumns}, matrix.options());
   auto gram = at::empty({panel_count, kPanelColumns, kPanelColumns}, matrix.options());
-  int64_t update_elements = 0;
-  std::vector<int64_t> update_offsets(panel_count);
-  for (int panel = 0; panel < panel_count; ++panel) {
-    const int offset = panel * kPanelColumns;
-    const int width = std::min(n - offset, kPanelColumns);
-    update_offsets[panel] = update_elements;
-    update_elements += static_cast<int64_t>(width) * (n - offset);
-  }
-  auto update = at::empty({update_elements}, matrix.options());
+  // One panel's WY update is all a pass needs: factorization applies it to
+  // the trailing columns immediately, and Q replay recomputes it from the
+  // stored reflectors, tau and Gram. Keeping every panel's W would add about
+  // n^2 / 2 doubles beside the factor and the Q output.
+  auto update = at::empty({int64_t(n) * kPanelColumns}, matrix.options());
   auto* work_data = work.mutable_data_ptr<double>();
   auto* tau_data = tau.mutable_data_ptr<double>();
   auto* gram_data = gram.mutable_data_ptr<double>();
@@ -622,7 +619,6 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
     const int64_t work_offset = static_cast<int64_t>(offset) * n + offset;
     const int64_t tau_offset = static_cast<int64_t>(panel) * kPanelColumns;
     const int64_t gram_offset = static_cast<int64_t>(panel) * kPanelColumns * kPanelColumns;
-    auto* panel_update = update_data + update_offsets[panel];
     const size_t panel_bytes = (n - offset) * width * sizeof(double);
     const size_t shared_bytes = panel_bytes <= kPanelSharedBytes ? panel_bytes : 0;
     cutlass_panel_kernel<<<1, kThreads, shared_bytes, stream>>>(
@@ -631,11 +627,11 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
     // Build the WY factor H0 ... Hk = I - V T V^T with W = V T^T.
     cutlass_wy_kernel<<<(span + threads - 1) / threads, threads, width * width * sizeof(double), stream>>>(
         gram_data + gram_offset, kPanelColumns, tau_data + tau_offset,
-        work_data + work_offset, n, panel_update, span, width, span);
+        work_data + work_offset, n, update_data, span, width, span);
     if (span > width) {
       auto trailing = work.slice(0, offset + width).slice(1, offset);
       // Apply the current panel's reflectors to the trailing columns.
-      apply_panel<true, false>(trailing, work_data + work_offset, n, panel_update, span, width, stream);
+      apply_panel<true, false>(trailing, work_data + work_offset, n, update_data, span, width, stream);
     }
   }
   // Replay the panels from the last to the first. Earlier columns of
@@ -646,11 +642,15 @@ std::tuple<at::Tensor, at::Tensor> qr_blocked(const at::Tensor& matrix) {
     const int width = std::min(n - offset, kPanelColumns);
     const int span = n - offset;
     const int64_t work_offset = static_cast<int64_t>(offset) * n + offset;
-    auto* panel_update = update_data + update_offsets[panel];
+    const int64_t tau_offset = static_cast<int64_t>(panel) * kPanelColumns;
+    const int64_t gram_offset = static_cast<int64_t>(panel) * kPanelColumns * kPanelColumns;
+    cutlass_wy_kernel<<<(span + threads - 1) / threads, threads, width * width * sizeof(double), stream>>>(
+        gram_data + gram_offset, kPanelColumns, tau_data + tau_offset,
+        work_data + work_offset, n, update_data, span, width, span);
     auto q_tile = q_transpose.slice(0, offset).slice(1, offset);
     // Replay applies the stored W (explicit) with V (the implicit lower
     // triangle of work), the opposite of the trailing-column update above.
-    apply_panel<false, true>(q_tile, panel_update, span, work_data + work_offset, n, width, stream);
+    apply_panel<false, true>(q_tile, update_data, span, work_data + work_offset, n, width, stream);
   }
   constexpr int tile = 16;
   const dim3 transpose_grid((n + tile - 1) / tile, (n + tile - 1) / tile);
