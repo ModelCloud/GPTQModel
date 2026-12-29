@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Quantize the final Swin classification stage."""
 
+from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.swin.checkpoint import checkpoint_key
@@ -18,7 +19,7 @@ class SwinQModel(BaseQModel):
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     require_load_processor = True
     require_load_tokenizer = False
-    modality = []
+    modality = [MODALITY.IMAGE_CLASSIFICATION]
     calibration_inputs = "tensor_kwargs"
     CAPTURE_DERIVE_POSITION_IDS = False
     calibration_device_modules = ("encoder.patch_embedding", "encoder.stages.0", "encoder.stages.1", "encoder.stages.2")
