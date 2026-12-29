@@ -204,6 +204,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SegFormer B0](#segformer-b0) | `segformer` |
 | [DPT Large](#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
+| [CvT-13](#cvt-13) | `cvt` |
 | [MobileViT XX-Small](#mobilevit-xx-small) | `mobilevit` |
 | [Swin Tiny](#swin-tiny) | `swin` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
@@ -1082,6 +1083,20 @@ patch_features = tokens[:, 1:]
 For calibration, pass a list of processor outputs containing `pixel_values`.
 GPTQ and plain AWQ pack all 72 attention and MLP projections. Embeddings and
 normalization stay dense. This release extracts features without a classification head.
+
+### CvT-13
+
+[Microsoft CvT-13](https://huggingface.co/microsoft/cvt-13/tree/84e365a5f6a5ca987486abb25f3d8e5265cdc44d)
+classifies RGB images with three convolutional transformer stages.
+Load it with `model = GPTQModel.load("microsoft/cvt-13", device="cpu")`.
+The processor resizes the short edge to 256 pixels, center-crops a 224 × 224
+square and applies ImageNet normalization. Get the predicted classes with
+`model(**model.processor(images=image)).logits.argmax(-1)`.
+
+Pass processor outputs containing `pixel_values` as calibration rows.
+GPTQ and plain AWQ pack the 60 linear attention and MLP projections across
+the final ten blocks. The first two stages, depthwise convolutions, normalization
+layers and classifier stay dense. CPU validation used 4 bits and group size 64.
 
 ### MobileViT XX-Small
 

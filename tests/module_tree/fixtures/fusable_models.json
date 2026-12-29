@@ -144,6 +144,10 @@
       "definition": "MobileViTQModel",
       "reason": "MobileViT patch attention has no qualified fusion profile."
     },
+    "cvt": {
+      "definition": "CvtQModel",
+      "reason": "Cvt patch attention has no qualified fusion profile."
+    },
     "swin": {
       "definition": "SwinQModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."

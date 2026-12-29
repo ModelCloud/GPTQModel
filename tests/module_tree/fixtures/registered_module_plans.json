@@ -11,6 +11,7 @@
     "swinv2": "Swinv2QModel",
     "convnext": "ConvNextQModel",
     "mobilevit": "MobileViTQModel",
+    "cvt": "CvtQModel",
     "swin": "SwinQModel",
     "beit": "BeitQModel",
     "data2vec-vision": "Data2VecVisionQModel",
@@ -1393,6 +1394,17 @@
     },
     "MobileViTQModel/gptq": {
       "layers": ["stages.4.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "CvtQModel/gptq": {
+      "layers": ["stages.2.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
