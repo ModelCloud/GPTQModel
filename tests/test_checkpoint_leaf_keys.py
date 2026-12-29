@@ -303,3 +303,22 @@ def test_attention_aliases_resolve_across_loaders(released, runtime):
 def test_doge_residual_alias_preserves_ergo_scale():
     key = "model.layers.0.post_attention_residual.scale"
     assert canonicalize_checkpoint_key(key) == key
+
+
+@pytest.mark.parametrize("parameter", ["weight", "bias"])
+def test_nested_module_alias_round_trips_with_child_path(parameter):
+    released = f"model.layers.0.post_attention_layernorm.dense.{parameter}"
+    runtime = f"model.layers.0.post_attn_layernorm.dense.{parameter}"
+    assert canonicalize_checkpoint_key(released) == runtime
+    assert canonicalize_checkpoint_key(runtime) == runtime
+    assert default_checkpoint_leaf(runtime) == released
+
+
+def test_nested_module_alias_resolves_through_native_and_candidate_loaders():
+    from gptqmodel_torch.checkpoint_keys import checkpoint_leaf_candidates, native_checkpoint_key_mapping
+
+    released = "model.layers.0.post_attention_layernorm.dense.weight"
+    runtime = "model.layers.0.post_attn_layernorm.dense.weight"
+    model = _model_with_parameters([runtime])
+    assert native_checkpoint_key_mapping(model.state_dict(), [released]) == {released: runtime}
+    assert released in checkpoint_leaf_candidates(runtime, model)

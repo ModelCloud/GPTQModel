@@ -23,9 +23,12 @@ class PI05AdaptiveNorm(nn.Module):
         self.eps = config.rms_norm_eps
 
     def forward(self, x, condition):
-        scale, shift, gate = self.dense(condition)[:, None].chunk(3, dim=-1)
-        normalized = x.float() * x.float().square().mean(-1, keepdim=True).add(self.eps).rsqrt()
-        return normalized.to(x.dtype) * (1 + scale) + shift, gate
+        input_dtype = x.dtype
+        normalized = x.float()
+        normalized = normalized * torch.rsqrt(normalized.square().mean(-1, keepdim=True) + self.eps)
+        scale, shift, gate = self.dense(condition)[:, None, :].chunk(3, dim=-1)
+        normalized = normalized * (1.0 + scale.float()) + shift.float()
+        return normalized.to(input_dtype), gate.to(input_dtype)
 
 
 class PI05ActionBlock(GradientCheckpointingLayer):
@@ -71,6 +74,7 @@ class PI05ModelBase(NativeModelBase):
     config_class = PI05Config
     base_model_prefix = "model"
     _supports_sdpa = True
+    _supports_attention_backend = True
     _no_split_modules = ["PI05ActionBlock", "GemmaDecoderLayer", "SiglipEncoderLayer"]
 
     @torch.no_grad()
@@ -164,15 +168,20 @@ class PI05ActionTimeEmbedding(nn.Module):
         self.time_mlp_out = nn.Linear(width, width)
         self.min_period = config.min_period
         self.max_period = config.max_period
+        fraction = torch.linspace(0.0, 1.0, width // 2, dtype=torch.float32)
+        period = self.min_period * (self.max_period / self.min_period) ** fraction
+        self.register_buffer("sinusoid_freq", 1.0 / period * 2 * math.pi, persistent=False)
 
     def forward(self, noise, timestep):
-        width = self.time_mlp_in.in_features
-        fractions = torch.linspace(0, 1, width // 2, device=timestep.device, dtype=torch.float32)
-        periods = self.min_period * (self.max_period / self.min_period) ** fractions
-        angles = timestep.float()[:, None] * (2 * math.pi / periods)
-        features = torch.cat([angles.sin(), angles.cos()], dim=-1).to(self.time_mlp_in.weight.dtype)
-        time = F.silu(self.time_mlp_out(F.silu(self.time_mlp_in(features))))
-        return self.action_in_proj(noise.to(self.action_in_proj.weight.dtype)), time
+        action_embeds = self.action_in_proj(noise.to(self.action_in_proj.weight.dtype))
+        device_type = timestep.device.type if isinstance(timestep.device.type, str) else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            sinusoid_freq = self.sinusoid_freq[None, :]
+            emb = sinusoid_freq * timestep[:, None]
+            time_embeds = torch.cat([emb.sin(), emb.cos()], dim=1)
+        time_embeds = time_embeds.to(dtype=action_embeds.dtype)
+        time = F.silu(self.time_mlp_out(F.silu(self.time_mlp_in(time_embeds))))
+        return action_embeds, time
 
 
 class PI05ForConditionalGeneration(PI05ModelBase):
@@ -201,7 +210,10 @@ class PI05ForConditionalGeneration(PI05ModelBase):
         anchor = next(x for x in (actions, noise, input_ids, inputs_embeds) if x is not None)
         batch = anchor.shape[0]
         if noise is None:
-            noise = torch.randn(batch, self.config.chunk_size, self.config.max_action_dim, device=anchor.device)
+            noise = torch.randn(
+                batch, self.config.chunk_size, self.config.max_action_dim,
+                device=anchor.device, dtype=self.action_out_proj.weight.dtype,
+            )
         if timestep is None:
             distribution = torch.distributions.Beta(
                 self.config.time_sampling_beta_alpha, self.config.time_sampling_beta_beta
@@ -210,7 +222,11 @@ class PI05ForConditionalGeneration(PI05ModelBase):
                 distribution.sample((batch,)).to(anchor.device) * self.config.time_sampling_scale
                 + self.config.time_sampling_offset
             )
-        noisy = noise if actions is None else timestep[:, None, None] * noise + (1 - timestep[:, None, None]) * actions
+        noisy = (
+            noise
+            if actions is None
+            else (timestep[:, None, None] * noise + (1 - timestep[:, None, None]) * actions).to(actions.dtype)
+        )
         tokens, time = self.embed_action_time(noisy, timestep)
         output = self.model(
             tokens,
@@ -224,11 +240,7 @@ class PI05ForConditionalGeneration(PI05ModelBase):
             timestep_embeds=time,
         )
         velocity = self.action_out_proj(output.last_hidden_state)
-        loss = (
-            None
-            if actions is None
-            else F.mse_loss(velocity.float(), (noise - actions).float(), reduction=self.config.loss_reduction)
-        )
+        loss = None if actions is None else F.mse_loss(noise - actions, velocity, reduction=self.config.loss_reduction)
         return CausalLMOutputWithPast(loss=loss, logits=velocity, cache=output.cache)
 
     @torch.no_grad()
@@ -247,7 +259,8 @@ class PI05ForConditionalGeneration(PI05ModelBase):
             raise ValueError("num_steps must be positive")
         if noise is None:
             noise = torch.randn(
-                input_ids.shape[0], self.config.chunk_size, self.config.max_action_dim, device=input_ids.device
+                input_ids.shape[0], self.config.chunk_size, self.config.max_action_dim,
+                device=input_ids.device, dtype=pixel_values.dtype,
             )
         position_ids = None
         if attention_mask is None:

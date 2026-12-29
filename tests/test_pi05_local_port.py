@@ -338,3 +338,154 @@ def test_loaded_adaptive_norm_weights_survive_post_init(tmp_path):
         for norm in (layer.input_layernorm, layer.post_attn_layernorm):
             torch.testing.assert_close(norm.dense.weight, torch.full_like(norm.dense.weight, weight_sentinel))
             torch.testing.assert_close(norm.dense.bias, torch.full_like(norm.dense.bias, bias_sentinel))
+
+
+def test_attn_implementation_propagates_to_subconfigs_and_models():
+    from gptqmodel.models.ports.pi05.modeling_pi05 import PI05Model
+
+    for implementation in ("eager", "sdpa"):
+        config = PI05Config(**{**tiny_config(), "attn_implementation": implementation})
+        assert config.vlm_config._attn_implementation == implementation
+        assert config.vlm_config.text_config._attn_implementation == implementation
+        assert config.vlm_config.vision_config._attn_implementation == implementation
+        assert config.dit_config._attn_implementation == implementation
+        model = PI05Model(config)
+        assert model.vlm.vision_tower.config._attn_implementation == implementation
+        assert model.vlm.language_model.config._attn_implementation == implementation
+        assert model.config.dit_config._attn_implementation == implementation
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        torch.float32,
+        pytest.param(torch.float16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+        pytest.param(torch.bfloat16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+    ],
+)
+def test_adaptive_norm_matches_reference(dtype):
+    from types import SimpleNamespace
+
+    from transformers.models.pi05.modeling_pi05 import PI05AdaptiveRMSNorm as ReferenceNorm
+
+    from gptqmodel.models.ports.pi05.modeling_pi05 import PI05AdaptiveNorm
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.manual_seed(21)
+    reference = ReferenceNorm(16, 1e-6).to(device)
+    local = PI05AdaptiveNorm(SimpleNamespace(hidden_size=16, rms_norm_eps=1e-6)).to(device)
+    local.load_state_dict(reference.state_dict(), strict=True)
+    reference = reference.to(dtype)
+    local = local.to(dtype)
+    hidden = (torch.randn(2, 5, 16, device=device) * 2).to(dtype)
+    condition = (torch.randn(2, 16, device=device) * 2).to(dtype)
+    with torch.no_grad():
+        expected_output, expected_gate = reference(hidden, condition)
+        actual_output, actual_gate = local(hidden, condition)
+    assert actual_output.dtype == expected_output.dtype == dtype
+    assert actual_gate.dtype == expected_gate.dtype == dtype
+    torch.testing.assert_close(actual_output, expected_output, atol=0, rtol=0)
+    torch.testing.assert_close(actual_gate, expected_gate, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA autocast required")
+def test_adaptive_norm_matches_reference_under_autocast():
+    from types import SimpleNamespace
+
+    from transformers.models.pi05.modeling_pi05 import PI05AdaptiveRMSNorm as ReferenceNorm
+
+    from gptqmodel.models.ports.pi05.modeling_pi05 import PI05AdaptiveNorm
+
+    torch.manual_seed(22)
+    reference = ReferenceNorm(16, 1e-6).cuda()
+    local = PI05AdaptiveNorm(SimpleNamespace(hidden_size=16, rms_norm_eps=1e-6)).cuda()
+    local.load_state_dict(reference.state_dict(), strict=True)
+    hidden = torch.randn(2, 5, 16, device="cuda") * 2
+    condition = torch.randn(2, 16, device="cuda") * 2
+    with torch.autocast("cuda", dtype=torch.bfloat16), torch.no_grad():
+        expected_output, expected_gate = reference(hidden, condition)
+        actual_output, actual_gate = local(hidden, condition)
+    torch.testing.assert_close(actual_output, expected_output, atol=0, rtol=0)
+    torch.testing.assert_close(actual_gate, expected_gate, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        torch.float32,
+        pytest.param(torch.float16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+        pytest.param(torch.bfloat16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+    ],
+)
+def test_action_time_embedding_matches_reference(dtype):
+    from types import SimpleNamespace
+
+    from transformers.models.pi05.modeling_pi05 import PI05ActionTimeEmbedding as ReferenceEmbedding
+
+    from gptqmodel.models.ports.pi05.modeling_pi05 import PI05ActionTimeEmbedding
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    config = SimpleNamespace(
+        min_period=0.1, max_period=10.0, max_action_dim=4, dit_config=SimpleNamespace(hidden_size=32)
+    )
+    torch.manual_seed(23)
+    reference = ReferenceEmbedding(config).to(device)
+    local = PI05ActionTimeEmbedding(config).to(device)
+    local.load_state_dict(reference.state_dict(), strict=True)
+    reference = reference.to(dtype)
+    local = local.to(dtype)
+    assert local.sinusoid_freq.dtype == dtype
+    assert "sinusoid_freq" not in local.state_dict()
+    noise = (torch.randn(2, 4, device=device) * 2).to(dtype)
+    timestep = torch.tensor([0.125, 0.72], device=device, dtype=dtype)
+    with torch.no_grad():
+        expected_action, expected_time = reference(noise, timestep)
+        actual_action, actual_time = local(noise, timestep)
+    assert actual_action.dtype == expected_action.dtype == dtype
+    assert actual_time.dtype == expected_time.dtype == dtype
+    torch.testing.assert_close(actual_action, expected_action, atol=0, rtol=0)
+    torch.testing.assert_close(actual_time, expected_time, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        pytest.param(torch.float16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+        pytest.param(torch.bfloat16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+    ],
+)
+def test_half_precision_forward_and_sampling_match_reference(implementation, dtype):
+    torch.manual_seed(124)
+    setup = {**tiny_config(), "attn_implementation": implementation}
+    reference = ReferenceModel(ReferenceConfig(**setup)).eval()
+    local = PI05ForConditionalGeneration(PI05Config(**setup)).eval()
+    with torch.no_grad():
+        for parameter in reference.parameters():
+            parameter.uniform_(-0.25, 0.25)
+    local.load_state_dict(
+        {canonicalize_checkpoint_key(key): value for key, value in reference.state_dict().items()},
+        strict=True,
+    )
+    reference = reference.to("cuda", dtype=dtype)
+    local = local.to("cuda", dtype=dtype)
+    ids = torch.tensor([[32] * 4 + [2, 20] + [0] * 4, [32] * 8 + [2, 9]], device="cuda")
+    camera_mask = torch.tensor([[False, True], [True, True]], device="cuda")
+    inputs = {
+        "input_ids": ids,
+        "pixel_values": torch.randn(2, 2, 3, 8, 8, device="cuda", dtype=dtype),
+        "pixel_attention_mask": camera_mask,
+        "noise": torch.randn(2, 3, 4, device="cuda", dtype=dtype),
+    }
+    actions = torch.randn(2, 3, 4, device="cuda", dtype=dtype)
+    timestep = torch.tensor([0.125, 0.72], device="cuda", dtype=dtype)
+    with torch.no_grad():
+        expected = reference(**inputs, actions=actions, timestep=timestep)
+        actual = local(**inputs, actions=actions, timestep=timestep)
+        expected_sample = reference.sample_actions(**inputs, num_steps=3)
+        actual_sample = local.sample_actions(**inputs, num_steps=3)
+    assert actual.logits.dtype == expected.logits.dtype == dtype
+    assert actual.loss.dtype == expected.loss.dtype == dtype
+    torch.testing.assert_close(actual.logits, expected.logits, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(actual.loss, expected.loss, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(actual_sample, expected_sample, atol=1e-5, rtol=1e-5)

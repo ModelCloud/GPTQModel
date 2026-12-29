@@ -199,9 +199,14 @@ _FFN_PROJECTIONS = frozenset({"gate", "up", "down", "gate_up"})
 
 def _leaf_location(name):
     parts = name.split(".")
+    dense_index = None
     for index in range(len(parts) - 1, -1, -1):
-        if parts[index] == "dense" or parts[index] in _ALIAS_TO_CANONICAL or parts[index] in DEFAULT_CHECKPOINT_LEAVES:
+        if parts[index] in _ALIAS_TO_CANONICAL or parts[index] in DEFAULT_CHECKPOINT_LEAVES:
             return parts, index
+        if parts[index] == "dense" and dense_index is None:
+            dense_index = index
+    if dense_index is not None:
+        return parts, dense_index
     return None
 
 
