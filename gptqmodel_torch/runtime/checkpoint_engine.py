@@ -149,7 +149,9 @@ class WeightTransform:
         "base_model_prefix",
     )
 
-    def __init__(self, source_patterns: str | list[str], target_patterns: str | list[str]):
+    def __init__(
+        self, source_patterns: str | list[str], target_patterns: str | list[str], *, _resolved: bool = False
+    ):
         self.source_patterns = source_patterns
         self.target_patterns = target_patterns
         self._original_source_patterns = list(self.source_patterns)
@@ -162,6 +164,11 @@ class WeightTransform:
         self._was_used = False
         self.scope_prefix: str | None = None
         self.base_model_prefix: str | None = None
+
+        # Load-local mappings already have literal keys and never perform a match.
+        if _resolved:
+            self.compiled_sources = None
+            return
 
         target_capturing_groups: list[str] = []
         for i, pattern in enumerate(self.target_patterns):
@@ -862,7 +869,8 @@ def convert_and_load_state_dict_in_model(
             if mapping is None:
                 mapping = (
                     deepcopy(pattern_to_converter[source_pattern])
-                    if source_pattern is not None else WeightRenaming(original_key, renamed_key)
+                    if source_pattern is not None
+                    else WeightRenaming(original_key, renamed_key, _resolved=True)
                 )
                 param_name_to_load[renamed_key] = mapping
             if source_pattern is None:

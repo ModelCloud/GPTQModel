@@ -345,6 +345,18 @@ def _engine_load_config(weight_mapping):
     )
 
 
+def test_direct_checkpoint_keys_are_literal():
+    model = _engine_model()
+    model.register_parameter("weight[", nn.Parameter(torch.zeros(2, 2)))
+    state = {"weight[": torch.ones(2, 2)}
+
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(model, state, _engine_load_config([]))
+
+    torch.testing.assert_close(getattr(model, "weight["), state["weight["])
+    assert info.missing_keys == {"first", "second"}
+    assert not info.unexpected_keys
+
+
 def test_owned_conversion_engine_matches_framework_renaming_and_chunking():
     tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
     state_dict = {

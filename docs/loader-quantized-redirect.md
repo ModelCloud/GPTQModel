@@ -180,6 +180,19 @@ flowchart TD
     G --> H
 ```
 
+#### Literal checkpoint keys
+
+Once a destination is known, the loader collects tensors under their literal names.
+This keeps names such as `weight[` valid. Explicit rename rules still use pattern matching.
+
+```mermaid
+flowchart LR
+    A[Resolved keys] -->|Before| B[Parse target and compile source]
+    B --> C[Collect tensors]
+    A -->|Now| C
+    C --> D[Convert and load]
+```
+
 #### Combining checkpoint tensors
 
 When several source tensors form one destination, the first input creates
