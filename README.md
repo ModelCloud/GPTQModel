@@ -460,6 +460,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | LLaVA-1.5 | `llava` |
 | LLaVA-NeXT | `llava_next` |
 | LightOnOCR 1 and 2 | `lighton_ocr` |
+| Qianfan-OCR | `qianfan_ocr` |
 | LLaVA-NeXT-Video | `llava_next_video` |
 | VideoLLaMA3 | `video_llama_3` |
 | Video-LLaVA | `video_llava` |
