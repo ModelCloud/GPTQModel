@@ -1,16 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
+import math
+
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
 from transformers import HYV4VLConfig as ReferenceConfig
 from transformers import HYV4VLForConditionalGeneration as ReferenceModel
 from transformers import HYV4VLImageProcessor as ReferenceImageProcessor
+from transformers import HYV4VLTextConfig as ReferenceTextConfig
 from transformers import HYV4VLVideoProcessor as ReferenceVideoProcessor
+from transformers import HYV4VLVisionConfig as ReferenceVisionConfig
+from transformers.models.hy_v4_vl.modeling_hy_v4_vl import HYV4VLAttention as ReferenceAttention
+from transformers.models.hy_v4_vl.modeling_hy_v4_vl import HYV4VLVisionModel as ReferenceVisionModel
 
 from gptqmodel.models.definitions.hy_v4_vl import HYV4VLQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
-from gptqmodel.models.ports.hy_v4_vl import HYV4VLConfig
+from gptqmodel.models.ports.hy_v4_vl import HYV4VLConfig, HYV4VLTextConfig, HYV4VLVisionConfig
+from gptqmodel.models.ports.hy_v4_vl.modeling import HYV4VLVisionModel, _IndexedAttention
 from gptqmodel.models.ports.hy_v4_vl.processing import HYV4VLImageProcessor, HYV4VLVideoProcessor
+from gptqmodel.models.ports.runtime import create_causal_mask
 from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 
 
@@ -219,3 +227,143 @@ def test_loaded_checkpoint_saves_and_reloads_without_anchor_leaks(tmp_path, orig
         assert not any(info.values())
         ids = torch.tensor([[1, 3, 7, 9, 8, 12]])
         torch.testing.assert_close(reloaded(ids).logits, model(ids).logits, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_indexed_attention_matches_reference_with_yarn_and_fp32_sinks(dtype):
+    config = {
+        "vocab_size": 48,
+        "hidden_size": 32,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "qk_nope_head_dim": 8,
+        "qk_rope_head_dim": 8,
+        "v_head_dim": 8,
+        "q_lora_rank": 16,
+        "kv_lora_rank": 8,
+        "intermediate_size": 48,
+        "moe_intermediate_size": 16,
+        "n_routed_experts": 4,
+        "num_experts_per_tok": 2,
+        "n_group": 1,
+        "topk_group": 1,
+        "hc_mult": 2,
+        "mlp_layer_types": ["dense", "dense"],
+        "index_n_heads": 2,
+        "index_head_dim": 16,
+        "index_topk": 3,
+        "indexer_types": ["full", "shared"],
+        "rope_parameters": {
+            "rope_type": "yarn",
+            "rope_theta": 10000.0,
+            "mrope_section": [2, 1, 1],
+            "factor": 4.0,
+            "mscale_all_dim": 1.0,
+        },
+        "learnable_sink_init": 0.25,
+        "attention_bias": False,
+        "attention_dropout": 0.0,
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+    }
+    local_config = HYV4VLTextConfig(**config, attn_implementation="eager")
+    reference_config = ReferenceTextConfig(**config, attn_implementation="eager")
+    local = _IndexedAttention(local_config, 1).eval()
+    reference = ReferenceAttention(reference_config, 1).eval()
+
+    reference_state = reference.state_dict()
+    state = {}
+    for name, value in reference_state.items():
+        if name.startswith("o_proj."):
+            name = "out." + name[len("o_proj.") :]
+        elif name.startswith("gate_proj."):
+            name = "gate." + name[len("gate_proj.") :]
+        state[name] = value
+    assert set(state) == set(local.state_dict())
+    local.load_state_dict(state)
+
+    expected_scaling = (16**-0.5) * (1 + 0.1 * math.log(4.0)) ** 2
+    assert local.scaling == pytest.approx(expected_scaling)
+
+    local.to(dtype)
+    reference.to(dtype)
+    local.sinks.data = local.sinks.data.float()
+    reference.sinks.data = reference.sinks.data.float()
+
+    torch.manual_seed(17)
+    batch, length = 2, 7
+    hidden = torch.randn(batch, length, 32, dtype=dtype)
+    cos = torch.randn(batch, length, 4, dtype=dtype)
+    sin = torch.randn(batch, length, 4, dtype=dtype)
+    embedding = (torch.cat((cos, cos), -1), torch.cat((sin, sin), -1))
+    mask = create_causal_mask(
+        config=local_config,
+        inputs_embeds=hidden,
+        attention_mask=None,
+        cache=None,
+        allow_is_causal_skip=False,
+    )
+    indices = torch.full((batch, length, 3), -1, dtype=torch.int64)
+    for query in range(length):
+        count = min(3, query + 1)
+        indices[:, query, :count] = torch.arange(query - count + 1, query + 1)
+
+    with torch.inference_mode():
+        actual, actual_indices = local(hidden, mask, embedding, None, None, indices)
+        expected, _, expected_indices = reference(
+            hidden,
+            embedding,
+            None,
+            cache=None,
+            position_ids=None,
+            prev_topk_indices=indices,
+        )
+    torch.testing.assert_close(actual_indices, expected_indices)
+    torch.testing.assert_close(actual.float(), expected.float(), atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("attn_implementation", ["eager", "sdpa"])
+def test_vision_tower_matches_reference_and_supports_sdpa(attn_implementation):
+    config = {
+        "hidden_size": 32,
+        "out_hidden_size": 32,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 4,
+        "patch_size": 4,
+        "spatial_merge_size": 2,
+        "max_image_size": 16,
+        "intermediate_size": 48,
+        "attn_implementation": attn_implementation,
+    }
+    local = HYV4VLVisionModel(HYV4VLVisionConfig(**config)).eval()
+    reference = ReferenceVisionModel(ReferenceVisionConfig(**config)).eval()
+
+    def to_local(name):
+        for source, target in (
+            ("layer_norm1", "input_layernorm"),
+            ("layer_norm2", "post_attention_layernorm"),
+            ("q_proj", "q"),
+            ("k_proj", "k"),
+            ("v_proj", "v"),
+            ("o_proj", "out"),
+            ("fc1", "up"),
+            ("fc2", "down"),
+        ):
+            name = name.replace(source, target)
+        return name
+
+    state = {to_local(name): value for name, value in reference.state_dict().items()}
+    assert set(state) == set(local.state_dict())
+    local.load_state_dict(state)
+
+    torch.manual_seed(23)
+    pixels = torch.randn(16, 48)
+    grid = torch.tensor([[1, 4, 4]])
+    with torch.inference_mode():
+        actual = local(pixels, grid)
+        expected = reference(pixels, grid)
+    torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=1e-5, rtol=0)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output, atol=1e-5, rtol=0)
