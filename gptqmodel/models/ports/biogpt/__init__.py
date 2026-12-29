@@ -50,7 +50,7 @@ class BioGptConfig(ModelingConfig):
 class BioGptDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = OPTAttention(config, index)
+        self.self_attn = OPTAttention(config, index, pre_scale_query=False)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         self.final_layernorm = nn.LayerNorm(config.hidden_size)
         self.up = nn.Linear(config.hidden_size, config.intermediate_size)
