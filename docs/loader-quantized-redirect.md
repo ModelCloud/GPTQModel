@@ -187,8 +187,8 @@ each naturally sorted checkpoint name directly as the target name. Dense
 dtype planning reads the original mapping before streaming these entries.
 Direct loads compare adjacent natural keys before reading values. If the
 mapping is already ordered, they iterate it without retaining a full set of
-sort keys. An inversion triggers a stable sort, so a late inversion can
-increase preparation time. Loads with transforms still retain resolved
+sort keys. For a short unordered tail the loader inserts remaining keys
+into the verified prefix in stable order. Larger tails trigger a full sort. Loads with transforms still retain resolved
 entries to replay them once.
 
 ```mermaid
@@ -198,7 +198,7 @@ flowchart LR
     C -->|Yes| D[Resolve target names]
     C -->|No| E{Already in natural order?}
     E -->|Yes| F[Stream directly]
-    E -->|No| G[Stable sort]
+    E -->|No| G[Stable insertion for short tails or full sort]
 ```
 
 The loader adds or removes a nonempty base model prefix only when the

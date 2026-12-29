@@ -1102,3 +1102,17 @@ def test_direct_load_handles_late_inversion():
     state = {f"layer.{i}": i for i in (*range(100), 101, 100)}
     rows = _checkpoint_load_entries(state, (), (), None, state, set())
     assert [row[-1] for row in rows] == list(range(102))
+
+
+def test_short_unordered_tail_reuses_sorted_prefix(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A short tail should reuse the verified prefix")
+
+    monkeypatch.setattr(engine, "sorted", unexpected, raising=False)
+    state = {f"layer.{i}": i for i in range(100)}
+    state.update({"layer.02": 200, "layer.01": 100})
+    keys = list(engine._direct_checkpoint_keys(state))
+    assert keys[:5] == ["layer.0", "layer.1", "layer.01", "layer.2", "layer.02"]
+    assert keys[5:] == list(state)[3:100]

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import traceback
+from bisect import insort_right
 from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
@@ -676,10 +677,19 @@ def _direct_checkpoint_keys(state_dict):
     """Avoid retaining all natural keys when the mapping is already ordered."""
     cache = {}
     previous = []
-    for name in state_dict:
+    for index, name in enumerate(state_dict):
         current = dot_natural_key(name, cache=cache)
         if current < previous:
-            return sorted(state_dict, key=partial(dot_natural_key, cache=cache))
+            key = partial(dot_natural_key, cache=cache)
+            # Bound list shifts and insert equal keys after earlier entries.
+            if len(state_dict) - index <= 32 and index >= 64:
+                names = list(state_dict)
+                tail = names[index:]
+                del names[index:]
+                for item in tail:
+                    insort_right(names, item, key=key)
+                return names
+            return sorted(state_dict, key=key)
         previous = current
     return state_dict
 
