@@ -37,6 +37,9 @@ _INT8_REBUILD_LOCK = threading.Lock()
 # Output channels decoded at once on the asymmetric path. The decoded tile is
 # transient scratch: it is released before the next tile or group is processed.
 _INT8_ASYMMETRIC_DECODE_TILE = 256
+# Small batches materialize one FP32 activation plane up to this budget so
+# decode keeps a single cast; larger batches stream one group at a time.
+_INT8_FULL_ACTIVATION_BYTES = 256 * 1024
 # Transient budget for one output-column slice of the checkpoint release
 # verification. The inverse widens every stored code to INT32; slicing keeps
 # that scratch bounded instead of materializing the whole layer at once.
@@ -393,6 +396,17 @@ class Int8PackedModule(torch.nn.Module):
                 )
             self._group_plan = None
             self._int8_group_widths = None
+            self._total_channels = (
+                sum(lengths) if lengths is not None else num_groups * self.source_group_width
+            )
+            dense_lengths = (
+                lengths
+                if lengths is not None
+                else (self.source_group_width,) * num_groups
+            )
+            self._dense_full_width = all(
+                length == int8_weight_gnk.shape[-1] for length in dense_lengths
+            )
         elif int8_weight_gnk.dim() == 1:
             if group_offsets is None or group_widths is None or out_features is None:
                 raise ValueError(
@@ -428,10 +442,20 @@ class Int8PackedModule(torch.nn.Module):
             self._group_plan = tuple(plan)
             self._int8_group_widths = widths
             self.source_group_width = max(widths) if widths else 0
+            self._total_channels = sum(lengths)
+            self._dense_full_width = False
         else:
             raise ValueError(
                 f"Expected a flat or 3D INT8 layout, got shape={tuple(int8_weight_gnk.shape)}"
             )
+        perm = input_perm
+        self._input_perm_is_identity = perm is None or (
+            perm.numel() == self._total_channels
+            and torch.equal(
+                perm.to(torch.int64),
+                torch.arange(self._total_channels, dtype=torch.int64, device=perm.device),
+            )
+        )
         self.register_buffer(INT8_WEIGHT_BUFFER_NAME, int8_weight_gnk, persistent=False)
         self.register_buffer(INT8_GROUP_SCALE_BUFFER_NAME, group_scale, persistent=False)
         self.register_buffer(INT8_GROUP_OFFSET_BUFFER_NAME, group_offset, persistent=False)
@@ -449,40 +473,46 @@ class Int8PackedModule(torch.nn.Module):
     def out_features(self) -> int:
         return self._out_features
 
-    def _dense_activations(self, x: torch.Tensor) -> torch.Tensor:
-        """Return FP32 ``[..., G, W]`` group-ordered activations, zero padded.
+    def _group_activation(
+        self,
+        x: torch.Tensor,
+        scratch: torch.Tensor,
+        start: int,
+        length: int,
+        width: int,
+    ) -> torch.Tensor:
+        """Return one FP32 ``[rows, width]`` group activation, zero padded.
 
-        FP32 is required by the kernel (activations and scales must share a
-        dtype) and it keeps tiny group scales representable until the final
-        output rounding.
+        The full-width FP32 activation cast and padded group stack used to
+        materialize every group at once. This fills a single reusable
+        ``[rows, group_width]`` FP32 scratch with one group at a time; the kernel
+        still sees the exact same FP32 values and zero padding, and the
+        transient is bounded by one group.
         """
-        width = self.group_width
-        num_groups = int(self.int8_weight_gnk.shape[0])
-        # The default group length is the *unpadded* width; `group_width` is the
-        # kernel-aligned contraction width that may be larger.
-        lengths = self.group_lengths or (self.source_group_width,) * num_groups
-        ordered = x if self.int8_input_perm is None else x.index_select(-1, self.int8_input_perm)
-        ordered = ordered.float()
-        if all(length == width for length in lengths):
-            return ordered.reshape(ordered.shape[:-1] + (num_groups, width))
-        pieces = []
-        start = 0
-        for length in lengths:
-            piece = ordered[..., start:start + length]
-            start += length
-            if piece.shape[-1] != width:
-                piece = F.pad(piece, (0, width - piece.shape[-1]))
-            pieces.append(piece)
-        return torch.stack(pieces, dim=-2)
+        perm = self.int8_input_perm
+        if perm is None or self._input_perm_is_identity:
+            piece = x[:, start:start + length]
+        else:
+            piece = x.index_select(1, perm[start:start + length])
+        target = scratch[:, :width]
+        if length == width:
+            target.copy_(piece)
+        else:
+            target[:, :length].copy_(piece)
+            target[:, length:].zero_()
+        return target
 
-    def _asymmetric_group_output(
+    def _asymmetric_group_accumulate(
         self,
         activations: torch.Tensor,
         weight: torch.Tensor,
         scale: torch.Tensor,
         offset: torch.Tensor,
-    ) -> torch.Tensor:
-        """Reduce one asymmetric group with its zero point applied first.
+        output: torch.Tensor,
+        *,
+        accumulate: bool,
+    ) -> None:
+        """Reduce one asymmetric group into ``output`` with its zero point first.
 
         The native INT8 op only accumulates ``scale * (code - 128)``; the
         caller would then add ``scale * (128 - zero)``. For an asymmetric
@@ -491,17 +521,21 @@ class Int8PackedModule(torch.nn.Module):
         zero. Reconstructing the checkpoint's integer ``code - zero`` per
         element before the matmul keeps a zero weight exactly zero. The
         ``[tile, width]`` scratch is bounded by ``_INT8_ASYMMETRIC_DECODE_TILE``
-        and dropped before the next tile is built.
+        and overwritten in place, so only one tile is live at a time. The group
+        writes into the caller's FP32 accumulator instead of allocating a
+        second full ``[rows, out_features]`` plane.
         """
-        output = torch.empty(
-            activations.shape[0], weight.shape[0], dtype=torch.float32, device=activations.device
-        )
         for start in range(0, weight.shape[0], _INT8_ASYMMETRIC_DECODE_TILE):
             stop = min(start + _INT8_ASYMMETRIC_DECODE_TILE, weight.shape[0])
-            decoded = weight[start:stop].float() * scale[start:stop].unsqueeze(-1)
-            decoded = decoded + offset[start:stop].unsqueeze(-1)
-            output[:, start:stop] = activations @ decoded.t()
-        return output
+            decoded = weight[start:stop].to(torch.float32)
+            decoded.mul_(scale[start:stop].unsqueeze(1))
+            decoded.add_(offset[start:stop].unsqueeze(1))
+            tile = activations @ decoded.t()
+            if accumulate:
+                output[:, start:stop].add_(tile)
+            else:
+                output[:, start:stop].copy_(tile)
+            del tile, decoded
 
     def forward(
         self,
@@ -523,57 +557,144 @@ class Int8PackedModule(torch.nn.Module):
             scale = self.int8_group_scale.float() if group_scale is None else group_scale.float()
             offset = self.int8_group_offset if group_offset is None else group_offset
             out_shape = x.shape[:-1] + (self.out_features,)
+            x2d = x.reshape(-1, x.shape[-1])
+            rows = x2d.shape[0]
+            full = None
+            if rows * self._total_channels * 4 <= _INT8_FULL_ACTIVATION_BYTES:
+                if self._input_perm_is_identity:
+                    full = x2d.float()
+                else:
+                    full = x2d.index_select(1, self.int8_input_perm).float()
             output = None
             if self._group_plan is None:
-                activations = self._dense_activations(x)
-                groups = int(activations.shape[-2])
-                width = int(activations.shape[-1])
-                flat = activations.reshape(-1, groups, width)
+                groups = int(self.int8_weight_gnk.shape[0])
+                width = int(self.int8_weight_gnk.shape[-1])
                 lengths = self.group_lengths or (self.source_group_width,) * groups
+                full_stacked = None
+                if full is not None and not self._dense_full_width:
+                    pieces = []
+                    offset_start = 0
+                    for length in lengths:
+                        piece = full[:, offset_start:offset_start + length]
+                        offset_start += length
+                        if length != width:
+                            piece = F.pad(piece, (0, width - length))
+                        pieces.append(piece)
+                    full_stacked = torch.stack(pieces, dim=1)
+                dense_direct = (
+                    full is None
+                    and self._dense_full_width
+                    and self._input_perm_is_identity
+                    and x.dtype == torch.float32
+                )
+                scratch = None
+                start = 0
                 for group in range(groups):
-                    if lengths[group] == 0:
+                    length = lengths[group]
+                    if length == 0:
                         # An empty group has no channels; it contributes zero
                         # and must not launch the kernel (#5824).
                         continue
+                    if full is not None:
+                        if full_stacked is not None:
+                            activations = full_stacked[:, group, :]
+                        else:
+                            activations = full[:, group * width:(group + 1) * width]
+                    elif dense_direct:
+                        activations = x2d[:, group * width:(group + 1) * width]
+                    else:
+                        if scratch is None:
+                            scratch = torch.empty(
+                                (rows, self.group_width), dtype=torch.float32, device=x.device
+                            )
+                        activations = self._group_activation(
+                            x2d, scratch, start, length, width
+                        )
+                    start += length
+                    weight = self.int8_weight_gnk[group]
                     if offset is None:
                         part = torch.ops.aten._weight_int8pack_mm(
-                            flat[:, group, :], self.int8_weight_gnk[group], scale[group]
+                            activations, weight, scale[group]
                         )
+                        if output is None:
+                            output = part
+                        else:
+                            output.add_(part)
+                        del part
                     else:
-                        part = self._asymmetric_group_output(
-                            flat[:, group, :],
-                            self.int8_weight_gnk[group],
+                        first = output is None
+                        if output is None:
+                            output = torch.empty(
+                                rows, self.out_features, dtype=torch.float32, device=x.device
+                            )
+                        self._asymmetric_group_accumulate(
+                            activations,
+                            weight,
                             scale[group],
                             offset[group],
+                            output,
+                            accumulate=not first,
                         )
-                    output = part if output is None else output.add_(part)
             else:
-                ordered = (
-                    x if self.int8_input_perm is None else x.index_select(-1, self.int8_input_perm)
-                )
-                ordered = ordered.float().reshape(-1, ordered.shape[-1])
+                scratch = None
+                perm = self.int8_input_perm
+                identity_perm = perm is None or self._input_perm_is_identity
                 for group, start, length, width, begin in self._group_plan:
                     panel = self.int8_weight_gnk[
                         begin:begin + self.out_features * width
                     ].view(self.out_features, width)
-                    activations = ordered[:, start:start + length]
-                    if length != width:
-                        activations = F.pad(activations, (0, width - length))
+                    if full is not None:
+                        piece = full[:, start:start + length]
+                        activations = (
+                            piece
+                            if length == width
+                            else F.pad(piece, (0, width - length))
+                        )
+                    else:
+                        if scratch is None:
+                            scratch = torch.empty(
+                                (rows, self.group_width), dtype=torch.float32, device=x.device
+                            )
+                        if identity_perm:
+                            piece = x2d[:, start:start + length]
+                        else:
+                            piece = x2d.index_select(1, perm[start:start + length])
+                        activations = scratch[:, :width]
+                        if length == width:
+                            activations.copy_(piece)
+                        else:
+                            activations[:, :length].copy_(piece)
+                            activations[:, length:].zero_()
                     if offset is None:
                         part = torch.ops.aten._weight_int8pack_mm(
                             activations, panel, scale[group]
                         )
+                        if output is None:
+                            output = part
+                        else:
+                            output.add_(part)
+                        del part
                     else:
-                        part = self._asymmetric_group_output(
-                            activations, panel, scale[group], offset[group]
+                        first = output is None
+                        if output is None:
+                            output = torch.empty(
+                                rows, self.out_features, dtype=torch.float32, device=x.device
+                            )
+                        self._asymmetric_group_accumulate(
+                            activations,
+                            panel,
+                            scale[group],
+                            offset[group],
+                            output,
+                            accumulate=not first,
                         )
-                    output = part if output is None else output.add_(part)
             if output is None:
-                output = torch.zeros(out_shape, dtype=torch.float32, device=x.device)
-            else:
-                output = output.reshape(out_shape)
+                output = torch.zeros(
+                    (rows, self.out_features), dtype=torch.float32, device=x.device
+                )
+            output = output.reshape(out_shape)
             if bias is not None:
-                output = output + bias.float()
+                output.add_(bias.float())
             return output.to(x.dtype)
 
 

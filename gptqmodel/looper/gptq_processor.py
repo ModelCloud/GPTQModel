@@ -73,6 +73,7 @@ from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
 from ..utils.torch import HAS_NPU
+from .feed_runtime import FeedRuntime
 from .lpcd_pairs import PAIR_CAPTURE_STATE_KEY, PairCapture, refine_pairs
 from .native_processor import NATIVE_INPUTS_STATE_KEY
 from .residual_capture import RESIDUAL_PATH_STATE_KEY, ResidualCapture
@@ -189,6 +190,7 @@ def clone_gptq_config_for_module(
         qcfg_clone.validate_qronos()
         qcfg_clone.validate_drq()
         qcfg_clone.validate_rescomp()
+        qcfg_clone.validate_feed()
         if qcfg_clone.qep is not None or qcfg_clone.lpcd is not None:
             qcfg_clone.validate_propagation()
 
@@ -282,6 +284,9 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                     "which sets its own calibration row weights."
                 )
         self._routed_sink_weight_warned = False
+        feed = getattr(qcfg, "feed", None)
+        self._feed_runtime = FeedRuntime(feed) if feed is not None else None
+        self.feed_diagnostics = self._feed_runtime.diagnostics if self._feed_runtime is not None else {}
 
     @staticmethod
     def _activation_key(name: str, module: torch.nn.Module | None = None) -> str:
@@ -491,6 +496,19 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             perchannel=True,
         )
         self.tasks[module.name] = tmp
+        if self._feed_runtime is not None and routed:
+            container = module.state.get("moe_container")
+            expert_index = module.state.get("moe_expert_index")
+            roles = module.state.get("projection_roles") or ()
+            if container is not None and expert_index is not None:
+                self._feed_runtime.register_task(
+                    layer_index=int(module.layer_index),
+                    container=container,
+                    expert_index=int(expert_index),
+                    roles=roles,
+                    task_name=module.name,
+                    task=tmp,
+                )
 
     def install_residual_capture_hooks(self, layer_module, subset, handles):
         targets = [
@@ -587,6 +605,32 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 raise RuntimeError(
                     f"MoEQuant AGQ: expert `{expert_path}` has no declared input projection."
                 )
+
+    def complete_feed_capture(
+        self,
+        *,
+        layer_module,
+        subset,
+        layer_index,
+        model,
+    ) -> None:
+        """Inject FEED synthetic rows after a subset's native forward."""
+
+        if self._feed_runtime is None:
+            return
+        self._feed_runtime.complete_subset(
+            layer_module=layer_module,
+            subset=subset,
+            layer_index=layer_index,
+            model=model,
+        )
+
+    def clear_cache_data(self):
+        """Release the completed layer's FEED state alongside its capture tasks."""
+
+        super().clear_cache_data()
+        if self._feed_runtime is not None:
+            self._feed_runtime.clear()
 
     def is_skipped(self, module: NamedModule) -> bool:
         """Reports whether preprocessing omitted this module from GPTQ work."""
@@ -1404,7 +1448,10 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         # print("finalize")
         # print_module_tree(model.model)
+        if self._feed_runtime is not None:
+            self._feed_runtime.clear()
 
+        self._publish_feed_diagnostics(model)
         self._publish_admmq_diagnostics(model)
         self._publish_tsgo_diagnostics(model)
 
@@ -1424,6 +1471,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             METHOD.SIGNROUND,
             METHOD.VQROUND,
             METHOD.OSTQUANT,
+            METHOD.OMNIQUANT,
             METHOD.QESC,
             METHOD.TSGO,
             METHOD.TWLA,
@@ -1468,6 +1516,14 @@ class GPTQProcessor(SharedInputCaptureProcessor):
                 "model.admmq_diagnostics",
                 alert,
             )
+
+    def _publish_feed_diagnostics(self, model: BaseQModel) -> None:
+        if self._feed_runtime is None:
+            return
+        with self.lock:
+            entries = {key: dict(value) for key, value in self.feed_diagnostics.items()}
+        if entries:
+            model.feed_diagnostics = {"layers": entries}
 
     def _publish_tsgo_diagnostics(self, model: BaseQModel) -> None:
         with self.lock:

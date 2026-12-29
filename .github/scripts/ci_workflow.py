@@ -24,6 +24,20 @@ from ci_common import append_github_env
 # reusable workflow as one input.
 DEFAULT_MAX_MATRIX_ENTRIES = 256
 
+# GitHub fails a job whose outputs exceed 1 MiB ("Job outputs exceed 1,048,576
+# bytes") and then skips every job that needs it. `list-test-files` crossed
+# that limit at about 550 KB of raw step outputs, so the accounting counts the
+# payload roughly twice (the step outputs and the job outputs that re-export
+# them). Keep the raw payload under half the limit.
+GITHUB_JOB_OUTPUT_LIMIT = 1_048_576
+UNIT_TEST_OUTPUT_BUDGET = GITHUB_JOB_OUTPUT_LIMIT // 2
+
+# Matrix fields that are constant within a test group. The unit-test outputs
+# send them once per group as `<group>-matrix-defaults`; each shard entry keeps
+# only `test_script` and any field that differs from those defaults. The
+# reusable workflow restores a field as `matrix.<field> || defaults.<field>`.
+MATRIX_DEFAULT_FIELDS = ("test_group", "alloc_gpu_count", "require_single_gpu", "include_model_test_mode")
+
 
 def split_csv(raw: str | None) -> list[str]:
     if not raw:
@@ -468,6 +482,56 @@ def validate_matrix_shards(
         raise ValueError(f"{group} matrix shards do not cover the planned entries in order")
 
 
+def compact_matrix_shards(
+        group: str,
+        shards: list[list[dict[str, str]]],
+) -> tuple[dict[str, str], list[list[dict[str, str]]]]:
+    """Split a group's shards into shared defaults and per-entry overrides."""
+
+    entries = [entry for shard in shards for entry in shard]
+    if not entries:
+        return {}, [[] for _ in shards]
+    defaults = {field: entries[0][field] for field in MATRIX_DEFAULT_FIELDS}
+    compact = []
+    for shard in shards:
+        compact_shard = []
+        for entry in shard:
+            missing = [field for field in MATRIX_DEFAULT_FIELDS if field not in entry]
+            if missing:
+                raise ValueError(f"{group} matrix entry {entry.get('test_script')!r} lacks {missing}")
+            kept = {key: value for key, value in entry.items() if key == "test_script" or defaults.get(key) != value}
+            # The workflow restores a field with `||`, which treats an empty
+            # string as absent, so an empty override would silently revert.
+            empty = [key for key, value in kept.items() if value == ""]
+            if empty:
+                raise ValueError(f"{group} matrix entry {entry.get('test_script')!r} has empty {empty}")
+            compact_shard.append(kept)
+        compact.append(compact_shard)
+    return defaults, compact
+
+
+def expand_matrix_entry(entry: dict[str, str], defaults: dict[str, str]) -> dict[str, str]:
+    """The entry the reusable workflow sees: `matrix.<field> || defaults.<field>`."""
+
+    return {**defaults, **{key: value for key, value in entry.items() if value != ""}}
+
+
+def unit_test_github_outputs(plan: dict[str, Any]) -> dict[str, str]:
+    """The `list-test-files` job outputs for a plan written by `list-tests`."""
+
+    outputs: dict[str, str] = {}
+    for group in ("cpu", "torch", "model"):
+        defaults, compact = compact_matrix_shards(group, plan[f"{group}_matrix_shards"])
+        outputs[f"{group}-shards"] = json.dumps(compact, separators=(",", ":"))
+        outputs[f"{group}-shard-indexes"] = json.dumps(list(range(len(compact))))
+        outputs[f"{group}-matrix-defaults"] = json.dumps(defaults, separators=(",", ":"))
+    return outputs
+
+
+def github_outputs_size(outputs: dict[str, str]) -> int:
+    return sum(len(f"{name}={value}\n".encode("utf-8")) for name, value in outputs.items())
+
+
 def build_test_plan(
         *,
         ignored_test_files: str | list[str],
@@ -561,6 +625,23 @@ def cmd_list_tests(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_github_outputs(args: argparse.Namespace) -> int:
+    plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+    outputs = unit_test_github_outputs(plan)
+    size = github_outputs_size(outputs)
+    if size > args.budget:
+        print(
+            f"unit-test job outputs are {size:,d} bytes, over the {args.budget:,d}-byte budget "
+            f"(GitHub fails the job above {GITHUB_JOB_OUTPUT_LIMIT:,d}); shrink the matrix payload",
+            file=sys.stderr,
+        )
+        return 1
+    for name, value in outputs.items():
+        print(f"{name}={value}")
+    print(f"unit-test job outputs: {size:,d} of {args.budget:,d} budget bytes", file=sys.stderr)
+    return 0
+
+
 def cmd_resolve_env(args: argparse.Namespace) -> int:
     config = parse_test_config_for_path(args.yaml_file, args.group, args.test_name)
     py = str(config["py"])
@@ -636,6 +717,10 @@ def main() -> int:
         help="lane runtime (e.g. 3.14.10t); tests that declare another `py` are gated off",
     )
 
+    outputs_parser = subparsers.add_parser("github-outputs")
+    outputs_parser.add_argument("--plan", required=True, help="plan JSON written by `list-tests`")
+    outputs_parser.add_argument("--budget", type=int, default=UNIT_TEST_OUTPUT_BUDGET)
+
     resolve_parser = subparsers.add_parser("resolve-env")
     resolve_parser.add_argument("--yaml-file", default=Path(__file__).with_name("test.yaml"))
     resolve_parser.add_argument("--group", required=True)
@@ -658,6 +743,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "list-tests":
         return cmd_list_tests(args)
+    if args.command == "github-outputs":
+        return cmd_github_outputs(args)
     if args.command == "resolve-env":
         return cmd_resolve_env(args)
     if args.command == "resolve-test-runtime":

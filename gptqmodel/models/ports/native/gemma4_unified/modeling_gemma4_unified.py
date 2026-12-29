@@ -502,22 +502,15 @@ def resolve_gemma4_attention_masks(
     *,
     layer_types=None,
 ):
-    text_config = (
-        config.get_text_config()
-        if hasattr(config, "get_text_config")
-        else getattr(config, "text_config", config)
-    )
-    if text_config is None:
-        text_config = config
-    policy = getattr(text_config, "use_bidirectional_attention", None)
+    # Every Gemma 4 and Gemma 4 Unified config, composite or text, is
+    # package-owned and declares these fields, so read them directly.
+    text_config = config.get_text_config()
+    policy = text_config.use_bidirectional_attention
     if policy not in (None, False, "vision", "all"):
         raise ValueError(f"Unsupported Gemma 4 use_bidirectional_attention policy: {policy!r}")
 
-    is_regular_gemma4 = (
-        getattr(config, "model_type", None) == "gemma4"
-        or getattr(text_config, "model_type", None) == "gemma4_text"
-    )
-    declared = layer_types if layer_types is not None else getattr(text_config, "layer_types", None)
+    is_regular_gemma4 = config.model_type == "gemma4" or text_config.model_type == "gemma4_text"
+    declared = layer_types if layer_types is not None else text_config.layer_types
     patterns = tuple(dict.fromkeys(declared)) if declared else ("full_attention", "sliding_attention")
 
     groups = None

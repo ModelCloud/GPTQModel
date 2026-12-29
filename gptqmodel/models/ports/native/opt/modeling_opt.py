@@ -36,14 +36,16 @@ def eager_attention_forward(module, query, key, value, attention_mask=None, scal
 
 
 class OPTAttention(nn.Module):
-    def __init__(self, config, layer_idx):
+    def __init__(self, config, layer_idx, pre_scale_query=True):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
         self.is_causal = True
+        self.pre_scale_query = pre_scale_query
         width = config.hidden_size
         self.num_heads = config.attention_heads
         self.head_dim = width // self.num_heads
+        self.scaling = self.head_dim**-0.5
         for name in ("k", "v", "q", "out"):
             setattr(self, name, nn.Linear(width, width, bias=config.enable_bias))
 
@@ -51,13 +53,20 @@ class OPTAttention(nn.Module):
         def heads(projection):
             return projection(hidden_states).unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
 
-        query = heads(self.q) * self.head_dim**-0.5
+        query = heads(self.q)
+        if self.pre_scale_query:
+            query = query * self.scaling
+            scaling = 1.0
+        else:
+            scaling = self.scaling
         key, value = heads(self.k), heads(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         dropout = self.config.attention_dropout if self.training else 0.0
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(self, query, key, value, attention_mask, scaling=1.0, dropout=dropout, **kwargs)
+        context, weights = attention(
+            self, query, key, value, attention_mask, scaling=scaling, dropout=dropout, **kwargs
+        )
         return self.out(context.reshape_as(hidden_states)), weights
 
 

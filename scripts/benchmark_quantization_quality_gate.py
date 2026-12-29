@@ -28,10 +28,14 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 
@@ -50,6 +54,7 @@ from gptqmodel.quantization.config import (
     MDBFConfig,
     NF12Config,
     NVFP4Config,
+    OmniQuantConfig,
     QEPConfig,
     RTNConfig,
     TesseraQConfig,
@@ -71,9 +76,10 @@ LPCD_PAIRS = {
     "lpcd_pairs4": ("qk", "vo", "ud"),
 }
 ALL_CONFIGS = (
-    "gptq4", "gptq4_desc_act", "gptq3", "awq4", "awq4_sym", "rtn4", "nf12", "nvfp4",
+    "gptq4", "gptq4_desc_act", "gptq3", "gptq4_asym", "rtn4", "rtn4_asym", "awq4", "awq4_sym", "nf12", "nvfp4",
     "tesseraq4", "tesseraq2",
     "qep4", "lpcd4", "qep_lpcd4", *LPCD_PAIRS, "mdbf",
+    "omniquant4", "omniquant3", "omniquant4_lwc", "omniquant4_let",
 )
 
 
@@ -112,6 +118,10 @@ def _build_config(
     mdbf_target_bits=1.5,
     mdbf_admm_steps=16,
     mdbf_admm_reg=0.03,
+    omniquant_epochs=20,
+    omniquant_lwc_lr=5e-3,
+    omniquant_let_lr=1e-2,
+    omniquant_alpha=0.5,
     tesseraq_thresholds=(0.8, 0.65, 0.5, 0.43, 0.38, 0.34, 0.3, 0.27, 0.24, 0.21, 0.18, 0.15, 0.12, 0.10, 0.08, 0.06, 0.04, 0.02, 0.01, 0.005),
     tesseraq_iterations=250,
     tesseraq_batch_size=4,
@@ -127,6 +137,8 @@ def _build_config(
     }
     if name == "gptq4":
         return GPTQConfig(**common), BACKEND.GPTQ_TORCH
+    if name == "gptq4_asym":
+        return GPTQConfig(**{**common, "sym": False}), BACKEND.GPTQ_TORCH
     if name == "gptq4_desc_act":
         return GPTQConfig(**{**common, "desc_act": True}), BACKEND.GPTQ_TORCH
     if name == "gptq3":
@@ -154,6 +166,28 @@ def _build_config(
         return AWQConfig(**common), BACKEND.AWQ_TORCH
     if name == "rtn4":
         return RTNConfig(**common), BACKEND.GPTQ_TORCH
+    if name == "rtn4_asym":
+        return RTNConfig(**{**common, "sym": False}), BACKEND.GPTQ_TORCH
+    if name in ("omniquant4", "omniquant3", "omniquant4_lwc", "omniquant4_let"):
+        bits = 3 if name == "omniquant3" else 4
+        return (
+            OmniQuantConfig(
+                bits=bits,
+                group_size=128,
+                sym=False,
+                desc_act=False,
+                device=device,
+                calibration_data_device=device,
+                offload_to_disk=False,
+                epochs=omniquant_epochs,
+                lwc_lr=omniquant_lwc_lr,
+                let_lr=omniquant_let_lr,
+                alpha=omniquant_alpha,
+                lwc=name != "omniquant4_let",
+                let=name != "omniquant4_lwc",
+            ),
+            BACKEND.GPTQ_TORCH,
+        )
     if name == "nf12":
         return (
             NF12Config(
@@ -247,6 +281,9 @@ def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[
         name, args.device, mdbf_target_bits=args.mdbf_target_bits, mdbf_admm_steps=args.mdbf_admm_steps,
         mdbf_admm_reg=args.mdbf_admm_reg, tesseraq_thresholds=args.tesseraq_thresholds,
         tesseraq_iterations=args.tesseraq_iterations, tesseraq_batch_size=args.tesseraq_batch_size,
+        omniquant_epochs=args.omniquant_epochs,
+        omniquant_lwc_lr=args.omniquant_lwc_lr, omniquant_let_lr=args.omniquant_let_lr,
+        omniquant_alpha=args.omniquant_alpha,
     )
     torch.cuda.empty_cache()
     started = time.perf_counter()
@@ -343,6 +380,10 @@ def main() -> None:
     parser.add_argument("--mdbf-target-bits", type=float, default=1.5)
     parser.add_argument("--mdbf-admm-steps", type=int, default=16)
     parser.add_argument("--mdbf-admm-reg", type=float, default=0.03)
+    parser.add_argument("--omniquant-epochs", type=int, default=20)
+    parser.add_argument("--omniquant-lwc-lr", type=float, default=5e-3)
+    parser.add_argument("--omniquant-let-lr", type=float, default=1e-2)
+    parser.add_argument("--omniquant-alpha", type=float, default=0.5)
     parser.add_argument(
         "--tesseraq-thresholds",
         default="0.8,0.65,0.5,0.43,0.38,0.34,0.3,0.27,0.24,0.21,0.18,0.15,0.12,0.10,0.08,0.06,0.04,0.02,0.01,0.005",

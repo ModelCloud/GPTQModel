@@ -26,6 +26,9 @@ class Qwen2QModel(LlamaQModel):
     # the plain Llama decoder layout this stage requires.
     supports_ost = frozenset({"qwen2"})
 
+    # OmniQuant uses the same non-inheriting model-type opt-in.
+    supports_omni = frozenset({"qwen2"})
+
     fusable = FusableConfig("qwen2").merge(LlamaFusableConfig())
 
     shared_input_verified_model_types = frozenset({"qwen2"})

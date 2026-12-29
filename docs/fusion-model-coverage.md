@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **429 registered model types**: **75 qualified** and **354 not
+accounts for all **463 registered model types**: **75 qualified** and **388 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -192,6 +192,7 @@ layout alone does not authorize it.
 | `arcee` | `ArceeQModel` | Definition does not opt this model type into projection fusion. |
 | `aria` | `AriaQModel` | Definition does not opt this model type into projection fusion. |
 | `aria_text` | `AriaTextQModel` | Definition does not opt this model type into projection fusion. |
+| `audio-spectrogram-transformer` | `ASTQModel` | AST uses bidirectional audio attention. Projection fusion remains unqualified. |
 | `audioflamingo3` | `AudioFlamingo3QModel` | Whisper-conditioned Qwen2 text decoder. Fusion has not been qualified. |
 | `axk1` | `AXK1QModel` | Definition does not opt this model type into projection fusion. |
 | `axk2` | `AXK2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
@@ -201,6 +202,7 @@ layout alone does not authorize it.
 | `bamba` | `BambaQModel` | Definition does not opt this model type into projection fusion. |
 | `bart` | `BartQModel` | Definition does not opt this model type into projection fusion. |
 | `beam` | `BeamQModel` | Definition does not opt this model type into projection fusion. |
+| `beit` | `BeitQModel` | Beit uses bidirectional attention. Projection fusion remains unqualified. |
 | `bert` | `BertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `bert-generation` | `BertGenerationQModel` | Definition does not opt this model type into projection fusion. |
 | `big_bird` | `BigBirdDecoderQModel` | Definition does not opt this model type into projection fusion. |
@@ -222,12 +224,16 @@ layout alone does not authorize it.
 | `cohere2_moe` | `Cohere2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `cohere_asr_v2` | `CohereAsrV2QModel` | Cross-attention keys and values consume speech encoder features. |
 | `cohere_compass_text` | `CohereCompassTextQModel` | Definition does not opt this model type into projection fusion. |
+| `convnext` | `ConvNextQModel` | ConvNeXt has no attention projections. |
+| `convnextv2` | `ConvNextV2QModel` | ConvNeXt V2 has no attention projections. |
 | `cpmant` | `CpmAntQModel` | Definition does not opt this model type into projection fusion. |
 | `ctrl` | `CTRLQModel` | Definition does not opt this model type into projection fusion. |
+| `cvt` | `CvtQModel` | Cvt patch attention has no qualified fusion profile. |
 | `cwm` | `CwmQModel` | Definition does not opt this model type into projection fusion. |
 | `d_fine` | `DFineQModel` | D-FINE gives Q and K image position embeddings while V reads image features directly. Its hybrid encoder has no qualified fusion profile. |
 | `data2vec-audio` | `Data2VecAudioCTCQModel` | Data2Vec Audio CTC keeps split projections in its acoustic encoder. |
 | `data2vec-text` | `Data2VecTextDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `data2vec-vision` | `Data2VecVisionQModel` | Data2VecVision uses bidirectional attention. Projection fusion remains unqualified. |
 | `dbrx` | `DbrxQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `deci` | `DeciLMQModel` | Heterogeneous no-op, linear and GQA attention/MLP layouts have no qualified fused executor. |
 | `decision_transformer` | `DecisionTransformerQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
@@ -238,14 +244,20 @@ layout alone does not authorize it.
 | `deepseek_v41` | `DeepSeekV41FlashQModel` | The published FP8 and FP4 weights use dedicated projection modules. |
 | `deepseek_vl_hybrid` | `DeepSeekVLHybridQModel` | Projection fusion has not been qualified on the decoder path receiving dual-resolution visual tokens. |
 | `deepseek_vl_v2` | `DeepSeekVLV2QModel` | Dense/MLA attention and routed/shared-expert native fusion are not independently qualified; fusion remains disabled. |
+| `deit` | `DeiTQModel` | DeiT uses bidirectional attention. Projection fusion remains unqualified. |
 | `depth_anything` | `DepthAnythingQModel` | Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified. |
 | `diffllama` | `DiffLlamaQModel` | Definition does not opt this model type into projection fusion. |
+| `dinov2` | `Dinov2QModel` | DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified. |
+| `dinov2_with_registers` | `Dinov2WithRegistersQModel` | DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified. |
+| `dinov3_convnext` | `DINOv3ConvNextQModel` | DINOv3 ConvNeXt has no attention projections. |
+| `dinov3_vit` | `DINOv3ViTQModel` | DINOv3 uses bidirectional patch attention. Projection fusion remains unqualified. |
 | `doge` | `DogeQModel` | Definition does not opt this model type into projection fusion. |
 | `donut` | `DonutQModel` | Donut keeps separate mBART decoder projections for self-attention, visual memory and the MLP. Projection fusion has not been qualified. |
 | `dory` | `DoryQModel` | Definition does not opt this model type into projection fusion. |
 | `dots3_note` | `Dots3NoteQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
 | `dots3_note_text` | `Dots3NoteTextQModel` | Definition does not opt this model type into projection fusion. |
 | `dots_ocr` | `DotsOCRQModel` | Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified. |
+| `dpt` | `DPTQModel` | DPT uses bidirectional ViT attention. Projection fusion remains unqualified. |
 | `dream` | `DreamQModel` | Bidirectional diffusion attention and gated MLP have no qualified fused executor. |
 | `electra` | `ElectraDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `emu3_text_model` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |
@@ -261,6 +273,7 @@ layout alone does not authorize it.
 | `fast_vlm` | `FastVlmQModel` | FastVLM projection fusion with FastViT-conditioned context remains unqualified. |
 | `flex_olmo` | `FlexOlmoQModel` | Definition does not opt this model type into projection fusion. |
 | `florence2` | `Florence2QModel` | Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified. |
+| `focalnet` | `FocalNetQModel` | FocalNet has no attention projections. |
 | `fsmt` | `FSMTQModel` | FSMT uses split post-norm decoder projections and has no fusion qualification. |
 | `fun_asr_nano` | `FunAsrNanoQModel` | SAN-M and adaptor use dense projections. Fused projection execution has not been qualified for the audio-conditioned Qwen3 decoder. |
 | `fuyu` | `FuyuQModel` | Definition does not opt this model type into projection fusion. |
@@ -281,6 +294,7 @@ layout alone does not authorize it.
 | `glm_moe_dsa` | `GlmMoeDsaQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `glm_ocr` | `GlmOCRGPTQ` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `glmasr` | `GlmASRGPTQ` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
+| `glpn` | `GLPNQModel` | The final GLPN stage has no qualified fusion profile. |
 | `got_ocr2` | `GotOcr2QModel` | Definition does not opt this model type into projection fusion. |
 | `gpt-sw3` | `GPT2QModel` | Definition does not opt this model type into projection fusion. |
 | `gpt2` | `GPT2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
@@ -302,12 +316,15 @@ layout alone does not authorize it.
 | `granitemoehybrid` | `GraniteMoeHybridQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `granitemoeshared` | `GraniteMoeSharedQModel` | Definition does not opt this model type into projection fusion. |
 | `grinmoe` | `GrinMoeQModel` | Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified. |
+| `grounding-dino` | `GroundingDinoQModel` | The phrase-conditioned detector uses separate BERT attention and feed-forward projections. Projection fusion awaits qualification. |
+| `hiera` | `HieraQModel` | Hiera uses pooled queries and native fused QKV. Fusion remains unqualified. |
 | `hubert` | `HubertCTCQModel` | HuBERT CTC keeps split projections in its acoustic encoder. |
 | `hunyuan_v1_moe` | `HunYuanMoEV1QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `hy_v4` | `HYV4QModel` | Definition does not opt this model type into projection fusion. |
 | `hy_v4_vl` | `HYV4VLQModel` | Definition does not opt this model type into projection fusion. |
 | `hymba` | `HymbaQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `hyperclovax` | `HyperCLOVAXQModel` | Definition does not opt this model type into projection fusion. |
+| `hyperclovax_vision_v2` | `HyperCLOVAXVisionV2QModel` | HyperCLOVAX text decoder with projected Qwen2.5-VL image and video features. Projection fusion has not been qualified. |
 | `idefics` | `IdeficsQModel` | IDEFICS decoder fusion with periodic image-conditioned gates remains unqualified. |
 | `idefics2` | `Idefics2QModel` | Projection fusion has not been qualified for the Idefics2 decoder. |
 | `idefics3` | `Idefics3QModel` | Projection fusion has not been qualified for the Idefics3 decoder. |
@@ -393,6 +410,7 @@ layout alone does not authorize it.
 | `mistral_large4` | `MistralLarge4QModel` | Package-owned multimodal MLA/MoE with KV sharing and shared-indexer replay; fusion executor is not qualified. |
 | `mixtral` | `MixtralQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `mobilellm` | `MobileLLMQModel` | Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified. |
+| `mobilevit` | `MobileViTQModel` | MobileViT patch attention has no qualified fusion profile. |
 | `modernbert-decoder` | `ModernBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `molmo2` | `Molmo2QModel` | Molmo2 decoder and multimodal replay lack native fused-parent qualification. |
 | `molmo3` | `Molmo3QModel` | Molmo3 decoder and multimodal replay lack native fused-parent qualification. |
@@ -403,6 +421,7 @@ layout alone does not authorize it.
 | `moss_transcribe_diarize` | `MossTranscribeDiarizeQModel` | Definition does not opt this model type into projection fusion. |
 | `mpt` | `MptQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `mt5` | `MT5QModel` | mT5 uses the split T5 attention projections with learned relative bias and encoder memory. |
+| `musicflamingo` | `MusicFlamingoQModel` | Whisper-conditioned Qwen2 text decoder with audio rotary time embeddings. Fusion has not been qualified. |
 | `musicgen` | `MusicgenCompositeQModel` | Composite multi-codebook audio generator. Fused projection execution has not been qualified. |
 | `musicgen_decoder` | `MusicgenQModel` | Definition does not opt this model type into projection fusion. |
 | `musicgen_melody` | `MusicgenMelodyCompositeQModel` | Composite multi-codebook audio generator. Fused projection execution has not been qualified. |
@@ -454,6 +473,8 @@ layout alone does not authorize it.
 | `pp_ocrv6_small_rec` | `PPOCRV6SmallRecQModel` | PP-OCRv6 small uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
 | `pp_ocrv6_tiny_rec` | `PPOCRV6TinyRecQModel` | PP-OCRv6 tiny has one quantized temporal projection with no adjacent quantized projections to fuse. |
 | `prophetnet` | `ProphetNetQModel` | Definition does not opt this model type into projection fusion. |
+| `pvt` | `PvtQModel` | The final PVT stage has no qualified fusion profile. |
+| `pvt_v2` | `PvtV2QModel` | The final PVTv2 stage has no qualified fusion profile. |
 | `qianfan_ocr` | `QianfanOCRQModel` | Projection fusion qualification is pending for the Qwen3 decoder with Qianfan-OCR image conditioning. |
 | `qwen` | `QwenQModel` | Package-owned original Qwen fused-QKV decoder with cache-owned NTK/logn attention; fusion executor has not been qualified. |
 | `qwen2_5_vl_text` | `Qwen2_5_VLTextQModel` | Native Transformers 5 Qwen2.5-VL headless text backbone; generation is unsupported and fusion executor has not been qualified. |
@@ -479,12 +500,15 @@ layout alone does not authorize it.
 | `roberta-prelayernorm` | `RobertaPreLayerNormDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `roc_bert` | `RoCBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `roformer` | `RoFormerDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `rt_detr` | `RTDetrQModel` | RT-DETR adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
+| `rt_detr_v2` | `RTDetrV2QModel` | RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `rwkv` | `RwkvQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_mla` | `SarvamMLAQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |
 | `sdar` | `SDARQModel` | Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified. |
 | `seamless_m4t` | `SeamlessM4TQModel` | SeamlessM4T decoder fusion remains unqualified for the speech cross-attention path. |
 | `seamless_m4t_v2` | `SeamlessM4Tv2QModel` | SeamlessM4T v2 keeps separate decoder projections for speech cross-attention. |
+| `segformer` | `SegformerQModel` | The final SegFormer stage has no qualified fusion profile. |
 | `sensenova_loop` | `SenseNovaLoopQModel` | Custom/remote looped implementation: the mHC decoder layer runs the remote forward, so QKV and gate/up fusion needs its own native-forward qualification. |
 | `sew` | `SEWCTCQModel` | Projection fusion has not been qualified for SEW's pooled acoustic encoder. |
 | `sew-d` | `SEWDCTCQModel` | SEW-D attention projects both acoustic states and relative position embeddings through shared query and key weights. |
@@ -499,9 +523,12 @@ layout alone does not authorize it.
 | `step5` | `Step5TextQModel` | Step-5 sparse-indexed MoE decoder has not been qualified for projection fusion. |
 | `step5_vl` | `Step5VLQModel` | Step-5 multimodal sparse-indexed MoE decoder has not been qualified for projection fusion. |
 | `step_robotics` | `StepRoboticsQModel` | Step3-VL-10B multimodal decoder has not been qualified for projection fusion. |
+| `swin` | `SwinQModel` | Shifted-window classification attention has no qualified fusion profile. |
+| `swinv2` | `Swinv2QModel` | Shifted-window classification attention has no qualified fusion profile. |
 | `switch_transformers` | `SwitchTransformersQModel` | Switch Transformers uses T5 relative-bias cross-attention and capacity-limited expert routing without a qualified fusion profile. |
 | `t5` | `T5QModel` | T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory. |
 | `telechat` | `TeleChat2QModel` | Package-owned TeleChat/TeleChat2 interleaved-KV dense decoder with source-rounded dynamic NTK RoPE; fusion executor has not been qualified. |
+| `timesformer` | `TimesformerQModel` | TimeSformer uses bidirectional attention. Projection fusion remains unqualified. |
 | `trocr` | `TrOCRQModel` | Definition does not opt this model type into projection fusion. |
 | `trocr_vision` | `TrOCRVisionQModel` | TrOCR has separate decoder-state and vision-memory projections and has no projection fusion qualification. |
 | `udop` | `UdopQModel` | UDOP uses split T5 decoder attention projections with learned relative bias and document encoder memory. |
@@ -514,8 +541,14 @@ layout alone does not authorize it.
 | `vibevoice_asr` | `VibeVoiceAsrQModel` | Audio-conditioned decoder with two dense speech encoders. Fused projections have not been qualified. |
 | `video_llama_3` | `VideoLlama3QModel` | Projection fusion has not been qualified for the VideoLLaMA3 decoder. |
 | `video_llava` | `VideoLlavaQModel` | Projection fusion has not been qualified for the Video-LLaVA decoder. |
+| `videomae` | `VideoMAEQModel` | VideoMAE uses bidirectional attention. Projection fusion remains unqualified. |
 | `vipllava` | `VipLlavaQModel` | Projection fusion has not been qualified for ViP-LLaVA. |
+| `vit` | `ViTQModel` | ViT uses bidirectional attention. Projection fusion remains unqualified. |
+| `vit_mae` | `ViTMAEQModel` | ViTMAE uses bidirectional attention. Projection fusion remains unqualified. |
+| `vit_msn` | `ViTMSNQModel` | ViT-MSN encoder projection fusion awaits qualification. |
 | `vits` | `VitsQModel` | VITS retains separate relative key and value terms and uses unfused encoder attention. |
+| `vivit` | `VivitQModel` | ViViT uses bidirectional attention. Projection fusion remains unqualified. |
+| `vjepa2` | `VJEPA2QModel` | V-JEPA 2 encoder projection fusion awaits qualification. |
 | `voxtral` | `VoxtralGPTQ` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
 | `voxtral_realtime` | `VoxtralRealtimeQModel` | Audio-conditioned language decoder with delay-gated normalization. Fused projections have not been qualified. |
 | `wav2vec2` | `Wav2Vec2CTCQModel` | Wav2Vec2 CTC keeps split projections in its acoustic encoder. |
@@ -533,6 +566,7 @@ layout alone does not authorize it.
 | `xmod` | `XmodDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `xverse` | `XverseQModel` | Package-owned XVERSE dense/256K and routed/shared MoE decoder; fusion executor has not been qualified. |
 | `yi` | `LlamaQModel` | Native Transformers 5 Llama-backed Yi legacy alias; fusion executor has not been qualified. |
+| `yolos` | `YolosQModel` | YOLOS encoder projection fusion awaits qualification. |
 | `youtu` | `YoutuQModel` | Definition does not opt this model type into projection fusion. |
 | `zamba` | `ZambaQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `zamba2` | `Zamba2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |

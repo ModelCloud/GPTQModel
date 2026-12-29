@@ -146,6 +146,31 @@ def _int4pack_output_dtype(x, out_dtype):
     return x.dtype if out_dtype is None else out_dtype
 
 
+def _fused_bias_epilogue(
+    out: torch.Tensor,
+    bias: torch.Tensor,
+    target_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Add the stored bias to a fused product with one output rounding.
+
+    Biased half-precision CPU products arrive as an FP32 plane; XPU products
+    arrive in the activation dtype. Adding the bias on the wide plane in place
+    keeps the previous FP32 (or FP64-bias) promotion and single output cast
+    without keeping a second full-width sum plane alive.
+    """
+
+    wide_bias = fp32_bias_operand(bias, out.device)
+    if wide_bias.dtype == torch.float64:
+        # An FP64 bias promotes the sum. Widening the product directly is exact
+        # for half and FP32 operands and avoids an intermediate FP32 plane.
+        if out.dtype != torch.float64:
+            out = out.to(torch.float64)
+    elif out.dtype not in (torch.float32, torch.float64):
+        out = out.float()
+    out.add_(wide_bias)
+    return out if out.dtype == target_dtype else out.to(target_dtype)
+
+
 @torch.library.custom_op(
     "gptqmodel::int4pack_mm_cast",
     mutates_args=(),
@@ -183,6 +208,9 @@ def _int4pack_mm_cast_op(
     out = torch.ops.aten._weight_int4pack_mm_for_cpu(
         x_compute, qweight, group_size, scales_compute
     )
+    # Release the widened operands before the output cast so the cast does not
+    # overlap their full-size allocation.
+    del x_compute, scales_compute
     return out.to(output_dtype)
 
 
@@ -889,7 +917,7 @@ class TorchFusedLinear(PackableQuantLinear):
             out = self._fused_op_forward(x)
             if self.bias is not None:
                 # BF16 has FP32's range; add its bias before the visible cast.
-                out = (out.float() + fp32_bias_operand(self.bias, out.device)).to(x.dtype)
+                out = _fused_bias_epilogue(out, self.bias, x.dtype)
             out = out.reshape(out_shape)
         else:
             # make sure dequant dtype matches input x

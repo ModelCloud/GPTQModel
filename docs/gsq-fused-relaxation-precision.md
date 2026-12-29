@@ -34,7 +34,8 @@ flowchart TD
     I --> J["FP32 softmax over the five scores"]
     J --> K["store probability as FP32, accumulate shift_sum"]
     K --> L["expected = initial + shift_sum, output = expected times scale"]
-    L --> M["gsq_backward reads the FP32 probability<br/>and writes BF16 logit gradients"]
+    L --> M["gsq_backward reads the FP32 probability<br/>and writes logit gradients"]
+    M --> N["gsq_scale_reduce reads grad_output and expected<br/>writes grad_scales without a full terms plane"]
     classDef fallback fill:#ffe8e8,stroke:#b30000,color:#111;
     class E fallback;
 ```
@@ -58,6 +59,15 @@ the exponent, and stored the probability in a BF16 buffer.
 | Backward probability read | `load_choice(probability, ..., fp32)`, so BF16 | direct `float` load |
 | `expected` / output | BF16 probability fed an FP32 reduction | FP32 probability |
 
+The backward scale reduction no longer materializes a full `[rows, columns]`
+FP32 `scale_terms` plane. `cutlass_gsq_backward` writes only `grad_logits`, and
+`cutlass_gsq_scale_reduce` computes the FP32 product `grad_output * expected`
+and reduces it over each group in the same warp order as before. The scale
+gradient is bitwise unchanged; the transient plane (`4 * rows * columns` bytes)
+is removed. See [GSQ staged-training and fused-relaxation
+scratch](kernel-scratch-lifecycle.md#gsq-staged-training-and-fused-relaxation-scratch)
+for the old/new flow and measurements.
+
 Measured on the `test_cuda_gsq_relaxation_matches_eager_forward_and_gradients`
 geometry (3-bit, group size 32, 8x256 weights, BF16 logits, temperature 0.7,
 multiplier 125): 218 of 2048 elements exceeded the `1e-4` forward tolerance with
@@ -74,6 +84,21 @@ difference is `9.5e-7`, all against the eager oracle.
 | `KernelConfig.gsq_disable_hip_relaxation` on AMD | eager runs while the CUDA backend stays eligible elsewhere |
 | Empty rows or columns | `None`, so eager keeps its autograd contract |
 
+## Kernel contract
+
+| Field | State |
+| --- | --- |
+| Operation | FP32 Gumbel-softmax relaxation over five scalar choices; forward returns `expected * scale`; backward returns logit gradient and per-group scale gradient by warp-reducing `grad_output * expected` |
+| Regimes | Staged GSQ training only; `rows * columns` weight elements, five choices, BF16 or FP32 logits; no inference decode/prefill regimes |
+| Dispatch domain | `cuda_relaxed_scalar_weights` requires a CUDA device, contiguous BF16/FP32 logits, FP32 initial/scales, matching uniform dtype, bool valid, positive integer group size, `[5, rows, columns]` logits/valid/uniform, `[rows, columns]` initial, `[rows, ceil(columns / group_size)]` scales, nonempty rows/columns and non-None initial; otherwise eager `relaxed_scalar_weights`. NVIDIA selects NVRTC/PTX, ROCm selects HIPRTC/HSACO when `torch.version.hip` is set. |
+| Layouts | Contiguous `[5, rows, columns]` logits, valid and uniform; contiguous `[rows, columns]` FP32 initial, expected and output; contiguous `[rows, ceil(columns/group_size)]` FP32 scales and grad_scales; `grad_logits` matches the logits dtype and shape; probability is FP32 `[5, rows, columns]` |
+| Numerics | FP32 exponent, softmax, expected and scale-term product; BF16 uniform keeps the two-stage BF16 log chain; NVRTC compiles with `--fmad=false`, HIPRTC with `-ffp-contract=off`; BF16 logit gradient within `rtol=2e-2, atol=2e-2`, FP32 logit and scale gradients within `1e-4`/`1e-5` of the FP64 oracle; forward within `1e-5` |
+| Determinism | Per-element forward/backward with a fixed warp-order scale reduction; identical results across repeated runs; no atomics |
+| Arch coverage | NVRTC PTX built and run on RTX 4090 (SM 89); HIPRTC source path is present but was not run here |
+| Resources | Forward transient: probability `20 * rows * columns` bytes, expected and output `4 * rows * columns` bytes each. Backward transient: `grad_logits` (`rows * columns * logits element size`) and `grad_scales` (`rows * groups * 4`); no full `scale_terms` plane. No shared memory; no retained scratch after backward. |
+| Runtime contract | Launches on the current Torch stream; no host synchronization in the kernels; no graph-capture claim; autograd entry only; empty geometry falls back to eager |
+| Selectability | `KernelConfig(gsq_disable_cuda_relaxation=True)` forces eager; `gsq_disable_hip_relaxation=True` disables only the HIPRTC backend on ROCm; the eager reference is `relaxed_scalar_weights` |
+
 ## Tests
 
 `tests/test_gsq_cuda_relaxation.py` holds the contract. The parameterized
@@ -85,3 +110,8 @@ case directly: the fused probability must match an independent FP32 Torch oracle
 that derives the BF16 noise chain from `uniform` itself, and the test also
 demonstrates that re-rounding that probability to BF16 exceeds `1e-4`, so the
 assertion cannot silently pass if the rounding returns.
+
+`tests/test_gsq_memory_lifecycle.py` adds the FP64 oracle over tiny, ragged and
+representative shapes for BF16 and FP32 logits, non-contiguous upstream
+gradients, empty geometry, and the peak-memory gate that forbids the full
+`scale_terms` plane.

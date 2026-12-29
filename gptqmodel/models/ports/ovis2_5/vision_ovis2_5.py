@@ -13,6 +13,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import eager_attention
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_emb_vision
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
@@ -22,7 +23,12 @@ from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID
 from ..model_entry import TypedModelBase
 from ..native.siglip.image_processing_pil_siglip import SiglipImageProcessorPil
 from ..rotary import VisionRotaryEmbedding
-from ..runtime import BaseModelOutputWithNoAttention, GradientCheckpointingLayer, can_return_tuple
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutputWithNoAttention,
+    GradientCheckpointingLayer,
+    can_return_tuple,
+)
 from ..runtime import initialization as init
 from .configuration_ovis2_5 import Siglip2NavitConfig
 
@@ -164,22 +170,22 @@ class Siglip2Attention(nn.Module):
             queries = queries.squeeze(0)
             keys = keys.squeeze(0)
 
-        outputs = []
-        weights = []
+        interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            "eager" if output_attentions else self.config._attn_implementation, eager_attention
+        )
+        dropout = self.dropout if self.training else 0.0
+        outputs, weights = [], []
         cu = cu_seqlens.tolist()
         for start_idx, end_idx in zip(cu[:-1], cu[1:]):
             q_i, k_i, v_i = [x[start_idx:end_idx].transpose(0, 1).unsqueeze(0)
                              for x in (queries, keys, values)]
-            if self.config._attn_implementation == "eager" or output_attentions:
-                scores = (q_i @ k_i.transpose(-1, -2)) * self.scale
-                probabilities = scores.float().softmax(-1).to(v_i.dtype)
-                output_i = probabilities @ v_i
-                if output_attentions:
-                    weights.append(probabilities)
-            else:
-                output_i = F.scaled_dot_product_attention(q_i, k_i, v_i, dropout_p=0.0)
-            outputs.append(output_i.transpose(1, 2).reshape(-1, self.embed_dim))
-        attn_output = torch.cat(outputs, dim=0)
+            output_i, probabilities = interface(
+                self, q_i, k_i, v_i, None, scaling=self.scale, dropout=dropout,
+            )
+            outputs.append(output_i)
+            if output_attentions:
+                weights.append(probabilities)
+        attn_output = torch.cat(outputs, dim=1).reshape(seq_length, -1)
 
         attn_output = self.out(attn_output)
         return attn_output, weights

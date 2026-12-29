@@ -334,6 +334,7 @@ forward path use the canonical leaf.
 | Text tower | `text` in `node_path`, `model` in a standalone state-dict prefix | `.text` is logical tower identity. Registered tensor paths retain the framework hierarchy. |
 | Layer stack | `layers`, one `layer` logical segment per physical block | Use the zero-based physical index in `node_path`. |
 | Self-attention container | `self_attn` | Its logical node leaf is `attention`; the registered module name is `self_attn`. |
+| TimeSformer temporal mixing | `time_embedding`, `temporal_layernorm`, `temporal_attn`, `temporal_projection` | Learned frame positions, pre-normalization, attention across frames and a separate residual projection. Spatial attention uses `self_attn`. |
 | Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` is an external spelling only. |
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
 | Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
@@ -422,6 +423,14 @@ Granite Speech, LASR, and Nemotron ASR Streaming Conformers use `mlp_before` for
 block before self-attention and `mlp` for the half-step block after convolution.
 The audio projector uses `self_attn` for its learned queries and `cross_attn`
 when those queries attend to acoustic frames.
+
+Grounding DINO's bidirectional fusion uses `q_vision` and `k_text` to score
+vision tokens against text tokens. The same scores pool `v_text` into the
+vision stream and `v_vision` into the text stream. Its `vision_scale` and
+`text_scale` are learned channelwise gains on the corresponding residual
+updates. The detector's `query_embedding` stores one content vector per
+object query. The separate `query_position_mlp` projects the sinusoidal
+encoding of the query's current box into the detector width.
 
 ### Tensor ingress mappings
 

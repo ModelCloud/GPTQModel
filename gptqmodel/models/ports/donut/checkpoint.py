@@ -13,6 +13,7 @@ _BLOCK_SLOTS = {
     "layernorm_after": "pre_mlp_layernorm",
 }
 _ATTENTION_SLOTS = {
+    "logit_scale": "logit_scale", "continuous_position_bias_mlp": "position_bias",
     "query": "q", "key": "k", "value": "v",
     "relative_position_bias_table": "relative_position_bias", "relative_position_index": "relative_position_index",
 }

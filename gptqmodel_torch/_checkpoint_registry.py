@@ -264,6 +264,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.grinmoe.configuration_grinmoe.GRINMoEConfig": [
         "grinmoe"
     ],
+    "gptqmodel.models.ports.grounding_dino.configuration.GroundingDinoConfig": [
+        "grounding-dino"
+    ],
     "gptqmodel.models.ports.hubert.configuration.HubertConfig": [
         "hubert"
     ],
@@ -433,6 +436,15 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.longt5.configuration.LongT5Config": [
         "longt5"
+    ],
+    "gptqmodel.models.ports.rt_detr_v2.configuration.RTDetrConfig": [
+        "rt_detr"
+    ],
+    "gptqmodel.models.ports.rt_detr_v2.configuration.RTDetrV2Config": [
+        "rt_detr_v2"
+    ],
+    "gptqmodel.models.ports.yolos.configuration.YolosConfig": [
+        "yolos"
     ],
     "gptqmodel.models.ports.d_fine.configuration.DFineConfig": [
         "d_fine"
@@ -769,7 +781,35 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
         "pp_formulanet"
     ],
+    "gptqmodel.models.ports.ast.configuration.ASTConfig": ["audio-spectrogram-transformer"],
+    "gptqmodel.models.ports.swinv2.configuration.Swinv2Config": ["swinv2"],
+    "gptqmodel.models.ports.focalnet.configuration.FocalNetConfig": ["focalnet"],
+    "gptqmodel.models.ports.convnext.configuration.ConvNextConfig": ["convnext"],
+    "gptqmodel.models.ports.convnext.configuration.ConvNextV2Config": ["convnextv2"],
+    "gptqmodel.models.ports.hiera.configuration.HieraConfig": ["hiera"],
+    "gptqmodel.models.ports.mobilevit.configuration.MobileViTConfig": ["mobilevit"],
+    "gptqmodel.models.ports.cvt.configuration.CvtConfig": ["cvt"],
+    "gptqmodel.models.ports.swin.configuration.SwinConfig": ["swin"],
+    "gptqmodel.models.ports.beit.configuration.BeitConfig": ["beit"],
+    "gptqmodel.models.ports.data2vec_vision.configuration.Data2VecVisionConfig": ["data2vec-vision"],
+    "gptqmodel.models.ports.deit.configuration.DeiTConfig": ["deit"],
+    "gptqmodel.models.ports.videomae.configuration.VideoMAEConfig": ["videomae"],
+    "gptqmodel.models.ports.vivit.configuration.VivitConfig": ["vivit"],
+    "gptqmodel.models.ports.timesformer.configuration.TimesformerConfig": ["timesformer"],
+    "gptqmodel.models.ports.vit_mae.configuration.ViTMAEConfig": ["vit_mae"],
+    "gptqmodel.models.ports.vit.configuration.ViTConfig": ["vit"],
+    "gptqmodel.models.ports.pvt.configuration.PvtConfig": ["pvt"],
+    "gptqmodel.models.ports.pvt_v2.configuration.PvtV2Config": ["pvt_v2"],
+    "gptqmodel.models.ports.glpn.configuration.GLPNConfig": ["glpn"],
+    "gptqmodel.models.ports.segformer.configuration.SegformerConfig": ["segformer"],
     "gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig": ["depth_anything"],
+    "gptqmodel.models.ports.dpt.configuration.DPTConfig": ["dpt"],
+    "gptqmodel.models.ports.vit_msn.configuration.ViTMSNConfig": ["vit_msn"],
+    "gptqmodel.models.ports.vjepa2.configuration.VJEPA2Config": ["vjepa2"],
+    "gptqmodel.models.ports.dinov2.configuration.Dinov2Config": ["dinov2"],
+    "gptqmodel.models.ports.dinov2.configuration.Dinov2WithRegistersConfig": ["dinov2_with_registers"],
+    "gptqmodel.models.ports.dinov3_vit.configuration.DINOv3ViTConfig": ["dinov3_vit"],
+    "gptqmodel.models.ports.dinov3_convnext.configuration.DINOv3ConvNextConfig": ["dinov3_convnext"],
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
         "pp_ocrv5_mobile_rec"
     ],
@@ -937,6 +977,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.video_llama_3.configuration.VideoLlama3Config": [
         "video_llama_3"
     ],
+    "gptqmodel.models.ports.hyperclovax_vision_v2.configuration.HyperCLOVAXVisionV2Config": [
+        "hyperclovax_vision_v2"
+    ],
     "gptqmodel.models.ports.video_llava.configuration.VideoLlavaConfig": [
         "video_llava"
     ],
@@ -948,6 +991,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.audioflamingo3.configuration.AudioFlamingo3Config": [
         "audioflamingo3"
+    ],
+    "gptqmodel.models.ports.musicflamingo.configuration.MusicFlamingoConfig": [
+        "musicflamingo"
     ],
     "gptqmodel.models.ports.voxtral_realtime.configuration.VoxtralRealtimeConfig": [
         "voxtral_realtime"

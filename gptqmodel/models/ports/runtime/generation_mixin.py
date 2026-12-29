@@ -2299,9 +2299,6 @@ class GenerationMixin(ContinuousMixin):
             )
 
         if can_compile:
-            # Finally: if we can compile, disable tokenizers parallelism
-            os.environ["TOKENIZERS_PARALLELISM"] = "0"
-
             # If we use FA and a static cache, we cannot compile with fullgraph
             if is_flash_attention_requested(self.config):
                 # only raise warning if the user passed an explicit compile-config

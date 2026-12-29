@@ -12,12 +12,12 @@ from __future__ import annotations
 import importlib
 import inspect
 import logging
-import os
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ....utils.kernel import get_kernel_config
 from .import_utils import is_flash_attn_2_available
 
 
@@ -133,11 +133,9 @@ def _kernel_kwargs(
     if "window_size" in parameters and sliding_window is not None and key_length > sliding_window:
         kwargs["window_size"] = (sliding_window - 1, sliding_window - 1)
     if "deterministic" in parameters:
-        kwargs["deterministic"] = (
-            deterministic
-            if deterministic is not None
-            else os.getenv("FLASH_ATTENTION_DETERMINISTIC", "0") == "1"
-        )
+        if deterministic is None:
+            deterministic = get_kernel_config().flash_attention_deterministic
+        kwargs["deterministic"] = deterministic
     if softcap is not None:
         if "softcap" not in parameters:
             raise ValueError(
@@ -392,6 +390,8 @@ def flash_attention_forward(
     softcap: float | None = None,
     is_causal: bool | None = None,
     s_aux: torch.Tensor | None = None,
+    *,
+    deterministic: bool | None = None,
     **kwargs,
 ):
     if kwargs.get("output_attentions", False):
@@ -419,6 +419,9 @@ def flash_attention_forward(
     if is_causal is None:
         is_causal = getattr(module, "is_causal", True)
 
+    if deterministic is None:
+        deterministic = getattr(module, "_flash_attention_deterministic", None)
+
     attn_output = _flash_attention_forward(
         query,
         key,
@@ -430,6 +433,7 @@ def flash_attention_forward(
         softmax_scale=scaling,
         sliding_window=sliding_window,
         softcap=softcap,
+        deterministic=deterministic,
         target_dtype=target_dtype,
         attn_implementation=getattr(module.config, "_attn_implementation", None),
         s_aux=s_aux.to(query.dtype) if s_aux is not None else None,

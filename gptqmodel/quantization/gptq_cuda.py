@@ -62,6 +62,11 @@ def gptq_block_update(
     dtype's finite range. Their rows must be contiguous; each bound may use
     its own outer stride. Passing both as ``None`` keeps the natural
     ``[0, maxq]`` grid exactly as before.
+
+    ``quantized`` may alias ``work``. The kernel keeps each lane's current
+    value in registers and suppresses its trailing work store when the output
+    aliases the input, so GPTQ can write quantized columns back into its
+    working weight without a second full-projection buffer.
     """
 
     _EXTENSION.op("block_update")(

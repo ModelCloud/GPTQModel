@@ -298,7 +298,14 @@ def build_grid(
         positive = constant & (lo > 0)
         negative = constant & (lo < 0)
 
-        scale_work = torch.clamp(span, min=floor) / float(maxq)
+        # Integral zero points in [0, maxq] force the affine range to cover 0,
+        # so non-constant one-sided groups must anchor the opposite bound at 0.
+        zeros = torch.zeros_like(lo)
+        lo_eff = torch.minimum(lo, zeros)
+        hi_eff = torch.maximum(hi, zeros)
+        span_eff = hi_eff - lo_eff
+
+        scale_work = torch.clamp(span_eff, min=floor) / float(maxq)
         scale_work = torch.where(positive, lo / float(maxq), scale_work)
         scale_work = torch.where(negative, (-lo) / float(maxq), scale_work)
         scale_work = torch.where(all_zero, torch.ones_like(scale_work), scale_work)
@@ -307,7 +314,7 @@ def build_grid(
         # Compute zero points from the *stored* FP32 scale so the grid
         # round-trips exactly at the persisted precision.
         stored_scale = scale_group.to(dtype=work_dtype)
-        zero_group = torch.round(-lo / stored_scale)
+        zero_group = torch.round(-lo_eff / stored_scale)
         zero_group = torch.clamp(zero_group, min=0.0, max=float(maxq))
         zero_group = torch.where(all_zero, torch.zeros_like(zero_group), zero_group)
         zero_group = torch.where(positive, torch.zeros_like(zero_group), zero_group)

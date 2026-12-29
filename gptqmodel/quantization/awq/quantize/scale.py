@@ -5,7 +5,7 @@
 
 import logging
 from importlib import import_module
-from typing import Dict, Iterable, List, Set, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 import torch
 import torch.nn as nn
@@ -167,11 +167,45 @@ def apply_clip(module, clip_list: Tuple[str, torch.Tensor]):
         target_device = _resolve_module_exec_device(layer)
         move_to(layer, device=target_device)
         max_val = max_val.to(layer.weight.device)
-        org_shape = layer.weight.shape
-        layer.weight.data = layer.weight.data.reshape(*max_val.shape[:2], -1)
-        layer.weight.data = torch.clamp(layer.weight.data, -max_val, max_val)
-        layer.weight.data = layer.weight.data.reshape(org_shape)
+        # Clamp the live weight in place instead of allocating a full-weight
+        # result plane beside it.
+        weight = layer.weight.data
+        if _can_use_triton_clip(weight, max_val):
+            try:
+                from ..modules.triton.gemm import awq_clip_triton
+            except ImportError:
+                _clip_in_place(weight, max_val)
+            else:
+                awq_clip_triton(weight, max_val)
+        else:
+            _clip_in_place(weight, max_val)
         move_to(layer, device=original_device)
+
+
+def _can_use_triton_clip(weight: torch.Tensor, max_val: torch.Tensor) -> bool:
+    """Use the Triton clamp only for large contiguous CUDA weights with bounds."""
+
+    if weight.device.type != "cuda" or weight.numel() < (1 << 20):
+        return False
+    if weight.dtype != max_val.dtype or weight.dtype not in (
+        torch.float16, torch.bfloat16, torch.float32,
+    ):
+        return False
+    if weight.ndim != 2 or max_val.ndim != 3 or max_val.shape[2] != 1:
+        return False
+    if not weight.is_contiguous() or not max_val.is_contiguous():
+        return False
+    rows, groups = max_val.shape[:2]
+    return rows * groups > 0 and weight.numel() % (rows * groups) == 0
+
+
+def _clip_in_place(weight: torch.Tensor, max_val: torch.Tensor) -> None:
+    """Torch fallback: clamp the live weight without a full result plane."""
+
+    weight_view = weight.reshape(*max_val.shape[:2], -1)
+    weight_view.clamp_(-max_val, max_val)
+    if weight_view.data_ptr() != weight.data_ptr():
+        weight.copy_(weight_view.reshape(weight.shape))
 
 
 @torch.inference_mode()
@@ -211,20 +245,12 @@ def apply_scale(module, scales_list, input_feat_dict=None, consumer_map=None):
     scale folded into the same norm, because each group divides the norm again.
     """
 
-    # Sibling captures (q/k/v, gate/up) can be backed by one host tensor, so a
-    # name-keyed in-place division would scale that tensor once per module.
-    # Track the group that already scaled each object and divide it once per
-    # group; a tensor reached by two different groups restarts from the value
-    # captured before the first division.
-    divided: Dict[int, int] = {}
-    pristine: Dict[int, torch.Tensor] = {}
-    groups_per_feature: Dict[int, Set[int]] = {}
-    if input_feat_dict is not None:
-        for group_index, (_prev_op_name, group_layer_names, _scales, _loss) in enumerate(scales_list):
-            for layer_name in group_layer_names:
-                feature = input_feat_dict.get(layer_name)
-                if feature is not None:
-                    groups_per_feature.setdefault(id(feature), set()).add(group_index)
+    # Sibling captures (q/k/v, gate/up) can be backed by one host tensor, and a
+    # tensor reached by two groups restarts from the captured value before the
+    # second division. Only the last applied group's scale survives, so record
+    # one pending division per capture object and apply it once after the
+    # groups finish. This avoids cloning the full capture to restore it.
+    pending_feature_scales: Dict[int, Tuple[torch.Tensor, torch.Tensor]] = {}
 
     # {prev_op_name: product of the scales folded into it during this call}
     applied_norm_scales = {}
@@ -317,24 +343,15 @@ def apply_scale(module, scales_list, input_feat_dict=None, consumer_map=None):
                         # folded scale, which is what keeps the layer equivalent
                         # to the unscaled one (#4675).
                         continue
-                    previous_group = divided.get(id(inp))
-                    if previous_group == group_index:
-                        # A sibling in this group already applied the same scale.
-                        continue
-                    if previous_group is not None:
-                        backup = pristine.get(id(inp))
-                        if backup is not None:
-                            inp.copy_(backup)
-                    elif len(groups_per_feature.get(id(inp), ())) > 1:
-                        # Keep the pre-division value for the second group.
-                        pristine[id(inp)] = inp.clone()
-                    inp.div_(scales.view(1, -1).to(inp.device))
-                    divided[id(inp)] = group_index
+                    pending_feature_scales[id(inp)] = (inp, scales)
 
         move_to(prev_op, device=original_prev_device)
         if co_locate_layers:
             for layer, original_device in zip(layers, original_layer_devices):
                 move_to(layer, device=original_device)
+
+    for inp, scales in pending_feature_scales.values():
+        inp.div_(scales.view(1, -1).to(inp.device))
 
     # A norm that was divided by `s` no longer emits the tensor its non-quantized
     # consumers were trained on. Fold the accumulated scale into those consumers
@@ -369,12 +386,36 @@ def _require_foldable_scales(scales: torch.Tensor, operation: str) -> None:
         )
 
 
+_FINITE_CHECK_TILE_ELEMENTS = 4 * 1024 * 1024
+
+
+def _parameter_is_finite(parameter: torch.Tensor) -> bool:
+    """Check finiteness without a full parameter-sized FP32/bool temporary.
+
+    ``torch.isfinite`` on a half-precision CUDA parameter promotes the whole
+    tensor to FP32 before writing a bool mask. Scanning dim-0 tiles keeps the
+    transient bounded while accumulating the verdict on the parameter's device
+    so the loop does not synchronize once per tile.
+    """
+
+    if parameter.numel() <= _FINITE_CHECK_TILE_ELEMENTS:
+        return bool(torch.isfinite(parameter).all())
+    rows = parameter.shape[0]
+    row_elements = parameter.numel() // rows
+    step = max(1, _FINITE_CHECK_TILE_ELEMENTS // row_elements)
+    finite = torch.ones((), dtype=torch.bool, device=parameter.device)
+    for start in range(0, rows, step):
+        tile = parameter[start : start + step]
+        finite.logical_and_(torch.isfinite(tile).all())
+    return bool(finite)
+
+
 def _require_finite_fold(modules: Iterable[nn.Module], operation: str) -> None:
     """Fail loudly if an in-place fold overflowed a parameter to ``inf``/``NaN``."""
 
     for module in modules:
         for parameter in module.parameters():
-            if not bool(torch.isfinite(parameter).all()):
+            if not _parameter_is_finite(parameter):
                 raise ValueError(
                     f"AWQ: {operation} produced a non-finite parameter in "
                     f"{type(module).__name__}; the fold overflowed."

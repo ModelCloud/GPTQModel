@@ -1,0 +1,3 @@
+GLPN independently implements the monocular depth model described in
+arXiv:2201.07436. Behavior checked against Transformers 5.26 and
+vinvino02/glpn-kitti revision e9e84852cb27aa6347db0f98bf86e296505ac014.

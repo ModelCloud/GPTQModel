@@ -19,6 +19,7 @@ from ...utils.torch import dynamo_is_compiling
 from . import AWQuantLinear, detach_cpu_operand
 from ._awq_decode import AwqDecodeRangeMixin
 from ._compile_support import COMPILE_LEVEL
+from ._cpu_int4pack_layout import dense_decode_rows_per_tile
 from ._fused_train_state import (
     capture_fused_train_state,
     empty_fused_linear_output,
@@ -307,12 +308,60 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
             out_features=self.out_features,
             in_features=self.in_features,
         )
+        in_features = self.in_features
+        out_features = self.out_features
         group_size = max(int(self.group_size), 1)
-        groups = torch.arange(self.in_features, device=codes.device) // group_size
-        zeros = self.qzeros.index_select(0, groups)
-        scales = self.scales.index_select(0, groups)
-        weight = (codes.t().float() - zeros.float()) * scales.float()
-        return weight.to(self._dequant_scales_dtype if dtype is None else dtype)
+        out_dtype = self._dequant_scales_dtype if dtype is None else dtype
+        num_groups = self.qzeros.shape[0]
+        if (
+            self.scales.shape[0] != num_groups
+            or (
+                in_features > 0
+                and (in_features - 1) // group_size >= num_groups
+            )
+        ):
+            raise RuntimeError(
+                f"{self.__class__.__name__} metadata does not cover the packed "
+                f"weight: in_features={in_features}, group_size={group_size}, "
+                f"groups={num_groups}"
+            )
+        weight = torch.empty(
+            (in_features, out_features), dtype=out_dtype, device=codes.device
+        )
+        rows_per_tile = dense_decode_rows_per_tile(out_features, torch.float32)
+        track_grad = torch.is_grad_enabled() and any(
+            isinstance(tensor, torch.Tensor) and tensor.requires_grad
+            for tensor in (self.scales, self.qzeros)
+        )
+        # Decode one bounded row tile at a time, broadcasting the group's zero
+        # row and scale row instead of expanding both to full-weight planes.
+        for group in range(num_groups):
+            group_start = group * group_size
+            if group_start >= in_features:
+                break
+            group_stop = min(group_start + group_size, in_features)
+            zero_row = self.qzeros[group].float()
+            scale_row = self.scales[group].float()
+            for tile_start in range(group_start, group_stop, rows_per_tile):
+                tile_stop = min(tile_start + rows_per_tile, group_stop)
+                tile = torch.empty(
+                    (tile_stop - tile_start, out_features),
+                    dtype=torch.float32,
+                    device=codes.device,
+                )
+                tile.copy_(codes[:, tile_start:tile_stop].t())
+                if track_grad:
+                    tile = (tile - zero_row) * scale_row
+                else:
+                    tile.sub_(zero_row)
+                    tile.mul_(scale_row)
+                if out_dtype != torch.float32:
+                    tile = tile.to(out_dtype)
+                if track_grad:
+                    weight[tile_start:tile_stop] = tile
+                else:
+                    weight[tile_start:tile_stop].copy_(tile)
+        return weight
 
     def _checkpoint_scale_dtype(self):
         """The checkpoint scale width, not the FP32 runtime layout's.

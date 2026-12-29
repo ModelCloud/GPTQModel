@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Pack RT-DETRv2 projections using the shared intra-scale encoder plan."""
+
+from ..local import LocalModelLoader
+from ..ports.rt_detr_v2.checkpoint import checkpoint_key
+from .d_fine import DFineQModel
+
+
+class RTDetrV2QModel(DFineQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.rt_detr_v2.configuration.RTDetrV2Config",
+        model_class="gptqmodel.models.ports.rt_detr_v2.modeling.RTDetrV2ForObjectDetection",
+        processor_class="gptqmodel.models.ports.rt_detr_v2.processing.RTDetrV2Processor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+
+
+class RTDetrQModel(RTDetrV2QModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.rt_detr_v2.configuration.RTDetrConfig",
+        model_class="gptqmodel.models.ports.rt_detr_v2.modeling.RTDetrForObjectDetection",
+        processor_class="gptqmodel.models.ports.rt_detr_v2.processing.RTDetrV2Processor",
+        checkpoint_key_for_load=checkpoint_key,
+    )

@@ -1,0 +1,2 @@
+Native Swin image classification using the Donut window encoder.
+Checkpoint configuration and tensor layout from microsoft/swin-tiny-patch4-window7-224, revision d00d478bfaf1f417d34a1186673ad4b4be264c51.

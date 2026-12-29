@@ -530,6 +530,16 @@
       }
     }
   },
+  "yolos": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/yolos/config.json"},
+      "layers": {
+        "vit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "d_fine": {
     "default": {
       "spec": {"fixture": "fixtures/ports/d_fine/config.json"},
@@ -708,11 +718,291 @@
       }
     }
   },
+  "audio-spectrogram-transformer": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/ast/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "swinv2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/swinv2/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "focalnet": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/focalnet/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "convnext": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/convnext/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-17", "groups": []}
+        ]
+      }
+    }
+  },
+  "dinov3_convnext": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/dinov3_convnext/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-17", "groups": []}
+        ]
+      }
+    }
+  },
+  "convnextv2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/convnextv2/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-17", "groups": []}
+        ]
+      }
+    }
+  },
+  "hiera": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/hiera/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "mobilevit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/mobilevit/config.json"},
+      "layers": {
+        "stages.4.encoder.layers": [
+        {"layers": "0-2", "groups": []}
+        ]
+      }
+    }
+  },
+  "cvt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/cvt/config.json"},
+      "layers": {
+        "stages.2.layers": [
+        {"layers": "0-9", "groups": []}
+        ]
+      }
+    }
+  },
+  "swin": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/swin/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "beit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/beit/config.json"},
+      "layers": {
+        "beit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "data2vec-vision": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/data2vec_vision/config.json"},
+      "layers": {
+        "data2vec_vision.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "deit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/deit/config.json"},
+      "layers": {
+        "deit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "videomae": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/videomae/config.json"},
+      "layers": {
+        "videomae.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "vivit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vivit/config.json"},
+      "layers": {
+        "vivit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "timesformer": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/timesformer/config.json"},
+      "layers": {
+        "timesformer.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "vit_mae": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vit_mae/config.json"},
+      "layers": {
+        "vit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "vit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vit/config.json"},
+      "layers": {
+        "vit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "dpt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/dpt/config.json"},
+      "layers": {
+        "vit.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "pvt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pvt/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pvt_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pvt_v2/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "glpn": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/glpn/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-2", "groups": []}
+        ]
+      }
+    }
+  },
+  "segformer": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/segformer/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "depth_anything": {
     "default": {
       "spec": {"fixture": "fixtures/ports/depth_anything/config.json"},
       "layers": {
         "backbone.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "vit_msn": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vit_msn/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "vjepa2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vjepa2/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "dinov2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/dinov2/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "dinov2_with_registers": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/dinov2_with_registers/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "dinov3_vit": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/dinov3_vit/config.json"},
+      "layers": {
+        "encoder.layers": [
         {"layers": "0-11", "groups": []}
         ]
       }
@@ -1499,6 +1789,16 @@
       }
     }
   },
+  "grounding-dino": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/grounding_dino/config.json"},
+      "layers": {
+        "model.text_backbone.encoder.layer": [
+        {"layers": "0-11", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "helium": {
     "default": {
       "layers": {
@@ -1621,6 +1921,16 @@
       "layers": {
         "model.layers": [
         {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba.in_proj", "feature": "mamba.in_proj", "status": "ok"}, {"#": [0, 0], "each": [{"source": "pre_moe_layernorm", "targets": ["moe.experts.#.gate", "moe.experts.#.up"], "boundary": "moe", "feature": "moe", "status": "ok"}, {"source": "moe.experts.#.up", "targets": ["moe.experts.#.down"], "boundary": null, "feature": "moe.experts.#.down", "status": "ok"}]}]}
+        ]
+      }
+    }
+  },
+  "hyperclovax_vision_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/hyperclovax_vision_v2/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-71", "groups": []}
         ]
       }
     }
@@ -2903,6 +3213,16 @@
       }
     }
   },
+  "musicflamingo": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/musicflamingo/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "musicgen": {
     "default": {
       "layers": {
@@ -4020,6 +4340,26 @@
       "layers": {
         "roformer.encoder.layer": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "rt_detr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/rt_detr/r18vd.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
+  "rt_detr_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/rt_detr_v2/r18vd.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
         ]
       }
     }

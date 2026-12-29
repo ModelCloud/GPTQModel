@@ -1678,7 +1678,10 @@ class ContinuousBatchingConfig:
 
     The fields and behavior mirror Transformers 5.26's
     ``ContinuousBatchingConfig`` and are consumed by the package-owned
-    continuous-batching runtime in :mod:`runtime.continuous_batching`.
+    continuous-batching runtime in :mod:`runtime.continuous_batching`. Unlike
+    the framework copy, constructing it never mutates process environment
+    variables; NCCL graph mixing is configured in the launch environment
+    before ``init_process_group``.
     """
 
     page_size: int = 256
@@ -1716,14 +1719,6 @@ class ContinuousBatchingConfig:
             self.varlen_compile_config = CompileConfig(**self.varlen_compile_config)
         if isinstance(self.decode_compile_config, dict):
             self.decode_compile_config = CompileConfig(**self.decode_compile_config)
-
-        graph_mixing_supported = os.environ.get("NCCL_GRAPH_MIXING_SUPPORT", "1") == "1"
-        distributed = int(os.environ.get("WORLD_SIZE", "1")) > 1
-        if self.disable_nccl_graph_mixing and graph_mixing_supported and distributed:
-            logger.warning(
-                "Setting NCCL_GRAPH_MIXING_SUPPORT = 0 because disable_nccl_graph_mixing is True and WORLD_SIZE > 1."
-            )
-            os.environ.setdefault("NCCL_GRAPH_MIXING_SUPPORT", "0")
 
         if self.use_default_compile_configs is not None:
             if self.use_default_compile_configs:

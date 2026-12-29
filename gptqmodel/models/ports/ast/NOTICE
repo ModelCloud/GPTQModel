@@ -1,0 +1,5 @@
+Native AST audio classification copyright 2026 ModelCloud.ai, Apache-2.0.
+References for geometry and public tensor names:
+- AST, Audio Spectrogram Transformer (arXiv:2104.01778)
+- MIT/ast-finetuned-audioset-10-10-0.4593 at f826b80d28226b62986cc218e5cec390b1096902
+- Transformers 5.26.0 for isolated numerical validation

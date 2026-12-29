@@ -57,11 +57,16 @@ class AudioFlamingo3Model(VoxtralModel):
     projector_class = AudioFlamingo3Projector
     _supports_flash_attn = False
 
+    def _prepare_audio_frames(self, frames, lengths, audio_token_mask):
+        return frames
+
     @can_return_tuple
-    def get_audio_features(self, input_features, input_features_mask, **kwargs):
+    def get_audio_features(self, input_features, input_features_mask, *, audio_token_mask=None, **kwargs):
         acoustic = self.audio_tower(input_features, input_features_mask=input_features_mask, return_dict=True, **kwargs)
-        projected = self.multi_modal_projector(acoustic.last_hidden_state)
-        lengths = audio_token_lengths(input_features_mask.sum(-1)).to(projected.device)
+        frames = acoustic.last_hidden_state
+        lengths = audio_token_lengths(input_features_mask.sum(-1)).to(frames.device)
+        projected = self.multi_modal_projector(self._prepare_audio_frames(frames, lengths, audio_token_mask))
+        lengths = lengths.to(projected.device)
         visible = torch.arange(projected.size(1), device=projected.device) < lengths[:, None]
         return BaseModelOutputWithPooling(
             last_hidden_state=acoustic.last_hidden_state,
@@ -110,7 +115,9 @@ class AudioFlamingo3ForConditionalGeneration(VoxtralForConditionalGeneration):
             ids = inputs if inputs is not None else kwargs.get("input_ids")
             if ids is None or kwargs.get("inputs_embeds") is not None:
                 raise ValueError("Supply text IDs for Audio Flamingo 3 audio generation")
-            features = self.get_audio_features(input_features, input_features_mask).pooler_output
+            features = self.model._get_audio_features_for_prompt(
+                input_features, ids, None, input_features_mask=input_features_mask,
+            ).pooler_output
             markers = ids.eq(self.config.audio_token_id).to(features.device)
             if markers.sum() != features.size(0):
                 raise ValueError("Audio Flamingo 3 placeholders do not match the projected audio")

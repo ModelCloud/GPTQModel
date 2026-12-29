@@ -38,10 +38,6 @@ if not os.environ.get("CUDA_DEVICE_ORDER", None):
     os.environ["CUDA_DEVICE_ORDER"] = 'PCI_BUS_ID'
     log.info("ENV: Auto setting CUDA_DEVICE_ORDER=PCI_BUS_ID for correctness.")
 
-# FIX ROCm env conflict with CUDA_VISIBLE_DEVICES if both exits
-if 'CUDA_VISIBLE_DEVICES' in os.environ and 'ROCR_VISIBLE_DEVICES' in os.environ:
-    del os.environ['ROCR_VISIBLE_DEVICES']
-
 # if not os.environ.get("NCCL_SHM_DISABLE", None):
 #     os.environ["NCCL_SHM_DISABLE"] = '1'
 #     log.info("ENV: Auto setting NCCL_SHM_DISABLE=1 for multi-gpu memory safety.")
@@ -229,6 +225,7 @@ from .definitions.llava_next import LlavaNextQModel  # noqa: E402
 from .definitions.llava_next_video import LlavaNextVideoQModel  # noqa: E402
 from .definitions.video_llava import VideoLlavaQModel  # noqa: E402
 from .definitions.video_llama_3 import VideoLlama3QModel  # noqa: E402
+from .definitions.hyperclovax_vision_v2 import HyperCLOVAXVisionV2QModel  # noqa: E402
 from .definitions.vipllava import VipLlavaQModel  # noqa: E402
 from .definitions.llama4 import Llama4QModel, Llama4TextQModel  # noqa: E402
 from .definitions.llava_qwen2 import LlavaQwen2QModel  # noqa: E402
@@ -270,6 +267,7 @@ from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
 from .definitions.pix2struct import Pix2StructQModel  # noqa: E402
 from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
 from .definitions.donut import DonutQModel  # noqa: E402
+from .definitions.grounding_dino import GroundingDinoQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
 from .definitions.kyutai_speech_to_text import KyutaiSpeechToTextQModel  # noqa: E402
@@ -342,6 +340,7 @@ from .definitions.vits import VitsQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
 from .definitions.vibevoice_asr import VibeVoiceAsrQModel  # noqa: E402
 from .definitions.audioflamingo3 import AudioFlamingo3QModel  # noqa: E402
+from .definitions.musicflamingo import MusicFlamingoQModel  # noqa: E402
 from .definitions.voxtral_realtime import VoxtralRealtimeQModel  # noqa: E402
 from .definitions.xing4_0 import Xing4_0QModel  # noqa: E402
 from .definitions.xverse import XverseQModel  # noqa: E402
@@ -405,7 +404,33 @@ from .definitions.florence2 import Florence2QModel  # noqa: E402
 from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
+from .definitions.ast import ASTQModel  # noqa: E402
+from .definitions.swinv2 import Swinv2QModel  # noqa: E402
+from .definitions.focalnet import FocalNetQModel  # noqa: E402
+from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
+from .definitions.hiera import HieraQModel  # noqa: E402
+from .definitions.mobilevit import MobileViTQModel  # noqa: E402
+from .definitions.cvt import CvtQModel  # noqa: E402
+from .definitions.swin import SwinQModel  # noqa: E402
+from .definitions.beit import BeitQModel  # noqa: E402
+from .definitions.data2vec_vision import Data2VecVisionQModel  # noqa: E402
+from .definitions.deit import DeiTQModel  # noqa: E402
+from .definitions.videomae import VideoMAEQModel  # noqa: E402
+from .definitions.vivit import VivitQModel  # noqa: E402
+from .definitions.timesformer import TimesformerQModel  # noqa: E402
+from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
+from .definitions.vit import ViTQModel  # noqa: E402
+from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
+from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
+from .definitions.pvt import PvtQModel  # noqa: E402
+from .definitions.pvt_v2 import PvtV2QModel  # noqa: E402
+from .definitions.glpn import GLPNQModel  # noqa: E402
+from .definitions.segformer import SegformerQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
+from .definitions.dpt import DPTQModel  # noqa: E402
+from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel  # noqa: E402
+from .definitions.dinov3_vit import DINOv3ViTQModel  # noqa: E402
+from .definitions.dinov3_convnext import DINOv3ConvNextQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
 from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
 from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
@@ -455,6 +480,8 @@ from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
+from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
+from .definitions.yolos import YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
 from .definitions.fsmt import FSMTQModel
 from .definitions.marian import marian_definition
@@ -546,7 +573,35 @@ MODEL_MAP = {
     "pp_chart2table": PPChart2TableQModel,
     "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
+    "audio-spectrogram-transformer": ASTQModel,
+    "swinv2": Swinv2QModel,
+    "focalnet": FocalNetQModel,
+    "convnext": ConvNextQModel,
+    "convnextv2": ConvNextV2QModel,
+    "hiera": HieraQModel,
+    "mobilevit": MobileViTQModel,
+    "cvt": CvtQModel,
+    "swin": SwinQModel,
+    "beit": BeitQModel,
+    "data2vec-vision": Data2VecVisionQModel,
+    "deit": DeiTQModel,
+    "videomae": VideoMAEQModel,
+    "vivit": VivitQModel,
+    "timesformer": TimesformerQModel,
+    "vit_mae": ViTMAEQModel,
+    "vit": ViTQModel,
+    "vit_msn": ViTMSNQModel,
+    "vjepa2": VJEPA2QModel,
+    "pvt": PvtQModel,
+    "pvt_v2": PvtV2QModel,
+    "glpn": GLPNQModel,
+    "segformer": SegformerQModel,
     "depth_anything": DepthAnythingQModel,
+    "dpt": DPTQModel,
+    "dinov2": Dinov2QModel,
+    "dinov2_with_registers": Dinov2WithRegistersQModel,
+    "dinov3_vit": DINOv3ViTQModel,
+    "dinov3_convnext": DINOv3ConvNextQModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
     "pp_ocrv5_server_rec": PPOCRV5ServerRecQModel,
     "pp_ocrv6_small_rec": PPOCRV6SmallRecQModel,
@@ -568,6 +623,9 @@ MODEL_MAP = {
     "kolibri1": Kolibri1QModel,
     "mamba": MambaQModel,
     "mamba2": Mamba2QModel,
+    "rt_detr": RTDetrQModel,
+    "rt_detr_v2": RTDetrV2QModel,
+    "yolos": YolosQModel,
     "d_fine": DFineQModel,
     "fsmt": FSMTQModel,
     "marian": MarianQModel,
@@ -888,6 +946,7 @@ MODEL_MAP = {
     "llava_next_video": LlavaNextVideoQModel,
     "video_llava": VideoLlavaQModel,
     "video_llama_3": VideoLlama3QModel,
+    "hyperclovax_vision_v2": HyperCLOVAXVisionV2QModel,
     "vipllava": VipLlavaQModel,
     "llava_onevision": LlavaOnevisionQModel,
     "llava_qwen2": LlavaQwen2QModel,
@@ -898,6 +957,7 @@ MODEL_MAP = {
     "paligemma": PaliGemmaQModel,
     "pix2struct": Pix2StructQModel,
     "donut": DonutQModel,
+    "grounding-dino": GroundingDinoQModel,
     "parakeet_ctc": ParakeetCTCQModel,
     "parakeet_rnnt": ParakeetRNNTQModel,
     "parakeet_tdt": ParakeetTDTQModel,
@@ -927,6 +987,7 @@ MODEL_MAP = {
     "voxtral": VoxtralGPTQ,
     "vibevoice_asr": VibeVoiceAsrQModel,
     "audioflamingo3": AudioFlamingo3QModel,
+    "musicflamingo": MusicFlamingoQModel,
     "voxtral_realtime": VoxtralRealtimeQModel,
     "jet_nemotron": JetNemotronQModel,
 }
@@ -968,6 +1029,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.SIGNROUND,
     METHOD.VQROUND,
     METHOD.OSTQUANT,
+    METHOD.OMNIQUANT,
     METHOD.QESC,
     METHOD.TSGO,
     METHOD.TESSERAQ,
@@ -1688,8 +1750,19 @@ class GPTQModel:
                 **kwargs,
             )
 
+        model = getattr(m, "model", None)
+        if isinstance(model, torch.nn.Module):
+            # Attention forwards use this load's settings even after another
+            # load replaces the shared kernel policy.
+            sdpa_force_gqa = kernel.sdpa_force_gqa if kernel is not None else False
+            flash_attention_deterministic = kernel.flash_attention_deterministic if kernel is not None else False
+            for module in model.modules():
+                if hasattr(module, "num_key_value_groups"):
+                    module._sdpa_force_gqa = sdpa_force_gqa
+                if hasattr(module, "config"):
+                    module._flash_attention_deterministic = flash_attention_deterministic
+
         if dtypes is not None and not hasattr(m, "dtypes"):
-            model = getattr(m, "model", None)
             compute = getattr(getattr(model, "config", None), "dtype", None) or dtypes.compute
             if not isinstance(compute, torch.dtype):
                 compute = getattr(model, "dtype", None)

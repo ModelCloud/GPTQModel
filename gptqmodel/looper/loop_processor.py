@@ -1959,6 +1959,19 @@ class LoopProcessor:
         del subset_names
         return None
 
+    def complete_feed_capture(
+        self,
+        *,
+        layer_module: Module,
+        subset: Dict[str, Any],
+        layer_index: Optional[int],
+        model: Any,
+    ) -> None:
+        """Optionally add FEED synthetic rows after a subset's native forward."""
+
+        del layer_module, subset, layer_index, model
+        return None
+
     def register_moe_root_capture_hook(
         self,
         moe_block: Module,

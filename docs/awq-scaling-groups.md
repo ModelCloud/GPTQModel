@@ -161,7 +161,16 @@ keeps its own outcome and its place in the pipeline:
 | `declared_fold`: paths, plan specs, foldability, widths, claims | `_resolve_awq_fold_declarations`, for every declared fold | `RAISE` (`AWQFoldDeclarationError`) |
 | `check_layer`: shared source, overlapping or tied targets/consumers | `_quantize_layer`, before any data-dependent filtering | `RAISE` (`_AWQScaleGroupError`) |
 | `check_layer`: Linear -> Linear width mismatch | `_quantize_layer`, after the fallback policy | `DROP` |
-| `check_replay`: live bindings, widths, replay boundary | `_search_best_scale` | `FALLBACK` |
+| `check_replay`: live bindings, weight layout, widths, replay boundary | `_search_best_scale` | `FALLBACK` |
+
+GPT-2 `Conv1D` projections store their input channels on axis 0. The
+role-derived planner counts them when finding all readers of a shared norm and
+omits that norm's inferred folds when it finds a `Conv1D` reader. This keeps
+the norm unchanged for readers in the same block and in blocks sharing its
+input tag. An explicit declaration containing a `Conv1D` reader raises, and
+`check_replay` rejects a `Conv1D` even when a square weight passes the width
+check. The [packing path](awq-pack-shape-fallback.md) handles these projections
+in their original weight layout.
 
 ## Flow
 
@@ -169,6 +178,8 @@ keeps its own outcome and its place in the pipeline:
 flowchart TD
     A["awq_get_modules_for_scaling"] --> B{"awq_groups_from_tree_order?"}
     B -- "no" --> C["awq_fold_declarations(layer)<br/>default: canonical_awq_folds + awq_folds<br/>or a definition's config variant"]
+    C -- "inferred norm fold with Conv1D reader" --> J["omit folds of that norm"]
+    C -- "explicit fold with known Conv1D reader" --> CE["raise with source and reader"]
     C --> D["_resolve_awq_fold_declarations<br/>declared_fold per fold"]
     D -- "malformed" --> E["raise AWQFoldDeclarationError"]
     D --> F["merge_by_source<br/>boundary and span_roots"]
@@ -189,10 +200,13 @@ flowchart TD
     P -- "no" --> R["keep group"]
     Q --> S["AWQProcessor._quantize_layer"]
     R --> S
-    S --> U{"apply_scale can fold prev_op?"}
+    S --> CR{"check_replay accepts layouts and bindings?"}
+    CR -- "no" --> CF["use configured fallback or raise"]
+    CR -- "yes" --> U{"apply_scale can fold prev_op?"}
     U -- "yes" --> V["divide norm, scale consumers<br/>and declared scale consumers"]
     U -- "no" --> W["skip group<br/>layer stays quantized"]
     style E fill:#f8d7da,stroke:#842029,stroke-width:2px
+    style CE fill:#f8d7da,stroke:#842029,stroke-width:2px
     style H fill:#fff3cd,stroke:#997404,stroke-width:2px
     style K fill:#fff3cd,stroke:#997404,stroke-width:2px
     style Q fill:#fff3cd,stroke:#997404,stroke-width:2px

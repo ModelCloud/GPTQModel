@@ -17,6 +17,9 @@ from .configuration import DepthAnythingConfig
 
 
 class DinoV2Embeddings(nn.Module):
+    antialias = False
+    interpolation_mode = "bicubic"
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -36,12 +39,17 @@ class DinoV2Embeddings(nn.Module):
         if grid == (side, side):
             return position
         spatial = position[:, 1:].unflatten(1, (side, side)).permute(0, 3, 1, 2)
-        resized = F.interpolate(spatial.float(), size=grid, mode="bicubic", align_corners=False)
+        resized = F.interpolate(spatial.float(), size=grid, mode=self.interpolation_mode, align_corners=False,
+                                antialias=self.antialias)
         return torch.cat((position[:, :1], resized.to(position.dtype).flatten(2).transpose(1, 2)), dim=1)
 
-    def forward(self, pixel_values):
+    def forward(self, pixel_values, bool_masked_pos=None):
         patches = self.patch_embedding(pixel_values.to(dtype=self.patch_embedding.weight.dtype))
         tokens = patches.flatten(2).transpose(1, 2)
+        if bool_masked_pos is not None:
+            if self.mask_embedding is None or bool_masked_pos.shape != tokens.shape[:2]:
+                raise ValueError("DINOv2 masking requires one flag per patch and a mask embedding")
+            tokens = torch.where(bool_masked_pos.unsqueeze(-1), self.mask_embedding.to(tokens), tokens)
         tokens = torch.cat((self.class_embedding.expand(patches.shape[0], -1, -1), tokens), dim=1)
         return self.dropout(tokens + self.image_positions(patches.shape[-2:]))
 
@@ -61,10 +69,12 @@ class DinoV2LayerScale(nn.Module):
 
 
 class DinoV2Layer(GradientCheckpointingLayer):
+    attention_class = DinoV2Attention
+
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = DinoV2Attention(config, qkv_bias=config.qkv_bias)
+        self.self_attn = self.attention_class(config, qkv_bias=config.qkv_bias)
         self.attention_scale = DinoV2LayerScale(config)
         self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = CLIPMLP(config)
@@ -201,7 +211,19 @@ class DepthAnythingOutput(ModelOutput):
     attentions: tuple[torch.Tensor, ...] | None = None
 
 
-class DepthAnythingForDepthEstimation(TypedModelBase):
+class DinoV2ModelBase(TypedModelBase):
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, DinoV2Embeddings):
+            init.trunc_normal_(module.class_embedding, std=module.config.initializer_range)
+            init.trunc_normal_(module.position_embedding, std=module.config.initializer_range)
+            if module.mask_embedding is not None:
+                init.zeros_(module.mask_embedding)
+        elif isinstance(module, DinoV2LayerScale):
+            init.constant_(module.weight, module.initial_scale)
+
+
+class DepthAnythingForDepthEstimation(DinoV2ModelBase):
     config_class = DepthAnythingConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -217,16 +239,6 @@ class DepthAnythingForDepthEstimation(TypedModelBase):
         self.neck = DepthNeck(config)
         self.depth_head = RelativeDepthHead(config)
         self.post_init()
-
-    def _init_weights(self, module):
-        super()._init_weights(module)
-        if isinstance(module, DinoV2Embeddings):
-            init.trunc_normal_(module.class_embedding, std=module.config.initializer_range)
-            init.trunc_normal_(module.position_embedding, std=module.config.initializer_range)
-            if module.mask_embedding is not None:
-                init.zeros_(module.mask_embedding)
-        elif isinstance(module, DinoV2LayerScale):
-            init.constant_(module.weight, module.initial_scale)
 
     def get_input_embeddings(self):
         return None

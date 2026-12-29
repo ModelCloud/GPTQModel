@@ -97,15 +97,20 @@ class VoxtralModel(VoxtralModelBase):
         audio.pooler_output = self.multi_modal_projector(frames)
         return audio
 
-    def get_placeholder_mask(self, input_ids, inputs_embeds, audio_features):
+    def _audio_placeholder_mask(self, input_ids, inputs_embeds):
         token_id = self.config.audio_token_id
         if input_ids is None:
-            mask = inputs_embeds.eq(self.get_input_embeddings().weight[token_id]).all(-1)
-        else:
-            mask = input_ids.eq(token_id)
+            return inputs_embeds.eq(self.get_input_embeddings().weight[token_id]).all(-1)
+        return input_ids.eq(token_id)
+
+    def get_placeholder_mask(self, input_ids, inputs_embeds, audio_features):
+        mask = self._audio_placeholder_mask(input_ids, inputs_embeds)
         if mask.sum() * inputs_embeds.size(-1) != audio_features.numel():
             raise ValueError("Audio token count does not match projected audio features")
         return mask.unsqueeze(-1)
+
+    def _get_audio_features_for_prompt(self, input_features, input_ids, inputs_embeds, **kwargs):
+        return self.get_audio_features(input_features, **kwargs)
 
     @can_return_tuple
     def forward(self, input_ids=None, input_features=None, attention_mask=None, position_ids=None, cache=None,
@@ -119,7 +124,9 @@ class VoxtralModel(VoxtralModelBase):
         if "input_features_mask" in kwargs:
             audio_args["input_features_mask"] = kwargs.pop("input_features_mask")
         if input_features is not None:
-            features = self.get_audio_features(input_features, **audio_args).pooler_output.to(inputs_embeds)
+            features = self._get_audio_features_for_prompt(
+                input_features, input_ids, inputs_embeds, **audio_args,
+            ).pooler_output.to(inputs_embeds)
             inputs_embeds = inputs_embeds.masked_scatter(self.get_placeholder_mask(input_ids, inputs_embeds, features), features)
         text = self.language_model(inputs_embeds=inputs_embeds, attention_mask=attention_mask, position_ids=position_ids,
                                    cache=cache, use_cache=use_cache, **kwargs)

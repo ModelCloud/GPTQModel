@@ -128,9 +128,121 @@
       "definition": "PPFormulaNetQModel",
       "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."
     },
+    "audio-spectrogram-transformer": {
+      "definition": "ASTQModel",
+      "reason": "AST uses bidirectional audio attention. Projection fusion remains unqualified."
+    },
+    "swinv2": {
+      "definition": "Swinv2QModel",
+      "reason": "Shifted-window classification attention has no qualified fusion profile."
+    },
+    "focalnet": {
+      "definition": "FocalNetQModel",
+      "reason": "FocalNet has no attention projections."
+    },
+    "convnext": {
+      "definition": "ConvNextQModel",
+      "reason": "ConvNeXt has no attention projections."
+    },
+    "dinov3_convnext": {
+      "definition": "DINOv3ConvNextQModel",
+      "reason": "DINOv3 ConvNeXt has no attention projections."
+    },
+    "convnextv2": {
+      "definition": "ConvNextV2QModel",
+      "reason": "ConvNeXt V2 has no attention projections."
+    },
+    "hiera": {
+      "definition": "HieraQModel",
+      "reason": "Hiera uses pooled queries and native fused QKV. Fusion remains unqualified."
+    },
+    "mobilevit": {
+      "definition": "MobileViTQModel",
+      "reason": "MobileViT patch attention has no qualified fusion profile."
+    },
+    "cvt": {
+      "definition": "CvtQModel",
+      "reason": "Cvt patch attention has no qualified fusion profile."
+    },
+    "swin": {
+      "definition": "SwinQModel",
+      "reason": "Shifted-window classification attention has no qualified fusion profile."
+    },
+    "beit": {
+      "definition": "BeitQModel",
+      "reason": "Beit uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "data2vec-vision": {
+      "definition": "Data2VecVisionQModel",
+      "reason": "Data2VecVision uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "deit": {
+      "definition": "DeiTQModel",
+      "reason": "DeiT uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "videomae": {
+      "definition": "VideoMAEQModel",
+      "reason": "VideoMAE uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "vivit": {
+      "definition": "VivitQModel",
+      "reason": "ViViT uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "timesformer": {
+      "definition": "TimesformerQModel",
+      "reason": "TimeSformer uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "vit_mae": {
+      "definition": "ViTMAEQModel",
+      "reason": "ViTMAE uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "vit": {
+      "definition": "ViTQModel",
+      "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."
+    },
+    "dpt": {
+      "definition": "DPTQModel",
+      "reason": "DPT uses bidirectional ViT attention. Projection fusion remains unqualified."
+    },
+    "pvt": {
+      "definition": "PvtQModel",
+      "reason": "The final PVT stage has no qualified fusion profile."
+    },
+    "pvt_v2": {
+      "definition": "PvtV2QModel",
+      "reason": "The final PVTv2 stage has no qualified fusion profile."
+    },
+    "glpn": {
+      "definition": "GLPNQModel",
+      "reason": "The final GLPN stage has no qualified fusion profile."
+    },
+    "segformer": {
+      "definition": "SegformerQModel",
+      "reason": "The final SegFormer stage has no qualified fusion profile."
+    },
     "depth_anything": {
       "definition": "DepthAnythingQModel",
       "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."
+    },
+    "vit_msn": {
+      "definition": "ViTMSNQModel",
+      "reason": "ViT-MSN encoder projection fusion awaits qualification."
+    },
+    "vjepa2": {
+      "definition": "VJEPA2QModel",
+      "reason": "V-JEPA 2 encoder projection fusion awaits qualification."
+    },
+    "dinov2": {
+      "definition": "Dinov2QModel",
+      "reason": "DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified."
+    },
+    "dinov2_with_registers": {
+      "definition": "Dinov2WithRegistersQModel",
+      "reason": "DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified."
+    },
+    "dinov3_vit": {
+      "definition": "DINOv3ViTQModel",
+      "reason": "DINOv3 uses bidirectional patch attention. Projection fusion remains unqualified."
     },
     "pp_ocrv5_mobile_rec": {
       "definition": "PPOCRV5MobileRecQModel",
@@ -1907,6 +2019,10 @@
       "definition": "GrinMoeQModel",
       "reason": "Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified."
     },
+    "grounding-dino": {
+      "definition": "GroundingDinoQModel",
+      "reason": "The phrase-conditioned detector uses separate BERT attention and feed-forward projections. Projection fusion awaits qualification."
+    },
     "helium": {
       "definition": "LlamaQModel",
       "profiles": {
@@ -2694,6 +2810,10 @@
     "video_llama_3": {
       "definition": "VideoLlama3QModel",
       "reason": "Projection fusion has not been qualified for the VideoLLaMA3 decoder."
+    },
+    "hyperclovax_vision_v2": {
+      "definition": "HyperCLOVAXVisionV2QModel",
+      "reason": "HyperCLOVAX text decoder with projected Qwen2.5-VL image and video features. Projection fusion has not been qualified."
     },
     "video_llava": {
       "definition": "VideoLlavaQModel",
@@ -3508,6 +3628,18 @@
     "unispeech-sat": {
       "definition": "UniSpeechSatCTCQModel",
       "reason": "UniSpeech-SAT CTC keeps split projections in its acoustic encoder."
+    },
+    "rt_detr": {
+      "definition": "RTDetrQModel",
+      "reason": "RT-DETR adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
+    "rt_detr_v2": {
+      "definition": "RTDetrV2QModel",
+      "reason": "RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
+    "yolos": {
+      "definition": "YolosQModel",
+      "reason": "YOLOS encoder projection fusion awaits qualification."
     },
     "d_fine": {
       "definition": "DFineQModel",
@@ -5865,6 +5997,10 @@
     "moss_transcribe_diarize": {
       "definition": "MossTranscribeDiarizeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "musicflamingo": {
+      "definition": "MusicFlamingoQModel",
+      "reason": "Whisper-conditioned Qwen2 text decoder with audio rotary time embeddings. Fusion has not been qualified."
     },
     "musicgen": {
       "definition": "MusicgenCompositeQModel",

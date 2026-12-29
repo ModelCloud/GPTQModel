@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Measure QQQ Torch fallback weight-plane scratch and latency.
+"""Measure QQQ Torch fallback weight scratch and latency.
 
 The CPU fallback builds one transient INT8 weight plane per forward.  This
 script disables the packed AVX512 kernel so the fallback runs, then reports the
 peak live bytes of the weight plane (or of the whole fallback forward) and the
-median latency.  Run the same command on the baseline and candidate checkouts
-to reproduce the before/after table in ``docs/kernel-scratch-lifecycle.md``.
+median latency. The ``fallback`` mode forces the portable GEMM on CPU, CUDA or
+ROCm. Add ``--chunked-fallback`` to measure the bounded scratch path.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.nn_modules.qlinear.qqq as qqq_module
+from gptqmodel.backend import KernelConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 
 
@@ -74,9 +75,10 @@ class _LiveBytesProbe(TorchDispatchMode):
 
 
 def _build(args) -> QQQTorchLinear:
+    dtype = torch.float16 if args.dtype == "float16" else torch.bfloat16
     torch.manual_seed(1)
     linear = torch.nn.Linear(
-        args.in_features, args.out_features, bias=False, dtype=torch.float16
+        args.in_features, args.out_features, bias=False, dtype=dtype
     )
     with torch.no_grad():
         linear.weight.normal_(0, 0.05)
@@ -89,6 +91,7 @@ def _build(args) -> QQQTorchLinear:
         out_features=args.out_features,
         bias=False,
         register_buffers=False,
+        kernel=KernelConfig(qqq_chunked_fallback=args.chunked_fallback),
     )
     if module.group_size == module.in_features:
         scales = torch.rand(module.out_features, 1, dtype=torch.float16) * 0.02 + 0.005
@@ -99,16 +102,32 @@ def _build(args) -> QQQTorchLinear:
         s_extra = torch.rand(module.out_features, dtype=torch.float32) * 0.002 + 0.001
         module.pack(linear, scales, s_extra)
     module.post_init()
-    return module.to(dtype=torch.float16).eval()
+    return module.to(device=args.device).eval()
+
+
+def _sync(device: str) -> None:
+    if device == "cuda":
+        torch.cuda.synchronize()
 
 
 def _measure(args):
     module = _build(args)
-    x = torch.randn(args.rows, module.in_features, dtype=torch.float16)
+    dtype = torch.float16 if args.dtype == "float16" else torch.bfloat16
+    x = torch.randn(
+        args.rows, module.in_features, dtype=dtype, device=args.device
+    )
     original_kernel = qqq_module._qqq_cpu_kernel
+    original_tuning = qqq_module.tuning_family
     qqq_module._qqq_cpu_kernel = lambda: None
     try:
-        if args.mode == "weight":
+        if args.mode == "fallback":
+            qqq_module.tuning_family = lambda _device: "unsupported_test_family"
+            module._int8_matmul = lambda *_args: None
+            module._can_use_int8_matmul = lambda _quant_a: False
+
+            def fn():
+                return module(x)
+        elif args.mode == "weight":
             fn = module._int8_weight_for_forward
         else:
             def fn():
@@ -117,31 +136,39 @@ def _measure(args):
             for _ in range(2):
                 out = fn()
                 del out
+            _sync(args.device)
             gc.collect()
             probe = _LiveBytesProbe(ignore=(x, module.B, module.s_group, module.s_channel))
             with probe:
                 out = fn()
+                _sync(args.device)
             del out
             samples = []
             for _ in range(args.iters):
+                _sync(args.device)
                 started = time.perf_counter()
                 out = fn()
+                _sync(args.device)
                 samples.append((time.perf_counter() - started) * 1000.0)
                 del out
     finally:
         qqq_module._qqq_cpu_kernel = original_kernel
+        qqq_module.tuning_family = original_tuning
     return probe.peak, samples
 
 
 def _parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("weight", "forward"), default="weight")
+    parser.add_argument("--mode", choices=("weight", "forward", "fallback"), default="weight")
+    parser.add_argument("--chunked-fallback", action="store_true")
     parser.add_argument("--group-size", type=int, default=128)
     parser.add_argument("--in-features", type=int, default=4096)
     parser.add_argument("--out-features", type=int, default=4096)
     parser.add_argument("--rows", type=int, default=4)
     parser.add_argument("--iters", type=int, default=10)
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--dtype", choices=("float16", "bfloat16"), default="float16")
     return parser.parse_args()
 
 
@@ -151,6 +178,8 @@ if __name__ == "__main__":
     peak_bytes, samples = _measure(args)
     print(
         f"mode={args.mode} group_size={args.group_size} "
+        f"chunked_fallback={args.chunked_fallback} "
+        f"device={args.device} dtype={args.dtype} "
         f"shape={args.in_features}x{args.out_features} rows={args.rows} "
         f"peak={peak_bytes / MIB:.2f} MiB "
         f"median={statistics.median(samples):.3f} ms "

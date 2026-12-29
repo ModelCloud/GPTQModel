@@ -123,16 +123,18 @@ jobs:
   list-test-files:
     runs-on: ubuntu-latest
     outputs:
-      cpu-files: ${{ steps.files.outputs.cpu-files }}
-      torch-files: ${{ steps.files.outputs.torch-files }}
-      model-files: ${{ steps.files.outputs.model-files }}
-      m4-files: ${{ steps.files.outputs.m4-files }}
+      # GitHub fails this job when its outputs exceed 1 MiB and then skips
+      # every matrix job. `ci_workflow.py github-outputs` sends compact shards
+      # plus one defaults object per group and enforces a byte budget.
       cpu-shards: ${{ steps.files.outputs.cpu-shards }}
       torch-shards: ${{ steps.files.outputs.torch-shards }}
       model-shards: ${{ steps.files.outputs.model-shards }}
       cpu-shard-indexes: ${{ steps.files.outputs.cpu-shard-indexes }}
       torch-shard-indexes: ${{ steps.files.outputs.torch-shard-indexes }}
       model-shard-indexes: ${{ steps.files.outputs.model-shard-indexes }}
+      cpu-matrix-defaults: ${{ steps.files.outputs.cpu-matrix-defaults }}
+      torch-matrix-defaults: ${{ steps.files.outputs.torch-matrix-defaults }}
+      model-matrix-defaults: ${{ steps.files.outputs.model-matrix-defaults }}
 
     steps:
       - name: Checkout Codes
@@ -161,25 +163,7 @@ jobs:
             --python-version '3.14.10t' \
             > "$plan_file"
 
-          python - "$plan_file" <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as fh:
-              plan = json.load(fh)
-
-          def emit(name, value):
-              print(f"{name}={json.dumps(value)}")
-
-          emit("cpu-files", plan["cpu_files"])
-          emit("torch-files", plan["torch_files"])
-          emit("model-files", plan["model_files"])
-          emit("m4-files", plan["mlx_files"])
-          for group in ("cpu", "torch", "model"):
-              shards = plan[f"{group}_matrix_shards"]
-              emit(f"{group}-shards", shards)
-              emit(f"{group}-shard-indexes", list(range(len(shards))))
-          PY
+          python .github/scripts/ci_workflow.py github-outputs --plan "$plan_file" >> "$GITHUB_OUTPUT"
 
           python - "$plan_file" <<'PY'
           import json
@@ -227,6 +211,7 @@ jobs:
       pr_number: ${{ fromJSON(github.event.inputs.pr_number || '0') }}
       check_vm_max_parallel: ${{ needs.check-vm.outputs['max-parallel'] }}
       matrix_json: ${{ toJSON(fromJSON(needs.list-test-files.outputs.cpu-shards || '[[]]')[matrix.shard]) }}
+      matrix_defaults: ${{ needs.list-test-files.outputs.cpu-matrix-defaults || '{}' }}
       model_test_mode: ${{ github.event.inputs['model-test-mode'] || 'fast' }}
 
   torch:
@@ -249,6 +234,7 @@ jobs:
       pr_number: ${{ fromJSON(github.event.inputs.pr_number || '0') }}
       check_vm_max_parallel: ${{ needs.check-vm.outputs['max-parallel'] }}
       matrix_json: ${{ toJSON(fromJSON(needs.list-test-files.outputs.torch-shards || '[[]]')[matrix.shard]) }}
+      matrix_defaults: ${{ needs.list-test-files.outputs.torch-matrix-defaults || '{}' }}
       model_test_mode: ${{ github.event.inputs['model-test-mode'] || 'fast' }}
 
   models:
@@ -271,6 +257,7 @@ jobs:
       pr_number: ${{ fromJSON(github.event.inputs.pr_number || '0') }}
       check_vm_max_parallel: ${{ needs.check-vm.outputs['max-parallel'] }}
       matrix_json: ${{ toJSON(fromJSON(needs.list-test-files.outputs.model-shards || '[[]]')[matrix.shard]) }}
+      matrix_defaults: ${{ needs.list-test-files.outputs.model-matrix-defaults || '{}' }}
       model_test_mode: ${{ github.event.inputs['model-test-mode'] || 'fast' }}
 
   # Keep bounded tests for CPU thread pools and locks, GPU stream handoff,
