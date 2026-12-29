@@ -13,6 +13,7 @@ from gptqmodel.quantization.kronq import (
     kronq_effective_weight,
     kronq_quantize_working,
 )
+from gptqmodel.quantization.kronq_codec import decode_affine, encode_affine
 from gptqmodel.quantization.rotation.hadamard_utils import (
     get_hadK,
     matmul_hadU,
@@ -530,15 +531,31 @@ def test_grid_fit_rejects_span_overflow(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_grid_fit_ignores_previous_buffer_contents(device):
-    values = torch.tensor(
-        [[1e20, -1e20, 1e20 / 3]], dtype=torch.float32, device=device
-    )
-    finite = [torch.full((128,), 1.0, device=device) for _ in range(64)]
-    del finite
-    first_scale, first_zero = fit_kronq_grid(values, 4)
-    invalid = [torch.full((128,), float("nan"), device=device) for _ in range(64)]
-    del invalid
-    second_scale, second_zero = fit_kronq_grid(values, 4)
-    assert torch.equal(first_scale, second_scale)
-    assert torch.equal(first_zero, second_zero)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("bits", [2, 4])
+def test_grid_fit_skips_out_of_range_zero_points(device, dtype, bits):
+    maxq = (1 << bits) - 1
+    unit = torch.finfo(dtype).tiny * torch.finfo(dtype).eps
+    peak = (maxq + 1) * unit
+    values = torch.tensor([[-peak, 0], [0, peak]], dtype=dtype, device=device)
+
+    scale, zero = fit_kronq_grid(values, bits)
+
+    # The first scale rounds to one subnormal unit and would require maxq + 1
+    # as the negative row's zero point. The best legal grid clips both peaks.
+    torch.testing.assert_close(scale, torch.full_like(scale, unit), rtol=0, atol=0)
+    torch.testing.assert_close(zero, zero.new_tensor([maxq, 0]), rtol=0, atol=0)
+    codes = encode_affine(values, scale, zero, bits)
+    decoded = decode_affine(codes, scale, zero, bits)
+    expected = decoded.new_tensor([[-maxq * unit, 0], [0, maxq * unit]])
+    torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_rejects_rows_without_a_representable_scale(device):
+    dtype = torch.float32
+    unit = torch.finfo(dtype).tiny * torch.finfo(dtype).eps
+    values = torch.tensor([[0, unit]], dtype=dtype, device=device)
+
+    with pytest.raises(KronQConfigError, match="grid fit found no"):
+        fit_kronq_grid(values, 4)

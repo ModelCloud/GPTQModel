@@ -413,21 +413,21 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
             torch.round(values / scale[:, None]) + zero[:, None], 0, maxq
         )
         decoded = scale[:, None] * (codes - zero[:, None])
+        # The row span is constant across candidates. Normalize before the
+        # power and reduction to keep the score in range.
         residual = (decoded - values) / span[:, None]
         error = residual.abs().pow(_GRID_NORM).sum(dim=1)
-        better = torch.isfinite(error) & (error < best)
+        # A subnormal scale can round down far enough to make zero exceed maxq.
+        valid_grid = (scale > 0) & (zero >= 0) & (zero <= maxq)
+        better = valid_grid & (error < best)
         if bool(better.any()):
             best = torch.where(better, error, best)
             best_scale = torch.where(better, scale, best_scale)
             best_zero = torch.where(better, zero, best_zero)
     if not bool(torch.isfinite(best).all()):
         raise KronQConfigError(
-            "KronQ grid fit found no finite candidate for every row."
+            "KronQ grid fit found no valid candidate for one or more rows."
         )
-    if not bool(torch.isfinite(best_scale).all()) or not bool((best_scale > 0).all()):
-        raise KronQConfigError("KronQ grid fit produced invalid scales.")
-    if not bool(torch.isfinite(best_zero).all()):
-        raise KronQConfigError("KronQ grid fit produced invalid zero points.")
     return best_scale, best_zero
 
 
