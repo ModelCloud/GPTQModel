@@ -18,6 +18,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import torch
 
 
 pytestmark = [pytest.mark.cpu]
@@ -85,7 +86,9 @@ def _run_probe(**visibility: str) -> dict:
         timeout=300,
     )
     assert proc.returncode == 0, proc.stderr[-4000:]
-    return json.loads(proc.stdout.strip().splitlines()[-1])
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    payload["warnings"] = (proc.stdout + proc.stderr).count("ROCm may filter devices twice")
+    return payload
 
 
 @pytest.mark.parametrize(
@@ -94,8 +97,9 @@ def _run_probe(**visibility: str) -> dict:
         {"CUDA_VISIBLE_DEVICES": "0", "ROCR_VISIBLE_DEVICES": "1,2"},
         {"CUDA_VISIBLE_DEVICES": "0", "ROCR_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "0"},
         {"ROCR_VISIBLE_DEVICES": "1"},
+        {"CUDA_VISIBLE_DEVICES": "0"},
     ],
-    ids=["cuda-and-rocr", "all-visibility", "rocr-only"],
+    ids=["cuda-and-rocr", "all-visibility", "rocr-only", "cuda-only"],
 )
 def test_import_preserves_device_visibility(visibility):
     payload = _run_probe(**visibility)
@@ -104,3 +108,5 @@ def test_import_preserves_device_visibility(visibility):
     assert payload["before"] == expected
     assert payload["after"] == expected
     assert payload["child"] == expected
+    combined = "CUDA_VISIBLE_DEVICES" in visibility and "ROCR_VISIBLE_DEVICES" in visibility
+    assert payload["warnings"] == int(torch.version.hip is not None and combined)
