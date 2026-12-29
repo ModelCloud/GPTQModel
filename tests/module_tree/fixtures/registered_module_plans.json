@@ -4163,6 +4163,17 @@
         ["mlp.down"]
       ]
     },
+    "MusicFlamingoQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "Qwen2AudioGPTQ/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
