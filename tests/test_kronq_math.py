@@ -285,6 +285,9 @@ def _oracle_solve(w, h, c, *, bits, group_size, damp_percent, alpha, block_size,
         i2 = min(i1 + block_size, columns)
         count = i2 - i1
         w1 = w[:, i1:i2].clone()
+        w1_pre = (
+            torch.empty_like(w1) if alpha > 0 and i2 < columns else None
+        )
         q1 = torch.zeros_like(w1)
         err1 = torch.zeros_like(w1)
         hinv1 = r[i1:i2, i1:i2]
@@ -295,6 +298,8 @@ def _oracle_solve(w, h, c, *, bits, group_size, damp_percent, alpha, block_size,
                 stop = min(col + group_size, columns)
                 current_scale, current_zero = _oracle_fit(w[:, col:stop], bits)
             w_orig = w1[:, i].clone()
+            if w1_pre is not None:
+                w1_pre[:, i] = w_orig
             q_col = torch.clamp(
                 torch.round(w_orig / current_scale) + current_zero, 0, maxq
             )
@@ -313,7 +318,8 @@ def _oracle_solve(w, h, c, *, bits, group_size, damp_percent, alpha, block_size,
             err1[:, i] = err
         w[:, i1:i2] = q1
         if i2 < columns:
-            w[:, i2:] -= err1 @ r[i1:i2, i2:] - w1 @ p[i1:i2, i2:]
+            drift_block = w1_pre if w1_pre is not None else w1
+            w[:, i2:] -= err1 @ r[i1:i2, i2:] - drift_block @ p[i1:i2, i2:]
 
     if desc_act:
         codes = codes[:, invperm]
@@ -357,13 +363,57 @@ def test_solver_matches_independent_fp64_block_oracle():
     assert result.gid is None
     assert result.loss_sum > 0
 
-    # Block size changes the cross-block drift feedback when alpha > 0.
+    # The pre-update drift feedback keeps block widths equivalent when alpha > 0.
     wide = kronq_quantize_working(
         w, h, c,
         bits=4, group_size=-1, damp_percent=0.01, damp_auto_increment=0.0,
         alpha=0.25, block_size=256, desc_act=False,
     )
-    assert not torch.equal(result.codes, wide.codes)
+    assert torch.equal(result.codes, wide.codes)
+
+
+def test_block_width_and_sequential_oracle_match_with_drift():
+    torch.manual_seed(42)
+    m, n = 4, 256
+    w = torch.randn(m, n, dtype=torch.float64)
+    x = torch.randn(384, n, dtype=torch.float64)
+    h = x.T @ x
+    c = torch.randn(384, n, dtype=torch.float64).T @ x * 0.1
+    expected_codes, expected_scale, expected_zero, _ = _oracle_solve(
+        w, h, c, bits=4, group_size=-1, damp_percent=0.01, alpha=0.25,
+        block_size=1, desc_act=False,
+    )
+    for block_size in (32, 128, 256):
+        result = kronq_quantize_working(
+            w, h, c, bits=4, group_size=-1, damp_percent=0.01,
+            damp_auto_increment=0.0, alpha=0.25, block_size=block_size,
+            desc_act=False,
+        )
+        assert torch.equal(result.codes.to(torch.int64), expected_codes)
+        torch.testing.assert_close(
+            result.scale.squeeze(1), expected_scale.squeeze(1),
+            rtol=1e-10, atol=1e-10,
+        )
+        torch.testing.assert_close(
+            result.zero.squeeze(1), expected_zero.squeeze(1),
+            rtol=1e-10, atol=1e-10,
+        )
+
+    # Control: without drift feedback the block width is already neutral.
+    reference = kronq_quantize_working(
+        w, h, c, bits=4, group_size=-1, damp_percent=0.01,
+        damp_auto_increment=0.0, alpha=0.0, block_size=256,
+        desc_act=False,
+    )
+    for block_size in (32, 128):
+        control = kronq_quantize_working(
+            w, h, c, bits=4, group_size=-1, damp_percent=0.01,
+            damp_auto_increment=0.0, alpha=0.0, block_size=block_size,
+            desc_act=False,
+        )
+        assert torch.equal(control.codes, reference.codes)
+        torch.testing.assert_close(control.scale, reference.scale)
+        torch.testing.assert_close(control.zero, reference.zero)
 
 
 def test_grouped_actorder_gid_and_scale_roundtrip():
