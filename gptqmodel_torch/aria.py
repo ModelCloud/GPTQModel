@@ -10,19 +10,35 @@ from .checkpoint import rename_checkpoint_keys
 from .deepseek_vl import _MaskedSiglipEncoder
 from .grouped_expert_config import aria_text_config
 from .llama import _MLP, _Layer, _positive_int, _StandaloneDecoder
+from .llama_layers import GatedMLP
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
 from .llava_config import llava_image_token_id
 from .mixtral import SparseExpertMLP, normalize_expert_index
 from .nn import topk_softmax
 
 
+class _AriaRoutedExpert(_MLP):
+    def __init__(self, config, group):
+        super().__init__({**config, "mlp_bias": False}, group)
+
+
+class _AriaSharedExperts(_MLP):
+    def __init__(self, config, group):
+        super().__init__(config, group)
+        self.act_fn = ACT2FN[config.get("hidden_act", "silu")]
+
+    def forward(self, x):
+        return GatedMLP.forward(self, x, self.act_fn, post_activation_limit=self.post_activation_limit)
+
+
 class _AriaMLP(SparseExpertMLP):
     router_name = "router"
+    expert_class = _AriaRoutedExpert
 
     def __init__(self, config, group):
         super().__init__(config, group)
         width = config["intermediate_size"] * config["moe_num_shared_experts"]
-        self.shared_experts = _MLP(dict(config, intermediate_size=width), group)
+        self.shared_experts = _AriaSharedExperts(dict(config, intermediate_size=width), group)
         self.reduce_slots = config["reduce_experts_in_slot_order"]
 
     def route(self, logits):

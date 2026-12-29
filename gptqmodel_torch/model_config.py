@@ -381,8 +381,8 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if config.get("architectures") and config["architectures"] != [architecture]:
         raise ValueError(f"Standalone{title} requires a {architecture} checkpoint")
     if family not in (
-        "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "nemotron_labs_diffusion", "nemotron_labs_diffusion_vlm",
-        "phimoe", "jais2", "nanochat", "arcee", "nemotron",
+        "aria_text", "bitnet", "zamba", "zamba2", "starcoder2", "ministral3", "nemotron_labs_diffusion",
+        "nemotron_labs_diffusion_vlm", "phimoe", "jais2", "nanochat", "arcee", "nemotron",
         "apertus", "apertus1p5_text", "minicpm", "minicpm3", "hunyuan_v1_dense", "hunyuan_v1_moe", "minimax_m3_vl_text",
         "recurrent_gemma", "ergo", "spark2_5", "inkling_text", "raon1_mini",
     ) and config.get("hidden_act", "silu") != "silu":
