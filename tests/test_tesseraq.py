@@ -3,13 +3,15 @@
 
 """Configuration and integration contracts for TesseraQ."""
 
+import weakref
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from gptqmodel.looper import tesseraq_processor
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
-from gptqmodel.looper.input_cache import InputCache
+from gptqmodel.looper.input_cache import CapturedAttentionMasks, InputCache
 from gptqmodel.looper.module_looper import _restrict_quant_devices_for_method
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.tesseraq_processor import TesseraQProcessor
@@ -154,15 +156,16 @@ def test_tesseraq_config_dynamic_only_allows_bits():
         )
 
 
-def test_tesseraq_batch_loss_accepts_inference_mode_keep_mask():
+def test_tesseraq_token_errors_accept_inference_mode_keep_mask():
     with torch.inference_mode():
         keep_mask = torch.tensor([[True, False, True], [False, True, False]])
     target = torch.tensor(
         [[[0.0, 0.0], [9.0, 9.0], [0.0, 0.0]], [[9.0, 9.0], [0.0, 0.0], [9.0, 9.0]]]
     )
     produced = torch.zeros_like(target, requires_grad=True)
-    loss = TesseraQProcessor._batch_loss(produced, target, keep_mask)
-    assert loss is not None
+    errors = TesseraQProcessor._token_squared_errors(produced, target, keep_mask)
+    assert errors.numel() == 3
+    loss = errors.mean()
     loss.backward()
     assert produced.grad is not None
     # Only the three kept tokens contribute, and each has zero squared error.
@@ -175,7 +178,7 @@ def test_tesseraq_padding_does_not_poison_gradients():
         keep_mask = torch.tensor([[True, False]])
     target = torch.tensor([[[1.0], [float("nan")]]])
     produced = torch.tensor([[[3.0], [0.0]]], requires_grad=True)
-    loss = TesseraQProcessor._batch_loss(produced, target, keep_mask)
+    loss = TesseraQProcessor._token_squared_errors(produced, target, keep_mask).mean()
     assert loss.item() == 4.0
     loss.backward()
     torch.testing.assert_close(produced.grad, torch.tensor([[[4.0], [0.0]]]))
@@ -358,7 +361,7 @@ def test_tesseraq_train_skips_optimizer_step_for_unrouted_batch():
     assert result.codes.shape == block.proj.weight.shape
 
 
-def _run_tesseraq_block(block, modules, clean_inputs, noisy_inputs, qcfg):
+def _run_tesseraq_block(block, modules, clean_inputs, noisy_inputs, qcfg, attention_masks=None):
     processor = TesseraQProcessor(tokenizer=None, qcfg=qcfg, calibration=None)
     for name, submodule in modules:
         named = NamedModule(submodule, name, f"layers.0.{name}", 0)
@@ -384,11 +387,12 @@ def _run_tesseraq_block(block, modules, clean_inputs, noisy_inputs, qcfg):
         layer_input_kwargs=[{} for _ in noisy_inputs],
         layer_outputs=targets,
         layer_module=block,
+        attention_masks=attention_masks,
     )
     return processor, targets
 
 
-def test_tesseraq_diagnostics_report_full_block_losses():
+def test_tesseraq_diagnostics_report_full_block_losses(monkeypatch):
     class TwoProjectionBlock(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -418,13 +422,28 @@ def test_tesseraq_diagnostics_report_full_block_losses():
             return self.proj2(self.proj1(hidden))
 
     block = TwoProjectionBlock()
-    clean_inputs = [[torch.zeros(1, 1, 4)] for _ in range(4)]
     noisy_inputs = [
-        [torch.tensor([[[0.5, -1.0, 1.5, 0.25]]])],
-        [torch.tensor([[[-0.75, 0.2, 0.9, -1.1]]])],
-        [torch.tensor([[[1.2, 0.3, -0.4, 0.8]]])],
+        [torch.tensor([[[0.5, -1.0, 1.5, 0.25], [-20.0, 0.0, 0.0, 0.0]]])],
+        [torch.tensor([[[-0.75, 0.2, 0.9, -1.1], [1.2, 0.3, -0.4, 0.8]]])],
         [torch.tensor([[[-0.2, 1.7, 0.1, -0.9]]])],
     ]
+    clean_inputs = [[torch.zeros_like(batch[0])] for batch in noisy_inputs]
+    masks = CapturedAttentionMasks()
+    with torch.inference_mode():
+        for keep in ([[True, False]], [[True, True]], [[False]]):
+            masks.capture(None, torch.tensor(keep))
+
+    previous_tensors = []
+
+    def track_finalize(*args, **kwargs):
+        # Finalization scratch for one projection must be reclaimable before
+        # the next projection is finalized.
+        assert all(ref() is None for ref in previous_tensors)
+        result = finalize(*args, **kwargs)
+        previous_tensors[:] = [weakref.ref(result.codes), weakref.ref(result.dequantized)]
+        return result
+
+    monkeypatch.setattr(tesseraq_processor, "finalize", track_finalize)
     qcfg = TesseraQConfig(
         bits=2,
         group_size=4,
@@ -442,25 +461,30 @@ def test_tesseraq_diagnostics_report_full_block_losses():
         clean_inputs,
         noisy_inputs,
         qcfg,
+        attention_masks=masks,
     )
     result1 = processor._layer_results["layers.0.proj1"]
     result2 = processor._layer_results["layers.0.proj2"]
 
     with torch.inference_mode():
         before_losses = []
-        for batch, target_batch in zip(noisy_inputs, targets, strict=True):
-            produced = block(*batch)
-            residual = produced - target_batch[0]
-            before_losses.append(residual.square().sum(dim=-1).mean())
-        expected_before = torch.stack(before_losses).mean().item()
-
         after_losses = []
-        for batch, target_batch in zip(noisy_inputs, targets, strict=True):
-            hidden = torch.nn.functional.linear(batch[0], result1.dequantized)
-            produced = torch.nn.functional.linear(hidden, result2.dequantized)
-            residual = produced - target_batch[0]
-            after_losses.append(residual.square().sum(dim=-1).mean())
-        expected_after = torch.stack(after_losses).mean().item()
+        for index, (batch, target_batch) in enumerate(zip(noisy_inputs, targets, strict=True)):
+            keep = masks.keep_for_batch(masks, index)
+            expected = target_batch[0][keep].double()
+            before = block(batch[0])[keep].double()
+            # Decode the stored affine grid independently of the reconstructed
+            # weight that the processor itself replays.
+            hidden = batch[0][keep].double()
+            for result in (result1, result2):
+                groups = result.g_idx.long()
+                weight = (result.codes.double() - result.zeros[:, groups]) * result.scales[:, groups].double()
+                hidden = hidden @ weight.T
+            before_losses.append((before - expected).square().sum(dim=-1))
+            after_losses.append((hidden - expected).square().sum(dim=-1))
+        assert [loss.numel() for loss in before_losses] == [1, 2, 0]
+        expected_before = torch.cat(before_losses).mean().item()
+        expected_after = torch.cat(after_losses).mean().item()
 
     assert expected_before > 0.0
     assert result1.loss_before == pytest.approx(expected_before, rel=1e-5, abs=1e-7)
@@ -469,19 +493,7 @@ def test_tesseraq_diagnostics_report_full_block_losses():
     assert result2.loss_after == pytest.approx(result1.loss_after, rel=0, abs=1e-7)
 
 
-def test_tesseraq_loss_after_independent_of_batch_selection_order(monkeypatch):
-    class NoOpAdam:
-        def __init__(self, params):
-            self.params = params
-
-        def zero_grad(self, set_to_none=False):
-            pass
-
-        def step(self):
-            pass
-
-    monkeypatch.setattr(torch.optim, "Adam", NoOpAdam)
-
+def test_tesseraq_loss_after_uses_full_calibration_set_for_fixed_weights():
     class ProjectionBlock(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -492,10 +504,18 @@ def test_tesseraq_loss_after_independent_of_batch_selection_order(monkeypatch):
         def forward(self, hidden):
             return self.proj(hidden)
 
-    clean_inputs = [[torch.zeros(1, 1, 4)] for _ in range(4)]
-    noisy_inputs = [
+    seeds = (1, 2)
+    selected = [torch.randperm(4, generator=torch.Generator().manual_seed(seed))[0].item() for seed in seeds]
+    assert selected[0] != selected[1]
+    clean_inputs = [
         [torch.tensor([[[value, 0.0, 0.0, 0.0]]])]
         for value in (1.0, 2.0, 3.0, 4.0)
+    ]
+    # The distinct training batches have different losses but zero weight
+    # gradients. Other batches exercise the final weight during evaluation.
+    noisy_inputs = [
+        [torch.zeros_like(batch[0]) if index in selected else -batch[0]]
+        for index, batch in enumerate(clean_inputs)
     ]
 
     def run(seed):
@@ -511,23 +531,22 @@ def test_tesseraq_loss_after_independent_of_batch_selection_order(monkeypatch):
             optimize_scale=False,
             seed=seed,
         )
-        processor, _ = _run_tesseraq_block(
+        processor, targets = _run_tesseraq_block(
             block, [("proj", block.proj)], clean_inputs, noisy_inputs, qcfg
         )
-        return processor._layer_results["layers.0.proj"]
+        return processor._layer_results["layers.0.proj"], targets
 
-    # These seeds sample different last mini-batches.
-    first = run(1)
-    second = run(2)
+    first, targets = run(seeds[0])
+    second, _ = run(seeds[1])
+    torch.testing.assert_close(first.codes, second.codes, rtol=0, atol=0)
+    torch.testing.assert_close(first.scales, second.scales, rtol=0, atol=0)
 
     with torch.inference_mode():
         batch_losses = []
-        for batch in noisy_inputs:
+        for batch, target in zip(noisy_inputs, targets, strict=True):
             produced = torch.nn.functional.linear(batch[0], first.dequantized)
-            batch_losses.append(produced.square().sum(dim=-1).mean())
-        expected_after = torch.stack(batch_losses).mean().item()
-
+            batch_losses.append((produced - target[0]).square().sum().item())
+    assert batch_losses[selected[0]] != batch_losses[selected[1]]
     assert first.loss_before == pytest.approx(second.loss_before, rel=0, abs=1e-7)
     assert first.loss_after == pytest.approx(second.loss_after, rel=0, abs=1e-7)
-    assert first.loss_after == pytest.approx(expected_after, rel=1e-5, abs=1e-7)
-    assert max(batch_losses) - min(batch_losses) > 0.1
+    assert first.loss_after == pytest.approx(sum(batch_losses) / len(batch_losses))

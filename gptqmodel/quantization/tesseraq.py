@@ -52,10 +52,10 @@ class TesseraQResult:
     after the caller consumes it; inference uses ``codes``, ``scales``,
     ``zeros`` and ``g_idx`` directly.
 
-    ``loss_before`` and ``loss_after`` are token-weighted means of the full
-    block reconstruction error over all captured calibration batches,
-    measured before optimization and after hardening/folding the final
-    quantized weights. They are not training mini-batch losses.
+    The block processor populates ``loss_before`` and ``loss_after`` with the
+    mean per-token squared output error over the full calibration capture.
+    It evaluates initial soft weights and finalized hard weights against
+    the same clean targets and excludes masked padding.
     """
 
     codes: torch.Tensor
