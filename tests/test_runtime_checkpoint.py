@@ -847,6 +847,23 @@ def test_owned_special_operations_reverse_is_owned():
         assert isinstance(operation.reverse_op, checkpoint.ConversionOps)
 
 
+@pytest.mark.parametrize("prefix", ["", "old."])
+def test_unmatched_lazy_checkpoint_keys_reported_without_reads(prefix):
+    class LazyState(dict):
+        def __getitem__(self, key):
+            assert key == prefix + "first"
+            return super().__getitem__(key)
+
+    model = _engine_model()
+    config = _engine_load_config([checkpoint.WeightRenaming(r"^old\.", "")] if prefix else [])
+    state = LazyState({prefix + "first": torch.ones(2, 2), prefix + "unused": None})
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+
+    assert info.unexpected_keys == {"unused"}
+    assert info.missing_keys == {"second"}
+    torch.testing.assert_close(model.first, torch.ones(2, 2))
+
+
 def test_dense_replay_releases_consumed_lazy_tensors(monkeypatch):
     import weakref
 

@@ -180,6 +180,20 @@ flowchart TD
     G --> H
 ```
 
+#### Unmatched lazy checkpoint keys
+
+Without dense dtype planning, the loader checks the resolved destination before
+reading a tensor. Missing destinations still go through the usual reporting path,
+including converter target expansion and pipeline stage checks. Dense dtype
+planning retains access to every source value.
+
+```mermaid
+flowchart LR
+    A[Unmatched destination] -->|Before| B[Read lazy tensor]
+    B --> C[Report key]
+    A -->|Now| C
+```
+
 #### Releasing buffered entries during replay
 
 Dense dtype planning can require every transformed entry up front. Replay drains

@@ -738,13 +738,15 @@ def _direct_checkpoint_keys(state_dict):
 
 
 def _checkpoint_load_entries(
-    state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
+    state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns,
+    *, skip_unmatched_reads=False,
 ):
     if not (renamings or converters):
         prefix = base_model_prefix + "." if base_model_prefix and meta_state_dict is not None else None
         for key in _direct_checkpoint_keys(state_dict):
             target = _resolve_base_prefix(key, prefix, meta_state_dict) if prefix else key
-            yield key, target, None, state_dict[key]
+            tensor = None if skip_unmatched_reads and target not in meta_state_dict else state_dict[key]
+            yield key, target, None, tensor
         return
 
     keys = sorted(state_dict, key=partial(dot_natural_key, cache=_ComponentCache()))
@@ -762,7 +764,8 @@ def _checkpoint_load_entries(
                 original_key, (), (), base_model_prefix, meta_state_dict
             )
 
-        entry = original_key, target_key, source_pattern, state_dict[original_key]
+        tensor = None if skip_unmatched_reads and target_key not in meta_state_dict else state_dict[original_key]
+        entry = original_key, target_key, source_pattern, tensor
         if source_pattern in ordered_source_patterns:
             if not ordered_entries and source_key != original_key:
                 before, after = _source_prefixes(original_key, source_key)
@@ -865,7 +868,9 @@ def convert_and_load_state_dict_in_model(
         del keys, targets
     else:
         load_entries = _checkpoint_load_entries(
-            state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns
+            state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns,
+            # Dtype planning may inspect every source, including unmatched names.
+            skip_unmatched_reads=not plan_dtypes,
         )
         replay = bool(renamings or converters)
     if plan_dtypes:
