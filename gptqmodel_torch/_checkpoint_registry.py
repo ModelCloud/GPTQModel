@@ -796,6 +796,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.convnext.configuration.ConvNextV2Config": ["convnextv2"],
     "gptqmodel.models.ports.hiera.configuration.HieraConfig": ["hiera"],
     "gptqmodel.models.ports.vitmatte.configuration.VitMatteConfig": ["vitmatte"],
+    "gptqmodel.models.ports.vitpose.configuration.VitPoseConfig": ["vitpose"],
     "gptqmodel.models.ports.mobilevit.configuration.MobileViTConfig": ["mobilevit"],
     "gptqmodel.models.ports.levit.configuration.LevitConfig": ["levit"],
     "gptqmodel.models.ports.cvt.configuration.CvtConfig": ["cvt"],

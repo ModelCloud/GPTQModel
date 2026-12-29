@@ -818,6 +818,16 @@
       }
     }
   },
+  "vitpose": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vitpose/config.json"},
+      "layers": {
+        "vit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "mobilevit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/mobilevit/config.json"},

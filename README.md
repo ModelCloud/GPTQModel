@@ -58,6 +58,7 @@
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification), [ViViT B/16x2](docs/supported-models.md#vivit-video-classification), [TimeSformer Base](docs/supported-models.md#timesformer-video-classification) |
   | Image classification | [LeViT-128S](docs/supported-models.md#levit-128s), [BEiT Base](docs/supported-models.md#beit-base), [ConvNeXt Tiny](docs/supported-models.md#convnext-tiny), [Hiera Tiny](docs/supported-models.md#hiera-tiny), [ConvNeXt V2 Tiny](docs/supported-models.md#convnext-v2-tiny), [CvT-13](docs/supported-models.md#cvt-13), [Data2Vec Vision Base](docs/supported-models.md#data2vec-vision-base), [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [FocalNet Tiny](docs/supported-models.md#focalnet-tiny), [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [PVT Tiny](docs/supported-models.md#pvt-tiny), [PVTv2 B0](docs/supported-models.md#pvtv2-b0), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
   | Semantic segmentation | [SegFormer B0](docs/supported-models.md#segformer-b0) |
+  | Human pose estimation | [ViTPose Base Simple](docs/supported-models.md#vitpose-base-simple) |
   | Image matting | [ViTMatte Small](docs/supported-models.md#vitmatte-small) |
   | Keypoint matching | [LightGlue SuperPoint](docs/supported-models.md#lightglue-superpoint), [SuperGlue Outdoor](docs/supported-models.md#superglue-outdoor) |
   | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small), [DPT Large](docs/supported-models.md#dpt-large), [GLPN KITTI](docs/supported-models.md#glpn-kitti), [ZoeDepth NYU](docs/supported-models.md#zoedepth-nyu) |
@@ -658,6 +659,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [LightGlue SuperPoint](docs/supported-models.md#lightglue-superpoint) | `lightglue` |
 | [SuperGlue Outdoor](docs/supported-models.md#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](docs/supported-models.md#glpn-kitti) | `glpn` |
+| [ViTPose Base Simple](docs/supported-models.md#vitpose-base-simple) | `vitpose` |
 | [ViTMatte Small](docs/supported-models.md#vitmatte-small) | `vitmatte` |
 | [DPT Large](docs/supported-models.md#dpt-large) | `dpt` |
 | [ZoeDepth NYU](docs/supported-models.md#zoedepth-nyu) | `zoedepth` |

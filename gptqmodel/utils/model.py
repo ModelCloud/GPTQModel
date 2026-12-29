@@ -4123,6 +4123,7 @@ class MODALITY(str, Enum):
     KEYPOINT_MATCHING = "keypoint_matching"
     IMAGE_TO_DEPTH = "image_to_depth"
     IMAGE_MATTING = "image_matting"
+    POSE_ESTIMATION = "pose_estimation"
     IMAGE_TO_TEXT = "image_to_text"
     VIDEO_TO_TEXT = "video_to_text"
     # TEXT_TO_IMAGE = "text_to_image"

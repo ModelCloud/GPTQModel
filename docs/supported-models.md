@@ -213,6 +213,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
+| [ViTPose Base Simple](#vitpose-base-simple) | `vitpose` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large) | `dpt` |
 | [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
@@ -1539,6 +1540,21 @@ to restore a depth map to the original image size.
 Pass processor outputs as calibration batches. GPTQ and plain AWQ pack the
 18 attention and MLP projections in the final encoder stage. Earlier stages,
 depthwise convolutions, normalization, feature fusion and the depth head stay dense.
+
+### ViTPose Base Simple
+
+[ViTPose Base Simple](https://huggingface.co/usyd-community/vitpose-base-simple/tree/a93ac0c67e0b7e2c55287d21d4c460c8f3c54d45)
+predicts 17 joint heatmaps for each person. Supply your own person boxes.
+Load with `model = GPTQModel.load("usyd-community/vitpose-base-simple")`.
+For one RGB image use `inputs = model.processor(image, boxes=[[[x, y, width, height]]])`
+with COCO pixel coordinates. Move the returned `pixel_values` to the model
+device and dtype. Read `model(**inputs).heatmaps` in box order, with shape
+`[persons, 17, 64, 48]`. Decode the heatmaps in your application.
+
+For GPTQ or plain AWQ, provide calibration rows with one prepared crop
+`[1, 3, 256, 192]` per row. The 72 encoder projections are eligible for packing.
+The padded patch convolution and the simple heatmap decoder remain dense.
+The port covers single-expert inference without flip augmentation.
 
 ### ViTMatte Small
 
