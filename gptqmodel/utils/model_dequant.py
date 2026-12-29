@@ -1986,6 +1986,9 @@ def _awq_gemv_fast_k_order(*, device=None) -> torch.Tensor:
     return forward
 
 
+_AWQ_AFFINE_TILE_BYTES = 8 * 1024 * 1024
+
+
 def _dequantize_awq_gemm(qweight, qzeros, scales, bits: int) -> torch.Tensor:
     """Reconstruct a GEMM-layout AWQ weight as ``[out_features, in_features]``."""
 
@@ -2049,49 +2052,61 @@ def _dequantize_awq_gemv_fast(qweight, zeros, scales, bits: int, group_size: int
         )
     row_blocks = qweight.shape[0]
     out_features = row_blocks * 4
+    device = qweight.device
+    blocks = in_features // 64
     packed = qweight.to(torch.int32)
-    nibbles = torch.stack(
-        [(packed >> shift) & 0xF for shift in (0, 4, 8, 12)],
-        dim=-1,
-    )
     # Each packed word holds four output rows; ``pack_intweight`` then reshapes
     # the (64 columns x 4 lanes) tile as if transposed, which mixes the lane
-    # index with the low column bits. Undo that mapping with a scatter.
-    blocks = in_features // 64
-    tiled = nibbles.reshape(row_blocks, blocks, 64, 4)
-    lane = torch.arange(row_blocks, device=packed.device).view(-1, 1, 1, 1)
-    block = torch.arange(blocks, device=packed.device).view(1, blocks, 1, 1)
-    flat = torch.arange(64, device=packed.device).view(1, 1, 64, 1) * 4 + torch.arange(
-        4, device=packed.device
-    ).view(1, 1, 1, 4)
-    row_lane = flat // 64
-    col_in_block = flat % 64
-    order = _awq_gemv_fast_k_order(device=packed.device)
-    natural_col = block * 64 + order[col_in_block % 32] + 32 * (col_in_block // 32)
-    codes = torch.zeros(
-        out_features, in_features, dtype=torch.int32, device=packed.device
+    # index with the low column bits.  ``src[p]`` is the packed (word, lane)
+    # position that decodes to natural column ``p`` inside one 64-value block.
+    # It is the inverse of ``_awq_gemv_fast_k_order``: the first 32 entries are
+    # the inverse permutation and the last 32 entries are that inverse + 32.
+    positions = torch.arange(64, device=device, dtype=torch.long)
+    src = (positions % 8) * 4 + (positions % 32) // 8 + 32 * (positions // 32)
+    # Decode one output row per four-row block into the full FP32 weight
+    # directly.  The old path materialized full INT32 nibble, code, and
+    # scatter-index planes (402 MiB for 4096x4096) before the FP32 weight;
+    # this path holds only the weight and one bounded nibble plane.
+    weight = torch.empty(
+        (out_features, in_features), dtype=torch.float32, device=device
     )
-    codes[(lane * 4 + row_lane).expand_as(tiled), natural_col.expand_as(tiled)] = tiled
-    # Apply the ``[groups, out]`` scale/offset in the codes' own ``[out, in]``
-    # layout. Multiplying the transposed codes by a gathered ``[in, out]``
-    # table forced a strided elementwise kernel: 192 ms for one 4096x14336
-    # layer on gfx1201 versus 2.4 ms here, and the portable GEMV_FAST/LLM_AWQ
-    # readers run this on every forward. Values are bitwise identical: the
-    # same FP32 ``code * s + offset`` per element.
-    codes = codes.to(torch.float32)
+    words = packed.view(row_blocks, blocks, 64)
+    for row_lane in range(4):
+        lane_words = words[:, :, row_lane * 16 : (row_lane + 1) * 16]
+        nibbles = torch.stack(
+            [(lane_words >> shift) & 0xF for shift in (0, 4, 8, 12)],
+            dim=-1,
+        )
+        codes = (
+            nibbles.reshape(row_blocks, blocks, 64)
+            .index_select(-1, src)
+            .reshape(row_blocks, in_features)
+        )
+        weight[row_lane::4].copy_(codes)
+    del packed, words
+
     if group_size is None or int(group_size) <= 0:
         group_size = in_features
     group_size = int(group_size)
     if in_features % group_size == 0:
         num_groups = in_features // group_size
-        scale = scales[:num_groups].to(torch.float32).t().contiguous().unsqueeze(-1)
-        offset = zeros[:num_groups].to(torch.float32).t().contiguous().unsqueeze(-1)
-        weight = codes.view(out_features, num_groups, group_size) * scale + offset
-        return weight.view(out_features, in_features)
-    groups = _awq_group_index(in_features, group_size, device=codes.device)
-    scale = scales.to(torch.float32).t()[:, groups]
-    offset = zeros.to(torch.float32).t()[:, groups]
-    return codes * scale + offset
+        scale = scales[:num_groups].to(torch.float32).t().unsqueeze(-1)
+        offset = zeros[:num_groups].to(torch.float32).t().unsqueeze(-1)
+        weight.view(out_features, num_groups, group_size).mul_(scale).add_(offset)
+        return weight
+    # Apply the ``[groups, out]`` scale/offset in the codes' own ``[out, in]``
+    # layout.  The uneven-group gather is chunked so its two FP32 planes stay
+    # bounded as well; values are bitwise identical to the old ``codes * s + o``.
+    groups = _awq_group_index(in_features, group_size, device=device)
+    scale_table = scales.to(torch.float32).t()
+    offset_table = zeros.to(torch.float32).t()
+    tile_rows = max(1, _AWQ_AFFINE_TILE_BYTES // max(1, in_features * 4))
+    for start in range(0, out_features, tile_rows):
+        stop = min(start + tile_rows, out_features)
+        weight[start:stop].mul_(scale_table[start:stop, groups]).add_(
+            offset_table[start:stop, groups]
+        )
+    return weight
 
 
 def _complete_module_buffers(
