@@ -530,14 +530,10 @@ def _materialize_copy(tensor: torch.Tensor, device=None, dtype=None) -> torch.Te
 
 
 def spawn_materialize(thread_pool, tensor, device=None, dtype=None, sharding_op=None, tensor_idx=None):
-    def _job():
-        if sharding_op is not None:
-            return sharding_op.shard_tensor(tensor, tensor_idx=tensor_idx, device=device, dtype=dtype)
-        return _materialize_copy(tensor, device, dtype)
-
-    if thread_pool is not None:
-        return thread_pool.submit(_job)
-    return _job
+    schedule = partial if thread_pool is None else thread_pool.submit
+    if sharding_op is not None:
+        return schedule(sharding_op.shard_tensor, tensor, tensor_idx=tensor_idx, device=device, dtype=dtype)
+    return schedule(_materialize_copy, tensor, device, dtype)
 
 
 @contextmanager

@@ -459,6 +459,34 @@ def test_materialize_resolves_each_shard_once_in_order(as_future):
     assert not mapping.collected_tensors
 
 
+@pytest.mark.parametrize("sharded", [False, True])
+def test_materialization_schedules_operation_directly_and_lazily(sharded):
+    from functools import partial
+
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    submitted = []
+
+    def submit(operation, *args, **kwargs):
+        submitted.append(operation)
+        return partial(operation, *args, **kwargs)
+
+    def shard(tensor, *, tensor_idx, device, dtype):
+        return tensor[tensor_idx].to(device=device, dtype=dtype)
+
+    op = SimpleNamespace(shard_tensor=shard) if sharded else None
+    source = torch.zeros(2)
+    jobs = [
+        engine.spawn_materialize(pool, source, "cpu", torch.float64, op, 1)
+        for pool in (None, SimpleNamespace(submit=submit))
+    ]
+    source[1] = 3
+    expected = source[1] if sharded else source
+    for job in jobs:
+        torch.testing.assert_close(job(), expected.double())
+    assert submitted == [shard if sharded else engine._materialize_copy]
+
+
 def test_single_device_load_resolves_root_once(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 
