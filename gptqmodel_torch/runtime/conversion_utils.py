@@ -60,9 +60,10 @@ class _ComponentCache(dict):
     """Parse only cache misses, bounding retained names per sort."""
 
     def __missing__(self, part):
-        parsed = _parse_component(part)
-        if len(self) < 4096:
-            self[part] = parsed
+        if len(self) >= 4096:
+            # Large layer indices often miss on every remaining key.
+            return (0, int(part)) if part.isdigit() else _parse_component(part)
+        parsed = self[part] = _parse_component(part)
         return parsed
 
 

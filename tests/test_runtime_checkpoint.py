@@ -1144,3 +1144,18 @@ def test_checkpoint_component_cache_parses_only_misses():
     for i in range(5000):
         assert cache[str(i)] == (0, i)
     assert len(cache) == 4096
+
+
+def test_saturated_numeric_cache_skips_general_parser(monkeypatch):
+    from gptqmodel_torch.runtime import conversion_utils as utils
+
+    cache = utils._ComponentCache()
+    for index in range(4096):
+        assert cache[str(index)] == (0, index)
+
+    def unexpected(part):
+        pytest.fail(f"General component parser invoked for numeric index {part}")
+
+    monkeypatch.setattr(utils, "_parse_component", unexpected)
+    assert utils.dot_natural_key("0005000.5001", cache=cache) == [(0, 5000), (0, 5001)]
+    assert len(cache) == 4096
