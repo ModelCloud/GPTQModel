@@ -961,6 +961,89 @@ small sizes and no slower at the measured size.  `tests/test_qqq_weight_scratch.
 pins the chunked/full-plane bitwise equality, the small-layer single pass, the
 bounded grouped peak and the absence of a retained expanded plane.
 
+## TorchLinear non-contiguous decode scratch
+
+`TorchLinear.dequantize_weight` uses the canonical group-broadcast path when
+`g_idx` is `arange(in_features) // group_size`.  A permuted `g_idx` (including
+`desc_act` checkpoints) must gather one scale and zero point per input row.
+That gather path used to unpack the entire packed weight, gather full
+`[in_features, out_features]` zero-point and scale planes, and then promote and
+cast full planes beside the decoded weight.  A 4096 x 4096 BF16 decode peaked
+at 208.5 MiB for a 32 MiB result, and 4096 x 11008 peaked at 560.3 MiB for an
+86 MiB result.
+
+`_decode_248_gather_chunks` now allocates the decoded weight once and fills it
+in input-row chunks bounded by a 32 MiB scratch budget (rounded down to the
+pack factor).  Each chunk unpacks only its packed words, gathers only that
+chunk's affine metadata, applies the same arithmetic and writes into the
+output slice.  The temporary unpack, promotion and gather planes are released
+before the next chunk.  A differentiable decode keeps the out-of-place chunk
+products for `torch.cat`; the non-grad path writes directly into the visible
+output.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-layer gather"]
+        Q0["packed qweight, zeros, scales, g_idx"] --> U0["unpack full INT8/INT16 codes"]
+        U0 --> Z0["gather full zero-point plane"]
+        U0 --> S0["gather full scale plane"]
+        Z0 --> D0["subtract full plane"]
+        S0 --> M0["multiply and promote full plane"]
+        D0 --> M0
+        M0 --> O0["cast full decoded weight"]
+    end
+```
+
+```mermaid
+flowchart TD
+    Q1["packed qweight, zeros, scales, g_idx"] --> A1["allocate decoded weight once"]
+    A1 --> C1["next input-row chunk"]
+    C1 --> U1["unpack packed words for the chunk"]
+    U1 --> G1["gather chunk zeros and scales"]
+    G1 --> M1["same affine math, one chunk"]
+    M1 --> Q2{"requires grad?"}
+    Q2 -- No --> W1["write chunk into output slice"]
+    Q2 -- Yes --> P1["append output chunk for cat"]
+    W1 --> E1{"more rows?"}
+    P1 --> E1
+    E1 -- Yes --> C1
+    E1 -- No --> R1{"grad path?"}
+    R1 -- No --> O1["return preallocated output"]
+    R1 -- Yes --> O2["cat chunks and return"]
+```
+
+Measured with `scripts/bench_torch_linear_decode_memory.py` on the branch
+against the pre-change gather formula in the same process.  Peak is the
+`TorchDispatchMode` live-storage maximum on CPU or the
+`torch.cuda.max_memory_allocated` delta on an idle GPU; latency is the median
+of 10 calls on GPU and 5 on CPU.
+
+| Device | Shape | Decode dtype | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 4096 x 4096 | BF16 | 208.50 | 64.78 | 0.711 | 0.397 |
+| RTX 4090 | 4096 x 4096 | FP16 | 96.00 | 63.88 | 0.306 | 0.201 |
+| RTX 4090 | 4096 x 11008 | BF16 | 560.34 | 120.43 | 2.231 | 1.039 |
+| RTX 4090 | 11008 x 4096 | BF16 | 560.34 | 120.47 | 2.234 | 1.053 |
+| RTX 4090 | 4096 x 11008 | FP16 | 258.00 | 117.91 | 1.064 | 0.539 |
+| RTX 5090 | 4096 x 4096 | BF16 | 208.50 | 64.78 | 0.374 | 0.294 |
+| RTX 5090 | 4096 x 4096 | FP16 | 96.00 | 63.88 | 0.170 | 0.164 |
+| RTX 5090 | 4096 x 11008 | BF16 | 560.34 | 120.43 | 1.314 | 0.768 |
+| RTX 5090 | 11008 x 4096 | BF16 | 560.34 | 120.47 | 1.318 | 0.771 |
+| RTX 5090 | 4096 x 11008 | FP16 | 258.00 | 117.91 | 0.614 | 0.425 |
+| CPU | 4096 x 4096 | BF16 | 208.50 | 64.78 | 95.040 | 11.794 |
+| CPU | 4096 x 4096 | FP16 | 96.00 | 63.88 | 32.298 | 10.835 |
+| CPU | 4096 x 11008 | BF16 | 560.34 | 120.43 | 220.316 | 93.573 |
+| CPU | 11008 x 4096 | BF16 | 560.34 | 120.47 | 262.443 | 134.080 |
+
+The decoded weight is bitwise identical to the full-plane formula on every
+tested layout; CUDA-graph capture and replay with a changed activation is
+also bitwise identical for FP16 and BF16.  The regression is
+[`tests/kernels/test_torch_linear_decode_scratch_memory.py`](../tests/kernels/test_torch_linear_decode_scratch_memory.py);
+it also pins 2/4/8-bit, padded-word, partial-group, FP16/BF16/FP32/FP64 and
+scales-gradient parity and the CUDA-graph replay.  The canonical contiguous
+broadcast path and the `num_itr > 1` multi-iteration decode retain their
+existing layouts; those paths were not part of this change.
+
 ## EXL3 quantization stream and tile scratch
 
 EXL3 quantizes each projection as a serial chain of small tile launches, and it
@@ -2788,3 +2871,7 @@ bounds fail (six failures, with the FP32 control passing).
   words, never a whole-layer int64 plane or lane stack.  The Triton block-float
   projection negates a negative-view activation in the kernel instead of
   materialising a contiguous copy.
+- TorchLinear's non-contiguous 2/4/8-bit decode fills the visible weight from
+  bounded input-row chunks; only one chunk's unpack and affine planes are live
+  beside it. Canonical contiguous-group and multi-iteration decodes keep their
+  existing layouts.
