@@ -1670,7 +1670,14 @@ def _ggml_exact_bias_product(
     with torch.autocast(device_type=x_flat.device.type, enabled=False):
         weight = module.dequantize_weight(device=x_flat.device, dtype=torch.float32)
         output = x_flat.float() @ weight
-        output = output + bias.to(device=x_flat.device, dtype=torch.float32)
+        # The weight is not needed after the product; release it before the
+        # bias add and output cast so those stages cannot overlap it.
+        del weight
+        bias = bias.to(device=x_flat.device, dtype=torch.float32)
+        if torch.is_grad_enabled() and (output.requires_grad or bias.requires_grad):
+            output = output + bias
+        else:
+            output.add_(bias)
     return output.to(x_flat.dtype)
 
 
