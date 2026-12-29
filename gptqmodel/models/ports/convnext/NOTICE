@@ -1,0 +1,7 @@
+ConvNeXt native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+References for checkpoint geometry and validation:
+
+- facebook/convnext-tiny-224 at 6166b7613034066690a621d8bf25ffdf181a34f0
+- A ConvNet for the 2020s, arXiv:2201.03545
+- Transformers 5.26.0 ConvNeXt classifier for external numerical validation
