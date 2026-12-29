@@ -703,7 +703,7 @@ def mixed_exl3_checkpoint(tmp_path, request):
 )
 @pytest.mark.parametrize("mismatch", [None, "manifest", "payload"])
 def test_public_exl3_loader_checks_checkpoint_codebook_markers(tmp_path, mixed_exl3_checkpoint, backend, device, mismatch):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, HubConfig
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
     from tests.accelerator_gates import requires_nvidia_cuda
@@ -714,7 +714,7 @@ def test_public_exl3_loader_checks_checkpoint_codebook_markers(tmp_path, mixed_e
     name, marker, shard = mixed_exl3_checkpoint
 
     def load():
-        return GPTQModel.load(str(tmp_path), backend=backend, device=device, dtype=torch.float16, local_files_only=True)
+        return GPTQModel.load(str(tmp_path), backend=backend, device=device, dtype=torch.float16, hub=HubConfig(offline=True))
 
     if mismatch == "manifest":
         path = tmp_path / "quantize_config.json"

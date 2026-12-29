@@ -323,7 +323,7 @@ def test_dense_safetensors_two_cycles_assignment_and_repair(tmp_path, dtype, ass
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_public_dense_hostile_checkpoint_policy_two_reloads(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -345,7 +345,7 @@ def test_public_dense_hostile_checkpoint_policy_two_reloads(tmp_path, monkeypatc
     with torch.no_grad():
         expected = source(ids, use_cache=False).logits
     wrapper = GPTQModel.load(
-        str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
+        str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
     )
     for cycle in range(3):
         assert type(wrapper) is SolarOpen2QModel
@@ -360,7 +360,7 @@ def test_public_dense_hostile_checkpoint_policy_two_reloads(tmp_path, monkeypatc
             wrapper.model.save(target)
             wrapper.tokenizer.save(target)
             wrapper = GPTQModel.load(
-                str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
+                str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
             )
 
 

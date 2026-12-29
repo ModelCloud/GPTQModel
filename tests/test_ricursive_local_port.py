@@ -308,7 +308,7 @@ def _hostile(path):
 @pytest.mark.parametrize("release", ["preview", "base"])
 @torch.inference_mode()
 def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_path, monkeypatch, trust, bypass, release):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     model = _model(vocab_size=100352, bos_token_id=100257,
                    eos_token_id=100265 if release == "preview" else 100257, pad_token_id=100277)
     ids = torch.tensor([[3, 5, 7, 9]])
@@ -327,7 +327,7 @@ def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_pa
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, code_revision="untrusted-code-revision",
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted-code-revision"),
                            device="cpu", dtype=torch.float32)
     assert isinstance(loaded, RicursiveQModel)
     assert type(loaded.model) is RicursiveForCausalLM
@@ -356,7 +356,7 @@ def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_pa
         target = tmp_path / f"dense{cycle}"
         loaded.model.save(target)
         loaded.tokenizer.save(target)
-        loaded = GPTQModel.load(str(target), trust_remote_code=trust, code_revision="untrusted-code-revision",
+        loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted-code-revision"),
                                device="cpu", dtype=torch.float32)
         torch.testing.assert_close(loaded.model(ids, use_cache=False).logits, expected, atol=2e-5, rtol=2e-5)
         assert loaded.model.generation_config.eos_token_id == eos_policy

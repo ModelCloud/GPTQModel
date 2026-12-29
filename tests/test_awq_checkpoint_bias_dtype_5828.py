@@ -9,7 +9,7 @@ import torch
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, HubConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -84,7 +84,7 @@ def _load_bf16(path: Path):
         device="cpu",
         backend="awq_torch",
         dtype=torch.bfloat16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
 
 

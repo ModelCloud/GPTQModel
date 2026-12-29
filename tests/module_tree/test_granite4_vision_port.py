@@ -13,7 +13,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.granite4_vision import Granite4VisionQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite4_vision.adapter import _TARGETS, ADAPTER_FILES
@@ -215,7 +215,7 @@ def test_tiny_nested_quantization_keeps_adapter_and_image_generation(
     quant = quantization(
         bits=4, group_size=16, device="cpu", offload_to_disk=quantization is GPTQConfig, fallback=None
     )
-    source = GPTQModel.load(root, subfolder=folder, quant=quant, **params)
+    source = GPTQModel.load(root, hub=HubConfig(subfolder=folder), quant=quant, **params)
     processor = Granite4VisionProcessor.load(root, subfolder=folder)
     rows = [
         dict(processor(text="<image> word5 word6", images=Image.new("RGB", (8, 8), color)))

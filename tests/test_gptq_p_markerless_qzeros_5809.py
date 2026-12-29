@@ -20,7 +20,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, HubConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.checkpoint_state import checkpoint_serialization
@@ -256,7 +256,7 @@ def test_model_loader_marks_gptq_p_runtime_as_logical(tmp_path):
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
     # The Transformers fixture keeps the released ``q_proj`` checkpoint key,
     # while the GPT-QModel Llama port registers the canonical ``q`` module.

@@ -85,6 +85,7 @@ from ..utils.linalg_warmup import (  # noqa: E402
 )
 from ..utils.model import auto_dtype, find_modules  # noqa: E402
 from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
+from ..load_config import HubConfig, RemoteCodeConfig, apply_load_controls  # noqa: E402
 from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
@@ -1417,7 +1418,8 @@ class GPTQModel:
             device: Optional[Union[str, torch.device]] = None,
             backend: Backend = BACKEND.AUTO,
             profile: Union[str, int, PROFILE] = PROFILE.AUTO,
-            trust_remote_code: bool = False,
+            hub: Optional[HubConfig] = None,
+            remote: Optional[RemoteCodeConfig] = None,
             adapter: Optional[Adapter | Dict | RemoteAdapter] = None,
             fuse: bool = False,
             p2p: Optional[Union[P2PConfig, Dict]] = None,
@@ -1432,6 +1434,7 @@ class GPTQModel:
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
+        trust_remote_code = apply_load_controls(kwargs, hub, remote)
         if "attn_implementation" in kwargs:
             raise TypeError(
                 'GPTQModel.load: `attn_implementation` was removed. Use `attn=SDPAttn()` '
@@ -1488,7 +1491,6 @@ class GPTQModel:
         )
         if isinstance(src, str):
             src = src.strip()
-        requested_trust_remote_code = trust_remote_code
         treat_as_local_path = isinstance(src, str) and (
             isdir(src) or os.path.isabs(src)
         )
@@ -1522,6 +1524,8 @@ class GPTQModel:
 
         model_cfg = None
         if not (treat_as_local_path and not isdir(src)):
+            if trust_remote_code and "code_revision" in kwargs:
+                config_load_kwargs = {**config_load_kwargs, "code_revision": kwargs["code_revision"]}
             model_cfg = load_model_config(
                 src,
                 trust_remote_code=trust_remote_code,
@@ -1592,7 +1596,6 @@ class GPTQModel:
         definition = check_and_get_model_definition(
             src, trust_remote_code, _config=model_cfg, **config_load_kwargs,
         )
-        kwargs.setdefault("tokenizer_trust_remote_code", requested_trust_remote_code)
         kwargs[INTERNAL_CHECKPOINT_SELECTION_KWARG] = selection
         if is_gptqmodel_quantized:
             m = definition._load_quantized(
@@ -1650,7 +1653,7 @@ class GPTQModel:
             auth: Optional[str] = None,
             tokenizer: Optional[TokenizerBase] = None,
             # pass-through vars for load()
-            trust_remote_code: bool = False,
+            remote: Optional[RemoteCodeConfig] = None,
             dtype: Optional[Union[str, torch.dtype]] = None,
             device: Optional[Union[str, torch.device]] = None,
         ):
@@ -1672,7 +1675,7 @@ class GPTQModel:
                 "auth": auth,
                 "backend": BACKEND.GPTQ_TORCH,
                 "device": device,
-                "trust_remote_code": trust_remote_code,
+                "remote": remote,
                 "dtype": dtype,
             }
             log.info("Model: Loading packed checkpoint")

@@ -1314,7 +1314,6 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         device="cpu",
-        offload_dir=tmp_path / f"load-{method}",
     )
     reloaded_packed = {
         name: module
@@ -1479,7 +1478,6 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float32,
-        offload_dir=tmp_path / "load-fp8",
     )
     fp8_modules = {
         name
@@ -1604,7 +1602,6 @@ def test_fp8_block128_partial_edge_and_ignored_layer(tmp_path):
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float32,
-        offload_dir=tmp_path / "load-fp8-128",
     )
     fp8_modules = {
         name

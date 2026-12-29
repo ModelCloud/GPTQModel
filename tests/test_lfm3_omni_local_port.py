@@ -11,7 +11,7 @@ import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.lfm3_omni import LFM3OmniQModel
 from gptqmodel.models.ports.lfm3_omni.configuration_lfm3_omni import Lfm3OmniConfig
 from gptqmodel.models.ports.lfm3_omni.feature_extraction_lfm3_omni import Lfm3OmniFeatureExtractor
@@ -144,7 +144,7 @@ def test_public_load_owns_config_model_processor_despite_hostile_metadata(tmp_pa
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     marker = write_checkpoint(tmp_path, hostile=True)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper) is LFM3OmniQModel
     assert type(wrapper.model) is Lfm3OmniForConditionalGeneration
     assert type(wrapper.model.config) is Lfm3OmniConfig

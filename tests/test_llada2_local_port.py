@@ -512,7 +512,7 @@ def write_tokenizer(path):
     ],
 )
 def test_public_explicit_version_and_hostile_maps(tmp_path, monkeypatch, version, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -524,7 +524,7 @@ def test_public_explicit_version_and_hostile_maps(tmp_path, monkeypatch, version
     data.pop("llada_version")
     (tmp_path / "config.json").write_text(json.dumps(data))
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust, llada_version=version
+        str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), llada_version=version
     )
     assert type(loaded) is LLaDA2MoeQModel
     assert type(loaded.model) is LLaDA2MoeModelLM

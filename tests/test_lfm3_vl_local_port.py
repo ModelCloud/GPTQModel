@@ -12,7 +12,7 @@ from PIL import Image
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.lfm3_vl import LFM3VLQModel
 from gptqmodel.models.ports.lfm3_vl.native import Lfm3VlConfig, Lfm3VlForConditionalGeneration, Lfm3VlProcessor
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
@@ -127,7 +127,7 @@ def test_public_native_load_ignores_hostile_checkpoint_code(tmp_path, monkeypatc
     assert not LFM3VLQModel.require_trust_remote_code
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is Lfm3VlConfig
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                            attn=EagerAttn())
     assert type(loaded.model) is Lfm3VlForConditionalGeneration
     assert type(loaded.processor) is Lfm3VlProcessor

@@ -195,7 +195,7 @@ def test_variable_length_awq_runs_on_remote_family(family, tmp_path):
     if not source.is_dir():
         pytest.skip(f"local {family} fixture is unavailable: {source}")
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import AWQConfig
     from tests.tiny_remote_models import build_tiny_remote_model
@@ -210,7 +210,7 @@ def test_variable_length_awq_runs_on_remote_family(family, tmp_path):
     model = GPTQModel.load(
         str(path),
         quant=AWQConfig(bits=4, group_size=32, device="cpu", fallback=None),
-        trust_remote_code=True,
+        remote=RemoteCodeConfig(model=True, tokenizer=True),
         # The Torch AWQ linear only supports fp16/bf16.
         dtype=torch.float16,
     )

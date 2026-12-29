@@ -8,7 +8,7 @@ import pytest
 import torch
 from tokenizers import Tokenizer, models
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.canary import CanaryQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.canary.checkpoint import checkpoint_key
@@ -171,7 +171,7 @@ def test_nested_embedded_feature_tokenizer_and_template(tmp_path):
     with pytest.raises(ValueError, match="does not support language"):
         selected.apply_transcription_request(audio, target_language="xx")
 
-    loaded = GPTQModel.load(root, subfolder="nested", device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    loaded = GPTQModel.load(root, hub=HubConfig(subfolder="nested"), device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
     assert loaded.model.get_input_embeddings().weight is loaded.model.get_output_embeddings().weight
     torch.testing.assert_close(loaded.model.lm_head.bias, expected_model.lm_head.bias, atol=0, rtol=0)
     torch.testing.assert_close(loaded.model.get_decoder().position_embedding.position_table,

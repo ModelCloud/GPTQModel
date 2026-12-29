@@ -267,14 +267,14 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
                                                ("mha", "falcon"), ("mqa", "falcon"), ("gqa", "falcon")])
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 def test_public_hostile_load_model_and_tokenizer_policy(tmp_path, monkeypatch, layout, model_type, trust, bypass):
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     reference, marker = save_tiny_checkpoint(tmp_path, layout, model_type, hostile=True)
-    wrapped = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, attn=EagerAttn(), dtype=torch.float32)
+    wrapped = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn(), dtype=torch.float32)
     assert not marker.exists()
     assert isinstance(wrapped.model, FalconForCausalLM)
     if not reference.config.alibi:

@@ -287,7 +287,7 @@ def test_thinking_uses_saved_max_new_tokens_for_both_native_stages(definition, c
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_hostile_checkpoint_is_data_only(definition, config_class, trust, bypass, tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
 
     checkpoint(tmp_path, definition, config_class)
     if bypass is None:
@@ -314,7 +314,7 @@ def test_public_hostile_checkpoint_is_data_only(definition, config_class, trust,
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float32,
-        trust_remote_code=trust,
+        remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         attn=EagerAttn(),
     )
     assert isinstance(loaded, definition)

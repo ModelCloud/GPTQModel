@@ -16,7 +16,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 import gptqmodel.models.loader as loader_module
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.ports.mimo_v2.configuration_mimo_v2 import MiMoV2Config
@@ -295,7 +295,7 @@ def test_mimo_cpu_gptq_roundtrip(
         str(source),
         quant=config,
         backend=BACKEND.TORCH,
-        trust_remote_code=True,
+        remote=RemoteCodeConfig(model=True, tokenizer=True),
         dtype=dtype,
         attn=EagerAttn(),
     )
@@ -322,7 +322,7 @@ def test_mimo_cpu_gptq_roundtrip(
         str(source),
         quant=config,
         backend=BACKEND.TORCH,
-        trust_remote_code=True,
+        remote=RemoteCodeConfig(model=True, tokenizer=True),
         dtype=dtype,
         attn=EagerAttn(),
     )
@@ -419,7 +419,7 @@ def test_mimo_cpu_gptq_roundtrip(
         str(output),
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
-        trust_remote_code=True,
+        remote=RemoteCodeConfig(model=True, tokenizer=True),
         dtype=execution_dtype,
         attn=EagerAttn(),
     )
@@ -519,7 +519,7 @@ def test_mimo_quantization_rejects_incompatible_dtypes_before_construction(
             str(source),
             quant=config,
             backend=BACKEND.TORCH,
-            trust_remote_code=True,
+            remote=RemoteCodeConfig(model=True, tokenizer=True),
             dtype=dtype,
             attn=EagerAttn(),
         )
@@ -554,7 +554,7 @@ def test_mimo_rejects_awq_before_construction(
             str(source),
             quant=config,
             backend=BACKEND.TORCH,
-            trust_remote_code=True,
+            remote=RemoteCodeConfig(model=True, tokenizer=True),
             attn=EagerAttn(),
         )
     assert config.preprocessors == preprocessors

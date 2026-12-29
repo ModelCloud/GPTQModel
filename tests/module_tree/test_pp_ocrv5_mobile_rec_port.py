@@ -10,7 +10,7 @@ import torch
 from PIL import Image, ImageDraw
 from safetensors import safe_open
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForTextRecognition, NativeProcessor
@@ -209,7 +209,7 @@ def test_nested_checkpoint_uses_its_own_character_assets(tmp_path):
     assert processor.image_processor.character_list == _CHARACTERS
     assert NativeProcessor.load(tmp_path, local_files_only=True).image_processor.character_list[1] == "A"
     dense = NativeForTextRecognition.load(tmp_path, dtype=torch.float32, **options).eval()
-    wrapper = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, **options)
+    wrapper = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, hub=HubConfig(subfolder=subfolder, offline=True))
     assert wrapper.processor.image_processor.character_list == _CHARACTERS
     assert wrapper.tokenizer is None
     pixels = processor(Image.new("RGB", (30, 18), "white"), return_tensors="pt").pixel_values
@@ -226,7 +226,7 @@ def test_pixel_calibration_packs_only_svtr_and_saves_character_assets(tmp_path, 
     source = tmp_path / "source"
     dense = _fixture(source, _CHARACTERS)
     quant = quant_config(bits=4, group_size=-1, device="cpu", fallback=None, offload_to_disk=True)
-    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "local_files_only": True}
+    options = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "hub": HubConfig(offline=True)}
     working = GPTQModel.load(source, quant=quant, **options)
     geometry = {"height": 48, "width": 96}
     rows = []

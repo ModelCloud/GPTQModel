@@ -13,7 +13,7 @@ import torch
 from native_parity_naming import align_state
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.minicpm_o import MiniCPMOQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.minicpm_o.configuration_minicpmo import MiniCPMOConfig
@@ -255,7 +255,7 @@ def test_public_local_security_policy_and_native_owners(tmp_path, monkeypatch, v
     source = tiny_model(version=version)
     marker = write_checkpoint(tmp_path, source, True)
     model = GPTQModel.load(
-        str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
+        str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
     )
     assert type(model) is MiniCPMOQModel
     assert type(model.model.config) is MiniCPMOConfig

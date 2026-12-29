@@ -219,7 +219,7 @@ def _tokenizer(path):
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 @pytest.mark.parametrize("sharing", [False, True])
 def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path, monkeypatch, trust, bypass, sharing):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.models.ports.mobilellm import MobileLLMConfig, MobileLLMForCausalLM
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.utils.loading import load_model_config
@@ -240,7 +240,7 @@ def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path,
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is MobileLLMConfig
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
-                            dtype=torch.float32, trust_remote_code=trust)
+                            dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper.model) is MobileLLMForCausalLM
     ids = torch.tensor([[1, 4, 5]])
     with torch.inference_mode():

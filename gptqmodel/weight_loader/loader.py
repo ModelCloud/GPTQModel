@@ -270,6 +270,8 @@ class WeightLoader:
             raise TypeError(f"WeightLoader needs a Placement, got {type(placement).__name__}.")
         if isinstance(dtype, str):
             dtype = getattr(torch, dtype.replace("torch.", ""))
+        if offload_dir is None:
+            offload_dir = placement.offload_dir
         if placement.needs_offload_dir and offload_dir is None:
             raise PlacementError("The placement stores tensors on disk; pass `offload_dir`.")
         self.placement = placement

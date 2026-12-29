@@ -19,7 +19,7 @@ import unittest  # noqa: E402
 
 from models.model_test import ModelTest  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig  # noqa: E402
 
 
 pytestmark = [pytest.mark.model, pytest.mark.slow]
@@ -38,7 +38,7 @@ class TestMultiGPUInference(unittest.TestCase):
         model = GPTQModel.load(
             self.MODEL_PATH,
             backend=BACKEND.TORCH,
-            trust_remote_code=True,
+            remote=RemoteCodeConfig(model=True, tokenizer=True),
             placement="accel"
         )
 

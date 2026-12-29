@@ -456,7 +456,7 @@ def save_tokenizer(path):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_load_cannot_execute_hostile_maps(tmp_path, monkeypatch, model_type, trust, bypass):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 
     model = local_model(model_type)
     model.save(tmp_path)
@@ -470,7 +470,7 @@ def test_public_load_cannot_execute_hostile_maps(tmp_path, monkeypatch, model_ty
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     wrapper = GPTQModel.load(
-        str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
+        str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
     )
     assert type(wrapper) is LlamaQModel
     assert type(wrapper.model) is type(model)

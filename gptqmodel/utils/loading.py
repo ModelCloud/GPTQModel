@@ -661,7 +661,7 @@ def load_model_config(src, *, trust_remote_code: bool = False, **kwargs):
     if _remote_config_class_reference(payload) is not None:
         raise ValueError(
             f"Checkpoint `{src}` requires checkpoint Python for its config "
-            "(`auto_map` AutoConfig); pass trust_remote_code=True and set "
+            "(`auto_map` AutoConfig); pass remote=RemoteCodeConfig(model=True) and set "
             "GPTQ_BYPASS_SAFETY_CHECKS=1 to load it."
         )
     raise _unsupported_model_port_error(src, payload)
@@ -762,7 +762,7 @@ _REMOTE_ONLY_TOKENIZER_WARNED: set[tuple[str, str]] = set()
 def _remote_only_tokenizer_message(model_type: str) -> str:
     return (
         f"`{model_type}` checkpoints ship a customized tokenizer that exists only as checkpoint Python "
-        "(tokenizer_config.json auto_map). Loading it is unsafe and requires both trust_remote_code=True "
+        "(tokenizer_config.json auto_map). Loading it is unsafe and requires both remote=RemoteCodeConfig(tokenizer=True) "
         "and GPTQ_BYPASS_SAFETY_CHECKS=1. The model itself always uses GPT-QModel's package-owned implementation."
     )
 

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import torch
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import QuantizeConfig
@@ -610,7 +610,7 @@ def _run_paro_case(
     model = GPTQModel.load(
         model_path,
         quant=qcfg,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtype=normalized_dtype,
     )
     _prepare_eval_tokenizer(model)
@@ -701,7 +701,7 @@ def run_paro_first_layer_case(
     probe_model = GPTQModel.load(
         model_path,
         quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtype=normalized_dtype,
         placement=_single_gpu_placement(),
     )
@@ -808,7 +808,7 @@ def run_paro_selected_modules_case(
     probe_model = GPTQModel.load(
         model_path,
         quant=QuantizeConfig(method=METHOD.PARO, format=FORMAT.PARO),
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtype=normalized_dtype,
         placement=_single_gpu_placement(),
     )

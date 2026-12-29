@@ -26,7 +26,7 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5ForConditionalGeneration as NativeQwen3_5ForConditionalGeneration,
 )
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.sensenova_loop import SenseNovaLoopQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
@@ -549,7 +549,7 @@ def test_public_load_ignores_hostile_auto_map_without_trust_or_bypass(tmp_path, 
     monkeypatch.setattr(builtins, "__import__", deny_checkpoint)
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is SenseNovaLoopConfig
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded.model) is SenseNovaLoopForConditionalGeneration
     assert loaded.trust_remote_code is False
     assert type(loaded.processor) is Qwen3VLProcessor

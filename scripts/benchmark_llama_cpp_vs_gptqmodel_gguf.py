@@ -16,7 +16,7 @@ import torch
 from llama_cpp import Llama
 from llama_cpp import llama_cpp as llama_low
 
-from gptqmodel import BACKEND, GGUFConfig, GPTQModel
+from gptqmodel import BACKEND, GGUFConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel_torch.tokenization._framework import TokenizerBase, load_tokenizer
 
 
@@ -149,7 +149,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
     model = GPTQModel.load(
         src=str(source_model),
         quant=qconfig,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     model.quantize(
         tokenizer=tokenizer,
@@ -183,7 +183,7 @@ def _load_gptqmodel(model_dir: Path, *, device: str):
         backend=BACKEND.GGUF_TORCH,
         device="cuda:0" if device == "cuda" else "cpu",
         dtype=dtype,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     tokenizer = load_tokenizer(str(model_dir), use_fast=True)
     return model, tokenizer

@@ -34,7 +34,7 @@
 
 **8.0.0 (Unreleased)**
 
-- **Breaking API change.** Use `src=` for loading and `dst=` for saving. These replace the old path keywords in `GPTQModel.load`, `model.save`, `QuantizeConfig.load` and `config.save`. Positional calls keep their argument order. See the [migration guide](docs/loader-quantized-redirect.md) for `attn=SDPAttn()`, `quant=`, `dtype=`, `auth=`, sharding and `ModelConfig.build()`.
+- **Breaking API change.** Use `src=` for loading and `dst=` for saving. These replace the old path keywords in `GPTQModel.load`, `model.save`, `QuantizeConfig.load` and `config.save`. Positional calls keep their argument order. See the [migration guide](docs/loader-quantized-redirect.md) for `hub=`, `remote=`, disk placement, `attn=SDPAttn()`, `quant=`, `dtype=`, `auth=`, sharding and `ModelConfig.build()`.
 - **Standalone PyTorch.** GPT-QModel now installs and runs without Transformers. The [native runtime](docs/standalone-transformers-coverage.md) handles generation, continuous batching, paged KV caches, processors and GGUF conversion for supported architectures. [Tokenicer](docs/standalone-transformers-coverage.md#tokenicer-integration) handles tokenization, chat templates and vocabulary conversion.
 - **New model support.** New and expanded model families cover text and code generation, translation, long-document summarization, image and video understanding, OCR, speech recognition and music generation. See [supported models](docs/supported-models.md) for checkpoint, task and quantization limits.
 
@@ -662,7 +662,7 @@ covers backend selection, generation, and adapters. GPT-QModel requires Python
 Transformers is a test-only dependency (`requirements/test.txt`), not a runtime
 requirement. Model definitions use package-owned ports shipped with GPT-QModel;
 ports ignore checkpoint `auto_map`. Running unsupported checkpoint Python
-requires both `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. See the
+requires both `remote=RemoteCodeConfig(model=True)` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. See the
 [model loading policy](docs/trust-remote-code-isolation.md) and the
 [model port inventory](docs/transformers5-model-ports.md).
 The [port generator](docs/transformers5-model-ports.md#vendored-transformers-families)

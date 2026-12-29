@@ -17,6 +17,7 @@ from models.model_test import ModelTest  # noqa: E402
 from gptqmodel import (  # noqa: E402
     BACKEND,
     GPTQModel,
+    HubConfig,
     Tokenizer,  # noqa: E402
 )
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear  # noqa: E402
@@ -64,7 +65,7 @@ class TestsQ4Triton(ModelTest):
             self.model_id,
             device="cuda:0",
             backend=BACKEND.TRITON,
-            revision=revision,
+            hub=HubConfig(revision=revision),
 
         )
         for _, submodule in model_q.named_modules():

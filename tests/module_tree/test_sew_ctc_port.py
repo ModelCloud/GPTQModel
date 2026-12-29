@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.sew import SEWCTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.sew.checkpoint import checkpoint_key
@@ -131,7 +131,7 @@ def test_packed_ctc_preserves_feature_projection_and_upsampling(tmp_path, releas
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     quant.fallback = None
     loader = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
-    wrapped = GPTQModel.load(tmp_path, subfolder="release", quant=quant, **loader)
+    wrapped = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="release"), quant=quant, **loader)
     assert type(wrapped) is SEWCTCQModel
     assert wrapped.processor.tokenizer.encode("A B") == [4, 6, 5]
     assert wrapped.processor.batch_decode([[4, 4, 0, 4, 6, 5]]) == ["AA B"]

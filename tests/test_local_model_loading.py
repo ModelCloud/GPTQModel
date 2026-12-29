@@ -11,7 +11,7 @@ import pytest
 import torch
 from transformers import AutoConfig, PreTrainedConfig
 
-from gptqmodel import EagerAttn, GPTQModel
+from gptqmodel import EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD, check_and_get_model_definition
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.utils.loading import (
@@ -145,7 +145,7 @@ def test_public_load_requires_security_bypass_before_config_code(tmp_path):
     path = tmp_path / "remote"
     marker = checkpoint(path)
     with pytest.raises(RemoteCodeSecurityError, match=BYPASS_ENV):
-        GPTQModel.load(str(path), trust_remote_code=True)
+        GPTQModel.load(str(path), remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
 
 
@@ -612,7 +612,7 @@ def test_public_dispatch_uses_local_definition_and_disables_checkpoint_model_cod
     ))
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
-    assert GPTQModel.load(str(path), trust_remote_code=True) is sentinel
+    assert GPTQModel.load(str(path), remote=RemoteCodeConfig(model=True, tokenizer=True)) is sentinel
     assert captured and captured[0]["trust_remote_code"] is False
     assert not marker.exists()
 
@@ -719,10 +719,7 @@ def test_public_missing_model_type_uses_only_declared_architecture_and_retries(l
     root, path, payload, marker, reference = legacy_owned_checkpoint
     if bypass is not None:
         monkeypatch.setenv(BYPASS_ENV, bypass)
-    options = {
-        "subfolder": "nested", "local_files_only": True, "trust_remote_code": trust,
-        "device": "cpu", "dtype": torch.float32, "attn": EagerAttn(),
-    }
+    options = {"device": "cpu", "dtype": torch.float32, "attn": EagerAttn(), "hub": HubConfig(subfolder="nested", offline=True), "remote": RemoteCodeConfig(model=trust, tokenizer=trust)}
     selected = load_model_config(root, subfolder="nested", trust_remote_code=trust)
     assert type(selected) is type(reference.config)
     assert resolve_trust_remote_code(root, subfolder="nested", trust_remote_code=trust) is False

@@ -28,7 +28,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, HubConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.model import convert_gptq_v1_to_v2_format_module
@@ -203,7 +203,7 @@ def _load(path):
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
 
 

@@ -13,7 +13,7 @@ import torch.nn.functional as F
 from awq_neutrality import assert_awq_folds_neutral
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeForCausalLM
@@ -465,11 +465,10 @@ def test_public_hostile_selection_and_retry(tmp_path, monkeypatch, model_type, t
     assert config.model_type == model_type
     wrapper = GPTQModel.load(
         str(root),
-        subfolder="nested",
+        hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         device="cpu",
         dtype=torch.float32,
         backend=BACKEND.TORCH,
-        trust_remote_code=trust,
     )
     assert type(wrapper.model) is type(expected)
     assert set(wrapper.model.state_dict()) == set(expected.state_dict())
@@ -484,15 +483,14 @@ def test_public_hostile_selection_and_retry(tmp_path, monkeypatch, model_type, t
     data = weight_file.read_bytes()
     weight_file.write_bytes(b"broken")
     with pytest.raises(Exception, match="[Hh]eader|safetensor|buffer"):
-        GPTQModel.load(str(root), subfolder="nested", device="cpu", backend=BACKEND.TORCH, trust_remote_code=trust)
+        GPTQModel.load(str(root), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", backend=BACKEND.TORCH)
     weight_file.write_bytes(data)
     retry = GPTQModel.load(
         str(root),
-        subfolder="nested",
+        hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         device="cpu",
         dtype=torch.float32,
         backend=BACKEND.TORCH,
-        trust_remote_code=trust,
     )
     with torch.inference_mode():
         torch.testing.assert_close(

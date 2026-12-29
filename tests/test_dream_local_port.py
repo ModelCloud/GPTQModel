@@ -419,7 +419,7 @@ def test_public_checkpoint_load_uses_packaged_model_and_diffusion_generate(tmp_p
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     original = DreamModel(tiny_config()).eval()
     original.save(tmp_path)
@@ -435,7 +435,7 @@ def test_public_checkpoint_load_uses_packaged_model_and_diffusion_generate(tmp_p
         monkeypatch.setenv(BYPASS_ENV, "1")
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert isinstance(loaded, DreamQModel)
     assert isinstance(loaded.model, DreamModel)
     ids = torch.tensor([[1, 2, 3]])

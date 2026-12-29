@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.nn_modules.qlinear.nvfp4 import NVFP4Linear
 from gptqmodel.quantization.config import METHOD, NVFP4Config
 
@@ -194,7 +194,7 @@ def test_qwen_nvfp4_schur_replay_real_model(tmp_path):
     """
 
     model_id = _resolve_model()
-    load_kwargs = {"local_files_only": True} if model_id == HF_MODEL_ID else {}
+    load_kwargs = {"hub": HubConfig(offline=True)} if model_id == HF_MODEL_ID else {}
 
     from gptqmodel import Tokenizer
 

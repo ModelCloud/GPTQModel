@@ -390,7 +390,7 @@ def _hostile(path):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_model_tokenizer_hostile_maps_fail_repair_retry_and_two_reloads(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.models.ports.raon1_mini.tokenization_raon1_mini import Raon1MiniTokenizer
     from gptqmodel.utils.loading import load_model_config
 
@@ -406,14 +406,14 @@ def test_public_model_tokenizer_hostile_maps_fail_repair_retry_and_two_reloads(t
     raw = (tmp_path / "tokenizer.json").read_bytes()
     (tmp_path / "tokenizer.json").write_text("broken")
     with pytest.raises(Exception, match="expected|parse|tokenizer|value|key"):
-        GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert not marker.exists()
     (tmp_path / "tokenizer.json").write_bytes(raw)
     ids = torch.tensor([[1, 4, 6, 9]])
     with torch.no_grad():
         expected = model(ids).logits
         for cycle in range(3):
-            loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+            loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
             assert isinstance(loaded, Raon1MiniQModel)
             assert isinstance(loaded.tokenizer.tokenizer, Raon1MiniTokenizer)
             assert loaded.trust_remote_code is False

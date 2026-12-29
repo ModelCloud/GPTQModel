@@ -215,7 +215,7 @@ def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dty
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_hostile_maps_processor_and_repaired_checkpoint_retry(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     model = _model()
     model.save(tmp_path)
@@ -240,9 +240,9 @@ def test_public_hostile_maps_processor_and_repaired_checkpoint_retry(tmp_path, m
     original = checkpoint.read_bytes()
     checkpoint.write_bytes(b"broken safetensors")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|deserializ"):
-        GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     checkpoint.write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded) is Ovis2_5QModel and type(loaded.model) is Ovis2_5
     assert type(loaded.processor) is Ovis2_5Processor
     assert loaded.model.text_tokenizer is loaded.tokenizer.tokenizer is loaded.processor.tokenizer

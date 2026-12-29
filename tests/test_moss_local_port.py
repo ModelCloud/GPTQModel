@@ -305,7 +305,7 @@ def _write_tokenizer(path):
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 @torch.inference_mode()
 def test_moss_public_model_and_tokenizer_ignore_hostile_maps(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, HubConfig, RemoteCodeConfig
     model = _model()
     path = tmp_path / "nested"
     model.save(path)
@@ -322,8 +322,8 @@ def test_moss_public_model_and_tokenizer_ignore_hostile_maps(tmp_path, monkeypat
     monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     if bypass is not None:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), subfolder="nested", device="cpu", dtype=torch.float32,
-                            trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32,
+                            )
     assert isinstance(loaded, MossQModel) and isinstance(loaded.model, MossForCausalLM)
     assert loaded.trust_remote_code is False and not marker.exists()
     assert loaded.tokenizer.encode("Hello 中文 123") == tokenizer.encode("Hello 中文 123")
@@ -563,7 +563,7 @@ def _write_original_tokenizer_metadata(path, eos_token="<eom>"):
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 @pytest.mark.parametrize("eos_token", ["<|endoftext|>", "<eom>"])
 def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, monkeypatch, trust, bypass, eos_token):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.utils.loading import load_tokenizer
 
     model = _model()
@@ -576,7 +576,7 @@ def test_moss_original_legacy_tokens_public_security_save_and_retry(tmp_path, mo
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     texts = ["Hello 中文 123", "def foo():\n    return 123\n\t\tpass", "<|Human|>: 你好<eoh>\n<|MOSS|>: Hi<eom>"]
     for text in texts:
         expected = _source_bpe_ids(text, vocab, [], added=added)

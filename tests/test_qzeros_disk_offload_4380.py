@@ -23,7 +23,7 @@ from tokenizers.trainers import WordLevelTrainer
 from torch import nn
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, HubConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.offload import FILE_BACKED_NAME, offload_to_disk, undo_offload_to_disk
@@ -262,7 +262,7 @@ def test_offload_bundle_round_trips_through_gptqmodel_load(tmp_path):
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
     reloaded_module = reloaded.model.get_submodule(QPROJ)
     assert reloaded_module.qzero_format() == 2

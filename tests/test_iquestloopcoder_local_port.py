@@ -106,8 +106,7 @@ def test_offloaded_leaf_matches_resident(tmp_path):
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float32,
-        placement=Placement({"": "cpu", leaf: "disk>cpu"}),
-        offload_dir=tmp_path / "offload",
+        placement=Placement({"": "cpu", leaf: "disk>cpu"}, offload_dir=tmp_path / "offload"),
     )
     assert loaded.model.get_submodule(leaf).weight.is_meta
     with torch.inference_mode():

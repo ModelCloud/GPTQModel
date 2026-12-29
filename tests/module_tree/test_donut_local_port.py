@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.donut import DonutQModel
 from gptqmodel.models.local import local_model_loader_for_config
 from gptqmodel.models.module_plan import ModulePlan
@@ -161,7 +161,7 @@ def test_document_packed_round_trip_and_native_processor(tmp_path, checkpoint, m
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     quant.fallback = None
     assert type(NativeConfig.load(tmp_path)) is DonutConfig
-    wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH, local_files_only=True)
+    wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     assert isinstance(wrapped, DonutQModel)
     assert wrapped.model._model_init_kwargs["local_files_only"] is True
     patch = wrapped.processor(images=_image())
@@ -170,7 +170,7 @@ def test_document_packed_round_trip_and_native_processor(tmp_path, checkpoint, m
     wrapped.quantize(CalibrationConfig(dataset=[row], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(output)
-    loaded = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH, local_files_only=True)
+    loaded = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH, hub=HubConfig(offline=True))
     assert sum(hasattr(module, "qweight") for module in loaded.model.decoder.modules()) == 20
     assert loaded.model.lm_head.weight is loaded.model.decoder.token_embedding.weight
     for name, value in loaded.model.encoder.state_dict().items():

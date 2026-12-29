@@ -11,7 +11,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.granite_speech5 import GraniteSpeech5CTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite_speech5.checkpoint import normalize_checkpoint
@@ -153,7 +153,7 @@ def test_nested_processor_checkpoint_and_packed_ctc(tmp_path, nested, method):
     path, folder = nested
     params = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": EagerAttn()}
     quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig, fallback=None)
-    wrapper = GPTQModel.load(path, subfolder=folder, quant=quant, **params)
+    wrapper = GPTQModel.load(path, hub=HubConfig(subfolder=folder), quant=quant, **params)
     if wrapper.checkpoint_source is not None:
         assert wrapper.checkpoint_source.resolve_tensor_source(
             "encoder.layers.2.self_conditioning.ctc_head", "weight",

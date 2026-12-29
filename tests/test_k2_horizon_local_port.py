@@ -341,7 +341,7 @@ def test_public_gptqmodel_load_uses_local_classes_and_native_tokenizer(tmp_path,
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
     from gptqmodel.models.ports.runtime import TokenizersBackend
 
@@ -361,7 +361,7 @@ def test_public_gptqmodel_load_uses_local_classes_and_native_tokenizer(tmp_path,
     ids = torch.tensor([[1, 5, 9]])
     with torch.no_grad():
         expected = model(ids, use_cache=False).logits
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.bfloat16)
     assert isinstance(loaded, K2HorizonQModel)
     assert type(loaded.model) is K2HorizonForCausalLM
     assert loaded.trust_remote_code is False

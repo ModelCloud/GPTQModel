@@ -85,7 +85,7 @@ def test_remote_only_tokenizer_needs_trust_and_bypass(tmp_path, monkeypatch, con
         loading.load_tokenizer(src=str(path), model_config=config, trust_remote_code=trust)
 
     assert len(warnings) == 1
-    assert config.model_type in warnings[0] and "trust_remote_code=True" in warnings[0]
+    assert config.model_type in warnings[0] and "RemoteCodeConfig(tokenizer=True)" in warnings[0]
 
 
 @pytest.mark.parametrize("config", _configs())

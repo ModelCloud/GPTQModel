@@ -10,7 +10,7 @@ from native_parity_naming import align_state
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 
@@ -195,7 +195,7 @@ def test_public_owned_media_processor_ignores_hostile_assets(tmp_path, monkeypat
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
+    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                             attn=EagerAttn())
     assert type(wrapper.processor).__module__ == "gptqmodel.models.ports.mimo_v2.processing_mimo_v2"
     assert not marker.exists()
@@ -485,7 +485,7 @@ def test_public_requested_dtype_subfolder_and_exact_assignment(tmp_path, dtype):
     model = make_model(dtype=dtype, **media_config())
     write_media_checkpoint(path, model)
     marker = hostile_maps(path)
-    loaded = GPTQModel.load(str(tmp_path), subfolder="nested", dtype=dtype, device="cpu", attn=EagerAttn())
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), dtype=dtype, device="cpu", attn=EagerAttn())
     assert not marker.exists()
     assert set(model.state_dict()) == set(loaded.model.state_dict())
     for name, value in model.state_dict().items():
@@ -604,7 +604,7 @@ def test_public_load_owns_config_model_and_ignores_checkpoint_python(tmp_path, m
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                            attn=EagerAttn())
     assert type(loaded.model).__module__ == "gptqmodel.models.ports.mimo_v2.modeling_mimo_v2"
     assert type(loaded.model.config).__module__ == "gptqmodel.models.ports.mimo_v2.configuration_mimo_v2"

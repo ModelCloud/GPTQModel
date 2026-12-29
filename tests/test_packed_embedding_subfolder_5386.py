@@ -14,7 +14,7 @@ import torch
 from safetensors import safe_open
 from test_requant_embed_endpoint_5116 import _quantized_checkpoint, _requantize_input
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, HubConfig
 
 
 def _embedding_keys(checkpoint_dir):
@@ -36,7 +36,7 @@ def test_packed_embedding_loads_through_the_parent_directory_subfolder(tmp_path)
     assert "model.embed_tokens.weight" not in keys
 
     direct = GPTQModel.load(str(endpoint), device="cpu", dtype=torch.bfloat16)
-    nested = GPTQModel.load(str(bundle), subfolder="endpoint", device="cpu", dtype=torch.bfloat16)
+    nested = GPTQModel.load(str(bundle), hub=HubConfig(subfolder="endpoint"), device="cpu", dtype=torch.bfloat16)
 
     assert type(nested.model.get_input_embeddings()) is type(direct.model.get_input_embeddings())
 
