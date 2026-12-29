@@ -148,6 +148,10 @@
       "definition": "ConvNextV2QModel",
       "reason": "ConvNeXt V2 has no attention projections."
     },
+    "hiera": {
+      "definition": "HieraQModel",
+      "reason": "Hiera uses pooled queries and native fused QKV. Fusion remains unqualified."
+    },
     "mobilevit": {
       "definition": "MobileViTQModel",
       "reason": "MobileViT patch attention has no qualified fusion profile."
