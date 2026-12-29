@@ -95,8 +95,8 @@ inference kernel.
 
 ## Defaults and differences from the reference
 
-The defaults follow the [released Llama 2 configuration](https://github.com/Intelligent-Computing-Lab-Yale/TesseraQ/blob/0013b479a71a0ce0a27fc1692f903062554ba805/configs/quantization/llama2/tesseraq_w2g128_L2_7b.yml)
-and [reference optimizer](https://github.com/Intelligent-Computing-Lab-Yale/TesseraQ/blob/0013b479a71a0ce0a27fc1692f903062554ba805/llmc/compression/quantization/tesseraq.py) where the paper and implementation differ:
+The defaults follow the [released Llama 2 configuration](https://github.com/Intelligent-Computing-Lab-Panda/TesseraQ/blob/0013b479a71a0ce0a27fc1692f903062554ba805/configs/quantization/llama2/tesseraq_w2g128_L2_7b.yml)
+and [reference optimizer](https://github.com/Intelligent-Computing-Lab-Panda/TesseraQ/blob/0013b479a71a0ce0a27fc1692f903062554ba805/llmc/compression/quantization/tesseraq.py) where the paper and implementation differ:
 
 - rectified sigmoid instead of the paper's plain sigmoid;
 - high-score-first hardening (`harden_direction="high_score"`) instead of the
