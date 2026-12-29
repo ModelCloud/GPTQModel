@@ -583,9 +583,16 @@ def kronq_quantize_working(
         err1 = torch.zeros_like(w1)
         hinv1 = factor[i1:i2, i1:i2]
         p1 = p[i1:i2, i1:i2] if p is not None else None
+        # The trailing drift update below must see each column's pre-update
+        # working value, as the in-block drift term and GPTAQ's W1_pre do.
+        w1_pre = (
+            torch.empty_like(w1) if p is not None and i2 < columns else None
+        )
         for i in range(count):
             col = i1 + i
             w_orig = w1[:, i].clone()
+            if w1_pre is not None:
+                w1_pre[:, i] = w_orig
             scale = current_scale
             zero = current_zero
             c_col = torch.clamp(torch.round(w_orig / scale) + zero, 0, maxq)
@@ -605,7 +612,7 @@ def kronq_quantize_working(
         if i2 < columns:
             update = err1 @ factor[i1:i2, i2:]
             if p is not None:
-                update = update - w1 @ p[i1:i2, i2:]
+                update = update - w1_pre @ p[i1:i2, i2:]
             w[:, i2:] -= update
 
     loss_sum *= 0.5
