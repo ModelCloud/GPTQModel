@@ -342,6 +342,13 @@ def module_constructor_config(
         }
     elif quant_type == "recast":
         options = {"recast_mode": module.recast_mode}
+    elif quant_type == "gptvq":
+        options = {
+            "vector_size": module.vector_size,
+            "index_bits": module.index_bits,
+            "group_columns": module.group_columns,
+            "group_rows": module.group_rows,
+        }
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":

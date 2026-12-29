@@ -115,6 +115,7 @@ python -m tests.kernels.gen_compile_matrix
 | `GGUFTritonKernel` | `gguf_triton` | `EAGER` | `EAGER` | yes | no | static-cache generate() auto-compile stays off: no CPU win was measured for this kernel in this change; the INDUCTOR level is opt-in via optimize() (#4984 policy unchanged). |
 | `GPTQBitBLASMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
 | `GPTQMarlinMlxQuantLinear` | `mlx` | `NOT_APPLICABLE` | `NOT_APPLICABLE` | no | no | - |
+| `GPTVQLinear` | `gptvq_torch` | `EAGER` | `EAGER` | no | no | GPTVQ decodes codebook tiles inside forward. |
 | `HummingFP8Linear` | `humming` | `EAGER` | `EAGER` | no | no | - |
 | `HummingLinear` | `humming` | `EAGER` | `EAGER` | no | no | - |
 | `HummingMXFP4Linear` | `humming` | `EAGER` | `EAGER` | no | no | - |

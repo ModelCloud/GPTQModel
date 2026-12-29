@@ -32,6 +32,7 @@ from .config import (
                      CDQuantConfig,
                      KronQConfig,
                      ReCastConfig,
+                     GPTVQConfig,
                      EBSSConfig,
                      DRQConfig,
                      EXL3Config,
