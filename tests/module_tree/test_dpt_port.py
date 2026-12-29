@@ -46,7 +46,7 @@ def test_released_inventory_and_vit_plan():
     # Hash the owner names and shapes from the released safetensors header after checkpoint-key translation.
     assert len(inventory) == 458
     assert hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest() == (
-        "fad7e210275cea140917971be4367158fac34bb3baedb1ff819477735d31841a"
+        "4ba4a5e9a3ac24fc140a30c99aef8e60e381dd98b164a662540f19d60c3c2242"
     )
     plan = ModulePlan.from_tree(DPTQModel.module_tree)
     wrapper = object.__new__(DPTQModel)

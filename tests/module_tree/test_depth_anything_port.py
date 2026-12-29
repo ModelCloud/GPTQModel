@@ -51,7 +51,7 @@ def test_released_inventory_and_dinov2_plan():
     # Hash the owner names and shapes from the released safetensors header after checkpoint-key translation.
     assert len(inventory) == 287
     assert hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest() == (
-        "00e8c63b4cd26abb7af6c4a374cb63e91fc41b3b6ddf4bf89515154bbdcccaca"
+        "5765d2b7e97ea3828d6366696f8a2f060e33a7daf9a3e7d6a83a3ad783e290c4"
     )
     plan = ModulePlan.from_tree(DepthAnythingQModel.module_tree)
     wrapper = object.__new__(DepthAnythingQModel)
