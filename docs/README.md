@@ -15,6 +15,7 @@ pages below document specific features, compatibility boundaries, and implementa
 | Check a mixed-precision rule | [Module names, matching and an offline test](module-targets.md) |
 | Choose a quantization recipe | [End-to-end quantization](quantization-guide.md) · [Configuration reference](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference) |
 | Check compatibility | [Hardware, formats, and backends](support-matrix.md) · [Supported models](supported-models.md) |
+| Schedule generation requests | [Continuous decoding and prefix reuse](continuous-decoding.md) · [Standalone conversion](../README.md#standalone-4-bit-conversion-and-inference) |
 | Run at scale | [Multi-GPU quantization](multi_gpu_quantization.md) · [Checkpoint and resume](../checkpoint.md) |
 | Recover quality and fine-tune | [EoRA](eora/README.md) · [PEFT](peft.md) · [GSQ](https://github.com/ModelCloud/GPTQModel/wiki/GSQ) |
 | Evaluate and deploy | [Evaluation](https://github.com/ModelCloud/GPTQModel/wiki/Evaluation) · [Serving](https://github.com/ModelCloud/GPTQModel/wiki/Serving) |

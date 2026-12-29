@@ -5,10 +5,11 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 Choose the checkpoint first. Two models that accept the same waveform can
 pack different parts of the network and return different kinds of IDs.
-The four examples below support GPTQ and plain AWQ on the indicated targets.
+The five examples below support GPTQ and plain AWQ on the indicated targets.
 
 | Checkpoint | Mono input | What gets packed | How to decode |
 | --- | --- | --- | --- |
+| [Audio Flamingo 3](supported-models.md#audio-flamingo-3) | 16 kHz | 196 Qwen2 decoder projections | Use one recording per prompt. Remove the prompt IDs and batch-decode the generated tokens. |
 | [VibeVoice ASR](supported-models.md#vibevoice-asr) | 24 kHz | 196 attention and MLP projections in the Qwen2 decoder | Remove the input prompt and request parsed segments for speakers and timestamps. |
 | [Kyutai STT 2.6B English](supported-models.md#kyutai-speech-to-text) | 24 kHz | 288 temporal decoder projections | Remove the initial token and batch-decode the remaining IDs. |
 | [Voxtral Mini 4B Realtime](supported-models.md#voxtral-realtime) | 16 kHz | Language decoder | Slice off the input prompt before batch decoding. |
@@ -25,6 +26,8 @@ The four examples below support GPTQ and plain AWQ on the indicated targets.
 3. Build one processor batch per clip. For VibeVoice, use
    `model.processor.apply_transcription_request(clip, sampling_rate=24000)`.
    Keep all returned tensors together, including the audio and padding masks.
+   For Audio Flamingo 3, use the same request method with `sampling_rate=16000`.
+   Its processor handles 30-second windows and retains up to 600 seconds per prompt.
    A text transcript alone cannot exercise the audio path.
 4. Put those batches into a list called `rows`. Start with
    `model.quantize(CalibrationConfig(dataset=rows, batch_size=1))`.

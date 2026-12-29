@@ -34,6 +34,10 @@ These changes are on `main`. For a working 7.15 installation, start with the
   and [TSGO](../tsgo.md). [CDQuant](../cdquant.md), [KronQ](../kronq.md),
   [ReCast](../recast.md) and calibration-free [MDBF](../onecompression-ptq.md)
   have distinct storage requirements. Check the target runtime before quantizing.
+- [DRQ](../drq.md) refines integer codes after calibrated GPTQ or AWQ
+  while keeping the original scales, zero points and packing format.
+  The [CPU replay fix](https://github.com/ModelCloud/GPTQModel/pull/11213)
+  combines repeated rows before the small singular-value calculation.
 - [MagR](../magr.md), [ResComp](../rescomp.md) and [QEP and LPCD](../onecompression-ptq.md)
   add preprocessing or error correction to compatible recipes. See
   [EXL3 solver settings](../exl3-solver-settings.md) for tuning the search.
@@ -59,6 +63,12 @@ These changes are on `main`. For a working 7.15 installation, start with the
 
 ### Models and inference
 
+- [Falcon eager attention](https://github.com/ModelCloud/GPTQModel/pull/11206)
+  uses the configured scaling factor. [Training dropout](https://github.com/ModelCloud/GPTQModel/pull/11208)
+  applies with or without ALiBi and remains disabled in evaluation mode.
+- [Audio Flamingo 3](../supported-models.md#audio-flamingo-3) accepts 16 kHz
+  audio for text generation. GPTQ and plain AWQ pack its Qwen2 decoder
+  while the Whisper encoder and audio projector stay dense.
 - [Model coverage](../supported-models.md) now includes encoder-decoder
   translation and summarization (Marian, NLLB, LED), document recognition
   (PaddleOCR-VL, TrOCR), image and video understanding (Molmo2, VideoLLaMA3)
