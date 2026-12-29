@@ -578,10 +578,24 @@ class SkipParameters(Exception):
     pass
 
 
+def _checkpoint_owner(model, path):
+    """Resolve live children once per segment, preserving custom module routing."""
+    resolve = model.get_submodule
+    if getattr(resolve, "__func__", None) is not torch.nn.Module.get_submodule:
+        return resolve(path)
+    module = model
+    for segment in path.split("."):
+        module = getattr(module, segment, None)
+        if not isinstance(module, torch.nn.Module):
+            # Preserve PyTorch diagnostics for invalid paths.
+            return resolve(path)
+    return module
+
+
 @torch.no_grad()
 def set_param_for_module(model, target_name: str, param_value: torch.Tensor, loading_info, hf_quantizer):
     module_path, _, param_name = target_name.rpartition(".")
-    module_obj = model.get_submodule(module_path) if module_path else model
+    module_obj = _checkpoint_owner(model, module_path) if module_path else model
 
     if param_name == torch.nn.modules.module._EXTRA_STATE_KEY_SUFFIX:
         module_obj.set_extra_state(param_value)

@@ -180,6 +180,20 @@ flowchart TD
     G --> H
 ```
 
+#### Resolving checkpoint destinations
+
+The loader follows the current child modules on each assignment, so replacing
+a layer redirects subsequent writes. Models with a custom `get_submodule`
+retain their own routing. Invalid paths use PyTorch’s diagnostics.
+
+```mermaid
+flowchart LR
+    A[Nested assignment] -->|Before| B[Check then read each child]
+    A -->|Now| C{Custom resolver?}
+    C -->|Yes| D[Use model resolver]
+    C -->|No| E[Read each live child once]
+```
+
 #### Distributed checkpoint assignments
 
 Each assignment checks the destination once. Plain PyTorch tensors and
