@@ -136,7 +136,13 @@ def test_solve_is_deterministic_and_seed_or_name_sensitive():
     assert not torch.equal(first.output_mul, other_name.output_mul)
 
 
-def test_solve_packed_payload_is_block_width_invariant_with_drift():
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="accelerator unavailable",
+    )),
+])
+def test_solve_packed_payload_is_block_width_invariant_with_drift(device):
     torch.manual_seed(42)
     m, n = 4, 256
     w = torch.randn(m, n, dtype=torch.float32)
@@ -144,8 +150,10 @@ def test_solve_packed_payload_is_block_width_invariant_with_drift():
     h = x.T @ x
     c = torch.randn(384, n, dtype=torch.float32).T @ x * 0.1
     g = torch.eye(m, dtype=torch.float32)
+    w, h, c, g = (tensor.to(device) for tensor in (w, h, c, g))
 
     wide = _solve(w, h, c, g, block_size=256)
+    assert wide.codes.device == w.device
     for block_size in (32, 128):
         narrow = _solve(w, h, c, g, block_size=block_size)
         assert torch.equal(narrow.codes, wide.codes)

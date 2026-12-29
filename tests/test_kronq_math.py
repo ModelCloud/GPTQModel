@@ -372,7 +372,13 @@ def test_solver_matches_independent_fp64_block_oracle():
     assert torch.equal(result.codes, wide.codes)
 
 
-def test_block_width_and_sequential_oracle_match_with_drift():
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="accelerator unavailable",
+    )),
+])
+def test_block_width_and_sequential_oracle_match_with_drift(device):
     torch.manual_seed(42)
     m, n = 4, 256
     w = torch.randn(m, n, dtype=torch.float64)
@@ -383,19 +389,21 @@ def test_block_width_and_sequential_oracle_match_with_drift():
         w, h, c, bits=4, group_size=-1, damp_percent=0.01, alpha=0.25,
         block_size=1, desc_act=False,
     )
+    w, h, c = (tensor.to(device) for tensor in (w, h, c))
     for block_size in (32, 128, 256):
         result = kronq_quantize_working(
             w, h, c, bits=4, group_size=-1, damp_percent=0.01,
             damp_auto_increment=0.0, alpha=0.25, block_size=block_size,
             desc_act=False,
         )
-        assert torch.equal(result.codes.to(torch.int64), expected_codes)
+        assert result.codes.device == w.device
+        assert torch.equal(result.codes.to(torch.int64).cpu(), expected_codes)
         torch.testing.assert_close(
-            result.scale.squeeze(1), expected_scale.squeeze(1),
+            result.scale.cpu(), expected_scale,
             rtol=1e-10, atol=1e-10,
         )
         torch.testing.assert_close(
-            result.zero.squeeze(1), expected_zero.squeeze(1),
+            result.zero.cpu(), expected_zero,
             rtol=1e-10, atol=1e-10,
         )
 
