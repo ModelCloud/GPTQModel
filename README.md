@@ -51,7 +51,7 @@
   | --- | --- |
   | Language and code | Clover MoE, ERNIE 5.5 Flash Preview, Gemma 4 assistants, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder and Q1, Jet-Nemotron, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, Step-5 Preview |
   | Translation and summarization | T5, FLAN-T5, mT5, UMT5, LongT5, LED, Pegasus-X, M2M100, dense NLLB, FSMT, Marian OPUS-MT, mBART and mBART-50, Switch Transformers |
-  | Image and video | BLIP, BLIP-2 (OPT and FLAN-T5), DeepSeek-VL Hybrid 7B, InstructBLIP, InstructBLIPVideo, FastVLM, Florence-2, Granite 4.0 3B Vision, IDEFICS 1–3, [Janus-Pro-1B](docs/supported-models.md#janus-pro-1b), Kimi-VL A3B-Instruct, Kosmos-2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, MiniCPM-V 4.7 1B, Molmo2, PaliGemma 1 and 2, Phi-3 Vision, Step3-VL-10B, Step-5 VL, VideoLLaMA3, Video-LLaVA, ViP-LLaVA |
+  | Image and video | BLIP, BLIP-2 (OPT and FLAN-T5), DeepSeek-VL Hybrid 7B, InstructBLIP, InstructBLIPVideo, FastVLM, Florence-2, Granite 4.0 3B Vision, HyperCLOVAX Vision V2, IDEFICS 1–3, [Janus-Pro-1B](docs/supported-models.md#janus-pro-1b), Kimi-VL A3B-Instruct, Kosmos-2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, MiniCPM-V 4.7 1B, Molmo2, PaliGemma 1 and 2, Phi-3 Vision, Step3-VL-10B, Step-5 VL, VideoLLaMA3, Video-LLaVA, ViP-LLaVA |
   | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) |
   | Object detection | [D-FINE Nano](docs/supported-models.md#d-fine-nano) |
   | OCR and document understanding | Donut, dots.ocr, Kosmos-2.5, LightOnOCR 1 and 2, MiniCPM-OCR 1.0, Nemotron Parse, Nougat, PaddleOCR-VL, Pix2Struct, PP-Chart2Table, PP-FormulaNet L and Plus L, PP-OCRv5 mobile and server recognition, PP-OCRv6 small and tiny recognition, Qianfan-OCR, TrOCR, UDOP |
@@ -447,6 +447,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | HY-V4 / HY-V4-VL | `hy_v4_vl`, `hy_v4` |
 | Hymba | `hymba` |
 | HyperCLOVA X | `hyperclovax` |
+| [HyperCLOVAX Vision V2](docs/supported-models.md#hyperclovax-vision-v2) | `hyperclovax_vision_v2` |
 | Inkling | `inkling_mm_model`, `inkling_text` |
 | Inkling 2 Mini | `inkling2_loop`, `inkling2_loop_text` |
 | Inkling 2 Small | `inkling2`, `inkling2_text` |

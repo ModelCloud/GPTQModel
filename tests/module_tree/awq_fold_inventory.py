@@ -128,6 +128,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "led": {"default": _released("led/base_16384_ms2_config.json")},
     "pegasus_x": {"default": _released("pegasus_x/base_config.json")},
     "video_llama_3": {"default": _released("video_llama_3/config.json")},
+    "hyperclovax_vision_v2": {"default": _released("hyperclovax_vision_v2/config.json")},
     "deepseek_vl_hybrid": {"default": _released("deepseek_vl_hybrid/config.json")},
     "janus": {"default": _released("janus/config.json")},
     "longt5": {

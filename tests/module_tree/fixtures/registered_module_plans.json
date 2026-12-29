@@ -51,6 +51,7 @@
     "inkling2_text": "Inkling2TextQModel",
     "inkling2_loop_text": "Inkling2LoopTextQModel",
     "hyperclovax": "HyperCLOVAXQModel",
+    "hyperclovax_vision_v2": "HyperCLOVAXVisionV2QModel",
     "git": "GitQModel",
     "dots3_note_text": "Dots3NoteTextQModel",
     "doge": "DogeQModel",
@@ -989,6 +990,19 @@
     },
     "HyperCLOVAXQModel/gptq": {
       "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["post_norm1:!"],
+        ["post_norm2:!"]
+      ]
+    },
+    "HyperCLOVAXVisionV2QModel/gptq": {
+      "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

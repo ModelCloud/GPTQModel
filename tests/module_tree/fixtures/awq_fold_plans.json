@@ -1625,6 +1625,16 @@
       }
     }
   },
+  "hyperclovax_vision_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/hyperclovax_vision_v2/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-71", "groups": []}
+        ]
+      }
+    }
+  },
   "hyperclovax": {
     "default": {
       "layers": {
