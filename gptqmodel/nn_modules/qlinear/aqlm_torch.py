@@ -18,7 +18,7 @@ from ...utils.backend import BACKEND
 from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import codebook_rounding_dtype, linear_fp32_reduce
+from ._numerics import autocast_active, codebook_rounding_dtype, linear_fp32_reduce, linear_wide_bias
 
 
 class AQLMLinear(WeightOnlyQuantLinear):
@@ -30,9 +30,9 @@ class AQLMLinear(WeightOnlyQuantLinear):
     the next tile.
     """
 
-    CHECKPOINT_REQUIRED_BUFFERS = ("codebooks", "codes", "scales")
-    MODEL_DTYPE_BUFFERS = ("bias",)
-    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("codebooks", "scales")
+    CHECKPOINT_REQUIRED_BUFFERS = ("codebooks", "codes", "scales", "bias")
+    MODEL_DTYPE_BUFFERS = ()
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("codebooks", "scales", "bias")
 
     SUPPORTS_BACKENDS = [BACKEND.AQLM_TORCH]
     SUPPORTS_METHODS = [METHOD.AQLM]
@@ -280,13 +280,18 @@ class AQLMLinear(WeightOnlyQuantLinear):
                 raise ValueError(f"{type(self).__name__} `{self.name}`: buffer `{name}` contains non-finite values.")
         bias = getattr(self, "bias", None)
         if isinstance(bias, torch.Tensor):
-            if tuple(bias.shape) != (self.out_features,):
-                raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: `bias` has shape "
-                    f"{tuple(bias.shape)}, expected ({self.out_features},)."
-                )
-            if bias.device.type != "meta" and not bool(torch.isfinite(bias).all()):
-                raise ValueError(f"{type(self).__name__} `{self.name}`: `bias` contains non-finite values.")
+            self._validate_bias(bias)
+
+    def _validate_bias(self, bias: torch.Tensor) -> None:
+        if tuple(bias.shape) != (self.out_features,):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: `bias` has shape "
+                f"{tuple(bias.shape)}, expected ({self.out_features},)."
+            )
+        if not bias.is_floating_point():
+            raise TypeError(f"{type(self).__name__} `{self.name}`: `bias` must be floating point.")
+        if bias.device.type != "meta" and not bool(torch.isfinite(bias).all()):
+            raise ValueError(f"{type(self).__name__} `{self.name}`: `bias` contains non-finite values.")
 
     def post_init(self, **kwargs):
         self._validate_loaded_state()
@@ -352,13 +357,16 @@ class AQLMLinear(WeightOnlyQuantLinear):
         if not isinstance(device, torch.device):
             device = codebooks.device
 
+        if bias is not None:
+            self._validate_bias(bias)
+
         # Preserve the checkpoint's floating storage precision.  A pre-created
         # module may have placeholder buffers, so replace them before copying.
         self._allocate_buffers(
             bias=bias is not None,
             storage_dtype=codebooks.dtype,
             scale_dtype=scales.dtype,
-            bias_dtype=self.bias_dtype,
+            bias_dtype=None if bias is None else bias.dtype,
             device=device,
         )
         with torch.inference_mode(False):
@@ -366,18 +374,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
             self.scales.copy_(scales.to(device=device, dtype=self.scales.dtype))
             self.codes.copy_(codes.to(device=device, dtype=self.codes.dtype))
             if bias is not None:
-                if getattr(self, "bias", None) is None:
-                    raise ValueError(
-                        f"{type(self).__name__} `{self.name}`: received a bias but the module was built without one."
-                    )
-                source = bias.detach().to(device=device)
-                stored = source.to(dtype=self.bias.dtype)
-                if not torch.equal(stored.to(torch.float64), source.to(torch.float64)):
-                    raise ValueError(
-                        f"{type(self).__name__} `{self.name}`: bias values cannot be stored "
-                        f"exactly as {self.bias.dtype}."
-                    )
-                self.bias.copy_(stored)
+                self.bias.copy_(bias.detach().to(device=device))
         self._validate_loaded_state()
         self.clear_weight_cache()
 
@@ -419,6 +416,7 @@ class AQLMLinear(WeightOnlyQuantLinear):
         del num_itr
         return self.dequantize(dtype=dtype)
 
+    @torch.no_grad()
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.input_rows(x) == 0:
             return self.empty_linear_output(
@@ -433,38 +431,27 @@ class AQLMLinear(WeightOnlyQuantLinear):
         tile_rows = self._decode_tile_rows()
         bias = getattr(self, "bias", None)
 
-        if tile_rows >= self.out_features:
+        wide_output = None
+        if self.adapter is not None:
+            wide_output = torch.float32 if bias is None else torch.promote_types(torch.float32, bias.dtype)
+        use_wide = wide_output is not None or rounding_dtype != x.dtype or autocast_active(x.device.type)
+        tiles = []
+        for start in range(0, self.out_features, tile_rows):
+            end = min(self.out_features, start + tile_rows)
             weight = decode_aqlm_weight(
                 self.codebooks,
-                self.codes,
-                self.scales,
+                self.codes[start:end],
+                self.scales[start:end],
                 out_dtype=rounding_dtype,
                 device=x.device,
-                tile_rows=None,
             )
-            if weight.dtype != x.dtype:
-                weight = weight.to(x.dtype)
-            out = linear_fp32_reduce(x, weight, bias)
-            del weight
-        else:
-            tiles = []
-            for start in range(0, self.out_features, tile_rows):
-                end = min(self.out_features, start + tile_rows)
-                weight = decode_aqlm_weight(
-                    self.codebooks,
-                    self.codes[start:end],
-                    self.scales[start:end],
-                    out_dtype=rounding_dtype,
-                    device=x.device,
-                    tile_rows=None,
-                )
-                if weight.dtype != x.dtype:
-                    weight = weight.to(x.dtype)
-                tile_bias = None if bias is None else bias[start:end]
+            tile_bias = None if bias is None else bias[start:end]
+            if use_wide:
+                tiles.append(linear_wide_bias(x, weight, tile_bias, out_dtype=wide_output))
+            else:
                 tiles.append(linear_fp32_reduce(x, weight, tile_bias))
-                del weight
-            out = torch.cat(tiles, dim=-1)
-            del tiles
+            del weight
+        out = tiles[0] if len(tiles) == 1 else torch.cat(tiles, dim=-1)
 
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)

@@ -646,7 +646,6 @@ class AQLM:
             error_h = error
         else:
             error_h = error @ hessian32
-        scores = (error * error_h).sum(dim=1)
         refined = codes.clone()
 
         # Candidate scores are shaped [rows, codebook_size] in FP32, and the
@@ -677,21 +676,13 @@ class AQLM:
                     error_h_group = error_h[row_start:row_stop, start:stop]
 
                     linear = codebook @ error_h_group.t()
-                    old_linear = (old_vectors * error_h_group).sum(dim=1)
-                    if identity_hessian:
-                        cross = codebook @ old_vectors.t()
-                        old_quadratic = (old_vectors * old_vectors).sum(dim=1)
-                        quadratic = quadratic_diagonal[:, None] - 2.0 * cross + old_quadratic[None, :]
-                    else:
-                        cross = codebook_h @ old_vectors.t()
-                        old_h = old_vectors @ hessian_block
-                        old_quadratic = (old_vectors * old_h).sum(dim=1)
-                        quadratic = quadratic_diagonal[:, None] - 2.0 * cross + old_quadratic[None, :]
-                    scale_squared = row_scales.square()[None, :]
-                    candidate_scores = (
-                        scores[row_start:row_stop][None, :]
-                        + 2.0 * row_scales[None, :] * (linear - old_linear[None, :])
-                        + scale_squared * quadratic
+                    cross = codebook_h @ old_vectors.t()
+                    # Terms shared by every candidate can hide a small
+                    # coordinate improvement when the rest of the row has
+                    # large residual error. Rank only the varying terms.
+                    scale = row_scales[None, :]
+                    candidate_scores = 2.0 * scale * linear + scale.square() * (
+                        quadratic_diagonal[:, None] - 2.0 * cross
                     )
                     best = _argmin_rows(candidate_scores.t())
                     refined[row_start:row_stop, group_index, codebook_index] = best
@@ -699,13 +690,8 @@ class AQLM:
                     new_vectors = codebook.index_select(0, best)
                     delta = row_scales[:, None] * (new_vectors - old_vectors)
                     error[row_start:row_stop, start:stop].add_(delta)
-                    if identity_hessian:
-                        scores[row_start:row_stop] = (error[row_start:row_stop] * error[row_start:row_stop]).sum(dim=1)
-                    else:
+                    if not identity_hessian:
                         error_h[row_start:row_stop].addmm_(delta, hessian_rows)
-                        scores[row_start:row_stop] = (error[row_start:row_stop] * error_h[row_start:row_stop]).sum(
-                            dim=1
-                        )
         return refined
 
     def _beam_search_rows(
@@ -737,15 +723,10 @@ class AQLM:
             decoded = (unscaled * scale_value).reshape(in_features)
             error = decoded - weight32[row]
             error_hessian = error if identity_hessian else error @ hessian32
-            score = float((error * error_hessian).sum().item())
-            beam = [
-                {
-                    "codes": codes_row,
-                    "error": error,
-                    "error_h": error_hessian,
-                    "score": score,
-                }
-            ]
+            # Scores are relative to the best retained candidate at the
+            # previous step. A large error shared by the whole beam cannot
+            # erase a smaller improvement in the coordinate being searched.
+            beam = [{"codes": codes_row, "error_h": error_hessian, "score": 0.0}]
 
             for group_index in range(num_groups):
                 start = group_index * group_size
@@ -767,14 +748,15 @@ class AQLM:
                         scores.append(candidate["score"] + linear + quadratic)
                     flat_scores = torch.cat(scores, dim=0) if len(scores) > 1 else scores[0]
                     keep = min(beam_size, flat_scores.numel())
-                    _, selected = deterministic_topk(
+                    selected_scores, selected = deterministic_topk(
                         flat_scores,
                         keep,
                         largest=False,
                         prefer_direct=True,
                     )
                     next_beam = []
-                    for selected_flat in selected.to(dtype=torch.int64).tolist():
+                    relative_scores = (selected_scores - selected_scores[0]).tolist()
+                    for selected_flat, score in zip(selected.tolist(), relative_scores):
                         parent_index = selected_flat // codebook_size
                         new_code = selected_flat % codebook_size
                         parent = beam[parent_index]
@@ -784,25 +766,15 @@ class AQLM:
                         )
                         new_codes = parent["codes"].clone()
                         new_codes[group_index, codebook_index] = new_code
-                        new_error = parent["error"].clone()
-                        new_error[start:stop] += delta
                         if identity_hessian:
-                            new_error_h = new_error
+                            new_error_h = parent["error_h"].clone()
+                            new_error_h[start:stop] += delta
                         else:
                             new_error_h = parent["error_h"] + delta @ hessian_rows
-                        new_score = float((new_error * new_error_h).sum().item())
-                        next_beam.append(
-                            {
-                                "codes": new_codes,
-                                "error": new_error,
-                                "error_h": new_error_h,
-                                "score": new_score,
-                            }
-                        )
+                        next_beam.append({"codes": new_codes, "error_h": new_error_h, "score": score})
                     beam = next_beam
 
-            best_index = min(range(len(beam)), key=lambda index: (beam[index]["score"], index))
-            refined[row] = beam[best_index]["codes"]
+            refined[row] = beam[0]["codes"]
 
         return refined
 
@@ -873,6 +845,19 @@ class AQLM:
         """Quantize ``weight`` ``[O, I]`` against ``hessian`` ``[I, I]``."""
         if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
             raise ValueError("AQLM.quantize_weight expects a 2-D weight tensor.")
+        # Search and Adam use FP32 working operands even when the caller
+        # runs its source model under autocast.
+        with torch.autocast(device_type=weight.device.type, enabled=False):
+            return self._quantize_weight(weight, hessian, target_dtype, owns_hessian=owns_hessian)
+
+    def _quantize_weight(
+        self,
+        weight: torch.Tensor,
+        hessian: Optional[torch.Tensor],
+        target_dtype: Optional[torch.dtype],
+        *,
+        owns_hessian: bool,
+    ) -> Tuple[AQLMQuantResult, float]:
         out_features, in_features = int(weight.shape[0]), int(weight.shape[1])
         if out_features <= 0 or in_features <= 0:
             raise ValueError(f"AQLM requires positive output and input features, got {out_features} x {in_features}.")

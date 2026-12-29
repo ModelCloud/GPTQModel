@@ -5405,8 +5405,6 @@ def _external_exclusion_dynamic_pattern(pattern: str) -> Optional[str]:
     pattern = pattern.strip()
     if not pattern:
         return None
-    if not pattern.startswith(_EXTERNAL_REGEX_PREFIX) and pattern.endswith(".weight"):
-        pattern = pattern[: -len(".weight")]
     if pattern.startswith(_EXTERNAL_REGEX_PREFIX):
         regex = pattern[len(_EXTERNAL_REGEX_PREFIX):].strip()
         if not regex:
@@ -10132,7 +10130,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 continue
 
             if key in _EXTERNAL_EXCLUSION_KEYS:
-                external_exclusions.extend(_external_string_list(val))
+                exclusions = _external_string_list(val)
+                if key == "linear_weights_not_to_quantize":
+                    exclusions = [name.strip().removesuffix(".weight") for name in exclusions]
+                external_exclusions.extend(exclusions)
                 if key in ("ignore", "linear_weights_not_to_quantize"):
                     # Not a config field; the derived `-:` rules carry it.
                     continue

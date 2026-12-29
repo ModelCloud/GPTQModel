@@ -209,6 +209,32 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
         official_logits = official_model.model(input_ids=inputs, use_cache=False).logits
     torch.testing.assert_close(official_logits, expected_logits, rtol=0, atol=0)
 
+    # The runtime's FP16 activations must not round an FP32 checkpoint bias.
+    projection, _ = next((name, module) for name, module in packed_modules if module.bias is not None)
+    checkpoint = official / "model.safetensors"
+    with safe_open(str(checkpoint), framework="pt", device="cpu") as handle:
+        metadata = handle.metadata()
+    official_weights = load_file(str(checkpoint))
+    stored_bias = torch.full_like(official_weights[f"{projection}.bias"], 1 + 2**-12, dtype=torch.float32)
+    official_weights[f"{projection}.bias"] = stored_bias
+    official_weights[f"{projection}.codebooks"].zero_()
+    official_weights[f"{projection}.codebooks"][0, :, 0, 0] = -1
+    official_weights[f"{projection}.scales"].fill_(1)
+    save_file(official_weights, str(checkpoint), metadata=metadata)
+    mixed = GPTQModel.load(str(official), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
+    reloaded_layer = mixed.model.get_submodule(projection)
+    torch.testing.assert_close(reloaded_layer.bias, stored_bias, rtol=0, atol=0)
+    with torch.inference_mode():
+        inputs_with_cancellation = torch.zeros((1, reloaded_layer.in_features), dtype=torch.float16)
+        inputs_with_cancellation[0, 0] = 1
+        expected = torch.full((1, reloaded_layer.out_features), 2**-12, dtype=torch.float16)
+        torch.testing.assert_close(reloaded_layer(inputs_with_cancellation), expected, rtol=0, atol=0)
+
+    resaved = tmp_path / "resaved"
+    mixed.save(str(resaved))
+    resaved_bias = load_file(str(resaved / "model.safetensors"))[f"{projection}.bias"]
+    torch.testing.assert_close(resaved_bias, stored_bias, rtol=0, atol=0)
+
     # A missing required payload buffer must fail instead of leaving a
     # zero-initialized projection.
     broken = tmp_path / "broken"
@@ -226,6 +252,11 @@ def test_tiny_qwen_aqlm_quantize_save_reload_and_official_layout(tmp_path, num_c
             dtypes=DtypeConfig(compute=torch.float16),
             device="cpu",
         )
+
+    del official_weights[f"{projection}.bias"]
+    save_file(official_weights, str(official / "model.safetensors"), metadata=metadata)
+    with pytest.raises(ValueError, match="Missing required quantized weights.*bias"):
+        GPTQModel.load(str(official), dtypes=DtypeConfig(compute=torch.float16), device="cpu")
 
     with pytest.raises(NotImplementedError, match="aqlm"):
         dequantize_model(str(saved), str(tmp_path / "dense"))

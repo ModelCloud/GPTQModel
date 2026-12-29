@@ -81,7 +81,7 @@ The solver supports these controls:
 | `learning_rate` | `1e-4` | Adam learning rate. |
 | `kmeans_iters` | `10` | Residual k-means initialization iterations. |
 | `kmeans_seed` | `42` | Seed for deterministic k-means initialization. |
-| `kmeans_sample_limit` | `4096` | Maximum sampled vectors for k-means initialization. |
+| `kmeans_sample_limit` | `4096` | Requested sample budget. The solver uses at least one vector per center when the layer has enough vectors. |
 
 The default `"paper"` optimizer profile uses betas `(0.90, 0.95)`, a fixed
 output-row/group/codebook traversal order, fixed seeds, deterministic top-k
@@ -105,7 +105,7 @@ GPT-QModel native AQLM checkpoints are safetensors files loaded with
 | `codebooks` | `[M, K, 1, g]` | Floating point; dtype follows the model/checkpoint dtype. |
 | `codes` | `[O, J, M]` | Signed container holding unsigned indices; `int8` for 8-bit codebooks and `int16` for 12- and 16-bit codebooks. |
 | `scales` | `[O, 1, 1, 1]` | Floating point; dtype follows the model/checkpoint dtype. |
-| `bias` | `[O]` | Present only when the source linear has a bias. |
+| `bias` | `[O]` | Present when the source linear has a bias. Load and re-save preserve its stored dtype and values. |
 
 Here `M` is `num_codebooks`, `K = 2**nbits_per_codebook`, `g` is
 `in_group_size`, `J = in_features / g`, and `O` is `out_features`. Unsigned
@@ -139,7 +139,9 @@ evaluation set is 8x512 tokens from the test split, scored on the next-token
 shift (4,088 tokens). Dense WikiText-2 perplexity is 20.85. The 20-step runs
 use 8 calibration rows, `kmeans_iters=5`, and `kmeans_sample_limit=2048`
 (`4096` for 1x16); the 100-step runs use 32 calibration rows,
-`kmeans_iters=10`, and `kmeans_sample_limit=4096`.
+`kmeans_iters=10`, and `kmeans_sample_limit=4096`. The effective sample
+budget is the larger of that setting and the codebook size, capped by the
+number of weight groups in each projection.
 
 | Recipe | Nominal bpw | Stored payload bpw* | Budget | PPL | KL (dense to quant) | Top-1 agreement |
 | --- | ---: | ---: | --- | ---: | ---: | ---: |
@@ -172,9 +174,28 @@ The first version provides only the portable Torch decoder `AQLMLinear`
 | Persistent state | Only `codebooks`, `codes`, `scales`, and optional `bias`. No persistent dense weight cache is retained. |
 | Shapes | `in_features` must be divisible by `in_group_size`; no padding is applied. Output width and batch size are unrestricted. |
 | Forward | Decodes bounded output-row tiles in wide precision, multiplies each tile, and releases the transient weight before the next tile. Tiles target at most 1,048,576 decoded values, with a minimum of one output row. |
-| Reduction and bias | Accumulates the linear result in FP32 and adds the canonical bias once after the wide reduction, then casts to the input dtype. |
+| Reduction and bias | Accumulates at FP32 or wider and adds the stored bias once after the reduction. If a LoRA adapter is present, its delta is added before casting to the input dtype. |
 | Dtype | Supports FP16, BF16, and FP32. The [forward dtype contract](forward-dtype-lock.md) applies: the first forward fixes the activation dtype, outputs use the input dtype, and stored buffer dtypes are frozen after the first forward. |
 | Runtime | Eager Torch only. Graph capture, `torch.compile`, and training are not supported. Empty batches bypass decoding. |
+
+## Quantization and inference flow
+
+```mermaid
+flowchart TD
+    A["AQLMConfig"] --> B["AQLMProcessor captures XᵀX"]
+    B --> C["AQLM.quantize_weight fits and packs codebooks, codes and scales"]
+    C --> D["AQLMProcessor packs and installs AQLMLinear"]
+    D --> E["GPT-QModel safetensors checkpoint"]
+    E --> F["GPTQModel.load validates required AQLM tensors"]
+    G["Compatible Hugging Face AQLM checkpoint"] --> F
+    F --> H["AQLMLinear.forward decodes one output-row tile at a time"]
+    H --> I["Wide reduction, stored bias, optional LoRA delta, output cast"]
+```
+
+Before AQLM support, `GPTQModel.load` rejected AQLM metadata during method
+selection. The quantization path uses the per-layer calibration and replay
+loop. The load path selects the Torch decoder from the AQLM format and checks
+each required tensor before model execution.
 
 ## Compatibility and limits
 

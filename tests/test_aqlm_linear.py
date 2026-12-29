@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+from gptqmodel.adapter.adapter import Lora
 from gptqmodel.nn_modules.qlinear.aqlm_torch import AQLMLinear
 from gptqmodel.quantization.aqlm_codec import pack_codebook_indices
 from gptqmodel.utils.backend import BACKEND
@@ -308,3 +309,51 @@ def test_aqlm_linear_accelerator_matches_cpu_oracle(codebook_bits):
     torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-6)
     decoded = layer.dequantize(device="cpu")
     torch.testing.assert_close(decoded, expected_weight.to(torch.float32), atol=2e-6, rtol=2e-6)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_aqlm_forward_keeps_reduction_wide_under_autocast(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    layer = AQLMLinear(
+        bits=1, in_features=8, out_features=1, bias=True,
+        nbits_per_codebook=8, dtype=torch.float32, register_buffers=True,
+    ).to(device)
+    layer.codebooks[0, 0, 0, 0] = 1 + 2**-10
+    layer.scales.fill_(1)
+    layer.bias.fill_(-1)
+    x = torch.tensor([[1 + 2**-10] + [0.0] * 7], device=device)
+    expected = torch.tensor([[(1 + 2**-10)**2 - 1]], device=device)
+    torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)
+
+    autocast_dtype = torch.bfloat16 if device == "cpu" else torch.float16
+    with torch.autocast(device, dtype=autocast_dtype):
+        torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("tile_values", [8, 16])
+def test_aqlm_lora_cancels_wide_base_without_retaining_decoded_weight(tile_values):
+    layer = AQLMLinear(
+        bits=1, in_features=8, out_features=2,
+        nbits_per_codebook=8, dtype=torch.float16, register_buffers=True,
+    )
+    layer.DECODE_TILE_VALUES = tile_values
+    layer.codebooks[0, 0, 0, 0] = 256
+    layer.scales.fill_(1)
+    lora_a = torch.zeros(8, 1, dtype=torch.float16)
+    lora_a[0, 0] = 1
+    layer.adapter = Lora(rank=1, lora_A=lora_a, lora_B=torch.full((1, 2), -256, dtype=torch.float16))
+    x = torch.zeros((2, 8), dtype=torch.float16)
+    x[:, 0] = torch.tensor([256, 1], dtype=x.dtype)
+    x.requires_grad_()
+    saved_shapes = []
+
+    def record(tensor):
+        saved_shapes.append(tensor.shape)
+        return tensor
+
+    with torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        actual = layer(x)
+
+    torch.testing.assert_close(actual, torch.zeros_like(actual), rtol=0, atol=0)
+    assert not saved_shapes

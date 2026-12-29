@@ -297,3 +297,39 @@ def test_solver_quantizes_and_beam_searches_on_accelerator():
     assert result.quantized_weight.device.type == "cuda"
     assert bool(torch.isfinite(result.quantized_weight).all())
     assert tuple(result.codes.shape) == (8, 2, 1)
+
+
+@pytest.mark.parametrize("use_hessian", [False, True])
+@pytest.mark.parametrize("beam_size", [1, 2])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_search_resolves_small_local_improvements(use_hessian, beam_size, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    # A large residual in the second group must not hide a representable
+    # improvement from choosing the exact center for the first group.
+    weight = torch.tensor([[1.0] * 8 + [10000.0] * 8], device=device)
+    centers = torch.tensor([[[0.0] * 8, [2.0] * 8, [1.0] * 8]], device=device)
+    scales = torch.ones(1, device=device)
+    codes = torch.zeros(1, 2, 1, dtype=torch.long, device=device)
+    hessian = torch.eye(16, device=device) if use_hessian else None
+    task = _task(weight.cpu(), _config())
+
+    refined = task._beam_search(weight, hessian, centers, scales, codes, beam_size=beam_size)
+
+    assert refined.tolist() == [[[2], [1]]]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_solver_ignores_ambient_autocast(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(51)
+    weight = torch.randn(24, 16, generator=generator).to(device)
+    inputs = torch.randn(32, 16, generator=generator).to(device)
+    hessian = inputs.double().t() @ inputs.double() / len(inputs)
+    config = _config(epochs=1, steps_per_epoch=2, kmeans_sample_limit=256)
+    expected, _ = _task(weight.cpu(), config).quantize_weight(weight, hessian)
+    with torch.autocast(device, dtype=torch.bfloat16 if device == "cpu" else torch.float16):
+        actual, _ = _task(weight.cpu(), config).quantize_weight(weight, hessian)
+    for name in ("codes", "codebooks", "scales"):
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name), rtol=0, atol=0)
