@@ -7348,6 +7348,175 @@ Scratch contract:
 - `_row_objectives` accepts `reconstruction_dtype` and casts only the current
   512-row objective chunk; solver callers with matching dtypes do not cast.
 
+## G2PTQ quantization scratch
+
+The G²PTQ solver in `gptqmodel/quantization/g2ptq.py` is quantization-time only:
+it consumes the block-refresh Hessian and weight gradient, returns the packed
+solution fields, and retains no solver scratch on the module.  Its quantization
+peak previously came from full `[groups, rows, columns]` and
+`[groups, columns, columns]` planes coexisting:
+
+1. `trust_region_beta` computed `diag(U^T U)` with `torch.einsum("gij,gij->gj")`,
+   which materialized two full `[groups, columns, columns]` clones, then kept
+   full-size `ghinv`, `quant_err`, loss, curvature, budget, denominator and
+   ratio planes alive together.
+2. `g2ptq_compensate` retained the full `M` and `F` planes, full `Q` and `error`
+   planes, a full `loss_terms` plane and full block-boundary temporaries.
+3. `_solve_grouped_quantization` allocated a second full `[groups, columns,
+   columns]` symmetric plane beside the captured Hessian, then two more full
+   copies for `hessians[:, perm][:, :, perm]`, then a full `factors` plane while
+   the symmetric plane was still alive.
+4. The symmetric Hessian was released only after `trust_region_beta`, so it
+   stayed resident through the trust-region pass.
+
+The optimized path keeps the captured Hessian storage when the task owns it
+exclusively, otherwise it allocates one replacement plane and leaves the caller's
+tensor untouched.  Symmetrization and permutation are written in bounded strips
+or cycle chunks; group factorization overwrites each owned group slice in place
+and resumes at the failed group after a CPU allocation fallback.  The trust
+region reduces its diagonal in bounded strips and evaluates the row-wise
+Eq. 13/14/56 arithmetic in row chunks.  The compensation pass forms `F` once,
+drops the full `M`, recomputes only the current block's `M` slice, retains a
+block-local error when the caller asks only for `Q`, and accumulates the loss
+scalar instead of a full loss plane.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full factor and solver planes"]
+        direction TB
+        H0["captured grouped Hessian"] --> S0["symmetric copy<br/>second full plane"]
+        S0 --> P0["permuted copy<br/>two full indexing planes"]
+        P0 --> F0["full factor allocation<br/>beside symmetric Hessian"]
+        F0 --> T0["trust_region_beta<br/>einsum clones two full factors<br/>full loss and curvature planes"]
+        T0 --> C0["g2ptq_compensate<br/>full M, F, Q, error and loss planes"]
+        C0 --> W0["weight update"]
+    end
+    style S0 fill:#ffccc7,stroke:#cf1322
+    style P0 fill:#ffccc7,stroke:#cf1322
+    style F0 fill:#ffccc7,stroke:#cf1322
+    style T0 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: owned factor and bounded scratch"]
+        direction TB
+        H1["captured Hessian"] --> O1{"storage exclusively owned?"}
+        O1 -- "yes" --> S1["in-place strip symmetrize<br/>at most 2 Mi elements"]
+        O1 -- "no" --> S1B["one owned symmetric copy"]
+        S1 --> P1["in-place cycle permutation<br/>bounded index chunks"]
+        S1B --> P1
+        P1 --> F1["in-place group factorization<br/>resume on CPU retry"]
+        F1 --> R1["release Hessian before trust region"]
+        R1 --> T1["trust_region_beta<br/>bounded strip diagonal and row chunks"]
+        T1 --> C1["g2ptq_compensate<br/>block M, block error, scalar loss"]
+        C1 --> W1["weight update"]
+        F1 -.->|"group not positive definite"| RTN["RTN fallback"]
+    end
+    style S1 fill:#d9f7be,stroke:#237804
+    style P1 fill:#d9f7be,stroke:#237804
+    style F1 fill:#d9f7be,stroke:#237804
+    style T1 fill:#d9f7be,stroke:#237804
+    style C1 fill:#d9f7be,stroke:#237804
+    style RTN fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+```
+
+| Tensor or plane | Before | After |
+| --- | --- | --- |
+| `diag(U^T U)` | `torch.einsum` cloned two full factor planes | Row strips of at most 2 Mi elements per group |
+| Trust-region intermediates | Full `ghinv`, `quant_err`, loss, curvature, budget, denominator and ratio planes | `ghinv` keeps its original full GEMM shape; all Eq. 13/14/56 arithmetic runs in row chunks of at most 2 Mi elements |
+| `M` plane | Full `[groups, rows, columns]` plane retained through the column loop | Formed once to build `F`, then released; each column block recomputes only its own `[groups, rows, block]` slice |
+| `error` plane | Full `[groups, rows, columns]` plane | Current block only; `None` when `return_error=False`, as used by the solver |
+| `loss_terms` plane | Full `[groups, rows, columns]` plane | One-element scalar accumulator when the caller passes a scalar |
+| Block-boundary temporaries | Fresh `count * F` and matmul planes at every block end | One reused trailing product buffer plus a block-sized `work` buffer |
+| Symmetrization | Second full `[groups, columns, columns]` plane | In-place row strips when storage is exclusively owned; one owned copy otherwise |
+| Column permutation | `hessians[:, perm][:, :, perm]` built two full indexing copies | In-place row/column cycle permutation in bounded index chunks |
+| Hessian factorization | Full `factors` plane beside the symmetrized Hessian | Each owned group slice is overwritten by its factor; an allocation failure resumes at the failed group on CPU |
+| Hessian release | After `trust_region_beta` | Immediately after factorization, before the trust-region pass |
+| Retained state | None | Unchanged: none |
+
+### Measured impact
+
+Measured with `tests/benchmark/bench_g2ptq_quant_memory.py` on a shared host
+with `torch.set_num_threads(8)` on CPU and one RTX 4090
+(`CUDA_VISIBLE_DEVICES=1`) on CUDA, torch `2.15.0+cu132`.  CPU peak is the
+maximum `Total Allocated` from the `torch.profiler` memory timeline; CUDA peak
+is `torch.cuda.max_memory_allocated() - baseline`.  Latencies are medians of
+synchronized repeated calls after one warm-up, with base and candidate rounds
+alternated.  The host was shared with other agents (load average 28-108 during
+the run); GPU device 1 was idle at the start and end of each round, while GPU 0
+was busy.
+
+CPU, 8 threads, shared host:
+
+| Scenario | Peak before | Peak after | Peak change | Latency before | Latency after | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `trust_region_beta` G=2, R=256, C=2048 | 68.02 MiB | **12.04 MiB** | -55.98 MiB (-82.3%) | 51.38 ms | **20.37 ms** | -60.4% |
+| `g2ptq_compensate` G=4, R=512, C=512 | 23.51 MiB | **20.51 MiB** | -3.00 MiB (-12.8%) | 99.35 ms | 112.19 ms | +12.9% |
+| `solver_small` G=4, Rpg=64, C=512 | 18.03 MiB | **4.75 MiB** | -13.28 MiB (-73.7%) | 57.13 ms | 65.85 ms | +15.3% |
+| `solver_medium` G=4, Rpg=128, C=1024 | 72.05 MiB | **19.01 MiB** | -53.04 MiB (-73.6%) | 260.47 ms | 258.11 ms | -0.9% |
+| `solver_large` G=4, Rpg=256, C=2048 | 288.10 MiB | **49.09 MiB** | -239.01 MiB (-83.0%) | 1191.23 ms | 1226.33 ms | +2.9% |
+
+CUDA, RTX 4090 device 1:
+
+| Scenario | Peak before | Peak after | Peak change | Latency before | Latency after | Latency change |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| `trust_region_beta` G=2, R=256, C=2048 | 76.14 MiB | **28.03 MiB** | -48.11 MiB (-63.2%) | 0.86 ms | **0.69 ms** | -19.8% |
+| `g2ptq_compensate` G=4, R=512, C=512 | 31.63 MiB | **28.63 MiB** | -3.00 MiB (-9.5%) | 33.36 ms | **32.47 ms** | -2.7% |
+| `solver_small` G=4, Rpg=64, C=512 | 20.65 MiB | **9.90 MiB** | -10.75 MiB (-52.1%) | 62.61 ms | 72.41 ms | +15.7% |
+| `solver_medium` G=4, Rpg=128, C=1024 | 58.18 MiB | **15.01 MiB** | -43.17 MiB (-74.2%) | 126.98 ms | 139.50 ms | +9.9% |
+| `solver_large` G=4, Rpg=256, C=2048 | 208.23 MiB | **33.22 MiB** | -175.01 MiB (-84.1%) | 255.65 ms | 272.18 ms | +6.5% |
+
+The solver's large-shape peak drops because the owned captured Hessian becomes
+the factor in place instead of coexisting with a second factor plane.  The
+remaining solver latency increase is from recomputing each column block's `M`
+slice instead of retaining a full `M` plane, plus the bounded in-place
+symmetrization and permutation loops.  The `solver_large` CPU row is one
+alternating round; all other rows are medians of two alternating rounds.
+
+```bash
+# Base worktree then branch worktree, CPU (shared host):
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_g2ptq_quant_memory.py \
+  --device cpu --scenario solver_large --repeats 2 --threads 8
+
+# CUDA on RTX 4090 device 1:
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_g2ptq_quant_memory.py \
+  --device cuda --scenario solver_large --repeats 5
+```
+
+The regression suite is
+[tests/test_g2ptq_memory.py](../tests/test_g2ptq_memory.py).  On the unmodified
+base `50ecb6168` (the same `g2ptq.py` as the requested base `13c98f46c`), 10 of
+its 11 nodes fail at the peak assertions: `trust_region_beta` 17.01 MiB against
+8 MiB on CPU and CUDA; `g2ptq_compensate` 23.51 MiB against 22 MiB on CPU and
+CUDA; and the three ordering variants of the full solver 13.5-14.0 MiB (CPU)
+and 20.65 MiB (CUDA) against 12 MiB.  The caller-held-Hessian control node and
+all oracle assertions pass on both trees.  After the change all 11 nodes pass;
+the full solver `Q`, `scale`, `zero` and `g_idx` outputs match the base
+bitwise across natural, `desc_act` and `act_group_aware` runs (including
+`static_groups` and zero-alpha), and the scalar `avg_loss` differs by at most
+`1.2e-10` from summation order.
+
+### Quantization scratch contract
+
+| Field | Value |
+| --- | --- |
+| Operation | G²PTQ grouped Fisher trust-region solve and Eq. 16/17/19 block compensation |
+| Regimes | Quantization-time solver for GPTQ-family linear modules with `num_groups` dividing output channels; FP32 grouped statistics, FP64 direct-call oracle support; any block size >= 1 |
+| Dispatch domain | Unchanged public entry points `trust_region_beta`, `g2ptq_compensate` and `G2PTQ.quantize`; no backend or AUTO selection change |
+| Layouts | Unchanged `[groups, rows, columns]` weight/gradient/error planes, `[groups, columns, columns]` upper factor, and `[groups, rows, 1]` trust factors |
+| Numerics | Quantized `Q`, `scale`, `zero` and `g_idx` are bitwise identical to the pre-change solver across tested ordering/config variants; `trust_region_beta` matches the independent dense FP64 oracle within `1e-10`; `g2ptq_compensate` matches the Eq. 15/16 oracle within `1e-9`; scalar `avg_loss` summation differs by at most `1.2e-10` |
+| Determinism | Unchanged stable `argsort`/`argsort(..., stable=True)` ordering and deterministic block loop; no new sorting or atomics |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 4090 (`sm_89`, CUDA) exercised; ROCm, other GPU architectures and MPS were not run |
+| Resources | Trust-region strips, row chunks, diagonal strips, permutation index chunks and block work buffers target at most 2 Mi elements; factor and Hessian share one owned `[groups, columns, columns]` plane; no persistent scratch |
+| Runtime contract | Quantization-only; no graph capture, compile, training or environment switch; in-place ownership check falls back to a copy when the caller retains a reference |
+| Selectability | n/a: no backend, config or environment switch added; existing `backend=` and config APIs unchanged |
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to

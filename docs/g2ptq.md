@@ -213,6 +213,39 @@ power-of-two-scaled units. The published inverse-Cholesky factor is restored
 to the original units. Previously the placeholder received infinity and
 could force the entire layer to RTN even with finite calibration input.
 
+## Solver scratch and memory bounds
+
+The grouped solver is quantization-time only and retains no scratch on the
+module. When the captured Hessian's storage is exclusively owned, the solver
+uses that one `[groups, columns, columns]` plane for both the symmetric
+statistics and the factor: symmetrization writes bounded row strips in place,
+column ordering uses an in-place cycle permutation, and each group slice is
+overwritten by its inverse-Cholesky factor. A caller-held Hessian is never
+mutated; that path allocates one owned symmetric copy. After factorization the
+Hessian is released before the trust-region pass.
+
+`trust_region_beta` keeps its original full `ghinv` GEMM shape but reduces the
+diagonal in bounded row strips and evaluates Eq. 13/14/56 in row chunks.
+`g2ptq_compensate` forms `F` once, releases the full `M` plane, and recomputes
+only the current column block's `M` slice. The solver passes a scalar loss
+accumulator and `return_error=False`, so only the current block's error is
+live; direct callers keep the original full `error` return by default.
+`Q`, `scale`, `zero` and `g_idx` remain bitwise identical in the tested
+configurations; scalar `avg_loss` summation can differ by about `1e-10`.
+
+| Plane | Before | After |
+| --- | --- | --- |
+| Symmetrized Hessian | Second full `[groups, columns, columns]` plane | In-place bounded row strips when storage is exclusively owned; one copy otherwise |
+| Ordered Hessian | Two full advanced-index copies | In-place bounded cycle permutation |
+| Hessian factor | Separate full factor plane beside the symmetric Hessian | Overwrites each owned group slice; resumes at the failed group after a CPU fallback |
+| Trust-region diagonal | `einsum` cloned two full factor planes | Bounded row-strip sum of squares |
+| Trust-region intermediates | Full loss, curvature, budget and ratio planes | Row chunks of at most 2 Mi elements |
+| Compensation `M`, `error`, `loss` | Full planes retained through the column loop | Block-local `M` slice, block-local error (`None` for the solver) and a scalar loss accumulator |
+| Hessian lifetime | Held through `trust_region_beta` | Released before the trust-region pass |
+
+See [G²PTQ quantization scratch](kernel-scratch-lifecycle.md#g2ptq-quantization-scratch)
+for the lifecycle flowcharts, measurement tables and contract.
+
 ## Failure contracts
 
 The normal trust-region path uses the solver's FP32 statistics. If its
