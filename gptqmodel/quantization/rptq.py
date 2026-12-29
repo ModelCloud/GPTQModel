@@ -770,7 +770,7 @@ def decode_result_weight(result: RPTQQuantResult, dtype: torch.dtype = torch.flo
         scale_cols = result.scales[start:stop].to(device=device, dtype=torch.float32)[:, cluster_of_column]
         zero_cols = result.zeros[start:stop].to(device=device, dtype=torch.float32)[:, cluster_of_column]
         decoded_perm = scale_cols * (signed.to(torch.float32) - zero_cols)
-        original[start:stop, perm] = decoded_perm
+        original[start:stop, perm] = decoded_perm.to(dtype)
     return original
 
 

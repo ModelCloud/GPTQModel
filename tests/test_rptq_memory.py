@@ -265,7 +265,7 @@ def test_codec_chunk_boundary_matches_independent_oracle(bits, rows, columns, de
     packed = pack_codes(codes, bits)
     unpacked = unpack_codes(packed, rows, columns, bits)
     assert torch.equal(unpacked, codes)
-    # Row 511/512 straddle the 262,144-element codec chunk boundary.
+    # Row 511/512 straddle the 1,048,576-element (512-row) codec chunk boundary.
     packed_cpu = packed.cpu()
     for row in (0, 511, 512, rows - 1):
         expected = _oracle_pack_row(codes[row].tolist(), bits)
