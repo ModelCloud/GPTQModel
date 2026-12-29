@@ -149,6 +149,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
 | ModernBERT Decoder | `modernbert-decoder` |
+| Molmo2 4B / 8B | `molmo2` |
 | Molmo3 vision-language decoder | `molmo3` |
 | Moshi temporal decoder | `moshi` |
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
@@ -1467,6 +1468,23 @@ selected CLIP patch features before projecting them into the text decoder.
 GPTQ and AWQ quantize the seven linears per decoder block. The vision tower,
 projector, and language head stay in floating point by default. Use images
 and prompts for calibration through the checkpoint processor.
+
+### Molmo2
+
+The native `molmo2` port supports the pre-norm decoder with per-head query/key
+normalization used by Molmo2 4B and 8B. The Molmo2-O-7B decoder uses a different
+normalization and rotary layout and is unsupported. The [released Molmo2 4B
+checkpoint](https://huggingface.co/allenai/Molmo2-4B/tree/042abfa7a38879a376cec03d949eff0aefaa0600)
+uses the repository's published safetensors and processor assets.
+
+The processor accepts text, images, or one video per prompt. Use one visual
+modality per batch. Tokenicer renders the released chat template and handles
+text encoding and decoding. The public generation interface returns token
+sequences from the released template and task prompt.
+
+GPTQ and plain AWQ pack the seven decoder projections per layer. The vision
+tower, visual pooling and projection, token embeddings, and output head remain
+dense. Plain AWQ uses an empty scale-fold plan.
 
 ### VideoLLaMA3
 

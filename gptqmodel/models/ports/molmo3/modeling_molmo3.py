@@ -64,11 +64,14 @@ class Molmo3TextModel(Molmo3ModelBase):
     config_class = Molmo3TextConfig
     _can_record_outputs = {"hidden_states": Qwen3DecoderLayer, "attentions": Qwen3Attention}
 
+    def embedding_vocab_size(self, config):
+        return config.vocab
+
     def __init__(self, config):
         super().__init__(config)
         if config.qk_norm_type != "qwen3":
             raise ValueError("The released Molmo3 decoder uses per-head Q/K normalization")
-        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(self.embedding_vocab_size(config), config.hidden_size)
         self.layers = nn.ModuleList(Qwen3DecoderLayer(config, i) for i in range(config.layers_hidden))
         self.rotary_emb = Qwen3RotaryEmbedding(config)
         self.norm = Qwen3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)

@@ -251,6 +251,7 @@ from .definitions.mistral_large4 import MistralLarge4QModel  # noqa: E402
 from .definitions.mixtral import MixtralQModel  # noqa: E402
 from .definitions.mllama import MLlamaQModel, MLlamaTextQModel  # noqa: E402
 from .definitions.mobilellm import MobileLLMQModel  # noqa: E402
+from .definitions.molmo2 import Molmo2QModel  # noqa: E402
 from .definitions.molmo3 import Molmo3QModel  # noqa: E402
 from .definitions.moss import MossQModel  # noqa: E402
 from .definitions.mpt import MptQModel  # noqa: E402
@@ -650,6 +651,7 @@ MODEL_MAP = {
     "jev": JevQModel,
     "lara_mini": LaraMiniQModel,
     "minicpm5_moe": MiniCPM5MoeQModel,
+    "molmo2": Molmo2QModel,
     "molmo3": Molmo3QModel,
     "omniasr": OmniASRQModel,
     "omniasr_ctc": OmniASRCTCQModel,
