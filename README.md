@@ -245,6 +245,8 @@ SignRound captures only a per-column input-energy vector and a CPU-resident cali
 
 QEP and LPCD reuse the first per-device residual product, stream output-row Cholesky solves into an owned weight clone, and chunk finiteness checks; QESC streams token-row calibration, teacher Top-K and projection verification while frozen teacher capture skips masked input copies; see [QEP, LPCD and QESC quantization scratch](docs/kernel-scratch-lifecycle.md#qep-lpcd-and-qesc-quantization-scratch).
 
+TSGO checks finiteness and integrality in bounded row chunks, reuses two group planes across the beta ladder, releases the damped Hessian before inversion, skips its discarded reconstruction plane, rebuilds the refinement reconstruction after residual-only sweeps, and bounds objective and loss scratch; see [TSGO quantization scratch](docs/kernel-scratch-lifecycle.md#tsgo-quantization-scratch).
+
 RCO reconstruction scoring accumulates FP64 error and reference energies in bounded row and Hessian-column chunks, shares the reference denominator across options, and reuses the stored reference candidate as the interpolation original weight; see [RCO reconstruction scoring and interpolation scratch](docs/kernel-scratch-lifecycle.md#rco-reconstruction-scoring-and-interpolation-scratch).
 
 QuantEase row-chunks its coordinate sweep and objective, reusing the output plane as the working weight and reordering owned columns in place; see [QuantEase solver and objective scratch](docs/kernel-scratch-lifecycle.md#quantease-solver-and-objective-scratch).
