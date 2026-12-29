@@ -1671,6 +1671,14 @@ def test_long_local_checkpoint_tail_skips_verified_prefix(monkeypatch):
     assert calls.count("layer.0") == 1
 
 
+def test_checkpoint_sort_handles_non_decimal_digit_names():
+    from gptqmodel_torch.runtime.conversion_utils import _ComponentCache, dot_natural_key
+
+    for cache in (None, {}, _ComponentCache(), _ComponentCache.fromkeys(range(4096))):
+        assert dot_natural_key("layers.².weight", cache=cache) == [(1, "layers"), (1, "²"), (1, "weight")]
+        assert dot_natural_key("٢.02.²10", cache=cache) == [(0, 2), (0, 2), (1, "²", 10)]
+
+
 def test_checkpoint_component_cache_parses_only_misses():
     from gptqmodel_torch.runtime.conversion_utils import _ComponentCache
 
@@ -1703,9 +1711,9 @@ def test_full_cache_classifies_text_component_once():
     class TrackedName(str):
         checks = 0
 
-        def isdigit(self):
+        def isdecimal(self):
             self.checks += 1
-            return super().isdigit()
+            return super().isdecimal()
 
     cache = _ComponentCache.fromkeys(range(4096))
     name = TrackedName("expert0042")

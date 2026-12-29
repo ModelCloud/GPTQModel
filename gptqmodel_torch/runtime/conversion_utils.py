@@ -50,20 +50,20 @@ def build_glob_alternation(globs: list) -> tuple[pcre.Pattern, dict[str, str], d
 
 def _parse_text_component(part):
     text = part.rstrip("0123456789")
-    if len(text) == len(part):
+    if text == part:
         return (1, text)
     return (1, text, int(part[len(text):]))
 
 
 def _parse_component(part):
-    return (0, int(part)) if part.isdigit() else _parse_text_component(part)
+    return (0, int(part)) if part.isdecimal() else _parse_text_component(part)
 
 
 class _ComponentCache(dict):
     """Parse only cache misses, bounding retained names per sort."""
 
     def __missing__(self, part):
-        parsed = (0, int(part)) if part.isdigit() else _parse_text_component(part)
+        parsed = (0, int(part)) if part.isdecimal() else _parse_text_component(part)
         if len(self) < 4096:
             self[part] = parsed
         return parsed
