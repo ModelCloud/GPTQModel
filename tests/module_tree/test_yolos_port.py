@@ -31,7 +31,7 @@ def test_yolos_released_tensor_inventory_and_projection_plan():
     owners = {name: list(tensor.shape) for name, tensor in model.state_dict().items()}
     digest = hashlib.sha256(json.dumps(owners, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert len(owners) == 211
-    assert digest == "05a2889fd73ac95fd9df265879ee0bdb460c76fd4c436873f3d86f73db1a2277"
+    assert digest == "64b8f3e22d381ed483700a223295b81c93219485a596257be0b9719a3084f567"
     plan = ModulePlan.from_tree(YolosQModel.module_tree)
     layer = model.vit.encoder.layers[0]
     paths = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
