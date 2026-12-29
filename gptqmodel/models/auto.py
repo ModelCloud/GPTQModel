@@ -431,6 +431,7 @@ from .definitions.glpn import GLPNQModel  # noqa: E402
 from .definitions.segformer import SegformerQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
 from .definitions.dpt import DPTQModel  # noqa: E402
+from .definitions.zoedepth import ZoeDepthQModel  # noqa: E402
 from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel  # noqa: E402
 from .definitions.dinov3_vit import DINOv3ViTQModel  # noqa: E402
 from .definitions.dinov3_convnext import DINOv3ConvNextQModel  # noqa: E402
@@ -605,6 +606,7 @@ MODEL_MAP = {
     "segformer": SegformerQModel,
     "depth_anything": DepthAnythingQModel,
     "dpt": DPTQModel,
+    "zoedepth": ZoeDepthQModel,
     "dinov2": Dinov2QModel,
     "dinov2_with_registers": Dinov2WithRegistersQModel,
     "dinov3_vit": DINOv3ViTQModel,
