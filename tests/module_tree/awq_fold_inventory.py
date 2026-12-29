@@ -123,6 +123,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "convnextv2": {"default": _released("convnextv2/config.json")},
     "hiera": {"default": _released("hiera/config.json")},
     "vitmatte": {"default": _released("vitmatte/config.json")},
+    "vitpose": {"default": _released("vitpose/config.json")},
     "mobilevit": {"default": _released("mobilevit/config.json")},
     "levit": {"default": _released("levit/config.json")},
     "cvt": {"default": _released("cvt/config.json")},

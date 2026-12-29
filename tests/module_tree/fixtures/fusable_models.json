@@ -168,6 +168,10 @@
       "definition": "VitMatteQModel",
       "reason": "VitMatte uses relative position biases and native fused QKV. Fusion remains unqualified."
     },
+    "vitpose": {
+      "definition": "VitPoseQModel",
+      "reason": "VitPose uses ViT blocks and a separate heatmap head. Fusion remains unqualified."
+    },
     "mobilevit": {
       "definition": "MobileViTQModel",
       "reason": "MobileViT patch attention has no qualified fusion profile."
