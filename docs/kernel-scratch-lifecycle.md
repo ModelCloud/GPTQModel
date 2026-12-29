@@ -1491,6 +1491,68 @@ activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
 [Tests](../tests/kernels/test_tritonv2_dense_peak_memory.py) and
 [AWQ tests](../tests/kernels/test_awq_triton_bias_inplace_memory.py).
 
+## Portable AWQ GEMV and GEMV_FAST decode scratch
+
+The portable readers decode packed weights on every call. The old GEMV reader
+materialized a full dense FP32 `[out, in]` weight (and full INT32 code and
+zero planes) before its matmul; the old GEMV_FAST helper materialized full
+INT32 nibble, code, and scatter-index planes before writing the FP32 weight.
+The packed buffers remain the only resident state.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-weight decode"]
+        Q0["packed qweight / qzeros"] --> C0["full INT32 codes and zeros"]
+        C0 --> W0["full FP32 weight"]
+        W0 --> M0["torch.matmul FP32 product"]
+        M0 --> B0["out-of-place bias add"]
+        B0 --> R0["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded decode and in-place epilogue"]
+        Q1["packed qweight / qzeros"] --> T1["row tile: codes, zeros, scale"]
+        T1 --> W1["FP32 tile weight"]
+        W1 --> M1["torch.matmul FP32 tile product"]
+        M1 --> B1{"FP64 bias?"}
+        B1 -- "no" --> I1["product.add_(bias)"]
+        B1 -- "yes" --> P1["out-of-place FP64 promotion"]
+        I1 --> R1["copy_ into activation-dtype output"]
+        P1 --> R1
+        R1 --> L1{"more rows?"}
+        L1 -- "yes" --> T1
+    end
+```
+
+The portable `AwqGEMVTorchLinear` reader tiles output rows to
+`_AWQ_GEMV_TILE_BYTES` (4 MiB per plane); `_dequantize_weight_rows` decodes
+only those rows and `forward` accumulates each FP32 product tile into the
+activation-dtype output. The compatibility `_dequantize_weight()` helper still
+returns a full dense tensor when called directly, but `forward` no longer calls
+it. `AwqGEMVFastTorchLinear` still materializes a full FP32 weight per call, but
+`_dequantize_awq_gemv_fast` now decodes one four-row lane at a time into that
+weight instead of building full nibble, code, and scatter planes; uneven group
+tails apply their gathered affine tables in bounded chunks
+(`_AWQ_AFFINE_TILE_BYTES`, 8 MiB). Both paths add biases in place except when
+an FP64 bias must widen the FP32 product.
+
+Measured on an idle RTX 4090 (`torch 2.15.0+cu132`, Triton 3.9.0) with
+`torch.cuda.max_memory_allocated` deltas on GPU and a CPU tensor-storage
+profile, excluding persistent packed weights:
+
+| Case | Before | After | Median latency before | Median latency after |
+| --- | ---: | ---: | ---: | ---: |
+| GEMV_FAST dequant 4096x4096 | 402.14 MiB | 144.00 MiB | 1.795 ms | 0.801 ms |
+| GEMV_FAST forward 4096x4096, M=1 | 402.14 MiB | 144.00 MiB | 1.811 ms | 0.785 ms |
+| Portable GEMV CPU forward 4096x4096, M=4 | 352.03 MiB | 18.13 MiB | 241.817 ms | 186.577 ms |
+
+The decoded weights and forward outputs are bitwise equal to the pre-change
+formulas and independent packed-layout oracles; see
+[tests](../tests/kernels/test_awq_gemv_memory_scratch.py) and the
+[measurement script](../scripts/bench_awq_gemv_memory.py).
+
 ## BitBLAS repack and forward staging
 
 BitBLAS consumes its own packed layout, so GPTQ and AWQ checkpoints are
