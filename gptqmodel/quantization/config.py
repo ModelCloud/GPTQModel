@@ -3349,6 +3349,70 @@ def _normalize_moequant(
 
 
 @dataclass
+class FeedConfig:
+    """Router-derived calibration augmentation for MoE GPTQ.
+
+    ``tau`` is the real-token threshold: an expert is augmented only when
+    fewer than ``tau`` real calibration rows reached it.  ``None`` means
+    ``tau = infinity`` and augments every expert.  ``chunk_rows`` bounds the
+    number of synthetic rows generated in one block.  ``reject_target_miss``
+    selects the strict Eq. 13 retention rule instead of routing each candidate
+    to every expert selected by the model's router (Algorithm 1 / Eq. 16).
+    """
+
+    tau: Optional[int]
+    chunk_rows: int = 2048
+    reject_target_miss: bool = False
+
+    def __post_init__(self):
+        if self.tau is not None:
+            if (
+                isinstance(self.tau, bool)
+                or not isinstance(self.tau, int)
+                or self.tau < 0
+            ):
+                raise ValueError(
+                    "FeedConfig: `tau` must be None or a non-negative integer."
+                )
+        if (
+            isinstance(self.chunk_rows, bool)
+            or not isinstance(self.chunk_rows, int)
+            or self.chunk_rows < 1
+        ):
+            raise ValueError(
+                "FeedConfig: `chunk_rows` must be an integer >= 1."
+            )
+        if not isinstance(self.reject_target_miss, bool):
+            raise TypeError(
+                "FeedConfig: `reject_target_miss` must be a bool."
+            )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "tau": self.tau,
+            "chunk_rows": self.chunk_rows,
+            "reject_target_miss": self.reject_target_miss,
+        }
+
+
+def _normalize_feed(
+    value: Optional[Union[FeedConfig, Dict[str, Any]]],
+) -> Optional[FeedConfig]:
+    """Normalize ``feed`` from a FeedConfig, dictionary, or ``None``."""
+
+    if value is None:
+        return None
+    if isinstance(value, FeedConfig):
+        value.__post_init__()
+        return value
+    if isinstance(value, dict):
+        return FeedConfig(**value)
+    raise TypeError(
+        "QuantizeConfig: `feed` must be a FeedConfig, dictionary, or None."
+    )
+
+
+@dataclass
 class JointQConfig:
     r"""Configuration of the JointQ scale-and-integer refinement.
 
@@ -6539,6 +6603,11 @@ def _validate_dynamic_layer_keys(owner, layer_name: str, layer_dict: Mapping) ->
             f"{owner.__class__.__name__}: `dynamic['{layer_name}'].moequant` is not a "
             "per-module option; set the run-level `moequant` config."
         )
+    if "feed" in layer_dict:
+        raise ValueError(
+            f"{owner.__class__.__name__}: `dynamic['{layer_name}'].feed` is not a "
+            "per-module option; set the run-level `feed` config."
+        )
     if unknown:
         details = []
         for key in unknown:
@@ -7327,6 +7396,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     "qronos",
     "drq",
     "moequant",
+    "feed",
     "weight_only",
     "preprocessors",
     "gc_mode",
@@ -7405,6 +7475,11 @@ def _validate_quantize_config_factory_kwargs(target_cls, payload: Dict[str, Any]
 
     # Include init=False fields: the concrete class owns and normalises them,
     # so passing one back from `to_dict` is not a foreign-method setting.
+    if payload.get("feed") is not None and not issubclass(target_cls, GPTQConfig):
+        raise ValueError(
+            "QuantizeConfig: `feed` is only supported for GPTQ; "
+            f"`{target_cls.__name__}` cannot use it."
+        )
     target_field_names = {field.name for field in fields(target_cls)}
     ignored = sorted(
         key
@@ -9863,6 +9938,11 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         return getattr(self, "moequant", None) is not None
 
+    def is_quantized_by_feed(self) -> bool:
+        """Whether this config carries FEED calibration provenance."""
+
+        return getattr(self, "feed", None) is not None
+
     def extract_adapter_rank_patterns(
         self,
         module_ranks: Optional[Mapping[str, int]] = None,
@@ -10535,6 +10615,7 @@ class GPTQConfig(PreProcessorConfig):
     qronos: Optional[QronosConfig] = field(default=None)
     drq: Optional[DRQConfig] = field(default=None)
     moequant: Optional[MoEQuantConfig] = field(default=None)
+    feed: Optional[FeedConfig] = field(default=None)
     gsq: Optional[GSQConfig] = field(default=None)
     gsq_training: Optional[GSQTrainingConfig] = field(default=None)
     mock_quantization: bool = field(
@@ -10589,6 +10670,7 @@ class GPTQConfig(PreProcessorConfig):
         self.qronos = _normalize_qronos(self.qronos)
         self.drq = _normalize_drq(self.drq)
         self.moequant = _normalize_moequant(self.moequant)
+        self.feed = _normalize_feed(self.feed)
         self.gsq = normalize_gsq_config(self.gsq)
         if isinstance(self.gsq_training, dict):
             self.gsq_training = GSQTrainingConfig(**self.gsq_training)
@@ -10600,6 +10682,7 @@ class GPTQConfig(PreProcessorConfig):
         self.validate_qronos()
         self.validate_drq()
         self._validate_moequant()
+        self.validate_feed()
         self.validate_rescomp()
         self.validate_propagation()
 
@@ -10871,6 +10954,70 @@ class GPTQConfig(PreProcessorConfig):
                 "disable `agq` or remove `ExpertsRoutingBypass`."
             )
 
+    def validate_feed(self) -> None:
+        """Reject combinations whose calibration semantics conflict with FEED."""
+
+        if self.feed is None:
+            return
+        if self.method != METHOD.GPTQ:
+            raise ValueError(
+                f"{self.__class__.__name__}: `feed` is only supported for GPTQ; "
+                f"method `{self.method.value}` cannot use it."
+            )
+        if self.desc_act:
+            raise ValueError(
+                "GPTQConfig: `feed` requires `desc_act=False`; FEED does not "
+                "support activation-order column permutation."
+            )
+        for name, value in (
+            ("gptaq", self.gptaq),
+            ("foem", self.foem),
+            ("rescomp", self.rescomp),
+            ("g2ptq", self.g2ptq),
+            ("jointq", self.jointq),
+            ("magr", self.magr),
+            ("qronos", self.qronos),
+            ("drq", self.drq),
+            ("qep", self.qep),
+            ("lpcd", self.lpcd),
+        ):
+            if value is not None:
+                raise ValueError(
+                    f"GPTQConfig: `feed` cannot be combined with `{name}`."
+                )
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError("GPTQConfig: `feed` cannot be combined with GSQ.")
+        if self.mock_quantization:
+            raise ValueError(
+                "GPTQConfig: `feed` cannot be combined with `mock_quantization`."
+            )
+        if self.activation is not None:
+            raise ValueError(
+                "GPTQConfig: `feed` is not supported with the W4A activation stream."
+            )
+        if self.preprocessors or self.smoother is not None:
+            raise ValueError(
+                "GPTQConfig: `feed` cannot be combined with preprocessors or a smoother."
+            )
+        if self.moequant is not None and self.moequant.agq:
+            raise ValueError(
+                "GPTQConfig: `feed` cannot be combined with `moequant.agq`; "
+                "AGQ row weights conflict with FEED's unweighted calibration rows."
+            )
+        if self.moe is not None:
+            if self.moe.routing_bypass():
+                raise ValueError(
+                    "GPTQConfig: `feed` requires native MoE routing; "
+                    "remove `ExpertsRoutingBypass`."
+                )
+            if isinstance(self.moe.routing, ExpertsRoutingOverride):
+                raise ValueError(
+                    "GPTQConfig: `feed` requires native MoE routing; "
+                    "remove `ExpertsRoutingOverride`."
+                )
+
     def validate_gsq(self) -> None:
         if self.method == METHOD.QQQ:
             if self.gsq_training is not None and self.gsq_training.enabled:
@@ -11006,6 +11153,9 @@ class GPTQConfig(PreProcessorConfig):
             meta_payload["drq"] = self.drq.meta_payload()
         meta_payload["moequant"] = (
             self.moequant.to_dict() if self.moequant is not None else None
+        )
+        meta_payload["feed"] = (
+            self.feed.to_dict() if self.feed is not None else None
         )
 
         meta_payload["mse"] = self.mse.meta_value()

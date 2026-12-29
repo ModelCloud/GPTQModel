@@ -3710,6 +3710,12 @@ class BaseQModel(nn.Module):
         if self.quantize_config is None or not isinstance(self.quantize_config, BaseQuantizeConfig):
             raise AttributeError("`quantize_config` must be not None")
 
+        if getattr(self.quantize_config, "feed", None) is not None:
+            from ..quantization.feed import validate_feed_model_type
+
+            self.quantize_config.validate_feed()
+            validate_feed_model_type(getattr(self.model.config, "model_type", None))
+
         # A typed choice on the dense-model load survives into quantize(),
         # while an explicit quantize backend may replace that choice.
         retained_backend = inherited_quantize_backend(self.quantize_config, backend)

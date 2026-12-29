@@ -1433,6 +1433,13 @@ def _run_single_subset_pass(
             subset_total=subset_total,
             logger=logger,
         )
+        if not capture_restored:
+            processor.complete_feed_capture(
+                layer_module=module,
+                subset=subset,
+                layer_index=layer_index,
+                model=looper.gptq_model,
+            )
 
     if execute_forward and not capture_restored:
         processor.commit_subset_capture_frontier(
