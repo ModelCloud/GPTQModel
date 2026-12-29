@@ -106,6 +106,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "switch_transformers": {"default": _released("switch_transformers/config.json")},
     "vibevoice_asr": {"default": _released("vibevoice_asr/config.json")},
     "audioflamingo3": {"default": _released("audioflamingo3/config.json")},
+    "musicflamingo": {"default": _released("musicflamingo/config.json")},
     "granite4_vision": {"default": _released("granite4_vision/config.json")},
     "grounding-dino": {"default": _released("grounding_dino/config.json")},
     "kyutai_speech_to_text": {"default": _released("kyutai_speech_to_text/config.json")},

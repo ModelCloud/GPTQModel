@@ -399,6 +399,7 @@
     "voxtral": "VoxtralGPTQ",
     "vibevoice_asr": "VibeVoiceAsrQModel",
     "audioflamingo3": "AudioFlamingo3QModel",
+    "musicflamingo": "MusicFlamingoQModel",
     "voxtral_realtime": "VoxtralRealtimeQModel",
     "xing4_0": "Xing4_0QModel",
     "xverse": "XverseQModel",
@@ -4152,6 +4153,17 @@
       ]
     },
     "AudioFlamingo3QModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "MusicFlamingoQModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],

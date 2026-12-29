@@ -95,13 +95,14 @@ class RotaryEmbedding(nn.Module):
 
     @torch.no_grad()
     @dynamic_rope_update
-    def forward(self, x, position_ids):
+    def forward(self, x, position_ids, *, phase_scale=None):
         return rotary_cos_sin(
             position_ids,
             self.active_inv_freq(),
             self.output_dtype or x.dtype,
             self.attention_scaling,
             interleaved=self.layout == INTERLEAVED,
+            phase_scale=phase_scale,
         )
 
 

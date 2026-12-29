@@ -132,6 +132,7 @@ _DECODERS = {
 CONFIG = vendored.CONFIG | _entries({
     "kyutai_speech_to_text": "kyutai_speech_to_text.configuration.KyutaiSpeechToTextConfig",
     "audioflamingo3": "audioflamingo3.configuration.AudioFlamingo3Config",
+    "musicflamingo": "musicflamingo.configuration.MusicFlamingoConfig",
     "audioflamingo3_encoder": "audioflamingo3.configuration.AudioFlamingo3EncoderConfig",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig",
     "nemotron_asr_streaming_encoder": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingEncoderConfig",
@@ -276,6 +277,7 @@ CONFIG = vendored.CONFIG | _entries({
 })
 MODEL = vendored.MODEL | _entries({
     "audioflamingo3": "audioflamingo3.modeling.AudioFlamingo3Model",
+    "musicflamingo": "musicflamingo.modeling.MusicFlamingoModel",
     "audioflamingo3_encoder": "audioflamingo3.modeling.AudioFlamingo3Encoder",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.modeling.NemotronAsrStreamingForRNNT",
     "nemotron_asr_streaming_encoder": "native.nemotron_asr_streaming.modeling.NemotronAsrStreamingEncoder",
@@ -432,6 +434,7 @@ IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({
     "kyutai_speech_to_text": "kyutai_speech_to_text.modeling.KyutaiSpeechToTextForConditionalGeneration",
     "audioflamingo3": "audioflamingo3.modeling.AudioFlamingo3ForConditionalGeneration",
+    "musicflamingo": "musicflamingo.modeling.MusicFlamingoForConditionalGeneration",
     "canary": "canary.modeling.CanaryForConditionalGeneration",
     "omniasr": "omniasr.OmniASRForConditionalGeneration",
     "vibevoice_asr": "vibevoice_asr.modeling.VibeVoiceAsrForConditionalGeneration",
@@ -481,6 +484,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "d_fine": "d_fine.processing.DFineProcessor",
     "kyutai_speech_to_text": "kyutai_speech_to_text.processing.KyutaiSpeechToTextProcessor",
     "audioflamingo3": "audioflamingo3.processing.AudioFlamingo3Processor",
+    "musicflamingo": "musicflamingo.processing.MusicFlamingoProcessor",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
     "minicpmv4_7": "minicpmv4_7.processing.MiniCPMV4_7Processor",
@@ -571,6 +575,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "qianfan_ocr", "trocr_vision", "udop", "video_llava", "video_llama_3",
     "vibevoice_asr",
     "audioflamingo3",
+    "musicflamingo",
     "voxtral_realtime",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
@@ -645,6 +650,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
 }) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"], "qianfan_ocr": vendored.IMAGE_PROCESSOR["got_ocr2"]}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "audioflamingo3": "native.whisper.feature_extraction_whisper.WhisperFeatureExtractor",
+    "musicflamingo": "native.whisper.feature_extraction_whisper.WhisperFeatureExtractor",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingFeatureExtractor",
     "canary": "native.parakeet.feature_extraction_parakeet.ParakeetFeatureExtractor",
     "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",

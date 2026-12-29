@@ -1,0 +1,5 @@
+Music Flamingo is independently implemented from the pinned NVIDIA release
+configuration, checkpoint layout, and behavior of the Transformers 5.26 API.
+The NVIDIA checkpoint is subject to its own license.
+https://huggingface.co/nvidia/music-flamingo-2601-hf/tree/6b5be086d52f65a1e204cb0faf70bf54e2741ecd
+Reference paths: transformers/models/musicflamingo/{configuration,modeling,processing}_musicflamingo.py.

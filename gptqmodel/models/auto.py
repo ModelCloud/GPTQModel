@@ -344,6 +344,7 @@ from .definitions.vits import VitsQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
 from .definitions.vibevoice_asr import VibeVoiceAsrQModel  # noqa: E402
 from .definitions.audioflamingo3 import AudioFlamingo3QModel  # noqa: E402
+from .definitions.musicflamingo import MusicFlamingoQModel  # noqa: E402
 from .definitions.voxtral_realtime import VoxtralRealtimeQModel  # noqa: E402
 from .definitions.xing4_0 import Xing4_0QModel  # noqa: E402
 from .definitions.xverse import XverseQModel  # noqa: E402
@@ -933,6 +934,7 @@ MODEL_MAP = {
     "voxtral": VoxtralGPTQ,
     "vibevoice_asr": VibeVoiceAsrQModel,
     "audioflamingo3": AudioFlamingo3QModel,
+    "musicflamingo": MusicFlamingoQModel,
     "voxtral_realtime": VoxtralRealtimeQModel,
     "jet_nemotron": JetNemotronQModel,
 }

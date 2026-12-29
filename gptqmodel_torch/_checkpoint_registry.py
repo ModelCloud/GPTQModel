@@ -958,6 +958,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.audioflamingo3.configuration.AudioFlamingo3Config": [
         "audioflamingo3"
     ],
+    "gptqmodel.models.ports.musicflamingo.configuration.MusicFlamingoConfig": [
+        "musicflamingo"
+    ],
     "gptqmodel.models.ports.voxtral_realtime.configuration.VoxtralRealtimeConfig": [
         "voxtral_realtime"
     ],

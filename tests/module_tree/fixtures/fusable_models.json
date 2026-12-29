@@ -5878,6 +5878,10 @@
       "definition": "MossTranscribeDiarizeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "musicflamingo": {
+      "definition": "MusicFlamingoQModel",
+      "reason": "Whisper-conditioned Qwen2 text decoder with audio rotary time embeddings. Fusion has not been qualified."
+    },
     "musicgen": {
       "definition": "MusicgenCompositeQModel",
       "reason": "Composite multi-codebook audio generator. Fused projection execution has not been qualified."
