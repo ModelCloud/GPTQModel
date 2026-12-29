@@ -935,15 +935,18 @@ def test_ordered_converter_preserves_entries_with_colliding_renames():
     ]
 
 
-@pytest.mark.parametrize("remove", [False, True], ids=["add", "remove"])
-def test_ordered_converter_skips_sort_for_uniform_prefix(monkeypatch, remove):
+@pytest.mark.parametrize("old,new", [
+    ("", "model.layers.2."),
+    ("model.layers.2.", ""),
+    ("model.", "decoder.core."),
+    ("model.", "other."),
+])
+def test_ordered_converter_skips_sort_for_uniform_prefix(monkeypatch, old, new):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
-
-    prefix = "model.layers.2."
 
     class Prefix:
         def rename_source_key(self, key):
-            return (key.removeprefix(prefix) if remove else prefix + key), None
+            return new + key.removeprefix(old), None
 
     class Converter:
         def rename_source_key(self, key):
@@ -958,8 +961,7 @@ def test_ordered_converter_skips_sort_for_uniform_prefix(monkeypatch, remove):
 
     monkeypatch.setattr(engine, "dot_natural_key", track)
     state = {"expert.10": 10, "expert.2": 2, "expert.3": 3}
-    if remove:
-        state = {prefix + key: value for key, value in state.items()}
+    state = {old + key: value for key, value in state.items()}
     entries = engine._checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
     assert [row[-1] for row in entries] == [2, 3, 10]
     assert len(calls) == len(state)
@@ -985,3 +987,12 @@ def test_ordered_converter_sorts_different_prefixes(remove):
     entries = _checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
     expected = [2, 3, 10] if remove else [3, 10, 2]
     assert [row[-1] for row in entries] == expected
+
+
+def test_common_prefix_replacement_rejects_changed_expert_rows():
+    from gptqmodel_torch.runtime.checkpoint_engine import _changes_common_prefix
+
+    assert not _changes_common_prefix({
+        "model.expert.2.weight": "decoder.expert.2.weight",
+        "model.expert.10.weight": "decoder.expert.1.weight",
+    })
