@@ -453,7 +453,10 @@ class InterpolatedLlamaLayers:
             self.layer_weights[name] = options
             reference = options[reference_index]
             self._originals[name] = reference
-            module.weight = nn.Parameter(reference.clone(), requires_grad=False)
+            # Reuse the stored reference candidate instead of cloning a second
+            # full-size copy for the parametrized original weight. The mix reads
+            # the same values and cleanup restores this parameter in place.
+            module.weight = nn.Parameter(reference, requires_grad=False)
             nn.utils.parametrize.register_parametrization(
                 module, 'weight', _WeightInterpolation(self, name))
         self.model.requires_grad_(False)

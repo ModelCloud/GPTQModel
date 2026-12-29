@@ -469,6 +469,122 @@ def module_weights(
     return torch.tensor(weights, dtype=torch.float64), tuple(kept)
 
 
+#: FP64 elements allowed in one reconstruction scratch chunk.  A chunk plane is
+#: 32 MiB, while a whole 4096x11008 projection as FP64 is hundreds of MiB.
+_RECONSTRUCTION_CHUNK_ELEMENTS = 4 * 1024 * 1024
+
+
+def _reconstruction_chunks(length: int, width: int):
+    """Slices of at most ``_RECONSTRUCTION_CHUNK_ELEMENTS`` elements per chunk."""
+    step = max(1, _RECONSTRUCTION_CHUNK_ELEMENTS // max(1, width))
+    for start in range(0, length, step):
+        yield slice(start, min(start + step, length))
+
+
+def _validate_reconstruction_inputs(reference, dequantized, shape_checked, hessian):
+    if reference.ndim != 2:
+        raise RCOFormatError("RCO reference and reconstruction must have identical matrix shapes")
+    if not shape_checked and reference.shape != dequantized.shape:
+        raise RCOFormatError("RCO reference and reconstruction must have identical matrix shapes")
+    if hessian is not None:
+        expected = (reference.shape[1], reference.shape[1])
+        if tuple(hessian.shape) != expected:
+            raise RCOFormatError(
+                "Hessian must be the input second moment "
+                f"[{expected[0]}, {expected[1]}], got {tuple(hessian.shape)}"
+            )
+
+
+def _wide_rows(tensor, rows, device):
+    """Contiguous FP64 row chunk on ``device`` without widening the source."""
+    chunk = tensor[rows]
+    if not chunk.is_contiguous():
+        chunk = chunk.contiguous()
+    if chunk.device != device:
+        chunk = chunk.to(device=device)
+    if chunk.dtype != torch.float64:
+        chunk = chunk.to(dtype=torch.float64)
+    return chunk
+
+
+def _wide_hessian_columns(hessian, columns, device):
+    """Contiguous FP64 Hessian column chunk on ``device``."""
+    chunk = hessian[:, columns].contiguous()
+    if chunk.device != device:
+        chunk = chunk.to(device=device)
+    if chunk.dtype != torch.float64:
+        chunk = chunk.to(dtype=torch.float64)
+    return chunk
+
+
+def _reference_energy(reference, hessian):
+    """``trace(W H W^T)`` (or ``sum(W^2)``) over bounded row/column chunks."""
+    rows, columns = reference.shape
+    device = reference.device
+    energy = torch.zeros((), dtype=torch.float64, device=device)
+    for row_slice in _reconstruction_chunks(rows, columns):
+        reference_chunk = _wide_rows(reference, row_slice, device)
+        if hessian is None:
+            energy = energy + reference_chunk.pow(2).sum()
+        else:
+            for column_slice in _reconstruction_chunks(columns, columns):
+                hessian_chunk = _wide_hessian_columns(hessian, column_slice, device)
+                projected = reference_chunk @ hessian_chunk
+                energy = energy + (projected * reference_chunk[:, column_slice]).sum()
+                del hessian_chunk, projected
+        del reference_chunk
+    return energy
+
+
+def _error_energy(reference, dequantized, hessian):
+    """``trace(E H E^T)`` (or ``sum(E^2)``) for ``E = dequantized - reference``."""
+    rows, columns = reference.shape
+    device = reference.device
+    energy = torch.zeros((), dtype=torch.float64, device=device)
+    for row_slice in _reconstruction_chunks(rows, columns):
+        reference_chunk = _wide_rows(reference, row_slice, device)
+        error_chunk = _wide_rows(dequantized, row_slice, device) - reference_chunk
+        del reference_chunk
+        if hessian is None:
+            energy = energy + error_chunk.pow(2).sum()
+        else:
+            for column_slice in _reconstruction_chunks(columns, columns):
+                hessian_chunk = _wide_hessian_columns(hessian, column_slice, device)
+                projected = error_chunk @ hessian_chunk
+                energy = energy + (projected * error_chunk[:, column_slice]).sum()
+                del hessian_chunk, projected
+        del error_chunk
+    return energy
+
+
+def _reconstruction_energies(reference, dequantized, hessian):
+    """Return ``(error_energy, reference_energy)`` in one bounded pass."""
+    rows, columns = reference.shape
+    device = reference.device
+    error_energy = torch.zeros((), dtype=torch.float64, device=device)
+    reference_energy = torch.zeros((), dtype=torch.float64, device=device)
+    for row_slice in _reconstruction_chunks(rows, columns):
+        reference_chunk = _wide_rows(reference, row_slice, device)
+        error_chunk = _wide_rows(dequantized, row_slice, device) - reference_chunk
+        if hessian is None:
+            error_energy = error_energy + error_chunk.pow(2).sum()
+            reference_energy = reference_energy + reference_chunk.pow(2).sum()
+        else:
+            for column_slice in _reconstruction_chunks(columns, columns):
+                hessian_chunk = _wide_hessian_columns(hessian, column_slice, device)
+                error_projected = error_chunk @ hessian_chunk
+                reference_projected = reference_chunk @ hessian_chunk
+                error_energy = error_energy + (
+                    error_projected * error_chunk[:, column_slice]
+                ).sum()
+                reference_energy = reference_energy + (
+                    reference_projected * reference_chunk[:, column_slice]
+                ).sum()
+                del hessian_chunk, error_projected, reference_projected
+        del reference_chunk, error_chunk
+    return error_energy, reference_energy
+
+
 def relative_reconstruction_error(
     reference: torch.Tensor,
     dequantized: torch.Tensor,
@@ -479,26 +595,15 @@ def relative_reconstruction_error(
     ``trace(err H err^T) / trace(W H W^T)`` is the same functional that
     ``quantize_exl3`` reports, so EXL3, GGUF and AWQ scores are comparable.
     Without a Hessian the plain Frobenius ratio is used, which is the
-    ``H = I`` special case.
+    ``H = I`` special case.  Both energies accumulate in FP64 over bounded row
+    and Hessian-column chunks, so a full FP64 weight and Hessian never coexist.
     """
-    if reference.ndim != 2 or reference.shape != dequantized.shape:
-        raise RCOFormatError("RCO reference and reconstruction must have identical matrix shapes")
-    reference = reference.detach().to(torch.float64)
-    error = dequantized.detach().to(device=reference.device, dtype=torch.float64) - reference
-    if hessian is None:
-        numerator = error.pow(2).sum()
-        denominator = reference.pow(2).sum()
-    else:
-        h = hessian.detach().to(device=reference.device, dtype=torch.float64)
-        if h.shape != (reference.shape[1], reference.shape[1]):
-            raise RCOFormatError(
-                "Hessian must be the input second moment "
-                f"[{reference.shape[1]}, {reference.shape[1]}], got {tuple(h.shape)}"
-            )
-        err_h = error @ h
-        ref_h = reference @ h
-        numerator = (err_h * error).sum()
-        denominator = (ref_h * reference).sum()
+    reference = reference.detach()
+    dequantized = dequantized.detach()
+    if hessian is not None:
+        hessian = hessian.detach()
+    _validate_reconstruction_inputs(reference, dequantized, False, hessian)
+    numerator, denominator = _reconstruction_energies(reference, dequantized, hessian)
     # Never floor a positive reference energy: it would report total signal
     # loss on a small reference as a near-zero error (#5635).
     value = relative_error_from_energies(
@@ -520,10 +625,23 @@ def reconstruction_scores(
 
     RCO maximises the score, so a lower reconstruction error is a higher score.
     """
+    reference = reference.detach()
+    if hessian is not None:
+        hessian = hessian.detach()
+    _validate_reconstruction_inputs(reference, reference, True, hessian)
+    denominator = float(_reference_energy(reference, hessian).item())
     scores = []
     for option in options:
-        dequantized = quantize(option)
-        scores.append(-relative_reconstruction_error(reference, dequantized, hessian))
+        dequantized = quantize(option).detach()
+        if reference.shape != dequantized.shape:
+            raise RCOFormatError(
+                "RCO reference and reconstruction must have identical matrix shapes"
+            )
+        numerator = float(_error_energy(reference, dequantized, hessian).item())
+        value = relative_error_from_energies(numerator, denominator)
+        if not math.isfinite(value) or value < 0:
+            raise RCOFormatError(f"RCO reconstruction error is not finite: {value!r}")
+        scores.append(-value)
     return torch.tensor(scores, dtype=torch.float32)
 
 

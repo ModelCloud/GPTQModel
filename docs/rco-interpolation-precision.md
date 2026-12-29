@@ -105,3 +105,8 @@ the reference `W_ref + sum p_k * delta_k` path with this one:
 | Latency, 1 token (ms) | 2.075 | 1.344 |
 | Latency, 8 tokens (ms) | 2.132 | 1.302 |
 | Latency, 32 tokens (ms) | 2.195 | 1.127 |
+
+The parametrized original weight shares the stored reference candidate's
+storage instead of retaining a second full-size clone.  The before/after
+memory lifecycle and measured resident savings are in
+[RCO reconstruction scoring and interpolation scratch](kernel-scratch-lifecycle.md#rco-reconstruction-scoring-and-interpolation-scratch).

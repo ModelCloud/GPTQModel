@@ -5854,6 +5854,132 @@ Contracts:
   snapshot; final `quantized_weight` and INT32 `codes` are filled chunk-wise
   without materializing a full float-code plane.
 
+## RCO reconstruction scoring and interpolation scratch
+
+`relative_reconstruction_error` and `reconstruction_scores` in
+[`gptqmodel/quantization/rco_formats.py`](../gptqmodel/quantization/rco_formats.py)
+score AWQ, EXL3 and GGUF width options against the original matrix and an
+optional input Hessian. The pre-change path widened the whole reference,
+reconstruction, error and Hessian to FP64 and held both `err @ H` and `ref @ H`
+planes at once; `reconstruction_scores` repeated the reference cast and the
+`ref @ H` denominator for every option. Each FP64 plane is eight bytes per
+element, so a 4096x11008 projection kept several 360 MiB planes beside a
+970 MiB FP64 Hessian.
+
+`_reconstruction_chunks` now bounds both row chunks and Hessian-column chunks
+to 4M FP64 elements (32 MiB per plane). `_reconstruction_energies` accumulates
+the error and reference energies in one pass for a single score;
+`reconstruction_scores` computes the reference denominator once and then
+accumulates each option's numerator through `_error_energy`. The FP64 reduction
+order changes at chunk boundaries, so results are validated against an
+independent FP64 oracle rather than claimed bitwise identical.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full FP64 planes per option"]
+        R0["reference + dequantized"] --> W0["reference.to float64<br/>full plane"]
+        R0 --> E0["error = dequantized.to float64 - reference<br/>full planes"]
+        H0["hessian"] --> HF0["hessian.to float64<br/>full plane"]
+        W0 --> P0["err @ H and ref @ H<br/>full-size products"]
+        E0 --> P0
+        HF0 --> P0
+        P0 --> S0["option loop repeats reference cast and ref @ H"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    S0 -. "several full FP64 planes live at once" .-> X0["peak grows with layer size"]
+    class X0 failure
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded FP64 chunks"]
+        R1["reference + dequantized"] --> RC1["row chunks of at most 4M elements"]
+        H1["hessian"] --> HC1["column chunks of at most 4M elements"]
+        RC1 --> REF1["_reference_energy<br/>one denominator per module"]
+        HC1 --> REF1
+        RC1 --> ERR1["_error_energy per option<br/>error_chunk = dequantized_chunk - reference_chunk"]
+        HC1 --> ERR1
+        REF1 --> SC1["reconstruction_scores"]
+        ERR1 --> SC1
+        RC1 --> BOTH1["_reconstruction_energies<br/>single score: numerator + denominator"]
+        HC1 --> BOTH1
+    end
+```
+
+The RCO search also installs the reference candidate as the parametrization's
+original weight. `InterpolatedLlamaLayers.setup` previously cloned that
+candidate, retaining one extra full module-dtype plane per projection while the
+search ran. It now wraps the stored reference candidate directly; cleanup still
+restores the parameter in place and device/dtype moves still re-home the
+candidates.
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: duplicate reference plane"]
+        C0["stored candidates<br/>reference last"] --> CL0["reference.clone<br/>full module-dtype copy"]
+        CL0 --> P0["parametrized original weight"]
+        C0 --> W0["_WeightMix candidates"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: shared reference storage"]
+        C1["stored candidates<br/>reference last"] --> P1["parametrized original weight<br/>same storage as reference candidate"]
+        C1 --> W1["_WeightMix candidates"]
+        P1 --> M1["_WeightMix.forward<br/>module-dtype convex mix"]
+        W1 --> M1
+    end
+```
+
+### Measurement and contract
+
+Peak is the `torch.cuda.max_memory_allocated()` delta or the process `VmHWM`
+delta above the created reference, reconstruction and Hessian inputs; latency
+is the median of the listed repeats after warmup. Runs used torch
+2.15.0+cu132, four Torch CPU threads on a shared 640-vCPU AMD host (load
+38-88), and CUDA device 2, an NVIDIA RTX 5090 shared with other agents (0%
+utilization, 1-1937 MiB used by others during runs). Inputs are 4096x4096
+BF16 reference and reconstruction with an FP32 identity Hessian, seed 0;
+`reconstruction_scores` scores three options.
+
+| Case | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| CPU single score | 772.5 MiB | 106.7 MiB | 1961.4 ms | 1821.5 ms |
+| CPU three options | 809.6 MiB | 157.0 MiB | 4955.9 ms | 4679.1 ms |
+| CUDA single score | 768.0 MiB | 120.1 MiB | 225.6 ms | 226.1 ms |
+| CUDA three options | 800.0 MiB | 160.0 MiB | 677.9 ms | 454.6 ms |
+| CUDA 4096x11008 single score | 2644.5 MiB | 112.0 MiB | 1619.8 ms | 1721.0 ms |
+| CUDA interpolation setup, three 4096x4096 BF16 candidates | 128 MiB | 96 MiB | n/a | n/a |
+
+CPU single and three-option latency used 1 warmup and 3 repeats; CUDA used 2
+warmups and 5 repeats. The 4096x11008 case used 1 warmup and 3 repeats. The
+small latency increase on the wide CUDA shape is the cost of splitting the
+FP64 products into bounded chunks; `reconstruction_scores` still runs faster
+because its reference denominator is computed once.
+
+The regressions live in [tests/test_rco_memory.py](../tests/test_rco_memory.py).
+On the unmodified base commit `13c98f46c`, the CPU peak test fails at 769.8 MiB
+against its 220 MiB bound, the CUDA peak test fails at 768.0 MiB against its
+192 MiB bound, and the interpolation storage test fails because the original
+parameter does not share the reference candidate's data pointer. The FP64
+oracle and boundary tests pass on both trees. After the change all six tests
+pass on CPU and CUDA device 2.
+
+Contracts:
+
+- Reconstruction error and score energies accumulate in FP64 over row chunks
+  and Hessian-column chunks of at most 4M elements; no full FP64 weight or
+  Hessian plane is allocated.
+- `reconstruction_scores` computes the reference energy once per module and
+  reuses it for every option, while each option's reconstruction tensor remains
+  call-local and is released after its score.
+- The single-score path accumulates numerator and denominator in one bounded
+  pass and releases each chunk before the next.
+- `InterpolatedLlamaLayers.setup` shares the stored reference candidate with the
+  parametrized original weight; no extra full-size clone is retained, and
+  cleanup or device/dtype moves preserve the existing restore behavior.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to

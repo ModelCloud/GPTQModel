@@ -76,6 +76,9 @@ finer grid shrinks the rounding error without removing it.
 - `scripts/gsq_paper/rco_allocate.py` reports `budget_repair_applied` and fails
   instead of writing an overspent export.
 
+The reconstruction scores consumed by `allocate` are bounded by chunked FP64
+scratch; see [RCO reconstruction scoring and interpolation scratch](kernel-scratch-lifecycle.md#rco-reconstruction-scoring-and-interpolation-scratch).
+
 `rco_allocate.py` caches the search in `probs.pt`, but it has no re-decode flag
 today. Any future entry point that re-decodes cached logits must call
 `decode_assignment` rather than `budget_constrained_argmax` directly, so the
