@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **462 registered model types**: **75 qualified** and **387 not
+accounts for all **463 registered model types**: **75 qualified** and **388 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -548,6 +548,7 @@ layout alone does not authorize it.
 | `vit_msn` | `ViTMSNQModel` | ViT-MSN encoder projection fusion awaits qualification. |
 | `vits` | `VitsQModel` | VITS retains separate relative key and value terms and uses unfused encoder attention. |
 | `vivit` | `VivitQModel` | ViViT uses bidirectional attention. Projection fusion remains unqualified. |
+| `vjepa2` | `VJEPA2QModel` | V-JEPA 2 encoder projection fusion awaits qualification. |
 | `voxtral` | `VoxtralGPTQ` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
 | `voxtral_realtime` | `VoxtralRealtimeQModel` | Audio-conditioned language decoder with delay-gated normalization. Fused projections have not been qualified. |
 | `wav2vec2` | `Wav2Vec2CTCQModel` | Wav2Vec2 CTC keeps split projections in its acoustic encoder. |

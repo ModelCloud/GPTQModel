@@ -282,6 +282,7 @@ CONFIG = vendored.CONFIG | _entries({
     "depth_anything": "depth_anything.configuration.DepthAnythingConfig",
     "dpt": "dpt.configuration.DPTConfig",
     "vit_msn": "vit_msn.configuration.ViTMSNConfig",
+    "vjepa2": "vjepa2.configuration.VJEPA2Config",
     "dinov2": "dinov2.configuration.Dinov2Config",
     "dinov2_with_registers": "dinov2.configuration.Dinov2WithRegistersConfig",
     "dinov3_vit": "dinov3_vit.configuration.DINOv3ViTConfig",
@@ -306,6 +307,7 @@ CONFIG = vendored.CONFIG | _entries({
 })
 MODEL = vendored.MODEL | _entries({
     "vit_msn": "vit_msn.modeling.ViTMSNModel",
+    "vjepa2": "vjepa2.modeling.VJEPA2Model",
     "dinov2": "dinov2.modeling.Dinov2Model",
     "dinov2_with_registers": "dinov2.modeling.Dinov2WithRegistersModel",
     "dinov3_vit": "dinov3_vit.modeling.DINOv3ViTModel",
@@ -569,6 +571,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "depth_anything": "depth_anything.processing.DepthAnythingProcessor",
     "dpt": "depth_anything.processing.DepthAnythingProcessor",
     "vit_msn": "vit.processing.ViTProcessor",
+    "vjepa2": "vjepa2.processing.VJEPA2Processor",
     "dinov2": "dinov2.processing.Dinov2Processor",
     "dinov2_with_registers": "dinov2.processing.Dinov2Processor",
     "dinov3_vit": "dinov3_vit.processing.DINOv3ViTProcessor",
@@ -663,6 +666,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "depth_anything",
     "dpt",
     "vit_msn",
+    "vjepa2",
     "dinov2",
     "dinov2_with_registers",
     "dinov3_vit",
@@ -676,6 +680,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "voxtral_realtime",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
+    "vjepa2": "vjepa2.processing.VJEPA2VideoProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrVideoProcessor",
     "minicpmv4_7": "native.minicpmv4_6.video_processing_minicpmv4_6.MiniCPMV4_6VideoProcessor",
     "instructblip": "instructblip.processing.InstructBlipVideoVideoProcessor",

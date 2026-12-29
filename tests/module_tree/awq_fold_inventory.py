@@ -136,6 +136,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "depth_anything": {"default": _released("depth_anything/config.json")},
     "dpt": {"default": _released("dpt/config.json")},
     "vit_msn": {"default": _released("vit_msn/config.json")},
+    "vjepa2": {"default": _released("vjepa2/config.json")},
     "dinov2": {"default": _released("dinov2/config.json")},
     "dinov2_with_registers": {"default": _released("dinov2_with_registers/config.json")},
     "dinov3_vit": {"default": _released("dinov3_vit/config.json")},
