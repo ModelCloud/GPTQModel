@@ -7,7 +7,16 @@ from .modeling import (
     GraniteDoclingTextModel,
     GraniteDoclingVisionModel,
 )
-from .processing import GraniteDoclingImageProcessor, GraniteDoclingProcessor
+
+
+def __getattr__(name: str):
+    # The processors need torchvision (the optional `media` extra); the config
+    # and model do not.
+    if name in ("GraniteDoclingImageProcessor", "GraniteDoclingProcessor"):
+        from . import processing
+
+        return getattr(processing, name)
+    raise AttributeError(name)
 
 
 __all__ = [

@@ -62,7 +62,6 @@ from .cache import cache_from_pairs, cache_pairs, set_layer_states
 from .configuration_minicpmo import MiniCPMOConfig, MiniCPMTTSConfig
 from .modeling_navit_siglip import SiglipVisionTransformer
 from .native import LlamaModel, Qwen2ForCausalLM, Qwen3ForCausalLM
-from .processing_minicpmo import MiniCPMOProcessor
 from .tts_26 import CustomRepetitionPenaltyLogitsProcessorRepeat
 from .utils import (
     ChunkPrefillChunkGenerate,
@@ -1061,6 +1060,8 @@ class MiniCPMO(MiniCPMOModelBase):
         if processor is not None:
             self.processor = processor
         if not hasattr(self, "processor") or self.processor is None:
+            from .processing_minicpmo import MiniCPMOProcessor
+
             self.processor = MiniCPMOProcessor.load(
                 self.config._name_or_path,
                 config=self.config,

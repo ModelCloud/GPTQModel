@@ -7,10 +7,22 @@ from .configuration_kimi_vl import (
     KimiVLTextConfig,
     KimiVLVisionConfig,
 )
-from .image_processing_kimi_vl import KimiVLImageProcessor
 from .modeling_kimi_vl import KimiVLForConditionalGeneration
-from .processing_kimi_vl import KimiVLProcessor
 from .tokenization_kimi_vl import KimiVLTokenizer
+
+
+def __getattr__(name: str):
+    # The processors need Pillow (the optional `media` extra); the config,
+    # model and tokenizer do not.
+    if name == "KimiVLImageProcessor":
+        from .image_processing_kimi_vl import KimiVLImageProcessor
+
+        return KimiVLImageProcessor
+    if name == "KimiVLProcessor":
+        from .processing_kimi_vl import KimiVLProcessor
+
+        return KimiVLProcessor
+    raise AttributeError(name)
 
 
 __all__ = [

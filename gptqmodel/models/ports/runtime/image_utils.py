@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import enum
 import os
 from collections.abc import Iterable
 from dataclasses import astuple, dataclass, fields
@@ -33,7 +34,24 @@ if is_vision_available():
 
     PILImageResampling = PIL.Image.Resampling
 else:
-    PILImageResampling = None
+
+    class PILImageResampling(enum.IntEnum):
+        """Pillow's `Image.Resampling` filters, for a core install without Pillow.
+
+        Processor classes name a filter as a class default, so the name must
+        resolve for the module to import. The values match Pillow's, so a saved
+        `resample` round-trips. Image work still needs Pillow and fails at the
+        image boundary with an install hint.
+        """
+
+        NEAREST = 0
+        LANCZOS = 1
+        BILINEAR = 2
+        BICUBIC = 3
+        BOX = 4
+        HAMMING = 5
+        MKS2013 = 6
+        MKS2021 = 7
 
 if is_torchvision_available():
     from torchvision.transforms import InterpolationMode

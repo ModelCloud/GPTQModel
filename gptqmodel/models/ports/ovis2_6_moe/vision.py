@@ -4,10 +4,9 @@
 """NaViT/soft visual vocabulary adapted from AIDC-AI Ovis2.6 (see NOTICE)."""
 
 import math
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
 import numpy as np
-import PIL.Image
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -29,6 +28,11 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from .configuration_ovis2_6 import Siglip2NavitConfig
+
+
+# Pillow is the optional `media` extra; it only types the image arguments.
+if TYPE_CHECKING:
+    import PIL.Image
 
 
 IMAGE_PLACEHOLDER = "<image>"
@@ -297,8 +301,8 @@ class VisualTokenizer(torch.nn.Module):
 
     def preprocess(
         self,
-        image: Optional[PIL.Image.Image] = None,
-        video: Optional[List[PIL.Image.Image]] = None,
+        image: Optional["PIL.Image.Image"] = None,
+        video: Optional[List["PIL.Image.Image"]] = None,
         min_pixels: Optional[int] = None,
         max_pixels: Optional[int] = None,
     ):
