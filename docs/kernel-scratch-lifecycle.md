@@ -961,6 +961,64 @@ small sizes and no slower at the measured size.  `tests/test_qqq_weight_scratch.
 pins the chunked/full-plane bitwise equality, the small-layer single pass, the
 bounded grouped peak and the absence of a retained expanded plane.
 
+### Non-integer fallback GEMM
+
+`QQQTorchLinear.forward` uses the packed CPU kernel or the CPU `torch._int_mm`
+path when available.  On other GPU device families and CPU builds without
+`torch._int_mm`, the fallback used to call `_int8_weight_for_forward` to build
+the full INT8 plane and then `weight.to(device=..., dtype=torch.float32)` for
+`torch.matmul`, holding both planes at once.  For a 2048 x 2048 grouped layer
+that measured 24.14 MiB of QQQ tensor scratch and 28.27 MiB device-allocator
+peak including the GEMM workspace.
+
+The fallback now calls `_int8_chunked_matmul`.  It walks the input rows in
+chunks whose FP32 weight slice is bounded by `_FALLBACK_GEMM_CHUNK_ELEMENTS`
+(1,048,576 elements, 4 MiB in FP32), using `_weight_chunk_fp32` to unpack,
+scale, round and clamp one slice.  Each slice multiplies the matching
+activation slice; `matmul` starts the FP32 accumulator and `addmm_` adds later
+chunks in place.  The packed checkpoint words and scales remain the only
+persistent weight storage; no full INT8 or FP32 plane is cached.  The fused GPU
+GEMM and CPU `torch._int_mm` paths are unchanged.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: whole-plane FP32 fallback"]
+        A["packed checkpoint words"] --> B["_int8_weight_for_forward<br/>full INT8 plane"]
+        B --> C["weight.to(float32)<br/>full FP32 plane"]
+        C --> D["torch.matmul"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: bounded FP32 slices"]
+        F["packed checkpoint words"] --> G["slice next input-row chunk"]
+        G --> H["_weight_chunk_fp32<br/>bounded FP32 slice"]
+        H --> I["matmul or addmm_<br/>FP32 accumulator"]
+        I --> J{"more rows?"}
+        J -- Yes --> G
+        J -- No --> K["scaled accumulation"]
+    end
+```
+
+Measured with `scripts/bench_qqq_weight_scratch.py --mode fallback` on a shared
+host; peak is the `TorchDispatchMode` live-storage maximum (which excludes the
+GEMM library's internal workspace) and latency is the median of seven calls.
+The device-allocator peak on CUDA for the 2048 x 2048 grouped case, including
+the 8.13 MiB GEMM workspace, dropped from 28.27 MiB to 12.35 MiB.
+
+| Device | Shape (in x out) | Rows | Dtype | Group | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| CUDA | 2048 x 2048 | 8 | BF16 | 128 | 24.14 | 9.23 | 0.532 | 1.188 |
+| CPU | 1024 x 4096 | 4 | FP16 | 128 | 24.14 | 9.22 | 8.519 | 12.801 |
+
+The bounded slices cut transient memory by more than half at the cost of a
+slower fallback on devices that cannot use the fused GEMM or the CPU integer
+path.  `tests/kernels/test_qqq_torch_gpu_gemm.py` forces an unsupported tuning
+family and bounds the fallback peak against one full FP32 weight plane;
+`tests/test_qqq_weight_scratch.py` pins chunked/full-plane equality and the
+bounded CPU forward scratch.
+
 ## EXL3 quantization stream and tile scratch
 
 EXL3 quantizes each projection as a serial chain of small tile launches, and it

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Measure QQQ Torch fallback weight-plane scratch and latency.
+"""Measure QQQ Torch fallback weight scratch and latency.
 
 The CPU fallback builds one transient INT8 weight plane per forward.  This
 script disables the packed AVX512 kernel so the fallback runs, then reports the
 peak live bytes of the weight plane (or of the whole fallback forward) and the
-median latency.  Run the same command on the baseline and candidate checkouts
-to reproduce the before/after table in ``docs/kernel-scratch-lifecycle.md``.
+median latency.  The ``fallback`` mode also forces the non-INT8 chunked GEMM on
+CPU or CUDA.  Run the same command on the baseline and candidate checkouts to
+reproduce the before/after tables in ``docs/kernel-scratch-lifecycle.md``.
 """
 
 from __future__ import annotations
@@ -74,9 +75,10 @@ class _LiveBytesProbe(TorchDispatchMode):
 
 
 def _build(args) -> QQQTorchLinear:
+    dtype = torch.float16 if args.dtype == "float16" else torch.bfloat16
     torch.manual_seed(1)
     linear = torch.nn.Linear(
-        args.in_features, args.out_features, bias=False, dtype=torch.float16
+        args.in_features, args.out_features, bias=False, dtype=dtype
     )
     with torch.no_grad():
         linear.weight.normal_(0, 0.05)
@@ -99,16 +101,37 @@ def _build(args) -> QQQTorchLinear:
         s_extra = torch.rand(module.out_features, dtype=torch.float32) * 0.002 + 0.001
         module.pack(linear, scales, s_extra)
     module.post_init()
-    return module.to(dtype=torch.float16).eval()
+    return module.to(device=args.device, dtype=dtype).eval()
+
+
+def _sync(device: str) -> None:
+    if device == "cuda":
+        torch.cuda.synchronize()
 
 
 def _measure(args):
     module = _build(args)
-    x = torch.randn(args.rows, module.in_features, dtype=torch.float16)
+    dtype = torch.float16 if args.dtype == "float16" else torch.bfloat16
+    x = torch.randn(
+        args.rows, module.in_features, dtype=dtype, device=args.device
+    )
     original_kernel = qqq_module._qqq_cpu_kernel
+    original_tuning = qqq_module.tuning_family
+    original_int8_matmul = module._int8_matmul
+    original_can_use = getattr(module, "_can_use_int8_matmul", None)
+    had_int8_matmul = "_int8_matmul" in module.__dict__
+    had_can_use = "_can_use_int8_matmul" in module.__dict__
     qqq_module._qqq_cpu_kernel = lambda: None
     try:
-        if args.mode == "weight":
+        if args.mode == "fallback":
+            qqq_module.tuning_family = lambda _device: "unsupported_test_family"
+            module._int8_matmul = lambda *_args: None
+            if original_can_use is not None:
+                module._can_use_int8_matmul = lambda _quant_a: False
+
+            def fn():
+                return module(x)
+        elif args.mode == "weight":
             fn = module._int8_weight_for_forward
         else:
             def fn():
@@ -117,31 +140,46 @@ def _measure(args):
             for _ in range(2):
                 out = fn()
                 del out
+            _sync(args.device)
             gc.collect()
             probe = _LiveBytesProbe(ignore=(x, module.B, module.s_group, module.s_channel))
             with probe:
                 out = fn()
+                _sync(args.device)
             del out
             samples = []
             for _ in range(args.iters):
+                _sync(args.device)
                 started = time.perf_counter()
                 out = fn()
+                _sync(args.device)
                 samples.append((time.perf_counter() - started) * 1000.0)
                 del out
     finally:
         qqq_module._qqq_cpu_kernel = original_kernel
+        qqq_module.tuning_family = original_tuning
+        if had_int8_matmul:
+            module._int8_matmul = original_int8_matmul
+        else:
+            module.__dict__.pop("_int8_matmul", None)
+        if had_can_use:
+            module._can_use_int8_matmul = original_can_use
+        else:
+            module.__dict__.pop("_can_use_int8_matmul", None)
     return probe.peak, samples
 
 
 def _parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("weight", "forward"), default="weight")
+    parser.add_argument("--mode", choices=("weight", "forward", "fallback"), default="weight")
     parser.add_argument("--group-size", type=int, default=128)
     parser.add_argument("--in-features", type=int, default=4096)
     parser.add_argument("--out-features", type=int, default=4096)
     parser.add_argument("--rows", type=int, default=4)
     parser.add_argument("--iters", type=int, default=10)
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--dtype", choices=("float16", "bfloat16"), default="float16")
     return parser.parse_args()
 
 
@@ -151,6 +189,7 @@ if __name__ == "__main__":
     peak_bytes, samples = _measure(args)
     print(
         f"mode={args.mode} group_size={args.group_size} "
+        f"device={args.device} dtype={args.dtype} "
         f"shape={args.in_features}x{args.out_features} rows={args.rows} "
         f"peak={peak_bytes / MIB:.2f} MiB "
         f"median={statistics.median(samples):.3f} ms "

@@ -181,3 +181,44 @@ def test_int8_weight_chunking_does_not_retain_expanded_plane():
             tensor.dtype in (torch.float16, torch.bfloat16, torch.float32)
             and tensor.numel() >= module.in_features * module.out_features
         ), f"{name} retains an expanded weight plane"
+
+
+@pytest.mark.parametrize("group_size", [-1, 128])
+def test_chunked_fallback_matches_full_plane(group_size, monkeypatch):
+    """Bounded input-row GEMM slices must match the full FP32 weight product."""
+
+    monkeypatch.setattr(
+        qqq_module, "_FALLBACK_GEMM_CHUNK_ELEMENTS", 64 * 1024, raising=False
+    )
+    module = _build(in_features=512, out_features=1024, group_size=group_size)
+    assert module._fallback_gemm_chunk_rows() < module.in_features
+
+    x = torch.randn(3, 512, dtype=torch.float16)
+    quant_a, _ = module.dynamic_quant(x)
+    with torch.inference_mode():
+        actual = module._int8_chunked_matmul(quant_a)
+    expected = torch.matmul(quant_a.float(), _full_plane_oracle(module).float())
+    assert torch.equal(actual, expected)
+
+
+def test_chunked_fallback_bounds_forward_scratch(monkeypatch):
+    """The GPU/CPU non-INT8 fallback must not widen the whole weight at once."""
+
+    monkeypatch.setattr(
+        qqq_module, "_FALLBACK_GEMM_CHUNK_ELEMENTS", 512 * 1024, raising=False
+    )
+    module = _build(in_features=1024, out_features=4096, group_size=128)
+    x = torch.randn(4, 1024, dtype=torch.float16)
+    monkeypatch.setattr(qqq_module, "_qqq_cpu_kernel", lambda: None)
+    monkeypatch.setattr(module, "_can_use_int8_matmul", lambda _quant_a: False)
+
+    with torch.inference_mode():
+        module(x)
+        with _LiveBytesProbe(ignore=(x, module.B, module.s_group, module.s_channel)) as probe:
+            output = module(x)
+
+    weight_bytes = module.in_features * module.out_features
+    # The full FP32 plane alone would be four bytes per weight.
+    assert probe.peak < 3 * weight_bytes, f"peak {probe.peak / MIB:.1f} MiB"
+    assert output.shape == (4, module.out_features)
+    assert output.dtype is torch.float16

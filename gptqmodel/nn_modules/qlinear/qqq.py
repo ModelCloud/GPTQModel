@@ -50,6 +50,12 @@ INT8_INT32_CHUNK_REDUCTION = 1 << 16
 # INT8 result still reaches the integer GEMM.
 _INT8_WEIGHT_CHUNK_ELEMENTS = 2 * 1024 * 1024
 
+# Without an integer GEMM (non-CPU devices and CPU builds without
+# ``torch._int_mm``), the portable fallback multiplies bounded input-row
+# slices.  A slice of one million output elements is 4 MiB in FP32, so neither
+# the full INT8 weight plane nor a full FP32 copy is ever materialized.
+_FALLBACK_GEMM_CHUNK_ELEMENTS = 1024 * 1024
+
 
 @lru_cache(maxsize=1)
 def _qqq_gpu_quantizer():
@@ -1279,26 +1285,45 @@ class QQQTorchLinear(QQQLinear):
 
         return weight, s_channel
 
-    def _grouped_weight_fp32(self, codes: torch.Tensor, s_group: torch.Tensor) -> torch.Tensor:
+    def _grouped_weight_fp32(
+        self,
+        codes: torch.Tensor,
+        s_group: torch.Tensor,
+        row_start: int = 0,
+    ) -> torch.Tensor:
         """Expand grouped QQQ codes to the FP32 INT8-valued weight plane.
 
         ``codes`` is the UINT8 nibble plane.  When the group size divides
         the input rows the scale broadcast is a view, so no ``in_features *
         out_features`` gather temporary is created; the odd tail keeps the
-        index-select fallback.
+        index-select fallback.  ``row_start`` is the input-row offset of
+        ``codes`` inside the full weight, so bounded row slices apply the
+        group scales for their own rows.
         """
 
         in_features, out_features = codes.shape
         weight = codes.to(torch.float32)
         weight.sub_(8.0)
-        if self.group_size > 0 and in_features % self.group_size == 0:
+        if (
+            self.group_size > 0
+            and in_features % self.group_size == 0
+            and row_start % self.group_size == 0
+        ):
             groups = in_features // self.group_size
+            group_start = row_start // self.group_size
             weight = weight.reshape(groups, self.group_size, out_features)
-            weight.mul_(s_group.reshape(groups, 1, out_features))
+            weight.mul_(
+                s_group[group_start:group_start + groups].reshape(groups, 1, out_features)
+            )
             weight = weight.reshape(in_features, out_features)
         else:
             group_idx = torch.floor_divide(
-                torch.arange(in_features, dtype=torch.int64, device=codes.device),
+                torch.arange(
+                    row_start,
+                    row_start + in_features,
+                    dtype=torch.int64,
+                    device=codes.device,
+                ),
                 self.group_size,
             )
             weight.mul_(s_group[group_idx])
@@ -1352,12 +1377,21 @@ class QQQTorchLinear(QQQLinear):
     def _int8_weight_chunk_rows(self) -> int:
         """Rows of the INT8 plane whose unpack/FP32 intermediates fit the budget."""
 
-        if self.group_size != self.in_features and self.in_features % self.group_size:
-            return self.in_features
         row_align = (
             self.group_size if self.group_size != self.in_features else self.tile
         )
         rows = _INT8_WEIGHT_CHUNK_ELEMENTS // max(1, self.out_features)
+        rows -= rows % row_align
+        rows = max(row_align, rows)
+        return min(rows, self.in_features)
+
+    def _fallback_gemm_chunk_rows(self) -> int:
+        """Input rows whose FP32 weight slice fits the fallback GEMM budget."""
+
+        row_align = (
+            self.group_size if self.group_size != self.in_features else self.tile
+        )
+        rows = _FALLBACK_GEMM_CHUNK_ELEMENTS // max(1, self.out_features)
         rows -= rows % row_align
         rows = max(row_align, rows)
         return min(rows, self.in_features)
@@ -1375,18 +1409,34 @@ class QQQTorchLinear(QQQLinear):
             packed[in_start // self.tile:in_end // self.tile]
         )
         if self.group_size != self.in_features:
-            if self.in_features % self.group_size:
-                return self._grouped_weight_fp32(codes, s_group).to(torch.int8)
-            groups = (in_end - in_start) // self.group_size
-            group_start = in_start // self.group_size
             return self._grouped_weight_fp32(
-                codes, s_group[group_start:group_start + groups]
+                codes, s_group, row_start=in_start
             ).to(torch.int8)
         signed = codes.to(torch.int8)
         signed.bitwise_xor_(8)
         signed.sub_(8)
         signed.mul_(16)
         return signed
+
+    def _weight_chunk_fp32(
+        self,
+        packed: torch.Tensor,
+        in_start: int,
+        in_end: int,
+        s_group: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """Build one bounded input-row slice of the FP32 weight plane."""
+
+        codes = self._unpack_code_rows(
+            packed[in_start // self.tile:in_end // self.tile]
+        )
+        if self.group_size != self.in_features:
+            return self._grouped_weight_fp32(codes, s_group, row_start=in_start)
+        signed = codes.to(torch.int8)
+        signed.bitwise_xor_(8)
+        signed.sub_(8)
+        signed.mul_(16)
+        return signed.to(torch.float32)
 
     def _torch_weight_state_key(self):
         return (
@@ -1689,13 +1739,33 @@ class QQQTorchLinear(QQQLinear):
         self._materialize_dropped_checkpoint()
         return super()._load_from_state_dict(*args, **kwargs)
 
-    def _int8_matmul(self, quant_A: torch.Tensor, weight: torch.Tensor) -> Optional[torch.Tensor]:
-        shape_key = (
+    def _int8_matmul_shape_key(self, quant_A: torch.Tensor, out_features: int):
+        return (
             quant_A.device,
             int(quant_A.shape[0]),
             int(quant_A.shape[1]),
-            int(weight.shape[1]),
+            int(out_features),
         )
+
+    def _can_use_int8_matmul(self, quant_A: torch.Tensor) -> bool:
+        """Whether the CPU ``torch._int_mm`` path can consume this activation."""
+
+        if (
+            quant_A.device.type != "cpu"
+            or quant_A.dtype != torch.int8
+            or quant_A.ndim != 2
+            or not quant_A.is_contiguous()
+            or not hasattr(torch, "_int_mm")
+        ):
+            return False
+        shape_key = self._int8_matmul_shape_key(quant_A, self.out_features)
+        if shape_key in self._failed_int_mm_shapes():
+            return False
+        weight_device = self._packed_cpu_weight_device()
+        return weight_device is not None and weight_device == quant_A.device
+
+    def _int8_matmul(self, quant_A: torch.Tensor, weight: torch.Tensor) -> Optional[torch.Tensor]:
+        shape_key = self._int8_matmul_shape_key(quant_A, weight.shape[1])
         failed_shapes = self._failed_int_mm_shapes()
         if (
             shape_key in failed_shapes
@@ -1738,6 +1808,39 @@ class QQQTorchLinear(QQQLinear):
             failed_shapes.add(shape_key)
             return None
 
+    def _int8_chunked_matmul(self, quant_A: torch.Tensor) -> torch.Tensor:
+        """Multiply by bounded input-row weight slices in FP32.
+
+        Used when the CPU integer GEMM is unavailable, including every GPU
+        family without the fused QQQ GEMM and CPU builds without
+        ``torch._int_mm``.  Each slice unpacks, scales, rounds and widens only
+        its own input rows, so the full INT8 and FP32 weight planes never
+        exist.  The partial products are accumulated into one FP32 output
+        tensor in the same order as the packed checkpoint rows.
+        """
+
+        device = quant_A.device
+        packed = self._checkpoint_B()
+        s_group = None
+        if self.group_size != self.in_features:
+            s_group = self._unpermute_scales(
+                self._checkpoint_scale("s_group"), self._scale_perm_i
+            ).to(torch.float32)
+        rows = self._fallback_gemm_chunk_rows()
+        accum = None
+        with fp32_epilogue_context(device.type):
+            for in_start in range(0, self.in_features, rows):
+                in_end = min(in_start + rows, self.in_features)
+                weight = self._weight_chunk_fp32(
+                    packed, in_start, in_end, s_group
+                ).to(device=device)
+                activations = quant_A[:, in_start:in_end].to(torch.float32)
+                if accum is None:
+                    accum = torch.matmul(activations, weight)
+                else:
+                    accum.addmm_(activations, weight)
+        return accum
+
     def forward(self, A):
         rows = self.input_rows(A)
         if rows == 0 or self.out_features == 0:
@@ -1761,17 +1864,15 @@ class QQQTorchLinear(QQQLinear):
         if packed_result is not None:
             accum, s_channel = packed_result
         else:
-            weight = self._int8_weight_for_forward()
             s_channel = self._unpermute_scales(
                 self._checkpoint_scale("s_channel"), self._scale_perm_single_i
             ).to(torch.float32)
-            accum = self._int8_matmul(quant_A, weight)
+            accum = None
+            if self._can_use_int8_matmul(quant_A):
+                weight = self._int8_weight_for_forward()
+                accum = self._int8_matmul(quant_A, weight)
             if accum is None:
-                with fp32_epilogue_context(A_flat.device.type):
-                    accum = torch.matmul(
-                        quant_A.to(torch.float32),
-                        weight.to(device=A_flat.device, dtype=torch.float32),
-                    )
+                accum = self._int8_chunked_matmul(quant_A)
         # Apply both scales through the overflow-safe product: the historical
         # left-to-right order overflows an FP32 intermediate for a finite
         # BF16 result (#5608), while the helper keeps that order's exact bits
