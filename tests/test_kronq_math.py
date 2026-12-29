@@ -281,8 +281,12 @@ def _oracle_solve(w, h, c, *, bits, group_size, damp_percent, alpha, block_size,
     group_size = columns if group_size <= 0 else group_size
     current_scale = None
     current_zero = None
-    for i1 in range(0, columns, block_size):
-        i2 = min(i1 + block_size, columns)
+    blocks = [
+        (start, min(start + block_size, group_start + group_size, columns))
+        for group_start in range(0, columns, group_size)
+        for start in range(group_start, min(group_start + group_size, columns), block_size)
+    ]
+    for i1, i2 in blocks:
         count = i2 - i1
         w1 = w[:, i1:i2].clone()
         q1 = torch.zeros_like(w1)
@@ -364,6 +368,46 @@ def test_solver_matches_independent_fp64_block_oracle():
         alpha=0.25, block_size=256, desc_act=False,
     )
     assert not torch.equal(result.codes, wide.codes)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="accelerator unavailable",
+    )),
+])
+@pytest.mark.parametrize(
+    "columns, group_size, block_size",
+    [
+        (16, 4, 16),
+        (10, 4, 7),
+        (10, 4, 3),
+        (11, 6, 20),
+    ],
+)
+def test_grouped_solve_fits_from_feedback_updated_weight(columns, group_size, block_size, device):
+    torch.manual_seed(53)
+    rows = 3
+    w = torch.randn(rows, columns, dtype=torch.float64) * 0.4
+    x = torch.randn(columns, 24, dtype=torch.float64)
+    h = x @ x.T + 0.1 * torch.eye(columns, dtype=torch.float64)
+    c = torch.zeros_like(h)
+
+    result = kronq_quantize_working(
+        w.to(device), h.to(device), None, bits=4, group_size=group_size, damp_percent=0.01,
+        damp_auto_increment=0.0, alpha=0.0, block_size=block_size,
+        desc_act=False,
+    )
+    # The oracle applies each column's feedback before processing the next column.
+    codes, scale, zero, gid = _oracle_solve(
+        w, h, c, bits=4, group_size=group_size, damp_percent=0.01,
+        alpha=0.0, block_size=1, desc_act=False,
+    )
+    assert result.codes.device.type == device
+    assert torch.equal(result.codes.cpu().to(torch.int64), codes)
+    assert torch.equal(result.gid.cpu(), gid)
+    torch.testing.assert_close(result.scale.cpu(), scale, rtol=1e-10, atol=1e-10)
+    torch.testing.assert_close(result.zero.cpu(), zero, rtol=1e-10, atol=1e-10)
 
 
 def test_grouped_actorder_gid_and_scale_roundtrip():
