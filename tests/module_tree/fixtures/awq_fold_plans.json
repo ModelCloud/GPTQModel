@@ -530,6 +530,16 @@
       }
     }
   },
+  "yolos": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/yolos/config.json"},
+      "layers": {
+        "vit.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "d_fine": {
     "default": {
       "spec": {"fixture": "fixtures/ports/d_fine/config.json"},

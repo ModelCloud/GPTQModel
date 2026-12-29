@@ -75,6 +75,7 @@
     "led": "LEDQModel",
     "rt_detr": "RTDetrQModel",
     "rt_detr_v2": "RTDetrV2QModel",
+    "yolos": "YolosQModel",
     "d_fine": "DFineQModel",
     "fsmt": "FSMTQModel",
     "vits": "VitsQModel",
@@ -1339,6 +1340,17 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "YolosQModel/gptq": {
+      "layers": ["vit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

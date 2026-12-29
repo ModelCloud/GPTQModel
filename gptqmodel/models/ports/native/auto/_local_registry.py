@@ -192,6 +192,7 @@ CONFIG = vendored.CONFIG | _entries({
     "led": "led.configuration.LEDConfig",
     "rt_detr": "rt_detr_v2.configuration.RTDetrConfig",
     "rt_detr_v2": "rt_detr_v2.configuration.RTDetrV2Config",
+    "yolos": "yolos.configuration.YolosConfig",
     "d_fine": "d_fine.configuration.DFineConfig",
     "fsmt": "fsmt.configuration.FSMTConfig",
     "vits": "vits.configuration.VitsConfig",
@@ -488,6 +489,7 @@ TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 PROCESSOR = vendored.PROCESSOR | _entries({
     "rt_detr": "rt_detr_v2.processing.RTDetrV2Processor",
     "rt_detr_v2": "rt_detr_v2.processing.RTDetrV2Processor",
+    "yolos": "yolos.processing.YolosProcessor",
     "d_fine": "d_fine.processing.DFineProcessor",
     "kyutai_speech_to_text": "kyutai_speech_to_text.processing.KyutaiSpeechToTextProcessor",
     "audioflamingo3": "audioflamingo3.processing.AudioFlamingo3Processor",
@@ -577,6 +579,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "rt_detr",
     "rt_detr_v2",
+    "yolos",
     "apertus1p5", "canary", "d_fine", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
     "granite4_vision", "grounding-dino", "kyutai_speech_to_text",
     "inkling2", "inkling2_loop", "jev",
@@ -641,6 +644,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "rt_detr": "rt_detr_v2.processing.RTDetrV2ImageProcessor",
     "dinov2": "dinov2.processing.Dinov2ImageProcessor",
     "rt_detr_v2": "rt_detr_v2.processing.RTDetrV2ImageProcessor",
+    "yolos": "yolos.processing.YolosImageProcessor",
     "d_fine": "d_fine.processing.DFineImageProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "pp_ocrv5_server_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",

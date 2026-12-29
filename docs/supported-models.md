@@ -192,6 +192,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT Base](#vit-image-classification) | `vit` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [Swin Tiny](#swin-tiny) | `swin` |
+| [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
@@ -1070,6 +1071,34 @@ with torch.inference_mode():
 
 The depth values express relative distance within the image. The V2 Small
 release has the DINOv2 GELU backbone and a relative-depth head.
+
+### YOLOS Tiny
+
+Load `hustvl/yolos-tiny` for COCO object detection. The native processor resizes and
+pads images. Pass the original heights and widths to recover pixel coordinates.
+
+```python
+from gptqmodel import GPTQModel
+
+detector = GPTQModel.load("hustvl/yolos-tiny", device="cpu")
+batch = detector.processor(images=image, return_tensors="pt")
+detections = detector.processor.post_process_object_detection(
+    detector(**batch), threshold=0.5, target_sizes=[image.size[::-1]],
+)
+```
+
+Supply an RGB PIL image for `image` and pass processor output batches as calibration
+rows. GPTQ and plain AWQ pack the 72 attention and feed-forward projections in
+the 12 encoder layers. Patch projection, detection tokens and prediction heads
+stay dense. This port covers the biased Tiny architecture with input positions
+only. [Released checkpoint](https://huggingface.co/hustvl/yolos-tiny/tree/95a90f3c189fbfca3bcfc6d7315b9e84d95dc2de)
+
+In a two-photo smoke test with 13 separate calibration images, symmetric 4-bit
+GPTQ at group sizes 16 and 64 and asymmetric 4-bit AWQ at group size 64
+retained both cat and dog detections at a 0.45 threshold. AWQ produced an
+extra overlapping dog box. With six calibration images and symmetric group
+size 32, both methods lost the dog detections. Check scores and box overlap
+on your own validation images.
 
 ### D-FINE Nano
 

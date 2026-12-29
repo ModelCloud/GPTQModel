@@ -1,0 +1,5 @@
+GPT-QModel independently implements YOLOS Tiny detection and encoder quantization.
+Behavior references
+- Fang et al., You Only Look at One Sequence, https://arxiv.org/abs/2106.00666
+- https://huggingface.co/hustvl/yolos-tiny/tree/95a90f3c189fbfca3bcfc6d7315b9e84d95dc2de
+- Transformers 5.26 YOLOS detection and image processor outputs

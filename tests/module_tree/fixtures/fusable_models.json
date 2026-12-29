@@ -3541,6 +3541,10 @@
       "definition": "RTDetrV2QModel",
       "reason": "RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
     },
+    "yolos": {
+      "definition": "YolosQModel",
+      "reason": "YOLOS encoder projection fusion awaits qualification."
+    },
     "d_fine": {
       "definition": "DFineQModel",
       "reason": "D-FINE gives Q and K image position embeddings while V reads image features directly. Its hybrid encoder has no qualified fusion profile."

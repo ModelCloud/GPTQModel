@@ -101,6 +101,7 @@ _STEP5_VL_OVERRIDES = {
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "rt_detr": {"default": _released("rt_detr/r18vd.json")},
     "rt_detr_v2": {"default": _released("rt_detr_v2/r18vd.json")},
+    "yolos": {"default": _released("yolos/config.json")},
     "d_fine": {"default": _released("d_fine/config.json")},
     "vits": {"default": _released("vits/mms_tts_eng.json")},
     "fsmt": {"default": _released("fsmt/config.json")},
