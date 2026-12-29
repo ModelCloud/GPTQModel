@@ -191,6 +191,7 @@ def doge_attention_bias(value, mask, queries, groups, decay, project_decay, keep
 def eager_gqa(
     query, key, value, attention_mask, scaling, groups, dropout, training, *,
     sinks=None, causal=False, normalize_sink_weights=False, score_dtype=None,
+    sink_lse_in_input_dtype=False,
 ):
     """Return sequence-major context and the post-dropout attention weights."""
     scoring_query = query if score_dtype is None else query.to(score_dtype)
@@ -215,8 +216,13 @@ def eager_gqa(
     result = weights @ repeat_kv(value, groups)
     if sinks is not None and not normalize_sink_weights:
         # A learned sink contributes to the denominator with a zero value vector.
-        evidence = scores.float().logsumexp(dim=-1, keepdim=True)
-        share = (evidence - sinks.view(1, -1, 1, 1)).sigmoid().to(result.dtype)
+        # GraniteSWA's reference computes LSE in score dtype before promoting the sigmoid.
+        if sink_lse_in_input_dtype:
+            evidence = scores.logsumexp(dim=-1, keepdim=True)
+            share = (evidence - sinks.view(1, -1, 1, 1)).to(torch.float32).sigmoid().to(result.dtype)
+        else:
+            evidence = scores.float().logsumexp(dim=-1, keepdim=True)
+            share = (evidence - sinks.view(1, -1, 1, 1)).sigmoid().to(result.dtype)
         result = torch.where(evidence.isneginf(), 0, result * share)
     return result.transpose(1, 2).contiguous(), weights
 

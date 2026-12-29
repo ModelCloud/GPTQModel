@@ -21,21 +21,13 @@ Q4NX was designed for routed MoE experts at 2.5 and 3.0 bits per weight.
 Qubitium extended Q4NX to 3.5 bits per weight using the same layout. [Original Q4NX format specification](https://github.com/AlexBrandes/exllamav3/blob/41ef7819945fe421626da3c40c678053d240d051/doc/q4nx.md)
 
 Set `EXL3Config(bits=2.5, codebook="q4nx")` for all selected projections,
-or assign both the rate and codebook to a subset through `dynamic`.
+or give some parts of the model their own rate and codebook with a
+[recipe mix](quantize-api.md#different-settings-for-different-parts):
 
 ```python
-from gptqmodel.quantization import EXL3Config
+from gptqmodel import RecipeMix
 
-qcfg = EXL3Config(
-    bits=4,
-    codebook="mcg",
-    dynamic={
-        r"^model\.layers\.\d+\.mlp\.experts\.\d+\.(gate|up|down)_proj$": {
-            "bits": 2.5,
-            "codebook": "q4nx",
-        },
-    },
-)
+mix = RecipeMix("exl3:mcg@4", experts="exl3:q4nx@2.5")
 ```
 
 | Tile property | `3inst`, `mcg`, `mul1` | `q4nx` |

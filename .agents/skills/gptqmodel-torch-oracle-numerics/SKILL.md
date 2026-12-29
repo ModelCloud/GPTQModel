@@ -67,6 +67,10 @@ For changed inference/storage paths:
   the first forward. A dtype cast after a forward must raise
   ([forward dtype contract](../../../contracts/kernel/forward-dtype.md)). Exercise the shared
   explicit-clear contract for inference tensors without version counters.
+- Apply the same invalidation rule to quantization-time derived caches (for
+  example, a sanitized grid keyed on fitted scale/zero buffers): key on tensor
+  identity plus version counters, and rebuild without caching when a source
+  tensor has no version counter.
 - Report retained weight/cache bytes and temporary dequantization storage
   alongside accuracy and speed. Distinguish unchanged checkpoint storage,
   additional packed caches, and transient scratch. A historical dense-cache

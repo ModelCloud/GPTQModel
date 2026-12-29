@@ -13,7 +13,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import GPTQModel, HubConfig, RemoteCodeConfig, ShardConfig
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig, ShardConfig
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
@@ -175,6 +175,16 @@ def v41_checkpoint(tmp_path, request):
 @pytest.fixture
 def model(v41_checkpoint):
     return GPTQModel.load(v41_checkpoint, device="cpu")
+
+
+def test_v41_dtype_policy_preserves_packed_storage(v41_checkpoint):
+    model = GPTQModel.load(v41_checkpoint, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    assert model.dtypes.compute == torch.bfloat16
+    assert model.dtypes.for_module("layers.0.mlp.experts.0.gate") == torch.int8
+    assert model.dtypes.for_module("layers.0.self_attn.wq_a") == torch.float8_e4m3fn
+    assert model.dtypes.for_tensor("layers.0.self_attn.wq_a.scale") == torch.float8_e8m0fnu
+    with pytest.raises(ValueError, match="own weight storage"):
+        GPTQModel.load(v41_checkpoint, device="cpu", dtypes=DtypeConfig(weights=torch.float16))
 
 
 def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):

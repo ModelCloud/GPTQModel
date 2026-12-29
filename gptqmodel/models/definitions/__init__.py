@@ -169,6 +169,7 @@ from .agnes import AgnesQModel
 from .glm4v import Glm4vGPTQ
 from .glm4v_moe import Glm4vMoeQModel, Glm4vMoeTextQModel
 from .voxtral import VoxtralGPTQ
+from .voxtral_realtime import VoxtralRealtimeQModel
 from .glm4_moe_lite import Glm4MoeLiteQModel
 
 from .dory import DoryQModel

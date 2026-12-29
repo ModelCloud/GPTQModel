@@ -283,11 +283,15 @@ python scripts/benchmark_quantization_quality_gate.py \
 ```
 
 `--configs` accepts `gptq4`, `gptq4_desc_act`, `gptq3`, `awq4` (asymmetric,
-the AutoAWQ default), `awq4_sym`, `rtn4`, `nf12`, `nvfp4`, or `all`. A format
-that the host cannot run is recorded as an `error` entry instead of aborting
-the run. PPL uses `PPLConfig(window=512, stride=256)`; KLD, top-1/top-5 and RMSE
-use the same 64 sampled positions per window. Greedy generation is 32 tokens
-for three fixed prompts, and each run records the first divergent token index.
+the AutoAWQ default), `awq4_sym`, `rtn4`, `nf12`, `nvfp4`, `tesseraq4`,
+`tesseraq2`, or `all`. A format that the host cannot run is recorded as an
+`error` entry instead of aborting the run. `--save-dir` persists the reloaded
+checkpoints instead of using a temporary directory, and the TesseraQ configs
+accept `--tesseraq-thresholds`, `--tesseraq-iterations`, and
+`--tesseraq-batch-size`. PPL uses `PPLConfig(window=512, stride=256)`; KLD,
+top-1/top-5 and RMSE use the same 64 sampled positions per window. Greedy
+generation is 32 tokens for three fixed prompts, and each run records the
+first divergent token index.
 
 Reference run on an RTX 4090 (`sm89`), fp16, 65,536 WikiText-2 calibration
 tokens, 4,096 evaluation tokens, 8 measurement batches (512 sampled positions):
@@ -323,5 +327,5 @@ is the symmetric variant and costs about 2.2 PPL on this model. Pass
   start - and materialising the whole model first would cost the copy the feature
   was meant to avoid. Measure after quantizing against a reference checkpoint, or
   keep the reference off the GPU with `--reference-device cpu`.
-- Task benchmarks - use [Evalution](https://github.com/modelcloud/Evalution) for
-  end-to-end quality.
+- Task benchmarks - install `Evalution>=0.0.22` separately for end-to-end quality
+  benchmarks. [Evalution](https://github.com/modelcloud/Evalution)

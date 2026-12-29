@@ -815,7 +815,7 @@ flowchart TD
 ## Example
 
 ```python
-from gptqmodel import GPTQModel, SINQConfig
+from gptqmodel import Quantize, SINQConfig
 
 quantize_config = SINQConfig(
     bits=3,
@@ -826,9 +826,7 @@ quantize_config = SINQConfig(
     gate_scope="group",  # or "module" for layer-level gating
 )
 
-model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quant=quantize_config)
-model.quantize()
-model.save(dst="Qwen3-0.6B-sinq")
+Quantize(quantize_config, model="Qwen/Qwen3-0.6B").Run().save("Qwen3-0.6B-sinq")
 ```
 
 Use `codebook="uniform"` (the default) for the affine grid, `codebook="nf4"`
@@ -837,7 +835,7 @@ at 4 bits, or `codebook="nf3"` at 3 bits.
 A-SINQ uses the same config plus calibration rows:
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel, SINQConfig
+from gptqmodel import Quantize, SINQConfig
 
 quantize_config = SINQConfig(
     bits=4,
@@ -849,9 +847,8 @@ quantize_config = SINQConfig(
     awq_topk=4,
 )
 
-model = GPTQModel.load(src="Qwen/Qwen2.5-0.5B-Instruct", quant=quantize_config)
-model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1))
-model.save(dst="Qwen2.5-0.5B-asinq")
+job = Quantize(quantize_config, model="Qwen/Qwen2.5-0.5B-Instruct", data=calibration_texts)
+job.Run().save("Qwen2.5-0.5B-asinq")
 ```
 
 ## Support

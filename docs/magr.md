@@ -34,14 +34,14 @@ assert config.magr.solver == "gptq"
 assert config.to_dict()["meta"]["magr"]["iterations"] == 150
 ```
 
-Pass that config to `GPTQModel.load(..., quant=config)` and then call
-`quantize()` with a calibration dataset. MagR requires calibration
+Run it with `Quantize(config, model=..., data=calibration).Run().save(path)`. MagR requires calibration
 activations, so it is not available on the weight-only RTN lifecycle; select
 RTN quantization with `MagRConfig(solver="rtn")` instead.
 
 `magr` accepts a `MagRConfig`, a plain `dict`, `True` for the defaults, or
-`False`/`None` to disable it. A `dynamic` rule can use any of these values;
-omitting `magr` from the rule inherits the run-level setting.
+`False`/`None` to disable it. To change it for some modules, use a
+[recipe mix](quantize-api.md#different-settings-for-different-parts).
+A part is replaced as a whole, so a part whose config leaves out `magr` runs without it.
 
 ## Configuration
 

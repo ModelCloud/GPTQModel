@@ -37,7 +37,7 @@ from ..utils.logger import setup_logger
 from ..utils.quant_metrics import relative_error_from_energies
 from ..utils.triangular import solve_triangular as _solve_triangular
 from . import fitq_codec as codec
-from .gptq import recover_damped_hessian_factor
+from .gptq import native_correction_precision, recover_damped_hessian_factor
 from .quantizer import _neutralize_dead_columns
 from .tetra import Tetra
 
@@ -345,7 +345,7 @@ class FITQ(Tetra):
     ) -> Tuple[FITQQuantResult, float]:
         # Keep FP32 LDLQ feedback and scale selection independent of ambient
         # inference autocast, just as Tetra's solver does.
-        with torch.autocast(device_type=weight.device.type, enabled=False):
+        with native_correction_precision(weight.device, hessian.device):
             return self._quantize_weight(
                 weight, hessian, target_dtype, owns_hessian=owns_hessian,
             )

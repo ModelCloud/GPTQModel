@@ -261,9 +261,8 @@ def fit_stage1_grid(
             decoded = scale.unsqueeze(1) * (code - zero.unsqueeze(1))
             error = decoded - wg
             loss = torch.sum(error * (error @ hgg), dim=1)
-            if not torch.isfinite(loss).all():
-                continue
-            better = loss < best_loss
+            finite = torch.isfinite(loss)
+            better = finite & (loss < best_loss)
             best_loss = torch.where(better, loss, best_loss)
             best_scale = torch.where(better, scale, best_scale)
             best_zero = torch.where(better, zero, best_zero)

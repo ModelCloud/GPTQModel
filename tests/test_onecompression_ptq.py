@@ -308,7 +308,11 @@ def test_alternating_lpcd_quantize_save_reload(tmp_path, family, modes, fields, 
     ]
 
     def quantize(lpcd=None):
-        quant = GPTQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False, lpcd=lpcd)
+        # The KLD bound below compares two single-seed solves, so keep the min/max
+        # scales it was set for instead of the automatic weighted search.
+        quant = GPTQConfig(
+            bits=4, group_size=32, device="cpu", offload_to_disk=False, lpcd=lpcd, mse=0.0,
+        )
         model = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH, dtype=torch.bfloat16)
         model.quantize(CalibrationConfig(dataset=dataset, batch_size=2, min_length=1), backend=BACKEND.TORCH)
         return model

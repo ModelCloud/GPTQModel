@@ -10,13 +10,15 @@ pages below document specific features, compatibility boundaries, and implementa
 | Goal | Guide |
 | --- | --- |
 | Install and run a model | [Installation and quickstart](https://github.com/ModelCloud/GPTQModel/wiki/Installation-and-Quickstart) · [Loading and inference](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference) |
+| Quantize a model | [The `Quantize` API](quantize-api.md) |
 | Choose a quantization recipe | [End-to-end quantization](quantization-guide.md) · [Configuration reference](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference) |
 | Check compatibility | [Hardware, formats, and backends](support-matrix.md) · [Supported models](supported-models.md) |
 | Run at scale | [Multi-GPU quantization](multi_gpu_quantization.md) · [Checkpoint and resume](../checkpoint.md) |
 | Recover quality and fine-tune | [EoRA](eora/README.md) · [PEFT](peft.md) · [GSQ](https://github.com/ModelCloud/GPTQModel/wiki/GSQ) |
 | Evaluate and deploy | [Evaluation](https://github.com/ModelCloud/GPTQModel/wiki/Evaluation) · [Serving](https://github.com/ModelCloud/GPTQModel/wiki/Serving) |
 | Develop model support | [Module plans](module-plan-guide.md) · [Developer guide](https://github.com/ModelCloud/GPTQModel/wiki/Developer-Guide) |
-| Read release history | [7.8–7.11](changelog/recent.md) · [Older releases](changelog/archive.md) |
+| Upgrade a 7.15 workflow | [8.0 migration and validation](upgrading-to-8.md) · [Loader keywords](loader-quantized-redirect.md) |
+| Read release history | [8.0 development and 7.8–7.15](changelog/recent.md) · [Older releases](changelog/archive.md) |
 | Credit the research | [Attributions and citations](citations.md) |
 
 ## Implementation reference
@@ -27,6 +29,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [SignRound weight quantization](signround.md)
 - [QuantEase weight quantization](quantease.md)
 - [VQRound weight quantization](vqround.md)
+- [TesseraQ block-reconstruction quantization](tesseraq.md)
 - [OSTQuant weight quantization](ostquant.md)
 - [Two-stage grid optimization (TSGO)](tsgo.md)
 - [TWLA ternary weights with low-bit activations](twla.md)
@@ -70,6 +73,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [GGUF simple block FP16 scale underflow](gguf-simple-block-fp16-scale-underflow.md)
 - [GPTQ fused decode with a mixed scale/activation dtype](gptq-bf16-fused-gate.md)
 - [GPTQ grid fit on Metal](gptq-grid-fit-metal.md)
+- [Input-weighted scale search](input-weighted-scale-search.md)
 - [GPTQ Hessian accumulation](gptq-hessian-accumulation.md)
 - [GPTQ Metal block update](gptq-metal-block-update.md)
 - [GPTQ mock quantization group flow](gptq-mock-group-flow.md)
@@ -139,6 +143,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [AWQ pack-time scale representability](awq-pack-scale-representability.md)
 - [CUDA quantized linear epilogue](cuda-quantized-bias-epilogue.md)
 - [Checkpoint metadata and runtime decision contracts](checkpoint-and-runtime-contracts.md)
+- [EXL3 solver settings](exl3-solver-settings.md)
 - [EXL3 runtime weight lifecycle](exl3-runtime-weights.md)
 - [EXL3 wide activation dispatch](exl3-wide-activation-dispatch.md)
 - [EXL3 Hessian conditioning, output-channel scaling and proxy error](exl3-numerical-diagnostics.md)

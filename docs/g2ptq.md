@@ -14,16 +14,15 @@ Zhou, [arXiv:2609.31009](https://arxiv.org/abs/2609.31009). This is a
 clean-room implementation from the paper; the authors' code was not copied.
 
 ```python
-from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import G2PTQConfig, GPTQConfig
+from gptqmodel import GPTQConfig, Quantize
+from gptqmodel.quantization.config import G2PTQConfig
 
 config = GPTQConfig(
     bits=4,
     group_size=128,
     g2ptq=G2PTQConfig(alpha_mse=0.01, alpha_kl=0.05, num_groups=4, seed=0),
 )
-model = GPTQModel.load(src="model-path", quant=config)
-model.quantize(calibration)
+run = Quantize(config, model="model-path", data=calibration).Run()
 ```
 
 ## What changes relative to plain GPTQ

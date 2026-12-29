@@ -12,6 +12,7 @@ both the true grid and its useful gradient.
 
 import torch
 
+from .gptq import native_correction_precision
 from .qqq_activation import qqq_activation_quantize
 
 
@@ -99,7 +100,9 @@ def qqq_calibration_moments(inputs, *, teacher_inputs=None):
         if not torch.isfinite(scale).all() or (scale <= 0).any():
             raise ValueError("QQQ activation scales must be finite and positive")
         deployed = codes.float() * scale
-        with torch.autocast(device_type=inputs.device.type, enabled=False):
+        with native_correction_precision(
+            inputs.device, None if teacher_inputs is None else teacher_inputs.device
+        ):
             hessian = deployed.T @ deployed
             cross = (teacher.float() - deployed).T @ deployed
         return hessian, cross, inputs.shape[0]
@@ -135,8 +138,9 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
     if bytes_per_row > config.max_candidate_bytes:
         raise ValueError("QQQ GSQ candidate bank for one output row exceeds max_candidate_bytes")
     rows_per_chunk = max(1, config.max_candidate_bytes // bytes_per_row)
+    stage_devices = (codes.device, hessian.device, cross_moment.device, target.device)
     if codes.shape[0] > rows_per_chunk:
-        with torch.inference_mode(False), torch.enable_grad():
+        with torch.inference_mode(False), torch.enable_grad(), native_correction_precision(*stage_devices):
             if _factor is None:
                 _factor = _metric_factor(hessian.detach())
             results = []
@@ -165,7 +169,7 @@ def refine_qqq_codes(codes, scales, *, target, group_size, hessian, cross_moment
                 [sum(part[3][step] * norm for part, norm in zip(results, normalizers)) / total
                  for step in range(config.steps + 1)],
             )
-    with torch.inference_mode(False), torch.enable_grad():
+    with torch.inference_mode(False), torch.enable_grad(), native_correction_precision(*stage_devices):
         baseline = codes.detach().clone()
         teacher = target.detach().float().clone()
         fixed_scales = scales.detach().clone()

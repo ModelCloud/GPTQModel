@@ -416,7 +416,7 @@ directly on the decoder layer as `up` and `down`, without an `mlp` container.
 That layout is canonical. The published `fc1` / `fc2` spellings stay at the
 checkpoint boundary.
 
-Granite Speech and LASR Conformers use `mlp_before` for the first feed-forward
+Granite Speech, LASR, and Nemotron ASR Streaming Conformers use `mlp_before` for the first feed-forward
 block before self-attention and `mlp` for the half-step block after convolution.
 The audio projector uses `self_attn` for its learned queries and `cross_attn`
 when those queries attend to acoustic frames.
@@ -621,6 +621,11 @@ buffer, scaling, or phase plumbing.
 - `VisionRotaryEmbedding` is the vision-tower shape: it owns only the
   `[seqlen, dim / 2]` outer-product table for patch coordinates and takes
   `(dim, theta)` rather than a config. Vision towers never restate it.
+- For canvas M-RoPE, a `crop` is one contiguous run of visual tokens. A `frame`
+  owns the downscaled `thumbnail` crop and any detail `slices`. The `canvas` is
+  their shared spatial grid in decoder tokens, with `origin` the frame position
+  along the temporal axis. Cache-owned `multimodal_rope_delta` offsets the three
+  rotary axes from the ordinary text position after the multimodal prefill.
 - `inv_freq_persistent` preserves a frequency table supplied by a checkpoint.
   Wav2Vec2-Conformer uses this flag for its rotary release.
 - The config field is `rope_parameters`, keyed by layer type for the pattern
@@ -643,6 +648,7 @@ buffer, scaling, or phase plumbing.
 | `input_layernorm`, `post_attention_layernorm`, `rms_norm_eps` | Norm of the block input, norm at the attention/MLP boundary where used, and epsilon for RMS normalization. |
 | `mlp`, `gate`, `up`, `down` | The feed-forward block and the logical projections used in it. Use `gate_up` for a fused gate/up projection with a defined layout. |
 | `router`, `experts`, `shared_experts`, `experts_per_token` | The routing operation or module, the routed and shared expert populations, and the number of selected experts per token. |
+| `expert_capacity` | Maximum number of accepted token assignments per expert per sequence during a routing call, for Switch Transformers. |
 | `expert_selection` | Settings that control grouped routing. The shared config uses `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, and `scale`. |
 | `ple`, `engram`, `ngram_embedding` | Per-layer embeddings, DeepSeek Engram hashing and embeddings, and Nanbeige n-gram embeddings. Keep each embedding algorithm's geometry under its feature group. |
 | `route`, `expert_output` | Select routed experts and combine their output. Keep routing weights separate from normalized attention weights. |

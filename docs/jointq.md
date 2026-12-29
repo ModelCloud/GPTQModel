@@ -29,37 +29,34 @@ the paper. No code was copied from the authors' reference implementation in
 JointQ is nested inside `GPTQConfig` exactly like `foem` and `gptaq`:
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import GPTQConfig, Quantize
 from gptqmodel.quantization import JointQConfig
 
-model = GPTQModel.load(
-    src="Qwen/Qwen3-0.6B",
-    quant=GPTQConfig(
+job = Quantize(
+    GPTQConfig(
         bits=4,
         group_size=128,
         desc_act=False,
         damp_percent=0.01,
         jointq=JointQConfig(),
     ),
+    model="Qwen/Qwen3-0.6B",
+    data=calibration,
 )
-model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
-model.save(dst="Qwen3-0.6B-JointQ-4bit")
+job.Run().save("Qwen3-0.6B-JointQ-4bit")
 ```
 
 `jointq` accepts a `JointQConfig`, a plain `dict`, `True` for the defaults, or
-`False`/`None` to disable it. A `dynamic` rule can use any of these values.
-Omitting `jointq` from the rule inherits the run-level setting.
+`False`/`None` to disable it. To change it for some modules, use a
+[recipe mix](quantize-api.md#different-settings-for-different-parts):
 
 ```python
-GPTQConfig(
-    bits=4,
-    group_size=128,
-    jointq=JointQConfig(),
-    dynamic={
-        "model.layers.0.self_attn.v_proj": {
-            "jointq": {"regularization": 0.15, "dtype": "float32"},
-        },
-    },
+from gptqmodel import GPTQConfig, RecipeMix, T
+from gptqmodel.quantization import JointQConfig
+
+mix = RecipeMix(GPTQConfig(bits=4, jointq=JointQConfig())).override(
+    T.layers([0]).attn().proj("v"),
+    GPTQConfig(bits=4, jointq=JointQConfig(regularization=0.15, dtype="float32")),
 )
 ```
 

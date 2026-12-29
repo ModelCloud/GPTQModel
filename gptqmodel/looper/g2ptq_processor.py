@@ -831,7 +831,9 @@ class G2PTQProcessor(GPTQProcessor):
                 )
 
                 seq_len = moved_inputs[0].shape[1] if moved_inputs[0].ndim >= 3 else None
-                keep_mask = normalize_seq_mask(attention_mask, seq_len=seq_len)
+                keep_mask = normalize_seq_mask(
+                    attention_mask, seq_len=seq_len, allow_compression_counts=True
+                )
                 prepare_keep_mask = self.gptq_model.prepare_layer_replay_keep_mask
                 if not self._g2ptq_is_lm_head:
                     keep_mask = prepare_keep_mask(

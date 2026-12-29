@@ -21,6 +21,7 @@ from ..local import LocalModelLoader
 
 
 class Ernie5_5QModel(BaseQModel):
+    owns_weight_dtypes = True
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ernie5_5.configuration.Ernie5_5Config",
         model_class="gptqmodel.models.ports.ernie5_5.modeling.Ernie5_5ForCausalLM",

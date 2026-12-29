@@ -3,14 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from collections.abc import Mapping
 from types import MethodType
 
 import torch
 
 from ...utils.device import get_device
 from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
+from ..base import _LAYER_TYPE_MASK_UNSUPPORTED
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
+from ..ports.native.gemma4_unified.modeling_gemma4_unified import resolve_gemma4_attention_masks
 from . import LlamaQModel
 from ._kv_shared_replay import (
     kv_shared_attention_folds,
@@ -80,6 +83,43 @@ def _gemma4_module_tree():
     """Return the Gemma 4 decoder traversal with optional attention and per-layer input modules."""
 
     return ["model", "layers", "#", _gemma4_decoder_block()]
+
+
+def _build_gemma4_layer_type_attention_masks(
+    model_def,
+    *,
+    text_config,
+    layer_types,
+    hidden_states,
+    raw_attention_mask,
+    position_ids,
+    source,
+):
+    model = model_def._replay_root_model()
+    config = getattr(model, "config", None) or text_config
+    patterns = tuple(dict.fromkeys(layer_types))
+    mm_token_type_ids = source.get("mm_token_type_ids") if isinstance(source, Mapping) else None
+    if mm_token_type_ids is not None:
+        if (
+            not torch.is_tensor(mm_token_type_ids)
+            or mm_token_type_ids.dim() != 2
+            or tuple(mm_token_type_ids.shape) != tuple(hidden_states.shape[:2])
+        ):
+            return dict.fromkeys(patterns, _LAYER_TYPE_MASK_UNSUPPORTED)
+        mm_token_type_ids = move_to(mm_token_type_ids, device=hidden_states.device)
+    try:
+        masks = resolve_gemma4_attention_masks(
+            config=config,
+            inputs_embeds=hidden_states,
+            attention_mask=raw_attention_mask,
+            cache=None,
+            position_ids=position_ids,
+            mm_token_type_ids=mm_token_type_ids,
+            layer_types=patterns,
+        )
+    except ValueError:
+        return dict.fromkeys(patterns, _LAYER_TYPE_MASK_UNSUPPORTED)
+    return {layer_type: masks.get(layer_type, _LAYER_TYPE_MASK_UNSUPPORTED) for layer_type in patterns}
 
 
 def _prepare_gemma4_replay_kwargs(model_def, layer, layer_input, additional_inputs, target_device):
@@ -323,6 +363,45 @@ class Gemma4TextQModel(LlamaQModel):
         if all_per_layer_inputs is not None:
             layer_input_kwargs[_GEMMA4_ALL_PER_LAYER_INPUTS] = move_to(all_per_layer_inputs, device=batch_device)
         return layer_input_kwargs
+
+    def _build_layer_type_attention_masks(
+        self,
+        *,
+        text_config,
+        layer_types,
+        hidden_states,
+        raw_attention_mask,
+        position_ids,
+        source,
+    ):
+        return _build_gemma4_layer_type_attention_masks(
+            self,
+            text_config=text_config,
+            layer_types=layer_types,
+            hidden_states=hidden_states,
+            raw_attention_mask=raw_attention_mask,
+            position_ids=position_ids,
+            source=source,
+        )
+
+    def _build_layer_type_attention_mask(
+        self,
+        text_config,
+        layer_type,
+        hidden_states,
+        raw_attention_mask,
+        position_ids,
+    ):
+        source = object.__getattribute__(self, "__dict__").get("_layer_type_replay_source")
+        return _build_gemma4_layer_type_attention_masks(
+            self,
+            text_config=text_config,
+            layer_types=(layer_type,),
+            hidden_states=hidden_states,
+            raw_attention_mask=raw_attention_mask,
+            position_ids=position_ids,
+            source=source,
+        )[layer_type]
 
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         """Refresh Gemma 4 layer kwargs during cached replay."""

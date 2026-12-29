@@ -179,8 +179,11 @@ class T5Layer(GradientCheckpointingLayer):
             self.cross_attn = T5Attention(config, index, cross=True)
             self.cross_attn_layer_norm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.pre_mlp_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.mlp = T5MLP(config)
+        self.mlp = self._build_mlp(config, index)
         self.dropout = nn.Dropout(config.dropout)
+
+    def _build_mlp(self, config, index):
+        return T5MLP(config)
 
     def _add_residual(self, hidden, update):
         hidden = hidden + self.dropout(update)

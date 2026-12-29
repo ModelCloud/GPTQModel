@@ -38,7 +38,7 @@ from ..utils.kernel import resolve_kernel_config
 from ..utils.mlx_runtime import to_mx_many
 from ..utils.p2p import safe_move_to
 from .conv_padding import conv_padding_pairs, pad_mode
-from .device_order import device_reduction_key as _device_reduction_key
+from .device_order import ordered_partial_devices as _ordered_partial_devices
 from .fallback_smooth import (
     affine_fallback_quantize,
     element_saliency_weights,
@@ -57,6 +57,7 @@ from .gptq import (
     _uniform_column_group,
     gather_symmetric_permutation,
     get_number_of_rows_and_cols,
+    native_correction_precision,
     recover_damped_hessian_factor,
 )
 
@@ -944,7 +945,7 @@ class QQQ:
         else:
             self._materialized_samples = 0
             result = torch.zeros((self.columns, self.columns), dtype=torch.float32, device=target_device)
-        for dev in sorted(self._device_hessian_partials, key=_device_reduction_key):
+        for dev in _ordered_partial_devices(self._device_hessian_partials):
             partial = self._device_hessian_partials.pop(dev)
             if partial.device == target_device and partial.dtype == torch.float32:
                 result.add_(partial)
@@ -1003,6 +1004,16 @@ class QQQ:
 
     @torch.inference_mode()
     def quantize(self, blocksize=128):
+        with native_correction_precision(
+            self.dev,
+            self.layer.weight.device,
+            None if self.H is None else self.H.device,
+            *self._device_hessian_partials.keys(),
+            *self._gsq_moments.keys(),
+        ):
+            return self._quantize_guarded(blocksize=blocksize)
+
+    def _quantize_guarded(self, blocksize=128):
         if not self._gsq_enabled:
             return self._quantize_impl(blocksize=blocksize)
         self._validate_inputs()
@@ -1011,7 +1022,7 @@ class QQQ:
         if not self._gsq_moments:
             raise ValueError("QQQ GSQ requires collected calibration moments")
         teacher = self.layer.weight.detach().float().clone()
-        devices = sorted(self._gsq_moments, key=_device_reduction_key)
+        devices = _ordered_partial_devices(self._gsq_moments)
         hessian, cross, _ = self._gsq_moments[devices[0]]
         hessian = safe_move_to(hessian, teacher.device)
         cross = safe_move_to(cross, teacher.device)
@@ -1502,7 +1513,7 @@ class QQQ:
                     # The next column consumes the corrected FP32 weights.
                     # Scope one whole block to keep the original matmul and
                     # subtraction rounding under ambient autocast.
-                    with torch.autocast(device_type=W1.device.type, enabled=False):
+                    with native_correction_precision(W1.device):
                         for i in range(count):
                             w = W1[:, i]
                             d = Hinv1[i, i]

@@ -444,7 +444,7 @@ def test_fused_grid_matches_a_caller_fit_for_the_whole_block_pass():
         solver.quantizer.configure(perchannel=True)
         solver.add_batch(x, None)
         if not fused:
-            solver._mlx_block_fit_spec = lambda blocksize: None
+            solver._mlx_block_fit_spec = lambda blocksize, has_energy=False: None
         weight, _scale, _zero, _g_idx, _elapsed, avg_loss, *_ = solver.quantize()
         return weight.clone(), avg_loss
 

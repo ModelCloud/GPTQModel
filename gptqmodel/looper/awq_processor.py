@@ -3530,7 +3530,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
         if 0 <= batch_index < len(positions) and torch.is_tensor(positions[batch_index]):
             seq_len = positions[batch_index].shape[-1]
             if is_compression_count_mask(mask, seq_len):
-                mask = normalize_seq_mask(mask, seq_len)
+                mask = normalize_seq_mask(mask, seq_len, allow_compression_counts=True)
         structure = self._token_row_source_structure(
             mask,
             row_count,
@@ -3737,7 +3737,9 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                         form = self._MASK_FORM_ADDITIVE
                     mask = sliding if sliding is not None else normalize_seq_mask(mask)
                 else:
-                    mask = normalize_seq_mask(mask, seq_len=source_length)
+                    mask = normalize_seq_mask(
+                        mask, seq_len=source_length, allow_compression_counts=True
+                    )
             if torch.is_tensor(mask):
                 if mask.dim() >= 3:
                     grid_mask = True

@@ -10,7 +10,7 @@ their selection semantics. Backend compatibility checks still apply to the
 checkpoint's method, format, device, dtype and shape.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, Quantize
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
 from gptqmodel.quantization import GPTQConfig
 
@@ -19,9 +19,9 @@ model = GPTQModel.load(src="org/model", backend=MarlinConfig(fp32=False))
 
 # Shared run controls live separately from backend-specific execution options.
 qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(cpu_pack_workers=2))
-model = GPTQModel.load(src="org/unquantized-model", quant=qcfg,
-                      backend=MarlinConfig(fp32=False))
-# model.quantize(CalibrationConfig(dataset=calibration_dataset)) retains that typed backend selection.
+job = Quantize(qcfg, model="org/unquantized-model", data=calibration_dataset,
+               backend=MarlinConfig(fp32=False))
+# job.Run() quantizes with that typed backend selection.
 ```
 
 `GPTQModel.load` and `model.quantize`
@@ -86,63 +86,37 @@ Import configurations from `gptqmodel.backend` or `gptqmodel`.
 | `TTBlockFloatConfig` | `TT_BLOCKFLOAT` | `cublas` |
 
 Backends without typed tuning options continue to use `BACKEND` selectors.
-Shared quantizer, worker and host controls use `RuntimeConfig`, accepted by
-the loaders as `runtime=` or attached to `QuantizeConfig.runtime`. The
-[legacy field reference](kernel-config.md#fields) gives the defaults and
-units; typed execution options omit the backend prefix (for example
-`TorchConfig(stream_tile=256)` maps to `KernelConfig.torch_stream_tile`).
-Shared quantizer options keep their names, such as `gptq_fused_block_update`.
-`RuntimeConfig` also carries the device-pool controls `cpu_workers`,
-`cuda_workers` and `pool_intraop_threads`; a later load that changes any of
-them rebuilds the process pool. `BitsAndBytesConfig(triton=True)` forces the
-Triton 4-bit GEMM where a measured tile exists; like the legacy field, it is
-read from the process policy that the load installs. The legacy
-`torch_cache_weights` and `torch_lookahead` fields are not exposed: dense
-weight caches are refused, and those fields only warn.
-
 ## Resolution and ownership
 
+| Argument | Responsibility | Examples |
+| --- | --- | --- |
+| `dtypes=DtypeConfig(...)` | [Compute dtype and dense storage](loader-quantized-redirect.md#weight-storage-and-compute) | `compute`, `weights`, `dynamic` |
+| `runtime=RuntimeConfig(...)` | Workers, host resources and staging | `cpu_workers`, `floatx_cpu_threads`, `compiler_cache` |
+| `kernel=KernelConfig(...)` | Arithmetic and shared implementation options | `cpu_bf16x3_matmul`, `floatx_cpu_native_fp8`, `floatx_cpu_simd_level`, `rocm_quant_blas` |
+| `backend=ParoCUDAConfig(...)` or `ParoTritonConfig(...)` | Paro tuning | `rotate_autotune`, `rotate_cta_m`, `rotate_row_pad`, `autotune_cache` |
+| `backend=EXL3CUDAConfig(...)` | EXL3 execution | `tile_batch` |
+
+Move algorithm settings such as `gptq_fused_block_update`, `npu_cholesky_block_size`,
+`gguf_native_quantized_loader`, BitBLAS and GSQ options from `RuntimeConfig`
+to [KernelConfig](kernel-config.md#fields). Existing prefixed kernel fields
+remain usable. Worker changes rebuild the process pool. Each quantized linear
+keeps its own execution snapshot. Shared quantization utilities still use a
+process-wide fallback, so concurrent runs with different policies are not isolated.
+
+Previously, supplying a kernel alongside a typed backend or runtime failed.
+Now independent settings compose. A non-default setting takes precedence
+over an adapter default. Two different non-default values for the same field
+raise before a new policy is installed.
+
 ```mermaid
-flowchart TD
-    A["GPTQModel.load<br/>BaseQModel.quantize"] --> B["resolve_backend_config(backend, kernel, runtime)"]
-    A -- "quantization config present" --> R["resolve_quantize_backend<br/>argument or QuantizeConfig.kernel / .runtime"]
-    R -- "legacy kernel + typed backend or runtime<br/>(any source)" --> E
-    R --> B
-    B --> C{"BackendConfig instance?"}
-    C -- yes --> D{"Legacy kernel supplied?"}
-    D -- yes --> E["ValueError: ambiguous policy"]
-    D -- no --> F["backend.backend + backend.kernel_options()<br/>merge RuntimeConfig.kernel_options()"]
-    C -- no --> G["normalize_backend(enum or string)<br/>legacy kernel or RuntimeConfig adapter"]
-    B -- "runtime + legacy kernel" --> E
-    F --> H["BACKEND + validated KernelConfig"]
-    G --> H
-    H --> I["Existing backend compatibility / selection"]
-    I -- "unsupported method / device / shape" --> J["Existing selection error"]
-    R -. "policy" .-> Q["QuantizeConfig._resolved_kernel<br/>(never QuantizeConfig.kernel)"]
-    Q --> K["resolve_kernel_config(qcfg)<br/>make_quant / quant_linear_init_kwargs / loopers"]
-    I --> K
-    K --> L["BaseQuantLinear.__init__<br/>snapshot_kernel_config"]
-    L --> M["module.kernel<br/>constructor settings and native op arguments"]
-    H --> N["configure_kernel<br/>shared quantizer / host fallback"]
-    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
-    class E,J failure
+flowchart LR
+    A[Typed backend] --> D[Resolve settings]
+    B[Runtime resources] --> D
+    C[Kernel options] --> D
+    D -->|Conflict| E[ValueError]
+    D -->|Compatible| F[Validated KernelConfig snapshot]
+    F --> G[Module and looper execution]
 ```
-
-`resolve_kernel_config` accepts a `KernelConfig` directly, then prefers the
-policy an API boundary resolved for the owner (`_resolved_kernel`), then the
-owner's caller-supplied `kernel`, then its `runtime`, then the process fallback. Each quantized
-linear owns a fresh copy. Loading another model or mutating the legacy policy
-after construction does not retune existing modules. Native AWQ, Swordfish,
-block-float and GGUF CPU calls receive the relevant module settings explicitly.
-GGUF's shared native CPU backend sets the selected module's thread count under
-its existing execution lock.
-
-Shared quantization/host utilities still use a process-wide fallback guarded
-by an `RLock`. Concurrent model quantization with different shared runtime
-settings is not isolated by this API. `configure_kernel(None)` resets that
-fallback to defaults; it does not modify constructed modules.
-Both loopers resolve an unset run policy with `use_process_default=False` to
-reset to defaults before quantization instead of inheriting a previous run.
 
 ## Reusing a quantization config
 
@@ -153,47 +127,8 @@ them and a typed backend is kept in the private `_resolved_kernel`, so loading
 the same config again, or calling `quantize(backend=...)` on its model, never
 mistakes the previous result for a caller's legacy `kernel=`.
 
-```mermaid
-flowchart TD
-    A["resolve_quantize_backend(backend, qcfg, kernel, runtime, inherit)<br/>utils/backend_config.py:258"] --> I{"inherit and backend is AUTO?"}
-    I -- yes --> T["backend = qcfg._backend_config (the load's typed choice)"]
-    I -- no --> S
-    T --> S["effective kernel = kernel arg or qcfg.kernel<br/>effective runtime = runtime arg or qcfg.runtime<br/>:281-282"]
-    S --> C{"effective kernel with typed backend<br/>or effective runtime?"}
-    C -- yes --> F["ValueError naming each source<br/>(kernel= / QuantizeConfig.kernel, runtime= / QuantizeConfig.runtime)<br/>nothing recorded"]
-    C -- no --> P["resolve_backend_config → (BACKEND, policy)"]
-    P --> W["record kernel/runtime args on qcfg :299-301<br/>qcfg._backend_config = typed backend or None :302<br/>qcfg._resolved_kernel = policy :303"]
-    W --> L["load: configure_kernel(policy), pool resize<br/>loopers: resolve_kernel_config(qcfg, use_process_default=False)"]
-    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
-    class F failure
-```
-
-Before this change (`gptqmodel/utils/backend_config.py:265-278` at `489aed6`),
-the resolver read `qcfg.kernel` as the caller's legacy policy and then wrote its
-own generated policy into that field:
-
-```mermaid
-flowchart LR
-    A["load #1: runtime= or typed backend"] --> B["policy generated"]
-    B --> C["qcfg.kernel = policy (:277-278)"]
-    C --> D["load #2 / quantize(): kernel = qcfg.kernel (:265-266)"]
-    D -- "typed backend or runtime=" --> E["ValueError: cannot be supplied together"]
-    D -- "enum backend" --> G["previous typed settings applied again"]
-    classDef failure fill:#ffe0e0,stroke:#b00,color:#600
-    class E,G failure
-```
-
-Only the typed-backend path had an identity escape (`_backend_kernel`), so a
-`runtime=`-only config failed on its second load, and `QuantizeConfig.runtime`
-plus `kernel=` silently dropped the runtime settings instead of raising.
-
-| Second call on the same config | Before | Now |
-| --- | --- | --- |
-| `GPTQConfig(runtime=R)`, then `backend=TorchConfig(...)` (load or `quantize`) | `ValueError` | Torch settings merged with `R` |
-| `runtime=R1`, then `runtime=R2` | `ValueError` | `R2` replaces `R1` |
-| `backend=TorchConfig(streaming=True)`, then `backend=BACKEND.TORCH` | streaming stays on | Torch defaults |
-| `GPTQConfig(runtime=R)` plus `kernel=K` | `R` silently dropped | `ValueError` |
-| `GPTQConfig(kernel=K)` plus `runtime=R` or a typed backend | `ValueError` | `ValueError` |
+A subsequent load replaces settings of the same kind. A subsequent
+`quantize(backend=AUTO)` inherits the dense load's backend selection.
 
 `GPTQModel.load` forwards the caller's own
 `backend`, `kernel` and `runtime` to the model definition, which resolves them
@@ -484,7 +419,7 @@ flowchart LR
     A["Concrete BackendConfig or RuntimeConfig"] --> B["KernelConfig validation"]
     B -- "valid" --> C["resolve_backend_config"]
     B -- "wrong type / range / unknown field" --> D["TypeError / ValueError"]
-    C -- "typed backend + legacy kernel<br/>or runtime + legacy kernel<br/>(argument or QuantizeConfig field)" --> E["ValueError before loading"]
+    C -- "conflicting non-default values" --> E["ValueError before loading"]
     C -- "valid selector and policy" --> F["existing backend validation"]
     F -- "incompatible checkpoint or hardware" --> D
     classDef failure fill:#ffe0e0,stroke:#b00,color:#600
@@ -492,8 +427,7 @@ flowchart LR
 ```
 
 Existing `kernel=KernelConfig(...)` and `kernel={...}` remain supported with
-enum/string selectors. A typed backend cannot be combined with legacy
-`kernel=`, including one on `QuantizeConfig`; use `runtime=` for shared controls.
+enum, string and typed backend selectors.
 Configurations and effective policies are runtime-only and are not written to
 checkpoint metadata. Checkpoints continue to describe their numerical format;
 callers choose execution settings on reload.

@@ -5,7 +5,7 @@
 import torch
 
 from ..utils.p2p import safe_move_to
-from .device_order import device_reduction_key
+from .device_order import ordered_partial_devices
 
 
 class GramCapture:
@@ -30,7 +30,7 @@ class GramCapture:
             # Detach before writing. Earlier readers may still own the snapshot.
             result = safe_move_to(prior, target, dtype=torch.float32, copy=bool(partials))
 
-        for device in sorted(partials, key=device_reduction_key):
+        for device in ordered_partial_devices(partials):
             result.add_(safe_move_to(partials[device], target, dtype=torch.float32))
             # Once a buffer is released, only a completed merge can be used.
             self._incomplete = True

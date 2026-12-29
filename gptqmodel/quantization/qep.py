@@ -10,8 +10,9 @@ from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 from ..models.moe_lifecycle import is_all_token_expert_replay
 from ..utils.fallback import should_use_fallback
 from ..utils.p2p import safe_move_to
+from .device_order import ordered_partial_devices
 from .gptaq import NativeHessianGPTQ
-from .gptq import _device_reduction_key, _NativeInputQueue, native_correction_precision
+from .gptq import _NativeInputQueue, native_correction_precision
 from .jointq import JointQ
 
 
@@ -112,7 +113,7 @@ class QEP(NativeHessianGPTQ):
         residual = None
         if self.lpcd is not None:
             residual = weight.new_zeros((weight.shape[1], weight.shape[0]))
-            for device in sorted(self._residual_products, key=_device_reduction_key):
+            for device in ordered_partial_devices(self._residual_products):
                 residual.add_(
                     safe_move_to(self._residual_products[device], solve_device),
                     alpha=2.0 / self._gptaq_batch_request_count,

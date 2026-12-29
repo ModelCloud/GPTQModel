@@ -59,7 +59,7 @@ def _gptq_drq_config(tolerance=None):
     )
 
 
-def _run_gptq(bits, sym, group_size, fmt=FORMAT.GPTQ, *, use_drq=True, rows_n=128):
+def _run_gptq(bits, sym, group_size, fmt=FORMAT.GPTQ, *, use_drq=True):
     torch.manual_seed(0)
     layer = nn.Linear(_GPTQ_IN, _GPTQ_OUT, bias=False, dtype=torch.float32)
     torch.manual_seed(123)
@@ -78,7 +78,7 @@ def _run_gptq(bits, sym, group_size, fmt=FORMAT.GPTQ, *, use_drq=True, rows_n=12
     gptq = GPTQ(layer, qcfg=qcfg)
     gptq.quantizer.configure(perchannel=True)
     torch.manual_seed(7)
-    rows = torch.randn(rows_n, _GPTQ_IN, dtype=torch.float32)
+    rows = torch.randn(128, _GPTQ_IN, dtype=torch.float32)
     gptq.add_batch(rows, None)
     result = gptq.quantize(blocksize=16)
     Q, scales, zeros, g_idx = result[0], result[1], result[2], result[3]
@@ -260,8 +260,8 @@ def test_gptq_v2_drq_packed_roundtrip_and_reload(tmp_path, bits, sym, group_size
 
 
 def test_gptq_drq_changes_packed_codes_without_payload_growth(tmp_path):
-    base = _run_gptq(3, True, 16, use_drq=False, rows_n=192)
-    drq = _run_gptq(3, True, 16, use_drq=True, rows_n=192)
+    base = _run_gptq(3, True, 16, use_drq=False)
+    drq = _run_gptq(3, True, 16, use_drq=True)
     assert base[2].drq_diagnostics is None
     assert drq[2].drq_diagnostics["changed_codes"] > 0
 

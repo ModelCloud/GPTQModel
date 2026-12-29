@@ -85,6 +85,7 @@ from ..utils.linalg_warmup import (  # noqa: E402
 )
 from ..utils.model import auto_dtype, find_modules  # noqa: E402
 from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
+from ..dtypes import DtypeConfig, DtypePlan  # noqa: E402
 from ..load_config import HubConfig, RemoteCodeConfig, apply_load_controls  # noqa: E402
 from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
@@ -244,6 +245,7 @@ from .definitions.minicpm_o import MiniCPMOQModel  # noqa: E402
 from .definitions.minicpmv import MiniCPMVQModel  # noqa: E402
 from .definitions.minicpm_ocr import MiniCPMOcrQModel  # noqa: E402
 from .definitions.minicpmv_4_6 import MiniCPMV4_6QModel  # noqa: E402
+from .definitions.minicpmv_4_7 import MiniCPMV4_7QModel  # noqa: E402
 from .definitions.minimax_m2 import MiniMaxM2GPTQ, MiniMaxQModel  # noqa: E402
 from .definitions.minimax_m3_vl import MiniMaxM3VLGPTQ  # noqa: E402
 from .definitions.ministral3 import Ministral3GPTQ  # noqa: E402
@@ -270,6 +272,8 @@ from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
 from .definitions.donut import DonutQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
+from .definitions.kyutai_speech_to_text import KyutaiSpeechToTextQModel  # noqa: E402
+from .definitions.nemotron_asr_streaming import NemotronAsrStreamingQModel  # noqa: E402
 from .definitions.nemotron_parse import NemotronParseQModel  # noqa: E402
 from .definitions.olmo2 import Olmo2QModel  # noqa: E402
 from .definitions.olmo3 import Olmo3QModel  # noqa: E402
@@ -329,11 +333,13 @@ from .definitions.led import LEDQModel  # noqa: E402
 from .definitions.pegasus_x import PegasusXQModel  # noqa: E402
 from .definitions.longt5 import LongT5QModel  # noqa: E402
 from .definitions.m2m100 import M2M100QModel  # noqa: E402
+from .definitions.switch_transformers import SwitchTransformersQModel  # noqa: E402
 from .definitions.t5 import MT5QModel, T5QModel, UMT5QModel  # noqa: E402
 from .definitions.udop import UdopQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
 from .definitions.unlimited_ocr import UnlimitedOCRQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
+from .definitions.voxtral_realtime import VoxtralRealtimeQModel  # noqa: E402
 from .definitions.xing4_0 import Xing4_0QModel  # noqa: E402
 from .definitions.xverse import XverseQModel  # noqa: E402
 from .definitions.zamba import ZambaQModel  # noqa: E402
@@ -397,6 +403,8 @@ from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
+from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
+from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
 from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
@@ -443,6 +451,7 @@ from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
+from .definitions.fsmt import FSMTQModel
 from .definitions.marian import marian_definition
 from .definitions.mbart import mbart_definition
 from .definitions.seq_decoders import (  # noqa: E402
@@ -533,6 +542,9 @@ MODEL_MAP = {
     "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
+    "pp_ocrv5_server_rec": PPOCRV5ServerRecQModel,
+    "pp_ocrv6_small_rec": PPOCRV6SmallRecQModel,
+    "pp_ocrv6_tiny_rec": PPOCRV6TinyRecQModel,
     "blip-2": Blip2QModel,
     "instructblip": InstructBlipQModel,
     "instructblipvideo": InstructBlipVideoQModel,
@@ -550,6 +562,7 @@ MODEL_MAP = {
     "kolibri1": Kolibri1QModel,
     "mamba": MambaQModel,
     "mamba2": Mamba2QModel,
+    "fsmt": FSMTQModel,
     "marian": MarianQModel,
     "mbart": MBartQModel,
     "megatron-bert": MegatronBertDecoderQModel,
@@ -602,6 +615,7 @@ MODEL_MAP = {
     "roc_bert": RoCBertDecoderQModel,
     "roformer": RoFormerDecoderQModel,
     "rwkv": RwkvQModel,
+    "switch_transformers": SwitchTransformersQModel,
     "t5": T5QModel,
     "udop": UdopQModel,
     "mt5": MT5QModel,
@@ -758,6 +772,7 @@ MODEL_MAP = {
     "minicpmv": MiniCPMVQModel,
     "minicpm_ocr": MiniCPMOcrQModel,
     "minicpmv4_6": MiniCPMV4_6QModel,
+    "minicpmv4_7": MiniCPMV4_7QModel,
     "minimax": MiniMaxQModel,
     "minimax_m2": MiniMaxM2GPTQ,
     "minimax_m3_vl": MiniMaxM3VLGPTQ,
@@ -880,6 +895,8 @@ MODEL_MAP = {
     "parakeet_rnnt": ParakeetRNNTQModel,
     "parakeet_tdt": ParakeetTDTQModel,
     "qwen3_asr": Qwen3ASRQModel,
+    "kyutai_speech_to_text": KyutaiSpeechToTextQModel,
+    "nemotron_asr_streaming": NemotronAsrStreamingQModel,
     "nemotron_parse": NemotronParseQModel,
     "nemotronh_nano_omni_reasoning_v3": NemotronOmniQModel,
     "bailing_moe": BailingMoeQModel,
@@ -900,6 +917,7 @@ MODEL_MAP = {
     "unlimited_ocr": UnlimitedOCRQModel,
     "unlimited-ocr": UnlimitedOCRQModel,
     "voxtral": VoxtralGPTQ,
+    "voxtral_realtime": VoxtralRealtimeQModel,
     "jet_nemotron": JetNemotronQModel,
 }
 
@@ -941,6 +959,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.VQROUND,
     METHOD.OSTQUANT,
     METHOD.TSGO,
+    METHOD.TESSERAQ,
     METHOD.GGUF,
     METHOD.FP8,
     METHOD.BITSANDBYTES,
@@ -1416,6 +1435,7 @@ class GPTQModel:
             src: Optional[Union[str, os.PathLike[str]]],
             *,
             quant: Optional[QuantizeConfig | Dict] = None,
+            dtypes: Optional[DtypeConfig] = None,
             dtype: Optional[Union[str, torch.dtype]] = None,
             auth: Optional[str] = None,
             placement=None,
@@ -1438,6 +1458,23 @@ class GPTQModel:
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
+        if dtypes is not None:
+            if not isinstance(dtypes, DtypeConfig):
+                raise TypeError("dtypes must be a DtypeConfig or None")
+            if dtype is not None:
+                raise TypeError("Pass dtypes=DtypeConfig(...) or legacy dtype=, not both")
+            dtype = dtypes.compute
+            if quant is not None and (dtypes.weights is not None or dtypes.dynamic):
+                raise ValueError("Quantization owns weight storage. Use DtypeConfig(compute=...) with quant=.")
+        elif dtype is not None:
+            import warnings
+
+            warnings.warn(
+                "GPTQModel.load(dtype=...) is deprecated. Use dtypes=DtypeConfig(compute=...) "
+                "and set weights= explicitly to cast dense weights.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         trust_remote_code = apply_load_controls(kwargs, hub, remote)
         if "attn_implementation" in kwargs:
             raise TypeError(
@@ -1451,7 +1488,7 @@ class GPTQModel:
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in (
-            "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant",
+            "_dense_dtypes", "token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant",
             "auto_bin_to_safetensor", "allow_remote_adapter", "adapter_revision", "adapter_sha256",
         ):
             if key in kwargs:
@@ -1600,6 +1637,13 @@ class GPTQModel:
         definition = check_and_get_model_definition(
             src, trust_remote_code, _config=model_cfg, **config_load_kwargs,
         )
+        if dtypes is not None and quantize_config is None:
+            if (is_gptqmodel_quantized or native_floatx_source or get_gguf_load_kwargs(kwargs)
+                    or getattr(definition, "owns_weight_dtypes", False)):
+                if dtypes.weights is not None or dtypes.dynamic:
+                    raise ValueError("Packed checkpoints own weight storage. Use DtypeConfig(compute=...).")
+            else:
+                kwargs["_dense_dtypes"] = dtypes
         kwargs[INTERNAL_CHECKPOINT_SELECTION_KWARG] = selection
         if is_gptqmodel_quantized:
             m = definition._load_quantized(
@@ -1632,6 +1676,13 @@ class GPTQModel:
                 **kwargs,
             )
 
+        if dtypes is not None and not hasattr(m, "dtypes"):
+            model = getattr(m, "model", None)
+            compute = getattr(getattr(model, "config", None), "dtype", None) or dtypes.compute
+            if not isinstance(compute, torch.dtype):
+                compute = getattr(model, "dtype", None)
+            if isinstance(model, torch.nn.Module) and isinstance(compute, torch.dtype):
+                m.dtypes = DtypePlan.from_model(model, compute)
         if engram is not None:
             quantize_engrams(m, engram)
         if state is not None:

@@ -6,7 +6,7 @@ with custom settings. See [Backend selection and configuration](backend-selectio
 for the complete API, available types, resolution diagrams and compatibility rules.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, Quantize
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
 from gptqmodel.quantization import GPTQConfig
 
@@ -16,12 +16,12 @@ qcfg = GPTQConfig(
     runtime=RuntimeConfig(cpu_pack_workers=2),
 )
 model = GPTQModel.load(src="org/model", backend=BACKEND.MARLIN)  # Default settings
-model = GPTQModel.load(src="org/unquantized-model", quant=qcfg, backend=MarlinConfig(fp32=False))
+job = Quantize(qcfg, model="org/unquantized-model", data=calibration, backend=MarlinConfig(fp32=False))
 ```
 
 `BackendConfig` is the abstract base for the concrete, immutable backend
 configurations. A caller cannot give `MarlinConfig` another backend identity.
-`RuntimeConfig` holds shared quantizer and host controls, and is accepted by
+`RuntimeConfig` holds worker and host resource controls, and is accepted by
 loaders as `runtime=` or on `QuantizeConfig` as above.
 
 The remaining fields below describe the legacy `KernelConfig` adapter.
@@ -40,10 +40,9 @@ model = GPTQModel.load(
 ```
 
 A plain mapping with the same keys is accepted anywhere a `KernelConfig` is.
-Combining a typed backend configuration or `runtime=` with legacy `kernel=`
-raises `ValueError`; it would supply two competing policies. The rule is the
-same whether each one is a call argument or a `QuantizeConfig.kernel` /
-`QuantizeConfig.runtime` field. `configure_kernel(KernelConfig(...))` installs
+Typed backend, runtime and kernel controls compose. Different non-default
+values for one field raise `ValueError` before the policy is installed.
+`configure_kernel(KernelConfig(...))` installs
 a process-wide policy directly, and `None` restores the documented defaults.
 Every `GPTQModel.load` and both quantization loopers install the policy their
 own config resolves to, so a policy installed by hand before them does not

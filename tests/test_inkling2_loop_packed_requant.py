@@ -57,7 +57,7 @@ def test_text_model_initializes_dense_expert_weights():
 
     model = Inkling2LoopTextModel(_text_config(initializer_range=0.5))
     experts = next(module for module in model.modules() if isinstance(module, E.Inkling2LoopExperts))
-    assert 0.01 < experts.fused_gate_up.std().item() < 0.03
+    assert 0.4 < experts.fused_gate_up.std().item() < 0.6
 
 
 def _fill_nvfp4(container: E.Inkling2LoopPackedExperts, seed: int = 0) -> None:

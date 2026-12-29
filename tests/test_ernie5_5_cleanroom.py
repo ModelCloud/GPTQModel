@@ -185,6 +185,7 @@ def test_quantized_projection_fixture(tmp_path):
         group_size=32,
         desc_act=False,
         act_group_aware=False,
+        mse=0,  # the released fixture was recorded without a scale search
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     wrapper = GPTQModel.load(

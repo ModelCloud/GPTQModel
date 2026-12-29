@@ -109,10 +109,8 @@ reuses GPTQ's integer grid and checkpoint contract.
 ## Example
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel, QuantEaseConfig
+from gptqmodel import QuantEaseConfig, Quantize
 
 qcfg = QuantEaseConfig(bits=4, group_size=128, sym=False, rounds=25)
-model = GPTQModel.load("/path/to/model", quant=qcfg)
-model.quantize(CalibrationConfig(dataset=["calibration text"]))
-model.save("/path/to/output")
+Quantize(qcfg, model="/path/to/model", data=["calibration text"]).Run().save("/path/to/output")
 ```

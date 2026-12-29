@@ -653,6 +653,8 @@ class ModelBase(_ParallelPlanMixin, nn.Module):
 
     @property
     def dtype(self) -> torch.dtype:
+        if (plan := getattr(self, "dtypes", None)) is not None:
+            return plan.compute
         return next(param.dtype for param in self.parameters() if param.is_floating_point())
 
     @property

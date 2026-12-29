@@ -50,10 +50,14 @@ parameter <- parameter - lr_t * sign(gradient)
 
 with `lr_t = learning_rate * (1 - step / iters)`. Zero gradients leave the
 parameter unchanged. With `use_best_mse=True`, a fixed sample of rows scores
-every pre-update candidate. The chosen candidate is checked against the initial
-grid on the entire calibration reservoir before packing. The reported MSE
-uses that full reservoir, and the initial grid wins if the candidate scores
-worse there. With `use_best_mse=False`, the solver exports the final update.
+each pre-update state (including the initial grid) and the last completed
+update, for up to `iters + 1` candidates. The last update replaces the best
+pre-update snapshot only if it improves the fixed-row score and its MSE on
+the entire calibration reservoir is at most the initial-grid MSE. Otherwise
+the best pre-update snapshot is checked against the initial grid on the full
+reservoir and falls back to the initial grid if it scores worse or is
+non-finite. The reported MSE uses the full reservoir. With `use_best_mse=False`,
+the solver exports the final update.
 
 ## Calibration, replay and packing
 
@@ -100,10 +104,8 @@ the quantized projections.
 ## Example
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel, SignRoundConfig
+from gptqmodel import Quantize, SignRoundConfig
 
 qcfg = SignRoundConfig(bits=4, group_size=128, iters=200, batch_size=8)
-model = GPTQModel.load("/path/to/model", quant=qcfg)
-model.quantize(CalibrationConfig(dataset=["calibration text"]))
-model.save("/path/to/output")
+Quantize(qcfg, model="/path/to/model", data=["calibration text"]).Run().save("/path/to/output")
 ```

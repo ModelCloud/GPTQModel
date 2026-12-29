@@ -25,7 +25,7 @@ from ..models.writer import (
     PROCESS_USED_MEMORY,
 )
 from ..quantization.config import CalibrationConfig, QuantizeConfig
-from ..quantization.device_order import device_reduction_key
+from ..quantization.device_order import ordered_partial_devices
 from ..utils.device import get_device
 from ..utils.logger import setup_logger
 from ..utils.model import move_to
@@ -259,7 +259,7 @@ class EoraProcessor(LoopProcessor):
 
         # Reduce in device-identity order, never capture arrival order:
         # floating-point sums are non-associative and worker arrival varies.
-        ordered_devices = sorted(segments, key=device_reduction_key)
+        ordered_devices = ordered_partial_devices(segments)
 
         if target_device is None:
             first_total = segments[ordered_devices[0]]["total"]

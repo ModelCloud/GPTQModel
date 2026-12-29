@@ -65,7 +65,8 @@ def _owns_tensors(module: nn.Module) -> bool:
 
 
 def _tensor_bytes(tensor: torch.Tensor, dtype=None) -> int:
-    if dtype is not None and tensor.is_floating_point():
+    # One-byte float slots hold packed values and retain their storage width.
+    if dtype is not None and tensor.is_floating_point() and tensor.element_size() > 1:
         return tensor.numel() * torch.empty((), dtype=dtype).element_size()
     return tensor.numel() * tensor.element_size()
 
