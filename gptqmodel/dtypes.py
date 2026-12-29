@@ -14,6 +14,33 @@ from torch.nn import functional as F
 _DENSE = (torch.float16, torch.bfloat16, torch.float32)
 
 
+def _parameter_ties(model):
+    """Map each alias to one representative across declared and object-identity ties."""
+    parents = {}
+
+    def root(key):
+        while key in parents:
+            parent = parents[key]
+            parents[key] = parents.get(parent, parent)
+            key = parents[key]
+        return key
+
+    def link(left, right):
+        left, right = root(left), root(right)
+        if left != right:
+            parents[left] = right
+
+    for dst, src in (getattr(model, "all_tied_weights_keys", None) or {}).items():
+        link(dst, src)
+    # Unrelated meta parameters have no storage, so compare object identity.
+    owners = {}
+    for key, parameter in model.named_parameters(remove_duplicate=False):
+        owner = owners.setdefault(id(parameter), key)
+        if key != owner:
+            link(key, owner)
+    return {key: root(key) for key in parents}
+
+
 def _shared_dtype(names, values, default=None):
     distinct = {value for value in values if value is not None}
     if len(distinct) > 1:
@@ -107,15 +134,7 @@ class DtypePlan:
         rules = config.dynamic or {}
         unused = set(rules)
         targets = {}
-        ties = dict(getattr(model, "all_tied_weights_keys", None) or {})
-        # Distinct modules can share a Parameter without declaring a tie.
-        # Compare object identity, since unrelated meta tensors have no storage.
-        owners = {}
-        for key, parameter in model.named_parameters(remove_duplicate=False):
-            source = owners.setdefault(id(parameter), ties.get(key, key))
-            if key != source:
-                ties.setdefault(key, source)
-
+        ties = _parameter_ties(model)
         stored = {}
         if state_dict is not None:
             for dst, src in ties.items():

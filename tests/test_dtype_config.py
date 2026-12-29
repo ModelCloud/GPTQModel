@@ -324,3 +324,27 @@ def test_independent_meta_parameters_do_not_imply_a_tie():
     plan = DtypePlan.resolve(model, config, torch.float32)
     assert plan.for_module("0") == torch.float16
     assert plan.for_module("1") == torch.float32
+
+
+@pytest.mark.parametrize("stored", [0, 1, 2])
+@pytest.mark.parametrize("kind", ["chain", "cycle", "mixed"])
+def test_transitive_ties_resolve_from_any_saved_copy(stored, kind):
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(*(torch.nn.Linear(4, 4, bias=False) for _ in range(3)))
+    ties = {"2.weight": "1.weight"}
+    if kind == "mixed":
+        model[1].weight = model[0].weight
+        ties = {"1.weight": "2.weight"}
+    else:
+        ties["1.weight"] = "0.weight"
+        if kind == "cycle":
+            ties["0.weight"] = "2.weight"
+    model.all_tied_weights_keys = ties
+    state = {f"{stored}.weight": model[stored].weight.half()}
+    plan = DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+    assert all(plan.for_module(str(i)) == torch.float16 for i in range(3))
+
+    state[f"{(stored + 1) % 3}.weight"] = model[0].weight
+    with pytest.raises(ValueError, match="tied"):
+        DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
