@@ -77,6 +77,12 @@ These changes are on `main`. For a working 7.15 installation, start with the
 - [Depth Anything V2 Small](../supported-models.md#depth-anything-v2-small)
   estimates relative monocular depth with native image preprocessing and
   supports 4-bit GPTQ and plain AWQ in its DINOv2 backbone.
+- [D-FINE Nano](../supported-models.md#d-fine-nano) detects objects in RGB
+  images. GPTQ and plain AWQ pack six hybrid encoder projections and leave
+  the backbone and box refinement decoder dense.
+- [MMS VITS English](../supported-models.md#mms-vits-speech-synthesis)
+  synthesizes speech from text. GPTQ and plain AWQ pack 24 text attention
+  projections. The duration model and waveform decoder stay dense.
 - [Model coverage](../supported-models.md) now includes encoder-decoder
   translation and summarization (Marian, NLLB, LED), document recognition
   (PaddleOCR-VL, TrOCR), image and video understanding (Molmo2, VideoLLaMA3)

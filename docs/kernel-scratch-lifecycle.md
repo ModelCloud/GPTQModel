@@ -1019,6 +1019,89 @@ family and bounds the fallback peak against one full FP32 weight plane;
 `tests/test_qqq_weight_scratch.py` pins chunked/full-plane equality and the
 bounded CPU forward scratch.
 
+## TorchLinear non-contiguous decode scratch
+
+`TorchLinear.dequantize_weight` uses the canonical group-broadcast path when
+`g_idx` is `arange(in_features) // group_size`.  A permuted `g_idx` (including
+`desc_act` checkpoints) must gather one scale and zero point per input row.
+That gather path used to unpack the entire packed weight, gather full
+`[in_features, out_features]` zero-point and scale planes, and then promote and
+cast full planes beside the decoded weight.  A 4096 x 4096 BF16 decode peaked
+at 208.5 MiB for a 32 MiB result, and 4096 x 11008 peaked at 560.3 MiB for an
+86 MiB result.
+
+`_decode_248_gather_chunks` now allocates the decoded weight once and fills it
+in input-row chunks bounded by a 32 MiB scratch budget (rounded down to the
+pack factor).  Each chunk unpacks only its packed words, gathers only that
+chunk's affine metadata, applies the same arithmetic and writes into the
+output slice.  The temporary unpack, promotion and gather planes are released
+before the next chunk.  A differentiable decode keeps the out-of-place chunk
+products for `torch.cat`; the non-grad path writes directly into the visible
+output.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-layer gather"]
+        Q0["packed qweight, zeros, scales, g_idx"] --> U0["unpack full INT8/INT16 codes"]
+        U0 --> Z0["gather full zero-point plane"]
+        U0 --> S0["gather full scale plane"]
+        Z0 --> D0["subtract full plane"]
+        S0 --> M0["multiply and promote full plane"]
+        D0 --> M0
+        M0 --> O0["cast full decoded weight"]
+    end
+```
+
+```mermaid
+flowchart TD
+    Q1["packed qweight, zeros, scales, g_idx"] --> A1["allocate decoded weight once"]
+    A1 --> C1["next input-row chunk"]
+    C1 --> U1["unpack packed words for the chunk"]
+    U1 --> G1["gather chunk zeros and scales"]
+    G1 --> M1["same affine math, one chunk"]
+    M1 --> Q2{"requires grad?"}
+    Q2 -- No --> W1["write chunk into output slice"]
+    Q2 -- Yes --> P1["append output chunk for cat"]
+    W1 --> E1{"more rows?"}
+    P1 --> E1
+    E1 -- Yes --> C1
+    E1 -- No --> R1{"grad path?"}
+    R1 -- No --> O1["return preallocated output"]
+    R1 -- Yes --> O2["cat chunks and return"]
+```
+
+Measured with `scripts/bench_torch_linear_decode_memory.py` on the branch
+against the pre-change gather formula in the same process.  Peak is the
+`TorchDispatchMode` live-storage maximum on CPU or the
+`torch.cuda.max_memory_allocated` delta on an idle GPU; latency is the median
+of 10 calls on GPU and 5 on CPU.
+
+| Device | Shape | Decode dtype | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| RTX 4090 | 4096 x 4096 | BF16 | 208.50 | 64.78 | 0.711 | 0.397 |
+| RTX 4090 | 4096 x 4096 | FP16 | 96.00 | 63.88 | 0.306 | 0.201 |
+| RTX 4090 | 4096 x 11008 | BF16 | 560.34 | 120.43 | 2.231 | 1.039 |
+| RTX 4090 | 11008 x 4096 | BF16 | 560.34 | 120.47 | 2.234 | 1.053 |
+| RTX 4090 | 4096 x 11008 | FP16 | 258.00 | 117.91 | 1.064 | 0.539 |
+| RTX 5090 | 4096 x 4096 | BF16 | 208.50 | 64.78 | 0.374 | 0.294 |
+| RTX 5090 | 4096 x 4096 | FP16 | 96.00 | 63.88 | 0.170 | 0.164 |
+| RTX 5090 | 4096 x 11008 | BF16 | 560.34 | 120.43 | 1.314 | 0.768 |
+| RTX 5090 | 11008 x 4096 | BF16 | 560.34 | 120.47 | 1.318 | 0.771 |
+| RTX 5090 | 4096 x 11008 | FP16 | 258.00 | 117.91 | 0.614 | 0.425 |
+| CPU | 4096 x 4096 | BF16 | 208.50 | 64.78 | 95.040 | 11.794 |
+| CPU | 4096 x 4096 | FP16 | 96.00 | 63.88 | 32.298 | 10.835 |
+| CPU | 4096 x 11008 | BF16 | 560.34 | 120.43 | 220.316 | 93.573 |
+| CPU | 11008 x 4096 | BF16 | 560.34 | 120.47 | 262.443 | 134.080 |
+
+The decoded weight is bitwise identical to the full-plane formula on every
+tested layout; CUDA-graph capture and replay with a changed activation is
+also bitwise identical for FP16 and BF16.  The regression is
+[`tests/kernels/test_torch_linear_decode_scratch_memory.py`](../tests/kernels/test_torch_linear_decode_scratch_memory.py);
+it also pins 2/4/8-bit, padded-word, partial-group, FP16/BF16/FP32/FP64 and
+scales-gradient parity and the CUDA-graph replay.  The canonical contiguous
+broadcast path and the `num_itr > 1` multi-iteration decode retain their
+existing layouts; those paths were not part of this change.
+
 ## EXL3 quantization stream and tile scratch
 
 EXL3 quantizes each projection as a serial chain of small tile launches, and it
@@ -2694,6 +2777,187 @@ bound on CUDA. On base commit
 `4de17d186` the memory assertions fail at 128.0 MiB against the 100.0 MiB
 bound; the parity and autograd cases pass.
 
+## Tetra and LLVQ portable forward scratch
+
+`TetraLinear` is the portable Torch decoder for both Tetra and LLVQ
+checkpoints; `LLVQLinear` inherits its forward.  The old forward allocated a
+full FP32 copy of the activation before the sign multiply, retained every
+tiled `F.linear` output while concatenating them, and then allocated another
+full FP32 output for each tail and bias add.  For an FP16/BF16 prefill this
+kept three full activation-sized buffers during rotation plus a duplicate
+output-sized buffer during the epilogue.
+
+The sign multiply now promotes FP16/BF16 inputs itself because
+`rotation_signs` is FP32, so the separate activation cast is gone.  Dtypes
+wider than FP32 still narrow to FP32 as before.  The tile output list is
+released after concatenation, the tail and bias adds run in place, and the
+rotated activation is released before the final dtype cast.  The GEMM tiles,
+reduction order, and rounding are unchanged; the same packed buffers and
+metadata are retained.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old portable forward scratch"]
+        X1["x: activation dtype"] --> C1["to FP32 copy: M x K"]
+        C1 --> R1["sign multiply: M x K FP32"]
+        R1 --> W1["WHT ping-pong: M x K FP32"]
+        W1 --> G1["row-tile linear outputs"]
+        G1 --> J1["cat: M x N FP32"]
+        J1 --> T1["tail add: new M x N FP32"]
+        T1 --> B1["bias add: new M x N FP32"]
+        B1 --> O1["output: M x N activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New portable forward scratch"]
+        X2["x: activation dtype"] --> R2["sign multiply: M x K FP32"]
+        R2 --> W2["WHT ping-pong: M x K FP32"]
+        W2 --> G2["row-tile linear outputs"]
+        G2 --> J2["cat: M x N FP32"]
+        J2 -->|"release tile outputs"| T2["tail add in place"]
+        T2 --> B2["bias add in place"]
+        B2 -->|"release rotated activation"| O2["output: M x N activation dtype"]
+    end
+```
+
+Measured with `python -m scripts.bench_tetra_forward_scratch` on an idle
+NVIDIA GeForce RTX 4090 (torch 2.15.0+cu132, Triton 3.9.0) using synthetic
+packed layers.  Peak is the CUDA allocator peak above the resident inputs and
+packed buffers; latency is the alternating A/B median of four rounds, with a
+3.0% measured noise floor.
+
+| Layer shape (out x in) | Dtype | M | Before peak | After peak | Before median | After median |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4096 x 4096 | FP16 | 1 | 238.2 MiB | 238.2 MiB | 2.744 ms | 2.747 ms |
+| 4096 x 4096 | FP16 | 2048 | 290.6 MiB | 290.6 MiB | 5.016 ms | 4.914 ms |
+| 4096 x 4096 | FP16 | 8192 | 640.0 MiB | 458.8 MiB | 16.758 ms | 16.479 ms |
+| 4096 x 11008 | FP16 | 4096 | 524.1 MiB | 463.4 MiB | 24.388 ms | 23.952 ms |
+| 4096 x 11008 | FP16 | 8192 | 1040.1 MiB | 696.1 MiB | 42.629 ms | 41.965 ms |
+| 4096 x 11008 | BF16 | 8192 | 1040.1 MiB | 696.1 MiB | 42.584 ms | 41.677 ms |
+| 4096 x 4096 | FP32 | 8192 | 640.0 MiB | 458.8 MiB | 16.353 ms | 16.341 ms |
+
+Decode-sized rows are dominated by the bounded weight-tile decode and do not
+change.  Large-prefill rows drop the duplicate activation and output
+allocations; the largest measured reduction is 344.0 MiB (33%) at
+4096 x 11008 and 8192 rows.  Every measured latency stayed within the 3.0%
+noise floor.  The regression is
+[tests/kernels/test_tetra_linear.py](../tests/kernels/test_tetra_linear.py):
+`test_forward_wht_scratch_is_bounded` and
+`test_tiled_forward_releases_tile_outputs_before_epilogue` cover CPU and CUDA.
+On the unmodified base both new FP16/BF16 bounds and both tiled epilogue
+bounds fail (six failures, with the FP32 control passing).
+
+## GGUF Triton biased forward scratch
+
+The biased GGUF Triton path used to hold two full activation/output planes
+beside the packed weights:
+
+- BF16 activations were widened to an FP32 copy before the matmul, even when
+  the matmul could widen the activation in-register.
+- Every biased matmul wrote an FP32 output plane, and the bias epilogue
+  allocated a second public-dtype output plane.
+
+`GGUFTritonKernel.forward` now selects a bias mode from the qtype, activation
+dtype and row count. The packed block cache and its compact scale/min planes
+are unchanged; no dense or expanded weight copy is introduced.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: two full planes beside packed weights"]
+        X1["x: activation dtype"] --> C1["optional FP32 activation copy for BF16"]
+        C1 --> MM1["GGUF Triton matmul"]
+        B1["bias"] --> E1["bias epilogue"]
+        MM1 --> D1["FP32 matmul output: M x N"]
+        D1 --> E1
+        E1 --> O1["second output: M x N public dtype"]
+    end
+```
+
+```mermaid
+flowchart TD
+    X2["x: activation dtype"] --> M2["_gguf_triton_bias_mode(qtype, dtype, rows)"]
+    B2["bias"] --> M2
+    M2 -- "fused" --> F2["matmul store adds bias in FP32"]
+    F2 --> FO2["public-dtype output: M x N"]
+    FO2 --> R2["repair non-finite entries in FP64"]
+    M2 -- "in_place" --> I2["matmul output: FP32 M x N"]
+    I2 --> IE2["add bias into the same tensor"]
+    IE2 --> IO2["public-dtype output: M x N"]
+    M2 -- "two_stage" --> T2["FP32 activation and FP32 matmul output"]
+    T2 --> TE2["epilogue allocates public-dtype output"]
+    TE2 --> TO2["output: M x N public dtype"]
+```
+
+| Tensor | Before lifetime | After lifetime |
+| --- | --- | --- |
+| BF16 FP32 activation copy | Allocated before every biased matmul and held through the epilogue | Removed on fused paths; retained only on measured-faster two-stage BF16 cells |
+| FP32 matmul output | Held beside the second output through the bias epilogue | Eliminated by fused stores; reused in place for Q6_K/Q1_0 FP32 inputs |
+| Public-dtype output | Allocated by the epilogue after the matmul | Written directly by the fused matmul store or by the in-place FP32 epilogue |
+
+The measured dispatch is:
+
+| Regime | Bias path | Reason |
+| --- | --- | --- |
+| Q5_K, all dtypes | Fused matmul store | Bitwise equal; neutral or faster across decode and prefill |
+| Q4_K BF16 and FP32 | Fused matmul store | Bitwise equal; neutral or faster across decode and prefill |
+| Q4_K FP16 | Two-stage FP32 epilogue | Fused store regressed mid-size prefill rows on SM120 |
+| Q1_0 BF16, rows >= 128 | Fused matmul store | Faster and lower peak on prefill; decode rows keep the original path |
+| Q1_0 BF16, rows < 128 | Two-stage FP32 epilogue | Fused matmul regressed decode rows |
+| Q6_K FP16/BF16, Q1_0 FP16 | Two-stage FP32 epilogue | Fused matmul regressed decode or prefill |
+| Q6_K FP32 and Q1_0 FP32 | Two-stage epilogue in place | Reuses the FP32 matmul output; no second full plane |
+
+Measured with `scripts/bench_gguf_triton_bias_memory.py` on RTX 4090
+(SM89) and RTX 5090 (SM120), torch 2.15.0+cu132, Triton 3.9.0. Each arm ran
+in one process through `scripts/bench_ab.py` with five alternating rounds,
+ten iterations per round, and a 0.5 s GPU warm-up; the 3% noise floor is
+reported by the harness. The baseline subclasses `GGUFTritonKernel` with the
+pre-change `forward`, so both arms share the packed module and allocator.
+Every tested cell was bitwise equal (`torch.equal`) between arms. Peaks are
+allocator deltas in MiB; latencies are medians in microseconds.
+
+| GPU | Qtype | Dtype | M | Peak before | Peak after | Before | After | Speedup |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | Q4_K | BF16 | 1 | 0.04 | 0.01 | 101.8 | 98.9 | 1.03x |
+| RTX 4090 | Q4_K | BF16 | 256 | 10.00 | 2.00 | 456.4 | 423.8 | 1.08x |
+| RTX 4090 | Q4_K | BF16 | 2048 | 80.00 | 16.00 | 3356.7 | 3076.7 | 1.09x |
+| RTX 4090 | Q4_K | FP32 | 2048 | 64.00 | 32.00 | 3367.0 | 3315.8 | 1.02x |
+| RTX 4090 | Q4_K | FP16 | 2048 | 48.00 | 48.00 | 927.0 | 925.7 | 1.00x |
+| RTX 4090 | Q5_K | BF16 | 2048 | 80.00 | 16.00 | 3468.1 | 3135.1 | 1.11x |
+| RTX 4090 | Q5_K | FP16 | 2048 | 48.00 | 16.00 | 1110.8 | 1103.3 | 1.01x |
+| RTX 4090 | Q6_K | FP32 | 2048 | 64.00 | 32.00 | 3385.7 | 3417.0 | 0.99x |
+| RTX 4090 | Q6_K | BF16 | 2048 | 80.00 | 80.00 | 3442.5 | 3424.7 | 1.01x |
+| RTX 4090 | Q1_0 | BF16 | 128 | 5.00 | 1.00 | 239.3 | 230.7 | 1.04x |
+| RTX 4090 | Q1_0 | BF16 | 2048 | 80.00 | 16.00 | 3330.1 | 2575.8 | 1.29x |
+| RTX 4090 | Q1_0 | FP32 | 2048 | 64.00 | 32.00 | 3191.9 | 3018.0 | 1.06x |
+| RTX 5090 | Q4_K | BF16 | 1 | 0.04 | 0.01 | 100.9 | 97.8 | 1.03x |
+| RTX 5090 | Q4_K | BF16 | 256 | 10.00 | 2.00 | 464.2 | 422.7 | 1.10x |
+| RTX 5090 | Q4_K | BF16 | 2048 | 80.00 | 16.00 | 3327.5 | 3043.8 | 1.09x |
+| RTX 5090 | Q4_K | FP32 | 2048 | 64.00 | 32.00 | 3328.8 | 3305.4 | 1.01x |
+| RTX 5090 | Q4_K | FP16 | 2048 | 48.00 | 48.00 | 909.4 | 907.7 | 1.00x |
+| RTX 5090 | Q5_K | BF16 | 2048 | 80.00 | 16.00 | 3469.0 | 3065.6 | 1.13x |
+| RTX 5090 | Q5_K | FP16 | 2048 | 48.00 | 16.00 | 1116.9 | 1108.3 | 1.01x |
+| RTX 5090 | Q6_K | FP32 | 2048 | 64.00 | 32.00 | 3417.0 | 3404.4 | 1.00x |
+| RTX 5090 | Q1_0 | BF16 | 128 | 5.00 | 1.00 | 242.2 | 233.0 | 1.04x |
+| RTX 5090 | Q1_0 | BF16 | 256 | 10.00 | 2.00 | 424.2 | 390.9 | 1.09x |
+| RTX 5090 | Q1_0 | BF16 | 2048 | 80.00 | 16.00 | 3295.0 | 2574.3 | 1.28x |
+| RTX 5090 | Q1_0 | FP32 | 2048 | 64.00 | 32.00 | 3190.2 | 2998.5 | 1.06x |
+
+Q4_K FP16 was kept on the two-stage path after fused-store measurements
+regressed 3-4% at M=256/512/1024 on SM120; its peak therefore stays 48 MiB
+at M=2048. The Q1_0 BF16 fused threshold is M=128; M=64 remains on the
+two-stage path and measured 0.99x. The SM80 Q1_0 u32 layout was exercised by
+forcing the capability on SM89 hardware; no native SM80 device was available.
+ROCm was not measured.
+
+The regression is
+[tests/kernels/test_gguf_triton_biased_forward_memory.py](../tests/kernels/test_gguf_triton_biased_forward_memory.py).
+It pins one output plane for Q4_K BF16/FP32 and Q5_K FP16, in-place FP32 bias
+for Q6_K/Q1_0, and the forced SM80 u32 BF16 prefill path, each against an
+independent NumPy GGUF decode plus FP64 Torch dot product. The benchmark is
+[scripts/bench_gguf_triton_bias_memory.py](../scripts/bench_gguf_triton_bias_memory.py).
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -2747,6 +3011,10 @@ bound; the parity and autograd cases pass.
 - W4A nibble decode writes one uint8 plane directly, and NVFP4 weight packing
   fills preallocated E2M1 planes in bounded output-column tiles; no full-layer
   FP32/INT64 scratch or redundant contiguous copy survives the call.
+- Tetra and LLVQ portable forwards let the FP32 sign multiply promote
+  FP16/BF16 activations, release the tile outputs after concatenation, and
+  release the rotated activation before the final dtype cast; no activation or
+  output-sized duplicate survives the epilogue.
 - MACaQ Torch fallback weight decode and activation quantization run in bounded
   row tiles and release their dense temporaries after each forward; the packed
   weights, scales and transform buffers are the only retained state.
@@ -2770,3 +3038,10 @@ bound; the parity and autograd cases pass.
   words, never a whole-layer int64 plane or lane stack.  The Triton block-float
   projection negates a negative-view activation in the kernel instead of
   materialising a contiguous copy.
+- TorchLinear's non-contiguous 2/4/8-bit decode fills the visible weight from
+  bounded input-row chunks; only one chunk's unpack and affine planes are live
+  beside it. Canonical contiguous-group and multi-iteration decodes keep their
+  existing layouts.
+- GGUF Triton biased forwards fold bias into Q5_K, Q4_K BF16/FP32 and Q1_0
+  BF16 prefill; Q6_K/Q1_0 FP32 add bias in place; the remaining cells retain
+  the measured-faster two-stage path. No dense weight copy is retained.

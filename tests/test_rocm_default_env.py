@@ -69,7 +69,29 @@ def _run_child(script: str, *args, env=None, timeout=1800):
 
 
 def _last_json(stdout: str) -> dict:
-    return json.loads(stdout.strip().splitlines()[-1])
+    """Return the last JSON object in a child process's stdout.
+
+    Background logging can still flush after the payload line, so scan
+    backwards instead of assuming the payload is the final line.
+    """
+
+    for line in reversed(stdout.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            return payload
+    raise AssertionError(f"no JSON object found in child stdout: {stdout[-2000:]!r}")
+
+
+def test_last_json_ignores_surrounding_log_lines():
+    stdout = 'INFO start\n\n{"method": "gptq"}\n\nINFO GC completed\n'
+
+    assert _last_json(stdout) == {"method": "gptq"}
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +282,7 @@ def test_quantization_is_reproducible_across_processes(tmp_path, method):
         if method != "gptq":
             kwargs["method"] = method
         model = GPTQModel.load(
-            os.environ["REPRO_MODEL_ID"], QuantizeConfig(**kwargs)
+            os.environ["REPRO_MODEL_ID"], quant=QuantizeConfig(**kwargs)
         )
         model.quantize(CalibrationConfig(dataset=samples, batch_size=1))
 

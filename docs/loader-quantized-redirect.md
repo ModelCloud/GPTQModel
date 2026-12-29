@@ -212,17 +212,22 @@ flowchart LR
     D --> E[Load tensors]
 ```
 
-Ordered converters preserve the natural order of source names. They reuse
-the initial order when their source names stay unchanged. If a rename
-changes any of those names, the loader sorts the group in place before
-assigning stacked rows and shards.
+Ordered converters keep the initial order when names stay unchanged or
+when every input adds, removes, or replaces the same complete path prefix.
+For example, replacing `model.` with `decoder.core.` preserves the order
+of expert rows if the remaining paths match exactly. Otherwise the loader
+sorts in place before assigning rows and shards. Equal names retain their
+input order. The loader stores the prefix change once and
+keeps only names that diverge from it. If sorting is needed, it reconstructs
+the other names without running the renaming rules again.
 
 ```mermaid
 flowchart LR
-    A[Ordered inputs] -->|Before| B[Always sort again]
-    A -->|Now| C{Source names changed?}
-    C -->|Yes| D[Sort in place with cached components]
-    C -->|No| E[Keep initial order]
+    A[Prefix replaced] -->|Before| B[Retain every renamed path]
+    A -->|Now| F[Keep prefix change and exceptions]
+    F --> C{Uniform replacement and unchanged suffixes?}
+    C -->|No| D[Sort in place]
+    C -->|Yes| E[Keep initial order]
 ```
 
 #### Reusing dtype rules

@@ -293,7 +293,8 @@ class Step3p7Attention(nn.Module):
         if self.heads % self.kv_heads:
             raise ValueError("Attention heads must be divisible by key-value heads")
         self.num_key_value_groups = self.heads // self.kv_heads
-        self.scaling = self.head_dim**-0.5
+        pre_attn_scalar = getattr(config, "query_pre_attn_scalar", None)
+        self.scaling = (self.head_dim if pre_attn_scalar is None else pre_attn_scalar) ** -0.5
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         self.sliding_window = config.sliding_window if sliding else None

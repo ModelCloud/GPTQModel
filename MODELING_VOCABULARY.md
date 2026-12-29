@@ -423,6 +423,14 @@ block before self-attention and `mlp` for the half-step block after convolution.
 The audio projector uses `self_attn` for its learned queries and `cross_attn`
 when those queries attend to acoustic frames.
 
+Grounding DINO's bidirectional fusion uses `q_vision` and `k_text` to score
+vision tokens against text tokens. The same scores pool `v_text` into the
+vision stream and `v_vision` into the text stream. Its `vision_scale` and
+`text_scale` are learned channelwise gains on the corresponding residual
+updates. The detector's `query_embedding` stores one content vector per
+object query. The separate `query_position_mlp` projects the sinusoidal
+encoding of the query's current box into the detector width.
+
 ### Tensor ingress mappings
 
 These are common compatibility spellings. Apply them only when the external
@@ -651,6 +659,7 @@ buffer, scaling, or phase plumbing.
 | `input_layernorm`, `post_attention_layernorm`, `rms_norm_eps` | Norm of the block input, norm at the attention/MLP boundary where used, and epsilon for RMS normalization. |
 | `mlp`, `gate`, `up`, `down` | The feed-forward block and the logical projections used in it. Use `gate_up` for a fused gate/up projection with a defined layout. |
 | `router`, `experts`, `shared_experts`, `experts_per_token` | The routing operation or module, the routed and shared expert populations, and the number of selected experts per token. |
+| `sampling_offsets`, `sampling_weights` | Deformable cross-attention projections that predict xy sample offsets and per-head sample weight logits across feature levels. |
 | `expert_capacity` | Maximum number of accepted token assignments per expert per sequence during a routing call, for Switch Transformers. |
 | `expert_selection` | Settings that control grouped routing. The shared config uses `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, and `scale`. |
 | `ple`, `engram`, `ngram_embedding` | Per-layer embeddings, DeepSeek Engram hashing and embeddings, and Nanbeige n-gram embeddings. Keep each embedding algorithm's geometry under its feature group. |

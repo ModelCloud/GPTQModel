@@ -29,10 +29,26 @@ do not register these integrations with GPT-QModel.
 | `hf_convert_gptq_v1_to_v2_format`, `hf_convert_gptq_v2_to_v1_format` | `gptqmodel/utils/model.py` | GPTQ v1/v2 zero-point conversion |
 | `hf_pack_layer`, `hf_repack_layer`, `hf_post_init`, `hf_check_packing_feasibility`, `hf_check_best_packing_format` | `gptqmodel/utils/packing.py` | Packing APIs |
 
-A plain GPTQ or AWQ checkpoint without GPT-QModel-only features therefore still
-loads through `AutoModelForCausalLM.from_pretrained` exactly as upstream
-implements it. Those loaders replace `nn.Linear` modules only, from the
-*global* quantization config, so they cannot read:
+A plain GPTQ or AWQ checkpoint in Transformers' own module layout, without
+GPT-QModel-only features, therefore still loads through
+`AutoModelForCausalLM.from_pretrained` exactly as upstream implements it.
+Third-party Hub exports are usually in that layout.
+
+GPT-QModel's own exports are not. They store canonical run-time module names
+where those differ from Transformers' (Llama's `self_attn.q_proj` is saved as
+`self_attn.q`, `mlp.gate_proj` as `mlp.gate`, `embed_tokens` as
+`token_embedding`; see [MODELING_VOCABULARY.md](../MODELING_VOCABULARY.md)).
+Transformers' modeling does not declare those names, so it reports the saved
+tensors as unexpected and randomly initializes the modules they belong to. An
+EoRA adapter exported with the checkpoint uses the same run-time names, in its
+tensor keys and in `target_modules`; `dynamic` rules that select adapter
+modules must name them the same way (`.*\.mlp\.gate$`, not `.*\.gate_proj.*`,
+which matches nothing). Attach the adapter with
+`GPTQModel.load(..., adapter=...)` or with PEFT on the loaded model
+([PEFT](peft.md#gpt-qmodel-checkpoints-and-eora-adapters)).
+
+Upstream loaders also replace `nn.Linear` modules only, from the *global*
+quantization config, so they cannot read:
 
 - per-module `dynamic` `bits`/`group_size` overrides;
 - per-expert MoE tensors (`experts.<n>.*.qweight`), which Transformers 5 reports
@@ -40,14 +56,14 @@ implements it. Those loaders replace `nn.Linear` modules only, from the
 - structural rewrites (fused or defused blocks);
 - GPT-QModel-only `quant_method` names (section 5).
 
-Load such checkpoints with `GPTQModel.load`.
+Load GPT-QModel exports and such checkpoints with `GPTQModel.load`.
 
 ```mermaid
 flowchart TD
-    A["GPT-QModel checkpoint"] --> B{"loader"}
+    A["GPTQ/AWQ checkpoint"] --> B{"loader"}
     B -->|"GPTQModel.load"| C["package-owned port, manifest-driven module build"]
-    C --> D["dynamic, per-expert, rewrites and GPT-QModel-only formats honoured"]
-    B -->|"AutoModelForCausalLM.from_pretrained"| E{"standard gptq/awq, no GPT-QModel-only features?"}
+    C --> D["run-time names, dynamic, per-expert, rewrites and GPT-QModel-only formats honoured"]
+    B -->|"AutoModelForCausalLM.from_pretrained"| E{"Transformers module names, standard gptq/awq, no GPT-QModel-only features?"}
     E -->|"yes"| F["upstream GPTQ/AWQ path calls hf_select_quant_linear* / hf_gptqmodel_post_init"]
     E -->|"no"| G["unsupported: global config, dropped tensors or random init"]
     style D fill:#d9f2d9,stroke:#2e7d32
@@ -383,6 +399,7 @@ keeps its shape-blind `bool(candidates)` contract when no width is supplied.
 | Condition | Behaviour |
 | --- | --- |
 | Native MoE / `dynamic` / GPT-QModel-only checkpoint loaded by plain Transformers | Unsupported; save-time `hf_compat_warnings` names `GPTQModel.load` |
+| GPT-QModel export with run-time module names loaded by plain Transformers | Unsupported: renamed tensors are unexpected and their modules randomly initialized; use `GPTQModel.load` |
 | Legacy-layout quantized VL checkpoint | Keys remapped; checkpoint loads and runs |
 | AWQ module with non-divisible `in_features` | Retuned group size before calibration |
 | AWQ `qzeros` or `scales` shape differs from the built module | `GPTQModel.load` rejects the mismatch for grouped and per-channel checkpoints |

@@ -3,8 +3,8 @@
 
 import hashlib
 import json
-import re
 
+import pcre
 import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_seamless import SeamlessM4TTokenizer
@@ -41,7 +41,7 @@ def test_released_geometry_and_decoder_plan():
 
     # The rest of the release belongs to text encoding (386), text-to-units
     # (210), and the vocoder (207). Unknown checkpoint branches stay visible.
-    ignored = re.compile("|".join(model._keys_to_ignore_on_load_unexpected))
+    ignored = pcre.compile("|".join(model._keys_to_ignore_on_load_unexpected))
     for branch in ("text_encoder", "t2u_model", "vocoder"):
         assert ignored.match(f"{branch}.layers.0.weight")
         assert not ignored.match(f"{branch}_extra.layers.0.weight")

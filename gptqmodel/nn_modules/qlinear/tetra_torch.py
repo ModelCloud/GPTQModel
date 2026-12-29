@@ -568,7 +568,16 @@ class TetraLinear(WeightOnlyQuantLinear):
 
         dtype = x.dtype
         with fp32_epilogue_context(x.device.type):
-            x_rot = self._rotate_activations(x.to(torch.float32))
+            # ``rotation_signs`` is FP32, so the elementwise multiply already
+            # produces the wide working activation for FP16/BF16 inputs. A
+            # separate ``to`` cast only adds a full activation-sized copy.
+            # Dtypes wider than FP32 keep the old narrowing behavior.
+            working = (
+                x
+                if x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+                else x.to(torch.float32)
+            )
+            x_rot = self._rotate_activations(working)
             if self.nblocks:
                 x_main = x_rot[..., : self.nblocks * DIM]
                 tile_rows = self._decode_tile_rows()
@@ -582,6 +591,7 @@ class TetraLinear(WeightOnlyQuantLinear):
                         tiles.append(torch.nn.functional.linear(x_main, weight))
                         del weight
                     out = torch.cat(tiles, dim=-1)
+                    del tiles
             else:
                 out = torch.zeros(
                     (*x_rot.shape[:-1], self.out_features),
@@ -589,11 +599,15 @@ class TetraLinear(WeightOnlyQuantLinear):
                     device=x.device,
                 )
             if self.tail_len:
-                out = out + torch.nn.functional.linear(
+                out.add_(torch.nn.functional.linear(
                     x_rot[..., self.nblocks * DIM :], self.tail.float()
-                )
+                ))
             if self.bias is not None:
-                out = out + self.bias.float()
+                out.add_(self.bias.float())
+            # Release the rotated activation and its view before the final
+            # dtype cast allocates the public output.
+            x_main = None
+            x_rot = None
         if self.adapter is not None:
             out = self.adapter.apply(x=x, out=out)
         return out.to(dtype)

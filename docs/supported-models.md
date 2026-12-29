@@ -90,6 +90,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | HY-V4 / HY-V4-VL | `hy_v4_vl`, `hy_v4` |
 | Hymba | `hymba` |
 | HyperCLOVA X | `hyperclovax` |
+| [HyperCLOVAX Vision V2](#hyperclovax-vision-v2) | `hyperclovax_vision_v2` |
 | Inkling | `inkling_mm_model`, `inkling_text` |
 | Inkling 2 Mini | `inkling2_loop`, `inkling2_loop_text` |
 | Inkling 2 Small | `inkling2`, `inkling2_text` |
@@ -188,11 +189,14 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
+| [D-FINE Nano](#d-fine-nano) | `d_fine` |
+| [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
 | [PP-OCRv5 server recognition](#pp-ocrv5-server-recognition) | `pp_ocrv5_server_rec` |
 | [PP-OCRv6 small and tiny recognition](#pp-ocrv6-small-and-tiny-recognition) | `pp_ocrv6_small_rec`, `pp_ocrv6_tiny_rec` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
+| [Grounding DINO Tiny](#grounding-dino) | `grounding-dino` |
 | [Donut CORD and DocVQA](#donut), [Nougat Small and Base](#nougat) | `donut` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
@@ -207,6 +211,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
 | [Audio Flamingo 3](#audio-flamingo-3) | `audioflamingo3` |
+| [Music Flamingo](#music-flamingo) | `musicflamingo` |
 | Qwen2-Audio | `qwen2_audio` |
 | RecursiveSI Flint | `flint` |
 | RefinedWeb | `refinedWeb`, `refinedWebModel` |
@@ -249,7 +254,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LongT5 Local and Transient-Global | `longt5` |
 | [LED long-document summarization](#led-long-document-summarization) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
-| MMS VITS speech synthesis | `vits` |
+| [MMS VITS speech synthesis](#mms-vits-speech-synthesis) | `vits` |
 | M2M100 and dense NLLB | `m2m_100` |
 | [Kyutai Speech-to-Text](#kyutai-speech-to-text) | `kyutai_speech_to_text` |
 | [NVIDIA Nemotron ASR Streaming](#nvidia-nemotron-asr-streaming) | `nemotron_asr_streaming` |
@@ -1009,6 +1014,70 @@ with torch.inference_mode():
 The depth values express relative distance within the image. The V2 Small
 release has the DINOv2 GELU backbone and a relative-depth head.
 
+### D-FINE Nano
+
+Load the published D-FINE Nano COCO safetensors for object detection. The
+processor resizes RGB images to 640 × 640 by default. The detector returns
+class logits and normalized center-format boxes. Post-processing applies
+sigmoid confidence scores and converts the boxes to corner coordinates.
+[Pinned checkpoint](https://huggingface.co/ustc-community/dfine-nano-coco/tree/066438d3d8f0da137a37b38fdf3368fd4afceced)
+
+```python
+from PIL import Image
+import torch
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("ustc-community/dfine-nano-coco", device="cpu")
+with Image.open("scene.jpg") as image, torch.inference_mode():
+    outputs = model(**model.processor(images=image))
+    detections = model.processor.post_process_object_detection(
+        outputs, target_sizes=[(image.height, image.width)],
+    )[0]
+```
+
+GPTQ and plain AWQ pack the six self-attention and feed-forward projections
+in the hybrid encoder. The HGNetV2 backbone, feature pyramid, class heads
+and iterative box-refinement decoder stay dense. Pass each processor output
+as a calibration row with `batch_size=1`. The port supports inference and
+image calibration for the released Nano layout.
+
+### RT-DETRv2 R18
+
+The native RT-DETRv2 port supports the published
+[ResNet-18-vd COCO checkpoint](https://huggingface.co/PekingU/rtdetr_v2_r18vd).
+Its image processor resizes the RGB image to 640 × 640 and decodes normalized
+boxes back into the original image dimensions.
+
+```python
+import torch
+from PIL import Image
+from gptqmodel import DtypeConfig, GPTQModel
+
+detector = GPTQModel.load(
+    "PekingU/rtdetr_v2_r18vd", device="cpu", dtypes=DtypeConfig(compute=torch.float32),
+)
+image = Image.open("photo.jpg").convert("RGB")
+batch = detector.processor(image).to(detector.model.device)
+with torch.inference_mode():
+    outputs = detector(**batch)
+detections = detector.processor.post_process_object_detection(
+    outputs, threshold=0.5, target_sizes=[(image.height, image.width)],
+)
+```
+
+GPTQ and plain AWQ pack the six intra-scale encoder projections. The ResNet
+backbone, convolutional feature pyramid, iterative box decoder and detection
+heads stay dense. Pass image-processor batches as calibration samples.
+
+```mermaid
+flowchart LR
+    A["RGB image"] --> B["RTDetrV2Backbone"]
+    B --> C["RTDetrV2HybridEncoder intra-scale attention and pyramid"]
+    C --> D["Rank anchors by encoder class scores"]
+    D --> E["RTDetrV2Decoder iterative box refinement"]
+    E --> F["Object classes and scaled boxes"]
+```
+
 ### PP-OCRv5 mobile recognition
 
 Load PaddlePaddle's PP-OCRv5 mobile recognition safetensors to read cropped
@@ -1100,6 +1169,35 @@ Both methods pack the decoder's self-attention, cross-attention and MLP
 projections. The ViT encoder and tied token embedding and output head stay
 dense. Tokenicer loads the released RoBERTa tokenizer files and encodes and
 decodes text.
+
+### Grounding DINO
+
+GPT-QModel loads [Grounding DINO Tiny](https://huggingface.co/IDEA-Research/grounding-dino-tiny/tree/a2bb814dd30d776dcf7e30523b00659f4f141c71)
+for zero-shot object detection. Its processor takes an image and candidate phrases and
+uses Tokenicer for text encoding and label decoding. The model returns token logits
+and normalized center-format boxes. Postprocessing returns detected phrases and
+corner-format boxes in the image's original pixel coordinates.
+
+```python
+from PIL import Image
+
+from gptqmodel import GPTQModel
+
+image = Image.open("garden.jpg").convert("RGB")
+model = GPTQModel.load("IDEA-Research/grounding-dino-tiny", device="cpu")
+inputs = model.processor(images=image, text=["flower pot", "watering can"])
+outputs = model(**inputs)
+detections = model.processor.post_process_grounded_object_detection(
+    outputs, target_sizes=[(image.height, image.width)]
+)[0]
+```
+
+GPTQ and AWQ calibrate the six attention and feed-forward projections in each BERT
+block with the same bidirectional phrase mask and position IDs used by detection.
+Use processor batches with representative candidate phrases as calibration input.
+The Swin backbone, multimodal encoder and detector decoder, proposal and box heads,
+and text embeddings stay dense. Packed checkpoints reload through `GPTQModel.load`
+with the same processor and detection API.
 
 ### Donut
 
@@ -1651,6 +1749,30 @@ sequences from the released template and task prompt.
 GPTQ and plain AWQ pack the seven decoder projections per layer. The vision
 tower, visual pooling and projection, token embeddings, and output head remain
 dense. Plain AWQ uses an empty scale-fold plan.
+
+### HyperCLOVAX Vision V2
+
+GPT-QModel supports text, image and video generation for HyperCLOVAX-SEED-Think-32B.
+The native processor converts images and videos into spatiotemporal patches,
+adds the matching prompt placeholders and fills video durations from the clip
+metadata. Tokenicer renders the published chat template and tokenizes text.
+[Released checkpoint](https://huggingface.co/naver-hyperclovax/HyperCLOVAX-SEED-Think-32B/tree/3c2b6338613c4e5ede30788d868363125a262934)
+
+GPTQ and plain AWQ pack the seven attention and MLP projections in each of the
+72 language layers. The Qwen2.5-VL vision tower, bridge projection, token
+embeddings and output head remain dense. Pass image or video processor batches
+as calibration rows. The separately released Vision Instruct 3B checkpoint
+uses the distinct `hyperclovax_vlm` architecture.
+
+```mermaid
+flowchart LR
+    A["HyperCLOVAXVisionV2Processor"] --> B["Prompt with image and video placeholders"]
+    A --> C["Packed patches and grid sizes"]
+    C --> D["Qwen2.5-VL vision tower and linear projector"]
+    B --> E["HyperCLOVAXVisionV2Model"]
+    D --> E
+    E --> F["HyperCLOVAX decoder and KV cache"]
+```
 
 ### VideoLLaMA3
 
@@ -2528,6 +2650,50 @@ flowchart LR
     D --> E
     E --> F["Qwen2 text generation"]
     E -->|Count mismatch| G["ValueError"]
+```
+
+### Music Flamingo
+
+GPT-QModel supports audio-conditioned text generation, GPTQ, and plain AWQ for
+[NVIDIA Music Flamingo 2601](https://huggingface.co/nvidia/music-flamingo-2601-hf/tree/6b5be086d52f65a1e204cb0faf70bf54e2741ecd).
+The processor accepts one 16 kHz mono recording per prompt and keeps up to
+1,200 seconds in 30-second windows. Tokenicer renders the released chat template
+and encodes the audio boundary and content tokens. Audio times restart for each
+recording, including when a batch contains clips of different lengths.
+
+```python
+import torch
+from gptqmodel import DtypeConfig, GPTQModel
+
+model = GPTQModel.load(
+    "nvidia/music-flamingo-2601-hf", device="cuda", dtypes=DtypeConfig(compute=torch.bfloat16),
+)
+conversation = [{"role": "user", "content": [
+    {"type": "audio", "audio": samples},
+    {"type": "text", "text": "Describe the sound in one short sentence."},
+]}]
+batch = model.processor.apply_chat_template(
+    conversation, tokenize=True, return_dict=True, add_generation_prompt=True,
+)
+tokens = model.generate(**batch.to(model.model.device), max_new_tokens=64, use_cache=True)
+texts = model.processor.batch_decode(tokens[:, batch.input_ids.shape[1]:], skip_special_tokens=True)
+```
+
+Pass processor batches through `CalibrationConfig(dataset=batches)` to quantize
+the 196 Qwen2 decoder projections. The Whisper encoder, audio projector, text
+embedding and language-model head remain dense.
+
+```mermaid
+flowchart LR
+    A["Waveform windows"] --> B["Whisper encoder and pooling"]
+    C["Tokenicer prompt with bounded audio spans"] --> D["Assign pooled windows to clip spans"]
+    B --> D
+    D --> E["Rotate frames using clip-relative time"]
+    E --> F["Audio projector"]
+    F --> G["Insert audio at content marker positions"]
+    C --> G
+    G --> H["Qwen2 text generation"]
+    D -->|Span mismatch| I["ValueError"]
 ```
 
 ### Voxtral Realtime

@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **428 registered model types**: **75 qualified** and **353 not
+accounts for all **433 registered model types**: **75 qualified** and **358 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -225,6 +225,7 @@ layout alone does not authorize it.
 | `cpmant` | `CpmAntQModel` | Definition does not opt this model type into projection fusion. |
 | `ctrl` | `CTRLQModel` | Definition does not opt this model type into projection fusion. |
 | `cwm` | `CwmQModel` | Definition does not opt this model type into projection fusion. |
+| `d_fine` | `DFineQModel` | D-FINE gives Q and K image position embeddings while V reads image features directly. Its hybrid encoder has no qualified fusion profile. |
 | `data2vec-audio` | `Data2VecAudioCTCQModel` | Data2Vec Audio CTC keeps split projections in its acoustic encoder. |
 | `data2vec-text` | `Data2VecTextDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `dbrx` | `DbrxQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
@@ -301,12 +302,14 @@ layout alone does not authorize it.
 | `granitemoehybrid` | `GraniteMoeHybridQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `granitemoeshared` | `GraniteMoeSharedQModel` | Definition does not opt this model type into projection fusion. |
 | `grinmoe` | `GrinMoeQModel` | Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified. |
+| `grounding-dino` | `GroundingDinoQModel` | The phrase-conditioned detector uses separate BERT attention and feed-forward projections. Projection fusion awaits qualification. |
 | `hubert` | `HubertCTCQModel` | HuBERT CTC keeps split projections in its acoustic encoder. |
 | `hunyuan_v1_moe` | `HunYuanMoEV1QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `hy_v4` | `HYV4QModel` | Definition does not opt this model type into projection fusion. |
 | `hy_v4_vl` | `HYV4VLQModel` | Definition does not opt this model type into projection fusion. |
 | `hymba` | `HymbaQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `hyperclovax` | `HyperCLOVAXQModel` | Definition does not opt this model type into projection fusion. |
+| `hyperclovax_vision_v2` | `HyperCLOVAXVisionV2QModel` | HyperCLOVAX text decoder with projected Qwen2.5-VL image and video features. Projection fusion has not been qualified. |
 | `idefics` | `IdeficsQModel` | IDEFICS decoder fusion with periodic image-conditioned gates remains unqualified. |
 | `idefics2` | `Idefics2QModel` | Projection fusion has not been qualified for the Idefics2 decoder. |
 | `idefics3` | `Idefics3QModel` | Projection fusion has not been qualified for the Idefics3 decoder. |
@@ -402,6 +405,7 @@ layout alone does not authorize it.
 | `moss_transcribe_diarize` | `MossTranscribeDiarizeQModel` | Definition does not opt this model type into projection fusion. |
 | `mpt` | `MptQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `mt5` | `MT5QModel` | mT5 uses the split T5 attention projections with learned relative bias and encoder memory. |
+| `musicflamingo` | `MusicFlamingoQModel` | Whisper-conditioned Qwen2 text decoder with audio rotary time embeddings. Fusion has not been qualified. |
 | `musicgen` | `MusicgenCompositeQModel` | Composite multi-codebook audio generator. Fused projection execution has not been qualified. |
 | `musicgen_decoder` | `MusicgenQModel` | Definition does not opt this model type into projection fusion. |
 | `musicgen_melody` | `MusicgenMelodyCompositeQModel` | Composite multi-codebook audio generator. Fused projection execution has not been qualified. |
@@ -478,6 +482,7 @@ layout alone does not authorize it.
 | `roberta-prelayernorm` | `RobertaPreLayerNormDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `roc_bert` | `RoCBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `roformer` | `RoFormerDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `rt_detr_v2` | `RTDetrV2QModel` | RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `rwkv` | `RwkvQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_mla` | `SarvamMLAQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |

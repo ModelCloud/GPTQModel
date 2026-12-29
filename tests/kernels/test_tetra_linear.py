@@ -522,8 +522,16 @@ def test_wht_keeps_the_autograd_path():
     assert torch.equal(x.detach(), original)
 
 
+@pytest.mark.parametrize(
+    "dtype,bound_factor",
+    (
+        (torch.float32, 3.0),
+        (torch.float16, 4.5),
+        (torch.bfloat16, 4.5),
+    ),
+)
 @pytest.mark.parametrize("device", _devices())
-def test_forward_wht_scratch_is_bounded(device):
+def test_forward_wht_scratch_is_bounded(device, dtype, bound_factor):
     torch.manual_seed(7)
     in_features, out_features, rows = 1024, 8, 128
     module = TetraLinear(
@@ -542,7 +550,9 @@ def test_forward_wht_scratch_is_bounded(device):
             torch.where(torch.rand(in_features, device=device) > 0.5, 1.0, -1.0)
         )
         module.rotation_small.copy_(torch.eye(module.rotation_k, device=device))
-    x = torch.randn(rows, in_features, device=device)
+    x = torch.randn(rows, in_features, device=device, dtype=dtype)
+    with torch.no_grad():
+        module(x)
     tracker = _LiveStorageBytes()
     with torch.no_grad(), tracker:
         out = module(x)
@@ -551,5 +561,51 @@ def test_forward_wht_scratch_is_bounded(device):
     activation_bytes = x.numel() * x.element_size()
     # The previous butterfly materialized a sum, difference and stacked output
     # per stage (4x activation bytes live with the input). Two ping-pong
-    # buffers with the input reused as scratch stay below 3x.
-    assert tracker.peak <= 3 * activation_bytes
+    # buffers with the input reused as scratch stay below 3x for FP32. An
+    # FP16/BF16 input also used to materialize a separate full-width FP32
+    # activation cast before the sign multiply (6x input bytes); letting the
+    # FP32 sign multiply perform the promotion keeps it below 4.5x.
+    assert tracker.peak <= bound_factor * activation_bytes
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_tiled_forward_releases_tile_outputs_before_epilogue(device):
+    torch.manual_seed(7)
+    in_features, out_features, rows = 240, 120, 512
+    module = TetraLinear(
+        bits=2,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        register_buffers=True,
+        backend=BACKEND.TETRA_TORCH,
+    ).to(torch.device(device))
+    with torch.no_grad():
+        module.codes.random_(0, 256)
+        module.row_scales.fill_(0.5)
+        module.gain_centroids.fill_(1.0)
+        module.rotation_signs.copy_(
+            torch.where(torch.rand(in_features, device=device) > 0.5, 1.0, -1.0)
+        )
+        module.rotation_small.copy_(torch.eye(module.rotation_k, device=device))
+        module.bias.uniform_(-1.0, 1.0)
+    block = (in_features // 24) * 24
+    budget = 16 * block
+    module.DECODE_TILE_VALUES = budget
+    module.DECODE_TILE_VALUES_ACCEL = budget
+    module.DECODE_TILE_MAX_THREADS = 1 << 30
+
+    x = torch.randn(rows, in_features, device=device, dtype=torch.float32)
+    with torch.no_grad():
+        module(x)
+    tracker = _LiveStorageBytes()
+    with torch.no_grad(), tracker:
+        out = module(x)
+    assert out.shape == (rows, out_features)
+    assert torch.isfinite(out).all()
+    activation_bytes = x.numel() * x.element_size()
+    # The previous path kept every tile output alive while allocating the
+    # concatenated result and then another full output for the bias add
+    # (2.5x activation bytes here). Releasing the tile list before the
+    # epilogue and adding the bias in place stays at 2x.
+    assert tracker.peak <= 2.25 * activation_bytes

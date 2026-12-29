@@ -1,0 +1,10 @@
+GPT-QModel independently implements Grounding DINO inference and calibrates
+its text encoder. It reuses the package-owned Swin, BERT and deformable
+bilinear sampling implementations.
+
+Architecture:
+- Liu et al., Grounding DINO: Marrying DINO with Grounded Pre-Training for Open-Set Object Detection, https://arxiv.org/abs/2303.05499
+
+Behavior and checkpoint layout references:
+- Transformers 5.26.0, src/transformers/models/grounding_dino (modeling, processing, and image preprocessing), with its Swin and BERT components
+- https://huggingface.co/IDEA-Research/grounding-dino-tiny/tree/a2bb814dd30d776dcf7e30523b00659f4f141c71

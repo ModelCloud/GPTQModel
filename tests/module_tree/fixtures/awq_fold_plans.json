@@ -530,6 +530,16 @@
       }
     }
   },
+  "d_fine": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/d_fine/config.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
   "data2vec-audio": {
     "default": {
       "layers": {
@@ -1489,6 +1499,16 @@
       }
     }
   },
+  "grounding-dino": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/grounding_dino/config.json"},
+      "layers": {
+        "model.text_backbone.encoder.layer": [
+        {"layers": "0-11", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "helium": {
     "default": {
       "layers": {
@@ -1611,6 +1631,16 @@
       "layers": {
         "model.layers": [
         {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba.in_proj", "feature": "mamba.in_proj", "status": "ok"}, {"#": [0, 0], "each": [{"source": "pre_moe_layernorm", "targets": ["moe.experts.#.gate", "moe.experts.#.up"], "boundary": "moe", "feature": "moe", "status": "ok"}, {"source": "moe.experts.#.up", "targets": ["moe.experts.#.down"], "boundary": null, "feature": "moe.experts.#.down", "status": "ok"}]}]}
+        ]
+      }
+    }
+  },
+  "hyperclovax_vision_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/hyperclovax_vision_v2/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-71", "groups": []}
         ]
       }
     }
@@ -2893,6 +2923,16 @@
       }
     }
   },
+  "musicflamingo": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/musicflamingo/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "musicgen": {
     "default": {
       "layers": {
@@ -4010,6 +4050,16 @@
       "layers": {
         "roformer.encoder.layer": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "rt_detr_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/rt_detr_v2/r18vd.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
         ]
       }
     }
