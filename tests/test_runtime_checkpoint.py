@@ -95,8 +95,10 @@ def test_owned_conversion_mapping_matches_framework_table():
 
     def signature(transform, *, oracle=False):
         targets = list(transform.target_patterns)
-        if oracle:
-            # The native module names abbreviate attention in these two targets.
+        if oracle and targets == [".attention_residual_gate.weight"]:
+            targets = [".attn_residual_gate.weight"]
+        elif oracle:
+            # The native module names abbreviate attention in these targets.
             targets = [
                 target.replace("post_attention_layernorm", "post_attn_layernorm")
                 .replace("post_attention_convolution", "post_attn_convolution")
@@ -123,6 +125,7 @@ def test_owned_conversion_mapping_matches_framework_table():
 def test_native_conversion_targets_use_runtime_module_names():
     table = conversion_mapping._build_checkpoint_conversion_mapping()
     cases = [
+        ("ergo", "layers.0.post_attention_residual.scale", "model.layers.0.attn_residual_gate.weight"),
         ("iquest_q1", "model.layers.1.self_attn.q_proj.weight", "model.layers.1.self_attn.q.weight"),
         ("step3p5", "model.layers.44.mlp.down_proj.weight", "model.layers.44.mlp.down.weight"),
         # The prediction layers are outside the decoder backbone.
