@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Quantization guide and end-to-end recipes
 
-This guide follows the current GPT-QModel API. Start with the
+This guide uses the 8.0 development API. [Upgrading from 7.15](upgrading-to-8.md) covers installation and checkpoint compatibility. Start with the
 [installation instructions](../README.md#install-), then choose a recipe below.
 The examples use a supported causal language model on one CUDA GPU. Model
 downloads require network access; gated models also require Hugging Face access.

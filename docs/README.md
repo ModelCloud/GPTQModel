@@ -17,7 +17,8 @@ pages below document specific features, compatibility boundaries, and implementa
 | Recover quality and fine-tune | [EoRA](eora/README.md) · [PEFT](peft.md) · [GSQ](https://github.com/ModelCloud/GPTQModel/wiki/GSQ) |
 | Evaluate and deploy | [Evaluation](https://github.com/ModelCloud/GPTQModel/wiki/Evaluation) · [Serving](https://github.com/ModelCloud/GPTQModel/wiki/Serving) |
 | Develop model support | [Module plans](module-plan-guide.md) · [Developer guide](https://github.com/ModelCloud/GPTQModel/wiki/Developer-Guide) |
-| Read release history | [7.8–7.11](changelog/recent.md) · [Older releases](changelog/archive.md) |
+| Upgrade a 7.15 workflow | [8.0 migration and validation](upgrading-to-8.md) · [Loader keywords](loader-quantized-redirect.md) |
+| Read release history | [8.0 development and 7.8–7.15](changelog/recent.md) · [Older releases](changelog/archive.md) |
 | Credit the research | [Attributions and citations](citations.md) |
 
 ## Implementation reference
