@@ -485,6 +485,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.modernbert_decoder.ModernBertDecoderConfig": [
         "modernbert-decoder"
     ],
+    "gptqmodel.models.ports.molmo2.configuration.Molmo2Config": [
+        "molmo2"
+    ],
     "gptqmodel.models.ports.molmo3.configuration_molmo3.Molmo3Config": [
         "molmo3"
     ],

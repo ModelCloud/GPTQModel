@@ -3341,6 +3341,10 @@
       "definition": "MobileLLMQModel",
       "reason": "Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified."
     },
+    "molmo2": {
+      "definition": "Molmo2QModel",
+      "reason": "Molmo2 decoder and multimodal replay lack native fused-parent qualification."
+    },
     "molmo3": {
       "definition": "Molmo3QModel",
       "reason": "Molmo3 decoder and multimodal replay lack native fused-parent qualification."

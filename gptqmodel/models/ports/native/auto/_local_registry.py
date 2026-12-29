@@ -236,6 +236,10 @@ CONFIG = vendored.CONFIG | _entries({
     **{key: "apertus.configuration_apertus1p5." + name + "Config" for key, name in _APERTUS.items()},
     "jev": "jev.JevConfig",
     "exaone": "exaone.configuration_exaone.ExaoneConfig",
+    "molmo2": "molmo2.configuration.Molmo2Config",
+    "molmo2_text": "molmo2.configuration.Molmo2TextConfig",
+    "molmo2_vision": "molmo2.configuration.Molmo2VisionConfig",
+    "molmo2_adapter": "molmo2.configuration.Molmo2AdapterConfig",
     "molmo3": "molmo3.configuration_molmo3.Molmo3Config",
     "molmo3_adapter": "molmo3.configuration_molmo3.Molmo3AdapterConfig",
     "molmo3_text": "molmo3.configuration_molmo3.Molmo3TextConfig",
@@ -284,6 +288,9 @@ MODEL = vendored.MODEL | _entries({
     **{key: path + "Model" for key, path in _FAMILIES.items()},
     **{key: "apertus.modeling_apertus1p5." + name + "Model" for key, name in _APERTUS.items()},
     "exaone": "exaone.modeling_exaone.ExaoneModel",
+    "molmo2": "molmo2.modeling.Molmo2Model",
+    "molmo2_text": "molmo2.modeling.Molmo2TextModel",
+    "molmo2_vision": "molmo2.modeling.Molmo2VisionModel",
     "molmo3": "molmo3.modeling_molmo3.Molmo3Model",
     "molmo3_text": "molmo3.modeling_molmo3.Molmo3TextModel",
     "molmo3_vision": "molmo3.modeling_molmo3.Molmo3VisionModel",
@@ -379,6 +386,7 @@ _CONDITIONAL = _entries({
     **{key: _FAMILIES[key] + "ForConditionalGeneration"
        for key in ("granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "llava_onevision1_5", "ovis2_5", "pi05", "qwen4", "qwen4_moe")},
     "apertus1p5": "apertus.modeling_apertus1p5.Apertus1p5ForConditionalGeneration",
+    "molmo2": "molmo2.modeling.Molmo2ForConditionalGeneration",
     "molmo3": "molmo3.modeling_molmo3.Molmo3ForConditionalGeneration",
     "mistral_large4": "mistral_large4.MistralLarge4ForConditionalGeneration",
 })
@@ -476,6 +484,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "pi05": "pi05.PI05Processor",
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5Processor",
     "llava_onevision1_5": "llava_onevision1_5.processing.LlavaOnevision15Processor",
+    "molmo2": "molmo2.processing.Molmo2Processor",
     "molmo3": "molmo3.processing_molmo3.Molmo3Processor",
     "qwen4": "qwen4.processing_qwen4.Qwen4VLProcessor",
     "qwen4_moe": "qwen4.processing_qwen4.Qwen4VLProcessor",
@@ -499,6 +508,7 @@ VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llama_3": "video_llama_3.processing.VideoLlama3VideoProcessor",
     "hy_v4_vl": "hy_v4_vl.processing.HYV4VLVideoProcessor",
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5VideoProcessor",
+    "molmo2": "molmo2.processing.Molmo2VideoProcessor",
     "molmo3": "molmo3.video_processing_molmo3.Molmo3VideoProcessor",
 }) | {key: vendored.VIDEO_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
 
@@ -542,6 +552,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "hy_v4_vl": "hy_v4_vl.processing.HYV4VLImageProcessor",
     "inkling2": "inkling2_loop.image_processing.Inkling2ImageProcessor",
     "inkling2_loop": "inkling2_loop.image_processing.Inkling2ImageProcessor",
+    "molmo2": "molmo2.processing.Molmo2ImageProcessor",
     "molmo3": "molmo3.image_processing_molmo2.Molmo2ImageProcessor",
     "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
 }) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"]}

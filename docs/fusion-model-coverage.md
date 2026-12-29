@@ -388,6 +388,7 @@ layout alone does not authorize it.
 | `mixtral` | `MixtralQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `mobilellm` | `MobileLLMQModel` | Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified. |
 | `modernbert-decoder` | `ModernBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `molmo2` | `Molmo2QModel` | Molmo2 decoder and multimodal replay lack native fused-parent qualification. |
 | `molmo3` | `Molmo3QModel` | Molmo3 decoder and multimodal replay lack native fused-parent qualification. |
 | `moonshine` | `MoonshineQModel` | Projection fusion has not been qualified for the Moonshine cross-attention decoder. |
 | `moonshine_streaming` | `MoonshineStreamingQModel` | Projection fusion has not been qualified for the Moonshine Streaming cross-attention decoder. |

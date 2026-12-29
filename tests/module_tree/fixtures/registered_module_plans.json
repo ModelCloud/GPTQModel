@@ -267,6 +267,7 @@
     "mllama": "MLlamaQModel",
     "mllama_text_model": "MLlamaTextQModel",
     "mobilellm": "MobileLLMQModel",
+    "molmo2": "Molmo2QModel",
     "molmo3": "Molmo3QModel",
     "moss": "MossQModel",
     "mpt": "MptQModel",

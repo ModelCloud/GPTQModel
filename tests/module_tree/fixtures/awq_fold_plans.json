@@ -2761,6 +2761,15 @@
       }
     }
   },
+  "molmo2": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-35", "groups": []}
+        ]
+      }
+    }
+  },
   "molmo3": {
     "default": {
       "layers": {
