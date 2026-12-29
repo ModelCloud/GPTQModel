@@ -11,6 +11,7 @@
     "swinv2": "Swinv2QModel",
     "convnext": "ConvNextQModel",
     "convnextv2": "ConvNextV2QModel",
+    "hiera": "HieraQModel",
     "mobilevit": "MobileViTQModel",
     "cvt": "CvtQModel",
     "swin": "SwinQModel",
@@ -1432,6 +1433,17 @@
       "layers": ["encoder.layers"],
       "blocks": [
         ["layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "HieraQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

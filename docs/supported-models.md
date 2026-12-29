@@ -195,6 +195,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [BEiT Base](#beit-base) | `beit` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
+| [Hiera Tiny](#hiera-tiny) | `hiera` |
 | [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
@@ -1176,6 +1177,21 @@ read the top label ID with `model(**inputs).logits.argmax(dim=-1).item()`.
 For GPTQ or plain AWQ, pass processed pixel batches as calibration rows.
 Both methods pack the four attention and two MLP projections in all 12
 blocks. Patch projection, relative position tables, residual scales,
+normalization and the classifier stay dense.
+
+### Hiera Tiny
+
+[Hiera Tiny 224 IN1K](https://huggingface.co/facebook/hiera-tiny-224-in1k-hf/tree/338416869b968d22be84f4f70c3bc8a118df9fa7)
+classifies 224 × 224 RGB images into 1,000 ImageNet classes. Load with
+`model = GPTQModel.load("facebook/hiera-tiny-224-in1k-hf", device="cpu")`.
+Use `inputs = model.processor(image, return_tensors="pt")` and
+`model(**inputs).logits.argmax(-1)` for class IDs.
+
+This port covers the Tiny classifier with stage depths 1, 2, 7 and 2.
+Calibrate on dictionaries of `pixel_values`. Use 4-bit GPTQ or AWQ groups
+of 32 to accommodate the 96-channel first stage. Both methods pack 48
+projections across all 12 blocks, including the combined query, key and
+value projection in each block. Patch embeddings, residual projections,
 normalization and the classifier stay dense.
 
 ### ConvNeXt Tiny
