@@ -6488,6 +6488,183 @@ Scratch contract:
 - Validation order and error messages are unchanged; the gradient-enabled
   path keeps out-of-place products when any operand requires gradients.
 
+## OWQ codec, forward and quantization scratch
+
+OWQ persists packed 3/4-bit codes, per-row scale and zero metadata, and a
+high-precision weak tail.  The previous codec widened every packed word to
+INT64, selected full `[rows, groups, 32]` INT64 low and high planes for the
+whole projection, and reconstructed through a full FP64 plane.  The decoder
+then materialized a full FP64 weight before casting to the requested dtype.
+The quantizer widened the whole weight to FP64, masked a second full FP64
+trial plane, retained a full trial-decoded plane, widened full permuted weight
+and Hessian copies, and reconstructed the final weight and loss through
+additional full FP64 planes.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full projection planes"]
+        direction TB
+        Q0["packed int32 words"] --> W0["full int64 words"]
+        W0 --> L0["full int64 low plane"]
+        W0 --> H0["full int64 high plane"]
+        L0 --> C0["uint8 codes"]
+        H0 --> C0
+        C0 --> D0["full FP64 decode"]
+        D0 --> O0["dtype output"]
+    end
+    style W0 fill:#ffccc7,stroke:#cf1322
+    style L0 fill:#ffccc7,stroke:#cf1322
+    style H0 fill:#ffccc7,stroke:#cf1322
+    style D0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded codec and decode tiles"]
+        direction TB
+        Q1["packed int32 words"] --> U1["group-chunked int32 unpack<br/>4 MiB scratch budget"]
+        U1 --> C1["uint8 code plane"]
+        C1 --> D1["row-chunked FP64 reconstruct<br/>8 MiB tile budget"]
+        D1 --> O1["dtype output<br/>4M-value decode tiles"]
+    end
+    style U1 fill:#d9f7be,stroke:#237804
+    style D1 fill:#d9f7be,stroke:#237804
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: quantizer full FP64 planes"]
+        W0["weight FP16 or FP32"] --> A0["full FP64 weight64"]
+        A0 --> B0["full masked trial weight"]
+        B0 --> C0["full trial decoded"]
+        C0 --> E0["full FP64 error plane"]
+        A0 --> P0["full permuted weight"]
+        H0["FP32 Hessian"] --> PH0["full permuted Hessian FP64"]
+        P0 --> Q0["full FP64 quantized plane"]
+        Q0 --> L0["full FP64 loss plane"]
+    end
+    style A0 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style Q0 fill:#ffccc7,stroke:#cf1322
+    style L0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: tiled quantizer scratch"]
+        W1["weight FP16 or FP32"] --> T1["FP64 trial plane"]
+        T1 --> TF1["1M-element row work blocks"]
+        TF1 --> E1["in-place error and column sum"]
+        W1 --> G1["column-tiled permuted weight"]
+        H1["FP32 Hessian"] --> GH1["row-tiled permuted Hessian"]
+        G1 --> F1["1M-element fit tiles"]
+        GH1 --> I1["Cholesky inverse"]
+        I1 --> R1["release permuted Hessian"]
+        R1 --> FB1["feedback addmm into tail slice"]
+        W1 --> O1["source-dtype output"]
+        O1 --> L1["in-place FP64 loss tiles"]
+    end
+    style G1 fill:#d9f7be,stroke:#237804
+    style GH1 fill:#d9f7be,stroke:#237804
+    style L1 fill:#d9f7be,stroke:#237804
+```
+
+The codec now unpacks signed `int32` words in bounded group chunks using one
+reusable `int32` plane, reconstructs rows in 8 MiB FP64 tiles, writes each
+decode row tile directly in the requested dtype, and fills packed words
+group-by-group.  The quantizer keeps exact FP64 arithmetic where it decides
+codes, but converts work in 1M-element row blocks, reuses one candidate-score
+FP64 plane, skips code and decoded outputs for internal fits that do not
+consume them, gathers permuted weight and Hessian in bounded tiles, releases
+the permuted Hessian before feedback, updates the trailing working slice with
+`addmm`, and fills the final quantized weight and loss in 1M-value row tiles.
+The intrinsic full FP64 trial, permutation, Hessian and inverse planes and the
+API outputs remain; no new cache or persistent state is added.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Packed code unpack | Full INT64 words plus full low and high INT64 planes for all groups | Signed int32 words; group-chunked int32 scratch bounded by the 4 MiB element budget |
+| Code reconstruction | Full FP64 `(code - zero) * scale` plane before the output cast | 8 MiB FP64 row chunks written into the caller dtype |
+| Full projection decode | One full FP64 decoded plane, then a dtype cast | 4M-value row tiles; each tile unpacks, reconstructs and writes directly in the output dtype |
+| OWQLinear forward | Full projection unpack and reconstruction inside each 1M-value weight tile | Same 1M-value weight tile with bounded unpack and reconstruct scratch; no dense weight retained |
+| Grid fit | Full FP64 work copy, full trial code and decoded planes, per-row-chunk final outputs | 1M-element work blocks, one reused candidate-score plane, work-block vectorized codes and decoded, internal callers skip unused outputs |
+| Trial weak selection | Full `weight64`, masked trial weight, trial decoded, difference and square planes | Full trial FP64 plane masked in place, decoded in row chunks, error reduced in place; extra full copies removed |
+| Permuted gather | Full FP32 `index_select` and FP64 cast for weight and Hessian | 1M-element column and row gather tiles into preallocated FP64 outputs |
+| Quantized weight and loss | Full FP64 code and scale plane, source-dtype plane, then full FP64 loss planes | Source-dtype output filled in 1M-value row tiles; per-tile FP64 loss accumulation; weak slots overridden per tile |
+| Packing | Full INT64 padded code plane | Group-tiled INT64 padding bounded by the 1M-element budget |
+
+### Measured impact
+
+Measured on NVIDIA GeForce RTX 4090 GPU 0 (`CUDA_VISIBLE_DEVICES=0`, CUDA
+13.2, Torch `2.15.0+cu132`, Triton 3.9.0) and on the same host's AMD
+`100-000001458-01` CPU.  Peak is the additional allocation around one call:
+`torch.cuda.max_memory_allocated` for CUDA and the maximum live `Total
+Allocated` from `torch.profiler` for CPU, excluding prepared inputs.  Latency
+is the median of three interleaved A/B rounds; each round used 20 synchronized
+repeats for CUDA (7 for quantization) and 9 repeats on one CPU thread (5 for
+quantization).  The host was shared with other agents: GPU 0 had another
+resident workload (586-2248 MiB used) while its fixed 64 MiB copy sentinel
+measured 0.143 ms, and the 320-thread CPU was shared.  Latency ratios are
+therefore provisional; peak reductions are allocator-local and repeated
+exactly.
+
+CPU, FP16 weights, 3-bit codes:
+
+| Case | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| Pack `512 x 512` | 4.00 MiB | 4.09 MiB | 5.39 ms | 5.36 ms |
+| Unpack `512 x 512` | 12.19 MiB | **2.50 MiB** | 3.29 ms | 0.54 ms |
+| Decode FP16 `512 x 512` | 12.20 MiB | **3.76 MiB** | 7.39 ms | 1.71 ms |
+| Decode FP32 `512 x 512` | 12.20 MiB | **5.26 MiB** | 7.26 ms | 1.73 ms |
+| `OWQLinear` forward, 2 rows | 12.19 MiB | **5.27 MiB** | 4.15 ms | 1.13 ms |
+| Grid fit `512 x 512`, steps 4 | 12.04 MiB | **8.55 MiB** | 108.0 ms | 52.2 ms |
+| Quantize `256 x 256` | 6.96 MiB | **2.59 MiB** | 38.85 ms | 36.56 ms |
+
+CUDA:
+
+| Case | Peak before | Peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: |
+| Pack `2048 x 2048` | 64.00 MiB | **25.50 MiB** | 41.55 ms | 39.46 ms |
+| Unpack `2048 x 2048` | 195.00 MiB | **16.00 MiB** | 0.482 ms | 0.306 ms |
+| Decode FP16 `2048 x 2048` | 195.00 MiB | **36.05 MiB** | 1.875 ms | 1.884 ms |
+| Decode FP32 `2048 x 2048` | 195.00 MiB | **52.05 MiB** | 1.864 ms | 1.885 ms |
+| `OWQLinear` forward, 2 rows | 48.78 MiB | **21.05 MiB** | 1.815 ms | 1.869 ms |
+| Grid fit `2048 x 2048`, steps 4 | 100.17 MiB | **72.06 MiB** | 40.76 ms | 41.37 ms |
+| Quantize `1024 x 1024` | 57.20 MiB | **41.09 MiB** | 116.65 ms | 112.58 ms |
+
+The full-projection decode output itself is 8 MiB in the CUDA FP16 case, 16
+MiB in the CUDA FP32 case, and 0.5/1 MiB in the CPU cases; the remaining peak
+is bounded unpack, reconstruct and validation scratch.  The large CPU speedups
+come from replacing per-group INT64 planes and full FP64 reconstruction with
+group and row tiles; CUDA decode latency is dominated by validation and stays
+within 1% of base.  The quantizer's remaining peak is dominated by the
+required FP64 trial, permuted weight, Hessian and Cholesky inverse planes,
+which are not removed.
+
+The regression suite is
+[tests/test_owq_memory.py](../tests/test_owq_memory.py).  On unmodified base
+`13c98f46c`, 10 tests fail at the peak assertions: CPU and CUDA unpack peaks
+are 12.19 MiB and 195.00 MiB against 6/48 MiB limits; the separate decode
+benchmark measured 12.20/195.00 MiB against 6/64 MiB (FP16) and 7.5/80 MiB
+(FP32) limits, forward peaks are
+12.19/48.78 MiB against 7.5/32 MiB, grid-fit peaks are 12.04/22.06 MiB on CPU
+and 100.17/112.14 MiB on CUDA against 10/90 MiB, and quantize peaks are
+6.96/57.20 MiB against 5/50 MiB.  All 10 parity tests pass on the base.  After
+the change all 20 new tests pass, together with the existing OWQ families (66
+tests in `test_owq.py`, `test_owq_codec.py`, `test_owq_linear.py` and
+`test_owq_memory.py`, plus the 2 end-to-end tests).  Independent base/branch
+dumps for fit and 1024x1024/2048x2048 quantization show bitwise-identical
+codes, scales, zeros, weak indices, weak weights and `quantized_weight`; the
+multi-tile average loss differs by 1.5e-16 relative (one FP64 ulp).
+
+Limitations: measured on one RTX 4090 and CPU only; ROCm, other GPU
+architectures and non-default grid-search step counts were not re-run here.
+The chunk budgets are fixed element counts, not occupancy or architecture
+thresholds.  The full FP64 trial decoded plane and Cholesky inverse workspace
+remain full-size by design; only their duplicate planes and intermediate
+copies are bounded.
+
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -6630,6 +6807,15 @@ Scratch contract:
   signs one private int64 copy, and decoding writes bounded 1M-value row tiles
   into one preallocated output.  No decoded weight or solver scratch survives
   the call, and `AQLMLinear` retains only packed codebooks, codes and scales.
+- OWQ codec and decode scratch is call-local and bounded by group and row
+  tiles; only the returned code or decoded weight plane is full size, and no
+  decoded weight survives `OWQLinear.forward`.  OWQ quantization retains no
+  dense decoded weight, tiles grid fits, permutation gathers and final
+  reconstruction, releases the trial and permuted Hessian planes before
+  returning, and keeps only the packed payload buffers on `OWQLinear`.
+- OWQ packed-code decode and quantized-weight reconstruction are bitwise
+  identical to the previous full-plane path; the chunked FP64 loss reduction
+  matches the full reduction within one FP64 ulp for multi-tile shapes.
 - Rotation and Hadamard helpers retain no dense weight or activation cache.
   Their only persistent state is the read-only constant Hadamard factor cache
   (at most 172 x 172 FP32 values per factor).

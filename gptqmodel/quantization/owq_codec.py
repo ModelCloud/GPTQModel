@@ -24,6 +24,13 @@ OWQ_LAYOUT_VERSION = LAYOUT_ID
 
 _STORAGE_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 
+# Bound transient scratch planes without changing the packed layout.  The
+# decoded code plane is the API result; scratch stays inside these budgets.
+_UNPACK_TILE_ELEMENTS = 1 << 20  # int32 scratch elements (4 MiB)
+_RECONSTRUCT_TILE_ELEMENTS = 1 << 20  # FP64 scratch elements (8 MiB)
+_QUANTIZE_TILE_ELEMENTS = 1 << 20  # FP64 scratch elements (8 MiB)
+_DECODE_TILE_ELEMENTS = 1 << 22  # decoded values per row tile (4M)
+
 
 def _validate_bits(bits) -> int:
     if isinstance(bits, bool) or not isinstance(bits, int) or bits not in SUPPORTED_BITS:
@@ -76,39 +83,48 @@ def _pack_group(codes: torch.Tensor, bits: int) -> torch.Tensor:
 
 
 def _unpack_groups(words: torch.Tensor, bits: int) -> torch.Tensor:
-    """Vectorized unpack of ``[rows, groups, bits]`` unsigned words."""
+    """Vectorized unpack of ``[rows, groups, bits]`` int32 words.
+
+    The words are signed ``int32`` bit patterns.  Every shift is masked before
+    use, so arithmetic right shifts preserve the same low bits as the previous
+    unsigned INT64 decode while halving the transient plane width.  Group
+    chunks bound live scratch to one pair of int32 planes.
+    """
 
     rows, groups, _ = words.shape
     device = words.device
-    columns = torch.arange(32, dtype=torch.int64, device=device)
+    out = torch.empty((rows, groups * 32), dtype=torch.uint8, device=device)
+    if rows == 0 or groups == 0:
+        return out
+
+    columns = torch.arange(32, dtype=torch.int32, device=device)
     bit_positions = columns * bits
     word_indices = bit_positions // 32
     offsets = bit_positions % 32
-    low_widths = torch.minimum(
-        torch.full_like(offsets, bits), 32 - offsets
-    )
-    low_masks = (
-        torch.bitwise_left_shift(torch.ones_like(low_widths), low_widths) - 1
-    )
-    low_words = words.index_select(2, word_indices)
-    values = torch.bitwise_right_shift(low_words, offsets) & low_masks
+    low_widths = torch.minimum(torch.full_like(offsets, bits), 32 - offsets)
+    low_masks = torch.bitwise_left_shift(torch.ones_like(low_widths), low_widths) - 1
 
     crossing = low_widths < bits
-    if bool(crossing.any()):
-        high_indices = torch.where(
-            crossing, word_indices + 1, word_indices
-        )
-        high_words = words.index_select(2, high_indices)
-        remaining = torch.where(
-            crossing, bits - low_widths, torch.zeros_like(low_widths)
-        )
-        high_masks = (
-            torch.bitwise_left_shift(torch.ones_like(remaining), remaining) - 1
-        )
-        high_values = (high_words & high_masks) << low_widths
-        values = torch.where(crossing, values | high_values, values)
+    has_crossing = bool(crossing.any())
+    if has_crossing:
+        high_indices = torch.where(crossing, word_indices + 1, word_indices)
+        remaining = torch.where(crossing, bits - low_widths, torch.zeros_like(low_widths))
+        high_masks = torch.bitwise_left_shift(torch.ones_like(remaining), remaining) - 1
 
-    return values.to(torch.uint8).reshape(rows, groups * 32)
+    group_tile = max(1, min(groups, _UNPACK_TILE_ELEMENTS // max(1, rows * 32)))
+    for start in range(0, groups, group_tile):
+        stop = min(start + group_tile, groups)
+        part = words[:, start:stop]
+        values = part.index_select(2, word_indices)
+        values.bitwise_right_shift_(offsets)
+        values.bitwise_and_(low_masks)
+        if has_crossing:
+            high = part.index_select(2, high_indices)
+            high.bitwise_and_(high_masks)
+            high.bitwise_left_shift_(low_widths)
+            values.bitwise_or_(high)
+        out[:, start * 32 : stop * 32] = values.to(torch.uint8).reshape(rows, (stop - start) * 32)
+    return out
 
 
 def _words_unsigned(qweight: torch.Tensor) -> torch.Tensor:
@@ -133,20 +149,28 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     rows, columns = int(codes.shape[0]), int(codes.shape[1])
     if columns <= 0:
         raise ValueError("OWQ codes must have at least one column.")
-    if codes.dtype not in (
-        torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64
-    ):
+    if codes.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
         raise ValueError("OWQ codes must be an integer tensor.")
     limit = 1 << bits
     if bool(((codes < 0) | (codes >= limit)).any()):
         raise ValueError(f"OWQ code out of range for a {bits}-bit grid.")
 
     groups = math.ceil(columns / 32)
-    padded = torch.zeros((rows, groups * 32), dtype=torch.int64, device=codes.device)
-    padded[:, :columns] = codes.to(torch.int64)
-    grouped = padded.view(rows, groups, 32)
-    chunks = [_pack_group(grouped[:, group], bits) for group in range(groups)]
-    return _words_signed(torch.cat(chunks, dim=1))
+    packed = torch.empty((rows, groups * bits), dtype=torch.int32, device=codes.device)
+    group_tile = max(1, min(groups, _UNPACK_TILE_ELEMENTS // max(1, rows * 32)))
+    for group_start in range(0, groups, group_tile):
+        group_stop = min(group_start + group_tile, groups)
+        tile_groups = group_stop - group_start
+        tile_columns = tile_groups * 32
+        tile = torch.zeros((rows, tile_columns), dtype=torch.int64, device=codes.device)
+        column_start = group_start * 32
+        column_stop = min(group_stop * 32, columns)
+        tile[:, : column_stop - column_start] = codes[:, column_start:column_stop].to(torch.int64)
+        grouped = tile.view(rows, tile_groups, 32)
+        for offset in range(tile_groups):
+            group = group_start + offset
+            packed[:, group * bits : (group + 1) * bits] = _words_signed(_pack_group(grouped[:, offset], bits))
+    return packed
 
 
 def _tail_mask(valid_bits: int, total_bits: int, word: int) -> int:
@@ -196,14 +220,14 @@ def unpack_codes(
         raise ValueError(f"OWQ qweight must have dtype int32, got {qweight.dtype}.")
     expected = (out_features, packed_words(in_features, bits))
     if qweight.ndim != 2 or tuple(qweight.shape) != expected:
-        raise ValueError(
-            f"OWQ qweight must have shape {expected}, got {tuple(qweight.shape)}."
-        )
+        raise ValueError(f"OWQ qweight must have shape {expected}, got {tuple(qweight.shape)}.")
     if check_padding:
         _validate_padding(qweight, in_features, bits)
 
     groups = math.ceil(in_features / 32)
-    words = _words_unsigned(qweight).view(out_features, groups, bits)
+    # ``_unpack_groups`` masks every shifted slice, so signed int32 words
+    # already carry every bit the previous unsigned INT64 copy did.
+    words = qweight.view(out_features, groups, bits)
     return _unpack_groups(words, bits)[:, :in_features]
 
 
@@ -217,17 +241,13 @@ def pack_zeros(zeros: torch.Tensor, bits: int) -> torch.Tensor:
     bits = _validate_bits(bits)
     if not isinstance(zeros, torch.Tensor) or zeros.ndim != 1:
         raise ValueError("OWQ zeros must be a one-dimensional tensor.")
-    if zeros.dtype not in (
-        torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64
-    ):
+    if zeros.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
         raise ValueError("OWQ zeros must be an integer tensor.")
     limit = 1 << bits
     if bool(((zeros < 0) | (zeros >= limit)).any()):
         raise ValueError(f"OWQ zero point out of range for {bits} bits.")
     rows = int(zeros.shape[0])
-    padded = torch.zeros(
-        (rows + 1) // 2 * 2, dtype=torch.int64, device=zeros.device
-    )
+    padded = torch.zeros((rows + 1) // 2 * 2, dtype=torch.int64, device=zeros.device)
     padded[:rows] = zeros.to(torch.int64)
     pairs = padded.view(-1, 2)
     return (pairs[:, 0] | (pairs[:, 1] << 4)).to(torch.uint8)
@@ -248,9 +268,7 @@ def unpack_zeros(
         raise ValueError(f"OWQ packed zeros must have dtype uint8, got {packed.dtype}.")
     expected = (out_features + 1) // 2
     if int(packed.shape[0]) != expected:
-        raise ValueError(
-            f"OWQ packed zeros must have shape [{expected}], got {tuple(packed.shape)}."
-        )
+        raise ValueError(f"OWQ packed zeros must have shape [{expected}], got {tuple(packed.shape)}.")
     if check_padding and out_features % 2:
         if bool((packed[-1] >> 4).any()):
             raise ValueError("OWQ packed zeros have non-zero tail nibble.")
@@ -276,13 +294,9 @@ def _validate_rows(
     if not isinstance(scales, torch.Tensor):
         raise ValueError("OWQ scales must be a torch.Tensor.")
     if scales.ndim != 1 or int(scales.shape[0]) != out_features:
-        raise ValueError(
-            f"OWQ scales must have shape [{out_features}], got {tuple(scales.shape)}."
-        )
+        raise ValueError(f"OWQ scales must have shape [{out_features}], got {tuple(scales.shape)}.")
     if scales.dtype not in _STORAGE_DTYPES:
-        raise ValueError(
-            f"OWQ scales must use float16, bfloat16, or float32, got {scales.dtype}."
-        )
+        raise ValueError(f"OWQ scales must use float16, bfloat16, or float32, got {scales.dtype}.")
     if scales.device != device:
         raise ValueError("OWQ scales must be on the same device as qweight.")
     if not bool(torch.isfinite(scales).all()):
@@ -291,14 +305,10 @@ def _validate_rows(
         raise ValueError("OWQ scales must be strictly positive.")
     if not isinstance(zeros, torch.Tensor):
         raise ValueError("OWQ zeros must be a torch.Tensor.")
-    if zeros.dtype not in (
-        torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64
-    ):
+    if zeros.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
         raise ValueError("OWQ zeros must be an integer tensor.")
     if zeros.ndim != 1 or int(zeros.shape[0]) != out_features:
-        raise ValueError(
-            f"OWQ zeros must have shape [{out_features}], got {tuple(zeros.shape)}."
-        )
+        raise ValueError(f"OWQ zeros must have shape [{out_features}], got {tuple(zeros.shape)}.")
     if zeros.device != device:
         raise ValueError("OWQ zeros must be on the same device as qweight.")
     if bool(((zeros < 0) | (zeros >= (1 << bits))).any()):
@@ -317,16 +327,27 @@ def quantize_codes(
     if not isinstance(weights, torch.Tensor) or weights.ndim != 2:
         raise ValueError("OWQ weights must be a two-dimensional tensor.")
     rows = int(weights.shape[0])
+    columns = int(weights.shape[1])
     _validate_rows(scales, zeros, rows, bits, device=weights.device)
-    if not bool(torch.isfinite(weights).all()):
-        raise ValueError("OWQ weights must be finite.")
     limit = (1 << bits) - 1
-    scale = scales.to(torch.float64).unsqueeze(1)
-    zero = zeros.to(torch.float64).unsqueeze(1)
+    scale = scales.to(torch.float64)
+    zero = zeros.to(torch.float64)
+    out = torch.empty((rows, columns), dtype=torch.uint8, device=weights.device)
+    if rows == 0 or columns == 0:
+        return out
+    tile_rows = max(1, _QUANTIZE_TILE_ELEMENTS // max(1, columns))
     with torch.no_grad():
-        codes = torch.round(weights.to(torch.float64) / scale) + zero
-        codes = codes.clamp_(0, limit)
-    return codes.to(torch.uint8)
+        for start in range(0, rows, tile_rows):
+            stop = min(start + tile_rows, rows)
+            weights_tile = weights[start:stop]
+            if not bool(torch.isfinite(weights_tile).all()):
+                raise ValueError("OWQ weights must be finite.")
+            codes = torch.round(weights_tile.to(torch.float64) / scale[start:stop].unsqueeze(1)) + zero[
+                start:stop
+            ].unsqueeze(1)
+            codes.clamp_(0, limit)
+            out[start:stop] = codes.to(torch.uint8)
+    return out
 
 
 def reconstruct_from_codes(
@@ -342,19 +363,29 @@ def reconstruct_from_codes(
     bits = _validate_batch_bits(bits)
     if not isinstance(codes, torch.Tensor) or codes.ndim != 2:
         raise ValueError("OWQ codes must be a two-dimensional tensor.")
-    if codes.dtype not in (
-        torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64
-    ):
+    if codes.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
         raise ValueError("OWQ codes must be an integer tensor.")
     rows = int(codes.shape[0])
+    columns = int(codes.shape[1])
     _validate_rows(scales, zeros, rows, bits, device=codes.device)
-    if bool(((codes < 0) | (codes >= (1 << bits))).any()):
-        raise ValueError(f"OWQ code out of range for {bits} bits.")
     out_dtype = torch.float64 if dtype is None else dtype
-    scale = scales.to(torch.float64).unsqueeze(1)
-    zero = zeros.to(torch.float64).unsqueeze(1)
-    values = (codes.to(torch.float64) - zero) * scale
-    return values.to(dtype=out_dtype)
+    out = torch.empty((rows, columns), dtype=out_dtype, device=codes.device)
+    if rows == 0 or columns == 0:
+        return out
+    limit = 1 << bits
+    scale = scales.to(torch.float64)
+    zero = zeros.to(torch.float64)
+    tile_rows = max(1, _RECONSTRUCT_TILE_ELEMENTS // max(1, columns))
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
+        codes_tile = codes[start:stop]
+        if bool(((codes_tile < 0) | (codes_tile >= limit)).any()):
+            raise ValueError(f"OWQ code out of range for {bits} bits.")
+        values = codes_tile.to(torch.float64)
+        values.sub_(zero[start:stop].unsqueeze(1))
+        values.mul_(scale[start:stop].unsqueeze(1))
+        out[start:stop] = values.to(dtype=out_dtype)
+    return out
 
 
 def _validate_batch_bits(bits) -> int:
@@ -384,29 +415,21 @@ def validate_owq_tensors(
         raise ValueError(f"OWQ qweight must have dtype int32, got {qweight.dtype}.")
     expected_qshape = (out_features, packed_words(in_features, bits))
     if tuple(qweight.shape) != expected_qshape:
-        raise ValueError(
-            f"OWQ qweight must have shape {expected_qshape}, got {tuple(qweight.shape)}."
-        )
+        raise ValueError(f"OWQ qweight must have shape {expected_qshape}, got {tuple(qweight.shape)}.")
     _validate_padding(qweight, in_features, bits)
     if not isinstance(scales, torch.Tensor) or scales.ndim != 1:
         raise ValueError("OWQ scales must be a one-dimensional tensor.")
     if int(scales.shape[0]) != out_features:
-        raise ValueError(
-            f"OWQ scales must have shape [{out_features}], got {tuple(scales.shape)}."
-        )
+        raise ValueError(f"OWQ scales must have shape [{out_features}], got {tuple(scales.shape)}.")
     if scales.dtype not in _STORAGE_DTYPES:
-        raise ValueError(
-            f"OWQ scales must use float16, bfloat16, or float32, got {scales.dtype}."
-        )
+        raise ValueError(f"OWQ scales must use float16, bfloat16, or float32, got {scales.dtype}.")
     if qweight.device != scales.device:
         raise ValueError("OWQ scales must be on the same device as qweight.")
     if not isinstance(zeros, torch.Tensor) or zeros.dtype != torch.uint8:
         raise ValueError("OWQ packed zeros must have dtype uint8.")
     expected_zshape = ((out_features + 1) // 2,)
     if zeros.ndim != 1 or tuple(zeros.shape) != expected_zshape:
-        raise ValueError(
-            f"OWQ packed zeros must have shape {expected_zshape}, got {tuple(zeros.shape)}."
-        )
+        raise ValueError(f"OWQ packed zeros must have shape {expected_zshape}, got {tuple(zeros.shape)}.")
     if zeros.device != qweight.device:
         raise ValueError("OWQ packed zeros must be on the same device as qweight.")
     unpacked_zeros = unpack_zeros(zeros, out_features, bits)
@@ -429,9 +452,7 @@ def validate_owq_tensors(
         raise ValueError("OWQ weak_weight must be a two-dimensional tensor.")
     expected_wwshape = (out_features, weak_count)
     if tuple(weak_weight.shape) != expected_wwshape:
-        raise ValueError(
-            f"OWQ weak_weight must have shape {expected_wwshape}, got {tuple(weak_weight.shape)}."
-        )
+        raise ValueError(f"OWQ weak_weight must have shape {expected_wwshape}, got {tuple(weak_weight.shape)}.")
     if weak_weight.device != qweight.device:
         raise ValueError("OWQ weak_weight must be on the same device as qweight.")
     if weak_weight.dtype != scales.dtype:
@@ -451,9 +472,7 @@ def validate_owq_tensors(
     rows_per_tile = max(1, (1 << 20) // in_features)
     for start in range(0, out_features, rows_per_tile):
         stop = min(start + rows_per_tile, out_features)
-        codes = unpack_codes(
-            qweight[start:stop], stop - start, in_features, bits, check_padding=False
-        )
+        codes = unpack_codes(qweight[start:stop], stop - start, in_features, bits, check_padding=False)
         zero_points = unpacked_zeros[start:stop].unsqueeze(1)
         if check_weak_slots:
             slots = codes.index_select(1, columns)
@@ -484,17 +503,28 @@ def _decode_rows(
         raise ValueError("OWQ row bounds must be integers.")
     if start < 0 or stop < start or stop > out_features:
         raise ValueError("OWQ row bounds are out of range.")
-    codes = unpack_codes(
-        qweight[start:stop],
-        out_features=stop - start,
-        in_features=in_features,
-        bits=bits,
-        check_padding=False,
-    )
+    rows = stop - start
+    _validate_positive_int(rows, "out_features")
+    out = torch.empty((rows, in_features), dtype=dtype, device=qweight.device)
     zero_points = unpack_zeros(zeros, out_features, bits)[start:stop]
-    return reconstruct_from_codes(
-        codes, scales[start:stop], zero_points, bits, dtype=dtype
-    )
+    tile_rows = max(1, _DECODE_TILE_ELEMENTS // max(1, in_features))
+    for row_start in range(0, rows, tile_rows):
+        row_stop = min(row_start + tile_rows, rows)
+        codes = unpack_codes(
+            qweight[start + row_start : start + row_stop],
+            out_features=row_stop - row_start,
+            in_features=in_features,
+            bits=bits,
+            check_padding=False,
+        )
+        out[row_start:row_stop] = reconstruct_from_codes(
+            codes,
+            scales[start + row_start : start + row_stop],
+            zero_points[row_start:row_stop],
+            bits,
+            dtype=dtype,
+        )
+    return out
 
 
 def decode_owq_rows(
@@ -518,13 +548,14 @@ def decode_owq_rows(
             raise ValueError("OWQ qweight must be an int32 tensor.")
         expected = (out_features, packed_words(in_features, bits))
         if tuple(qweight.shape) != expected:
-            raise ValueError(
-                f"OWQ qweight must have shape {expected}, got {tuple(qweight.shape)}."
-            )
+            raise ValueError(f"OWQ qweight must have shape {expected}, got {tuple(qweight.shape)}.")
         _validate_padding(qweight, in_features, bits)
         _validate_rows(
-            scales, unpack_zeros(zeros, out_features, bits),
-            out_features, bits, device=qweight.device,
+            scales,
+            unpack_zeros(zeros, out_features, bits),
+            out_features,
+            bits,
+            device=qweight.device,
         )
     return _decode_rows(
         qweight,
@@ -576,8 +607,11 @@ def decode_owq_weight(
             raise ValueError("OWQ tensors must be on the same device.")
         _validate_padding(qweight, in_features, bits)
         _validate_rows(
-            scales, unpack_zeros(zeros, out_features, bits),
-            out_features, bits, device=qweight.device,
+            scales,
+            unpack_zeros(zeros, out_features, bits),
+            out_features,
+            bits,
+            device=qweight.device,
         )
     decoded = _decode_rows(
         qweight,
@@ -588,11 +622,11 @@ def decode_owq_weight(
         in_features=in_features,
         out_features=out_features,
         bits=bits,
-        dtype=torch.float64,
+        dtype=dtype,
     )
     if weak_indices is not None:
-        decoded[:, weak_indices.to(torch.long)] = weak_weight.to(torch.float64)
-    return decoded.to(dtype=dtype)
+        decoded[:, weak_indices.to(torch.long)] = weak_weight.to(torch.float64).to(dtype)
+    return decoded
 
 
 def payload_bytes(
