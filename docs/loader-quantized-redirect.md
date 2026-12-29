@@ -182,20 +182,20 @@ flowchart TD
 
 #### Direct tensor assignment
 
-With no key transforms, base prefix, quantizer or disk offload, each ordinary
-checkpoint key maps to a unique parameter or buffer. The loader queues its copy
-job directly and releases the queue reference when consuming it. Sharded entries
-still use the conversion path. Both paths use the same dtype selection and
-parameter assignment checks.
+With no conversion rules, quantizer or disk offload, the loader can queue copy
+jobs directly for ordinary tensors. If a base prefix changes any names, the loader
+checks that the resolved destinations are unique. A collision keeps the original
+grouping behavior, so the first source in natural order still wins. Sharded
+entries continue through conversion. Both paths use the same dtype and assignment checks.
 
 ```mermaid
 flowchart LR
-    A[Direct input] -->|Before| B[Allocate rename and collection tables]
-    B --> C[Collect and convert]
-    A -->|Now| D[Queue copy job]
-    D --> E[Resolve job]
-    C --> F[Assign weight]
-    E --> F
+    A[Prefix-only load] -->|Before| B[Group by destination]
+    A -->|Now| C{Unique destinations?}
+    C -->|No| B
+    C -->|Yes| D[Queue direct copies]
+    B --> E[Assign weights]
+    D --> E
 ```
 
 #### Scheduling tensor reads
