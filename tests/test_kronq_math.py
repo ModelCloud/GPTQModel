@@ -5,18 +5,34 @@
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization.kronq import (
     KronQConfigError,
     biip_preprocess,
+    fit_kronq_grid,
     kronq_effective_weight,
     kronq_quantize_working,
 )
+from gptqmodel.quantization.kronq_codec import decode_affine, encode_affine
 from gptqmodel.quantization.rotation.hadamard_utils import (
     get_hadK,
     matmul_hadU,
     matmul_hadUt,
 )
+
+
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+class _ScalarReadRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if str(func) == "aten._local_scalar_dense.default":
+            self.reads += 1
+        return func(*args, **(kwargs or {}))
 
 
 def _walsh(n):
@@ -281,10 +297,17 @@ def _oracle_solve(w, h, c, *, bits, group_size, damp_percent, alpha, block_size,
     group_size = columns if group_size <= 0 else group_size
     current_scale = None
     current_zero = None
-    for i1 in range(0, columns, block_size):
-        i2 = min(i1 + block_size, columns)
+    blocks = [
+        (start, min(start + block_size, group_start + group_size, columns))
+        for group_start in range(0, columns, group_size)
+        for start in range(group_start, min(group_start + group_size, columns), block_size)
+    ]
+    for i1, i2 in blocks:
         count = i2 - i1
         w1 = w[:, i1:i2].clone()
+        w1_pre = (
+            torch.empty_like(w1) if alpha > 0 and i2 < columns else None
+        )
         q1 = torch.zeros_like(w1)
         err1 = torch.zeros_like(w1)
         hinv1 = r[i1:i2, i1:i2]
@@ -295,6 +318,8 @@ def _oracle_solve(w, h, c, *, bits, group_size, damp_percent, alpha, block_size,
                 stop = min(col + group_size, columns)
                 current_scale, current_zero = _oracle_fit(w[:, col:stop], bits)
             w_orig = w1[:, i].clone()
+            if w1_pre is not None:
+                w1_pre[:, i] = w_orig
             q_col = torch.clamp(
                 torch.round(w_orig / current_scale) + current_zero, 0, maxq
             )
@@ -313,7 +338,8 @@ def _oracle_solve(w, h, c, *, bits, group_size, damp_percent, alpha, block_size,
             err1[:, i] = err
         w[:, i1:i2] = q1
         if i2 < columns:
-            w[:, i2:] -= err1 @ r[i1:i2, i2:] - w1 @ p[i1:i2, i2:]
+            drift_block = w1_pre if w1_pre is not None else w1
+            w[:, i2:] -= err1 @ r[i1:i2, i2:] - drift_block @ p[i1:i2, i2:]
 
     if desc_act:
         codes = codes[:, invperm]
@@ -357,13 +383,105 @@ def test_solver_matches_independent_fp64_block_oracle():
     assert result.gid is None
     assert result.loss_sum > 0
 
-    # Block size changes the cross-block drift feedback when alpha > 0.
+    # The pre-update drift feedback keeps block widths equivalent when alpha > 0.
     wide = kronq_quantize_working(
         w, h, c,
         bits=4, group_size=-1, damp_percent=0.01, damp_auto_increment=0.0,
         alpha=0.25, block_size=256, desc_act=False,
     )
-    assert not torch.equal(result.codes, wide.codes)
+    assert torch.equal(result.codes, wide.codes)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="accelerator unavailable",
+    )),
+])
+def test_block_width_and_sequential_oracle_match_with_drift(device):
+    torch.manual_seed(42)
+    m, n = 4, 256
+    w = torch.randn(m, n, dtype=torch.float64)
+    x = torch.randn(384, n, dtype=torch.float64)
+    h = x.T @ x
+    c = torch.randn(384, n, dtype=torch.float64).T @ x * 0.1
+    expected_codes, expected_scale, expected_zero, _ = _oracle_solve(
+        w, h, c, bits=4, group_size=-1, damp_percent=0.01, alpha=0.25,
+        block_size=1, desc_act=False,
+    )
+    w, h, c = (tensor.to(device) for tensor in (w, h, c))
+    for block_size in (32, 128, 256):
+        result = kronq_quantize_working(
+            w, h, c, bits=4, group_size=-1, damp_percent=0.01,
+            damp_auto_increment=0.0, alpha=0.25, block_size=block_size,
+            desc_act=False,
+        )
+        assert result.codes.device == w.device
+        assert torch.equal(result.codes.to(torch.int64).cpu(), expected_codes)
+        torch.testing.assert_close(
+            result.scale.cpu(), expected_scale,
+            rtol=1e-10, atol=1e-10,
+        )
+        torch.testing.assert_close(
+            result.zero.cpu(), expected_zero,
+            rtol=1e-10, atol=1e-10,
+        )
+
+    # Control: without drift feedback the block width is already neutral.
+    reference = kronq_quantize_working(
+        w, h, c, bits=4, group_size=-1, damp_percent=0.01,
+        damp_auto_increment=0.0, alpha=0.0, block_size=256,
+        desc_act=False,
+    )
+    for block_size in (32, 128):
+        control = kronq_quantize_working(
+            w, h, c, bits=4, group_size=-1, damp_percent=0.01,
+            damp_auto_increment=0.0, alpha=0.0, block_size=block_size,
+            desc_act=False,
+        )
+        assert torch.equal(control.codes, reference.codes)
+        torch.testing.assert_close(control.scale, reference.scale)
+        torch.testing.assert_close(control.zero, reference.zero)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="accelerator unavailable",
+    )),
+])
+@pytest.mark.parametrize(
+    "columns, group_size, block_size",
+    [
+        (16, 4, 16),
+        (10, 4, 7),
+        (10, 4, 3),
+        (11, 6, 20),
+    ],
+)
+def test_grouped_solve_fits_from_feedback_updated_weight(columns, group_size, block_size, device):
+    torch.manual_seed(53)
+    rows = 3
+    w = torch.randn(rows, columns, dtype=torch.float64) * 0.4
+    x = torch.randn(columns, 24, dtype=torch.float64)
+    h = x @ x.T + 0.1 * torch.eye(columns, dtype=torch.float64)
+    c = torch.zeros_like(h)
+
+    result = kronq_quantize_working(
+        w.to(device), h.to(device), None, bits=4, group_size=group_size, damp_percent=0.01,
+        damp_auto_increment=0.0, alpha=0.0, block_size=block_size,
+        desc_act=False,
+    )
+    # The oracle applies each column's feedback before processing the next column.
+    codes, scale, zero, gid = _oracle_solve(
+        w, h, c, bits=4, group_size=group_size, damp_percent=0.01,
+        alpha=0.0, block_size=1, desc_act=False,
+    )
+    assert result.codes.device.type == device
+    assert torch.equal(result.codes.cpu().to(torch.int64), codes)
+    assert torch.equal(result.gid.cpu(), gid)
+    torch.testing.assert_close(result.scale.cpu(), scale, rtol=1e-10, atol=1e-10)
+    torch.testing.assert_close(result.zero.cpu(), zero, rtol=1e-10, atol=1e-10)
 
 
 def test_grouped_actorder_gid_and_scale_roundtrip():
@@ -466,3 +584,165 @@ def test_damping_accepts_a_factor_recovered_with_a_diagonal_floor():
     )
     assert torch.equal(result.codes, expected.codes)
     torch.testing.assert_close(result.scale, expected.scale)
+
+
+def _grid_error(values, scale, zero, bits=4):
+    maxq = (1 << bits) - 1
+    v = values.to(torch.float64)
+    s = scale.to(torch.float64).unsqueeze(1)
+    z = zero.to(torch.float64).unsqueeze(1)
+    codes = torch.clamp(torch.round(v / s) + z, 0, maxq)
+    decoded = s * (codes - z)
+    return (decoded - v).abs().pow(2.4).sum(dim=1)
+
+
+def _assert_grid_error_matches(
+    values, scale, zero, expected_scale, expected_zero, bits=4
+):
+    expected = _grid_error(values, expected_scale, expected_zero, bits)
+    actual = _grid_error(values, scale, zero, bits)
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_overflow_rows_match_fp64_oracle(device):
+    values = torch.tensor(
+        [[1e20, -1e20, 1e20 / 3]], dtype=torch.float32, device=device
+    )
+    expected_scale, expected_zero = _oracle_fit(values.to(torch.float64), 4)
+    scale, zero = fit_kronq_grid(values, 4)
+    assert scale.dtype == values.dtype and zero.dtype == values.dtype
+    assert bool(torch.isfinite(scale).all())
+    assert bool((scale > 0).all())
+    assert bool(torch.isfinite(zero).all())
+    torch.testing.assert_close(
+        scale, expected_scale.to(scale.dtype), rtol=1e-5, atol=0
+    )
+    _assert_grid_error_matches(values, scale, zero, expected_scale, expected_zero)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_mixed_rows_isolate_overflow(device):
+    values = torch.tensor(
+        [[0.5, -1.0, 2.0], [1e20, -1e20, 1e20 / 3]],
+        dtype=torch.float32,
+        device=device,
+    )
+    expected_scale, expected_zero = _oracle_fit(values.to(torch.float64), 4)
+    scale, zero = fit_kronq_grid(values, 4)
+    torch.testing.assert_close(
+        scale, expected_scale.to(scale.dtype), rtol=1e-5, atol=0
+    )
+    _assert_grid_error_matches(values, scale, zero, expected_scale, expected_zero)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_rejects_span_overflow(device):
+    values = torch.tensor([[-3e38, 3e38]], dtype=torch.float32, device=device)
+    with pytest.raises(KronQConfigError, match="span"):
+        fit_kronq_grid(values, 4)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("bits", [2, 4])
+def test_grid_fit_skips_out_of_range_zero_points(device, dtype, bits):
+    maxq = (1 << bits) - 1
+    unit = torch.finfo(dtype).tiny * torch.finfo(dtype).eps
+    peak = (maxq + 1) * unit
+    values = torch.tensor([[-peak, 0], [0, peak]], dtype=dtype, device=device)
+
+    scale, zero = fit_kronq_grid(values, bits)
+
+    # The first scale rounds to one subnormal unit and would require maxq + 1
+    # as the negative row's zero point. The best legal grid clips both peaks.
+    torch.testing.assert_close(scale, torch.full_like(scale, unit), rtol=0, atol=0)
+    torch.testing.assert_close(zero, zero.new_tensor([maxq, 0]), rtol=0, atol=0)
+    codes = encode_affine(values, scale, zero, bits)
+    decoded = decode_affine(codes, scale, zero, bits)
+    expected = decoded.new_tensor([[-maxq * unit, 0], [0, maxq * unit]])
+    torch.testing.assert_close(decoded, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_rejects_rows_without_a_representable_scale(device):
+    dtype = torch.float32
+    unit = torch.finfo(dtype).tiny * torch.finfo(dtype).eps
+    values = torch.tensor([[0, unit]], dtype=dtype, device=device)
+
+    with pytest.raises(KronQConfigError, match="grid fit found no"):
+        fit_kronq_grid(values, 4)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_does_not_read_scalar_per_shrink_step(device):
+    torch.manual_seed(11)
+    values = torch.randn(16, 128, device=device)
+    recorder = _ScalarReadRecorder()
+    with recorder:
+        scale, zero = fit_kronq_grid(values, 4)
+    assert torch.isfinite(scale).all()
+    assert torch.isfinite(zero).all()
+    # The 80-step shrink search must stay queued; only setup/final checks
+    # may synchronize.
+    assert recorder.reads < 10
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    ("dtype", "row", "expected_scale", "expected_zero"),
+    [
+        (torch.float16, [21, 13, 19, -7, -22, -18, -9], 0.4052734375, 8),
+        (torch.bfloat16, [-9, -24, -23, 26, 29, -24, 7], 0.482421875, 7),
+    ],
+)
+def test_grid_fit_retains_the_scored_low_precision_grid(
+    device, dtype, row, expected_scale, expected_zero
+):
+    values = torch.tensor([row], dtype=dtype, device=device) / 7
+    scale, zero = fit_kronq_grid(values, 4)
+
+    # These candidates win when scored with the working dtype. Rounding the
+    # shrink factor before multiplying the span yields a different scale.
+    torch.testing.assert_close(scale, values.new_tensor([expected_scale]), rtol=0, atol=0)
+    torch.testing.assert_close(zero, values.new_tensor([expected_zero]), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_working_solver_accumulates_loss_on_device(device):
+    torch.manual_seed(11)
+    rows, columns = 2, 32
+    w = torch.randn(rows, columns, dtype=torch.float32, device=device) * 0.3
+    h = torch.eye(columns, dtype=torch.float32, device=device) * 2.0
+    recorder = _ScalarReadRecorder()
+    with recorder:
+        result = kronq_quantize_working(
+            w,
+            h,
+            None,
+            bits=4,
+            group_size=-1,
+            damp_percent=0.01,
+            alpha=0.0,
+            block_size=columns,
+            desc_act=False,
+        )
+    assert result.loss_sum > 0.0
+    # The per-column loss must not turn into one host read per column.
+    assert recorder.reads < columns
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_working_solver_preserves_finite_loss_across_columns(device):
+    weight = torch.arange(-32, 32, dtype=torch.float32, device=device)[None, :] / 32 * 1e20
+    hessian = torch.eye(weight.shape[1], dtype=weight.dtype, device=device)
+    result = kronq_quantize_working(
+        weight, hessian, None, alpha=0.0, damp_percent=0.0
+    )
+
+    # The identity Hessian gives independent columns and unit pivots.
+    decoded = result.scale.double() * (result.codes.double() - result.zero.double())
+    squared_error = (decoded - weight.double()).square()
+    fp32_max = torch.finfo(weight.dtype).max
+    assert squared_error.max().item() < fp32_max < squared_error.sum().item()
+    assert result.loss_sum == pytest.approx(squared_error.sum().item() / 2, rel=1e-6)

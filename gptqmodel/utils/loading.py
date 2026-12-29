@@ -315,6 +315,7 @@ def assert_loaded_model_state(
     ):
         keep_in_fp32 = _compile_keep_in_fp32_matcher(model)
         storage_parameters = _checkpoint_exact_dtype_parameter_names(model)
+        planned = getattr(model, "_planned_storage_dtypes", {})
         dtypes = Counter()
         meta = []
         for name, parameter in named_parameters():
@@ -325,6 +326,10 @@ def assert_loaded_model_state(
                 meta.append(name)
                 continue
             if is_storage:
+                continue
+            if name in planned:
+                if parameter.dtype != planned[name]:
+                    problems.append(f"{name} has dtype {parameter.dtype}, expected {planned[name]}")
                 continue
             if (
                 parameter.dtype is torch.float32
@@ -661,7 +666,7 @@ def load_model_config(src, *, trust_remote_code: bool = False, **kwargs):
     if _remote_config_class_reference(payload) is not None:
         raise ValueError(
             f"Checkpoint `{src}` requires checkpoint Python for its config "
-            "(`auto_map` AutoConfig); pass trust_remote_code=True and set "
+            "(`auto_map` AutoConfig); pass remote=RemoteCodeConfig(model=True) and set "
             "GPTQ_BYPASS_SAFETY_CHECKS=1 to load it."
         )
     raise _unsupported_model_port_error(src, payload)
@@ -762,7 +767,7 @@ _REMOTE_ONLY_TOKENIZER_WARNED: set[tuple[str, str]] = set()
 def _remote_only_tokenizer_message(model_type: str) -> str:
     return (
         f"`{model_type}` checkpoints ship a customized tokenizer that exists only as checkpoint Python "
-        "(tokenizer_config.json auto_map). Loading it is unsafe and requires both trust_remote_code=True "
+        "(tokenizer_config.json auto_map). Loading it is unsafe and requires both remote=RemoteCodeConfig(tokenizer=True) "
         "and GPTQ_BYPASS_SAFETY_CHECKS=1. The model itself always uses GPT-QModel's package-owned implementation."
     )
 

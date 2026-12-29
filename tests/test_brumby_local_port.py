@@ -11,7 +11,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.brumby import BrumbyQModel
 from gptqmodel.models.ports.brumby.configuration_brumby import BrumbyConfig
@@ -465,7 +465,7 @@ def test_awq_quantizes_and_packs_every_supported_linear(tmp_path, hidden_size, f
         quant=AWQConfig(device="cpu", group_size=16, fallback=fallback),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     assert type(model.model) is BrumbyForCausalLM
     layer = model.model.model.layers[0]

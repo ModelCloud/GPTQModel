@@ -302,8 +302,7 @@ def test_offloaded_leaf_matches_resident_prefill_and_decode(tmp_path, child_path
         str(path),
         backend=BACKEND.TORCH,
         dtype=torch.float32,
-        placement=Placement({"": "cpu", leaf: "disk>cpu"}),
-        offload_dir=tmp_path / "offload",
+        placement=Placement({"": "cpu", leaf: "disk>cpu"}, offload_dir=tmp_path / "offload"),
     ).model
     ids = torch.tensor([[1, 5, 7], [11, 6, 4]])
     assert loaded.get_submodule(leaf).weight.is_meta
@@ -543,7 +542,6 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             assert f"{dense_owner}.qweight" not in saved_keys
         reloaded = GPTQModel.load(
             str(target), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu",
-            offload_dir=tmp_path / f"load-{method}",
         )
         reloaded_packed = {
             name: module
@@ -639,7 +637,6 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
     assert "model.layers.1.self_attn.q_a_proj.weight" not in saved_keys
     reloaded = GPTQModel.load(
         str(saved), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu",
-        offload_dir=tmp_path / "load",
     )
     reloaded_packed = {
         name: module

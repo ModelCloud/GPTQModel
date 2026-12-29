@@ -548,7 +548,6 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         attn=AttnConfig(attention_backend),
-        offload_dir=str(work_dir / "offload"),
     )
     ids = torch.arange(2, 18).reshape(2, 8)
     padding_mask = torch.ones_like(ids)
@@ -625,7 +624,6 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
         device="cpu",
         dtype=torch.float16,
         attn=AttnConfig(attention_backend),
-        offload_dir=str(work_dir / "offload"),
     )
     with torch.inference_mode():
         actual = reloaded.model(ids, use_cache=False).logits

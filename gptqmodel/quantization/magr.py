@@ -27,6 +27,8 @@ from ..utils.p2p import safe_move_to
 
 _AUTO_ALPHA_PER_CHANNEL = 1e-3
 _AUTO_ALPHA_PER_GROUP = 1e-4
+# Limit the input backing the sort and projection temporaries per call.
+_PROX_BATCH_BYTES = 512 * 1024
 
 
 def resolve_magr_alpha(alpha: Optional[float], group_size: int, columns: int) -> float:
@@ -54,12 +56,15 @@ def _validate_group_size(group_size: int, columns: int) -> int:
     return group_size
 
 
-def prox_l_infinity(values: torch.Tensor, radius: float) -> torch.Tensor:
+def prox_l_infinity(
+    values: torch.Tensor, radius: float, *, batched_groups: bool = False,
+) -> torch.Tensor:
     """Proximal operator of ``radius * ||.||_inf`` along the last dimension.
 
     For a row ``v`` the proximal point is ``v - Proj_{||.||_1 <= r}(v)``:
     zero when ``||v||_1 <= r``, otherwise the projection clips each magnitude
     by the l1-ball threshold ``theta``.  ``radius <= 0`` is the identity.
+    With ``batched_groups``, the first axis indexes complete column groups.
     """
 
     if values.numel() == 0:
@@ -85,9 +90,16 @@ def prox_l_infinity(values: torch.Tensor, radius: float) -> torch.Tensor:
     # The mass above each candidate clip is g_j = sum_i<=j (a_i - a_j).
     # Accumulate differences between adjacent candidates to avoid overflowing
     # a prefix sum of large, nearly equal magnitudes.
-    margins = torch.zeros_like(sorted_abs)
+    memory_format = torch.contiguous_format if batched_groups else torch.preserve_format
+    margins = torch.zeros_like(sorted_abs, memory_format=memory_format)
     margins[..., 1:] = (sorted_abs[..., :-1] - sorted_abs[..., 1:]) * positions[:-1]
-    margins.cumsum_(dim=-1)
+    if batched_groups:
+        # The scan can change its addition order with the row count. Keep
+        # each group's original scan shape to preserve downstream rounding.
+        for group in margins.unbind(0):
+            group.cumsum_(dim=-1)
+    else:
+        margins.cumsum_(dim=-1)
     last = torch.where(margins < radius, positions, 0.0)
     rho = last.max(dim=-1).values.clamp_min_(1.0)
     index = (rho - 1.0).long().unsqueeze(-1)
@@ -107,9 +119,17 @@ def _apply_grouped_prox_(values: torch.Tensor, group_size: int, radius: float) -
     if width >= columns:
         values.copy_(prox_l_infinity(values, radius))
         return
-    for start in range(0, columns, width):
-        end = min(start + width, columns)
-        block = values[..., start:end]
+
+    # Split only the last axis so even strided blocks alias the original storage.
+    groups, tail = divmod(columns, width)
+    full = values[..., :groups * width].unflatten(-1, (groups, width)).movedim(-2, 0)
+    # A single column group across all rows is the minimum unit of work.
+    group_bytes = full.nbytes // groups
+    batch_size = max(1, _PROX_BATCH_BYTES // max(1, group_bytes))
+    for block in full.split(batch_size, dim=0):
+        block.copy_(prox_l_infinity(block, radius, batched_groups=True))
+    if tail:
+        block = values[..., -tail:]
         block.copy_(prox_l_infinity(block, radius))
 
 

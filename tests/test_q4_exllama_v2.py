@@ -21,6 +21,7 @@ from q4_reference import get_diff  # noqa: E402
 from gptqmodel import (  # noqa: E402
     BACKEND,
     GPTQModel,
+    HubConfig,
     Tokenizer,  # noqa: E402
 )
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
@@ -180,7 +181,7 @@ class TestsQ4ExllamaV2(unittest.TestCase):
 
         model_q = GPTQModel.load(
             model_id,
-            revision=revision,
+            hub=HubConfig(revision=revision),
             device="cuda:0",
             backend=BACKEND.EXLLAMA_V2,
         )

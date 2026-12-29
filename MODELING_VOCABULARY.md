@@ -416,7 +416,7 @@ directly on the decoder layer as `up` and `down`, without an `mlp` container.
 That layout is canonical. The published `fc1` / `fc2` spellings stay at the
 checkpoint boundary.
 
-Granite Speech and LASR Conformers use `mlp_before` for the first feed-forward
+Granite Speech, LASR, and Nemotron ASR Streaming Conformers use `mlp_before` for the first feed-forward
 block before self-attention and `mlp` for the half-step block after convolution.
 The audio projector uses `self_attn` for its learned queries and `cross_attn`
 when those queries attend to acoustic frames.
@@ -570,6 +570,7 @@ external spelling.
 | `repeat_kv` | Repeat KV heads for grouped-query attention. Use the existing expansion helpers where their layout contract applies. |
 | `attention_mask`, `scores`, `weights`, `context` | Attention visibility or additive bias, pre-softmax scores, normalized attention weights, and the weighted sum of V. Document boolean mask polarity and tensor axis order at each operator boundary. |
 | `relative_buckets`, `relative_attention_bias` | Integer bucket indices derived from query and key positions, and the learned table that maps each bucket to per-head logits. UMT5 owns a separate table in each self-attention layer. |
+| `relative_position_embedding`, `relative_position_limit`, `relative_keys` | SpeechT5 learns a key vector per clipped signed offset in acoustic frames. The dot product of a scaled query and its relative key adds a content-dependent attention score. |
 | `attend`, `project_output` | Calculate attention context and apply the attention output projection, respectively. |
 | `sliding_attention` | Geometry specific to sliding-window attention. `sliding_window` counts tokens in the window. |
 | `local_radius`, `global_block_size` | For LongT5, the maximum token distance in local attention and the number of tokens in each transient-global encoder block. |
@@ -620,6 +621,11 @@ buffer, scaling, or phase plumbing.
 - `VisionRotaryEmbedding` is the vision-tower shape: it owns only the
   `[seqlen, dim / 2]` outer-product table for patch coordinates and takes
   `(dim, theta)` rather than a config. Vision towers never restate it.
+- For canvas M-RoPE, a `crop` is one contiguous run of visual tokens. A `frame`
+  owns the downscaled `thumbnail` crop and any detail `slices`. The `canvas` is
+  their shared spatial grid in decoder tokens, with `origin` the frame position
+  along the temporal axis. Cache-owned `multimodal_rope_delta` offsets the three
+  rotary axes from the ordinary text position after the multimodal prefill.
 - `inv_freq_persistent` preserves a frequency table supplied by a checkpoint.
   Wav2Vec2-Conformer uses this flag for its rotary release.
 - The config field is `rope_parameters`, keyed by layer type for the pattern

@@ -11,6 +11,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.quantization import magr
 from gptqmodel.quantization.config import GPTQConfig, MagRConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.magr import magr_preprocess, prox_l_infinity
@@ -101,6 +102,43 @@ def test_magr_gpu_repeats_are_bitwise_deterministic():
         work_dtype=torch.float32, device="cuda",
     )
     assert torch.equal(first, second)
+
+
+@pytest.mark.parametrize("solver", ["gptq", "rtn"])
+def test_magr_batched_groups_preserve_quantized_codes(monkeypatch, solver):
+    generator = torch.Generator().manual_seed(0)
+    weight = torch.randn((63, 512), generator=generator).mul_(0.2).cuda()
+    calibration = torch.randn((528, 512), generator=generator).cuda()
+
+    def quantize():
+        layer = nn.Linear(512, 63, bias=False, device=weight.device)
+        layer.weight.data.copy_(weight)
+        task = GPTQ(
+            layer,
+            qcfg=GPTQConfig(
+                bits=4,
+                group_size=128,
+                desc_act=False,
+                act_group_aware=False,
+                magr=MagRConfig(alpha=512 * 128 / 3, iterations=2, solver=solver),
+                fallback=None,
+                mse=0,
+            ),
+        )
+        task.quantizer.configure(perchannel=True)
+        task.add_batch(calibration, None)
+        _, scales, zeros, g_idx = task.quantize()[:4]
+        pack_source = task.take_replay_pack().pack_source
+        return (pack_source / scales[:, g_idx]).round() + zeros[:, g_idx]
+
+    def project_one_group_at_a_time(values, width, radius):
+        for group in values.split(width, dim=-1):
+            group.copy_(prox_l_infinity(group, radius))
+
+    actual = quantize()
+    monkeypatch.setattr(magr, "_apply_grouped_prox_", project_one_group_at_a_time)
+    expected = quantize()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_gptq_magr_gpu_quantize_releases_hessian_and_preserves_codes_layout():

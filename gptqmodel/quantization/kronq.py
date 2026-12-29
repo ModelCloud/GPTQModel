@@ -23,7 +23,7 @@ import torch.nn as nn
 from ..utils.logger import setup_logger
 from .config import KronQConfig
 from .gptaq import GPTAQ, NativeHessianGPTQ
-from .gptq import recover_damped_hessian_factor
+from .gptq import _dynamic_group_processing_blocks, recover_damped_hessian_factor
 from .kronq_codec import (
     KRONQ_LAYOUT_VERSION,
     decode_affine,
@@ -400,9 +400,11 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
         xmax[all_zero] = 1
 
     span = xmax - xmin
+    if not bool(torch.isfinite(span).all()) or not bool((span > 0).all()):
+        raise KronQConfigError("KronQ grid fit span is non-finite or non-positive.")
     best = torch.full((rows,), float("inf"), dtype=dtype, device=values.device)
-    best_scale = torch.empty((rows,), dtype=dtype, device=values.device)
-    best_zero = torch.empty((rows,), dtype=dtype, device=values.device)
+    best_scale = torch.zeros_like(best)
+    best_zero = torch.zeros_like(best)
     for index in range(_GRID_STEPS):
         p = 1.0 - index / _GRID_DENOM
         scale = p * span / maxq
@@ -411,16 +413,22 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
             torch.round(values / scale[:, None]) + zero[:, None], 0, maxq
         )
         decoded = scale[:, None] * (codes - zero[:, None])
-        error = (decoded - values).abs().pow(_GRID_NORM).sum(dim=1)
-        better = error < best
-        if bool(better.any()):
-            best = torch.where(better, error, best)
-            best_scale = torch.where(better, scale, best_scale)
-            best_zero = torch.where(better, zero, best_zero)
-    if not bool(torch.isfinite(best_scale).all()) or not bool((best_scale > 0).all()):
-        raise KronQConfigError("KronQ grid fit produced invalid scales.")
-    if not bool(torch.isfinite(best_zero).all()):
-        raise KronQConfigError("KronQ grid fit produced invalid zero points.")
+        # The row span is constant across candidates. Normalize before the
+        # power and reduction to keep the score in range.
+        residual = (decoded - values) / span[:, None]
+        error = residual.abs().pow(_GRID_NORM).sum(dim=1)
+        # A subnormal scale can round down far enough to make zero exceed maxq.
+        valid_grid = (scale > 0) & (zero >= 0) & (zero <= maxq)
+        better = valid_grid & (error < best)
+        # Keep the exact parameters that were scored, including the rounding
+        # of the scalar shrink multiplication for FP16 and BF16 inputs.
+        best = torch.where(better, error, best)
+        best_scale = torch.where(better, scale, best_scale)
+        best_zero = torch.where(better, zero, best_zero)
+    if not bool(torch.isfinite(best).all()):
+        raise KronQConfigError(
+            "KronQ grid fit found no valid candidate for one or more rows."
+        )
     return best_scale, best_zero
 
 
@@ -559,7 +567,7 @@ def kronq_quantize_working(
     group_scales = []
     group_zeros = []
     codes_perm = torch.zeros((rows, columns), dtype=torch.uint8, device=w.device)
-    loss_sum = 0.0
+    column_losses = torch.empty(columns, dtype=dtype, device=w.device)
     current_scale = None
     current_zero = None
 
@@ -572,21 +580,27 @@ def kronq_quantize_working(
         group_scales.append(scale)
         group_zeros.append(zero)
 
-    if not grouped:
-        fit_group(0)
-
-    for i1 in range(0, columns, block_size):
-        i2 = min(i1 + block_size, columns)
+    for i1, i2 in _dynamic_group_processing_blocks(
+        columns, block_size, group_width if grouped else -1
+    ):
+        # The preceding block has already propagated its feedback into w.
+        if i1 % group_width == 0:
+            fit_group(i1)
         count = i2 - i1
         w1 = w[:, i1:i2].clone()
         err1 = torch.zeros_like(w1)
         hinv1 = factor[i1:i2, i1:i2]
         p1 = p[i1:i2, i1:i2] if p is not None else None
+        # The trailing drift update below must see each column's pre-update
+        # working value, as the in-block drift term and GPTAQ's W1_pre do.
+        w1_pre = (
+            torch.empty_like(w1) if p is not None and i2 < columns else None
+        )
         for i in range(count):
             col = i1 + i
-            if grouped and col % group_width == 0:
-                fit_group(col)
             w_orig = w1[:, i].clone()
+            if w1_pre is not None:
+                w1_pre[:, i] = w_orig
             scale = current_scale
             zero = current_zero
             c_col = torch.clamp(torch.round(w_orig / scale) + zero, 0, maxq)
@@ -595,7 +609,7 @@ def kronq_quantize_working(
             d = hinv1[i, i]
             e = (w_orig - q_col) / d
             err1[:, i] = e
-            loss_sum += float(((w_orig - q_col) ** 2 / (d * d)).sum().item())
+            column_losses[col] = ((w_orig - q_col) ** 2 / (d * d)).sum()
             if p1 is None:
                 w1[:, i:] -= e.unsqueeze(1) * hinv1[i, i:].unsqueeze(0)
             else:
@@ -606,10 +620,14 @@ def kronq_quantize_working(
         if i2 < columns:
             update = err1 @ factor[i1:i2, i2:]
             if p is not None:
-                update = update - w1 @ p[i1:i2, i2:]
+                update = update - w1_pre @ p[i1:i2, i2:]
             w[:, i2:] -= update
 
-    loss_sum *= 0.5
+    # The sum of finite FP32 column losses can exceed the FP32 range.
+    # Reduce in FP64, staging only the column totals on devices without FP64.
+    if column_losses.device.type not in ("cpu", "cuda"):
+        column_losses = column_losses.cpu()
+    loss_sum = float(column_losses.sum(dtype=torch.float64).item()) * 0.5
     scale_all = torch.stack(group_scales, dim=1)
     zero_all = torch.stack(group_zeros, dim=1)
     if desc_act:

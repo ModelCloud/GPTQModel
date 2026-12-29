@@ -9,7 +9,7 @@ import pytest
 import torch
 from test_locateanything_cleanroom_fixtures import FIXTURES, expected, load, tiny_config
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.locateanything import LocateAnythingQModel
 from gptqmodel.models.ports.locateanything.configuration_locateanything import LocateAnythingConfig
 from gptqmodel.models.ports.locateanything.modeling_locateanything import LocateAnythingForConditionalGeneration
@@ -142,7 +142,7 @@ def test_public_load_ignores_hostile_auto_map(tmp_path, monkeypatch, trust, bypa
         lambda *_args, **_kwargs: pytest.fail("checkpoint Python was imported"),
     )
     target, marker = _checkpoint_with_hostile_code(tmp_path)
-    loaded = GPTQModel.load(str(target), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded.model) is LocateAnythingForConditionalGeneration
     assert type(loaded.model.config) is LocateAnythingConfig
     assert loaded.trust_remote_code is False
@@ -171,7 +171,7 @@ def test_awq_quantize_save_reload(tmp_path, variant):
         quant=AWQConfig(device="cpu", group_size=16),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     from PIL import Image
 

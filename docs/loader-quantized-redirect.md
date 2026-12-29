@@ -9,7 +9,7 @@ quantization. Packed checkpoints supply their own settings.
 Options after `src` and `dst` are keyword-only. For a gated repository, pass
 `auth=os.environ["HF_TOKEN"]` to supply a credential string. Omit `auth`
 to use the Hub client’s default credential handling.
-Use `dtype=` for load precision. Saves default to flat output. Import
+Use [`dtypes=`](#weight-storage-and-compute) for mixed precision. Saves default to flat output. Import
 `ShardConfig` from `gptqmodel` to select a layout and size limit, for example
 `model.save(dst="./output", shard=ShardConfig(layout="flat", max_shard_size="4GB"))`.
 Use `layout="single"` for a single file or `layout="per_layer"` for layer directories.
@@ -88,6 +88,96 @@ tokenizer = Tokenizer.load(src=directory)
 processor = Processor.load(src=directory, config=config, tokenizer=tokenizer)
 config.save(dst=output)
 processor.save(dst=output)
+```
+
+### Checkpoint selection, permissions and offload
+
+Previously, `GPTQModel.load` forwarded individual Hub and trust keywords.
+It now rejects them before reading the checkpoint, even for `None`.
+Import `HubConfig` and `RemoteCodeConfig` from `gptqmodel`, and `Placement`
+from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtypes`, `device`, `backend`
+and `quant` on the load call.
+
+| Former load keyword | Current spelling |
+| --- | --- |
+| `revision`, `subfolder`, `cache_dir` | `hub=HubConfig(revision="v1", subfolder="packed", cache_dir="/models")` |
+| `local_files_only`, `force_download` | `HubConfig(offline=True)` or `HubConfig(force=True)` |
+| Snapshot controls such as `max_workers` | `HubConfig(max_workers=4)` |
+| `trust_remote_code`, `tokenizer_trust_remote_code` | `remote=RemoteCodeConfig(model=False, tokenizer=False)` |
+| `code_revision` | `RemoteCodeConfig(revision="code-ref")` for model code |
+| `offload_dir` | `placement=Placement({"": "cpu", "model.layers.0": "disk>cpu"}, offload_dir="/tmp/offload")` |
+
+Omit `remote` to deny both permissions. Enabling one never enables the other.
+Checkpoint Python also requires the [existing safety bypass](trust-remote-code-isolation.md).
+A model code revision is separate from the weights revision. Package-owned
+implementations continue to ignore checkpoint Python.
+
+Use `HubConfig(revision=...)` for a commit pin. Remove `_commit_hash`,
+`resume_download`, `proxies`, `_fast_init`, `low_cpu_mem_usage`, `weights_only`
+and `use_safetensors`. The loader controls initialization and safe weight loading.
+
+```mermaid
+flowchart LR
+    A[Load arguments] --> B{Legacy keyword?}
+    B -->|Yes| C[TypeError before I/O]
+    B -->|No| D[Validate typed controls]
+    D --> E[Select one checkpoint]
+    E --> F[Resolve model and tokenizer permissions separately]
+    F --> G[Load dense or packed weights]
+    G --> H[Bind placement with its offload directory]
+```
+
+### Weight storage and compute
+
+Previously, a single `dtype=` controlled both model construction and floating
+weight conversion. It remains available during migration and emits a
+`DeprecationWarning`. Pass either that keyword or `dtypes=`. Omitting both
+preserves existing automatic selection.
+
+```python
+import torch
+from gptqmodel import DtypeConfig, GPTQModel, KernelConfig, RuntimeConfig
+
+model = GPTQModel.load(
+    "./checkpoint",
+    device="cpu",
+    dtypes=DtypeConfig(
+        compute=torch.bfloat16,
+        weights=torch.float16,
+        dynamic={"model.layers.*.input_layernorm": torch.float32},
+    ),
+    runtime=RuntimeConfig(cpu_workers=2),
+    kernel=KernelConfig(cpu_bf16x3_matmul=False),
+)
+```
+
+- `compute` selects the model's execution dtype. Individual kernels retain
+  their accumulation rules.
+- On native dense loads, `weights` casts eligible linear and embedding weights.
+  Omit it to keep the stored dtype for matching checkpoint keys. Use
+  `DtypeConfig(compute=t, weights=t)` for a dense conversion to `t`.
+- `dynamic` matches canonical module paths with shell globs. The first match
+  wins. Unmatched patterns and conflicting tied-weight requests raise errors.
+  Normalization parameters can be selected explicitly. Protected FP32 and
+  checkpoint-owned parameters stay under model control.
+- Supported requests are FP16, BF16 and FP32. A linear layer whose weight
+  differs from its input casts the weight for that operation. This can cost
+  additional time and temporary memory. Placement budgets describe resident storage.
+- For quantization, packed checkpoints and specialized loaders such as DeepSeek
+  V4.1 Flash, request only `compute`. Their format controls storage. On Torch
+  models, inspect `model.dtypes.compute` and `model.dtypes.for_tensor(name)`
+  after loading. Reapply the policy when reloading.
+
+```mermaid
+flowchart TD
+    A[DtypeConfig] --> B[Resolve compute for device and backend]
+    B --> C{Native dense source?}
+    C -->|Yes| D[Resolve eligible module storage before reading weights]
+    C -->|No| E[Keep format-owned storage]
+    D --> F[Materialize tensors and bind placement]
+    E --> G[Specialized loader]
+    F --> H[Inspect resolved dtypes]
+    G --> H
 ```
 
 ### Selecting attention
@@ -202,6 +292,17 @@ Nemotron Labs Diffusion reads the prefix during denoising. Use
 `cache=output.cache` with `use_cache=True` on the pass that commits
 the completed block. Raon1 Mini returns a hybrid cache that also holds
 convolution and recurrent state. Reuse it across chunks of the same request.
+
+## Generation and KV controls
+
+Keep request options on `model.generate`. For quantized KV caches,
+`_prepare_kv_quant_cache` resolves explicit arguments first, then the supplied
+`generation_config`, then model defaults. `use_cache=False` bypasses cache
+creation. Only dynamic caches are supported with KV quantization. A supplied
+`cache` must match the configured cache type. Compiled generation and static
+caches are incompatible with this path. Keep `kv=` on `GPTQModel.load` for
+the quantization policy. Moving `cache_implementation` into that policy would
+change per-request overrides and affect users who generate without KV quantization.
 
 ## Generation settings during checkpoint loading
 

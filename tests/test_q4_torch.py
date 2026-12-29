@@ -15,7 +15,7 @@ import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
 from parameterized import parameterized  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import BACKEND, GPTQModel, HubConfig  # noqa: E402
 
 
 class TestsQ4Torch(ModelTest):
@@ -36,7 +36,7 @@ class TestsQ4Torch(ModelTest):
 
         qmodel = GPTQModel.load(
             self.model_id,
-            revision=revision,
+            hub=HubConfig(revision=revision),
             device=device,
             backend=BACKEND.TORCH,
             dtype=dtype,

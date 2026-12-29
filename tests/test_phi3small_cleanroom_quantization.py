@@ -94,7 +94,6 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
             quant=quantize_config,
             backend=BACKEND.TORCH,
             dtype=torch.float32,
-            offload_dir=str(work_dir / "offload"),
         )
         calibration = CalibrationConfig(
             dataset=[[3, 4, 5, 6, 7, 8, 9, 10] for _ in range(4)],
@@ -136,7 +135,6 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
             backend=BACKEND.TORCH,
             device="cpu",
             dtype=torch.float16,
-            offload_dir=str(work_dir / "offload"),
         )
         assert reloaded.quantized is True
         assert isinstance(reloaded.model, Phi3SmallForCausalLM)

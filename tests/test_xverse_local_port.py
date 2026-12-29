@@ -10,7 +10,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.xverse import XverseQModel
 from gptqmodel.models.ports.runtime import DynamicCache, GenerationConfig, StaticCache
 from gptqmodel.models.ports.xverse import XverseConfig, XverseForCausalLM, XverseTokenizer
@@ -463,7 +463,7 @@ def test_real_assets_public_hostile_load_config_tokenizer_and_generation(tmp_pat
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is XverseConfig
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn()
+        str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     assert type(loaded.model) is XverseForCausalLM
     assert isinstance(loaded.tokenizer.tokenizer, XverseTokenizer)

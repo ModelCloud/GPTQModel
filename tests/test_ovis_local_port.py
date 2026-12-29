@@ -11,7 +11,7 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.ovis import OvisQModel
 from gptqmodel.models.ports.ovis.configuration_ovis import OvisConfig
 from gptqmodel.models.ports.ovis.modeling_ovis import Ovis
@@ -272,7 +272,7 @@ def test_public_model_config_tokenizer_processor_ignore_hostile_checkpoint_pytho
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     marker = write_checkpoint(tmp_path, tiny_model(layout), hostile=True)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper) is OvisQModel
     assert type(wrapper.model) is Ovis
     assert type(wrapper.model.config) is OvisConfig
@@ -355,7 +355,7 @@ def test_released_generation_policy_public_load_and_two_safetensors_cycles(tmp_p
     (path / "generation_config.json").write_text(json.dumps(policy))
     expected = None
     for index in range(3):
-        wrapper = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+        wrapper = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
         generation = wrapper.model.generation_config
         for name, value in policy.items():
             assert getattr(generation, name) == value

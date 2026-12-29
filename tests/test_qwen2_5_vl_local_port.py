@@ -237,7 +237,7 @@ def test_text_safetensors_two_cycles_assignment_and_failure_repair(tmp_path, dty
     (None, None, False), ("1", True, False), ("0", False, True), ("1", None, True),
 ])
 def test_public_hostile_auto_map_ignores_remote_code(tmp_path, monkeypatch, bypass, trust, text_only):
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.utils import BACKEND
 
     if bypass is None:
@@ -285,7 +285,7 @@ def test_public_hostile_auto_map_ignores_remote_code(tmp_path, monkeypatch, bypa
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float32,
-        trust_remote_code=trust,
+        remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         attn=EagerAttn(),
     )
     assert loaded.trust_remote_code is False

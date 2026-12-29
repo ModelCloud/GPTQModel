@@ -405,7 +405,7 @@ and the target device. For example, the source can be
 ```python
 import torch
 
-from gptqmodel import CalibrationConfig, OstQuantConfig, Quantize
+from gptqmodel import CalibrationConfig, DtypeConfig, OstQuantConfig, Quantize
 
 
 def quantize_ostquant(source, calibration, output_dir, *, device):
@@ -423,7 +423,8 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
         ost_seed=42,
     )
     data = CalibrationConfig(dataset=calibration, min_length=1)
-    return Quantize(qcfg, model=source, data=data, dtype=torch.bfloat16).Run().save(output_dir)
+    job = Quantize(qcfg, model=source, data=data, dtypes=DtypeConfig(compute=torch.bfloat16))
+    return job.Run().save(output_dir)
 ```
 
 The stage reuses the calibration batches that the GPTQ processor would have

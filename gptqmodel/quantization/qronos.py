@@ -55,28 +55,36 @@ def estimate_spectral_norm(hessian: torch.Tensor, iterations: int = 30) -> float
     index = torch.arange(1, n + 1, dtype=dtype, device=matrix.device)
     vector = torch.sin(index * 12.9898 + 78.233)
     norm = vector.norm()
-    if not bool(torch.isfinite(norm).item()) or float(norm) == 0.0:
-        vector = torch.ones_like(index)
-        norm = vector.norm()
+    fallback = torch.ones_like(index)
+    invalid_seed = ~torch.isfinite(norm) | (norm == 0)
+    vector = torch.where(invalid_seed, fallback, vector)
+    norm = torch.where(invalid_seed, fallback.norm(), norm)
     vector = vector / norm
+    channel = matrix.diagonal().argmax()
+    restart = matrix.index_select(1, channel.reshape(1)).squeeze(1)
+    restart_magnitude = restart.abs().amax()
+    product = matrix @ vector
+    magnitude = product.abs().amax()
+    zero_magnitude = magnitude == 0
+    # The seed can lie in the null space of a nonzero Gram matrix. Restart
+    # with H @ e_j for the strongest observed channel. Once in the range of
+    # the symmetric PSD matrix, later power iterations remain in its range.
+    product = torch.where(zero_magnitude, restart, product)
+    magnitude = torch.where(zero_magnitude, restart_magnitude, magnitude)
     for _ in range(iterations):
-        product = matrix @ vector
         # Scale before squaring so FP32 can normalize large or tiny products.
-        magnitude = float(product.abs().amax().item())
-        if magnitude == 0.0:
-            # The seed can lie in the null space of a nonzero Gram matrix.
-            # Restart with H @ e_j for the strongest observed channel.
-            channel = int(matrix.diagonal().argmax().item())
-            product = matrix[:, channel]
-            magnitude = float(product.abs().amax().item())
-        if not math.isfinite(magnitude) or magnitude == 0.0:
-            return 0.0
         product = product / magnitude
         vector = product / product.norm()
-    eigenvalue = (vector @ (matrix @ vector)).item()
-    if not math.isfinite(eigenvalue) or eigenvalue < 0.0:
-        return 0.0
-    return float(eigenvalue)
+        if _ + 1 < iterations:
+            product = matrix @ vector
+            magnitude = product.abs().amax()
+    eigenvalue = vector @ (matrix @ vector)
+    result = torch.where(
+        torch.isfinite(eigenvalue) & (eigenvalue >= 0),
+        eigenvalue,
+        torch.zeros_like(eigenvalue),
+    )
+    return float(result.item())
 
 
 def _validate_damping(damping) -> None:

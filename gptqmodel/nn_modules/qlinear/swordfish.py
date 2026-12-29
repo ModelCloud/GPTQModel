@@ -33,8 +33,9 @@ from ...utils.swordfish import (
     swordfish_prepack_B,
     swordfish_runtime_error,
 )
+from ._activation import pack_activation
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import linear_wide_bias
+from ._numerics import fp32_bias_operand, fp32_epilogue_context, linear_wide_bias
 
 
 log = setup_logger()
@@ -80,6 +81,35 @@ def _wide_bias_linear(
     # ``linear_wide_bias`` expects an ``[out_features, in_features]`` operand;
     # the dequantizer returns the checkpoint ``[in_features, out_features]``
     # orientation.
+    if (
+        x.device.type in ("cuda", "cpu")
+        and x.dtype in (torch.float16, torch.bfloat16)
+        and weight.dtype == x.dtype
+        and weight.device == x.device
+        and bias is not None
+        and bias.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and not (
+            torch.is_grad_enabled()
+            and (x.requires_grad or weight.requires_grad or bias.requires_grad)
+        )
+    ):
+        # Keep the same wide FP32 reduction and single output rounding, but
+        # release the call-local reconstructed weight before the bias add and
+        # output cast, and fold the bias into the product in place instead of
+        # holding a second full output-sized FP32 tensor.
+        flat_x = x.reshape(-1, x.shape[-1])
+        with fp32_epilogue_context(x.device.type):
+            if x.device.type == "cuda":
+                output = torch.mm(flat_x, weight, out_dtype=torch.float32)
+            else:
+                output = torch.mm(
+                    flat_x.to(dtype=torch.float32),
+                    weight.to(dtype=torch.float32),
+                )
+        del weight
+        output.add_(fp32_bias_operand(bias, output.device))
+        return output.to(dtype=x.dtype)
+
     return linear_wide_bias(x, weight.t(), bias)
 
 
@@ -291,8 +321,14 @@ class SwordfishLinear(GPTQQuantLinear):
         device = self.qweight.device
 
         perm = None
+        input_perm = None
         if self.desc_act:
             perm = torch.argsort(self.g_idx, stable=True).to(torch.int32)
+            identity_perm = torch.arange(
+                self.in_features, dtype=perm.dtype, device=perm.device
+            )
+            if not torch.equal(perm, identity_perm):
+                input_perm = perm
             # g_idx is not needed at runtime once the permutation is folded
             # into the packed weight.
             replace_parameter(
@@ -355,8 +391,8 @@ class SwordfishLinear(GPTQQuantLinear):
             self.has_zero_points = True
 
         # Store the permutation for activation reordering in forward().
-        if perm is not None:
-            self.input_perm = perm.to(device=device)
+        if input_perm is not None:
+            self.input_perm = input_perm.to(device=device)
         else:
             self.input_perm = torch.empty(0, dtype=torch.int32, device=device)
 
@@ -380,14 +416,9 @@ class SwordfishLinear(GPTQQuantLinear):
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
 
-        # The native ABI requires a contiguous [M, K] activation.
-        input_2d = x.reshape(-1, x.shape[-1]).contiguous()
-
-        if self.input_perm.numel() > 0:
-            perm = self.input_perm
-            if perm.device != input_2d.device:
-                perm = perm.to(device=input_2d.device)
-            input_2d = input_2d[:, perm]
+        # The native ABI requires a contiguous [M, K] activation. Pack the
+        # permuted rows in one copy when desc_act is active.
+        input_2d = pack_activation(x, self.input_perm)
 
         group_scales = self.scales
         if group_scales.dtype != input_2d.dtype:
@@ -769,7 +800,7 @@ class AwqSwordfishLinear(AWQuantLinear):
             return self.empty_linear_output(x)
 
         # Keep the native ABI independent of the caller's input strides.
-        input_2d = x.reshape(-1, x.shape[-1]).contiguous()
+        input_2d = pack_activation(x, None)
 
         group_scales = self.scales
         if group_scales.dtype != input_2d.dtype:

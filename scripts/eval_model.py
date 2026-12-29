@@ -11,9 +11,10 @@ import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
-import gptqmodel
 from tabulate import tabulate
-from gptqmodel import GPTQModel
+
+import gptqmodel
+from gptqmodel import GPTQModel, RemoteCodeConfig
 from gptqmodel.models.base import BaseQModel
 from tests.eval import (
     evaluate,
@@ -224,7 +225,7 @@ def main() -> None:
     model = GPTQModel.load(
         args.model,
         backend=backend,
-        trust_remote_code=args.trust_remote_code,
+        remote=RemoteCodeConfig(model=args.trust_remote_code, tokenizer=args.trust_remote_code),
         dtype=args.dtype,
         **load_kwargs,
     )

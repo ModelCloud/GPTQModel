@@ -111,8 +111,7 @@ def test_gpu_multi_device_placement_and_disk_offload(tmp_path):
             str(source_dir),
             backend=BACKEND.TORCH,
             dtype=torch.float16,
-            placement=Placement({"": "accel:0", "model.layers.[1:2]": "disk>accel:0"}),
-            offload_dir=offload_dir,
+            placement=Placement({"": "accel:0", "model.layers.[1:2]": "disk>accel:0"}, offload_dir=offload_dir),
         )
         assert any(offload_dir.iterdir())
         with torch.no_grad():
@@ -178,7 +177,6 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
 
     loaded = GPTQModel.load(
         str(checkpoint), backend=BACKEND.TORCH, device="cuda:0", dtype=torch.float16,
-        offload_dir=tmp_path / "load-fp8",
     )
     fp8_modules = {
         name: module for name, module in loaded.model.named_modules()
@@ -307,7 +305,6 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
         assert f"{dense_owner}.qweight" not in saved_keys
     reloaded = GPTQModel.load(
         str(saved), backend=BACKEND.AUTO, device="cuda:0", dtype=torch.float16,
-        offload_dir=tmp_path / "load-quantized",
     )
     reloaded_packed = {
         name: module

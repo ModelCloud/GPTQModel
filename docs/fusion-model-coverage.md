@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **412 registered model types**: **75 qualified** and **337 not
+accounts for all **421 registered model types**: **75 qualified** and **346 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -380,6 +380,7 @@ layout alone does not authorize it.
 | `minicpm_sala` | `MiniCPMSALAQModel` | Package-owned MiniCPM-SALA hybrid full/Lightning decoder with sparse block selection; fusion executor has not been qualified. |
 | `minicpmo` | `MiniCPMOQModel` | Package-owned MiniCPM-o multimodal Qwen/vision/audio/TTS binding; fusion executor has not been qualified. |
 | `minicpmv` | `MiniCPMVQModel` | Package-owned legacy MiniCPM-V wrapper with versioned decoder/vision/resampler layouts; fusion executor has not been qualified. |
+| `minicpmv4_7` | `MiniCPMV4_7QModel` | Native canvas M-RoPE and hybrid Qwen3.5 decoder with plain GPTQ and AWQ execution paths. |
 | `minimax` | `MiniMaxQModel` | Package-owned original MiniMax-Text-01 partial-RoPE/hybrid-cache adapter; fusion executor has not been qualified. |
 | `minimax_m2` | `MiniMaxM2GPTQ` | Native Transformers 5 MiniMax-M2 attention/MoE; fusion executor has not been qualified. |
 | `minimax_m3_vl_text` | `MiniMaxM3VLTextQModel` | Definition does not opt this model type into projection fusion. |
@@ -388,6 +389,7 @@ layout alone does not authorize it.
 | `mixtral` | `MixtralQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `mobilellm` | `MobileLLMQModel` | Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified. |
 | `modernbert-decoder` | `ModernBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `molmo2` | `Molmo2QModel` | Molmo2 decoder and multimodal replay lack native fused-parent qualification. |
 | `molmo3` | `Molmo3QModel` | Molmo3 decoder and multimodal replay lack native fused-parent qualification. |
 | `moonshine` | `MoonshineQModel` | Projection fusion has not been qualified for the Moonshine cross-attention decoder. |
 | `moonshine_streaming` | `MoonshineStreamingQModel` | Projection fusion has not been qualified for the Moonshine Streaming cross-attention decoder. |
@@ -405,6 +407,7 @@ layout alone does not authorize it.
 | `nanochat` | `NanoChatQModel` | Definition does not opt this model type into projection fusion. |
 | `nemotron` | `NemotronQModel` | Definition does not opt this model type into projection fusion. |
 | `nemotron-nas` | `DeciLMQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
+| `nemotron_asr_streaming` | `NemotronAsrStreamingQModel` | Cache-aware FastConformer retains split projections for relative-position attention. |
 | `nemotron_h` | `NemotronHQModel` | Native Transformers 5 Nemotron-H hybrid Mamba/attention/dense or routed/shared latent MoE; fusion executor has not been qualified. |
 | `nemotron_h_puzzle` | `NemotronHPuzzleQModel` | Package-owned Nemotron-H Puzzle heterogeneous Mamba/attention/latent-MoE decoder; fusion executor has not been qualified. |
 | `nemotron_labs_diffusion` | `NemotronLabsDiffusionQModel` | Package-owned Nemotron Labs Diffusion tri-mode decoder with read-only diffusion drafting and causal verification; fusion executor has not been qualified. |
@@ -442,7 +445,11 @@ layout alone does not authorize it.
 | `pp_chart2table` | `PPChart2TableQModel` | PP-Chart2Table's media-conditioned projection fusion remains unqualified. |
 | `pp_formulanet` | `PPFormulaNetQModel` | PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified. |
 | `pp_ocrv5_mobile_rec` | `PPOCRV5MobileRecQModel` | PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
+| `pp_ocrv5_server_rec` | `PPOCRV5ServerRecQModel` | PP-OCRv5 server uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
+| `pp_ocrv6_small_rec` | `PPOCRV6SmallRecQModel` | PP-OCRv6 small uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified. |
+| `pp_ocrv6_tiny_rec` | `PPOCRV6TinyRecQModel` | PP-OCRv6 tiny has one quantized temporal projection with no adjacent quantized projections to fuse. |
 | `prophetnet` | `ProphetNetQModel` | Definition does not opt this model type into projection fusion. |
+| `qianfan_ocr` | `QianfanOCRQModel` | Projection fusion qualification is pending for the Qwen3 decoder with Qianfan-OCR image conditioning. |
 | `qwen` | `QwenQModel` | Package-owned original Qwen fused-QKV decoder with cache-owned NTK/logn attention; fusion executor has not been qualified. |
 | `qwen2_5_vl_text` | `Qwen2_5_VLTextQModel` | Native Transformers 5 Qwen2.5-VL headless text backbone; generation is unsupported and fusion executor has not been qualified. |
 | `qwen2_vl_text` | `Qwen2VLTextQModel` | Native Transformers 5 headless Qwen2VLTextModel feature extraction; generation is unsupported and fusion executor has not been qualified. |
@@ -479,6 +486,7 @@ layout alone does not authorize it.
 | `solar_open2` | `SolarOpen2QModel` | Package-owned Solar-Open2 hybrid GQA/KDA MoE with vector-decay recurrent state; fusion executor has not been qualified. |
 | `spark2_5` | `Spark2_5QModel` | Package-owned Spark2.5 packed-QKV/head-gated hybrid decoder; fusion executor has not been qualified. |
 | `speech_to_text` | `Speech2TextQModel` | Projection fusion has not been qualified for the Speech2Text cross-attention decoder. |
+| `speecht5` | `SpeechT5QModel` | Projection fusion has not been qualified for the SpeechT5 ASR cross-attention decoder. |
 | `stablelm_epoch` | `LlamaQModel` | Source-matched native Transformers 5 StableLM Epoch adapter; fusion executor has not been qualified. |
 | `starcoder2` | `Starcoder2QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `step3p5` | `Step3p5QModel` | Package-owned Step-3.5-Flash hybrid attention/MoE decoder; fusion executor has not been qualified. |
@@ -501,6 +509,7 @@ layout alone does not authorize it.
 | `video_llava` | `VideoLlavaQModel` | Projection fusion has not been qualified for the Video-LLaVA decoder. |
 | `vipllava` | `VipLlavaQModel` | Projection fusion has not been qualified for ViP-LLaVA. |
 | `voxtral` | `VoxtralGPTQ` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
+| `voxtral_realtime` | `VoxtralRealtimeQModel` | Audio-conditioned language decoder with delay-gated normalization. Fused projections have not been qualified. |
 | `wav2vec2` | `Wav2Vec2CTCQModel` | Wav2Vec2 CTC keeps split projections in its acoustic encoder. |
 | `wav2vec2-bert` | `Wav2Vec2BertCTCQModel` | Wav2Vec2-BERT CTC keeps split projections in its relative-key encoder. |
 | `wav2vec2-conformer` | `Wav2Vec2ConformerCTCQModel` | Wav2Vec2-Conformer CTC keeps its attention and Macaron projections split. |

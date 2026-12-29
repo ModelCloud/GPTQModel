@@ -19,7 +19,7 @@ import pytest
 import torch
 from huggingface_hub import snapshot_download
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, SDPAttn, Tokenizer
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, HubConfig, SDPAttn, Tokenizer
 from gptqmodel.models import loader as loader_module
 from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig
 
@@ -148,13 +148,14 @@ def test_quantized_load_accepts_its_documented_keywords(checkpoint_without_forma
     model = GPTQModel.load(
         checkpoint_without_format,
         device="cpu",
-        dtype=torch.float16,
+        dtypes=DtypeConfig(compute=torch.float16),
         attn=SDPAttn(),
         backend=BACKEND.TORCH,
         format=FORMAT.GPTQ,
     )
 
     assert model.model.config._attn_implementation == "sdpa"
+    assert model.dtypes.compute == torch.float16
     assert model.model.dtype == torch.float16
     assert model.quantize_config.bits == 4
     assert model.quantize_config.group_size == 128
@@ -190,9 +191,9 @@ def test_new_load_options_are_accepted_from_the_signature_and_pops():
     "option",
     [
         {"auth": "fixture-credential"},
-        {"max_workers": 4},
-        {"etag_timeout": 10},
-        {"repo_type": "model"},
+        {"hub": HubConfig(max_workers=4)},
+        {"hub": HubConfig(etag_timeout=10)},
+        {"hub": HubConfig(repo_type="model")},
     ],
 )
 def test_quantized_load_accepts_the_hub_staging_options(checkpoint_without_format, option):

@@ -289,7 +289,7 @@ def test_unlimited_ocr_ignores_unused_patch_embedding_in_load_report():
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypatch, legacy, trust, bypass):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel_torch.tokenization import Tokenicer
 
     original_load = Tokenicer.load
@@ -311,7 +311,7 @@ def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypa
                        for name in ["config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"]}
     loaded = GPTQModel.load(
         str(tmp_path / "source"), device="cpu", backend=BACKEND.TORCH,
-        dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn(),
+        dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn(),
     )
     from gptqmodel.models.ports.native.unlimited_ocr.processing_unlimited_ocr import UnlimitedOcrProcessor
     assert type(loaded.model) is UnlimitedOcrForConditionalGeneration

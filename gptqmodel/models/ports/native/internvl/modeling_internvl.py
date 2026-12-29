@@ -123,12 +123,14 @@ class InternVLVisionAttention(nn.Module):
 
 
 class InternVLVisionLayer(GradientCheckpointingLayer):
+    attention_class = InternVLVisionAttention
+
     def __init__(self, config):
         super().__init__()
         d = config.hidden_size
         self.lambda_1 = nn.Parameter(torch.full((d,), config.layer_scale_init_value))
         self.lambda_2 = nn.Parameter(torch.full((d,), config.layer_scale_init_value))
-        self.self_attn = InternVLVisionAttention(config)
+        self.self_attn = self.attention_class(config)
         self.mlp = CLIPMLP(config)
         norm = nn.LayerNorm if config.norm_type == "layer_norm" else LlamaRMSNorm
         self.layernorm_before = norm(d, eps=config.layer_norm_eps)
@@ -144,7 +146,10 @@ class InternVLVisionLayer(GradientCheckpointingLayer):
 class InternVLVisionEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layer = nn.ModuleList(InternVLVisionLayer(config) for _ in range(config.layers_hidden))
+        self.layer = nn.ModuleList(self.build_layer(config, index) for index in range(config.layers_hidden))
+
+    def build_layer(self, config, index):
+        return InternVLVisionLayer(config)
 
     def forward(self, hidden_states):
         for layer in self.layer:
@@ -173,10 +178,12 @@ class InternVLVisionModelBase(DeepseekVLModelBase):
 
 
 class InternVLVisionModel(InternVLVisionModelBase):
+    encoder_class = InternVLVisionEncoder
+
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = InternVLVisionEmbeddings(config)
-        self.encoder = InternVLVisionEncoder(config)
+        self.encoder = self.encoder_class(config)
         self.layernorm = (
             nn.Identity() if config.use_mean_pooling else nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         )
@@ -214,10 +221,11 @@ class InternVLMultiModalProjector(nn.Module):
 
 class InternVLModel(ImageTokenDecoder, InternVLModelBase):
     output_type = InternVLModelOutputWithPast
+    vision_class = InternVLVisionModel
 
     def __init__(self, config):
         super().__init__(config)
-        self.vision_tower = InternVLVisionModel(config.vision_config)
+        self.vision_tower = self.vision_class(config.vision_config)
         self.multi_modal_projector = InternVLMultiModalProjector(config)
         self.language_model = NativeModel.build(config.text_config)
         self.post_init()

@@ -762,13 +762,14 @@ calibration fixture for comparing execution, not a model-quality claim:
 
 ```python
 import torch
-from gptqmodel import AWQConfig, BACKEND, EagerAttn, Quantize
+from gptqmodel import AWQConfig, BACKEND, DtypeConfig, EagerAttn, Quantize
 
 qcfg = AWQConfig(bits=4, group_size=128, sym=True, desc_act=False,
                  offload_to_disk=False)
 text = ("The capital of France is Paris. Science and mathematics explain the "
         "natural world. Good software tests verify every important result. ")
 job = Quantize(qcfg, model="/path/to/Llama-3.2-1B-Instruct", data=[text * 12 for _ in range(16)],
-               device="cuda:0", dtype=torch.float16, fuse=False, attn=EagerAttn())
+               device="cuda:0", dtypes=DtypeConfig(compute=torch.float16),
+               fuse=False, attn=EagerAttn())
 job.Run(backend=BACKEND.AWQ_TORCH).save("/path/to/symmetric-llama32-awq")
 ```

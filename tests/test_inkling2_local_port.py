@@ -127,3 +127,50 @@ def test_loop_interval_preserves_physical_depth_and_checkpoint_fields(tmp_path):
     assert Inkling2TextConfig().loop.length == 0
     with pytest.raises(ValueError, match="Conflicting"):
         Inkling2LoopTextConfig(**options, loop=loop, loop_num_passes=2)
+
+
+def test_loop_initialization_uses_text_initializer_range():
+    from transformers import Inkling2LoopConfig as ReferenceLoopConfig
+    from transformers import Inkling2LoopForConditionalGeneration as ReferenceLoopModel
+
+    from gptqmodel.models.ports.inkling2_loop.configuration import (
+        Inkling2LoopConfig as LocalLoopConfig,
+    )
+    from gptqmodel.models.ports.inkling2_loop.modeling import (
+        Inkling2LoopForConditionalGeneration as LocalLoopModel,
+    )
+
+    cfg = tiny_config()
+    cfg["text_config"].update(
+        n_layers_per_attn_res_block=1,
+        loop_layer_index_start=1,
+        loop_layer_index_end=2,
+        loop_num_passes=2,
+        loop_gate_rank=8,
+        initializer_range=0.2,
+    )
+    with torch.random.fork_rng():
+        torch.manual_seed(73)
+        reference = ReferenceLoopModel(ReferenceLoopConfig(**cfg)).eval()
+        torch.manual_seed(73)
+        local = LocalLoopModel(LocalLoopConfig(**cfg)).eval()
+
+    reference_text = reference.model.language_model
+    local_text = local.model.language_model
+    pairs = (
+        (reference_text.layers[0].mlp.gate.weight, local_text.layers[0].mlp.router.weight),
+        (
+            reference_text.layers[0].self_attn.relative_position_bias.proj,
+            local_text.layers[0].self_attn.relative_position_bias.proj,
+        ),
+        (
+            reference_text.layers[0].mlp.experts.gate_up_proj,
+            local_text.layers[0].mlp.experts.fused_gate_up,
+        ),
+        (
+            reference_text.layers[0].mlp.experts.down_proj,
+            local_text.layers[0].mlp.experts.down,
+        ),
+    )
+    for expected, actual in pairs:
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)

@@ -135,24 +135,19 @@ def test_quantize_enum_after_a_typed_load_drops_the_typed_settings(fake_load):
 
 
 def test_config_runtime_conflicts_with_a_kernel_argument(fake_load):
-    """Related: ``QuantizeConfig.runtime`` + ``load(kernel=...)`` used to drop the runtime."""
-
-    runtime = RuntimeConfig(cpu_pack_workers=2, gptq_fused_block_update=False)
+    runtime = RuntimeConfig(cpu_pack_workers=2)
     qcfg = QuantizeConfig(bits=4, runtime=runtime)
-    with pytest.raises(ValueError, match="QuantizeConfig.runtime and legacy kernel= cannot be supplied together"):
-        fake_load(qcfg, kernel=KernelConfig(marlin_fp32=False))
-    # Nothing was recorded from the rejected call.
+    with pytest.raises(ValueError, match="cpu_pack_workers"):
+        fake_load(qcfg, kernel=KernelConfig(cpu_pack_workers=3))
     assert qcfg.kernel is None and qcfg.runtime is runtime
 
 
 def test_config_kernel_conflicts_with_a_runtime_argument(fake_load):
-    kernel = KernelConfig(marlin_fp32=False)
+    kernel = KernelConfig(cpu_pack_workers=3)
     qcfg = QuantizeConfig(bits=4, kernel=kernel)
-    with pytest.raises(ValueError, match="runtime= and legacy QuantizeConfig.kernel cannot be supplied together"):
+    with pytest.raises(ValueError, match="cpu_pack_workers"):
         fake_load(qcfg, runtime=RuntimeConfig(cpu_pack_workers=2))
     assert qcfg.kernel is kernel and qcfg.runtime is None
-    with pytest.raises(ValueError, match="QuantizeConfig.kernel cannot be supplied together"):
-        fake_load(qcfg, backend=TorchConfig())
 
 
 def test_reusing_a_config_with_a_different_legacy_kernel(fake_load):

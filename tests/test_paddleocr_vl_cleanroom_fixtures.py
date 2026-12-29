@@ -13,7 +13,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.paddleocr_vl import PaddleOCRVLQModel
 from gptqmodel.models.ports.paddleocr_vl.checkpoint import (
@@ -648,7 +648,7 @@ def test_hostile_auto_map_is_ignored(tmp_path, monkeypatch, trust):
         f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\nclass Hostile: pass\n"
     )
     write_tiny_tokenizer(target, vocab_size=64)
-    loaded = GPTQModel.load(str(target), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded.model) is PaddleOCRVLForConditionalGeneration
     assert type(loaded.model.config) is PaddleOCRVLConfig
     assert not marker.exists()
@@ -685,7 +685,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
         quant=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     quantized = [
@@ -741,7 +741,7 @@ def test_tiny_gptq_quantize_save_reload(tmp_path):
         quant=GPTQConfig(device="cpu", group_size=16, offload_to_disk=False),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     quantized = [

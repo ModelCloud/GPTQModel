@@ -12,7 +12,7 @@ import torch
 from torch.nn import functional as F
 from transformers import Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.qwen import QwenQModel
 from gptqmodel.models.ports.qwen.configuration_qwen import QWenConfig
 from gptqmodel.models.ports.qwen.modeling_qwen import (
@@ -295,7 +295,7 @@ def test_public_hostile_load_tokenizer_generate_and_two_saves(tmp_path, monkeypa
     source, marker = checkpoint(path, release=release)
     for cycle in range(3):
         loaded = GPTQModel.load(
-            str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn()
+            str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
         )
         assert type(loaded.model) is QWenLMHeadModel and type(loaded.model.config) is QWenConfig
         tokenizer = loaded.tokenizer
@@ -485,11 +485,11 @@ def test_public_missing_corrupt_tokenizer_repair_retry(tmp_path, monkeypatch, tr
         else:
             vocab.write_bytes(invalid)
         with pytest.raises((RuntimeError, OSError), match="vocabulary|qwen.tiktoken|vocab_file"):
-            GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+            GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
         assert not marker.exists()
         vocab.write_bytes(data)
         loaded = GPTQModel.load(
-            str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn()
+            str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
         )
         assert loaded.tokenizer.encode("hello 你好") == [14990, 220, 108386]
         with torch.inference_mode():

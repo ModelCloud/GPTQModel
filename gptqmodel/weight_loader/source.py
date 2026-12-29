@@ -211,6 +211,7 @@ class CheckpointSource:
         checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
         zero_pad_row_suffixes: Tuple[str, ...] = (),
         checkpoint_key_for_load: Optional[Callable[[str], str]] = None,
+        index_from_shard_headers: bool = False,
     ) -> Optional["CheckpointSource"]:
         """Open a local checkpoint directory as a source; ``None`` when there is no directory."""
 
@@ -218,7 +219,7 @@ class CheckpointSource:
             return None
         try:
             return cls(
-                session=CheckpointSession(src=src),
+                session=CheckpointSession(src=src, index_from_shard_headers=index_from_shard_headers),
                 config=config,
                 dtype=dtype,
                 module_tree=module_tree,

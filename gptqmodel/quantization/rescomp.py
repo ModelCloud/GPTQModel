@@ -12,15 +12,25 @@ alongside GPTAQ's input-delta residual ``W (X~ - X)``.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import torch
 
 from .gptaq import GPTAQ
 
 
+if TYPE_CHECKING:
+    from ..looper.named_module import NamedModule
+    from .config import QuantizeConfig
+
+
 class ResComp(GPTAQ):
     """GPTAQ-family solver with the compensation-aware error term."""
+
+    def __init__(self, module: NamedModule, qcfg: Optional[QuantizeConfig] = None, region_timer=None):
+        if qcfg is not None and qcfg.mock_quantization:
+            raise ValueError("ResComp is incompatible with mock quantization.")
+        super().__init__(module, qcfg, region_timer=region_timer)
 
     def _native_delta_requested(self, qcfg) -> bool:
         config = getattr(qcfg, "rescomp", None)

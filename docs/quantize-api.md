@@ -31,7 +31,7 @@ model.save(dst="Qwen3-0.6B-GPTQ-4bit")
 | `GPTQModel.load(src=M, quant=Q)` | `Quantize(Q, model=M, ...)` |
 | `GPTQConfig(bits=4, group_size=128)` | `"gptq:int4"` |
 | `CalibrationConfig(dataset=texts)` | `data=texts` |
-| Load options: `device=`, `dtype=`, `backend=`, `placement=` | The same names on `Quantize(...)` |
+| Load options: `device=`, `dtypes=`, `backend=`, `placement=` | The same names on `Quantize(...)` |
 | `model.quantize(..., checkpoint=C)` | `.Run(checkpoint=C)` |
 | `model.save(dst=D)`, then `GPTQModel.load(D)` | `.save(D)`, then `.load()` on the result |
 | `dynamic={r".*\.mlp\.down$": {"bits": 8}}` | `RecipeMix("gptq:int4").override(T.mlp().proj("down"), "gptq:int8")` |

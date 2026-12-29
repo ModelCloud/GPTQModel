@@ -13,7 +13,7 @@ import torch
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, HubConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.mistral_large4 import MistralLarge4QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -648,7 +648,7 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        subfolder="publisher",
+        hub=HubConfig(subfolder="publisher"),
         tokenizer=tokenizer,
         dtype=torch.float32,
         device="cpu",

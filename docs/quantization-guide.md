@@ -81,7 +81,7 @@ import gc
 
 import torch
 from datashoal.hf_compat import load_dataset
-from gptqmodel import BACKEND, GPTQConfig, Quantize
+from gptqmodel import BACKEND, DtypeConfig, GPTQConfig, Quantize
 
 model_id = "Qwen/Qwen3-0.6B"
 quant_path = "Qwen3-0.6B-GPTQ-W4A16"
@@ -102,14 +102,15 @@ if qcfg.requires_calibration_dataset():
     )
     texts = [row["text"] for row in dataset.take(256)]
 
-job = Quantize(qcfg, model=model_id, data=texts, device="cuda:0", dtype=torch.float16)
+job = Quantize(qcfg, model=model_id, data=texts, device="cuda:0",
+               dtypes=DtypeConfig(compute=torch.float16))
 artifact = job.Run(backend=backend).save(quant_path)
 
 # Release the first model before loading the saved checkpoint.
 gc.collect()
 torch.cuda.empty_cache()
 
-loaded = artifact.load(device="cuda:0", dtype=load_dtype, backend=backend)
+loaded = artifact.load(device="cuda:0", dtypes=DtypeConfig(compute=load_dtype), backend=backend)
 tokens = loaded.generate(
     "The capital of France is", max_new_tokens=16, do_sample=False,
 )[0]

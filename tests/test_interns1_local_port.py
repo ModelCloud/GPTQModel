@@ -19,7 +19,7 @@ from transformers import (
 from transformers.models.qwen3.modeling_qwen3 import Qwen3Model
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeModel
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.interns1 import InternS1QModel
 from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
 from gptqmodel.models.ports.interns1.modeling_interns1 import InternS1ForConditionalGeneration
@@ -377,7 +377,7 @@ def test_public_load_owned_scientific_tokenizer_processor_and_media(tokenizer_as
         monkeypatch.delenv(BYPASS_ENV, raising=False)
     for auto in (AutoConfig, AutoTokenizer, AutoProcessor):
         monkeypatch.setattr(auto, "from_pretrained", reject_checkpoint_discovery)
-    loaded = GPTQModel.load(str(tokenizer_assets), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tokenizer_assets), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded.model) is InternS1ForConditionalGeneration
     assert type(loaded.tokenizer.tokenizer) is InternS1Tokenizer
     assert type(loaded.processor) is InternS1Processor

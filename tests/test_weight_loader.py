@@ -302,8 +302,8 @@ def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
     ckpt.mkdir()
     _save(reference, str(ckpt))
     model = _meta_model()
-    placement = Placement({"": "cpu", "layers.[1:3]": "disk>cpu"})
-    loader = WeightLoader(placement, offload_dir=str(tmp_path / "off"))
+    placement = Placement({"": "cpu", "layers.[1:3]": "disk>cpu"}, offload_dir=tmp_path / "off")
+    loader = WeightLoader(placement)
     report = loader.load(model, str(ckpt))
     assert any(name.startswith("layers.1.") for name in report.offloaded)
     assert model.layers[1].proj.weight.device.type == "meta"
@@ -2057,6 +2057,23 @@ def test_checkpoint_session_explicit_index_disambiguates_directory(tmp_path):
         CheckpointSession(src=tmp_path)
     session = CheckpointSession(src=tmp_path / "right.safetensors.index.json")
     assert session.read(["weight"])["weight"].item() == 2.0
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_checkpoint_session_header_index_rejects_ambiguous_inventory(tmp_path, duplicate):
+    from gptqmodel.weight_loader import CheckpointSession
+
+    a = tmp_path / "a.safetensors"
+    b = tmp_path / "b.safetensors"
+    save_file({"weight": torch.tensor([1.0])}, a)
+    name = "weight" if duplicate else "extra"
+    save_file({name: torch.tensor([2.0])}, b)
+    index = tmp_path / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"weight": a.name, "other": b.name}}), encoding="utf-8")
+
+    error = "appears in both" if duplicate else "declare different tensor names"
+    with pytest.raises(ValueError, match=error):
+        CheckpointSession(src=index, index_from_shard_headers=True)
 
 
 @pytest.mark.parametrize("placed", [False, True], ids=["in-place", "placement"])

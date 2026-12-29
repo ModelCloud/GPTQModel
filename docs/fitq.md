@@ -216,6 +216,16 @@ releases it before decoding the next. A tile holds at most 2^22 FP32 values
 (~16 MiB), so the transient decode is bounded by the tile budget instead of
 `out_features x in_features`.
 
+The decode itself no longer materializes every ring's int64 bit window and
+weighted product at once: `decode_rings` decodes in chunks under a 256 MiB
+scratch budget and keeps the bit windows and gathers in int32. The Torch
+forward owns one FP32 activation copy, folds the input-sign multiply and
+Hadamard butterfly into it, and writes each rounded tile into a single output
+buffer when multiple tiles are needed. On an RTX 4090 at 4096 x 4096, BF16
+M=64/512/2048 peaks fell from 620.8/633.0/675.0 MiB to 209.0/223.0/271.0 MiB
+with lower latency and bit-identical outputs. See
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#cptc-and-fitq-inference-scratch).
+
 | State | Before | After |
 | --- | --- | --- |
 | First forward | Decodes the full `W~` and stores it in `_weight_cache` | Decodes row tiles inside the call |

@@ -99,6 +99,8 @@ chosen codes for the existing GPTQ inference kernels.
 - ResComp requires native activation capture and cannot be combined with
   `gptaq`, `foem`, `qep`, `lpcd`, `g2ptq`, `jointq`, `moequant`, GSQ, ADMM-Q,
   QQQ, TWLA, or OSTQuant.
+- With `mock_quantization`, both coefficients must be zero for any ResComp
+  setting that applies. GPT-QModel then selects plain GPTQ mock mode.
 - Checkpoint resume (`checkpoint=`) requires the correction to be disabled.
 - The authors' `org`/`allw` cross-block variants are approximations of the
   exact per-column update and are not implemented; this implementation uses

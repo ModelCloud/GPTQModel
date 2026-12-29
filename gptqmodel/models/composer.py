@@ -62,7 +62,7 @@ class Quantize:
 
     ``recipe`` is a string, a method config or a :class:`RecipeMix`. ``data`` is
     calibration data, or a ``CalibrationConfig`` to change how it is prepared;
-    weight-only recipes need none. ``load`` options, such as ``device``, ``dtype``
+    weight-only recipes need none. ``load`` options, such as ``device``, ``dtypes``
     and ``backend``, go to ``GPTQModel.load``. Nothing is read before ``Run``.
     """
 

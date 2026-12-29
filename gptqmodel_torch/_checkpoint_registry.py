@@ -473,6 +473,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.minicpmv.configuration_minicpm.MiniCPMVConfig": [
         "minicpmv"
     ],
+    "gptqmodel.models.ports.minicpmv4_7.configuration.MiniCPMV4_7Config": [
+        "minicpmv4_7"
+    ],
     "gptqmodel.models.ports.minimax_m2.configuration_minimax.MiniMaxText01Config": [
         "minimax"
     ],
@@ -484,6 +487,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.modernbert_decoder.ModernBertDecoderConfig": [
         "modernbert-decoder"
+    ],
+    "gptqmodel.models.ports.molmo2.configuration.Molmo2Config": [
+        "molmo2"
     ],
     "gptqmodel.models.ports.molmo3.configuration_molmo3.Molmo3Config": [
         "molmo3"
@@ -658,6 +664,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig": [
         "mllama_text_model"
     ],
+    "gptqmodel.models.ports.native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig": [
+        "nemotron_asr_streaming"
+    ],
     "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetCTCConfig": [
         "parakeet_ctc"
     ],
@@ -751,8 +760,20 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
         "pp_ocrv5_mobile_rec"
     ],
+    "gptqmodel.models.ports.pp_ocrv5_server_rec.configuration.PPOCRV5ServerRecConfig": [
+        "pp_ocrv5_server_rec"
+    ],
+    "gptqmodel.models.ports.pp_ocrv6_rec.configuration.PPOCRV6SmallRecConfig": [
+        "pp_ocrv6_small_rec"
+    ],
+    "gptqmodel.models.ports.pp_ocrv6_rec.configuration.PPOCRV6TinyRecConfig": [
+        "pp_ocrv6_tiny_rec"
+    ],
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
+    ],
+    "gptqmodel.models.ports.qianfan_ocr.configuration.QianfanOCRConfig": [
+        "qianfan_ocr"
     ],
     "gptqmodel.models.ports.qwen.configuration_qwen.QWenConfig": [
         "qwen"
@@ -851,6 +872,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.speech_to_text.configuration.Speech2TextConfig": [
         "speech_to_text"
     ],
+    "gptqmodel.models.ports.speecht5.configuration.SpeechT5Config": [
+        "speecht5"
+    ],
     "gptqmodel.models.ports.step3p5.configuration_step3p5.Step3p5Config": [
         "step3p5"
     ],
@@ -902,6 +926,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
         "vipllava"
+    ],
+    "gptqmodel.models.ports.voxtral_realtime.configuration.VoxtralRealtimeConfig": [
+        "voxtral_realtime"
     ],
     "gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config": [
         "wav2vec2"

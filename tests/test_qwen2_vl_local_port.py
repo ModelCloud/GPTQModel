@@ -15,7 +15,7 @@ from transformers.models.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig as
 from transformers.models.qwen2_vl.configuration_qwen2_vl import Qwen2VLTextConfig as OracleQwen2VLTextConfig
 from transformers.models.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor as OracleQwen2VLProcessor
 
-from gptqmodel import AttnConfig, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import AttnConfig, CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.ports import qwen2_vl
 from gptqmodel.models.ports.native.auto import NativeForCausalLM, NativeForImageTextToText, NativeModel
@@ -243,7 +243,7 @@ def test_selected_native_classes_and_public_security(tmp_path, monkeypatch, text
     config = load_model_config(path, trust_remote_code=trust)
     assert type(config) is type(reference.config)
     model = GPTQModel.load(
-        str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn()
+        str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     assert type(model.model) is type(reference)
     assert set(model.model.state_dict()) == set(reference.state_dict())
@@ -332,10 +332,9 @@ def test_direct_assignment_and_subfolder_public_reload(tmp_path, text, assign):
     torch.testing.assert_close(output_tensor(model, ids), output_tensor(expected, ids))
     actual = GPTQModel.load(
         str(path.parent),
-        subfolder="nested",
+        hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtype=torch.float32,
         device="cpu",
-        trust_remote_code=False,
         attn=EagerAttn(),
     )
     torch.testing.assert_close(output_tensor(actual.model, ids), output_tensor(expected, ids))

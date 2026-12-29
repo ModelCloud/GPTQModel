@@ -11,7 +11,7 @@ from parameterized import parameterized
 import gptqmodel.nn_modules.qlinear.bitblas as bitblas_module
 import gptqmodel.utils.bitblas as bitblas_utils
 import gptqmodel.utils.model as model_utils
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear, marlin_import_exception
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.tritonv2 import TritonV2Linear
@@ -866,7 +866,7 @@ def test_bitblas_forward_pass2():
 
     # Load a dummy model (1.0 GB) to test if there are errors while converting to bitblas
     # Take a few minutes for compiling (1st run) and repacking (each time)
-    GPTQModel.load("/monster/data/model/Qwen3-1.7B-w2g64-gptq_v2", trust_remote_code=True, backend=BACKEND('bitblas'))
+    GPTQModel.load("/monster/data/model/Qwen3-1.7B-w2g64-gptq_v2", remote=RemoteCodeConfig(model=True, tokenizer=True), backend=BACKEND('bitblas'))
 
 
 ########### test_bitblas_quant.py ##########

@@ -21,7 +21,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 import gptqmodel.utils.model as model_utils
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, HubConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.bitsandbytes import (
     _BITSANDBYTES_4BIT_STATE_BUFFER_NAMES,
@@ -1544,7 +1544,7 @@ def test_gptqmodel_load_reloads_bitsandbytes_4bit_checkpoint(tmp_path):
         backend=BACKEND.BITSANDBYTES,
         device="cpu",
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
 
     for name in quantized_names:

@@ -12,7 +12,7 @@ from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.fun_asr_nano import FunAsrNanoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.fun_asr_nano.checkpoint import checkpoint_key
@@ -114,6 +114,54 @@ def test_padded_san_m_adaptor_and_cached_logits_match_oracle(tied):
             model.get_audio_features(x, feature_mask & False)
 
 
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_attention_backend_matches_reference(implementation, dtype):
+    from transformers import FunAsrNanoConfig as ReferenceConfig
+    from transformers import FunAsrNanoForConditionalGeneration as ReferenceModel
+
+    with torch.random.fork_rng():
+        torch.manual_seed(121)
+        expected = ReferenceModel(
+            ReferenceConfig(**tiny_config(), attn_implementation=implementation)
+        ).eval().to(dtype)
+    config = FunAsrNanoConfig(**tiny_config(), attn_implementation=implementation)
+    model = FunAsrNanoForConditionalGeneration(config).eval().to(dtype)
+    model.load_state_dict({checkpoint_key(k): v for k, v in expected.state_dict().items()}, strict=True)
+    assert model._supports_sdpa and model._supports_attention_backend
+    assert config._attn_implementation == implementation
+    assert config.audio_config._attn_implementation == implementation == config.adaptor_config._attn_implementation
+
+    x = torch.linspace(-1, 1, 2 * 5 * 24, dtype=dtype).reshape(2, 5, 24).cos()
+    feature_mask = torch.arange(5) < torch.tensor([[5], [2]])
+    tokens = torch.tensor([[1, 3, 3, 3, 3, 3, 6], [0, 0, 0, 1, 3, 3, 5]])
+    batch = {"input_ids": tokens, "attention_mask": tokens.ne(0), "input_features": x, "input_features_mask": feature_mask}
+    with torch.inference_mode():
+        oracle_audio = expected.get_audio_features(x, feature_mask)
+        native_audio = model.get_audio_features(x, feature_mask)
+        oracle_logits = expected(**batch, use_cache=False).logits
+        native_logits = model(**batch, use_cache=False).logits
+    tolerance = {torch.float32: 1e-6, torch.float16: 1e-4, torch.bfloat16: 2e-4}[dtype]
+    torch.testing.assert_close(
+        native_audio.last_hidden_state[feature_mask], oracle_audio.last_hidden_state[feature_mask],
+        atol=tolerance, rtol=tolerance,
+    )
+    torch.testing.assert_close(native_audio.pooler_output, oracle_audio.pooler_output, atol=tolerance, rtol=tolerance)
+    torch.testing.assert_close(
+        native_logits[batch["attention_mask"]], oracle_logits[batch["attention_mask"]],
+        atol=tolerance, rtol=tolerance,
+    )
+
+
+def test_default_attention_backend_propagates_to_audio_components():
+    config = FunAsrNanoConfig(**tiny_config())
+    model = FunAsrNanoForConditionalGeneration(config)
+    assert model._supports_sdpa and model._supports_attention_backend
+    assert config._attn_implementation == "sdpa"
+    assert config.audio_config._attn_implementation == "sdpa"
+    assert config.adaptor_config._attn_implementation == "sdpa"
+
+
 def test_waveform_padding_and_low_frame_rate_match_kaldi_oracle():
     pytest.importorskip("torchaudio")
     from transformers import FunAsrNanoFeatureExtractor as ReferenceExtractor
@@ -191,8 +239,8 @@ def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint
     root, subfolder = nested_checkpoint
     quant = method(bits=4, group_size=16, sym=method is GPTQConfig, device="cpu",
                    offload_to_disk=method is GPTQConfig, fallback=None)
-    args = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "local_files_only": True, "attn": EagerAttn()}
-    source = GPTQModel.load(root, subfolder=subfolder, quant=quant, **args)
+    args = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "attn": EagerAttn()}
+    source = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **args)
     if source.checkpoint_source is not None:
         assert source.checkpoint_source.resolve_tensor_source("model.language_model.layers.0.self_attn.q", "weight")[0] == (
             "model.language_model.layers.0.self_attn.q_proj.weight"
@@ -210,7 +258,7 @@ def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint
     report = inspect_checkpoint(path)
     assert report.model_type == "fun_asr_nano"
     assert report.packed_projections == 14
-    packed = GPTQModel.load(path, device="cpu", **args)
+    packed = GPTQModel.load(path, device="cpu", hub=HubConfig(offline=True), **args)
     assert packed.model.lm_head.weight is packed.model.get_input_embeddings().weight
     leaves = {name for name, module in packed.model.named_modules() if isinstance(module, BaseQuantLinear)}
     assert leaves == {f"model.language_model.layers.{layer}.{leaf}" for layer in range(2) for leaf in PROJECTIONS}

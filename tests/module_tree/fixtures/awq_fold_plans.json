@@ -1369,6 +1369,16 @@
       }
     }
   },
+  "granite4_vision": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/granite4_vision/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-39", "groups": []}
+        ]
+      }
+    }
+  },
   "granite_docling": {
     "default": {
       "layers": {
@@ -2632,6 +2642,16 @@
       }
     }
   },
+  "minicpmv4_7": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/minicpmv4_7/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "minimax": {
     "default": {
       "layers": {
@@ -2757,6 +2777,15 @@
       "layers": {
         "model.layers": [
         {"layers": "0-21", "groups": []}
+        ]
+      }
+    }
+  },
+  "molmo2": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-35", "groups": []}
         ]
       }
     }
@@ -3005,6 +3034,16 @@
       }
     }
   },
+  "qianfan_ocr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/qianfan_ocr/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-35", "groups": []}
+        ]
+      }
+    }
+  },
   "qwen3_asr": {
     "default": {
       "layers": {
@@ -3037,6 +3076,15 @@
       "layers": {
         "model.decoder.layers": [
         {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
+  "speecht5": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-5", "groups": []}
         ]
       }
     }
@@ -3255,6 +3303,15 @@
       }
     }
   },
+  "nemotron_asr_streaming": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "parakeet_ctc": {
     "default": {
       "layers": {
@@ -3427,6 +3484,34 @@
       "layers": {
         "encoder.layers": [
         {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv5_server_rec": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pp_ocrv5_server_rec/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv6_small_rec": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv6_tiny_rec": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0", "groups": []}
         ]
       }
     }
@@ -4230,6 +4315,15 @@
       "layers": {
         "model.language_model.layers": [
         {"layers": "0-29", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "voxtral_realtime": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-25", "groups": []}
         ]
       }
     }

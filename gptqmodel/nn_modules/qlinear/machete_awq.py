@@ -30,6 +30,7 @@ from ...utils.packed_repack import (
 )
 from ...utils.packing_math import zero_points_in_scale_dtype
 from ...utils.rocm import IS_ROCM
+from ._activation import pack_activation
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand
 
@@ -235,7 +236,7 @@ class AwqMacheteLinear(AWQuantLinear):
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)
 
-        input_2d = x.reshape(-1, x.shape[-1]).contiguous()
+        input_2d = pack_activation(x, None)
         # The generated asymmetric kernels require the activation, group scale
         # and group zero-point operands to share one dtype; the native
         # dispatcher rejects any other signature.
@@ -261,9 +262,14 @@ class AwqMacheteLinear(AWQuantLinear):
             # when the biased result is finite (#5725). Ask for the fp32 image
             # and round once, after the bias joins the complete reduction.
             output = machete_mm(**mm_kwargs, out_type=torch.float32)
-            output = (
-                output + fp32_bias_operand(self.bias, output.device)
-            ).to(dtype=activation_dtype)
+            bias = fp32_bias_operand(self.bias, output.device)
+            if torch.promote_types(output.dtype, bias.dtype) == output.dtype:
+                # The native image is a fresh call-owned tensor; folding the
+                # bias into it avoids a second full output-sized FP32 copy.
+                output.add_(bias)
+            else:
+                output = output + bias
+            output = output.to(dtype=activation_dtype)
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
 

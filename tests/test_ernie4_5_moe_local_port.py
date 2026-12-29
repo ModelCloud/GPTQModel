@@ -12,7 +12,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import AutoModelForCausalLM, Ernie4_5_MoeConfig, Ernie4_5_MoeForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.ernie4_5_moe import Ernie4_5_MoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -88,7 +88,7 @@ def test_public_load_ignores_malicious_auto_map_and_preserves_logits(tmp_path, m
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is VendoredErnie4_5_MoeConfig
     loaded = GPTQModel.load(
-        str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32,
+        str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32,
         attn=EagerAttn(),
     )
     assert isinstance(loaded, Ernie4_5_MoeQModel)

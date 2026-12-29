@@ -232,7 +232,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/fusion-planner.md", 0): (
          "fbac46facac6", "placeholder `/path/to/quantized-llama` checkpoint"),
     ("docs/fusion-planner.md", 4): (
-         "f83c12a26096", "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA"),
+         "e74294912483", "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA"),
     ("docs/ftq.md", 0): (
         "3ebe7331d258", "downloads `unsloth/Llama-3.2-1B` and needs CUDA"),
     ("docs/g2ptq.md", 0): (
@@ -242,7 +242,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/gguf-package.md", 0): (
          "c0a3fecb007d", "requires an existing local package directory"),
     ("docs/gptq-w4a-gb10.md", 0): (
-         "0f5d576b0157",
+         "2d38bc00bc5c",
          "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA"),
     ("docs/hf_packing_api.md", 1): (
          "1f0f998865c6",
@@ -280,7 +280,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/looper-checkpoint-redesign.md", 0): (
           "282a7298280f", "continuation snippet: `model_id` and `calibration` are defined in the prose"),
     ("docs/macaq.md", 0): (
-          "2fb7cbc5c5d7", "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA"),
+          "a12bc8ef6a58", "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA"),
     ("docs/marlin_scratch.md", 0): (
           "baa187c82d60", "requires a CUDA device; `model` and `inputs` are defined in the prose"),
     ("docs/measurement.md", 0): (
@@ -295,7 +295,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/moequant.md", 0): (
            "acb8d4582620", "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint"),
     ("docs/multi_gpu_quantization.md", 0): (
-           "ab98cfe4be3a", "placeholder model id and undefined `calibration_dataset`; CUDA"),
+           "679df289faee", "placeholder model id and undefined `calibration_dataset`; CUDA"),
     ("docs/multi_gpu_quantization.md", 1): (
            "b467f288d12d", "placeholder `/path/to/quantized` checkpoint"),
     ("docs/nf12-tenstorrent.md", 0): (
@@ -312,7 +312,7 @@ NOT_EXECUTED_BLOCKS = {
     # `quantization-guide.md` block 0 is the full end-to-end run; blocks 2 and
     # 5-13 are config-only recipes and do run.
     ("docs/quantization-guide.md", 0): (
-            "d8287d970846", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
+            "124d10789adb", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
     ("docs/quantization-guide.md", 1): (
             "4ed125bcaa4c", "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint"),
     ("docs/quantization-grid-bounds.md", 0): (
@@ -325,7 +325,7 @@ NOT_EXECUTED_BLOCKS = {
             "77ac43b6fe65",
             "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder"),
     ("docs/rocm-rdna4.md", 0): (
-            "eda9f428688c", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
+            "9e816f3f452d", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
     ("docs/sealkv-k2v2-research.md", 1): (
         "89e4efb28518", "requires a supplied Hub model id and the MLX runtime"),
     ("docs/sinq.md", 0): (

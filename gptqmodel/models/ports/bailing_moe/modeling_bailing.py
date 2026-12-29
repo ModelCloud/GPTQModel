@@ -455,7 +455,7 @@ class BailingModelBase(TypedModelBase):
     config_class = BailingConfig
     base_model_prefix = "model"
     _no_split_modules = ["DecoderLayer", "MTPLayer"]
-    _supports_sdpa = False
+    _supports_sdpa = True
     _is_stateful = True
     supports_gradient_checkpointing = True
     _can_record_outputs = {

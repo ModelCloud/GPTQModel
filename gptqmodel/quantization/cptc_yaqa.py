@@ -57,6 +57,18 @@ def hadamard(value, *, transpose=False):
     if (value.is_cuda and value.dtype == torch.float32 and is_pow2(width)
             and not (torch.is_grad_enabled() and value.requires_grad) and hadamard_available()):
         return hadamard_transform(value.contiguous(), 1.0 / math.sqrt(width))
+    if (value.device.type == "cpu" and is_pow2(width)
+            and not (torch.is_grad_enabled() and value.requires_grad)):
+        # The portable reference clones twice and then allocates again for the
+        # normalization. A ping-pong butterfly keeps one owned copy and one
+        # destination buffer while preserving the exact summation tree.
+        shape = value.shape
+        rows = value.reshape(-1, width)
+        if not rows.is_contiguous():
+            rows = rows.contiguous()
+        result = _butterfly_last(rows.clone(), torch.empty_like(rows))
+        result.div_(torch.tensor(width).sqrt())
+        return result.reshape(shape)
     return matmul_hadU(value.contiguous(), transpose=transpose)
 
 

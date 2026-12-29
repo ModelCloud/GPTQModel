@@ -3405,7 +3405,7 @@ def test_ttnn_load_places_the_model_on_the_requested_chip(device, ordinal):
     the requested chip and produce finite logits from CPU-staged tensors.
     """
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, HubConfig
     from gptqmodel.utils.ttnn_runtime import close_mesh, current_mesh, ttnn_device_count
 
     checkpoint = _cached_opt_gptq_checkpoint()
@@ -3424,7 +3424,7 @@ def test_ttnn_load_places_the_model_on_the_requested_chip(device, ordinal):
             backend=BACKEND.GPTQ_TTNN,
             device=device,
             dtype=torch.bfloat16,
-            local_files_only=True,
+            hub=HubConfig(offline=True),
         )
         mesh = current_mesh()
         assert mesh is not None and mesh.device_id == ordinal
@@ -4310,11 +4310,11 @@ def test_gptqmodel_load_accepts_a_blockfloat_checkpoint_selected_by_subfolder(tm
     packed = root / "packed"
     bq.save_blockfloat_model(model, str(packed), bits=4, embed_bits=8)
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, HubConfig
     from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 
     direct = GPTQModel.load(str(packed), device="cpu")
-    nested = GPTQModel.load(str(root), subfolder="packed", device="cpu")
+    nested = GPTQModel.load(str(root), hub=HubConfig(subfolder="packed"), device="cpu")
 
     assert nested.quantized is True
     assert nested.quantize_config.method == METHOD.TT_BLOCKFLOAT

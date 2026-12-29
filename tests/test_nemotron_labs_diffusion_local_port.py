@@ -10,7 +10,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel as Definition
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionConfig as Config
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionModel as Model
@@ -222,7 +222,7 @@ def test_public_package_owner_ignores_hostile_auto_map(tmp_path, monkeypatch, tr
     selected = load_model_config(path, trust_remote_code=trust)
     assert type(selected) is Config
     loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype,
-                           trust_remote_code=trust, attn=EagerAttn())
+                           remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn())
     assert isinstance(loaded, Definition) and type(loaded.model) is Model
     reference = tiny_model().to(dtype)
     for key, value in loaded.model.state_dict().items():

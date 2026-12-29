@@ -21,7 +21,7 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.step3p7 import Step3p7QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import NativeTokenizer
@@ -743,7 +743,7 @@ def test_tokenizer_backend_selection_and_hostile_auto_map_ignored(tmp_path):
         str(source),
         device="cpu",
         dtype=torch.float32,
-        trust_remote_code=True,
+        remote=RemoteCodeConfig(model=True, tokenizer=True),
         backend=BACKEND.TORCH,
     )
     assert isinstance(loaded.model, Step3p7ForConditionalGeneration)

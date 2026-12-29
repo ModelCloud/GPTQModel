@@ -34,8 +34,9 @@
 
 **8.0.0 (Unreleased)**
 
-- **Breaking API change.** Use `src=` for loading and `dst=` for saving. These replace the old path keywords in `GPTQModel.load`, `model.save`, `QuantizeConfig.load` and `config.save`. Positional calls keep their argument order. See the [migration guide](docs/loader-quantized-redirect.md) for `attn=SDPAttn()`, `quant=`, `dtype=`, `auth=`, sharding and `ModelConfig.build()`.
+- **Breaking API change.** Use `src=` for loading and `dst=` for saving. These replace the old path keywords in `GPTQModel.load`, `model.save`, `QuantizeConfig.load` and `config.save`. Positional calls keep their argument order. See the [migration guide](docs/loader-quantized-redirect.md) for `hub=`, `remote=`, disk placement, `attn=SDPAttn()`, `quant=`, `dtypes=DtypeConfig(...)`, `auth=`, sharding and `ModelConfig.build()`.
 - **Standalone PyTorch.** GPT-QModel now installs and runs without Transformers. The [native runtime](docs/standalone-transformers-coverage.md) handles generation, continuous batching, paged KV caches, processors and GGUF conversion for supported architectures. [Tokenicer](docs/standalone-transformers-coverage.md#tokenicer-integration) handles tokenization, chat templates and vocabulary conversion.
+- **External integrations.** Install Optimum and PEFT directly for LoRA interoperability and Evalution directly for task benchmarks. This replaces the `hf` and `eval` installation extras. [PEFT setup](docs/peft.md) · [Evaluation guide](docs/measurement.md)
 - **New model support.** New and expanded model families cover text and code generation, translation, long-document summarization, image and video understanding, OCR, speech recognition and music generation. See [supported models](docs/supported-models.md) for checkpoint, task and quantization limits.
 
   <details>
@@ -45,9 +46,9 @@
   | --- | --- |
   | Language and code | Clover MoE, ERNIE 5.5 Flash Preview, Gemma 4 assistants, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder and Q1, Jet-Nemotron, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, Step-5 Preview |
   | Translation and summarization | T5, FLAN-T5, mT5, UMT5, LongT5, LED, Pegasus-X, M2M100, dense NLLB, Marian OPUS-MT, mBART and mBART-50 |
-  | Image and video | BLIP, BLIP-2 (OPT and FLAN-T5), DeepSeek-VL Hybrid 7B, InstructBLIP, InstructBLIPVideo, FastVLM, Florence-2, Granite 4.0 3B Vision, IDEFICS 1–3, [Janus-Pro-1B](docs/supported-models.md#janus-pro-1b), Kimi-VL A3B-Instruct, Kosmos-2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, PaliGemma 1 and 2, Phi-3 Vision, Step3-VL-10B, Step-5 VL, VideoLLaMA3, Video-LLaVA, ViP-LLaVA |
-  | OCR and document understanding | Donut, dots.ocr, Kosmos-2.5, LightOnOCR 1 and 2, MiniCPM-OCR 1.0, Nemotron Parse, Nougat, PaddleOCR-VL, Pix2Struct, PP-Chart2Table, PP-FormulaNet L and Plus L, PP-OCRv5 mobile recognition, TrOCR, UDOP |
-  | Speech recognition and translation | NVIDIA Canary 1B v2, Cohere Transcribe 2 and Nano, Fun-ASR-Nano, Granite Speech and Speech Plus, Moonshine and Moonshine Streaming, Parakeet (CTC, RNN-T and TDT), Qwen3 ASR, SeamlessM4T v1 and v2, Speech2Text, full Whisper audio-to-text |
+  | Image and video | BLIP, BLIP-2 (OPT and FLAN-T5), DeepSeek-VL Hybrid 7B, InstructBLIP, InstructBLIPVideo, FastVLM, Florence-2, Granite 4.0 3B Vision, IDEFICS 1–3, [Janus-Pro-1B](docs/supported-models.md#janus-pro-1b), Kimi-VL A3B-Instruct, Kosmos-2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, MiniCPM-V 4.7 1B, Molmo2, PaliGemma 1 and 2, Phi-3 Vision, Step3-VL-10B, Step-5 VL, VideoLLaMA3, Video-LLaVA, ViP-LLaVA |
+  | OCR and document understanding | Donut, dots.ocr, Kosmos-2.5, LightOnOCR 1 and 2, MiniCPM-OCR 1.0, Nemotron Parse, Nougat, PaddleOCR-VL, Pix2Struct, PP-Chart2Table, PP-FormulaNet L and Plus L, PP-OCRv5 mobile and server recognition, PP-OCRv6 small and tiny recognition, Qianfan-OCR, TrOCR, UDOP |
+  | Speech recognition and translation | NVIDIA Canary 1B v2, Cohere Transcribe 2 and Nano, Fun-ASR-Nano, Granite Speech and Speech Plus, Moonshine and Moonshine Streaming, Nemotron ASR Streaming, Parakeet (CTC, RNN-T and TDT), Qwen3 ASR, SeamlessM4T v1 and v2, Speech2Text, SpeechT5 ASR, Voxtral Realtime, full Whisper audio-to-text |
   | CTC speech encoders | Data2Vec Audio, Granite Speech 5.0 TurboCTC, HuBERT, LASR, OmniASR, SEW, SEW-D, UniSpeech, UniSpeech-SAT, Wav2Vec2, Wav2Vec2-BERT, Wav2Vec2-Conformer, WavLM |
   | Music generation | MusicGen and MusicGen Melody composite checkpoints |
 
@@ -191,7 +192,7 @@ compatible deployment engine.
 | **[NF12](https://github.com/ModelCloud/GPTQModel/wiki/NF12)** | Lossless BF16 weight compression, distinct from lossy low-bit quantization. |
 | **[NF28 / NF57](gptqmodel_ext/nfx/README.md)** | Bit-exact FP32 and FP64 weight compression with native CPU, CUDA and ROCm projection kernels. |
 
-Quantized kernels keep only packed weights resident; per-call QQQ and EXL3 kernel scratch, bounded EXL3 prefill row tiles and reconstruct scratch release, bounded FP8 W8A8 activation quantization scratch, bounded FP4/NVFP4 activation and wide-fallback scratch, bounded NVFP4/MXFP8 reference-decoder row tiles, one quantization stream and one tile-scratch pair per device, per-device plan lifetimes and the single GGUF CUDA weight copy are documented in [kernel scratch lifecycle](docs/kernel-scratch-lifecycle.md). MACaQ Torch fallback weight decode and activation quantization run in bounded row tiles, and the Triton W4A4 path avoids full-activation copies; see [MACaQ Torch fallback scratch](docs/kernel-scratch-lifecycle.md#macaq-torch-fallback-scratch) and [MACaQ Triton activation scratch](docs/kernel-scratch-lifecycle.md#macaq-triton-activation-scratch). KronQ forward reuses owned FP32 activation and output buffers and broadcasts single-group affine grids; see [KronQ forward scratch](docs/kernel-scratch-lifecycle.md#kronq-forward-scratch). Marlin and AWQ-Marlin preparation fold zero-point permutation into bounded row chunks and release staging between steps; see [Marlin preparation scratch](docs/kernel-scratch-lifecycle.md#marlin-and-awq-marlin-preparation-scratch). BitBLAS GPTQ/AWQ repack and forward staging allocate only bounded transient scratch; see [BitBLAS repack and forward staging](docs/kernel-scratch-lifecycle.md#bitblas-repack-and-forward-staging). Humming conversion releases checkpoint sources before padding and repacking; see [Humming conversion and wider-activation staging](docs/kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging). AWQ split-K partial buffers are bounded per row chunk, documented in [AWQ split-K kernel boundaries](docs/awq-kernel-splitk.md#3-bounded-split-k-partial-buffers). CPU layer packing quantizes and packs each bounded input block in one shift/reduce pass; see [CPU block packing](docs/cpu-block-packing.md). AUTO packer selection resolves the explicit packing target before consulting GPU availability, so an explicit CPU target stays on the CPU block packer; see [packing implementation selection](docs/hf_packing_api.md#packing-implementation-selection). Compiled CPU int4pack and AVX512-BF16 GPTQ dense fallbacks decode the live runtime layout for grad-requiring calls and keep working on FP16; see [compiled CPU int4pack gradient fallback](docs/cpu-int4pack-compiled-grad.md). [Inkling eager attention scratch](docs/kernel-scratch-lifecycle.md#inkling-eager-attention) is released at its last use. Portable QQQ activation quantization widens bounded row chunks instead of the whole prefill; see [QQQ activation quantization scratch](docs/kernel-scratch-lifecycle.md#qqq-activation-quantization-scratch). The QQQ Torch fallback also builds its transient INT8 weight plane in bounded row chunks; see [QQQ Torch fallback weight plane](docs/kernel-scratch-lifecycle.md#qqq-torch-fallback-weight-plane).
+Quantized kernels keep only packed weights resident; per-call QQQ and EXL3 kernel scratch, bounded EXL3 prefill row tiles and reconstruct scratch release, bounded FP8 W8A8 activation quantization scratch, bounded FP4/NVFP4 activation and wide-fallback scratch, bounded NVFP4/MXFP8 reference-decoder row tiles, one quantization stream and one tile-scratch pair per device, per-device plan lifetimes and the single GGUF CUDA weight copy are documented in [kernel scratch lifecycle](docs/kernel-scratch-lifecycle.md). Portable AWQ GEMV tiles decoded rows and GEMV_FAST bounds its decode scratch; see [portable AWQ GEMV decode scratch](docs/kernel-scratch-lifecycle.md#portable-awq-gemv-and-gemv_fast-decode-scratch). MACaQ Torch fallback weight decode and activation quantization run in bounded row tiles, and the Triton W4A4 path avoids full-activation copies; see [MACaQ Torch fallback scratch](docs/kernel-scratch-lifecycle.md#macaq-torch-fallback-scratch) and [MACaQ Triton activation scratch](docs/kernel-scratch-lifecycle.md#macaq-triton-activation-scratch). KronQ forward reuses owned FP32 activation and output buffers and broadcasts single-group affine grids; see [KronQ forward scratch](docs/kernel-scratch-lifecycle.md#kronq-forward-scratch). Marlin and AWQ-Marlin preparation fold zero-point permutation into bounded row chunks and release staging between steps; see [Marlin preparation scratch](docs/kernel-scratch-lifecycle.md#marlin-and-awq-marlin-preparation-scratch). BitBLAS GPTQ/AWQ repack and forward staging allocate only bounded transient scratch; see [BitBLAS repack and forward staging](docs/kernel-scratch-lifecycle.md#bitblas-repack-and-forward-staging). Humming conversion releases checkpoint sources before padding and repacking; see [Humming conversion and wider-activation staging](docs/kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging). AWQ split-K partial buffers are bounded per row chunk, documented in [AWQ split-K kernel boundaries](docs/awq-kernel-splitk.md#3-bounded-split-k-partial-buffers). CPU layer packing quantizes and packs each bounded input block in one shift/reduce pass; see [CPU block packing](docs/cpu-block-packing.md). AUTO packer selection resolves the explicit packing target before consulting GPU availability, so an explicit CPU target stays on the CPU block packer; see [packing implementation selection](docs/hf_packing_api.md#packing-implementation-selection). Compiled CPU int4pack and AVX512-BF16 GPTQ dense fallbacks decode the live runtime layout for grad-requiring calls and keep working on FP16; see [compiled CPU int4pack gradient fallback](docs/cpu-int4pack-compiled-grad.md). [Inkling eager attention scratch](docs/kernel-scratch-lifecycle.md#inkling-eager-attention) is released at its last use. Portable QQQ activation quantization widens bounded row chunks instead of the whole prefill; see [QQQ activation quantization scratch](docs/kernel-scratch-lifecycle.md#qqq-activation-quantization-scratch). The QQQ Torch fallback also builds its transient INT8 weight plane in bounded row chunks; see [QQQ Torch fallback weight plane](docs/kernel-scratch-lifecycle.md#qqq-torch-fallback-weight-plane).
 
 EXL3 supports 1.5, 2.5, and 3.5 bits per weight with `mul1` and 2.5, 3.0, and 3.5 with `q4nx`. [Native half-bit EXL3 rates](docs/exl3-runtime-weights.md#native-mul1-half-bit-rates) · [Q4NX layout and CUDA dispatch](docs/exl3-native-decode.md#q4nx) · [Q4NX Ada launch table](docs/exl3-native-decode.md#q4nx-launch-table-on-ada) · [RDNA4 AUTO selection](docs/exl3-native-decode.md#auto-selection-on-rdna4) · [DeepSeek V4.1 Flash Q4NX](docs/deepseek-v41-module-inventory.md#selected-projection-q4nx-exl3)
 
@@ -465,6 +466,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | LLaVA-1.5 | `llava` |
 | LLaVA-NeXT | `llava_next` |
 | LightOnOCR 1 and 2 | `lighton_ocr` |
+| Qianfan-OCR | `qianfan_ocr` |
 | LLaVA-NeXT-Video | `llava_next_video` |
 | VideoLLaMA3 | `video_llama_3` |
 | Video-LLaVA | `video_llava` |
@@ -484,6 +486,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Mellum | `mellum` |
 | MiMo / MiMo V2 / MiMo V2 Flash | `mimo`, `mimo_v2`, `mimo_v2_flash` |
 | MiniCPM / MiniCPM3 / MiniCPM-O / MiniCPM-V | `minicpm`, `minicpm3`, `minicpmo`, `minicpmv`, `minicpmv4_6` |
+| [MiniCPM-V 4.7 1B](docs/supported-models.md#minicpm-v-47-1b) | `minicpmv4_7` |
 | [MiniCPM-OCR 1.0](docs/supported-models.md#minicpm-ocr-10) | `minicpm_ocr` |
 | MiniCPM5 MoE | `minicpm5_moe` |
 | MiniCPM-SALA | `minicpm_sala` |
@@ -492,6 +495,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
 | ModernBERT Decoder | `modernbert-decoder` |
+| [Molmo2 4B / 8B](docs/supported-models.md#molmo2) | `molmo2` |
 | Molmo3 vision-language decoder | `molmo3` |
 | Moshi temporal decoder | `moshi` |
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
@@ -501,6 +505,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [NVIDIA Canary 1B v2](docs/supported-models.md#nvidia-canary-1b-v2) | `canary` |
 | [SeamlessM4T v1 speech-to-text](docs/supported-models.md#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
 | [SeamlessM4T v2 speech-to-text](docs/supported-models.md#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
+| [SpeechT5 ASR](docs/supported-models.md#speecht5-asr) | `speecht5` |
 | [Wav2Vec2 and HuBERT CTC](docs/supported-models.md#wav2vec2-and-hubert-ctc) | `wav2vec2`, `hubert` |
 | [LASR CTC](docs/supported-models.md#lasr-ctc) | `lasr_ctc` |
 | [Wav2Vec2-BERT CTC](docs/supported-models.md#wav2vec2-bert-ctc) | `wav2vec2-bert` |
@@ -508,6 +513,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [Data2Vec Audio CTC](docs/supported-models.md#data2vec-audio-ctc) | `data2vec-audio` |
 | [UniSpeech CTC](docs/supported-models.md#unispeech-ctc) | `unispeech` |
 | [UniSpeech-SAT CTC](docs/supported-models.md#unispeech-sat-ctc) | `unispeech-sat` |
+| NVIDIA Nemotron ASR Streaming | `nemotron_asr_streaming` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
@@ -564,9 +570,12 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [PP-Chart2Table](docs/supported-models.md#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](docs/supported-models.md#pp-formulanet) | `pp_formulanet` |
 | [PP-OCRv5 mobile recognition](docs/supported-models.md#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
+| [PP-OCRv5 server recognition](docs/supported-models.md#pp-ocrv5-server-recognition) | `pp_ocrv5_server_rec` |
+| [PP-OCRv6 small and tiny recognition](docs/supported-models.md#pp-ocrv6-small-and-tiny-recognition) | `pp_ocrv6_small_rec`, `pp_ocrv6_tiny_rec` |
 | [TrOCR line OCR](docs/supported-models.md#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
+| [Voxtral Realtime](docs/supported-models.md#voxtral-realtime) | `voxtral_realtime` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
 | [Fun-ASR-Nano](docs/supported-models.md#fun-asr-nano) | `fun_asr_nano` |
@@ -666,7 +675,7 @@ covers backend selection, generation, and adapters. GPT-QModel requires Python
 Transformers is a test-only dependency (`requirements/test.txt`), not a runtime
 requirement. Model definitions use package-owned ports shipped with GPT-QModel;
 ports ignore checkpoint `auto_map`. Running unsupported checkpoint Python
-requires both `trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. See the
+requires both `remote=RemoteCodeConfig(model=True)` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. See the
 [model loading policy](docs/trust-remote-code-isolation.md) and the
 [model port inventory](docs/transformers5-model-ports.md).
 The [port generator](docs/transformers5-model-ports.md#vendored-transformers-families)
@@ -769,6 +778,7 @@ and [quantization recipes](https://github.com/ModelCloud/GPTQModel/blob/main/doc
 | Choose precision, format, and backend | [Quantization recipes](https://github.com/ModelCloud/GPTQModel/blob/main/docs/quantization-guide.md) · [Support matrix](https://github.com/ModelCloud/GPTQModel/blob/main/docs/support-matrix.md) |
 | Tune normalization after quantization | [Norm tuning internals](docs/norm-teacher-loading.md) |
 | Configure mixed precision and advanced options | [Configuration reference](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference) · [Protocols](https://github.com/ModelCloud/GPTQModel/blob/main/docs/quantization_protocol.md) |
+| Trace GPTQ grid fitting and reuse | [GPTQ quantizer grid cache](docs/gptq-quantizer-grid-cache.md) |
 | Quantize large or MoE models | [Multi-GPU and memory](https://github.com/ModelCloud/GPTQModel/blob/main/docs/multi_gpu_quantization.md) · [MoE and multimodal](https://github.com/ModelCloud/GPTQModel/wiki/Multimodal-and-MoE-Models) |
 | Select and tune execution backends | [Typed backend configuration](https://github.com/ModelCloud/GPTQModel/blob/main/docs/backend-selection.md), [kernel and thread reference](https://github.com/ModelCloud/GPTQModel/blob/main/docs/kernel-config.md) · [Machete asymmetric zero points](https://github.com/ModelCloud/GPTQModel/blob/main/docs/machete-asymmetric-zero-point.md) · [GPTQ Marlin asymmetric zero points](https://github.com/ModelCloud/GPTQModel/blob/main/docs/gptq-marlin-asymmetric-selection.md) · [GPTQ Triton decode and small-M dispatch](docs/triton-dispatch.md) · [Gated delta triangular solve](docs/gated-delta-triangular-solve.md) · [Quantization triangular solves](docs/triangular-solve.md) |
 | Resume a job | [Checkpoint and resume](https://github.com/ModelCloud/GPTQModel/blob/main/checkpoint.md) · [Resumable EXL3](https://github.com/ModelCloud/GPTQModel/blob/main/docs/exl3-durable-execution.md) |

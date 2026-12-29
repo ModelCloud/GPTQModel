@@ -19,10 +19,12 @@ from .configuration import PPOCRV5MobileRecConfig
 
 
 class ConvNorm(nn.Sequential):
-    def __init__(self, inputs, outputs, kernel, *, stride=1, groups=1, activation=None):
+    def __init__(self, inputs, outputs, kernel, *, stride=1, groups=1, activation=None, padding=None):
         spatial_kernel = (kernel, kernel) if isinstance(kernel, int) else tuple(kernel)
         super().__init__()
-        self.conv = nn.Conv2d(inputs, outputs, spatial_kernel, stride=stride, padding=tuple(k // 2 for k in spatial_kernel),
+        if padding is None:
+            padding = tuple(k // 2 for k in spatial_kernel)
+        self.conv = nn.Conv2d(inputs, outputs, spatial_kernel, stride=stride, padding=padding,
                               groups=groups, bias=False)
         self.norm = nn.BatchNorm2d(outputs)
         if activation is not None:
@@ -196,6 +198,7 @@ class PPOCRV5MobileRecOutput(BaseModelOutputWithNoAttention):
 
 class PPOCRV5MobileRecForTextRecognition(TypedModelBase):
     config_class = PPOCRV5MobileRecConfig
+    feature_extractor_class = PPLCNetV3Features
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _supports_sdpa = True
@@ -205,7 +208,7 @@ class PPOCRV5MobileRecForTextRecognition(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.feature_extractor = PPLCNetV3Features(config.backbone_config)
+        self.feature_extractor = self.feature_extractor_class(config.backbone_config)
         self.encoder = SVTRNeck(config)
         self.ctc_head = nn.Linear(config.hidden_size, config.vocab)
         self.post_init()

@@ -613,7 +613,7 @@ python scripts/benchmark_macaq_quantization.py \
 
 ```python
 import torch
-from gptqmodel import BACKEND, MacaqConfig, Quantize
+from gptqmodel import BACKEND, DtypeConfig, MacaqConfig, Quantize
 
 job = Quantize(
     MacaqConfig(
@@ -625,7 +625,7 @@ job = Quantize(
     model="meta-llama/Llama-3.2-1B-Instruct",
     data=calibration_texts,
     device="cuda:0",
-    dtype=torch.bfloat16,
+    dtypes=DtypeConfig(compute=torch.bfloat16),
 )
 quantized = job.Run().save("./llama-3.2-1b-macaq").load(backend=BACKEND.MACAQ_TRITON)
 ```

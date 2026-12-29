@@ -287,10 +287,10 @@ def test_safetensors_reload_owns_all_weights_and_ignores_remote(tmp_path, monkey
     ids = torch.tensor([[1, 7, 3, 6]])
     torch.testing.assert_close(model(ids).logits, loaded(ids).logits, rtol=0, atol=0)
     # Exercise the complete public dispatcher and real tokenizer consumer too.
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     save_tokenizer(tmp_path)
-    public = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    public = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert isinstance(public, DeciLMQModel) and public.trust_remote_code is False
     torch.testing.assert_close(model(ids).logits, public.model(ids).logits, rtol=0, atol=0)
     loaded.save(tmp_path / "again")

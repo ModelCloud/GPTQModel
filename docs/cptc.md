@@ -585,6 +585,18 @@ Prefill holds a decoded tile only for its matmul. Every path retains the
 four packed checkpoint tensors and optional bias between forwards. The
 projection-fusion inventory classifies CPTC as a separate format.
 
+The Torch fallback also bounds its activation scratch. YAQA creates one owned
+FP32 activation copy, folds the input-sign multiply and Hadamard butterfly into
+it, and releases the FP32 output buffer after the final cast. When the visible
+output is larger than a decoded weight tile, each output tile is written into
+one FP32 buffer instead of retaining every tile and a concatenated copy;
+smaller outputs keep the tiled list so the preallocated buffer cannot overlap
+the weight-tile peak. The CPU Hadamard uses a ping-pong buffer rather than
+three full-size intermediates. On a 2048 x 2048 CPU YAQA layer the live peak
+falls from 90.1 MiB to 66.1 MiB, and on an RTX 4090 4096 x 4096 BF16 prefill
+the M=2048 peak falls from 160.0 MiB to 96.1 MiB with bit-identical output.
+See [kernel scratch lifecycle](kernel-scratch-lifecycle.md#cptc-and-fitq-inference-scratch).
+
 ### Apple Silicon MLX/Metal
 
 `MlxCPTCLinear` transfers the four packed checkpoint tensors unchanged and

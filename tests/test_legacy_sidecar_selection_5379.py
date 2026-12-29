@@ -15,7 +15,7 @@ import json
 
 import pytest
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, HubConfig
 from gptqmodel.models import auto as auto_module
 from gptqmodel.models.auto import _has_legacy_quant_sidecar
 
@@ -68,7 +68,7 @@ def test_nested_checkpoint_with_legacy_sidecar_dispatches_to_the_quantized_loade
     _write_checkpoint(tmp_path / "gptq", sidecar=True)
     calls = _capture_dispatch(monkeypatch)
 
-    GPTQModel.load(str(tmp_path), subfolder="gptq", device="cpu")
+    GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="gptq"), device="cpu")
 
     assert calls["quantized"], "a nested sidecar-only checkpoint must use the quantized loader"
     assert calls["dense"] == []
@@ -84,7 +84,7 @@ def test_sidecar_at_the_repository_root_does_not_select_a_nested_dense_checkpoin
     _write_checkpoint(tmp_path / "dense", sidecar=False)
     calls = _capture_dispatch(monkeypatch)
 
-    GPTQModel.load(str(tmp_path), subfolder="dense", device="cpu")
+    GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="dense"), device="cpu")
 
     assert calls["quantized"] == [], "the root sidecar must not select a nested checkpoint"
     assert calls["dense"], "the nested checkpoint is dense and must use the dense loader"

@@ -1098,8 +1098,76 @@ Measured on an RTX 4090 (`torch.cuda.max_memory_allocated` delta):
 | CPTC CPU, 192 rows x 128 values, 1 bit, depth 16 | 816.1 MiB | 255.1 MiB |
 | FITQ CUDA, 512 rings x 256 values, t4 keep=1024 | 128.2 MiB | 64.2 MiB |
 
-Inference kernels are unchanged.
+Encoder kernels are unchanged by that change.
 [Tests](../tests/kernels/test_cptc_fitq_scratch.py)
+
+## CPTC and FITQ inference scratch
+
+The portable FITQ decoder materialized every tile's int64 bit windows, gather
+and weighted product at once, and both FITQ and YAQA CPTC allocated full-size
+FP32 activation, sign-product, butterfly and output-rotation copies. Those
+transients grew with the whole layer or prefill batch even though the packed
+weights are the only persistent representation.
+
+The bit-window decoder now narrows the stream bits and gathered windows to
+int32, folds the weighted sums in place, and decodes rings in chunks under a
+256 MiB scratch budget. FITQ rotation consumes one owned FP32 activation copy
+and runs its butterfly in place; tile outputs are written into one visible
+output buffer when the output is larger than a decoded weight tile. CPTC YAQA
+uses the same in-place activation/sign path, stages the FP32 output only when
+the visible output exceeds one weight tile, and its CPU Hadamard uses a
+ping-pong buffer instead of the three full-size intermediates of the portable
+matrix multiply. Non-YAQA CPTC keeps its original tiled list because its tile
+dtype already equals the visible output.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["x.float() * signs"] --> O2["Hadamard allocates another FP32 tensor"]
+        O2 --> O3["decode_rings: full int64 bits + gather + product"]
+        O3 --> O4["retain every tile and torch.cat a full copy"]
+        O4 --> O5["output rotation allocates again"]
+    end
+    subgraph NEW["After"]
+        N1["owned FP32 activation: copy, then mul_(signs) in place"] --> N2["Hadamard butterfly mutates owned tensor"]
+        N2 --> N3{"decode rings in 256 MiB chunks?"}
+        N3 -- yes --> N4["int32 bit windows and in-place weighted sums"]
+        N3 -- no --> N4
+        N4 --> N5{"output larger than one weight tile?"}
+        N5 -- yes --> N6["write each tile into one visible output buffer"]
+        N5 -- no --> N7["retain tiles only for small outputs"]
+        N6 --> N8["in-place unrotate, bias and one final cast"]
+        N7 --> N8
+    end
+```
+
+Measured on an RTX 4090 with BF16 activations and synthetic packed buffers
+(`torch.cuda.max_memory_allocated` delta above the pre-call baseline; median of
+10 latency samples). The host CPU was shared with other jobs; both arms used
+the same idle GPU and script.
+
+| Path (4096 x 4096, M tokens) | Peak MiB before | Peak MiB after | Median ms before | Median ms after |
+| --- | ---: | ---: | ---: | ---: |
+| FITQ Torch, M=64 | 620.8 | 209.0 | 8.79 | 4.88 |
+| FITQ Torch, M=512 | 633.0 | 223.0 | 9.31 | 5.37 |
+| FITQ Torch, M=2048 | 675.0 | 271.0 | 11.82 | 7.14 |
+| FITQ native CUDA, M=512 | 60.4 | 60.4 | 0.186 | 0.187 |
+| CPTC fallback, M=512 | 37.1 | 37.1 | 0.738 | 0.727 |
+| CPTC YAQA, M=512 | 40.1 | 40.1 | 0.800 | 0.797 |
+| CPTC YAQA, M=2048 | 160.0 | 96.1 | 2.119 | 2.106 |
+
+Portable CPU peaks (live storage bytes from a `TorchDispatchMode` probe):
+
+| Path | Before | After |
+| --- | ---: | ---: |
+| FITQ Torch, 1024 x 1024, M=64 | 155.4 MiB | 52.4 MiB |
+| FITQ tiled, 1024 x 512, M=2048 | 28.2 MiB | 13.8 MiB |
+| CPTC YAQA, 2048 x 2048, M=2048 | 90.1 MiB | 66.1 MiB |
+
+Outputs are bitwise identical to the baseline on the tested FITQ Torch and
+CPTC paths; the native FITQ and non-YAQA CPTC paths are untouched. Reproduce
+the GPU table with `PYTHONPATH=. python scripts/benchmark_cptc_fitq_forward_memory.py`.
+[Tests](../tests/kernels/test_cptc_fitq_forward_scratch.py)
 
 ## FP8 W8A8 activation quantization scratch
 
@@ -1490,6 +1558,68 @@ bitwise identical to the pre-change out-of-place formula across FP16/BF16
 activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
 [Tests](../tests/kernels/test_tritonv2_dense_peak_memory.py) and
 [AWQ tests](../tests/kernels/test_awq_triton_bias_inplace_memory.py).
+
+## Portable AWQ GEMV and GEMV_FAST decode scratch
+
+The portable readers decode packed weights on every call. The old GEMV reader
+materialized a full dense FP32 `[out, in]` weight (and full INT32 code and
+zero planes) before its matmul; the old GEMV_FAST helper materialized full
+INT32 nibble, code, and scatter-index planes before writing the FP32 weight.
+The packed buffers remain the only resident state.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-weight decode"]
+        Q0["packed qweight / qzeros"] --> C0["full INT32 codes and zeros"]
+        C0 --> W0["full FP32 weight"]
+        W0 --> M0["torch.matmul FP32 product"]
+        M0 --> B0["out-of-place bias add"]
+        B0 --> R0["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded decode and in-place epilogue"]
+        Q1["packed qweight / qzeros"] --> T1["row tile: codes, zeros, scale"]
+        T1 --> W1["FP32 tile weight"]
+        W1 --> M1["torch.matmul FP32 tile product"]
+        M1 --> B1{"FP64 bias?"}
+        B1 -- "no" --> I1["product.add_(bias)"]
+        B1 -- "yes" --> P1["out-of-place FP64 promotion"]
+        I1 --> R1["copy_ into activation-dtype output"]
+        P1 --> R1
+        R1 --> L1{"more rows?"}
+        L1 -- "yes" --> T1
+    end
+```
+
+The portable `AwqGEMVTorchLinear` reader tiles output rows to
+`_AWQ_GEMV_TILE_BYTES` (4 MiB per plane); `_dequantize_weight_rows` decodes
+only those rows and `forward` accumulates each FP32 product tile into the
+activation-dtype output. The compatibility `_dequantize_weight()` helper still
+returns a full dense tensor when called directly, but `forward` no longer calls
+it. `AwqGEMVFastTorchLinear` still materializes a full FP32 weight per call, but
+`_dequantize_awq_gemv_fast` now decodes one four-row lane at a time into that
+weight instead of building full nibble, code, and scatter planes; uneven group
+tails apply their gathered affine tables in bounded chunks
+(`_AWQ_AFFINE_TILE_BYTES`, 8 MiB). Both paths add biases in place except when
+an FP64 bias must widen the FP32 product.
+
+Measured on an idle RTX 4090 (`torch 2.15.0+cu132`, Triton 3.9.0) with
+`torch.cuda.max_memory_allocated` deltas on GPU and a CPU tensor-storage
+profile, excluding persistent packed weights:
+
+| Case | Before | After | Median latency before | Median latency after |
+| --- | ---: | ---: | ---: | ---: |
+| GEMV_FAST dequant 4096x4096 | 402.14 MiB | 144.00 MiB | 1.795 ms | 0.801 ms |
+| GEMV_FAST forward 4096x4096, M=1 | 402.14 MiB | 144.00 MiB | 1.811 ms | 0.785 ms |
+| Portable GEMV CPU forward 4096x4096, M=4 | 352.03 MiB | 18.13 MiB | 241.817 ms | 186.577 ms |
+
+The decoded weights and forward outputs are bitwise equal to the pre-change
+formulas and independent packed-layout oracles; see
+[tests](../tests/kernels/test_awq_gemv_memory_scratch.py) and the
+[measurement script](../scripts/bench_awq_gemv_memory.py).
 
 ## BitBLAS repack and forward staging
 
@@ -2247,6 +2377,72 @@ The negative-view and plain-view GPU peaks differ by the 2 MiB activation
 plane before the change and are equal afterwards; the negated output matches
 `-positive_view` bitwise.
 
+## Machete and Swordfish forward scratch
+
+`MacheteLinear`, `AwqMacheteLinear`, `SwordfishLinear`, and
+`AwqSwordfishLinear` are SM90/SM100 kernels. Their Python wrappers used to
+keep three full-tensor temporaries that are only needed for one call:
+
+- a pre-`contiguous()` copy of the activation while a `desc_act` permutation
+  was materialized, so a strided input briefly held two activation copies;
+- a second full FP32 output tensor for the bias add in the Machete FP32 image;
+- for a biased Swordfish layer, the reconstructed weight stayed alive through
+  the bias add and output cast, and the bias add created a second full FP32
+  output.
+
+The forward now packs the permuted activation in one copy, folds the bias into
+the native call-owned FP32 image, and releases the Swordfish weight before the
+in-place bias add and output cast. An already ordered `g_idx` stores an empty
+`input_perm`, so it does not gather the activation at all. The arithmetic and
+rounding order are unchanged: the Machete epilogue still adds the bias to the
+complete FP32 image once, and Swordfish still computes the wide reduction and
+rounds once to the activation dtype.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old forward scratch"]
+        X1["x: strided view"] --> C1["contiguous copy: M x K"]
+        C1 --> P1["permuted copy: M x K"]
+        P1 --> MM1["native GEMM"]
+        MM1 --> F1["FP32 image: M x N"]
+        F1 --> B1["bias sum: M x N"]
+        B1 --> O1["output: M x N activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New forward scratch"]
+        X2["x: strided view"] --> P2["permuted contiguous copy: M x K"]
+        P2 --> MM2["native GEMM"]
+        MM2 --> F2["FP32 image: M x N"]
+        F2 --> B2["add bias in place"]
+        B2 --> O2["output: M x N activation dtype"]
+        W2["Swordfish reconstructed weight"] --> MM2
+        MM2 -->|"released before bias add"| B2
+    end
+```
+
+Measured on an RTX 4090 (torch 2.15.0+cu132) with
+`scripts/bench_cutlass_fwd_scratch.py --iters 20 --warmup 2`. The native
+kernels are SM90/SM100-only, so the harness mocks their entry points with
+stand-ins that allocate the same output, weight, and activation tensors; the
+measurement is of the Python wrapper's transient scratch, not native kernel
+scratch.
+
+| Scenario (FP16, K=4096, N=4096) | Before peak | After peak | Before median | After median |
+| --- | --- | --- | --- | --- |
+| Machete bias prefill M=4096 | 160.0 MiB | 96.0 MiB | 0.3328 ms | 0.2450 ms |
+| Swordfish bias prefill M=4096 | 160.0 MiB | 104.12 MiB | 0.9288 ms | 0.8849 ms |
+| Machete permuted activation M=2048 | 32.03 MiB | 16.25 MiB | 0.2057 ms | 0.1997 ms |
+| Swordfish permuted activation M=2048 | 32.03 MiB | 16.25 MiB | 0.0952 ms | 0.0911 ms |
+| Machete bias decode M=1 | 0.04 MiB | 0.02 MiB | 0.0881 ms | 0.0891 ms |
+
+The regression is [tests/kernels/test_cutlass_fwd_scratch.py](../tests/kernels/test_cutlass_fwd_scratch.py).
+It pins the in-place FP32 epilogue on CPU, bitwise equality with
+`linear_wide_bias`, and the peak-memory ceilings on CUDA. The native SM90 and
+SM100 kernels were not executed on the available Ada/Blackwell-consumer GPUs.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -2317,6 +2513,7 @@ plane before the change and are equal afterwards; the negated output matches
   overwritten by the final Gram; no separate merge buffer is retained.
 - The Jacobi SVD global workspace is bounded to one resident wave, reused by
   the persistent kernel, and released with the call.
+- Machete and Swordfish forwards keep no extra output-sized FP32 tensor, activation copy, or reconstructed weight past its consumer. The native FP32 image is folded in place, the permuted activation is materialized once, and the Swordfish reconstructed weight is released before the bias add and output cast.
 - TT int4 packing and reference staging are bounded to chunks of uint8 codes or
   words, never a whole-layer int64 plane or lane stack.  The Triton block-float
   projection negates a negative-view activation in the kernel instead of

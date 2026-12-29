@@ -36,7 +36,7 @@ def require_remote_code_permission(trust_remote_code: bool) -> bool:
         raise RemoteCodeSecurityError(
             "Checkpoint Python execution is disabled. Use a native Transformers 5 "
             "implementation or a GPT-QModel local model port. For unsupported code, "
-            f"both trust_remote_code=True and {BYPASS_ENV}=1 are required."
+            f"both remote=RemoteCodeConfig(model=True) and {BYPASS_ENV}=1 are required."
         )
     return bool(trust_remote_code)
 

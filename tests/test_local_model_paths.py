@@ -9,6 +9,7 @@ from huggingface_hub.errors import IncompleteSnapshotError
 from safetensors.torch import save_file
 from transformers import AutoModelForCausalLM, GenerationConfig, LlamaConfig, LlamaForCausalLM
 
+from gptqmodel import HubConfig, RemoteCodeConfig
 from gptqmodel.models import GPTQModel, auto, loader
 from gptqmodel.quantization import AutoModuleDecoderConfig, EXL3Config, QuantizeConfig
 from gptqmodel.utils import BACKEND, PROFILE
@@ -508,8 +509,7 @@ def test_quantized_load_preserves_explicit_load_options(monkeypatch):
         placement="cpu",
         dtype=torch.float32,
         fuse=True,
-        revision="abc123",
-        tokenizer_trust_remote_code=True,
+        hub=HubConfig(revision="abc123"), remote=RemoteCodeConfig(tokenizer=True),
     )
 
     assert result is sentinel
@@ -690,6 +690,8 @@ def test_model_loader_requires_lazy_turtle_for_offload_to_disk(monkeypatch):
         return model
 
     class FakeInnerLoader:
+        checkpoint_index_from_shard_headers = False
+
         @staticmethod
         def load(_path, config=None, **_kwargs):
             raise AssertionError("legacy eager turtle load should not run")
@@ -791,6 +793,8 @@ def test_model_loader_uses_lazy_turtle_for_local_safetensors(monkeypatch, tmp_pa
         return model
 
     class FakeInnerLoader:
+        checkpoint_index_from_shard_headers = False
+
         @staticmethod
         def load(_path, config=None, **_kwargs):
             load_calls.append(config)

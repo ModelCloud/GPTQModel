@@ -1191,7 +1191,7 @@ def _write_tokenizer_assets(path):
 
 
 def test_public_gptqmodel_load_owned_components(tmp_path):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     source = tmp_path / "public_load"
     payload = json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))
@@ -1207,7 +1207,7 @@ def test_public_gptqmodel_load_owned_components(tmp_path):
     processor.save(source)
 
     loaded = GPTQModel.load(
-        str(source), device="cpu", dtype=torch.float32, trust_remote_code=False
+        str(source), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False)
     )
     assert type(loaded.model) is InternS2MobiusForConditionalGeneration
     assert type(loaded.processor) is InternS2MobiusProcessor
