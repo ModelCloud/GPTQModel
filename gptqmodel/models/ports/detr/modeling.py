@@ -66,7 +66,7 @@ class DetrLayer(nn.Module):
     def __init__(self, config, decoder):
         super().__init__()
         width = config.hidden_size
-        heads = config.decoder_attention_heads if decoder else config.num_attention_heads
+        heads = config.decoder_attention_heads if decoder else config.attention_heads
         self.self_attn = DetrAttention(config, width, heads, config.attention_dropout)
         self.input_layernorm = nn.LayerNorm(width)
         if decoder:
@@ -90,7 +90,7 @@ class DetrLayer(nn.Module):
 class DetrStack(nn.Module):
     def __init__(self, config, decoder=False):
         super().__init__()
-        count = config.decoder_layers if decoder else config.num_hidden_layers
+        count = config.decoder_layers if decoder else config.layers_hidden
         self.layers = nn.ModuleList(DetrLayer(config, decoder) for _ in range(count))
         self.layernorm = nn.LayerNorm(config.hidden_size) if decoder else nn.Identity()
 

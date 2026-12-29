@@ -109,3 +109,32 @@ def test_encoder_quantization_and_reload(tmp_path, method):
         before, after = model(**inputs), loaded(**inputs)
         torch.testing.assert_close(before.logits, after.logits, atol=0, rtol=0)
         torch.testing.assert_close(before.pred_boxes, after.pred_boxes, atol=0, rtol=0)
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("attention", ["eager", "sdpa"])
+def test_masked_features_cannot_affect_valid_encoder_tokens_or_object_queries(attention):
+    from gptqmodel.models.ports.detr.modeling import DetrStack, spatial_positions
+
+    config = DetrConfig(hidden_size=32, num_hidden_layers=2, decoder_layers=1, attn_implementation=attention)
+    encoder = DetrStack(config).eval()
+    decoder = DetrStack(config, decoder=True).eval()
+    features = torch.randn(1, 6, 32)
+    valid = torch.tensor([[[True, True, False], [True, True, False]]])
+    positions = spatial_positions(valid, 32)
+    mask = torch.zeros(1, 1, 1, 6).masked_fill(~valid.flatten(1)[:, None, None], -torch.inf)
+    query = torch.randn(1, 3, 32)
+
+    def detect(values):
+        memory = encoder(values, position_embeddings=positions, attention_mask=mask)
+        result = decoder(
+            torch.zeros_like(query), position_embeddings=query, attention_mask=mask, memory=memory, spatial=positions
+        )
+        return memory, result
+
+    memory, result = detect(features)
+    features[:, 2::3] *= -50
+    shifted, after = detect(features)
+    assert not torch.equal(memory[:, 2::3], shifted[:, 2::3])
+    torch.testing.assert_close(memory[valid.flatten(1)], shifted[valid.flatten(1)], atol=0, rtol=0)
+    torch.testing.assert_close(result, after, atol=0, rtol=0)

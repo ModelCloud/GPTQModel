@@ -30,11 +30,11 @@ class DetrConfig(ModelingConfig):
         if self.backbone != "resnet50" or self.dilation or self.position_embedding_type != "sine":
             raise ValueError("DETR requires a non-dilated ResNet-50 and sine positions")
         if min(
-            self.num_hidden_layers,
+            self.layers_hidden,
             self.decoder_layers,
             self.num_queries,
-            self.num_attention_heads,
+            self.attention_heads,
             self.decoder_attention_heads,
             self.hidden_size,
-        ) < 1 or any(self.hidden_size % n for n in (4, self.num_attention_heads, self.decoder_attention_heads)):
+        ) < 1 or any(self.hidden_size % n for n in (4, self.attention_heads, self.decoder_attention_heads)):
             raise ValueError("Invalid DETR dimensions")
