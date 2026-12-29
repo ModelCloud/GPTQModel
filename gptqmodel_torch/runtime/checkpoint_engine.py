@@ -786,7 +786,9 @@ def _checkpoint_load_entries(
         else:
             yield entry
 
-    del keys
+    if not ordered_entries:
+        return
+    del keys, entry, tensor
     # The collection order determines both the stacked row and its shard.
     if exceptions:
         cache = _ComponentCache()
@@ -801,7 +803,10 @@ def _checkpoint_load_entries(
         ordered_entries.sort(key=sort_key)
         exceptions.clear()
         cache.clear()
-    yield from ordered_entries
+    # Reverse after the stable sort so popping preserves ties and releases each input.
+    ordered_entries.reverse()
+    while ordered_entries:
+        yield ordered_entries.pop()
 
 
 def _drain_checkpoint_entries(entries):

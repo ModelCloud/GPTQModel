@@ -513,22 +513,22 @@ flowchart LR
     D --> E[Load tensors]
 ```
 
-Ordered converters keep the initial order when names stay unchanged or
-when every input adds, removes, or replaces the same complete path prefix.
-For example, replacing `model.` with `decoder.core.` preserves the order
-of expert rows if the remaining paths match exactly. Otherwise the loader
-sorts in place before assigning rows and shards. Equal names retain their
-input order. The loader stores the prefix change once and
-keeps only names that diverge from it. If sorting is needed, it reconstructs
-the other names without running the renaming rules again.
+Ordered converters preserve source order when names are unchanged or when
+every input replaces, adds or removes the same complete prefix. For example,
+replacing `model.` with `decoder.core.` preserves expert row order if the suffixes
+match. The loader records the prefix change and any exceptions, reconstructing
+names for a stable sort only when needed.
+
+Once row order is fixed, the loader removes each entry as it hands it to the
+consumer. Equal names retain their input order. The checkpoint or a pending
+conversion may still hold the tensor.
 
 ```mermaid
 flowchart LR
-    A[Prefix replaced] -->|Before| B[Retain every renamed path]
-    A -->|Now| F[Keep prefix change and exceptions]
-    F --> C{Uniform replacement and unchanged suffixes?}
-    C -->|No| D[Sort in place]
-    C -->|Yes| E[Keep initial order]
+    A[Ordered inputs] -->|Before| B[Keep all entries until iteration ends]
+    A -->|Now| C[Reverse the ordered list once]
+    C --> D[Pop next entry in source or sorted order]
+    D -->|More entries| D
 ```
 
 #### Reusing dtype rules
