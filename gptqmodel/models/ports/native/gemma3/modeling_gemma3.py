@@ -97,7 +97,7 @@ class Gemma3DecoderLayer(GradientCheckpointingLayer):
         self.self_attn = Gemma3Attention(config, layer_idx)
         self.mlp = Gemma3MLP(config)
         self.input_layernorm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_feedforward_layernorm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Gemma3RMSNorm(config.hidden_size, config.rms_norm_eps)
 

@@ -101,7 +101,7 @@ class _Dots3VisionBlock(_VisionBlock):
     def __init__(self, config, experts):
         nn.Module.__init__(self)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
-        self.input_layernorm, self.post_attention_layernorm = _RMSNorm(width, eps), _RMSNorm(width, eps)
+        self.input_layernorm, self.post_attn_layernorm = _RMSNorm(width, eps), _RMSNorm(width, eps)
         self.self_attn = _Dots3VisionAttention(
             width, config["attention_heads"], qk_norm_eps=eps, bias=config["attention_bias"]
         )
@@ -198,7 +198,7 @@ class _Dots3AudioLayer(_Layer):
         width = config["hidden_size"]
         self.input_layernorm = _RMSNorm(width, 1e-6)
         self.self_attn = _Dots3AudioAttention(config)
-        self.post_attention_layernorm = _RMSNorm(width, 1e-6)
+        self.post_attn_layernorm = _RMSNorm(width, 1e-6)
         self.mlp = FusedSwiGLU(width, config["intermediate_size"], bias=True, linear=nn.Linear)
 
 

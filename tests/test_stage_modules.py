@@ -2952,7 +2952,7 @@ class _ToyLlamaDecoderLayer(torch.nn.Module):
         super().__init__()
         self.input_layernorm = torch.nn.Identity()
         self.self_attn = _ToySelfAttention()
-        self.post_attention_layernorm = torch.nn.Identity()
+        self.post_attn_layernorm = torch.nn.Identity()
         self.mlp = _ToyMLP()
         self.forward_inputs = []
 
@@ -2960,7 +2960,7 @@ class _ToyLlamaDecoderLayer(torch.nn.Module):
         self.forward_inputs.append(hidden_states.detach().clone())
         hidden_states = self.input_layernorm(hidden_states)
         hidden_states = self.self_attn(hidden_states)
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         return hidden_states
 

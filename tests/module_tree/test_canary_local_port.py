@@ -139,7 +139,7 @@ def build_checkpoint(path, *, hop=160, marker="a", french_id=9):
     weights = dict(model.state_dict())
     for native, published in (
         ("model.encoder.layers.0.self_attn.q.weight", "model.encoder.layers.0.self_attn.q_proj.weight"),
-        ("model.decoder.layers.0.cross_attn_layer_norm.weight", "model.decoder.layers.0.post_attention_layernorm.weight"),
+        ("model.decoder.layers.0.cross_attn_layer_norm.weight", "model.decoder.layers.0.post_attn_layernorm.weight"),
         ("model.decoder.layers.0.mlp.up.weight", "model.decoder.layers.0.mlp.fc1.weight"),
         ("lm_head.bias", "proj_out.bias"),
     ):

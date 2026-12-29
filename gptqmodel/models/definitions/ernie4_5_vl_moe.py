@@ -68,7 +68,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
                 # Dense layers route through `mlp.gate`; sparse layers use
@@ -404,7 +404,7 @@ class Ernie4_5_VLMoeQModel(BaseQModel):
             if name.rsplit(".", 1)[-1] in ("gate", "up")
         ]
         for node in nodes:
-            if node.get("prev_op") is module.post_attention_layernorm:
+            if node.get("prev_op") is module.post_attn_layernorm:
                 targets = list(node["layers"])
                 node["layers"] = targets + [child for child in readers if all(child is not t for t in targets)]
                 consumers = list(node.get("_scale_consumers") or [])

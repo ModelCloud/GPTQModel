@@ -32,7 +32,7 @@ class PI05ActionBlock(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         self.input_layernorm = PI05AdaptiveNorm(config)
-        self.post_attention_layernorm = PI05AdaptiveNorm(config)
+        self.post_attn_layernorm = PI05AdaptiveNorm(config)
         self.self_attn = GemmaAttention(config, index)
         self.mlp = GemmaMLP(config)
 
@@ -40,7 +40,7 @@ class PI05ActionBlock(GradientCheckpointingLayer):
         query, gate = self.input_layernorm(hidden, condition)
         attended, _ = self.self_attn(query, position_embeddings=positions, attention_mask=mask, cache=cache)
         hidden = hidden + gate * attended
-        mlp_input, gate = self.post_attention_layernorm(hidden, condition)
+        mlp_input, gate = self.post_attn_layernorm(hidden, condition)
         return hidden + gate * self.mlp(mlp_input)
 
 

@@ -51,7 +51,7 @@ class _CrossLayer(nn.Module):
         self.cross_attn_attn_gate = nn.Parameter(torch.zeros(1))
         self.cross_attn_mlp_gate = nn.Parameter(torch.zeros(1))
         self.input_layernorm = _RMSNorm(width, eps)
-        self.post_attention_layernorm = _RMSNorm(width, eps)
+        self.post_attn_layernorm = _RMSNorm(width, eps)
         self.mlp = _DenseMLP(width, config["intermediate_size"], bias=False, linear=nn.Linear)
 
     def forward(self, x, states, cache, mask, row_mask):

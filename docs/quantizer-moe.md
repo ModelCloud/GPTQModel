@@ -332,7 +332,7 @@ flowchart TD
 
 A pruned module never enters a fold, so its dense weight is bit-identical to the
 source. The shared gate/up group of a layer's routed experts (prev_op
-`post_attention_layernorm`, `module2inspect=mlp`) contains every expert, so one
+`post_attn_layernorm`, `module2inspect=mlp`) contains every expert, so one
 pruned expert removes the AWQ scale search for all routed gate/up projections
 of that layer; they are still clip-searched and quantized. This matches the
 configured-fallback path, where `_should_fallback_group` sends the same group to

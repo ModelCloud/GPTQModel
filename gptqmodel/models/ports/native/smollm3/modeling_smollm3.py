@@ -75,7 +75,7 @@ class SmolLM3DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         self.self_attn = SmolLM3Attention(config, layer_idx)
         self.mlp = SmolLM3MLP(config)
         self.input_layernorm = SmolLM3RMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = SmolLM3RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = SmolLM3RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
 class SmolLM3ModelBase(NativeModelBase):

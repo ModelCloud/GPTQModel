@@ -41,7 +41,7 @@ class Ernie5_5QModel(BaseQModel):
         "#",
         {
             "input_layernorm:!": (),
-            "post_attention_layernorm:!": (),
+            "post_attn_layernorm:!": (),
             "attn_hc:!": (),
             "ffn_hc:!": (),
             "self_attn:!": {

@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 _THINKER_LAYER_MODULES = {
     "input_layernorm": ("input_layernorm:!",),
     "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
-    "post_attention_layernorm": ("post_attention_layernorm:!",),
+    "post_attn_layernorm": ("post_attn_layernorm:!",),
     "mlp:moe": {
         "router": ("router:!",),  # router gate is tiny and accuracy-sensitive
         "experts": {

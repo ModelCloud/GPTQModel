@@ -19,7 +19,7 @@ _BLOCK_OWNERS = {
     "attention.v_proj": "self_attn.v",
     "attention.o_proj": "self_attn.out",
     "norm1": "input_layernorm",
-    "norm2": "post_attention_layernorm",
+    "norm2": "post_attn_layernorm",
     "layer_scale1": "attention_scale",
     "layer_scale2": "mlp_scale",
     "mlp.fc1": "mlp.up",

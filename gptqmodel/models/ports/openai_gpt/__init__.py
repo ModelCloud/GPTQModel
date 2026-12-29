@@ -29,12 +29,12 @@ class OpenAIGPTBlock(GradientCheckpointingLayer):
         if config.afn == "gelu":
             self.mlp.act = ACT2FN["gelu_new"]
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         delta, _ = self.self_attn(hidden_states, attention_mask=attention_mask, cache=cache, **kwargs)
         x = self.input_layernorm(hidden_states + delta)
-        return self.post_attention_layernorm(x + self.mlp(x))
+        return self.post_attn_layernorm(x + self.mlp(x))
 
 
 class OpenAIGPTModel(AbsoluteDecoder, GPT2ModelBase):

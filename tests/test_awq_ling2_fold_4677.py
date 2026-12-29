@@ -57,11 +57,11 @@ class _RemoteLayer(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(WIDTH)
         self.attention = _RemoteAttention(with_mla=with_mla)
-        self.post_attention_layernorm = nn.LayerNorm(WIDTH)
+        self.post_attn_layernorm = nn.LayerNorm(WIDTH)
 
     def forward(self, hidden_states):
         attn = self.attention(self.input_layernorm(hidden_states))
-        return self.post_attention_layernorm(hidden_states + attn)
+        return self.post_attn_layernorm(hidden_states + attn)
 
 
 class _RemoteModel(nn.Module):
@@ -87,7 +87,7 @@ class _LingDefinition(BailingMoeQModel):
             ["attention.query_key_value", "attention.q_a_proj", "attention.kv_a_proj_with_mqa", "attention.g_proj"],
             ["attention.q_b_proj", "attention.kv_b_proj"],
             ["attention.dense"],
-            ["post_attention_layernorm:!"],
+            ["post_attn_layernorm:!"],
         ]
 
 

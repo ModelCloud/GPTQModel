@@ -60,6 +60,7 @@ def tiny_model(**kwargs):
 
 
 def runtime_to_released(name):
+    name = name.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
     if name.startswith("model.token_embedding."):
         return name.replace("model.token_embedding.", "model.embed_tokens.", 1)
     if name.startswith("model.final_layernorm."):
@@ -264,7 +265,7 @@ def test_initialization_embedding_replacement_and_nodes():
     assert model.model.token_embedding.node_path == ".text.token_embedding"
     assert model.model.layers[0].node_path == ".text.layer.0"
     assert model.model.layers[0].self_attn.node_name == "self_attn"
-    assert model.model.layers[0].self_attn.node_path == ".text.layer.0.attention"
+    assert model.model.layers[0].self_attn.node_path == ".text.layer.0.self_attn"
     assert model.model.layers[0].mlp.gate.node_path == ".text.layer.0.mlp.gate"
     assert model.model.final_layernorm.node_path == ".text.final_layernorm"
     assert model.lm_head.node_path == ".text.lm_head"
@@ -763,7 +764,7 @@ def test_awq_plain_quantization_without_folds(tmp_path):
         name: tensor.clone()
         for name, tensor in wrapper.model.state_dict().items()
         if not (name.startswith("model.layers.") and name.endswith(".weight"))
-        or name.endswith(("input_layernorm.weight", "post_attention_layernorm.weight",
+        or name.endswith(("input_layernorm.weight", "post_attn_layernorm.weight",
                           "self_attn.q_norm.weight", "self_attn.k_norm.weight"))
     }
     calibration = [

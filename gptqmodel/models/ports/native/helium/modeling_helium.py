@@ -70,7 +70,7 @@ class HeliumDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = HeliumAttention(config, layer_idx)
         self.mlp = HeliumMLP(config)
         self.input_layernorm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     forward = GemmaDecoderLayer.forward
 

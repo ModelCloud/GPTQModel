@@ -105,7 +105,7 @@ class Phi3DecoderLayer(GradientCheckpointingLayer):
         self.self_attn = Phi3Attention(config, layer_idx)
         self.mlp = Phi3MLP(config)
         self.input_layernorm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.resid_attn_dropout = nn.Dropout(config.resid_pdrop)
         self.resid_mlp_dropout = nn.Dropout(config.resid_pdrop)
 
@@ -124,7 +124,7 @@ class Phi3DecoderLayer(GradientCheckpointingLayer):
             self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache=cache, **kwargs
         )
         hidden_states = hidden_states + self.resid_attn_dropout(attended)
-        return hidden_states + self.resid_mlp_dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
+        return hidden_states + self.resid_mlp_dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
 
 
 class Phi3ModelBase(NativeModelBase):

@@ -72,7 +72,7 @@ class _NASLayer(nn.Module):
             )
         self.use_mlp = not ffn["no_op"]
         if self.use_mlp:
-            self.post_attention_layernorm = _RMSNorm(width, eps)
+            self.post_attn_layernorm = _RMSNorm(width, eps)
             if ffn["replace_with_linear"]:
                 self.mlp = _replacement(config, group, "linear_mlp")
             else:
@@ -83,7 +83,7 @@ class _NASLayer(nn.Module):
             n = self.input_layernorm(x)
             x = x + (self.self_attn(n) if self.linear_attn else self.self_attn(n, rotations, mask, cache))
         if self.use_mlp:
-            x = x + self.mlp(self.post_attention_layernorm(x))
+            x = x + self.mlp(self.post_attn_layernorm(x))
         return x
 
 

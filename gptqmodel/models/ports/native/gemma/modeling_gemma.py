@@ -81,7 +81,7 @@ class GemmaDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = GemmaAttention(config, layer_idx)
         self.mlp = GemmaMLP(config)
         self.input_layernorm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     @lpcd_residual_paths(sequential_residual_paths)
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
@@ -89,7 +89,7 @@ class GemmaDecoderLayer(GradientCheckpointingLayer):
         attended, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
                                      attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
         residual = hidden_states + attended
-        return residual + self.mlp(self.post_attention_layernorm(residual))
+        return residual + self.mlp(self.post_attn_layernorm(residual))
 
 
 class GemmaModelBase(NativeModelBase):

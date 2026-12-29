@@ -178,14 +178,14 @@ class Llama4TextDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = Llama4TextAttention(config, layer_idx)
         self.mlp = Llama4TextMoe(config) if self.is_moe_layer else Llama4TextMLP(config)
         self.input_layernorm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         attn, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings, attention_mask,
                                  cache=cache, use_cache=use_cache, **kwargs)
         hidden = hidden_states + attn
-        update = self.mlp(self.post_attention_layernorm(hidden))
+        update = self.mlp(self.post_attn_layernorm(hidden))
         if self.is_moe_layer:
             update = update[0].reshape_as(hidden)
         return hidden + update

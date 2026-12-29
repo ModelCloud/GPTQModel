@@ -119,7 +119,7 @@ class _GemmaLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
-        self.post_attention_layernorm = self.norm_class(width, self.post_norm_eps(config, eps))
+        self.post_attn_layernorm = self.norm_class(width, self.post_norm_eps(config, eps))
 
     @staticmethod
     def post_norm_eps(config, eps):
@@ -135,7 +135,7 @@ class _Gemma2Layer(_GemmaLayer):
 
     def forward(self, x, rotations, mask, cache):
         attended = self.self_attn(self.input_layernorm(x), rotations, mask, cache)
-        x = x + self.post_attention_layernorm(attended)
+        x = x + self.post_attn_layernorm(attended)
         return x + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(x)))
 
 

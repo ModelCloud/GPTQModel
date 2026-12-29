@@ -32,7 +32,7 @@ QUANTIZED_OWNERS = (
     "mlp.fused_gate_up",
     "mlp.down",
 )
-EXCLUDED_OWNERS = ("input_layernorm", "post_attention_layernorm")
+EXCLUDED_OWNERS = ("input_layernorm", "post_attn_layernorm")
 DEVICE_PARAMS = [
     "cpu",
     pytest.param(
@@ -123,7 +123,7 @@ def _assert_exclusions_are_dense(model):
     assert isinstance(model.lm_head, torch.nn.Linear)
     for layer in model.model.layers:
         assert isinstance(layer.input_layernorm, torch.nn.LayerNorm)
-        assert isinstance(layer.post_attention_layernorm, torch.nn.LayerNorm)
+        assert isinstance(layer.post_attn_layernorm, torch.nn.LayerNorm)
 
 
 def _assert_quantized_paths(model, expected_cls):
@@ -150,7 +150,7 @@ def _assert_saved_layout(saved, quantized_prefixes):
     assert "lm_head.weight" not in saved
     for layer in range(2):
         assert f"model.layers.{layer}.input_layernorm.weight" in saved
-        assert f"model.layers.{layer}.post_attention_layernorm.weight" in saved
+        assert f"model.layers.{layer}.post_attn_layernorm.weight" in saved
 
 
 def test_phi3small_module_plan_targets_and_exclusions():
@@ -167,7 +167,7 @@ def test_phi3small_module_plan_targets_and_exclusions():
         "input_layernorm:!",
         "self_attn.fused_qkv",
         "self_attn.out",
-        "post_attention_layernorm:!",
+        "post_attn_layernorm:!",
         "mlp.fused_gate_up",
         "mlp.down",
     ]
@@ -305,7 +305,7 @@ def test_phi3small_awq_policy_replay_and_supported_paths(tmp_path, device):
     )
     assert [(fold.source, fold.targets) for fold in wrapper.awq_folds] == [
         ("input_layernorm", ("self_attn.fused_qkv",)),
-        ("post_attention_layernorm", ("mlp.fused_gate_up",)),
+        ("post_attn_layernorm", ("mlp.fused_gate_up",)),
     ]
     for layer_index, layer in enumerate(wrapper.model.model.layers):
         folds = wrapper.awq_fold_declarations(layer)
@@ -315,7 +315,7 @@ def test_phi3small_awq_policy_replay_and_supported_paths(tmp_path, device):
                 ("self_attn.fused_qkv",),
                 "self_attn.fused_qkv" if not layer.self_attn.is_dense else "self_attn",
             ),
-            ("post_attention_layernorm", ("mlp.fused_gate_up",), "mlp"),
+            ("post_attn_layernorm", ("mlp.fused_gate_up",), "mlp"),
         ]
         assert all("out" not in fold.targets and "down" not in fold.targets for fold in folds)
         assert all(not fold.consumers for fold in folds)

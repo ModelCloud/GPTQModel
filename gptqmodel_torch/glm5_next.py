@@ -123,7 +123,7 @@ class _Glm5Layer(nn.Module):
         mlp_type = _Glm5MLP if config["mlp_layer_types"][index] == "dense" else _Glm5RoutedMLP
         self.mlp = mlp_type(config, group)
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
-        self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
+        self.post_attn_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         namespace = SimpleNamespace(**config)
         self.attn_hc = DeepseekV4HyperConnection(namespace)
         self.ffn_hc = DeepseekV4HyperConnection(namespace)
@@ -140,7 +140,7 @@ class _Glm5Layer(nn.Module):
         )
         streams = self.combine(streams, branch, post, mix)
         post, mix, hidden = self.ffn_hc(streams)
-        return self.combine(streams, self.mlp(self.post_attention_layernorm(hidden)), post, mix)
+        return self.combine(streams, self.mlp(self.post_attn_layernorm(hidden)), post, mix)
 
 
 class _Glm5Cache(_HybridCache):

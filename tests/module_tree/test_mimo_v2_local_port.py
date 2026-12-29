@@ -33,7 +33,7 @@ EXPECTED_PLAN = {
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attention_sink_bias:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.gate", "mlp.up"], ["mlp.down"], ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -136,14 +136,14 @@ def test_awq_scale_folds_preserve_real_dense_moe_and_swa_layers(layout, kv):
         expected = {("input_layernorm", qkv, ())}
         if index == 0:
             expected |= {
-                ("post_attention_layernorm", ("mlp.gate", "mlp.up"), ()),
+                ("post_attn_layernorm", ("mlp.gate", "mlp.up"), ()),
                 ("mlp.up", ("mlp.down",), ()),
             }
         else:
             experts = range(model.config.n_routed_experts)
             # The router reads the same norm output and is compensated, not folded.
             expected.add((
-                "post_attention_layernorm",
+                "post_attn_layernorm",
                 tuple(f"mlp.experts.{e}.{proj}" for e in experts for proj in ("gate", "up")),
                 ("mlp.router",),
             ))
@@ -189,7 +189,7 @@ def test_awq_o_proj_is_not_folded_into_input_layernorm_when_widths_match(layout,
         checked = assert_awq_folds_neutral(MimoV2QModel, model, layer, forward, scaling_provider=provider)
         attention = {(source, tuple(targets)) for source, targets, _ in checked if targets[0].startswith("self_attn.")}
         assert attention == {("input_layernorm", qkv)}, index
-        assert any(source == "post_attention_layernorm" for source, _, _ in checked)
+        assert any(source == "post_attn_layernorm" for source, _, _ in checked)
 
 
 @pytest.mark.parametrize("variant", ["MiMo-V2.5-Base", "MiMo-V2.5-Pro-Base", "MiMo-V2.6-Pro-RL", "MiMo-V2.6-Flash-RL"])

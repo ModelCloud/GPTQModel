@@ -41,7 +41,7 @@ HEAD_MODULES = (
     "predict_return",
 )
 BLOCK_QUANTIZABLE = {"self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down"}
-BLOCK_NORMS = {"input_layernorm", "post_attention_layernorm"}
+BLOCK_NORMS = {"input_layernorm", "post_attn_layernorm"}
 
 
 def _canonical_spec(spec, context=""):

@@ -36,7 +36,7 @@ def test_released_tensor_owners_and_decoder_plan(vocab, digest):
     assert len(owners) == 763
     assert hashlib.sha256(json.dumps(owners, sort_keys=True).encode()).hexdigest() == digest
     plan = ModulePlan.from_tree(Idefics2QModel.module_tree)
-    dense = {"input_layernorm", "post_attention_layernorm"}
+    dense = {"input_layernorm", "post_attn_layernorm"}
     packed = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
     assert {name.rsplit(".", 1)[0] for name in model.model.text_model.layers[0].state_dict()} == dense | packed
     assert all(plan.find(name).quantize for name in packed)

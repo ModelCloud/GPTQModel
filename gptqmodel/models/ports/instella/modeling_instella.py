@@ -179,7 +179,7 @@ class InstellaDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: InstellaConfig, layer_idx: int):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.pre_attention_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.pre_attn_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.self_attn = InstellaAttention(config=config, layer_idx=layer_idx)
         self.pre_feedforward_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = Qwen2MLP(config)
@@ -194,7 +194,7 @@ class InstellaDecoderLayer(GradientCheckpointingLayer):
         **kwargs: Unpack[TransformersKwargs],
     ) -> torch.Tensor:
         attn_output, _ = self.self_attn(
-            hidden_states=self.pre_attention_layernorm(hidden_states),
+            hidden_states=self.pre_attn_layernorm(hidden_states),
             attention_mask=attention_mask,
             position_ids=position_ids,
             cache=cache,

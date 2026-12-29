@@ -170,7 +170,7 @@ class DeepseekV4DecoderLayer(ops.V4LayerForward, GradientCheckpointingLayer):
         self.self_attn = DeepseekV4Attention(config, layer_idx)
         self.mlp = DeepseekV4SparseMoeBlock(config, layer_idx)
         self.input_layernorm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.attn_hc = DeepseekV4HyperConnection(config)
         self.ffn_hc = DeepseekV4HyperConnection(config)
 
@@ -192,7 +192,7 @@ class DeepseekV4ModelBase(NativeModelBase):
         "q_a_norm",
         "kv_norm",
         "input_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "norm",
     ]
     config_class = DeepseekV4Config

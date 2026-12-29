@@ -32,11 +32,11 @@ class PanguAlphaQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn:!": ("q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             # `GPTPanguMLP.forward` is `down(act(up(x)))` with GELU, which is
             # not positively homogeneous. Using `up` as a fold *source*
             # (`up -> down`) changes the MLP output (1.2e-2 on a tiny
-            # model), so it is `nosrc`. Folding `post_attention_layernorm`'s output *into* `up`
+            # model), so it is `nosrc`. Folding `post_attn_layernorm`'s output *into* `up`
             # is neutral and stays in the generic planner.
             "mlp": ("up:0:nosrc", "down:1"),
         },
@@ -69,7 +69,7 @@ class PanguAlphaQModel(BaseQModel):
         return [
             AWQFoldDeclaration(source="input_layernorm", targets=norm_targets),
             AWQFoldDeclaration(source="self_attn.v", targets=("self_attn.out",)),
-            AWQFoldDeclaration(source="post_attention_layernorm", targets=("mlp.up",)),
+            AWQFoldDeclaration(source="post_attn_layernorm", targets=("mlp.up",)),
         ]
 
     def awq_module_replay_inputs(self, module, x, module_kwargs):

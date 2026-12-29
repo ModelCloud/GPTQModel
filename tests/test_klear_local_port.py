@@ -120,7 +120,7 @@ def _oracle(model, ids, mask=None):
         scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
         y = (scores.float().softmax(-1).to(v.dtype) @ v).transpose(1, 2).reshape(b, length, -1)
         x = residual + linear(y, attn + ".out")
-        residual, y = x, norm(x, prefix + ".post_attention_layernorm")
+        residual, y = x, norm(x, prefix + ".post_attn_layernorm")
         block = prefix + ".mlp"
         if block + ".router.weight" not in state:
             y = mlp(y, block)
@@ -350,7 +350,7 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
     # router/mixer inputs; every other dense tensor must stay bit-identical.
     folded = ("q.weight", "k.weight", "v.weight", "out.weight",
               "gate.weight", "up.weight", "down.weight",
-              "input_layernorm.weight", "post_attention_layernorm.weight",
+              "input_layernorm.weight", "post_attn_layernorm.weight",
               "router.weight", "coefficient.weight")
     unchanged = {name: value.clone() for name, value in model.model.state_dict().items()
                  if not name.endswith(folded)}

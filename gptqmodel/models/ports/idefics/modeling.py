@@ -101,7 +101,7 @@ class IdeficsGatedCrossAttention(nn.Module):
         super().__init__()
         self.cross_attn = IdeficsCrossAttention(config)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = LlamaMLP(config)
         self.dropout = nn.Dropout(config.dropout)
         gate_shape = (1, 1, config.hidden_size) if config.alpha_type == "vector" else (1,)
@@ -113,7 +113,7 @@ class IdeficsGatedCrossAttention(nn.Module):
             attention = self.cross_attn(self.input_layernorm(hidden_states), image_states, image_attention_mask)
             attention = self.dropout(attention).masked_fill(~image_query_mask, 0)
             hidden_states = hidden_states + self.attention_gate.tanh() * attention
-        update = self.dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
+        update = self.dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
         return hidden_states + self.mlp_gate.tanh() * update
 
 
@@ -121,7 +121,7 @@ class IdeficsDecoderLayer(LlamaDecoderLayer):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.gated_cross_attn = IdeficsGatedCrossAttention(config) if layer_idx % config.cross_layer_interval == 0 else None
         self.dropout = nn.Dropout(config.dropout)
 
@@ -139,7 +139,7 @@ class IdeficsDecoderLayer(LlamaDecoderLayer):
             cache=cache, position_ids=position_ids, **kwargs,
         )
         hidden_states = hidden_states + self.dropout(update)
-        return hidden_states + self.dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
+        return hidden_states + self.dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
 
 
 @dataclass

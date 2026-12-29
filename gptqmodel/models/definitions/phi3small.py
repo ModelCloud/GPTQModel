@@ -33,7 +33,7 @@ class Phi3SmallQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("fused_qkv:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("fused_gate_up:0", "down:1"),
         },
     ]
@@ -48,7 +48,7 @@ class Phi3SmallQModel(BaseQModel):
             ("self_attn.fused_qkv",),
         ),
         AWQFoldDeclaration(
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             ("mlp.fused_gate_up",),
         ),
     )
@@ -63,7 +63,7 @@ class Phi3SmallQModel(BaseQModel):
                 boundary=attention_boundary,
             ),
             AWQFoldDeclaration(
-                "post_attention_layernorm",
+                "post_attn_layernorm",
                 ("mlp.fused_gate_up",),
                 boundary="mlp",
             ),

@@ -135,6 +135,7 @@ def test_text_release_schema(layers, shared, intermediate, count, digest):
         ):
             release_shapes[f"model.layers.{i}.self_attn.{suffix}"] = SimpleNamespace(shape=shape, dtype=torch.bfloat16)
     assert set(model.normalize_checkpoint_index(CheckpointIndexView(release_shapes)).refs) == set(shapes)
+    release_shapes = {key.replace(".post_attn_layernorm.", ".post_attention_layernorm."): ref for key, ref in release_shapes.items()}
     names = sorted("model.language_model." + k.removeprefix("model.") for k in release_shapes if k != "lm_head.weight")
     assert len(names) == count
     assert hashlib.sha256("\n".join(names).encode()).hexdigest() == digest

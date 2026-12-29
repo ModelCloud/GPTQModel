@@ -101,11 +101,11 @@ class _VisionLayer(nn.Module):
         self.self_attn = self.attention_class(config)
         self.input_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
         self.mlp = _VisionMLP(config)
-        self.post_attention_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
+        self.post_attn_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
 
     def forward(self, x, attention_mask=None):
         x = x + self.self_attn(self.input_layernorm(x), attention_mask)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class _ClipVision(nn.Module):

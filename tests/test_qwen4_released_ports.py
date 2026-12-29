@@ -54,7 +54,7 @@ _UPSTREAM_RENAMES = (
     (".self_attn.fused_qkv.", ".attn.qkv."),
     (".self_attn.proj.", ".attn.proj."),
     (".input_layernorm.", ".norm1."),
-    (".post_attention_layernorm.", ".norm2."),
+    (".post_attn_layernorm.", ".norm2."),
     (".token_embedding.", ".embed_tokens."),
     (".mlp.gate.", ".mlp.gate_proj."),
     (".mlp.up.", ".mlp.up_proj."),

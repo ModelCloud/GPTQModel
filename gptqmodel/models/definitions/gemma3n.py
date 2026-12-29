@@ -32,7 +32,7 @@ def _gemma3n_decoder_block():
             "v:0:nosrc",
             "out:1",
         ),
-        "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
+        "post_attn_layernorm": ("post_attn_layernorm:!:nosrc",),
         "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
         "mlp": ("gate:0", "up:0", "down:1"),
         "post_feedforward_layernorm": ("post_feedforward_layernorm:!:nosrc",),

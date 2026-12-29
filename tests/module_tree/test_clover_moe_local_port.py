@@ -47,7 +47,7 @@ def test_exact_plan_and_no_fusion_admission():
             "self_attn.update_rate:!",
         ],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],

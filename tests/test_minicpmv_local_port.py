@@ -374,7 +374,7 @@ def test_independent_vision_equations_and_patch_positions(implementation, versio
         scores.masked_fill_(~mask[:, None], -torch.inf)
         attn = (scores.softmax(-1) @ v).transpose(1, 2).reshape(2, 6, 32)
         x = x + _linear(attn, layer.self_attn.out)
-        x = x + _linear(F.gelu(_linear(_norm(x, layer.post_attention_layernorm), layer.mlp.up), approximate="tanh"),
+        x = x + _linear(F.gelu(_linear(_norm(x, layer.post_attn_layernorm), layer.mlp.up), approximate="tanh"),
                         layer.mlp.down)
     expected = _norm(x, tower.final_layernorm)
     with torch.inference_mode():
@@ -413,7 +413,7 @@ def test_independent_original_minicpm_mup_decoder(version, kv):
         scores.masked_fill_(torch.ones(5, 5, dtype=torch.bool).triu(1), -torch.inf)
         out = (scores.softmax(-1) @ v).transpose(1, 2).reshape(1, 5, 128)
         x = x + _linear(out, attn.out) * (config.scale_depth / config.num_hidden_layers ** 0.5)
-        normed = rms(x, layer.post_attention_layernorm)
+        normed = rms(x, layer.post_attn_layernorm)
         mlp = layer.mlp
         out = _linear(F.silu(_linear(normed, mlp.gate)) * _linear(normed, mlp.up), mlp.down)
         x = x + out * (config.scale_depth / config.num_hidden_layers ** 0.5)
@@ -503,7 +503,7 @@ def test_awq_scale_folds_are_neutral_on_every_llm_variant(version, kv):
 
     expected = {
         ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
-        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("post_attn_layernorm", ("mlp.gate", "mlp.up")),
         ("mlp.up", ("mlp.down",)),
     }
     if kv == 4:

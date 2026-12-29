@@ -194,14 +194,14 @@ class KimiLinearDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = (KimiLinearDeltaAttention if self.linear else KimiLinearAttention)(config, idx)
         self.mlp = (DeepseekV3MLP if config.mlp_layer_types[idx] == "dense" else KimiLinearMoE)(config)
         self.input_layernorm = KimiLinearRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = KimiLinearRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = KimiLinearRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, **kwargs):
         attended = self.self_attn(
             self.input_layernorm(hidden_states), attention_mask=attention_mask, cache=cache, **kwargs
         )
         state = hidden_states + (attended if self.linear else attended[0])
-        return state + self.mlp(self.post_attention_layernorm(state))
+        return state + self.mlp(self.post_attn_layernorm(state))
 
 
 class KimiLinearModelBase(DeepseekV3ModelBase):

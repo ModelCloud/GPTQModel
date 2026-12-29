@@ -74,7 +74,7 @@ class _Layer(nn.Module):
     def __init__(self, router: nn.Module, experts: nn.Module):
         super().__init__()
         self.input_layernorm = _RMSNorm(4)
-        self.post_attention_layernorm = _RMSNorm(4)
+        self.post_attn_layernorm = _RMSNorm(4)
         self.mlp = _MoE(router, experts)
 
 
@@ -102,7 +102,7 @@ class _Model:
         self.model = SimpleNamespace(config=SimpleNamespace(model_type="qwen3_moe"))
         specs = {
             "input_layernorm": ModuleSpec("input_layernorm"),
-            "post_attention_layernorm": ModuleSpec("post_attention_layernorm"),
+            "post_attn_layernorm": ModuleSpec("post_attn_layernorm"),
             "mlp": ModuleSpec("mlp", ("moe",)),
             "mlp.experts": ModuleSpec("mlp.experts"),
         }
@@ -119,7 +119,7 @@ def _build_fixture(*, gain=(1.0, 1.0, 1.0, 1.0), top_k=1):
     experts = _ExpertsModule()
     layer = _Layer(router, experts)
     layer.input_layernorm.weight.data.fill_(3.0)
-    layer.post_attention_layernorm.weight.data.copy_(torch.tensor(gain, dtype=torch.float32))
+    layer.post_attn_layernorm.weight.data.copy_(torch.tensor(gain, dtype=torch.float32))
     return layer, experts
 
 
@@ -412,8 +412,8 @@ def test_feed_uses_activation_dtype_for_packed_forward_modules():
     def check_norm_input(_module, inputs):
         assert inputs[0].dtype == torch.bfloat16
 
-    layer.post_attention_layernorm.register_forward_pre_hook(check_norm_input)
-    layer.post_attention_layernorm(torch.ones(1, 4, dtype=torch.bfloat16))
+    layer.post_attn_layernorm.register_forward_pre_hook(check_norm_input)
+    layer.post_attn_layernorm(torch.ones(1, 4, dtype=torch.bfloat16))
     runtime = FeedRuntime(FeedConfig(tau=None, chunk_rows=4))
     tasks = _register(runtime, layer, experts, real_counts=[0, 0, 0, 0])
     weights = {}

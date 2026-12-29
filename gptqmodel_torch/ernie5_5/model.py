@@ -81,7 +81,7 @@ class ErnieDecoderLayer(nn.Module):
         super().__init__()
         hidden = config.hidden_size
         self.input_layernorm = ErnieRMSNorm(hidden, config.rms_norm_eps, dtype)
-        self.post_attention_layernorm = ErnieRMSNorm(hidden, config.rms_norm_eps, dtype)
+        self.post_attn_layernorm = ErnieRMSNorm(hidden, config.rms_norm_eps, dtype)
         self.attn_hc = ErnieHyperConnection(
             hidden, config.hc_mult, config.hc_eps, config.rms_norm_eps, config.hc_sinkhorn_iters
         )
@@ -104,7 +104,7 @@ class ErnieDecoderLayer(nn.Module):
         branch = self.self_attn(normalized, positions, state)
         hidden = expand_streams(branch, hidden, post, residual_mix)
         pre, post, residual_mix = self.ffn_hc(hidden)
-        normalized = self.post_attention_layernorm(collapse_streams(hidden, pre))
+        normalized = self.post_attn_layernorm(collapse_streams(hidden, pre))
         branch = self.mlp(normalized)
         return expand_streams(branch, hidden, post, residual_mix)
 
@@ -114,7 +114,7 @@ class ErnieDraftLayer(nn.Module):
         super().__init__()
         hidden = config.hidden_size
         self.input_layernorm = ErnieRMSNorm(hidden, config.rms_norm_eps, dtype)
-        self.post_attention_layernorm = ErnieRMSNorm(hidden, config.rms_norm_eps, dtype)
+        self.post_attn_layernorm = ErnieRMSNorm(hidden, config.rms_norm_eps, dtype)
         self.attn_hc = ErnieHyperConnection(
             hidden, config.hc_mult, config.hc_eps, config.rms_norm_eps, config.hc_sinkhorn_iters
         )
@@ -134,7 +134,7 @@ class ErnieDraftLayer(nn.Module):
         branch = self.self_attn(normalized, positions, state, accepted=accepted)
         hidden = expand_streams(branch, hidden, post, residual_mix)
         pre, post, residual_mix = self.ffn_hc(hidden)
-        normalized = self.post_attention_layernorm(collapse_streams(hidden, pre))
+        normalized = self.post_attn_layernorm(collapse_streams(hidden, pre))
         branch = self.mlp(normalized)
         return expand_streams(branch, hidden, post, residual_mix)
 

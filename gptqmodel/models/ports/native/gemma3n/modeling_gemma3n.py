@@ -192,7 +192,7 @@ class Gemma3nTextDecoderLayer(GradientCheckpointingLayer):
         size = config.hidden_size
         for name in (
             "input_layernorm",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "pre_feedforward_layernorm",
             "post_feedforward_layernorm",
         ):

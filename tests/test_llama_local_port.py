@@ -319,7 +319,7 @@ def test_epoch_native_mapping_matches_independent_sequential_equations(kv_heads,
     causal = torch.full((4, 4), -65504.0).triu(1)
     probs = ((q @ k.transpose(-1, -2)) / 8**0.5 + causal).float().softmax(-1)
     x = x + F.linear((probs @ v).transpose(1, 2).reshape(1, 4, 32), layer.self_attn.out.weight)
-    normed = F.layer_norm(x, (32,), layer.post_attention_layernorm.weight, layer.post_attention_layernorm.bias, 0.031)
+    normed = F.layer_norm(x, (32,), layer.post_attn_layernorm.weight, layer.post_attn_layernorm.bias, 0.031)
     x = x + F.linear(
         F.silu(F.linear(normed, layer.mlp.gate.weight)) * F.linear(normed, layer.mlp.up.weight),
         layer.mlp.down.weight,
@@ -594,7 +594,7 @@ def test_original_yi_layout_loads_ln1_ln2_and_source_defaults(tmp_path):
             parameter.normal_()
     # 01-ai's pre-conversion checkpoints: model_type "Yi" and ln1/ln2 decoder norms.
     state = {
-        key.replace(".input_layernorm.", ".ln1.").replace(".post_attention_layernorm.", ".ln2."): value
+        key.replace(".input_layernorm.", ".ln1.").replace(".post_attn_layernorm.", ".ln2."): value
         for key, value in model.state_dict().items()
     }
     assert any(".ln1." in key for key in state) and not any("_layernorm" in key for key in state)

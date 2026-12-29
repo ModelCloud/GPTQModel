@@ -137,7 +137,7 @@ def source_equations(state, config, ids, positions, mask=None, types=None, head_
             weights = weights * head_mask[i][None, :, None, None]
         context = torch.einsum("bhqk,bhkd->bhqd", weights, v).transpose(1, 2).reshape_as(hidden)
         hidden = hidden + linear(context, p + ".self_attn.out")
-        mlp = linear(norm(hidden, p + ".post_attention_layernorm"), p + ".mlp.up")
+        mlp = linear(norm(hidden, p + ".post_attn_layernorm"), p + ".mlp.up")
         mlp = F.gelu(mlp) if config.activation_function == "gelu" else F.relu(mlp)
         hidden = hidden + linear(mlp, p + ".mlp.down")
         caches.append((k, v))
@@ -438,7 +438,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
     folded = {
         f"transformer.h.{i}.{name}"
         for i in range(layers)
-        for name in ("input_layernorm", "post_attention_layernorm")
+        for name in ("input_layernorm", "post_attn_layernorm")
     }
     assert linears == expected
     for name, value in dense.state_dict().items():
@@ -537,7 +537,7 @@ def _pangu_edges(layer, nodes):
             [
                 ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
                 ("self_attn.v", ["self_attn.out"]),
-                ("post_attention_layernorm", ["mlp.up"]),
+                ("post_attn_layernorm", ["mlp.up"]),
             ],
         ),
         (
@@ -545,7 +545,7 @@ def _pangu_edges(layer, nodes):
             [
                 ("input_layernorm", ["self_attn.k", "self_attn.v"]),
                 ("self_attn.v", ["self_attn.out"]),
-                ("post_attention_layernorm", ["mlp.up"]),
+                ("post_attn_layernorm", ["mlp.up"]),
             ],
         ),
     ],
@@ -738,14 +738,14 @@ def test_awq_scale_groups_are_neutral_for_first_and_last_block():
     assert checked == [
         ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], []),
         ("self_attn.v", ["self_attn.out"], []),
-        ("post_attention_layernorm", ["mlp.up"], []),
+        ("post_attn_layernorm", ["mlp.up"], []),
     ]
 
     checked = assert_awq_folds_neutral(PanguAlphaQModel, model, layers[-1], forward, tree=tree)
     assert checked == [
         ("input_layernorm", ["self_attn.k", "self_attn.v"], []),
         ("self_attn.v", ["self_attn.out"], []),
-        ("post_attention_layernorm", ["mlp.up"], []),
+        ("post_attn_layernorm", ["mlp.up"], []),
     ]
     assert all("self_attn.q" not in targets for _, targets, _ in checked)
     assert all(source != "mlp.up" for source, _, _ in checked)

@@ -45,7 +45,7 @@ class AfMoeQModel(BaseQModel):
             ),
             # Both post-attention and post-MLP norms consume a branch output
             # before the residual add, so neither feeds the next projection.
-            "post_attention_layernorm": ("post_attention_layernorm:!:postnorm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:postnorm",),
             "pre_mlp_layernorm": ("pre_mlp_layernorm:!",),
             "mlp:moe:?": {
                 # The router gate (`mlp.router.gate`) stays in the checkpoint

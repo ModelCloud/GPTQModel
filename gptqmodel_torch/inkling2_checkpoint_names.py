@@ -40,7 +40,7 @@ _ATTENTION_RENAMES = [
     (r"\.attn_sconv\.", ".post_attention_convolution."),
     (r"\.mlp_sconv\.", ".post_mlp_convolution."),
     (r"\.attn_norm\.", ".input_layernorm."),
-    (r"\.mlp_norm\.", ".post_attention_layernorm."),
+    (r"\.mlp_norm\.", ".post_attn_layernorm."),
     (r"\.(q|k|v)_input_norm\.", r".\1_input_layernorm."),
     # short-convolution leaves, after the wrappers above have been renamed
     (r"(sconv|convolution)\.weight$", r"\1.conv1d.weight"),

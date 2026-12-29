@@ -185,12 +185,12 @@ class BailingHybridDecoderLayer(mla.DeepseekV3DecoderLayer):
             self.mlp.experts.limit = config.swiglu_limits[layer_idx]
             self.mlp.shared_experts.limit = config.swiglu_limits_shared[layer_idx]
         self.input_layernorm = BailingHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = BailingHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = BailingHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, **kwargs):
         update = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         x = hidden_states + (update if self.linear else update[0])
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class BailingHybridModelBase(mla.DeepseekV3ModelBase):

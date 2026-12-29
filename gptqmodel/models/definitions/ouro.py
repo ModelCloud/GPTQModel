@@ -37,13 +37,13 @@ class OuroQModel(LoopedLayerCaptureMixin, BaseQModel):
                 "out:1",
             ),
             "input_layernorm_2": ("input_layernorm_2:!",),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": (
                 "gate:0:in=x",
                 "up:0:in=x",
                 "down:1",
             ),
-            "post_attention_layernorm_2": ("post_attention_layernorm_2:!",),
+            "post_attn_layernorm_2": ("post_attn_layernorm_2:!",),
         },
     ]
 

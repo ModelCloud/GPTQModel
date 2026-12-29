@@ -351,7 +351,7 @@ class Xing4_0DecoderLayer(GradientCheckpointingLayer):
             self.mlp = Xing4_0MLP(config)
 
         self.input_layernorm = Xing4_0RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = Xing4_0RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = Xing4_0RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.attn_hc = Xing4_0HyperConnection(config)
         self.ffn_hc = Xing4_0HyperConnection(config)
 
@@ -382,7 +382,7 @@ class Xing4_0DecoderLayer(GradientCheckpointingLayer):
         )
         # Fully Connected
         post, comb, collapsed = self.ffn_hc(hidden_states)
-        collapsed = self.post_attention_layernorm(collapsed)
+        collapsed = self.post_attn_layernorm(collapsed)
         mlp_output = self.mlp(collapsed)
         return post.unsqueeze(-1) * mlp_output.unsqueeze(-2) + torch.matmul(
             comb, hidden_states

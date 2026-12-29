@@ -49,7 +49,7 @@ class GraniteMoeSWAQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             # Exclude the direct sink parameter, while quantizing the linears.
             "self_attn:!": ("q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe:?": {
                 "router": ("router:!",),
                 "experts": {

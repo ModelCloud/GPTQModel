@@ -260,7 +260,7 @@ class MiniMaxM3VLDecoderLayer(mistral.MistralDecoderLayer):
             MiniMaxM3VLDenseMLP if config.mlp_layer_types[layer_idx] == "dense" else MiniMaxM3VLSparseMoeBlock
         )(config)
         self.input_layernorm = MiniMaxM3VLRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = MiniMaxM3VLRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = MiniMaxM3VLRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class MiniMaxM3VLModelBase(NativeModelBase):
@@ -488,12 +488,12 @@ class MiniMaxM3VLVisionEncoderLayer(GradientCheckpointingLayer):
         self.self_attn = MiniMaxM3VLVisionAttention(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = MiniMaxM3VLVisionMLP(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         update, _ = self.self_attn(self.input_layernorm(hidden_states).squeeze(0), **kwargs)
         hidden_states = hidden_states + update
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class MiniMaxM3VLVisionModel(MiniMaxM3VLModelBase):

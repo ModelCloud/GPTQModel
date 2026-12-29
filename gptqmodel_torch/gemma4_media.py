@@ -374,7 +374,7 @@ class Gemma4VisionEncoderLayer(nn.Module):
         self.mlp = Gemma4VisionMLP(config)
         for name in (
             "input_layernorm",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "pre_feedforward_layernorm",
             "post_feedforward_layernorm",
         ):
@@ -382,7 +382,7 @@ class Gemma4VisionEncoderLayer(nn.Module):
 
     def forward(self, x, position_embeddings, attention_mask=None, **kwargs):
         y, _ = self.self_attn(self.input_layernorm(x), position_embeddings, attention_mask, **kwargs)
-        x = x + self.post_attention_layernorm(y)
+        x = x + self.post_attn_layernorm(y)
         return x + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(x)))
 
 

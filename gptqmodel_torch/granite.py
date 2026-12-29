@@ -20,7 +20,7 @@ class _GraniteLayer(_Layer):
     def forward(self, x, rotations, mask, cache):
         delta = self.self_attn(self.input_layernorm(x), rotations, mask, cache)
         x = x + delta * self.residual_multiplier
-        return x + self.mlp(self.post_attention_layernorm(x)) * self.residual_multiplier
+        return x + self.mlp(self.post_attn_layernorm(x)) * self.residual_multiplier
 
 
 class StandaloneGranite(_StandaloneDecoder):

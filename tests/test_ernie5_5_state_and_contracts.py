@@ -929,7 +929,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
     assert isinstance(grouped, ErnieGPTQLinear)
     assert grouped.groups == 2
     assert grouped.node_name == "wo_a"
-    assert grouped.node_path == ".text.layer.0.attention.wo_a"
+    assert grouped.node_path == ".text.layer.0.self_attn.wo_a"
     spec = {
         "bits": 4,
         "group_size": 32,
@@ -952,7 +952,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
     assert (reloaded_logits - logits).abs().max().item() <= 1e-5
     x = torch.ones(1, grouped.in_features * grouped.groups, dtype=torch.bfloat16)
     for projection in (grouped, reloaded.layers[0].self_attn.wo_a):
-        assert projection.node_path == ".text.layer.0.attention.wo_a"
+        assert projection.node_path == ".text.layer.0.self_attn.wo_a"
         expected = projection(x)
         with pytest.raises(RuntimeError, match="forward received torch.float32"):
             projection(x.float())

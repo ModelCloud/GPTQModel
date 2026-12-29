@@ -61,7 +61,7 @@ class NanoChatDecoderLayer(GradientCheckpointingLayer):
         self.self_attn.q_norm = _norm(config.head_dim, config)
         self.self_attn.k_norm = _norm(config.head_dim, config)
         self.input_layernorm = _norm(config.hidden_size, config)
-        self.post_attention_layernorm = _norm(config.hidden_size, config)
+        self.post_attn_layernorm = _norm(config.hidden_size, config)
         self.mlp = NanoChatMLP(config)
 
 

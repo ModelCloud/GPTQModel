@@ -114,12 +114,12 @@ class Llama4VisionEncoderLayer(nn.Module):
         self.self_attn = self.attention_class(config)
         self.mlp = Llama4VisionMLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
 
     def forward(self, hidden_state, freqs_ci, attention_mask=None, output_attentions=None):
         update, attn = self.self_attn(self.input_layernorm(hidden_state), freqs_ci, attention_mask)
         hidden = hidden_state + update
-        result = hidden + self.mlp(self.post_attention_layernorm(hidden))
+        result = hidden + self.mlp(self.post_attn_layernorm(hidden))
         return (result, attn) if output_attentions else (result,)
 
 

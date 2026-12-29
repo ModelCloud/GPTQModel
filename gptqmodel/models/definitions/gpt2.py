@@ -18,7 +18,7 @@ _GPT2_DENSE_EXPORT_REPLACEMENTS = (
     (".crossattention.q.", ".crossattention.q_attn."),
     (".crossattention.out.", ".crossattention.c_proj."),
     (".input_layernorm.", ".ln_1."),
-    (".post_attention_layernorm.", ".ln_2."),
+    (".post_attn_layernorm.", ".ln_2."),
     (".mlp.up.", ".mlp.c_fc."),
     (".mlp.down.", ".mlp.c_proj."),
     (".final_layernorm.", ".ln_f."),
@@ -60,7 +60,7 @@ class GPT2QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!:norm",),
             "self_attn": ("fused_qkv:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
             "mlp": ("up:0", "down:1"),
         }
     ]

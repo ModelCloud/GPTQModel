@@ -485,7 +485,7 @@ class Raon1MiniLayer(nn.Module):
         self.is_moe = config.is_moe_layer(layer_idx)
         self.layer_type = "linear_attention" if self.is_rda else "full_attention"
         self.input_layernorm = Raon1MiniRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Raon1MiniRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Raon1MiniRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.self_attn = (rda if self.is_rda else Raon1MiniMLA)(config, linear=linear)
         self.self_attn_raon_mhc = RaonMHC(config)
         self.mlp_raon_mhc = RaonMHC(config)
@@ -518,7 +518,7 @@ class Raon1MiniLayer(nn.Module):
 
         h_pre, h_post, h_res = self.mlp_raon_mhc.route(rows.reshape(batch, seq, n, dim))
         sf = rows.float()
-        branch_in = self.post_attention_layernorm(RaonMHC.aggregate(sf, h_pre, dtype)).reshape(batch, seq, dim)
+        branch_in = self.post_attn_layernorm(RaonMHC.aggregate(sf, h_pre, dtype)).reshape(batch, seq, dim)
         branch_out = self.moe(branch_in) if self.is_moe else self.mlp(branch_in)
         if effort_alpha and self.has_steering:
             branch_out = (branch_out.float() + effort_alpha * self.moe.reasoning_effort_steering).to(dtype)

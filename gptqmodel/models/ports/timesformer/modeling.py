@@ -80,7 +80,7 @@ class TimesformerLayer(ViTLayer):
         pooled = hidden_states[:, :1] + update[:, :, :1].mean(dim=1)
         patches = (spatial + update[:, :, 1:]).transpose(1, 2).flatten(1, 2)
         states = torch.cat((pooled, patches), dim=1)
-        return states + self.mlp(self.post_attention_layernorm(states))
+        return states + self.mlp(self.post_attn_layernorm(states))
 
 
 class TimesformerEncoder(ViTEncoder):

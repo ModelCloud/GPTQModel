@@ -8,7 +8,7 @@ facts that the model tree alone does not encode:
    blocks, the consumer's input comes from the *last gain norm whose width
    matches the consumer's input and which is not declared `:postnorm`*.
    Earlier entries in the run belong to sibling branches (a MoE router) or to
-   the residual stream (Gemma's `post_attention_layernorm`, LFM3's
+   the residual stream (Gemma's `post_attn_layernorm`, LFM3's
    `post_operator_norm` / `post_ffn_norm`). See
    [AWQ normalization selection](awq-norm-selection.md).
 2. **How the norm applies its gain.** Plain norms multiply by `weight`;
@@ -140,7 +140,7 @@ after folding a neutral scale):
 | `Qwen3NextRMSNorm` fold, relative L2 | 0.263 | 1.0e-7 |
 | synthetic `Qwen3_5MoeRMSNorm` fold, relative L2 | 0.269 | 1.2e-7 |
 | `LlamaRMSNorm` / `Gemma2RMSNorm` fold, relative L2 | ~1e-7 | ~1e-7 |
-| Gemma2 MLP `prev_op` | `post_attention_layernorm` | `pre_feedforward_layernorm` |
+| Gemma2 MLP `prev_op` | `post_attn_layernorm` | `pre_feedforward_layernorm` |
 | Gemma2 MLP fold, layer-output relative L2 | 0.561 | < 1e-5 |
 | LFM3 conv/FFN `prev_op` | `post_operator_norm` / `post_ffn_norm` | `operator_norm` / `ffn_norm` |
 | LFM3 layer-output relative L2 | 0.569 (fixture) / 0.688 (real model, issue #4002) | 1.57e-07 |

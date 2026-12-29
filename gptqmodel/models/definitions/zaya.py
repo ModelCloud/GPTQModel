@@ -22,7 +22,7 @@ class ZayaQModel(Qwen3MoeQModel):
                           "fused_qkv.conv_qk_depthwise:!", "fused_qkv.conv_qk_grouped:!", "qk_norm:!",
                           "out:1:nosrc"),
             "post_attention_residual_scale": ("post_attention_residual_scale:!",),
-            "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:nosrc",),
             "mlp:moe": {
                 "router:!": ("down:!", "router_mlp.norm:!", "router_mlp.fc1:!", "router_mlp.fc2:!",
                              "router_mlp.out_proj:!"),

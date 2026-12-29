@@ -73,7 +73,7 @@ class SeedOssDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = SeedOssAttention(config, layer_idx)
         self.mlp = SeedOssMLP(config)
         self.input_layernorm = SeedOssRMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = SeedOssRMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = SeedOssRMSNorm(self.hidden_size, config.rms_norm_eps)
 
     def forward(
         self,
@@ -94,7 +94,7 @@ class SeedOssDecoderLayer(GradientCheckpointingLayer):
             **kwargs,
         )
         residual = hidden_states + F.dropout(update, self.residual_dropout, self.training)
-        update = self.mlp(self.post_attention_layernorm(residual))
+        update = self.mlp(self.post_attn_layernorm(residual))
         return residual + F.dropout(update, self.residual_dropout, self.training)
 
 

@@ -160,7 +160,7 @@ def test_k2_horizon_awq_attention_groups_with_mha_widths(variant, overrides):
         expected = [attention.q, attention.k, attention.v]
         expected += [attention.gate] if getattr(attention, "gate", None) is not None else []
         assert groups[id(layer.input_layernorm)] == expected
-    assert id(layer.post_attention_layernorm) in groups
+    assert id(layer.post_attn_layernorm) in groups
 
 
 class _MLPRouter(torch.nn.Module):

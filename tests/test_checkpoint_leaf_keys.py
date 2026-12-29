@@ -8,6 +8,7 @@ import torch
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_key,
     canonicalize_checkpoint_leaf,
+    default_checkpoint_leaf,
 )
 
 
@@ -256,3 +257,13 @@ def test_dense_export_expert_bank_fusion_orders_and_validates_sources():
     }
     with pytest.raises(ValueError, match="Expected 3 experts"):
         dense_export_expert_bank_fusions(two_experts, num_experts=3)
+
+
+@pytest.mark.parametrize("position", ["pre", "post"])
+@pytest.mark.parametrize("parameter", ["weight", "bias"])
+def test_attention_norm_checkpoint_round_trip(position, parameter):
+    published = f"model.layers.0.{position}_attention_layernorm.{parameter}"
+    runtime = f"model.layers.0.{position}_attn_layernorm.{parameter}"
+    assert canonicalize_checkpoint_key(published) == runtime
+    assert canonicalize_checkpoint_key(runtime) == runtime
+    assert default_checkpoint_leaf(runtime) == published

@@ -65,7 +65,7 @@ def test_plan_preserves_structural_weights_and_quantizes_projection_roles():
         assert spec.quantize, path
     preserved = (
         "input_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "attn_hc",
         "ffn_hc",
         "self_attn.gate",

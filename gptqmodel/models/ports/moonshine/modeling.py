@@ -121,11 +121,11 @@ class MoonshineEncoderLayer(GradientCheckpointingLayer):
         self.self_attn = MoonshineAttention(config, index)
         self.mlp = EncoderMLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, bias=False)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, bias=False)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, bias=False)
 
     def forward(self, hidden, attention_mask, tables):
         hidden = hidden + self.self_attn(self.input_layernorm(hidden), attention_mask, tables)[0]
-        return hidden + self.mlp(self.post_attention_layernorm(hidden))
+        return hidden + self.mlp(self.post_attn_layernorm(hidden))
 
 
 class MoonshineDecoderLayer(GradientCheckpointingLayer):

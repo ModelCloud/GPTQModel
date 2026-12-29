@@ -71,7 +71,7 @@ class AgnesQModel(BaseQModel):
                 "v:0:in=x",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             # Agnes always has the main FFN and may have a parallel FFN.  Keep
             # these branches in separate groups: their activations are formed
             # by separate module calls in the local forward implementation.

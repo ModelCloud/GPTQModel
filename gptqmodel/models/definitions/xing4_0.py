@@ -65,7 +65,7 @@ class Xing4_0QModel(BaseQModel):
                 "hc_base:!",
                 "hc_scale:!",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback for the first two layers.
                 "": ("gate:0:in=x", "up:0:in=x", "down:1"),

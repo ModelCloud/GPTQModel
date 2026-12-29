@@ -28,7 +28,7 @@ RELEASED_INVENTORY_SHA256 = "81790a3b17b57c28c9ab43f6c077ba656b78db9848f3215b7a8
 EXPECTED_PLAN = {
     "layers": ["language_model.model.layers"],
     "blocks": [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
-               ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"],
+               ["self_attn.out"], ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"],
                ["mlp.down"]],
 }
 
@@ -54,7 +54,7 @@ def test_real_plan_covers_every_decoder_weight_and_concrete_consumer(architectur
     plan = wrapper.module_plan()
     layers, prefixes = get_layers_with_prefixes(model, wrapper.extract_layers_node())
     assert len(layers) == 2 and prefixes == [f"language_model.model.layers.{i}" for i in range(2)]
-    expected = {"input_layernorm", "post_attention_layernorm", "self_attn.q", "self_attn.k",
+    expected = {"input_layernorm", "post_attn_layernorm", "self_attn.q", "self_attn.k",
                 "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
     if "3" in architecture:
         expected |= {"self_attn.q_norm", "self_attn.k_norm"}

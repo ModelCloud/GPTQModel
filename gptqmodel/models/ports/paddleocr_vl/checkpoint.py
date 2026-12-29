@@ -50,7 +50,7 @@ _rules = [
     _sub("model", "embed_tokens", "token_embedding"),
     _sub("visual.vision_model", "post_layernorm", "final_layernorm"),
     _indexed(_VISION_LAYERS, "layer_norm1", "input_layernorm"),
-    _indexed(_VISION_LAYERS, "layer_norm2", "post_attention_layernorm"),
+    _indexed(_VISION_LAYERS, "layer_norm2", "post_attn_layernorm"),
 ]
 for _role in ("q", "k", "v"):
     _rules.append(_indexed(_VISION_LAYERS, f"self_attn.{_role}_proj", f"self_attn.{_role}"))
@@ -68,6 +68,7 @@ for _old, _new in (("fc1", "up"), ("fc2", "down")):
 for _role in ("q", "k", "v"):
     _rules.append(_indexed(_TEXT_LAYERS, f"self_attn.{_role}_proj", f"self_attn.{_role}"))
 _rules.append(_indexed(_TEXT_LAYERS, "self_attn.o_proj", "self_attn.out"))
+_rules.append(_indexed(_TEXT_LAYERS, "post_attention_layernorm", "post_attn_layernorm"))
 for _role in ("gate", "up", "down"):
     _rules.append(_indexed(_TEXT_LAYERS, f"mlp.{_role}_proj", f"mlp.{_role}"))
 _LOAD_RULE_TEXTS = tuple(_rules)

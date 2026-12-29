@@ -20,7 +20,7 @@ _LANGUAGE = "model.language_model."
 _VISION = "model.vision_tower."
 _PROJECTOR = "model.mm_projector."
 _RELEASE_VISION_LAYERS = {
-    "norm0": "input_layernorm", "norm1": "post_attention_layernorm",
+    "norm0": "input_layernorm", "norm1": "post_attn_layernorm",
     "attn.q_proj": "self_attn.q", "attn.k_proj": "self_attn.k", "attn.v_proj": "self_attn.v",
     # The MoonViT runtime registers the canonical split projections and a
     # ``proj`` output, and its vision MLP keeps the canonical ``up``/``down``.

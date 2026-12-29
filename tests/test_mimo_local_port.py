@@ -181,7 +181,7 @@ def independent_logits(model, ids, mask, positions):
         prefix = f"model.layers.{index}"
         y = _norm(x, state[prefix + ".input_layernorm.weight"], config.rms_norm_eps)
         x = x + _attention(y, state, prefix + ".self_attn", config, mask, positions)
-        y = _norm(x, state[prefix + ".post_attention_layernorm.weight"], config.rms_norm_eps)
+        y = _norm(x, state[prefix + ".post_attn_layernorm.weight"], config.rms_norm_eps)
         x = x + _mlp(y, state, prefix + ".mlp")
     return _linear(_norm(x, state["model.norm.weight"], config.rms_norm_eps), state, "lm_head")
 
@@ -300,7 +300,7 @@ def test_mtp_equations_rotary_api_and_separate_cache(kv):
     positions = torch.arange(5).expand(2, -1)
     x = x + _attention(_norm(x, state["input_layernorm.weight"], config.rms_norm_eps),
                        state, "self_attn", config, torch.ones(2, 5), positions)
-    x = x + _mlp(_norm(x, state["post_attention_layernorm.weight"], config.rms_norm_eps), state, "mlp")
+    x = x + _mlp(_norm(x, state["post_attn_layernorm.weight"], config.rms_norm_eps), state, "mlp")
     expected = _norm(x, state["final_layernorm.weight"], config.rms_norm_eps)
     mask = torch.full((2, 1, 5, 5), torch.finfo(torch.float32).min).triu(1)
     with torch.inference_mode():

@@ -142,7 +142,7 @@ class LaraMiniLayer(GradientCheckpointingLayer):
         else:
             self.self_attn = LaraMiniAttention(config, layer_idx)
         self.input_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = LaraMiniMoE(config)
 
     def forward(self, hidden_states, attention_mask, position_embeddings, cache=None, **kwargs):
@@ -152,7 +152,7 @@ class LaraMiniLayer(GradientCheckpointingLayer):
         else:
             x, _ = self.self_attn(x, position_embeddings, attention_mask, cache=cache, **kwargs)
         x = hidden_states + x
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class LaraMiniModel(Qwen3MoeModelBase):

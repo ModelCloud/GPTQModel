@@ -129,7 +129,7 @@ def test_vit_released_projection_plan():
     for layer in model.vit.encoder.layers:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
         assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
-        assert owners - _PROJECTIONS == {"input_layernorm", "post_attention_layernorm"}
+        assert owners - _PROJECTIONS == {"input_layernorm", "post_attn_layernorm"}
 
 
 @_VARIANTS

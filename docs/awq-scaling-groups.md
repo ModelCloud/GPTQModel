@@ -429,7 +429,7 @@ The immediate repairs use existing declarations, not a graph compiler or DSL:
 | `longcat_flash` | Indexed norms and dual residual sublayers were treated as one sequential path. | Declare indexed norm owners and nested router weights; disable the ambiguous attention/output sources. |
 | `inkling_mm_model` | The norm fed unhandled native 3-D shared experts as well as routed experts. | Disable that norm's fold and explicitly exclude shared-expert, scale, convolution and relative-logit owners. |
 | `qwen` | The inferred `w2` source crosses SiLU. | Mark `w2:nosrc`. |
-| `granitemoehybrid` | Tree order folded `in_proj` into `out_proj` across the convolution and the SSM scan, and the post-attention norm was folded for the routed experts although `shared_experts.input_linear` also reads it. | Mark `in_proj:nosrc`, `post_attention_layernorm:nosrc`; declare the router owner; `out_proj` folds the gated output `norm` (exact). |
+| `granitemoehybrid` | Tree order folded `in_proj` into `out_proj` across the convolution and the SSM scan, and the post-attention norm was folded for the routed experts although `shared_experts.input_linear` also reads it. | Mark `in_proj:nosrc`, `post_attn_layernorm:nosrc`; declare the router owner; `out_proj` folds the gated output `norm` (exact). |
 | `lfm3`, `lfm3_vl`, `lfm3_omni` | A missing gate declaration could leave the sigmoid gate uncompensated. Generic stage selection could also fold `o_proj` through `operator_norm`. | Compensate the live gate (`g_proj` in native text and VL, `gate_proj` in Omni) in the Q/K/V group. Keep `conv.conv` in source dtype. Quantize `o_proj` plainly except for VL's explicit `v_proj` fold when value and query head counts match. |
 
 ```mermaid
@@ -469,13 +469,13 @@ SSM scan consume those channels before the gated `norm` feeds `out_proj`.
 | --- | --- | --- |
 | `in_proj -> out_proj` group | emitted; a non-unit fold changed the full logits by 1.6e-1 | `in_proj:nosrc`, so the group is dropped |
 | `mamba.norm -> out_proj` group | not reachable (`norm` was undeclared) | declared `norm:!`; the fold is exact (1.6e-7) |
-| `post_attention_layernorm -> experts` group | emitted; the MoE replay boundary excludes `shared_experts`, so logits drifted by 1.5e-2 | norm declared `nosrc`; routed and shared projections quantize plainly |
+| `post_attn_layernorm -> experts` group | emitted; the MoE replay boundary excludes `shared_experts`, so logits drifted by 1.5e-2 | norm declared `nosrc`; routed and shared projections quantize plainly |
 | Router owner | `plan.find("block_sparse_moe.router")` was `None` | `router:!` under the `:moe` root keeps its checkpoint weight and is a declared consumer of the MoE input norm |
 | `conv1d`, `norm`, container parameters | undeclared / no explicit policy | `conv1d:!`, `norm:!`, container `mamba:!` |
 
 ```mermaid
 flowchart LR
-    N["post_attention_layernorm:!:nosrc"] --> R["block_sparse_moe.router:!"]
+    N["post_attn_layernorm:!:nosrc"] --> R["block_sparse_moe.router:!"]
     N --> E["experts.N.gate_proj / up_proj"]
     N --> S["shared_experts.input_linear"]
     E --> D["experts.N.down_proj"]
@@ -547,7 +547,7 @@ for the tag. Example (Falcon):
 ```
 "input_layernorm": ("input_layernorm:!",),
 "self_attention": ("query_key_value:0:in=x", "dense:1"),
-"post_attention_layernorm": ("post_attention_layernorm:!",),
+"post_attn_layernorm": ("post_attn_layernorm:!",),
 "mlp": ("dense_h_to_4h:0:in=x:nosrc", "dense_4h_to_h:1"),
 ```
 
@@ -660,7 +660,7 @@ and two of them quantized to garbage without raising:
 
 | Definition | Before | After | Effect |
 | --- | --- | --- | --- |
-| `instella` | inherited `LlamaQModel.module_tree` (`input_layernorm` / `post_attention_layernorm`) | own tree with `pre_attention_layernorm` / `pre_feedforward_layernorm` | q/k/v get a norm source; `mlp.gate/up` no longer fold into `self_attn.o_proj` across the residual (wikitext-2 PPL 27997 -> 27.7 on the 3B checkpoint) |
+| `instella` | inherited `LlamaQModel.module_tree` (`input_layernorm` / `post_attn_layernorm`) | own tree with `pre_attn_layernorm` / `pre_feedforward_layernorm` | q/k/v get a norm source; `mlp.gate/up` no longer fold into `self_attn.o_proj` across the residual (wikitext-2 PPL 27997 -> 27.7 on the 3B checkpoint) |
 | `k2_horizon` | `q_proj`, `k_proj`, `v_proj`, `gate_proj`, `o_proj` as separate dict nodes | one flat `""` tuple `q_proj:0`, `k_proj:0`, `v_proj:0`, `gate_proj:0:nosrc`, `o_proj:1` | one group per attention input instead of chained single-module groups (PPL 1100 -> sane) |
 | `telechat2` | `{"dense": ("dense",)}` only | `("query:0", "key_value:0", "dense:1")` | `query`/`key_value` are quantized instead of silently staying fp16 |
 
@@ -670,7 +670,7 @@ graph. All of them are now in `FAMILY_MODEL_TYPES`:
 | Definition | Before | After | Effect (per-group fold error) |
 | --- | --- | --- | --- |
 | `gpt_pangu` | `mlp: ("c_fc:0", "c_proj:1")`; the last block's `ln_1` group contained `attn.q_proj` | `c_fc:0:nosrc`; `awq_get_modules_for_scaling` drops the top-query block's `q_proj` | GELU fold 4.5e-2 -> dropped; `ln_1 -> q_proj` 3.4e-3 -> `q_proj` excluded, remaining k/v group 1.2e-8 |
-| `olmo_hybrid` | one static tree; `post_attention_layernorm` was a gain source on every layer | `awq_post_norm_modules(layer)` adds it on the full-attention layer only | 3.6e-1 -> group dropped on attention layers; linear-attention fold stays exact (1.6e-8) |
+| `olmo_hybrid` | one static tree; `post_attn_layernorm` was a gain source on every layer | `awq_post_norm_modules(layer)` adds it on the full-attention layer only | 3.6e-1 -> group dropped on attention layers; linear-attention fold stays exact (1.6e-8) |
 | `gemma4`, `gemma4_unified` | composite/unified trees kept `v_proj:0` and `post_feedforward_layernorm:!` | copied `v_proj:0:in=x:nosrc` and `:postnorm` from the text tree; `post_per_layer_input_norm` is `:postnorm` too | `v_proj -> o_proj` 1.9e-1 -> dropped; `post_feedforward_layernorm -> per_layer_input_gate` 2.4e-1 -> dropped; `post_per_layer_input_norm -> per_layer_projection` 2.2e-1 -> dropped |
 | `nemotron_h`, `nemotronh_nano_omni_reasoning_v3` | `mixer.up_proj` fed `down_proj`; the routed and shared expert MLPs repeated the same fold | `up_proj:3:nosrc`, plus `mixer.shared_experts.up_proj:nosrc` and `mixer.experts.#.up_proj:nosrc` | `relu(x)^2` folds measured up to 8.7e-3 per expert -> dropped; dense mixers fold only from the block input norm. The MoE mixer stays plain: one norm feeds both the shared and routed branches, and the shared-expert fold measured 2.4e-2 |
 
@@ -686,7 +686,7 @@ post-norms the attention output and *adds it to the residual*:
 
 ```
 residual = h
-h = post_attention_layernorm(self_attn(h))
+h = post_attn_layernorm(self_attn(h))
 h = residual + h
 ```
 
@@ -700,10 +700,10 @@ flowchart TD
     A["awq_get_modules_for_scaling"] --> B["awq_post_norm_modules(layer)"]
     B --> C["set(get_post_norm_modules())"]
     C --> D{"layer has self_attn?"}
-    D -- "yes, full attention" --> E["add post_attention_layernorm"]
+    D -- "yes, full attention" --> E["add post_attn_layernorm"]
     D -- "no, linear attention" --> F["static set only"]
     E --> G["_is_gain_norm returns False<br/>group dropped, consumer quantized plainly"]
-    F --> H["fold into post_attention_layernorm"]
+    F --> H["fold into post_attn_layernorm"]
     style G fill:#fff3cd,stroke:#997404,stroke-width:2px
     style H fill:#d1e7dd,stroke:#0f5132,stroke-width:2px
 ```

@@ -49,7 +49,7 @@ class DeepSeekV32QModel(BaseQModel):
                 "indexer.wq_b:1",
                 "out:2",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback used by the first three decoder layers.
                 "": ("gate:0:gate", "up:0:up", "down:1:down"),

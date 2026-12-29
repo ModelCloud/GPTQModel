@@ -74,7 +74,7 @@ class GlmMoeDsaDecoderLayer(core.DeepseekV3DecoderLayer):
     def forward(self, hidden_states, **kwargs):
         attended, _, indices = self.self_attn(hidden_states=self.input_layernorm(hidden_states), **kwargs)
         residual = hidden_states + attended
-        return residual + self.mlp(self.post_attention_layernorm(residual)), indices
+        return residual + self.mlp(self.post_attn_layernorm(residual)), indices
 
 
 class GlmMoeDsaModelBase(core.DeepseekV3ModelBase):

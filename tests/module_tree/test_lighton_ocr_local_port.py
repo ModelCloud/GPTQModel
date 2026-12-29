@@ -39,7 +39,7 @@ def test_legacy_architecture_and_released_plan():
     )
     plan = ModulePlan.from_tree(LightOnOcrQModel.module_tree)
     owners = {key.rsplit(".", 1)[0] for key in model.model.language_model.layers[0].state_dict()}
-    dense = {"input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
+    dense = {"input_layernorm", "post_attn_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
     packed = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
     assert owners == dense | packed
     assert all(plan.find(name).quantize for name in packed)

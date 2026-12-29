@@ -85,7 +85,7 @@ class HrmTextDecoderLayer(decoder.MistralDecoderLayer):
         self.self_attn = HrmTextAttention(config, layer_idx)
         self.mlp = HrmTextMLP(config)
         self.input_layernorm = HrmTextRMSNorm(config.rms_norm_eps)
-        self.post_attention_layernorm = HrmTextRMSNorm(config.rms_norm_eps)
+        self.post_attn_layernorm = HrmTextRMSNorm(config.rms_norm_eps)
 
 
 class HrmTextStack(nn.Module):

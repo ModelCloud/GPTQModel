@@ -127,7 +127,7 @@ def test_openvla_awq_scale_folds_preserve_decoder_output(llm, kv_heads, qk_layer
         expected = [
             ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
             ("self_attn.v", ["self_attn.out"]),
-            ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+            ("post_attn_layernorm", ["mlp.gate", "mlp.up"]),
             ("mlp.up", ["mlp.down"]),
         ]
         if kv_heads != 4:

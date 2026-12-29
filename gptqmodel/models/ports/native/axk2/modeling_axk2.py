@@ -143,7 +143,7 @@ class AXK2DecoderLayer(mla.DeepseekV3DecoderLayer):
         super().__init__(config, layer_idx)
         self.input_layernorm = AXK2GatedRMSNorm(config)
         if config.mlp_layer_types[layer_idx] == "sparse":
-            self.post_attention_layernorm = AXK2GatedRMSNorm(config)
+            self.post_attn_layernorm = AXK2GatedRMSNorm(config)
 
 
 class AXK2ModelBase(mla.DeepseekV3ModelBase):

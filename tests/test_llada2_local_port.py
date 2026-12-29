@@ -187,7 +187,7 @@ def reference_forward(model, ids, visible=None):
             attended.append(probabilities @ value[:, kv])
         attended = torch.stack(attended, 2).flatten(2)
         hidden = hidden + linear(attended, prefix + "self_attn.out")
-        normalized = norm(hidden, prefix + "post_attention_layernorm")
+        normalized = norm(hidden, prefix + "post_attn_layernorm")
         if cfg.num_experts is None or index < cfg.first_k_dense_replace:
             feedforward = mlp(normalized, prefix + "mlp")
         else:

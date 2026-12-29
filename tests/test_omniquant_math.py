@@ -204,7 +204,7 @@ class _ToyBlock(nn.Module):
         self.self_attn.k = nn.Linear(hidden, kv_heads * 4, bias=True)
         self.self_attn.v = nn.Linear(hidden, kv_heads * 4, bias=True)
         self.self_attn.out = nn.Linear(kv_heads * 4, hidden, bias=False)
-        self.post_attention_layernorm = nn.LayerNorm(hidden)
+        self.post_attn_layernorm = nn.LayerNorm(hidden)
         self.mlp = nn.Module()
         self.mlp.gate = nn.Linear(hidden, mlp, bias=False)
         self.mlp.up = nn.Linear(hidden, mlp, bias=False)
@@ -214,7 +214,7 @@ class _ToyBlock(nn.Module):
         normed = self.input_layernorm(x)
         v = self.self_attn.v(normed)
         h = x + self.self_attn.out(v)
-        normed2 = self.post_attention_layernorm(h)
+        normed2 = self.post_attn_layernorm(h)
         gate = self.mlp.gate(normed2)
         up = self.mlp.up(normed2)
         return h + self.mlp.down(torch.nn.functional.silu(gate) * up)
@@ -234,7 +234,7 @@ def _toy_block_and_specs():
     }
     norm_groups = {
         "input_layernorm": ("self_attn.q", "self_attn.k", "self_attn.v"),
-        "post_attention_layernorm": ("mlp.gate", "mlp.up"),
+        "post_attn_layernorm": ("mlp.gate", "mlp.up"),
     }
     return block, targets, norm_groups
 
@@ -244,7 +244,7 @@ def test_let_fold_preserves_block_function():
     # Equal head counts keep the toy attention matrix identity and v->out 1:1.
     scales = {
         "input_layernorm": torch.tensor([0.5, 2.0, 1.5, 0.75, 1.25, 0.9, 1.1, 2.2]),
-        "post_attention_layernorm": torch.tensor([1.2, 0.8, 1.4, 0.6, 1.0, 1.5, 0.7, 1.3]),
+        "post_attn_layernorm": torch.tensor([1.2, 0.8, 1.4, 0.6, 1.0, 1.5, 0.7, 1.3]),
         "self_attn.v": torch.tensor([0.7, 1.3, 0.9, 1.1, 0.6, 1.4, 0.8, 1.2]),
     }
     x = torch.randn(2, 5, 8)

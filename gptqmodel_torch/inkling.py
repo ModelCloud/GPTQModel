@@ -179,7 +179,7 @@ class _InklingLayer(_Layer):
             self.input_layernorm(x), rotations, mask, cache, padding=padding, cache_slot=cache_slot,
         )
         x = x + self.attn_sconv(attended, padding, cache, layer=cache_slot)
-        return x + self.mlp_sconv(self.mlp(self.post_attention_layernorm(x)), padding, cache, layer=cache_slot)
+        return x + self.mlp_sconv(self.mlp(self.post_attn_layernorm(x)), padding, cache, layer=cache_slot)
 
 
 class _NormedEmbedding(nn.Embedding):

@@ -84,7 +84,7 @@ def test_olmo3_transformers_runtime_matches_explicit_module_tree():
         "self_attn.k_norm",
         "self_attn.v_proj",
         "self_attn.o_proj",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "mlp.gate_proj",
         "mlp.up_proj",
         "mlp.down_proj",

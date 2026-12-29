@@ -106,7 +106,7 @@ def _reference(model, ids, mask=None, positions=None, cache=None, rope_state=Non
                 heads.append(probabilities @ v[:, :, kv])
             attended = torch.stack(heads, dim=2).flatten(2)
             x = x + project(attended, root + "self_attn.out")
-            normalized = norm(x, state[root + "post_attention_layernorm.weight"])
+            normalized = norm(x, state[root + "post_attn_layernorm.weight"])
             assert config.hidden_act == "silu"
             activated = F.silu(project(normalized, root + "mlp.gate"))
             x = x + project(activated * project(normalized, root + "mlp.up"), root + "mlp.down")

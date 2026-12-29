@@ -152,7 +152,7 @@ def test_complete_release_schema(layers, shared, intermediate, count, digest):
         model = StandaloneGemma3n(config)
     shapes, _ = _source_shapes(model)
     assert model.tied_weights
-    keys = set(shapes) - {"lm_head.weight"}
+    keys = {key.replace(".post_attn_layernorm.", ".post_attention_layernorm.") for key in shapes if key != "lm_head.weight"}
     for i in range(layers - shared, layers):
         for suffix in ("k_norm.weight", "k_proj.weight", "v_proj.weight"):
             keys.add(f"model.language_model.layers.{i}.self_attn.{suffix}")

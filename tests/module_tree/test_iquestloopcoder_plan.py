@@ -15,7 +15,7 @@ EXPECTED_BLOCKS = [
     ["input_layernorm:!"],
     ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.query_gate:!"],
     ["self_attn.out"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
 ]
@@ -56,7 +56,7 @@ def test_every_checkpoint_owned_weight_has_a_dense_or_quantizable_owner():
     assert plan.find("self_attn.query_gate").quantize is False
     assert "!" in plan.find("self_attn.query_gate").flags
     assert "!" in plan.find("input_layernorm").flags
-    assert "!" in plan.find("post_attention_layernorm").flags
+    assert "!" in plan.find("post_attn_layernorm").flags
     assert wrapper.pre_lm_head_norm_module == "model.norm"
     assert wrapper.fusable is None
     assert wrapper.awq_fold_declarations(model.model.layers[0]) == []

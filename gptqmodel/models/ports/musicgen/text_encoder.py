@@ -64,12 +64,12 @@ class TextLayer(nn.Module):
         self.self_attn = TextAttention(config, attn_implementation)
         self.mlp = TextFeedForward(config)
         self.input_layernorm = nn.RMSNorm(config["d_model"], eps=config["layer_norm_epsilon"])
-        self.post_attention_layernorm = nn.RMSNorm(config["d_model"], eps=config["layer_norm_epsilon"])
+        self.post_attn_layernorm = nn.RMSNorm(config["d_model"], eps=config["layer_norm_epsilon"])
         self.dropout = nn.Dropout(config["dropout_rate"])
 
     def forward(self, x, bias):
         x = x + self.dropout(self.self_attn(self.input_layernorm(x), bias))
-        return x + self.dropout(self.mlp(self.post_attention_layernorm(x)))
+        return x + self.dropout(self.mlp(self.post_attn_layernorm(x)))
 
 
 class MusicgenTextEncoder(nn.Module):
@@ -126,7 +126,7 @@ def text_checkpoint_key(key):
     names = {
         "layer.0.SelfAttention.q": "self_attn.q", "layer.0.SelfAttention.k": "self_attn.k",
         "layer.0.SelfAttention.v": "self_attn.v", "layer.0.SelfAttention.o": "self_attn.out",
-        "layer.0.layer_norm": "input_layernorm", "layer.1.layer_norm": "post_attention_layernorm",
+        "layer.0.layer_norm": "input_layernorm", "layer.1.layer_norm": "post_attn_layernorm",
         "layer.1.DenseReluDense.wi": "mlp.up", "layer.1.DenseReluDense.wi_0": "mlp.gate",
         "layer.1.DenseReluDense.wi_1": "mlp.up", "layer.1.DenseReluDense.wo": "mlp.down",
     }

@@ -108,7 +108,7 @@ def _routed_tiny_model(dense_layers, **overrides):
             # Released checkpoints have trained gains and routers; the native
             # init leaves them at one and zero, which would hide a missing
             # router compensation behind tied routing scores.
-            for norm in ("input_layernorm", "post_attention_layernorm", "pre_mlp_layernorm", "post_mlp_layernorm"):
+            for norm in ("input_layernorm", "post_attn_layernorm", "pre_mlp_layernorm", "post_mlp_layernorm"):
                 getattr(layer, norm).weight.uniform_(0.5, 1.5)
             if hasattr(layer.mlp, "router"):
                 layer.mlp.router.gate.weight.normal_()
@@ -155,7 +155,7 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_output(kv_heads):
         assert consumers["pre_mlp_layernorm"] == (["mlp.router.gate"] if hasattr(layer.mlp, "router") else [])
         # `out` reads `attn * sigmoid(gate(x))`; `gate` is `nosrc`,
         # so neither it nor the post-attention sandwich norm becomes a source.
-        assert all(source not in {"self_attn.gate", "post_attention_layernorm"} for source, _, _ in checked)
+        assert all(source not in {"self_attn.gate", "post_attn_layernorm"} for source, _, _ in checked)
 
 
 @pytest.mark.parametrize("dense_layers", [0, 1, 2])

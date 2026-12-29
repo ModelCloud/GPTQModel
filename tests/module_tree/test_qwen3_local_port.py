@@ -25,7 +25,7 @@ QUANTIZED = {
     "mlp.up",
     "mlp.down",
 }
-DENSE = {"self_attn.q_norm", "self_attn.k_norm", "input_layernorm", "post_attention_layernorm"}
+DENSE = {"self_attn.q_norm", "self_attn.k_norm", "input_layernorm", "post_attn_layernorm"}
 
 
 @pytest.mark.parametrize("family,count", [("marin", 707), ("qwen3", 311)])

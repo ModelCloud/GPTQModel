@@ -117,6 +117,8 @@ def _moe_leaf(rest):
 
 
 def _layer_leaf(leaf):
+    if leaf.startswith("post_attention_layernorm."):
+        return TensorSpec("post_attn_layernorm." + leaf.split(".", 1)[1])
     hyper = (
         ("self_attention_hyper_connection.mapping_proj.weight", "attn_hc.fn", True, None),
         ("self_attention_hyper_connection.bias", "attn_hc.base", False, None),
@@ -136,7 +138,7 @@ def _layer_leaf(leaf):
         return TensorSpec(_attention_leaf(leaf[len("self_attn."):]))
     if leaf.startswith(("mlp.", "block_sparse_moe.")):
         return TensorSpec(_moe_leaf(leaf))
-    if leaf.startswith(("input_layernorm.", "post_attention_layernorm.", "attn_hc.", "ffn_hc.", "mlp.")):
+    if leaf.startswith(("input_layernorm.", "post_attn_layernorm.", "attn_hc.", "ffn_hc.", "mlp.")):
         return TensorSpec(leaf)
     return TensorSpec(leaf)
 

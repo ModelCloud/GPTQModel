@@ -35,7 +35,7 @@ class _TinyBlock(nn.Module):
         self.k_proj = nn.Linear(hidden, hidden)
         self.v_proj = nn.Linear(hidden, hidden)
         self.o_proj = nn.Linear(hidden, hidden)
-        self.post_attention_layernorm = nn.LayerNorm(hidden)
+        self.post_attn_layernorm = nn.LayerNorm(hidden)
         self.gate_proj = nn.Linear(hidden, inter)
         self.up_proj = nn.Linear(hidden, inter)
         self.down_proj = nn.Linear(inter, hidden)
@@ -47,7 +47,7 @@ class _TinyBlock(nn.Module):
         value = self.v_proj(hidden)
         attention = self.o_proj(query * torch.sigmoid(key) + value)
         x = x + attention
-        mlp_input = self.post_attention_layernorm(x)
+        mlp_input = self.post_attn_layernorm(x)
         mlp = self.down_proj(F.gelu(self.gate_proj(mlp_input)) * self.up_proj(mlp_input))
         return x + mlp
 

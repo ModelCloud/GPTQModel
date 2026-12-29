@@ -33,7 +33,7 @@ EXPECTED_PLAN = {
     "blocks": [
         ["input_layernorm:!"], ["ln_attn:!"], ["ln_mlp:!"],
         ["self_attn.fused_qkv"], ["self_attn.out"],
-        ["post_attention_layernorm:!"], ["mlp.up"], ["mlp.down"],
+        ["post_attn_layernorm:!"], ["mlp.up"], ["mlp.down"],
     ],
 }
 
@@ -180,7 +180,7 @@ QKV, MLP_IN = "self_attn.fused_qkv", "mlp.up"
 @pytest.mark.parametrize("definition", [RwgQModel, FalconQModel])
 @pytest.mark.parametrize("grouped,parallel,norms,expected", [
     # Sequential (falcon-rw-1b): two pre-norms, GELU blocks dense_h_to_4h as a source.
-    (False, False, None, [("input_layernorm", [QKV], []), ("post_attention_layernorm", [MLP_IN], [])]),
+    (False, False, None, [("input_layernorm", [QKV], []), ("post_attn_layernorm", [MLP_IN], [])]),
     # Parallel single norm (falcon-7b): one norm feeds both branches.
     (False, True, None, [("input_layernorm", [QKV, MLP_IN], [])]),
     (True, True, 1, [("input_layernorm", [QKV, MLP_IN], [])]),

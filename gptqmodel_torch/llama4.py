@@ -102,14 +102,14 @@ class _Llama4Layer(nn.Module):
         super().__init__()
         cfg = SimpleNamespace(**config)
         self.input_layernorm = _RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
-        self.post_attention_layernorm = _RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
+        self.post_attn_layernorm = _RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
         self.self_attn = _Llama4Attention(config, index, heads, kv, dim, group)
         linear = partial(packed_linear, config, group_size=group)
         self.mlp = _SparseMLP(cfg, linear) if index in cfg.moe_layers else Llama4TextMLP(cfg, linear=linear)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 def expert_index(index, config, prefix=""):

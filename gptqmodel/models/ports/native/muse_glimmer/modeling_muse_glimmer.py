@@ -121,7 +121,7 @@ class MuseGlimmerTextDecoderLayer(nn.Module):
         self.self_attn = MuseGlimmerTextAttention(c, i)
         self.mlp = MuseGlimmerTextMLP(c)
         self.input_layernorm = Gemma3RMSNorm(c.hidden_size, c.rms_norm_eps)
-        self.post_attention_layernorm = Gemma3RMSNorm(c.hidden_size, c.post_norm_eps)
+        self.post_attn_layernorm = Gemma3RMSNorm(c.hidden_size, c.post_norm_eps)
         self.pre_feedforward_layernorm = Gemma3RMSNorm(c.hidden_size, c.rms_norm_eps)
         self.post_feedforward_layernorm = Gemma3RMSNorm(c.hidden_size, c.post_norm_eps)
 
@@ -142,7 +142,7 @@ class MuseGlimmerTextDecoderLayer(nn.Module):
             cache=cache,
             **kwargs,
         )[0]
-        hidden_states = hidden_states + self.post_attention_layernorm(y)
+        hidden_states = hidden_states + self.post_attn_layernorm(y)
         return hidden_states + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(hidden_states)))
 
 
@@ -292,13 +292,13 @@ class MuseGlimmerVisionEncoderLayer(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.self_attn = MuseGlimmerVisionAttention(c)
         self.mlp = MuseGlimmerVisionMLP(c.hidden_size, c.intermediate_size, c.hidden_size, c.hidden_act, True)
 
     def forward(self, x, sizes, positions, **kwargs):
         x = x + self.self_attn(self.input_layernorm(x), sizes, positions, **kwargs)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class MuseGlimmerVisionModel(MuseGlimmerModelBase):

@@ -15,7 +15,7 @@ _PERCEIVER_SUFFIXES = {
     "0.k_proj": "cross_attn.k",
     "0.v_proj": "cross_attn.v",
     "0.output_proj": "cross_attn.out",
-    "1.ln": "post_attention_layernorm",
+    "1.ln": "post_attn_layernorm",
     "1.fc": "mlp.up",
     "1.c_proj": "mlp.down",
 }
@@ -24,7 +24,7 @@ _GATE_SUFFIXES = {
     "alpha_cross_attn": "attention_gate",
     "alpha_dense": "mlp_gate",
     "input_layernorm.weight": "input_layernorm.weight",
-    "post_attention_layernorm.weight": "post_attention_layernorm.weight",
+    "post_attention_layernorm.weight": "post_attn_layernorm.weight",
     "cross_attn.q_proj.weight": "cross_attn.q.weight",
     "cross_attn.k_proj.weight": "cross_attn.k.weight",
     "cross_attn.v_proj.weight": "cross_attn.v.weight",

@@ -36,7 +36,7 @@ def test_released_tensor_inventory():
     layer = model.model.language_model.layers[0]
     assert {key.rsplit(".", 1)[0] for key in layer.state_dict()} == {
         "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
-        "input_layernorm", "post_attention_layernorm", "mlp.gate", "mlp.up", "mlp.down",
+        "input_layernorm", "post_attn_layernorm", "mlp.gate", "mlp.up", "mlp.down",
     }
     assert not any(plan.find(key.rsplit(".", 1)[0]) is None for key in layer.state_dict())
     assert plan.find("self_attn.q.extra") is None

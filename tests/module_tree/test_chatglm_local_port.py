@@ -90,12 +90,12 @@ def test_chatglm_real_state_dict_and_live_plan(rope_ratio, mqa, rmsnorm, bias):
     # Independently audited against THUDM/chatglm3-6b's original
     # pytorch_model.bin.index.json @ e9e0406d062cdb887444fe5bd546833920abd4ac.
     expected = {name + ".weight" for name in linears} | {
-        "input_layernorm.weight", "post_attention_layernorm.weight",
+        "input_layernorm.weight", "post_attn_layernorm.weight",
     }
     if bias:
         expected |= {name + ".bias" for name in linears}
     if not rmsnorm:
-        expected |= {"input_layernorm.bias", "post_attention_layernorm.bias"}
+        expected |= {"input_layernorm.bias", "post_attn_layernorm.bias"}
     global_keys = {"transformer.embedding.token_embedding.weight", "transformer.output_layer.weight",
                    "transformer.rotary_pos_emb.inv_freq", "transformer.encoder.final_layernorm.weight"}
     if not rmsnorm:
@@ -140,7 +140,7 @@ def test_chatglm_awq_scale_folds_preserve_layer_output(rope_ratio, mqa, rmsnorm)
         # `dense` / `dense_4h_to_h`, so only the two pre-norms fold.
         assert [(source, targets) for source, targets, _consumers in checked] == [
             ("input_layernorm", ["self_attn.fused_qkv"]),
-            ("post_attention_layernorm", ["mlp.fused_gate_up"]),
+            ("post_attn_layernorm", ["mlp.fused_gate_up"]),
         ]
         _reference, features = _capture(layer, forward)
         features = _quantized_features(layer, features, ChatGLMQModel.module_tree)
@@ -149,7 +149,7 @@ def test_chatglm_awq_scale_folds_preserve_layer_output(rope_ratio, mqa, rmsnorm)
                      for node in wrapper.awq_get_modules_for_scaling(layer, features, {})}
         # The attention block is not replayable on packed rows; QKV is scored.
         assert inspected["input_layernorm"] is None
-        assert inspected["post_attention_layernorm"] is layer.mlp
+        assert inspected["post_attn_layernorm"] is layer.mlp
 
 
 @pytest.mark.parametrize("rope_ratio", [None, 500])
@@ -181,6 +181,6 @@ def test_chatglm_registry_alias_inventory_and_unchanged_plan():
     assert inventory["cases"]["ChatGLMQModel/gptq"] == {
         "layers": ["transformer.encoder.layers"],
         "blocks": [["input_layernorm:!"], ["self_attn.fused_qkv"],
-                   ["self_attn.out"], ["post_attention_layernorm:!"],
+                   ["self_attn.out"], ["post_attn_layernorm:!"],
                    ["mlp.fused_gate_up"], ["mlp.down"]],
     }

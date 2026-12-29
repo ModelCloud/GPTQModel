@@ -64,7 +64,7 @@ def test_molmo2_release_plan():
     assert len(model.model.language_model.layers) == 36
     for layer in model.model.language_model.layers:
         owners = {name.rpartition(".")[0] for name in layer.state_dict()}
-        dense = {"input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
+        dense = {"input_layernorm", "post_attn_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
         assert owners == _PACKED | dense
         assert all(plan.find(owner).quantize for owner in _PACKED)
         assert all(not plan.find(owner).quantize for owner in dense)
@@ -154,7 +154,7 @@ def test_molmo2_nested_assets_and_quantized_reload(tiny_release, tmp_path, metho
 def _reference_key(key):
     for source, target in (
         (".embed_tokens.", ".token_embedding."), (".layer_norm1.", ".input_layernorm."),
-        (".layer_norm2.", ".post_attention_layernorm."), (".mlp.fc1.", ".mlp.up."),
+        (".layer_norm2.", ".post_attn_layernorm."), (".mlp.fc1.", ".mlp.up."),
         (".mlp.fc2.", ".mlp.down."), (".q_proj.", ".q."), (".k_proj.", ".k."),
         (".v_proj.", ".v."), (".o_proj.", ".out."), (".gate_proj.", ".gate."),
         (".up_proj.", ".up."), (".down_proj.", ".down."),

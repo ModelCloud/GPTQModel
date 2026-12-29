@@ -10,7 +10,7 @@ seeds a capture task for the declared MoE root (``mlp``) on *every* layer, but
 the root hook only runs on a layer that executes an expert. On a dense layer
 the seeded ``mlp`` feature therefore exists with zero elements, and
 ``awq_get_modules_for_scaling`` preferred it over the dense block's own
-captured feature. The ``post_attention_layernorm -> [mlp.gate,
+captured feature. The ``post_attn_layernorm -> [mlp.gate,
 mlp.up]`` group was then dropped without a log line, so those projections
 were quantized with plain RTN inside an "AWQ" checkpoint.
 

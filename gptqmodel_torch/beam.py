@@ -105,13 +105,13 @@ class _BeamLayer(nn.Module):
         width = config["hidden_size"]
         eps = config["rms_norm_eps"]
         self.input_layernorm = BeamRMSNorm(width, eps)
-        self.post_attention_layernorm = BeamRMSNorm(width, eps)
+        self.post_attn_layernorm = BeamRMSNorm(width, eps)
         self.pre_feedforward_layernorm = BeamRMSNorm(width, eps)
         self.post_feedforward_layernorm = BeamRMSNorm(width, eps)
 
     def forward(self, x, positions, mask, cache):
         attn = self.self_attn(self.input_layernorm(x), positions, mask, cache)
-        x = beam_residual(x, self.post_attention_layernorm(attn), self.count)
+        x = beam_residual(x, self.post_attn_layernorm(attn), self.count)
         mlp = self.mlp(self.pre_feedforward_layernorm(x))
         return beam_residual(x, self.post_feedforward_layernorm(mlp), self.count + 1)
 

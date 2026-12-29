@@ -67,8 +67,8 @@ def test_every_decoder_weight_has_a_declared_owner(monkeypatch):
     config, model, layers = _model_and_layers()
     vision_query = model.model.vision_tower.layers[0].self_attn.q
     assert vision_query.node_name == "q"
-    assert vision_query.node_path == ".vision.layer.0.attention.q"
-    assert layers[0].self_attn.q.node_path == ".text.layer.0.attention.q"
+    assert vision_query.node_path == ".vision.layer.0.self_attn.q"
+    assert layers[0].self_attn.q.node_path == ".text.layer.0.self_attn.q"
     monkeypatch.setattr(MistralLarge4QModel, "require_load_processor", False)
     wrapper = MistralLarge4QModel(model=model, quantized=False, quantize_config=None)
     plan = wrapper.module_plan()

@@ -13,7 +13,7 @@ from ..local import LocalModelLoader
 _GPT_NEO_DENSE_EXPORT_REPLACEMENTS = (
     (".token_embedding.", ".wte."),
     (".input_layernorm.", ".ln_1."),
-    (".post_attention_layernorm.", ".ln_2."),
+    (".post_attn_layernorm.", ".ln_2."),
     (".self_attn.attention.q.", ".attn.attention.q_proj."),
     (".self_attn.attention.k.", ".attn.attention.k_proj."),
     (".self_attn.attention.v.", ".attn.attention.v_proj."),
@@ -49,7 +49,7 @@ class GptNeoQModel(BaseQModel):
             "self_attn": {
                 "attention": ("q:0", "k:0", "v:0", "out:1")
             },
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             # GELU between the two projections is not positively homogeneous.
             "mlp": ("up:0:nosrc", "down:1"),
         }

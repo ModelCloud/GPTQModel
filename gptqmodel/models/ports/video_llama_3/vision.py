@@ -83,13 +83,13 @@ class VideoLlama3VisionLayer(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = VideoLlama3VisionAttention(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = CLIPMLP(config)
 
     def forward(self, hidden, frame_lengths, position_embeddings, output_attentions=False):
         delta, _ = self.self_attn(self.input_layernorm(hidden), frame_lengths, position_embeddings, output_attentions)
         hidden = hidden + delta
-        return hidden + self.mlp(self.post_attention_layernorm(hidden))
+        return hidden + self.mlp(self.post_attn_layernorm(hidden))
 
 
 def patch_geometry(grid_thw, merge_sizes):

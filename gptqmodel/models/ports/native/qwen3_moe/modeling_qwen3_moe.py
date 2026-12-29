@@ -136,7 +136,7 @@ class Qwen3MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
                   and (layer_idx + 1) % config.decoder_sparse_step == 0)
         self.mlp = Qwen3MoeSparseMoeBlock(config) if sparse else Qwen3MoeMLP(config)
         self.input_layernorm = Qwen3MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Qwen3MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Qwen3MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
 class Qwen3MoeModelBase(NativeModelBase):

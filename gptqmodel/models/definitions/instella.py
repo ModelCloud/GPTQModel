@@ -15,9 +15,9 @@ class InstellaQModel(LlamaQModel):
         model_class="gptqmodel.models.ports.instella.InstellaForCausalLM",
     )
 
-    # Instella names its decoder norms `pre_attention_layernorm` and
+    # Instella names its decoder norms `pre_attn_layernorm` and
     # `pre_feedforward_layernorm` (modeling_instella.py:663-664), not the Llama
-    # `input_layernorm` / `post_attention_layernorm`. Inheriting the Llama tree
+    # `input_layernorm` / `post_attn_layernorm`. Inheriting the Llama tree
     # left q/k/v without a scaling source and let AWQ fold `mlp.gate/up` into
     # `self_attn.out`, across the residual add (PPL 14616 vs RTN 27.71).
     module_tree = [
@@ -25,7 +25,7 @@ class InstellaQModel(LlamaQModel):
         "layers",
         "#",
         {
-            "pre_attention_layernorm": ("pre_attention_layernorm:!:norm",),
+            "pre_attn_layernorm": ("pre_attn_layernorm:!:norm",),
             "self_attn": (
                 "q_norm:!:norm", "k_norm:!:norm",
                 "q:0:q", "k:0:k", "v:0:v", "out:1:o",

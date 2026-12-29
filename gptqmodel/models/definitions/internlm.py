@@ -24,7 +24,7 @@ class InternLMQModel(LlamaQModel):
             "input_layernorm": ("input_layernorm:!:norm",),
             "self_attn": ("rotary_emb:!", "q:0:q:in=x", "k:0:k:in=x",
                           "v:0:v:in=x", "out:1:o"),
-            "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
             "mlp": ("gate:0:gate:in=x", "up:0:up:in=x", "down:1:down"),
         },
     ]

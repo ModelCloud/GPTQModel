@@ -25,7 +25,7 @@ def _released_key(name, granite):
         if name.startswith("model.vision_model.encoder.layers."):
             return (
                 name.replace(".input_layernorm.", ".layer_norm1.")
-                .replace(".post_attention_layernorm.", ".layer_norm2.")
+                .replace(".post_attn_layernorm.", ".layer_norm2.")
                 .replace(".mlp.up.", ".mlp.fc1.")
                 .replace(".mlp.down.", ".mlp.fc2.")
                 .replace(".self_attn.out.", ".self_attn.out_proj.")
@@ -53,7 +53,7 @@ def _released_key(name, granite):
         return (
             name.replace(".self_attn.", ".attn.")
             .replace(".input_layernorm.", ".norm1.")
-            .replace(".post_attention_layernorm.", ".norm2.")
+            .replace(".post_attn_layernorm.", ".norm2.")
             .replace(".mlp.up.", ".mlp.fc1.")
             .replace(".mlp.down.", ".mlp.fc2.")
             .replace(".attn.out.", ".attn.proj.")

@@ -344,7 +344,7 @@ def test_vision_tower_matches_reference_and_supports_sdpa(attn_implementation):
     def to_local(name):
         for source, target in (
             ("layer_norm1", "input_layernorm"),
-            ("layer_norm2", "post_attention_layernorm"),
+            ("layer_norm2", "post_attn_layernorm"),
             ("q_proj", "q"),
             ("k_proj", "k"),
             ("v_proj", "v"),

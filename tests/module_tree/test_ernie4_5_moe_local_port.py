@@ -111,12 +111,12 @@ def test_awq_folds_are_neutral_on_dense_and_moe_layers(case, kv_heads):
             targets += [f"mlp.experts.{i}.{p}" for i in experts for p in ("gate", "up")]
             # The fp32 router reads the same normed input and is compensated;
             # the score-correction bias is added after softmax and is scale-free.
-            assert groups[("post_attention_layernorm", tuple(targets))] == ["mlp.router"]
+            assert groups[("post_attn_layernorm", tuple(targets))] == ["mlp.router"]
             for index in experts:
                 assert (f"mlp.experts.{index}.up", (f"mlp.experts.{index}.down",)) in groups
             assert (("mlp.shared_experts.up", ("mlp.shared_experts.down",)) in groups) == shared
         else:
-            assert groups[("post_attention_layernorm", ("mlp.gate", "mlp.up"))] == []
+            assert groups[("post_attn_layernorm", ("mlp.gate", "mlp.up"))] == []
             assert ("mlp.up", ("mlp.down",)) in groups
 
 

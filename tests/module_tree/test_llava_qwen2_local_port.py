@@ -53,7 +53,7 @@ LINEARS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
 EXPECTED_PLAN = {
     "layers": ["model.layers"],
     "blocks": [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
-               ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"],
+               ["self_attn.out"], ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"],
                ["mlp.down"]],
 }
 
@@ -82,7 +82,7 @@ def test_pinned_real_checkpoint_config_has_exact_flat_vision_and_decoder_owners_
     plan = ModulePlan.from_tree(LlavaQwen2QModel.module_tree)
     declared = {name for block in LlavaQwen2QModel.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in block}
     assert declared == LINEARS
-    expected = {name + ".weight" for name in LINEARS} | {"input_layernorm.weight", "post_attention_layernorm.weight"}
+    expected = {name + ".weight" for name in LINEARS} | {"input_layernorm.weight", "post_attn_layernorm.weight"}
     expected |= {f"self_attn.{name}.bias" for name in ("q", "k", "v")}
     for layer in model.model.layers:
         assert set(layer.state_dict()) == expected
@@ -136,7 +136,7 @@ def test_awq_scale_folds_preserve_text_decoder_output(kv_heads):
     expected = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])]
     if kv_heads == 4:
         expected.append(("self_attn.v", ["self_attn.out"]))
-    expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"]), ("mlp.up", ["mlp.down"])]
+    expected += [("post_attn_layernorm", ["mlp.gate", "mlp.up"]), ("mlp.up", ["mlp.down"])]
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(LlavaQwen2QModel, model, layer, forward)
         assert [(source, targets) for source, targets, _ in checked] == expected

@@ -293,7 +293,7 @@ def checkpoint_state_has_fp8(state_dict: Mapping[str, torch.Tensor]) -> bool:
 def _text_suffix_load(name: str, *, defused_experts: bool) -> str:
     rules = (
         ("attention_norm.", "input_layernorm."),
-        ("ffn_norm.", "post_attention_layernorm."),
+        ("ffn_norm.", "post_attn_layernorm."),
         ("attention.wq.", "self_attn.q."),
         ("attention.wo.", "self_attn.out."),
         ("attention.wkv_a_with_mqa.", "self_attn.kv_a_proj_with_mqa."),
@@ -336,7 +336,7 @@ def _text_suffix_load(name: str, *, defused_experts: bool) -> str:
 def _vision_suffix_load(name: str) -> str:
     rules = (
         ("attention_norm.", "input_layernorm."),
-        ("ffn_norm.", "post_attention_layernorm."),
+        ("ffn_norm.", "post_attn_layernorm."),
         ("attention.wq.", "self_attn.q."),
         ("attention.wk.", "self_attn.k."),
         ("attention.wv.", "self_attn.v."),
@@ -419,7 +419,7 @@ def _text_suffix_save(name: str) -> str:
         ("mlp.up.", "feed_forward.w3."),
         ("mlp.down.", "feed_forward.w2."),
         ("input_layernorm.", "attention_norm."),
-        ("post_attention_layernorm.", "ffn_norm."),
+        ("post_attn_layernorm.", "ffn_norm."),
     )
     for source, target in rules:
         if source in result:
@@ -438,7 +438,7 @@ def _vision_suffix_save(name: str) -> str:
         ("mlp.up.", "feed_forward.w3."),
         ("mlp.down.", "feed_forward.w2."),
         ("input_layernorm.", "attention_norm."),
-        ("post_attention_layernorm.", "ffn_norm."),
+        ("post_attn_layernorm.", "ffn_norm."),
     )
     for source, target in rules:
         if source in name:

@@ -86,9 +86,9 @@ def expected_keys(family, heads, bias):
     if family != "olmo":
         keys.add("input_layernorm.weight")
         if family not in {"cohere", "cohere2"}:
-            keys.add("post_attention_layernorm.weight")
+            keys.add("post_attn_layernorm.weight")
     if family in {"stablelm", "stablelm_epoch"}:
-        keys |= {name + ".bias" for name in ("input_layernorm", "post_attention_layernorm")}
+        keys |= {name + ".bias" for name in ("input_layernorm", "post_attn_layernorm")}
     if family == "longllama":
         keys.add("self_attn.rotary_emb.inv_freq")
     if bias:

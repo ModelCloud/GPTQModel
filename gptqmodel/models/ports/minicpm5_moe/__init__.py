@@ -112,7 +112,7 @@ class MiniCPM5DecoderLayer(Glm4MoeDecoderLayer):
         self.self_attn = MiniCPM5Attention(config, layer_idx)
         self.mlp = Glm4MoeMoE(config) if config.mlp_layer_types[layer_idx] == "sparse" else Glm4MoeMLP(config)
         self.input_layernorm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
 
 class MiniCPM5MoeModel(Glm4MoeModel):

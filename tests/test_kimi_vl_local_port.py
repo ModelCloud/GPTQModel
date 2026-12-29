@@ -86,7 +86,7 @@ def _release_to_runtime_key(name: str) -> str:
         if tail[:2] == ["input_layernorm", "weight"]:
             return name
         if tail[:2] == ["post_attention_layernorm", "weight"]:
-            return name
+            return name.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
         if tail[0] == "self_attn":
             leaf = tail[1]
             leaf = {
@@ -122,7 +122,7 @@ def _release_to_runtime_key(name: str) -> str:
         out = out.replace("vision_tower.patch_embed.pos_emb.", "vision_tower.position_embedding.")
         out = out.replace("vision_tower.encoder.blocks.", "vision_tower.encoder.layers.")
         out = out.replace(".norm0.", ".input_layernorm.")
-        out = out.replace(".norm1.", ".post_attention_layernorm.")
+        out = out.replace(".norm1.", ".post_attn_layernorm.")
         out = out.replace(".wqkv.", ".self_attn.fused_qkv.")
         out = out.replace(".wo.", ".self_attn.out.")
         out = out.replace(".mlp.fc0.", ".mlp.up.")
@@ -1025,7 +1025,7 @@ def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root, offload_to_
     assert packed == expected
     assert not any("router" in name or "vision" in name for name in packed)
     q = model.model.language_model.model.layers[0].self_attn.q
-    assert (q.node_name, q.node_path) == ("q", ".text.layer.0.attention.q")
+    assert (q.node_name, q.node_path) == ("q", ".text.layer.0.self_attn.q")
 
     with torch.no_grad():
         logits = model.model(

@@ -91,11 +91,11 @@ class MoonshineStreamingEncoderLayer(GradientCheckpointingLayer):
         self.self_attn = MoonshineAttention(config, layer_index)
         self.mlp = EncoderMLP(config)
         self.input_layernorm = OffsetLayerNorm(config.hidden_size)
-        self.post_attention_layernorm = OffsetLayerNorm(config.hidden_size)
+        self.post_attn_layernorm = OffsetLayerNorm(config.hidden_size)
 
     def forward(self, hidden, attention_mask):
         hidden = hidden + self.self_attn(self.input_layernorm(hidden), attention_mask)[0]
-        return hidden + self.mlp(self.post_attention_layernorm(hidden))
+        return hidden + self.mlp(self.post_attn_layernorm(hidden))
 
 
 def local_window(left, right):

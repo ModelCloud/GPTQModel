@@ -13,7 +13,7 @@ def checkpoint_key_for_load(name):
         path = name[len(prefix):].removeprefix("img_processor.")
         names = {
             "sub_GN": "image_newline", "glb_GN": "image_separator", "img_projection": "projector",
-            "layer_norm1": "input_layernorm", "layer_norm2": "post_attention_layernorm",
+            "layer_norm1": "input_layernorm", "layer_norm2": "post_attn_layernorm",
             "post_layernorm": "final_layernorm", "fc1": "up", "fc2": "down",
             "q_proj": "q", "k_proj": "k", "v_proj": "v", "out_proj": "out",
         }

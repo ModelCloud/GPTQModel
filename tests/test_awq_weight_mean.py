@@ -87,7 +87,7 @@ class _DummyQwen3MoeLayer(nn.Module):
         self.self_attn.k = nn.Linear(4, 4, bias=False)
         self.self_attn.v = nn.Linear(4, 4, bias=False)
         self.self_attn.out = nn.Linear(4, 4, bias=False)
-        self.post_attention_layernorm = nn.LayerNorm(4)
+        self.post_attn_layernorm = nn.LayerNorm(4)
         self.mlp = nn.Module()
         self.mlp.router = nn.Linear(4, 2, bias=False)
         self.mlp.experts = nn.ModuleList([_DummyQwen3MoeExpert(), _DummyQwen3MoeExpert()])

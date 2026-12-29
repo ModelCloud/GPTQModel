@@ -101,7 +101,7 @@ class Glm5NextMTPDecoderLayer(nn.Module):
             self.config,
             GLM5_NEXT_MTP_LAYER,
         )
-        self.post_attention_layernorm = Glm5NextTextRMSNorm(
+        self.post_attn_layernorm = Glm5NextTextRMSNorm(
             config.hidden_size,
             eps=config.rms_norm_eps,
         )
@@ -174,7 +174,7 @@ class Glm5NextMTPDecoderLayer(nn.Module):
         )
         hidden_states = residual + hidden_states
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         hidden_states = self.shared_head.norm(residual + hidden_states)
         return hidden_states, topk_indices
@@ -299,7 +299,7 @@ class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
                 "out:1",
             ),
             "ffn_hc:!": ("input_norm:!",),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 # Dense fallback used by the first three decoder layers.
                 "": ("gate:0:gate", "up:0:up", "down:1:down"),

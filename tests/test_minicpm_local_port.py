@@ -151,7 +151,7 @@ def _oracle(weights, c, ids, positions, padding=None, past=None, sdpa=False):
             out = torch.matmul(scores.softmax(-1, dtype=torch.float32).to(q.dtype), v[:, mapping])
         attention = linear(out.transpose(1, 2).reshape(batch, length, -1), p + "self_attn.out", c.pretraining_tp > 1)
         h = h + attention * (c.scale_depth * c.num_hidden_layers ** -0.5)
-        normalized = norm(h, p + "post_attention_layernorm.weight")
+        normalized = norm(h, p + "post_attn_layernorm.weight")
         if c.num_experts:
             flat = normalized.reshape(-1, c.hidden_size)
             probabilities = linear(flat, p + "mlp.router").float().softmax(-1)
@@ -634,10 +634,10 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
     # Scale search ran for every branch (GQA kv=2 leaves v -> out).
     attention = [("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v"))]
     if moe:
-        mlp = [("post_attention_layernorm", tuple(f"mlp.experts.{i}.{n}" for i in range(3) for n in ("w1", "w3")))]
+        mlp = [("post_attn_layernorm", tuple(f"mlp.experts.{i}.{n}" for i in range(3) for n in ("w1", "w3")))]
         mlp += [(f"mlp.experts.{i}.w3", (f"mlp.experts.{i}.w2",)) for i in range(3)]
     else:
-        mlp = [("post_attention_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))]
+        mlp = [("post_attn_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))]
     assert applied == attention + mlp
     state = {name: value.clone() for name, value in model.model.state_dict().items()}
     assert sum(name.endswith(".qweight") for name in state) == expected_linears
@@ -645,7 +645,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
         assert model.model.model.layers[0].mlp.num_experts_per_tok == 2
         # The unquantized router stays dense and absorbs the inverse of the
         # post-attention norm fold, so the routed logits are unchanged.
-        norm = "model.layers.0.post_attention_layernorm.weight"
+        norm = "model.layers.0.post_attn_layernorm.weight"
         router = "model.layers.0.mlp.router.weight"
         torch.testing.assert_close((state[router] * state[norm]).float(), (dense[router] * dense[norm]).float(),
                                    atol=2e-3, rtol=2e-3)

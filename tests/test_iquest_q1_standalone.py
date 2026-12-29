@@ -118,7 +118,7 @@ def test_standalone_checkpoint_mapping(standalone, checkpoint):
     export = standalone.checkpoint_export_key
     assert export("model.token_embedding.weight") == "model.embed_tokens.weight"
     assert export("model.layers.0.input_layernorm.weight") == "model.layers.0.attention_norm.weight"
-    assert export("model.layers.0.post_attention_layernorm.weight") == "model.layers.0.feed_forward_norm.weight"
+    assert export("model.layers.0.post_attn_layernorm.weight") == "model.layers.0.feed_forward_norm.weight"
     assert export("model.layers.0.self_attn.q.weight") == "model.layers.0.self_attn.q_proj.weight"
     assert export("model.layers.0.self_attn.k.weight") == "model.layers.0.self_attn.k_proj.weight"
     assert export("model.layers.0.self_attn.v.weight") == "model.layers.0.self_attn.v_proj.weight"
@@ -219,7 +219,7 @@ def test_dense_export_hooks_restore_released_names_and_expert_banks():
         == "model.layers.0.attention_norm.weight"
     )
     assert (
-        export("model.layers.0.post_attention_layernorm.weight")
+        export("model.layers.0.post_attn_layernorm.weight")
         == "model.layers.0.feed_forward_norm.weight"
     )
     assert export("model.layers.0.self_attn.q.weight") == "model.layers.0.self_attn.q_proj.weight"

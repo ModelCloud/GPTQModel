@@ -80,7 +80,7 @@ def test_mixed_windows_prefill_append_and_continuous_dispatch(spark_checkpoint, 
     for decoder in (model, oracle):
         projection = decoder.model.layers[0].self_attn.fused_qkv
         assert projection.node_name == "fused_qkv"
-        assert projection.node_path == ".text.layer.0.attention.fused_qkv"
+        assert projection.node_path == ".text.layer.0.self_attn.fused_qkv"
     assert model.lm_head.weight is model.model.embedding.weight
     first, second = list(range(4, 15)), list(range(4, 18))
     expected = {}

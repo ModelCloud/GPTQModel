@@ -87,7 +87,7 @@ class GPTNeoXLayer(GradientCheckpointingLayer):
         super().__init__()
         self.use_parallel_residual = config.use_parallel_residual
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_attention_dropout = nn.Dropout(config.hidden_dropout)
         self.post_mlp_dropout = nn.Dropout(config.hidden_dropout)
         self.self_attn = GPTNeoXAttention(config, layer_idx)
@@ -99,10 +99,10 @@ class GPTNeoXLayer(GradientCheckpointingLayer):
                                       position_embeddings, **kwargs)
         attended = self.post_attention_dropout(attended)
         if self.use_parallel_residual:
-            feed = self.post_mlp_dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
+            feed = self.post_mlp_dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
             return feed + attended + hidden_states
         hidden_states = hidden_states + attended
-        return self.post_mlp_dropout(self.mlp(self.post_attention_layernorm(hidden_states))) + hidden_states
+        return self.post_mlp_dropout(self.mlp(self.post_attn_layernorm(hidden_states))) + hidden_states
 
 
 class GPTNeoXModelBase(NativeModelBase):

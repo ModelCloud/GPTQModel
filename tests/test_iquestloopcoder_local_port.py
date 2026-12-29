@@ -51,7 +51,10 @@ def _tiny_model():
     config = IQuestLoopCoderConfig(**raw)
     config._attn_implementation = "eager"
     model = IQuestLoopCoderForCausalLM(config).eval()
-    model.load_state_dict(load_file(FIXTURES / "dual-weights.safetensors"), strict=True)
+    from gptqmodel_torch.checkpoint_keys import iquestloopcoder_checkpoint_key_for_load
+
+    weights = load_file(FIXTURES / "dual-weights.safetensors")
+    model.load_state_dict({iquestloopcoder_checkpoint_key_for_load(k): v for k, v in weights.items()}, strict=True)
     return model, raw
 
 
@@ -61,8 +64,8 @@ def test_node_identity_and_embedding_replacement():
     attention = model.model.layers[0].self_attn
     assert (embedding.node_name, embedding.node_path) == ("token_embedding", ".text.token_embedding")
     assert attention.q.node_name == "q"
-    assert attention.q.node_path == ".text.layer.0.attention.q"
-    assert attention.query_gate.node_path == ".text.layer.0.attention.query_gate"
+    assert attention.q.node_path == ".text.layer.0.self_attn.q"
+    assert attention.query_gate.node_path == ".text.layer.0.self_attn.query_gate"
     assert model.lm_head.node_path == ".text.lm_head"
 
     replacement = torch.nn.Embedding(model.config.vocab_size, model.config.hidden_size)

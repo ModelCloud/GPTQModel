@@ -90,7 +90,7 @@ class SenseNovaLoopMHCDecoderLayer(Qwen3_5DecoderLayer):
 
         return mhc_residual_layer(
             hidden_states, self.mhc_attn, self.mhc_ffn, attention,
-            lambda x: self.mlp(self.post_attention_layernorm(x)),
+            lambda x: self.mlp(self.post_attn_layernorm(x)),
             open_streams=self.layer_idx == self.mhc_start, close_streams=self.layer_idx == self.mhc_end - 1,
         )
 

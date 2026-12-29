@@ -24,7 +24,7 @@ _ALIASES = {
     "model.sam_model.neck.0.": f"{_SAM}.neck.conv1.",
     "model.sam_model.neck.1.": f"{_SAM}.neck.input_layernorm.",
     "model.sam_model.neck.2.": f"{_SAM}.neck.conv2.",
-    "model.sam_model.neck.3.": f"{_SAM}.neck.post_attention_layernorm.",
+    "model.sam_model.neck.3.": f"{_SAM}.neck.post_attn_layernorm.",
     "model.sam_model.net_2.": f"{_SAM}.proj.conv1.",
     "model.sam_model.net_3.": f"{_SAM}.proj.conv2.",
     "model.qwen2_model.model.model.": f"{_TOWER}.vision_encoder.",
@@ -42,7 +42,7 @@ def _checkpoint_key(name):
     block = pcre.match(r"model\.sam_model\.blocks\.(\d+)\.([^.]+)\.", name)
     if block is not None:
         layer, child = block.groups()
-        child = {"input_layernorm": "input_layernorm", "post_attention_layernorm": "post_attention_layernorm"}.get(child, child)
+        child = {"input_layernorm": "input_layernorm", "post_attention_layernorm": "post_attn_layernorm"}.get(child, child)
         return f"{_SAM}.layers.{layer}.{child}." + name[block.end():]
     # Stock Transformers DeepseekOcr2 registers the SAM encoder directly under
     # ``vision_tower.sam_encoder`` with the upstream ``attn``/``layer_norm``
@@ -55,14 +55,14 @@ def _checkpoint_key(name):
         child = {
             "attn": "self_attn",
             "layer_norm1": "input_layernorm",
-            "layer_norm2": "post_attention_layernorm",
+            "layer_norm2": "post_attn_layernorm",
         }.get(stock_block["child"], stock_block["child"])
         if stock_block["child"] == "attn" and tail.startswith("qkv."):
             tail = "fused_qkv." + tail[len("qkv."):]
         return f"{stock_block['prefix']}.layers.{stock_block['layer']}.{child}.{tail}"
     stock_neck = pcre.match(rf"(?P<prefix>{pcre.escape(_SAM)}\.neck)\.layer_norm([12])\.", name)
     if stock_neck is not None:
-        child = "input_layernorm" if stock_neck[2] == "1" else "post_attention_layernorm"
+        child = "input_layernorm" if stock_neck[2] == "1" else "post_attn_layernorm"
         return f"{stock_neck['prefix']}.{child}." + name[stock_neck.end():]
     for source, target in _ALIASES.items():
         if name == source or (source.endswith(".") and name.startswith(source)):

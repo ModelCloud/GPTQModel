@@ -41,7 +41,7 @@ class LagunaQModel(BaseQModel):
                 "g_proj:!",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 # Native Transformers uses the plural name, while Laguna S 2.1's
                 # custom model code keeps the checkpoint's singular name.

@@ -34,7 +34,7 @@ def test_internlm_real_meta_model_owns_every_declared_decoder_weight(bias):
     # Names independently inspected in internlm/internlm-7b's original
     # pytorch_model.bin.index.json at revision 96e127d08d851a88cac736a9b091dd953ae1b873.
     expected_keys = {name + ".weight" for name in expected_linears} | {
-        "input_layernorm.weight", "post_attention_layernorm.weight", "self_attn.rotary_emb.inv_freq"}
+        "input_layernorm.weight", "post_attn_layernorm.weight", "self_attn.rotary_emb.inv_freq"}
     if bias:
         expected_keys |= {"self_attn." + name + ".bias" for name in ("q", "k", "v", "out")}
     for layer in model.model.layers:
@@ -65,6 +65,6 @@ def test_internlm_awq_scale_folds_preserve_layer_output(bias):
         assert [(source, targets) for source, targets, _ in checked] == [
             ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
             ("self_attn.v", ["self_attn.out"]),
-            ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+            ("post_attn_layernorm", ["mlp.gate", "mlp.up"]),
             ("mlp.up", ["mlp.down"]),
         ]

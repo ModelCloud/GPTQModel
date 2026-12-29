@@ -38,7 +38,7 @@ def test_released_tensor_owners_and_decoder_plan():
     )
     assert config.image_sequence_length == 169
     plan = ModulePlan.from_tree(Idefics3QModel.module_tree)
-    dense = {"input_layernorm", "post_attention_layernorm"}
+    dense = {"input_layernorm", "post_attn_layernorm"}
     packed = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
     assert {name.rsplit(".", 1)[0] for name in model.model.text_model.layers[0].state_dict()} == dense | packed
     assert all(plan.find(name).quantize for name in packed)

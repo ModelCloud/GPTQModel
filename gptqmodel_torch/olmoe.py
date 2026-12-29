@@ -38,7 +38,7 @@ class _OlmoeLayer(_Layer):
         self.mlp = _OlmoeExperts(config, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(width, eps)
-        self.post_attention_layernorm = _RMSNorm(width, eps)
+        self.post_attn_layernorm = _RMSNorm(width, eps)
 
 
 class StandaloneOlmoe(_StandaloneDecoder):

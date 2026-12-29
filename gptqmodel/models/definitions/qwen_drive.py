@@ -72,7 +72,7 @@ class QwenDriveQModel(Qwen3_5QModel):
                 "in_proj_a:!:1",
                 "out_proj:2",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]

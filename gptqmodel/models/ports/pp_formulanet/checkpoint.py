@@ -9,7 +9,7 @@ _ENCODER = "model.encoder."
 _VISION_PATHS = {
     "patch_embed.projection": "patch_embedding.proj",
     "neck.layer_norm1": "neck.input_layernorm",
-    "neck.layer_norm2": "neck.post_attention_layernorm",
+    "neck.layer_norm2": "neck.post_attn_layernorm",
 }
 _VISION_LAYER_PATHS = {
     "attn.qkv": "self_attn.fused_qkv",
@@ -18,7 +18,7 @@ _VISION_LAYER_PATHS = {
     "mlp.lin1": "mlp.up",
     "mlp.lin2": "mlp.down",
     "layer_norm1": "input_layernorm",
-    "layer_norm2": "post_attention_layernorm",
+    "layer_norm2": "post_attn_layernorm",
 }
 
 

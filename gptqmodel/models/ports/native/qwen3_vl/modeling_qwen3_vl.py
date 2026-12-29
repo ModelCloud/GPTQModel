@@ -81,7 +81,7 @@ class Qwen3VLTextDecoderLayer(Qwen3DecoderLayer):
         self.self_attn = Qwen3VLTextAttention(config, layer_idx)
         self.mlp = type(self).build_mlp(config, layer_idx)
         self.input_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
     @classmethod
     def build_mlp(cls, config, layer_idx):
@@ -111,7 +111,7 @@ class Qwen3VLVisionBlock(VisionBlock):
     def __init__(self, config, attn_implementation="sdpa"):
         nn.Module.__init__(self)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.self_attn = self.attention_class(config)
         self.mlp = self.mlp_class(config)
 

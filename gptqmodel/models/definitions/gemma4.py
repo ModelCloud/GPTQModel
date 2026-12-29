@@ -40,7 +40,7 @@ def _gemma4_decoder_block():
             "v:0:in=x:nosrc",
             "out:1",
         ),
-        "post_attention_layernorm": ("post_attention_layernorm:!",),
+        "post_attn_layernorm": ("post_attn_layernorm:!",),
         "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
         "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         # Both norms sit on a residual branch: `post_feedforward_layernorm`

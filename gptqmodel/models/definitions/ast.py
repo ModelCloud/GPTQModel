@@ -26,7 +26,7 @@ class ASTQModel(BaseQModel):
     module_tree = ["encoder", "layers", "#", {
         "input_layernorm:!": (),
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "post_attention_layernorm:!": (),
+        "post_attn_layernorm:!": (),
         "mlp": ("up:2", "down:3"),
     }]
 

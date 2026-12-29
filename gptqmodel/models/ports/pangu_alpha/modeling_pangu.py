@@ -104,7 +104,7 @@ class GPTPanguBlock(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.self_attn = GPTPanguAttention(config, layer_idx)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = GPTPanguMLP(config)
 
     def forward(
@@ -128,7 +128,7 @@ class GPTPanguBlock(nn.Module):
             output_attentions=output_attentions,
         )
         hidden_states = hidden_states + attention[0]
-        hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        hidden_states = hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
         return (hidden_states,) + (attention[1:] if use_cache else attention[2:])
 
 

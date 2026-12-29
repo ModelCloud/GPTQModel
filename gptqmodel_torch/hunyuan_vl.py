@@ -18,7 +18,7 @@ from .qwen2_vl import _MultimodalPositions, _VisualPrefill
 def _vision_checkpoint_key(key):
     if key.startswith("layers."):
         key = key.replace(".input_layernorm.", ".input_layernorm.")
-        key = key.replace(".post_attention_layernorm.", ".post_attention_layernorm.")
+        key = key.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
         key = key.replace(".mlp.up.", ".mlp.fc1.")
         key = key.replace(".mlp.down.", ".mlp.fc2.")
     elif key.startswith("perceive."):

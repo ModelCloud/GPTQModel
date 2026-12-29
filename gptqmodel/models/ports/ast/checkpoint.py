@@ -14,7 +14,7 @@ def checkpoint_key(name):
     return (
         name.replace(".distillation_token", ".distillation_embedding")
         .replace(".layernorm_before.", ".input_layernorm.")
-        .replace(".layernorm_after.", ".post_attention_layernorm.")
+        .replace(".layernorm_after.", ".post_attn_layernorm.")
         .replace(".intermediate.dense.", ".mlp.up.")
         .replace(".output.dense.", ".mlp.down.")
     )

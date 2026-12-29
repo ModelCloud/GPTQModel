@@ -59,12 +59,12 @@ def _kl(student, teacher, input_ids) -> float:
 
 
 def test_norm_modules_come_from_module_tree_tags():
-    assert LlamaQModel.get_norm_modules() == ["input_layernorm", "post_attention_layernorm"]
+    assert LlamaQModel.get_norm_modules() == ["input_layernorm", "post_attn_layernorm"]
     assert Qwen3QModel.get_norm_modules() == [
         "input_layernorm",
         "self_attn.q_norm",
         "self_attn.k_norm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
     ]
     # The tag is metadata only: the quantization layer walk is unchanged.
     flat = [name for block in Qwen3QModel.build_layer_modules(Qwen3QModel.module_tree) for name in block]
@@ -80,7 +80,7 @@ def test_norm_module_names_expand_layers_and_final_norm():
         "model.layers.0.input_layernorm",
         "model.layers.0.self_attn.q_norm",
         "model.layers.0.self_attn.k_norm",
-        "model.layers.0.post_attention_layernorm",
+        "model.layers.0.post_attn_layernorm",
     ]
     assert names[-1] == "model.norm"
     assert len(names) == 2 * 4 + 1

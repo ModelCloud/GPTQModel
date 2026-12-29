@@ -43,7 +43,7 @@ class Emu3DecoderLayer(LlamaDecoderLayer):
     def forward(self, hidden_states, **kwargs):
         delta, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         hidden_states = hidden_states + self.dropout(delta)
-        return hidden_states + self.dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
+        return hidden_states + self.dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
 
 
 class Emu3TextModel(LlamaModel):

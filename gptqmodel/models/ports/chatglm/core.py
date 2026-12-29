@@ -388,7 +388,7 @@ class GLMBlock(GradientCheckpointingLayer):
         self.hidden_dropout = config.hidden_dropout
 
         # Layernorm on the attention output
-        self.post_attention_layernorm = LayerNormFunc(config.hidden_size, eps=config.layernorm_epsilon, device=device,
+        self.post_attn_layernorm = LayerNormFunc(config.hidden_size, eps=config.layernorm_epsilon, device=device,
                                                       dtype=config.dtype)
 
         # MLP
@@ -425,8 +425,8 @@ class GLMBlock(GradientCheckpointingLayer):
         layernorm_input = residual + layernorm_input
 
         # Layer norm post the self attention.
-        layernorm_output = self.post_attention_layernorm(
-            layernorm_input.to(self.post_attention_layernorm.weight.dtype)
+        layernorm_output = self.post_attn_layernorm(
+            layernorm_input.to(self.post_attn_layernorm.weight.dtype)
         )
 
         # MLP.

@@ -244,8 +244,8 @@ def test_hymba_tree_declares_the_norm_the_layer_actually_owns():
     plan = ModulePlan.from_tree(HymbaQModel.module_tree)
     model = HymbaQModel.loader.build(_config(num_experts=3, num_experts_per_tok=2))
 
-    assert plan.find("post_attention_layernorm") is None, (
-        "HymbaDecoderLayer has no post_attention_layernorm; declaring it left the "
+    assert plan.find("post_attn_layernorm") is None, (
+        "HymbaDecoderLayer has no post_attn_layernorm; declaring it left the "
         "routed-expert gate/up block without a producer"
     )
     assert plan.find("pre_moe_layernorm") is not None

@@ -192,7 +192,7 @@ class BrumbyDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = BrumbyAttention(config, layer_idx)
         self.mlp = BrumbyMLP(config)
         self.input_layernorm = BrumbyRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = BrumbyRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = BrumbyRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         residual = hidden_states
@@ -200,7 +200,7 @@ class BrumbyDecoderLayer(GradientCheckpointingLayer):
             self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache
         )
         hidden_states = residual + hidden_states
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class BrumbyModelBase(TypedModelBase):

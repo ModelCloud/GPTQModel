@@ -84,7 +84,7 @@ def test_smolvlm_module_tree_covers_decoder_paths():
 
     full_modules = {name for block in SmolVLMQModel.full_layer_modules(config) for name in block}
     assert "input_layernorm:!" in full_modules
-    assert "post_attention_layernorm:!" in full_modules
+    assert "post_attn_layernorm:!" in full_modules
 
     decoder_layer = model.model.text_model.layers[0]
     for module_name in {name.split(":")[0] for name in full_modules}:

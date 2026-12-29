@@ -10,7 +10,7 @@ from ._routed_experts import CANONICAL_TO_W1W3W2, W1W3W2_TO_CANONICAL, routed_ex
 
 _ROUTED_MODULES = {
     "input_layernorm": ("input_layernorm:!",),
-    "post_attention_layernorm": ("post_attention_layernorm:!",),
+    "post_attn_layernorm": ("post_attn_layernorm:!",),
     "self_attention_res_norm": ("self_attention_res_norm:!",),
     "self_attention_res_proj": ("self_attention_res_proj:!",),
     "mlp_res_norm": ("mlp_res_norm:!",),

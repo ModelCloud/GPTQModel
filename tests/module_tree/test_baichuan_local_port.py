@@ -27,7 +27,7 @@ from tests.test_baichuan_local_port import tiny_model
 VARIANTS = [(p, n) for p in ("rope", "alibi") for n in (False, True)]
 QUANTIZED = {"self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
 EXPECTED_BLOCKS = [["input_layernorm:!"], ["self_attn.fused_qkv", "self_attn.rotary_emb:!"], ["self_attn.out"],
-                   ["post_attention_layernorm:!"],
+                   ["post_attn_layernorm:!"],
                    ["mlp.gate", "mlp.up"], ["mlp.down"]]
 
 
@@ -53,7 +53,7 @@ def test_real_state_dict_owners_match_definition_and_checkpoint_layout(position,
     assert {path for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None))
             for path in block} == QUANTIZED
     expected_layer = {path + ".weight" for path in QUANTIZED}
-    expected_layer |= {"input_layernorm.weight", "post_attention_layernorm.weight"}
+    expected_layer |= {"input_layernorm.weight", "post_attn_layernorm.weight"}
     if position == "rope" and not normalized:
         expected_layer.add("self_attn.rotary_emb.inv_freq")
     expected_keys = {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"}
@@ -83,7 +83,7 @@ def test_real_state_dict_owners_match_definition_and_checkpoint_layout(position,
 
 EXPECTED_GROUPS = [
     ("input_layernorm", ["self_attn.fused_qkv"]),
-    ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+    ("post_attn_layernorm", ["mlp.gate", "mlp.up"]),
     ("mlp.up", ["mlp.down"]),
 ]
 
@@ -144,7 +144,7 @@ def test_awq_scaled_quantization_retains_all_five_real_projections(position, nor
         assert "q_scales" in module.state and "q_zeros" in module.state
         assert not torch.equal(module.module.weight, before[name + ".weight"])
     # The searched scales are folded into both pre-norm gains.
-    for name in ("input_layernorm.weight", "post_attention_layernorm.weight"):
+    for name in ("input_layernorm.weight", "post_attn_layernorm.weight"):
         assert not torch.equal(layer.state_dict()[name], before[name]), name
     # Idempotent completion cannot double-quantize or fold a norm on retry.
     once = {name: value.clone() for name, value in layer.state_dict().items()}

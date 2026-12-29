@@ -37,7 +37,7 @@ class _DecoderLayer(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(4)
         self.self_attn = _Attention()
-        self.post_attention_layernorm = nn.LayerNorm(4)
+        self.post_attn_layernorm = nn.LayerNorm(4)
         self.mlp = _MLP()
         self.last_kwargs = None
 

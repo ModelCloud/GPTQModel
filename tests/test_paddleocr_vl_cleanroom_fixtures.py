@@ -214,8 +214,8 @@ def test_released_inventory_digest_and_runtime_canonical_names():
     assert "visual.vision_model.encoder.layers.0.self_attn.q.weight" in state
     assert "visual.vision_model.head.self_attn.fused_qkv.weight" in state
     assert "visual.vision_model.head.mlp.up.weight" in state
-    assert model.model.layers[0].self_attn.q.node_path == ".text.layer.0.attention.q"
-    assert model.visual.vision_model.encoder.layers[0].self_attn.q.node_path == ".vision.layer.0.attention.q"
+    assert model.model.layers[0].self_attn.q.node_path == ".text.layer.0.self_attn.q"
+    assert model.visual.vision_model.encoder.layers[0].self_attn.q.node_path == ".vision.layer.0.self_attn.q"
     replacement = torch.nn.Embedding(config.vocab, config.hidden_size, device="meta")
     model.set_input_embeddings(replacement)
     assert replacement.node_name == "token_embedding"

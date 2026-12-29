@@ -120,7 +120,7 @@ class Step3p5QModel(BaseQModel):
                 "gate:!",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe:?": {
                 "router": ("router:!",),
                 "router_bias": ("router_bias:!",),

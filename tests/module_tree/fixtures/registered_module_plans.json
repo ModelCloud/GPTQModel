@@ -540,7 +540,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -551,7 +551,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -565,7 +565,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -580,7 +580,7 @@
         ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -624,7 +624,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate", "self_attn.gate_bias:!", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -697,7 +697,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attn_sub_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up", "mlp.ffn_sub_norm:!"],
         ["mlp.down"]
       ]
@@ -734,7 +734,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -788,7 +788,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -811,7 +811,7 @@
         ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -825,7 +825,7 @@
         ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.dt_proj:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up", "mlp.router_gate:!", "mlp.down_embed:!", "mlp.up_embed:!"],
         ["mlp.down"]
       ]
@@ -837,7 +837,7 @@
         ["self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj", "self_attn.indexer.wk", "self_attn.indexer.weights_proj:!"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.indexer.wq_b"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -864,7 +864,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -886,7 +886,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -902,7 +902,7 @@
       "blocks": [
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -915,7 +915,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -937,7 +937,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -948,7 +948,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -959,7 +959,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -970,7 +970,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -981,7 +981,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.out_bias:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -993,7 +993,7 @@
         ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -1008,7 +1008,7 @@
         ["attn_hc:!"],
         ["ffn_hc:!"],
         ["input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.sinks:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.weights_proj:!", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.gate", "self_attn.indexer.wk"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.indexer.wq_b"],
         ["self_attn.out"],
@@ -1027,7 +1027,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["post_norm1:!"],
@@ -1040,7 +1040,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["post_norm1:!"],
@@ -1054,7 +1054,7 @@
         ["q_input_layernorm:!"],
         ["k_input_layernorm:!"],
         ["v_input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["attention_input:!"],
         ["mlp_input:!"],
         ["self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear", "self_attn.q.norm:!", "self_attn.k.sconv:!", "self_attn.k.sconv.conv1d:!", "self_attn.k.sconv.weight_proj:!", "self_attn.v.sconv:!", "self_attn.v.sconv.conv1d:!", "self_attn.v.sconv.weight_proj:!", "self_attn.sink_proj:!", "self_attn.relative_position_bias:!", "self_attn.relative_position_bias.linear:!", "self_attn.relative_position_bias.norm:!"],
@@ -1086,7 +1086,7 @@
         ["q_input_layernorm:!"],
         ["k_input_layernorm:!"],
         ["v_input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["attention_input:!"],
         ["mlp_input:!"],
         ["self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear", "self_attn.q.norm:!", "self_attn.k.sconv:!", "self_attn.k.sconv.conv1d:!", "self_attn.k.sconv.weight_proj:!", "self_attn.v.sconv:!", "self_attn.v.sconv.conv1d:!", "self_attn.v.sconv.weight_proj:!", "self_attn.sink_proj:!", "self_attn.relative_position_bias:!", "self_attn.relative_position_bias.linear:!", "self_attn.relative_position_bias.norm:!"],
@@ -1117,7 +1117,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.r_proj", "self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.k_sconv.conv1d:!", "self_attn.v_sconv.conv1d:!", "self_attn.rel_logits_proj:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -1135,7 +1135,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1149,7 +1149,7 @@
         ["self_attn.experts.router.layer:!"],
         ["self_attn.experts.input_linear.{expert_index}.linear"],
         ["self_attn.experts.output_linear.{expert_index}.linear"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:!"],
         ["mlp.router.layer:!"],
         ["mlp.input_linear.{expert_index}.linear"],
@@ -1163,7 +1163,7 @@
         ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate", "self_attn.a", "self_attn.b", "self_attn.norm:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.dynamic_conv1d.kernel_generator.input"],
         ["self_attn.out", "self_attn.dynamic_conv1d.kernel_generator.output"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -1175,7 +1175,7 @@
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_self_attn_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -1351,7 +1351,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1466,7 +1466,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1477,7 +1477,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1500,7 +1500,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1511,7 +1511,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1522,7 +1522,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1533,7 +1533,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1544,7 +1544,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1566,7 +1566,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1577,7 +1577,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1592,7 +1592,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1603,7 +1603,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1614,7 +1614,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1625,7 +1625,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1637,7 +1637,7 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["attention_scale:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"],
         ["mlp_scale:!"]
@@ -1650,7 +1650,7 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["attention_scale:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"],
         ["mlp_scale:!"]
@@ -1663,7 +1663,7 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["attention_scale:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"],
         ["mlp_scale:!"]
@@ -1676,7 +1676,7 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["attention_scale:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"],
         ["mlp_scale:!"]
@@ -1780,7 +1780,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -1795,7 +1795,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v", "self_attn.indexer.q", "self_attn.indexer.q_norm:!", "self_attn.indexer.k", "self_attn.indexer.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate_up_proj"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -1811,7 +1811,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -1844,7 +1844,7 @@
           "self_attn.out"
         ],
         [
-          "post_attention_layernorm:!"
+          "post_attn_layernorm:!"
         ],
         [
           "mlp.fused_gate_up"
@@ -1862,7 +1862,7 @@
         ["self_attn.k.linear"],
         ["self_attn.v.linear"],
         ["self_attn.out.linear"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
@@ -1873,7 +1873,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -1947,7 +1947,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1958,7 +1958,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1971,7 +1971,7 @@
         ["input_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"],
-        ["post_attention_layernorm:!"]
+        ["post_attn_layernorm:!"]
       ]
     },
     "PegasusQModel/gptq": {
@@ -1993,7 +1993,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -2004,7 +2004,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate_up_proj"],
         ["mlp.down"]
       ]
@@ -2391,7 +2391,7 @@
         ["input_layernorm:!"],
         ["ffns.up"],
         ["ffns.down"],
-        ["post_attention_layernorm:!"]
+        ["post_attn_layernorm:!"]
       ]
     },
     "XLMRobertaDecoderQModel/gptq": {
@@ -2456,7 +2456,7 @@
         ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -2468,7 +2468,7 @@
         ["self_attn.fused_qkv.q", "self_attn.fused_qkv.k", "self_attn.fused_qkv.v_proj_current", "self_attn.fused_qkv.v_proj_delayed", "self_attn.fused_qkv.conv_qk_depthwise:!", "self_attn.fused_qkv.conv_qk_grouped:!", "self_attn.qk_norm:!"],
         ["self_attn.out"],
         ["post_attention_residual_scale:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.router.down:!", "mlp.router.router_mlp.norm:!", "mlp.router.router_mlp.fc1:!", "mlp.router.router_mlp.fc2:!", "mlp.router.router_mlp.out_proj:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -2483,7 +2483,7 @@
         ["self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.g_proj", "self_attn.indexer.wk", "self_attn.indexer.weights_proj:!"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.indexer.wq_b"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -2503,7 +2503,7 @@
         ["delta_attn.out"],
         ["global_attn.q_norm:!", "global_attn.q", "global_attn.k_norm:!", "global_attn.k", "global_attn.v"],
         ["global_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.parallel_ffn.gate", "mlp.parallel_ffn.up"],
@@ -2552,9 +2552,9 @@
         ["self_attn.q_gate_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
         ["input_layernorm.mlp.fc1:!", "input_layernorm.mlp.fc2:!"],
-        ["post_attention_layernorm:!"],
-        ["post_attention_layernorm.norm:!"],
-        ["post_attention_layernorm.mlp.fc1:!", "post_attention_layernorm.mlp.fc2:!"],
+        ["post_attn_layernorm:!"],
+        ["post_attn_layernorm.norm:!"],
+        ["post_attn_layernorm.mlp.fc1:!", "post_attn_layernorm.mlp.fc2:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -2570,7 +2570,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -2589,7 +2589,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -2600,7 +2600,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -2611,7 +2611,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.g_proj:!", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -2622,7 +2622,7 @@
         ["input_layernorm:!"],
         ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
         ["self_attn.attention.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -2634,7 +2634,7 @@
         ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -2651,7 +2651,7 @@
         ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!"],
@@ -2668,7 +2668,7 @@
         ["self_attn.q", "self_attn.wkv_a", "self_attn.kv_a_layernorm:!"],
         ["self_attn.wkv_b"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -2682,7 +2682,7 @@
       "layers": ["language_model.model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["self_attention_res_norm:!"],
         ["self_attention_res_proj:!"],
         ["mlp_res_norm:!"],
@@ -2703,7 +2703,7 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["self_attention_res_norm:!"],
         ["self_attention_res_proj:!"],
         ["mlp_res_norm:!"],
@@ -2726,7 +2726,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -2755,7 +2755,7 @@
           "self_attn.out"
         ],
         [
-          "post_attention_layernorm:!"
+          "post_attn_layernorm:!"
         ],
         [
           "mlp.fused_gate_up"
@@ -2809,7 +2809,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.g_proj:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
         ["mlp.shared_experts.down"],
         ["mlp.shared_expert.gate", "mlp.shared_expert.up"],
@@ -2827,7 +2827,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -2848,7 +2848,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -2859,7 +2859,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -2870,7 +2870,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -2881,7 +2881,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -2898,7 +2898,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -2916,7 +2916,7 @@
         ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -2933,7 +2933,7 @@
         ["q_input_layernorm:!"],
         ["k_input_layernorm:!"],
         ["v_input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["attention_input:!"],
         ["mlp_input:!"],
         ["self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear", "self_attn.q.norm:!", "self_attn.k.sconv:!", "self_attn.k.sconv.conv1d:!", "self_attn.k.sconv.weight_proj:!", "self_attn.v.sconv:!", "self_attn.v.sconv.conv1d:!", "self_attn.v.sconv.weight_proj:!", "self_attn.sink_proj:!", "self_attn.relative_position_bias:!", "self_attn.relative_position_bias.linear:!", "self_attn.relative_position_bias.norm:!"],
@@ -2967,7 +2967,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -2980,7 +2980,7 @@
         ["self_attn.out"],
         ["linear_attn.A_log:!", "linear_attn.dt_bias:!", "linear_attn.conv1d:!", "linear_attn.norm:!", "linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.in_proj_a:!", "linear_attn.in_proj_b:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -2994,7 +2994,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_gate_proj", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
         ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
         ["mlp.shared_experts.down"],
@@ -3010,7 +3010,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3021,7 +3021,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3032,7 +3032,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3054,7 +3054,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3065,7 +3065,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3077,7 +3077,7 @@
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_self_attn_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -3104,7 +3104,7 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["post_feedforward_layernorm:!"],
         ["attention_residual_gate:!"],
@@ -3125,7 +3125,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3136,7 +3136,7 @@
         ["attn_hc:!"],
         ["ffn_hc:!"],
         ["input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.sinks:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.weights_proj:!", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.gate", "self_attn.indexer.wk"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.indexer.wq_b"],
         ["self_attn.out"],
@@ -3155,7 +3155,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3164,7 +3164,7 @@
       "layers": ["model.layers"],
       "blocks": [
         [
-          "gated_cross_attn:!", "gated_cross_attn.input_layernorm:!", "gated_cross_attn.post_attention_layernorm:!",
+          "gated_cross_attn:!", "gated_cross_attn.input_layernorm:!", "gated_cross_attn.post_attn_layernorm:!",
           "gated_cross_attn.cross_attn.q:!", "gated_cross_attn.cross_attn.k:!", "gated_cross_attn.cross_attn.v:!",
           "gated_cross_attn.cross_attn.out:!", "gated_cross_attn.cross_attn.q_norm:!", "gated_cross_attn.cross_attn.k_norm:!",
           "gated_cross_attn.mlp.gate:!", "gated_cross_attn.mlp.up:!", "gated_cross_attn.mlp.down:!"
@@ -3172,7 +3172,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3183,7 +3183,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3194,7 +3194,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3205,7 +3205,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3216,7 +3216,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up", "mlp.shared_expert.gate", "mlp.shared_expert.up"],
         ["mlp.experts.{expert_index}.down", "mlp.shared_expert.down"],
@@ -3230,7 +3230,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up", "mlp.shared_expert.gate", "mlp.shared_expert.up"],
         ["mlp.experts.{expert_index}.down", "mlp.shared_expert.down"],
@@ -3266,7 +3266,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
@@ -3277,7 +3277,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3288,7 +3288,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3299,7 +3299,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -3316,7 +3316,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -3333,7 +3333,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3344,7 +3344,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate_up_proj"],
         ["mlp.down"]
       ]
@@ -3355,7 +3355,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -3373,7 +3373,7 @@
         ["self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up", "mlp.shared_experts.gate", "mlp.shared_experts.up"],
@@ -3389,7 +3389,7 @@
         ["self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.weights_proj:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.indexer.wk"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.indexer.wq_b"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -3412,7 +3412,7 @@
         ["self_attn.out"],
         ["ffn_hc:!"],
         ["ffn_hc.input_norm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -3430,7 +3430,7 @@
         ["self_attn.out"],
         ["ln_cross_attn:!"],
         ["crossattention.q:!", "crossattention.fused_qkv:!", "crossattention.out:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -3452,7 +3452,7 @@
         ["self_attn:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v", "self_attn.log_decay:!", "self_attn.decay_bias:!", "self_attn.conv_right_weight:!", "self_attn.bd_softmax_logit_scale:!", "self_attn.bd_softmax_history_bias:!", "self_attn.bd_softmax_history_c:!", "self_attn.o_norm:!", "self_attn.conv:!", "self_attn.fused_qkv", "self_attn.gate", "self_attn.decay:!", "self_attn.update_rate:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],
@@ -3493,7 +3493,7 @@
         ["ln_mlp:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -3504,7 +3504,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -3526,7 +3526,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.rotary_emb:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3537,7 +3537,7 @@
         ["input_layernorm:!"],
         ["self_attn.rotary_emb:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3563,7 +3563,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],
@@ -3577,7 +3577,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3594,7 +3594,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.shared_expert_gate:!"],
         ["mlp.shared_expert.gate", "mlp.shared_expert.up"],
         ["mlp.shared_expert.down"],
@@ -3612,7 +3612,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3623,7 +3623,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3634,7 +3634,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3645,7 +3645,7 @@
         ["input_layernorm:!"],
         ["self_attn.query_layernorm:!", "self_attn.q", "self_attn.key_layernorm:!", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3656,7 +3656,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.query_layernorm:!", "self_attn.key_layernorm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router.wg:!"],
         ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
@@ -3671,7 +3671,7 @@
         ["input_layernorm:!"],
         ["self_attn.query_layernorm:!", "self_attn.q", "self_attn.key_layernorm:!", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3682,7 +3682,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -3719,7 +3719,7 @@
         ["self_attn.out"],
         ["self_attn.v_router:!"],
         ["self_attn.v_experts.{expert_index}"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -3748,7 +3748,7 @@
           "self_attn.out"
         ],
         [
-          "post_attention_layernorm:!"
+          "post_attn_layernorm:!"
         ],
         [
           "mlp.gate",
@@ -3765,7 +3765,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3777,7 +3777,7 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["self_attn.rotary_emb.inv_freq:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3793,7 +3793,7 @@
         ["self_attn.out"],
         ["ffn_hc:!"],
         ["ffn_hc.input_norm:!", "ffn_hc.hc_fn:!", "ffn_hc.hc_base:!", "ffn_hc.hc_scale:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -3809,7 +3809,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.linear_attn"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up", "mlp.linear_mlp"],
         ["mlp.down"]
       ]
@@ -3820,7 +3820,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -3831,7 +3831,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.router_bias:!"],
@@ -3849,7 +3849,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.router_bias:!"],
@@ -3867,7 +3867,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!", "self_attn.indexer.q:!", "self_attn.indexer.k:!", "self_attn.indexer.z:!", "self_attn.indexer.w:!", "self_attn.indexer.q_norm:!", "self_attn.indexer.k_norm:!", "self_attn.ssmax_s:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -3884,7 +3884,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!", "self_attn.indexer.q:!", "self_attn.indexer.k:!", "self_attn.indexer.z:!", "self_attn.indexer.w:!", "self_attn.indexer.q_norm:!", "self_attn.indexer.k_norm:!", "self_attn.ssmax_s:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -3901,7 +3901,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -3914,7 +3914,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3925,7 +3925,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3940,7 +3940,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -3951,7 +3951,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -3964,7 +3964,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -3977,7 +3977,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -3993,7 +3993,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4012,7 +4012,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4028,7 +4028,7 @@
         ["input_layernorm:!"],
         ["self_attn.q"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4041,7 +4041,7 @@
         ["input_layernorm:!"],
         ["self_attn.q"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4054,7 +4054,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4078,7 +4078,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4102,7 +4102,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4115,7 +4115,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4138,7 +4138,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4149,7 +4149,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4160,7 +4160,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
@@ -4175,7 +4175,7 @@
         ["self_attn.out.base_layer"],
         ["self_attn.out.lora_A.vision:!", "self_attn.out.lora_A.speech:!"],
         ["self_attn.out.lora_B.vision:!", "self_attn.out.lora_B.speech:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate_up_proj.base_layer"],
         ["mlp.gate_up_proj.lora_A.vision:!", "mlp.gate_up_proj.lora_A.speech:!"],
         ["mlp.gate_up_proj.lora_B.vision:!", "mlp.gate_up_proj.lora_B.speech:!"],
@@ -4190,7 +4190,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -4203,7 +4203,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.fused_gate_up"],
         ["mlp.down"],
@@ -4227,7 +4227,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4238,7 +4238,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.o_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4250,7 +4250,7 @@
         ["self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4261,7 +4261,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4272,7 +4272,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4286,7 +4286,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4300,7 +4300,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4314,7 +4314,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4325,7 +4325,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.fused_qkv", "self_attn.output_gate", "self_attn.norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["shared_experts.gate", "shared_experts.up"],
         ["shared_experts.down"],
         ["coefficient:!"],
@@ -4340,7 +4340,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.e_score_correction_bias:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -4353,7 +4353,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v", "self_attn.indexer.q", "self_attn.indexer.q_norm:!", "self_attn.indexer.k", "self_attn.indexer.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate_up_proj"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -4369,7 +4369,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4382,7 +4382,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4393,7 +4393,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4404,7 +4404,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],
@@ -4420,7 +4420,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -4437,7 +4437,7 @@
         ["self_attn.out"],
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkvz", "linear_attn.in_proj_ba:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],
         ["mlp.shared_expert.gate", "mlp.shared_expert.up", "mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -4454,7 +4454,7 @@
         ["self_attn.out"],
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkvz", "linear_attn.in_proj_ba:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],
         ["mlp.shared_expert.gate", "mlp.shared_expert.up", "mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -4469,7 +4469,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4480,7 +4480,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4491,7 +4491,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4502,7 +4502,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4513,7 +4513,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4524,7 +4524,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4535,7 +4535,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4546,7 +4546,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4557,7 +4557,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
@@ -4569,7 +4569,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4580,7 +4580,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
@@ -4723,7 +4723,7 @@
         ["self_attn.q_a_proj", "self_attn.q_a_layernorm:!", "self_attn.q", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_a_layernorm:!"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4740,7 +4740,7 @@
         ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.indexer.wk", "self_attn.indexer.weights_proj:!"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj", "self_attn.indexer.wq_b"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -4757,7 +4757,7 @@
         ["self_attn_raon_mhc:!", "self_attn_raon_mhc.res:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_a_proj", "self_attn.q_b_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.g_proj", "self_attn.b_proj", "self_attn.rda_w_proj", "self_attn.f_a_proj", "self_attn.f_b_proj", "self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!", "self_attn.o_norm:!", "self_attn.q_conv1d:!", "self_attn.k_conv1d:!", "self_attn.v_conv1d:!", "self_attn.A_log:!", "self_attn.dt_bias:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp_raon_mhc:!", "mlp_raon_mhc.res:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4774,7 +4774,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.softmax_offset:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!"],
@@ -4792,7 +4792,7 @@
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.g_proj"],
         ["self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_feedforward_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -4811,7 +4811,7 @@
         ["self_attn.o_b_proj"],
         ["ffn_hc:!"],
         ["ffn_hc.input_norm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!", "mlp.router.tid2eid:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -4843,7 +4843,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!"],
@@ -4859,7 +4859,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4870,7 +4870,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4881,7 +4881,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4893,7 +4893,7 @@
         ["self_attn.q_a_proj", "self_attn.q_a_layernorm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_a_layernorm:!"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!"],
@@ -4909,7 +4909,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4920,7 +4920,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -4935,7 +4935,7 @@
         ["input_layernorm:!"],
         ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
         ["self_attn.attention.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4945,7 +4945,7 @@
       "blocks": [
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["post_feedforward_layernorm:!"]
@@ -4956,7 +4956,7 @@
       "blocks": [
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["post_feedforward_layernorm:!"]
@@ -4968,7 +4968,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
@@ -4980,7 +4980,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -4991,7 +4991,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5002,7 +5002,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5014,7 +5014,7 @@
         ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5025,7 +5025,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
@@ -5040,7 +5040,7 @@
         ["mamba.out_proj"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -5056,7 +5056,7 @@
         ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -5071,7 +5071,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5093,7 +5093,7 @@
       "blocks": [
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["post_feedforward_layernorm:!"]
@@ -5104,7 +5104,7 @@
       "blocks": [
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["post_feedforward_layernorm:!"]
@@ -5119,7 +5119,7 @@
         ["linear_attn:!"],
         ["linear_attn.q", "linear_attn.k", "linear_attn.v", "linear_attn.a_proj:!", "linear_attn.b_proj:!", "linear_attn.g_proj", "linear_attn.conv1d:!", "linear_attn.o_norm:!"],
         ["linear_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["post_feedforward_layernorm:!"]
@@ -5131,7 +5131,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
@@ -5143,7 +5143,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5155,10 +5155,10 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["input_layernorm_2:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
-        ["post_attention_layernorm_2:!"]
+        ["post_attn_layernorm_2:!"]
       ]
     },
     "IQuestLoopCoderQModel/gptq": {
@@ -5167,7 +5167,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.query_gate:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5180,7 +5180,7 @@
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.sink_key:!"],
         ["self_attn.out"],
         ["post_self_attn_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["post_feedforward_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
@@ -5196,7 +5196,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5207,7 +5207,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5218,7 +5218,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5229,7 +5229,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -5244,7 +5244,7 @@
         ["self_attn.out"],
         ["linear_attn:!", "linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkvz", "linear_attn.in_proj_ba:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],
         ["mlp.shared_expert.gate", "mlp.shared_expert.up", "mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
@@ -5257,7 +5257,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.fused_kv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5265,7 +5265,7 @@
     "InstellaQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
-        ["pre_attention_layernorm:!"],
+        ["pre_attn_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["pre_feedforward_layernorm:!"],
@@ -5279,7 +5279,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.r_proj", "self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.k_sconv.conv1d:!", "self_attn.v_sconv.conv1d:!", "self_attn.rel_logits_proj:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -5298,7 +5298,7 @@
         ["q_input_layernorm:!"],
         ["k_input_layernorm:!"],
         ["v_input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["attention_input:!"],
         ["mlp_input:!"],
         ["self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear", "self_attn.q.norm:!", "self_attn.k.sconv:!", "self_attn.k.sconv.conv1d:!", "self_attn.k.sconv.weight_proj:!", "self_attn.v.sconv:!", "self_attn.v.sconv.conv1d:!", "self_attn.v.sconv.weight_proj:!", "self_attn.sink_proj:!", "self_attn.relative_position_bias:!", "self_attn.relative_position_bias.linear:!", "self_attn.relative_position_bias.norm:!"],
@@ -5329,7 +5329,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5340,7 +5340,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attention_sink_bias:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -5355,7 +5355,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
@@ -5410,7 +5410,7 @@
         ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -5421,7 +5421,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5432,7 +5432,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate"],
         ["mlp.up"],
         ["mlp.down"],
@@ -5448,7 +5448,7 @@
       "layers": ["layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["attn_hc:!"],
         ["ffn_hc:!"],
         ["self_attn:!"],
@@ -5471,7 +5471,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.gate"],
         ["mlp.up"],
@@ -5493,7 +5493,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"],
@@ -5507,7 +5507,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!", "self_attn.v", "self_attn.g_proj", "self_attn.o_norm:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.b_proj:!", "self_attn.f_proj:!", "self_attn.f_a_proj:!", "self_attn.f_b_proj:!", "self_attn.g_a_proj:!", "self_attn.g_b_proj:!", "self_attn.q_conv1d:!", "self_attn.k_conv1d:!", "self_attn.v_conv1d:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up", "mlp.shared_experts.gate", "mlp.shared_experts.up"],
         ["mlp.down", "mlp.shared_experts.down"],
         ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -5521,7 +5521,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.g_proj:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5536,7 +5536,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5547,7 +5547,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
       ]
@@ -5559,13 +5559,13 @@
         ["self_attn.0.q_a_layernorm:!", "self_attn.0.kv_a_layernorm:!", "self_attn.0.q_a_proj", "self_attn.0.kv_a_proj_with_mqa"],
         ["self_attn.0.q_b_proj", "self_attn.0.kv_b_proj"],
         ["self_attn.0.out"],
-        ["post_attention_layernorm.0:!"],
+        ["post_attn_layernorm.0:!"],
         ["mlps.0.gate", "mlps.0.up"],
         ["mlps.0.down"],
         ["self_attn.1.q_a_layernorm:!", "self_attn.1.kv_a_layernorm:!", "self_attn.1.q_a_proj", "self_attn.1.kv_a_proj_with_mqa"],
         ["self_attn.1.q_b_proj", "self_attn.1.kv_b_proj"],
         ["self_attn.1.out"],
-        ["post_attention_layernorm.1:!"],
+        ["post_attn_layernorm.1:!"],
         ["mlps.1.gate", "mlps.1.up"],
         ["mlps.1.down"],
         ["mlp.router:!"],
@@ -5580,7 +5580,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5591,7 +5591,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5602,7 +5602,7 @@
         ["input_layernorm:!"],
         ["self_attn.q.base_layer", "self_attn.k", "self_attn.v.base_layer"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5613,7 +5613,7 @@
         ["input_layernorm:!"],
         ["self_attn.q.base_layer", "self_attn.k", "self_attn.v.base_layer"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5624,7 +5624,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5635,7 +5635,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5646,7 +5646,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5657,7 +5657,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5668,7 +5668,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5679,7 +5679,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5690,7 +5690,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5701,7 +5701,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5748,7 +5748,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5839,7 +5839,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5850,7 +5850,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -5861,7 +5861,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -6064,7 +6064,7 @@
           "self_attn.out"
         ],
         [
-          "post_attention_layernorm:!"
+          "post_attn_layernorm:!"
         ],
         [
           "cross_attn.q",
@@ -6125,7 +6125,7 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q", "cross_attn.k", "cross_attn.v"],
         ["cross_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up", "mlp.gate"],
         ["mlp.down"]
       ]
@@ -6139,7 +6139,7 @@
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q", "cross_attn.k", "cross_attn.v"],
         ["cross_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -6175,7 +6175,7 @@
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.g_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.fused_qkv", "self_attn.q_a_proj", "self_attn.forget_gate.f_proj", "self_attn.b_proj", "self_attn.conv1d:!", "self_attn.query_layernorm:!", "self_attn.key_layernorm:!", "self_attn.g_norm:!", "self_attn.q_a_layernorm:!", "self_attn.kv_a_layernorm:!"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
         ["mlp.shared_experts.down"],
@@ -6281,7 +6281,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.query_layernorm:!", "self_attn.key_layernorm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!", "mlp.router.expert_bias:!"],
         ["mlp.gate", "mlp.up"],
@@ -6298,7 +6298,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -6321,7 +6321,7 @@
           "self_attn.indexer.softmax_scaling:!"
         ],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!"],
@@ -6337,7 +6337,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["pre_mlp_layernorm:!"],
         ["mlp:?"],
         ["mlp.router.gate:!"],
@@ -6352,7 +6352,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!"],
@@ -6379,7 +6379,7 @@
           "self_attn.out"
         ],
         [
-          "post_attention_layernorm:!"
+          "post_attn_layernorm:!"
         ],
         [
           "mlp.gate",
@@ -6396,7 +6396,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["delay_gate.gate_up_projection:!", "delay_gate.gate_down_projection:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
@@ -6408,7 +6408,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -6423,7 +6423,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -6437,7 +6437,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -6451,7 +6451,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],
@@ -6468,7 +6468,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
         ["mlp.shared_expert_gate:!"],
@@ -6480,7 +6480,7 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!", "input_layernorm.gate_up_projection:!", "input_layernorm.gate_down_projection:!"],
-        ["post_attention_layernorm:!", "post_attention_layernorm.gate_up_projection:!", "post_attention_layernorm.gate_down_projection:!"],
+        ["post_attn_layernorm:!", "post_attn_layernorm.gate_up_projection:!", "post_attn_layernorm.gate_down_projection:!"],
         ["post_self_attn_layernorm:!", "post_self_attn_layernorm.gate_up_projection:!", "post_self_attn_layernorm.gate_down_projection:!"],
         ["post_feedforward_layernorm:!", "post_feedforward_layernorm.gate_up_projection:!", "post_feedforward_layernorm.gate_down_projection:!"],
         ["self_attn.q_a_layernorm:!", "self_attn.q_a_layernorm.gate_up_projection:!", "self_attn.q_a_layernorm.gate_down_projection:!", "self_attn.kv_a_layernorm:!", "self_attn.kv_a_layernorm.gate_up_projection:!", "self_attn.kv_a_layernorm.gate_down_projection:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.gate", "self_attn.in_proj_qkvz", "self_attn.in_proj_ba:!", "self_attn.conv1d:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.norm:!"],
@@ -6500,7 +6500,7 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!", "input_layernorm.gate_up_projection:!", "input_layernorm.gate_down_projection:!"],
-        ["post_attention_layernorm:!", "post_attention_layernorm.gate_up_projection:!", "post_attention_layernorm.gate_down_projection:!"],
+        ["post_attn_layernorm:!", "post_attn_layernorm.gate_up_projection:!", "post_attn_layernorm.gate_down_projection:!"],
         ["post_self_attn_layernorm:!", "post_self_attn_layernorm.gate_up_projection:!", "post_self_attn_layernorm.gate_down_projection:!"],
         ["post_feedforward_layernorm:!", "post_feedforward_layernorm.gate_up_projection:!", "post_feedforward_layernorm.gate_down_projection:!"],
         ["self_attn.q_a_layernorm:!", "self_attn.q_a_layernorm.gate_up_projection:!", "self_attn.q_a_layernorm.gate_down_projection:!", "self_attn.kv_a_layernorm:!", "self_attn.kv_a_layernorm.gate_up_projection:!", "self_attn.kv_a_layernorm.gate_down_projection:!", "self_attn.indexer.q:!", "self_attn.indexer.k:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.k_norm.gate_up_projection:!", "self_attn.indexer.k_norm.gate_down_projection:!", "self_attn.indexer.weights_proj:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.gate:!", "self_attn.in_proj_qkvz", "self_attn.in_proj_ba:!", "self_attn.conv1d:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.norm:!"],
@@ -6522,7 +6522,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -6533,7 +6533,7 @@
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
@@ -6548,7 +6548,7 @@
         ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
         ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
         ["linear_attn.out_proj"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]

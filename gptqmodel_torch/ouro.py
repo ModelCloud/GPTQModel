@@ -41,12 +41,12 @@ class _OuroLayer(_Layer):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         width, eps = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm_2 = self.norm_class(width, eps)
-        self.post_attention_layernorm_2 = self.norm_class(width, eps)
+        self.post_attn_layernorm_2 = self.norm_class(width, eps)
 
     def forward(self, hidden, rotations, mask, cache, *, slot):
         attention = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache, cache_slot=slot)
         hidden = hidden + self.input_layernorm_2(attention)
-        return hidden + self.post_attention_layernorm_2(self.mlp(self.post_attention_layernorm(hidden)))
+        return hidden + self.post_attn_layernorm_2(self.mlp(self.post_attn_layernorm(hidden)))
 
 
 class StandaloneOuro(_StandaloneDecoder):

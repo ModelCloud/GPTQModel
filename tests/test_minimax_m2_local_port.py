@@ -231,7 +231,7 @@ def test_source_decoder_equations(model_type, kv, shared, postnorm):
                 if m2
                 else (normed if postnorm else x) * layer.attn_alpha_factor + attn * layer.attn_beta_factor
             )
-            normed = rms(x, layer.post_attention_layernorm.weight, config.rms_norm_eps)
+            normed = rms(x, layer.post_attn_layernorm.weight, config.rms_norm_eps)
             mlp = moe_oracle(layer.mlp, normed, config, m2=m2)
             if shared and not m2:
                 shared_out = F.linear(
@@ -516,7 +516,7 @@ def test_minimax_m2_awq_folds_are_neutral(kv):
         targets = tuple(f"mlp.experts.{i}.{p}" for i in experts for p in ("gate", "up"))
         # The sigmoid router reads the normed input and absorbs the scale; the
         # score-correction bias is added after the sigmoid and is scale-free.
-        assert groups[("post_attention_layernorm", targets)] == ["mlp.router"]
+        assert groups[("post_attn_layernorm", targets)] == ["mlp.router"]
         for index in experts:
             assert (f"mlp.experts.{index}.up", (f"mlp.experts.{index}.down",)) in groups
 
@@ -567,7 +567,7 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
     assert any(".self_attn." in name for name in packed)
     assert any(".mlp.experts." in name for name in packed)
     # M2 folds scales into its decoder norms and compensates the router.
-    folded = (".input_layernorm.", ".post_attention_layernorm.", ".mlp.router.") if model_type == "minimax_m2" else ()
+    folded = (".input_layernorm.", ".post_attn_layernorm.", ".mlp.router.") if model_type == "minimax_m2" else ()
     for key, value in original.state_dict().items():
         if ".experts." in key or any(key.startswith(name + ".") for name in packed):
             continue

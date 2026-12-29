@@ -64,12 +64,12 @@ class CvtLayer(GradientCheckpointingLayer):
         width = config.embed_dim[index]
         self.input_layernorm = nn.LayerNorm(width)
         self.self_attn = CvtAttention(config, index)
-        self.post_attention_layernorm = nn.LayerNorm(width)
+        self.post_attn_layernorm = nn.LayerNorm(width)
         self.mlp = DFineFeedForward(width, int(width * config.mlp_ratio[index]), "gelu")
 
     def forward(self, hidden_states, grid, **kwargs):
         tokens = hidden_states + self.self_attn(self.input_layernorm(hidden_states), grid)
-        return tokens + self.mlp(self.post_attention_layernorm(tokens))
+        return tokens + self.mlp(self.post_attn_layernorm(tokens))
 
 
 class CvtStage(nn.Module):

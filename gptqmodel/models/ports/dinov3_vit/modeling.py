@@ -73,7 +73,7 @@ class DINOv3Layer(DinoV2Layer):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, use_cache=False):
         update, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings)
         residual = hidden_states + self.attention_scale(update)
-        return residual + self.mlp_scale(self.mlp(self.post_attention_layernorm(residual)))
+        return residual + self.mlp_scale(self.mlp(self.post_attn_layernorm(residual)))
 
 
 class DINOv3ViTModel(DinoV2ModelBase):

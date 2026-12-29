@@ -178,7 +178,7 @@ def test_exact_source_four_consumers_and_neutral_full_layer(heads, head_dim):
         case.layer.load_state_dict(before)
         exercised.append(source)
     assert exercised.count("input_layernorm") == 1
-    assert "post_attention_layernorm" in exercised
+    assert "post_attn_layernorm" in exercised
     assert "mlp.up" in exercised
     _pristine(case.layer, before)
 

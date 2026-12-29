@@ -69,16 +69,16 @@ class _Layer(nn.Module):
         width = config["hidden_size"]
         eps = config["layer_norm_eps"]
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=eps)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=eps)
         self.self_attn = self.attention_class(config, index, group)
         self.mlp = _MLP(config, group)
 
     def forward(self, hidden, rotations, mask, cache):
         attention = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache)
         if self.parallel:
-            return self.mlp(self.post_attention_layernorm(hidden)) + attention + hidden
+            return self.mlp(self.post_attn_layernorm(hidden)) + attention + hidden
         hidden = hidden + attention
-        return self.mlp(self.post_attention_layernorm(hidden)) + hidden
+        return self.mlp(self.post_attn_layernorm(hidden)) + hidden
 
 
 class _Backbone(nn.Module):

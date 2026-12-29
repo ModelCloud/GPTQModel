@@ -181,7 +181,7 @@ def released_state(model):
                 name = name.replace(".layers.", ".encoder.blocks.")
                 name = name.replace(".norm1.", ".norm0.").replace(".norm2.", ".norm1.")
                 name = name.replace(".input_layernorm.", ".norm0.").replace(
-                    ".post_attention_layernorm.", ".norm1."
+                    ".post_attn_layernorm.", ".norm1."
                 )
                 name = name.replace(".mlp.up.", ".mlp.fc0.").replace(".mlp.down.", ".mlp.fc1.")
                 name = name.replace(".self_attn.proj.", ".wo.")

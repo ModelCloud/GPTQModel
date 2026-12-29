@@ -20,7 +20,7 @@ from tests.test_nemotron_labs_diffusion_local_port import tiny_config, tiny_mode
 EXPECTED_PLAN = {
     "layers": ["encoder.layers"],
     "blocks": [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
-               ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"],
+               ["self_attn.out"], ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"],
                ["mlp.down"]],
 }
 
@@ -107,7 +107,7 @@ def test_source_ignores_bias_metadata_and_optional_tied_embeddings(bias, tied):
 
 ATTENTION_INPUT = ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])
 VALUE_OUTPUT = ("self_attn.v", ["self_attn.out"])
-MLP_INPUT = ("post_attention_layernorm", ["mlp.gate", "mlp.up"])
+MLP_INPUT = ("post_attn_layernorm", ["mlp.gate", "mlp.up"])
 MLP_OUTPUT = ("mlp.up", ["mlp.down"])
 
 

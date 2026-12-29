@@ -61,12 +61,12 @@ class _Block(nn.Module):
         eps = config.get("layer_norm_epsilon", 1e-5)
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
         self.self_attn = _Attention(config, index, group)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=eps)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = _MLP(config, group, activation)
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.self_attn(self.input_layernorm(x), mask, cache)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class _Transformer(nn.Module):

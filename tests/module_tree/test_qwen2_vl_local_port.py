@@ -24,7 +24,7 @@ BLOCKS = [
     ["input_layernorm:!"],
     ["self_attn.q", "self_attn.k", "self_attn.v"],
     ["self_attn.out"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
 ]

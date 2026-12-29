@@ -14,7 +14,7 @@ class FlexOlmoQModel(OlmoeQModel):
     module_tree = [
         "model", "layers", "#", {
             "self_attn": ("q:0", "k:0", "v:0", "q_norm:!", "k_norm:!", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!:postnorm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:postnorm",),
             "mlp:moe": {
                 "router": ("router:!",),
                 "experts": {"#": ("gate:0", "up:0", "down:1")},

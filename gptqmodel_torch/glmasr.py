@@ -24,12 +24,12 @@ class _GlmAsrLayer(nn.Module):
             width, config["attention_heads"], kv_heads=config["key_value_heads"],
         )
         self.input_layernorm = nn.LayerNorm(width)
-        self.post_attention_layernorm = nn.LayerNorm(width)
+        self.post_attn_layernorm = nn.LayerNorm(width)
         self.mlp = _VisionMLP(config)
 
     def forward(self, x, rotary):
         x = x + self.self_attn(self.input_layernorm(x), None, rotary=rotary)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class _GlmAsrEncoder(nn.Module):

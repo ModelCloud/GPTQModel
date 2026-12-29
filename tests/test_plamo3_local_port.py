@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
+
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 from torch import nn
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel
@@ -76,6 +78,7 @@ def fixture_model(prefix: str):
     config = fixture_config(prefix)
     model = Plamo3ForCausalLM(config)
     state = load_file(FIXTURE / f"{prefix}-weights.safetensors")
+    state = {canonicalize_checkpoint_leaf(k): v for k, v in state.items()}
     result = model.load_state_dict(state, strict=True)
     assert result.missing_keys == [] and result.unexpected_keys == []
     return config, model.eval()
@@ -463,7 +466,7 @@ def test_checkpoint_mapping_and_reverse_translation():
         "mixer.q_norm.weight": "self_attn.q_norm.weight",
         "mixer.k_norm.weight": "self_attn.k_norm.weight",
         "pre_mixer_norm.weight": "input_layernorm.weight",
-        "post_mixer_norm.weight": "post_attention_layernorm.weight",
+        "post_mixer_norm.weight": "post_attn_layernorm.weight",
         "pre_mlp_norm.weight": "pre_feedforward_layernorm.weight",
         "post_mlp_norm.weight": "post_feedforward_layernorm.weight",
         "mlp.gate_up_proj.weight": "mlp.fused_gate_up.weight",
@@ -744,7 +747,7 @@ def test_node_metadata_accessors_and_replacements():
     assert model.node_name == "model" and model.node_path == "."
     layer = model.model.layers[0]
     assert layer.node_path == ".text.layer.0"
-    assert layer.self_attn.node_path == ".text.layer.0.attention"
+    assert layer.self_attn.node_path == ".text.layer.0.self_attn"
     assert model.lm_head.node_path == ".text.lm_head"
 
     old_input = model.get_input_embeddings()
@@ -833,7 +836,7 @@ def _released_weights(state):
         "self_attn.q_norm": "mixer.q_norm",
         "self_attn.k_norm": "mixer.k_norm",
         "input_layernorm": "pre_mixer_norm",
-        "post_attention_layernorm": "post_mixer_norm",
+        "post_attn_layernorm": "post_mixer_norm",
         "pre_feedforward_layernorm": "pre_mlp_norm",
         "post_feedforward_layernorm": "post_mlp_norm",
         "mlp.fused_gate_up": "mlp.gate_up_proj",
@@ -876,6 +879,7 @@ def _fixture_source(work_dir, prefix="1"):
         )
     )
     weights = load_file(FIXTURE / f"{prefix}-weights.safetensors")
+    weights = {canonicalize_checkpoint_leaf(k): v for k, v in weights.items()}
     save_file(_released_weights(weights), source / "model.safetensors")
     tokenizer = Plamo3Tokenizer.load(FIXTURE)
     tokenizer.save(source)
@@ -1100,7 +1104,8 @@ def test_sdpa_additive_mask_matches_eager_and_hidden_rows():
     config, eager = fixture_model("1")
     config._attn_implementation = "sdpa"
     sdpa = Plamo3ForCausalLM(config).eval()
-    sdpa.load_state_dict(load_file(FIXTURE / "1-weights.safetensors"), strict=True)
+    weights = load_file(FIXTURE / "1-weights.safetensors")
+    sdpa.load_state_dict({canonicalize_checkpoint_leaf(k): v for k, v in weights.items()}, strict=True)
 
     query = key = INPUT.shape[1]
     mask = torch.full((1, 1, query, key), torch.finfo(torch.float32).min)

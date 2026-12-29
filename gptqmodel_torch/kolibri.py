@@ -78,7 +78,7 @@ class _KolibriLayer(nn.Module):
         eps, width = config["rms_norm_eps"], config["hidden_size"]
         self.input_layernorm = _RMSNorm(width, eps)
         self.post_self_attn_layernorm = _RMSNorm(width, eps)
-        self.post_attention_layernorm = _RMSNorm(width, eps)
+        self.post_attn_layernorm = _RMSNorm(width, eps)
         self.post_mlp_layernorm = _RMSNorm(width, eps)
         if index in config["mlp_only_layers"]:
             self.mlp = _MLP(dict(config, intermediate_size=config["mlp_only_intermediate_size"]), group)
@@ -88,7 +88,7 @@ class _KolibriLayer(nn.Module):
     def forward(self, hidden, rotations, mask, cache, **state):
         attended, pool = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache, **state)
         hidden = hidden + self.post_self_attn_layernorm(attended)
-        hidden = hidden + self.post_mlp_layernorm(self.mlp(self.post_attention_layernorm(hidden)))
+        hidden = hidden + self.post_mlp_layernorm(self.mlp(self.post_attn_layernorm(hidden)))
         return hidden, pool
 
 

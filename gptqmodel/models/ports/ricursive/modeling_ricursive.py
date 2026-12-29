@@ -248,7 +248,7 @@ class RicursiveDecoderLayer(GradientCheckpointingLayer):
 
         # PeriNorm: 4 norms
         self.input_layernorm = RicursiveRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = RicursiveRMSNorm(
+        self.post_attn_layernorm = RicursiveRMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
         self.pre_feedforward_layernorm = RicursiveRMSNorm(
@@ -279,7 +279,7 @@ class RicursiveDecoderLayer(GradientCheckpointingLayer):
             value_residual=value_residual,
             **kwargs,
         )
-        hidden_states = hidden_states + self.post_attention_layernorm(attn_output)
+        hidden_states = hidden_states + self.post_attn_layernorm(attn_output)
 
         # FFN sub-block (PeriNorm: pre-norm -> ffn -> post-norm -> residual)
         normed = self.pre_feedforward_layernorm(hidden_states)

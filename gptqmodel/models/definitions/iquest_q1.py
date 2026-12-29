@@ -55,8 +55,8 @@ class IQuestQ1QModel(BaseQModel):
                 "out:1",
             ),
             "post_self_attn_layernorm": ("post_self_attn_layernorm:!:norm",),
-            "post_attention_layernorm": (
-                "post_attention_layernorm:!:norm",
+            "post_attn_layernorm": (
+                "post_attn_layernorm:!:norm",
             ),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!:norm",),
             "mlp:moe:?": {
@@ -79,7 +79,7 @@ class IQuestQ1QModel(BaseQModel):
         if name.startswith(prefix):
             name = "model.embed_tokens." + name[len(prefix) :]
         name = name.replace(".input_layernorm.", ".attention_norm.")
-        name = name.replace(".post_attention_layernorm.", ".feed_forward_norm.")
+        name = name.replace(".post_attn_layernorm.", ".feed_forward_norm.")
         name = name.replace(".post_self_attn_layernorm.", ".attn_out_norm.")
         name = name.replace(".post_feedforward_layernorm.", ".ffn_out_norm.")
         for source, target in (

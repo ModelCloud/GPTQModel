@@ -62,7 +62,7 @@ class InklingMMQModel(BaseQModel):
                 "v_sconv.conv1d:!:nosrc",
                 "rel_logits_proj:!:nosrc",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:nosrc",),
             "mlp:moe:!": {
                 # Inkling's first decoder blocks use a dense MLP.
                 "": ("gate:0", "up:0", "down:1"),

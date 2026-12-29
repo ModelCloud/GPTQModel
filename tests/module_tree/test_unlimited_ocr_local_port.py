@@ -57,7 +57,7 @@ def test_live_module_plan_all_layout_owners(layout, kv_heads, bias, device):
             owner = name.rsplit(".", 1)[0]
             spec = plan.find(owner)
             assert spec is not None, owner
-            excluded = owner in {"input_layernorm", "post_attention_layernorm", "mlp.router"}
+            excluded = owner in {"input_layernorm", "post_attn_layernorm", "mlp.router"}
             assert spec.quantize is not excluded
             assert value.device.type == device
     assert plan.find("self_attn.q.unknown") is None
@@ -83,7 +83,7 @@ def test_awq_scale_folds_preserve_dense_and_moe_text_layers(layout, kv_heads, bi
         # and zeros, which would hide a missing router compensation).
         for layer in text.layers:
             layer.input_layernorm.weight.uniform_(0.5, 1.5)
-            layer.post_attention_layernorm.weight.uniform_(0.5, 1.5)
+            layer.post_attn_layernorm.weight.uniform_(0.5, 1.5)
             if hasattr(layer.mlp, "router"):
                 layer.mlp.router.weight.normal_()
     ids = torch.randint(4, 60, (1, 16), generator=torch.Generator().manual_seed(1))
@@ -100,12 +100,12 @@ def test_awq_scale_folds_preserve_dense_and_moe_text_layers(layout, kv_heads, bi
             expected.append(("self_attn.v", ["self_attn.out"]))
         if hasattr(layer.mlp, "router"):
             owners = ["mlp.shared_experts"] + [f"mlp.experts.{expert}" for expert in range(4)]
-            expected.append(("post_attention_layernorm", [f"{owner}.{name}" for owner in owners
+            expected.append(("post_attn_layernorm", [f"{owner}.{name}" for owner in owners
                                                           for name in ("gate", "up")]))
             expected += [(f"{owner}.up", [f"{owner}.down"]) for owner in owners]
         else:
-            expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+            expected += [("post_attn_layernorm", ["mlp.gate", "mlp.up"]),
                          ("mlp.up", ["mlp.down"])]
         assert [(source, targets) for source, targets, _ in checked] == expected
         consumers = {source: consumers for source, _, consumers in checked}
-        assert consumers["post_attention_layernorm"] == (["mlp.router"] if hasattr(layer.mlp, "router") else [])
+        assert consumers["post_attn_layernorm"] == (["mlp.router"] if hasattr(layer.mlp, "router") else [])

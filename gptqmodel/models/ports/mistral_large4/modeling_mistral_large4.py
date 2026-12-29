@@ -1133,7 +1133,7 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = MistralLarge4RMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
-        self.post_attention_layernorm = MistralLarge4RMSNorm(
+        self.post_attn_layernorm = MistralLarge4RMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
         self.self_attn = MistralLarge4Attention(config, layer_idx)
@@ -1219,7 +1219,7 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
         )
         hidden_states = residual + attention_output
         residual = hidden_states
-        normalized = self.post_attention_layernorm(hidden_states)
+        normalized = self.post_attn_layernorm(hidden_states)
         hidden_states = residual + self.mlp(normalized)
         return hidden_states, kv_state, index_state
 
@@ -1532,7 +1532,7 @@ class MistralLarge4VisionLayer(GradientCheckpointingLayer):
         self.input_layernorm = MistralLarge4RMSNorm(
             config.hidden_size, 1e-5
         )
-        self.post_attention_layernorm = MistralLarge4RMSNorm(
+        self.post_attn_layernorm = MistralLarge4RMSNorm(
             config.hidden_size, 1e-5
         )
         self.self_attn = MistralLarge4VisionAttention(config)
@@ -1557,7 +1557,7 @@ class MistralLarge4VisionLayer(GradientCheckpointingLayer):
         )
         hidden_states = residual + attention_output
         residual = hidden_states
-        normalized = self.post_attention_layernorm(hidden_states)
+        normalized = self.post_attn_layernorm(hidden_states)
         hidden_states = residual + self.mlp(normalized)
         return hidden_states, weights
 

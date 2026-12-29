@@ -115,12 +115,12 @@ def oracle(model, ids, mask=None, positions=None):
             probs = scores.masked_fill(~valid, torch.finfo(torch.float64).min).softmax(-1)
             attention = (probs @ v).transpose(1, 2).reshape(batch, length, -1)
             x = x + norm(linear(attention, prefix + "self_attn.out"), prefix + "input_layernorm_2")
-            n = norm(x, prefix + "post_attention_layernorm")
+            n = norm(x, prefix + "post_attn_layernorm")
             mlp = linear(
                 F.silu(linear(n, prefix + "mlp.gate")) * linear(n, prefix + "mlp.up"),
                 prefix + "mlp.down",
             )
-            x = x + norm(mlp, prefix + "post_attention_layernorm_2")
+            x = x + norm(mlp, prefix + "post_attn_layernorm_2")
         x = norm(x, "model.norm")
         all_hidden.append(x)
         all_gates.append(F.linear(x, s["model.early_exit_gate.weight"], s["model.early_exit_gate.bias"]).squeeze(-1))
@@ -439,7 +439,7 @@ def test_awq_folds_preserve_recurrent_output_across_all_loops(kv_heads):
     expected = [
         ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
         ("self_attn.v", ["self_attn.out"]),
-        ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+        ("post_attn_layernorm", ["mlp.gate", "mlp.up"]),
         ("mlp.up", ["mlp.down"]),
     ]
     if kv_heads != 4:
@@ -447,7 +447,7 @@ def test_awq_folds_preserve_recurrent_output_across_all_loops(kv_heads):
         expected.remove(("self_attn.v", ["self_attn.out"]))
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(OuroQModel, model, layer, forward)
-        # The sandwich post-norms `input_layernorm_2` / `post_attention_layernorm_2`
+        # The sandwich post-norms `input_layernorm_2` / `post_attn_layernorm_2`
         # normalize a branch output before the residual add and never fold.
         assert [(source, targets) for source, targets, _consumers in checked] == expected
 
@@ -528,7 +528,7 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
         for name, value in source.state_dict().items():
             if any(name.startswith(prefix + ".") for prefix in expected_names):
                 continue
-            if name.endswith(("input_layernorm.weight", "post_attention_layernorm.weight")):
+            if name.endswith(("input_layernorm.weight", "post_attn_layernorm.weight")):
                 # AWQ folds its searched activation scales into both pre-norms.
                 assert not torch.equal(state[name], value.half()), name
             else:

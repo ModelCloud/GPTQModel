@@ -85,7 +85,7 @@ def test_every_checkpoint_owned_weight_has_an_owner():
     for path in (
         "input_layernorm",
         "post_self_attn_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "post_feedforward_layernorm",
         "self_attn.q_norm",
         "self_attn.k_norm",

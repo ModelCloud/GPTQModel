@@ -70,7 +70,7 @@ class GPTNeoXJapaneseLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = JapaneseAttention(config, index)
         self.mlp = JapaneseMLP(config)
         self.use_parallel_residual = False

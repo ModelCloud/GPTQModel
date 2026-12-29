@@ -329,7 +329,7 @@ already resolves by keeping the unfiltered pool; `run` then falls back to
 `VramStrategy.BALANCED` assigns the routed experts of one MoE family to devices
 round-robin, and `build_subset_plan` keys that assignment by expert. An AWQ
 scale group is anchored on the tensor that produces its input (for a MoE block,
-the shared `post_attention_layernorm`), so a single group can contain the
+the shared `post_attn_layernorm`), so a single group can contain the
 gate/up projections of every expert and therefore span every device of the
 pool.
 

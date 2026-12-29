@@ -24,7 +24,7 @@ from tests.test_zdtaichu5_local_port import tiny_config, visual_inputs
 FULL = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"}
 LINEAR = {"linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj"}
 MLP = {"mlp.gate", "mlp.up", "mlp.down"}
-EXCLUDED = {"input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm",
+EXCLUDED = {"input_layernorm", "post_attn_layernorm", "self_attn.q_norm", "self_attn.k_norm",
             "linear_attn.in_proj_a", "linear_attn.in_proj_b", "linear_attn.norm", "linear_attn.conv1d"}
 
 
@@ -84,7 +84,7 @@ def test_awq_scale_folds_preserve_hybrid_layer_output(kv_heads, bias, layout):
         with eager_torch_ssm_kernels():
             return model(**inputs, inputs_embeds=inputs_embeds, use_cache=False).logits
 
-    mlp = [("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+    mlp = [("post_attn_layernorm", ["mlp.gate", "mlp.up"], []),
            ("mlp.up", ["mlp.down"], [])]
     for index, layer in enumerate(model.language_model.model.layers):
         checked = assert_awq_folds_neutral(ZDTaichu5QModel, model, layer, forward, tree=tree)

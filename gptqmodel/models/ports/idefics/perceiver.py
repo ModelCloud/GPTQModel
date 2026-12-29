@@ -48,12 +48,12 @@ class IdeficsPerceiverLayer(nn.Module):
     def __init__(self, config, width):
         super().__init__()
         self.cross_attn = IdeficsPerceiverAttention(config, width)
-        self.post_attention_layernorm = nn.LayerNorm(width)
+        self.post_attn_layernorm = nn.LayerNorm(width)
         self.mlp = IdeficsPerceiverMLP(width)
 
     def forward(self, latents, context):
         latents = latents + self.cross_attn(latents, context)
-        return latents + self.mlp(self.post_attention_layernorm(latents))
+        return latents + self.mlp(self.post_attn_layernorm(latents))
 
 
 class IdeficsPerceiverResampler(nn.Module):

@@ -42,7 +42,7 @@ class Glm4vVisionBlock(Glm5NextVisionBlock):
         nn.Module.__init__(self)
         width = config.hidden_size
         self.input_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
-        self.post_attention_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
+        self.post_attn_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
         self.self_attn = vision.VisionAttention(config, width)
         if not config.attention_bias:
             self.self_attn.fused_qkv.register_parameter("bias", None)

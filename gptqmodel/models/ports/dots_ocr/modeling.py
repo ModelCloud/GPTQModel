@@ -125,14 +125,14 @@ class DotsVisionBlock(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = Qwen2RMSNorm(config.embed_dim, config.rms_norm_eps)
         self.self_attn = DotsVisionAttention(config)
-        self.post_attention_layernorm = Qwen2RMSNorm(config.embed_dim, config.rms_norm_eps)
+        self.post_attn_layernorm = Qwen2RMSNorm(config.embed_dim, config.rms_norm_eps)
         self.mlp = DotsVisionMLP(config)
 
     def forward(self, hidden_states, lengths, cos, sin):
         hidden_states = hidden_states + self.self_attn(
             self.input_layernorm(hidden_states), lengths, cos, sin
         )
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class DotsVisionMerger(nn.Module):

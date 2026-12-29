@@ -50,8 +50,8 @@ def test_ouro_module_tree_matches_decoder_forward_boundaries():
     assert {
         "input_layernorm:!",
         "input_layernorm_2:!",
-        "post_attention_layernorm:!",
-        "post_attention_layernorm_2:!",
+        "post_attn_layernorm:!",
+        "post_attn_layernorm_2:!",
     } <= full_modules
     assert "early_exit_gate" not in full_modules
 

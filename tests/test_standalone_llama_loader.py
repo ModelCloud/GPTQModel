@@ -68,7 +68,7 @@ def test_legacy_attention_tensor_names_load_into_registered_slots(tied_checkpoin
     projection = model.get_submodule(prefix + "q")
     assert projection is model.model.layers[0].self_attn.q
     assert projection.node_name == "q"
-    assert projection.node_path == ".text.layer.0.attention.q"
+    assert projection.node_path == ".text.layer.0.self_attn.q"
     assert model.node_path == "." and model.model.node_path == ".text"
     paths = [module.node_path for module in model.modules()]
     assert len(paths) == len(set(paths))

@@ -35,7 +35,7 @@ class Qwen3QModel(LlamaQModel):
                 "v:0:in=x",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
             "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         },
     ]

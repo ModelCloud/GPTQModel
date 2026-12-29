@@ -96,13 +96,13 @@ class Glm5NextVisionBlock(GradientCheckpointingLayer):
         super().__init__()
         width = config.hidden_size
         self.input_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
-        self.post_attention_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
+        self.post_attn_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.self_attn = Glm5NextVisionAttention(config, width)
         self.mlp = Glm5NextVisionMLP(config)
 
     def forward(self, x, **kwargs):
         x = x + self.self_attn(self.input_layernorm(x), **kwargs)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class Glm5NextVisionAttention(vision.VisionAttention):
@@ -501,7 +501,7 @@ class Glm5NextTextDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = (Glm5NextTextLinearAttention if self.is_linear else Glm5NextTextAttention)(config, layer_idx)
         self.mlp = Glm5NextTextMLP(config) if config.mlp_layer_types[layer_idx] == "dense" else Glm5NextTextMoE(config)
         self.input_layernorm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.attn_hc = Glm5NextTextHyperConnection(config)
         self.ffn_hc = Glm5NextTextHyperConnection(config)
 
@@ -520,7 +520,7 @@ class Glm5NextTextDecoderLayer(GradientCheckpointingLayer):
             )
         hidden_states = expand(x, hidden_states, post, mix)
         post, mix, x = self.ffn_hc(hidden_states)
-        x = self.mlp(self.post_attention_layernorm(x))
+        x = self.mlp(self.post_attn_layernorm(x))
         return expand(x, hidden_states, post, mix), prev_topk_indices
 
 

@@ -146,7 +146,7 @@ def reference_v2(model, ids, limit=0.08):
         context = F.scaled_dot_product_attention(q, k.repeat_interleave(2, dim=1),
                                                 v.repeat_interleave(2, dim=1), attn_mask=mask)
         x = x + attn.out(context.transpose(1, 2).flatten(2))
-        hidden = layer.post_attention_layernorm(x)
+        hidden = layer.post_attn_layernorm(x)
         if i != 1:
             x = x + layer.mlp(hidden)
             continue

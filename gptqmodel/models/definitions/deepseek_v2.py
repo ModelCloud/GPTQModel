@@ -43,7 +43,7 @@ class DeepSeekV2QModel(BaseQModel):
                 "q_a_proj:0:q", "q_a_layernorm:!", "q_b_proj:1:q:in=q_a", "q:0:q",
                 "kv_a_proj_with_mqa:0:k:v:nosrc", "kv_a_layernorm:!", "kv_b_proj:1:k:v:in=kv_a:nosrc", "out:2:o",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
                 "": ("gate:0:gate", "up:0:up", "down:1:down"),

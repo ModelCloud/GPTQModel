@@ -129,7 +129,7 @@ class AfmoeDecoderLayer(mistral.GradientCheckpointingLayer):
         super().__init__()
         self.self_attn = AfmoeAttention(config, index)
         self.input_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_mlp_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_mlp_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = AfmoeMLP(config) if index < config.dense_layers else AfmoeSparseMoeBlock(config)
@@ -140,7 +140,7 @@ class AfmoeDecoderLayer(mistral.GradientCheckpointingLayer):
         update, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache=cache, **kwargs
         )
-        x = hidden_states + self.post_attention_layernorm(update)
+        x = hidden_states + self.post_attn_layernorm(update)
         return x + self.post_mlp_layernorm(self.mlp(self.pre_mlp_layernorm(x)))
 
 

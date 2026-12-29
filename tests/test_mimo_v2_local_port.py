@@ -371,7 +371,7 @@ def independent_logits(model, ids, positions, mask):
                 probs = probs[..., :-1]
             outputs.append(probs @ v[:, :, key_head])
         h = h + linear(torch.cat(outputs, -1), p + ".self_attn.out")
-        x = norm(h, p + ".post_attention_layernorm")
+        x = norm(h, p + ".post_attn_layernorm")
         if c.n_routed_experts and c.moe_layer_freq[i]:
             flat = x.flatten(0, 1)
             logits = linear(flat, p + ".mlp.router")
@@ -536,7 +536,7 @@ def test_public_awq_packs_every_decoder_linear_and_two_roundtrips(tmp_path, layo
                             quant=AWQConfig(device="cpu", group_size=16, fallback=None))
     # AWQ folds its scales into the decoder input/post-attention norms and
     # compensates the router weight; everything else outside the linears is dense.
-    folded = (".input_layernorm.", ".post_attention_layernorm.", ".mlp.gate.weight")
+    folded = (".input_layernorm.", ".post_attn_layernorm.", ".mlp.gate.weight")
     dense = ("norm", "mlp.gate.", "sink_bias")
     before = {name: value.clone() for name, value in source.state_dict().items()
               if (not name.startswith("model.layers.") or any(key in name for key in dense))
@@ -591,7 +591,7 @@ def test_public_load_owns_config_model_and_ignores_checkpoint_python(tmp_path, m
     (tmp_path / "config.json").write_text(json.dumps(config))
     generator = torch.Generator().manual_seed(73)
     shapes = {"model.embed_tokens.weight": (64, 32), "model.norm.weight": (32,), "lm_head.weight": (64, 32)}
-    for name, shape in {"input_layernorm": (32,), "post_attention_layernorm": (32,),
+    for name, shape in {"input_layernorm": (32,), "post_attn_layernorm": (32,),
                         "self_attn.q_proj": (32, 32), "self_attn.k_proj": (16, 32),
                         "self_attn.v_proj": (8, 32), "self_attn.o_proj": (32, 16),
                         "mlp.gate_proj": (64, 32), "mlp.up_proj": (64, 32), "mlp.down_proj": (32, 64)}.items():

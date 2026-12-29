@@ -12,7 +12,7 @@ The module tree now declares `("gate_proj:0", "up_proj:0", "down_proj:1")`.
 The neutral-fold tests reuse the #4175 methodology: build a real tiny
 BailingHybrid layer, apply the emitted AWQ folds without quantization, and
 require the full layer output to stay unchanged. Before the fix the equal-width
-case folded `post_attention_layernorm` into shared `down_proj` and changed the
+case folded `post_attn_layernorm` into shared `down_proj` and changed the
 layer output by ~1.7e-4.
 """
 
@@ -152,9 +152,9 @@ def test_bailing_moe_shared_expert_folds_are_neutral(moe_intermediate_size):
     norm_folds = [
         targets
         for source, targets, _consumers in checked
-        if source == "post_attention_layernorm"
+        if source == "post_attn_layernorm"
     ]
-    assert norm_folds, "post_attention_layernorm did not fold"
+    assert norm_folds, "post_attn_layernorm did not fold"
     for targets in norm_folds:
         assert "mlp.shared_experts.down" not in targets
     assert any(

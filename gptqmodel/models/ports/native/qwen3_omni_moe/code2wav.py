@@ -88,7 +88,7 @@ class Qwen3OmniMoeCode2WavTransformerLayer(Qwen3DecoderLayer):
             self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache, **kwargs
         )
         x = hidden_states + self.self_attn_layer_scale(y)
-        return x + self.mlp_layer_scale(self.mlp(self.post_attention_layernorm(x)))
+        return x + self.mlp_layer_scale(self.mlp(self.post_attn_layernorm(x)))
 
 
 class Qwen3OmniMoeCode2WavTransformerModel(Qwen2Model, Qwen3OmniMoeModelBase):

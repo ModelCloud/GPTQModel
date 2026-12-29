@@ -261,8 +261,8 @@ def test_idefics_norms_preserve_reference_precision(dtype):
     layer = model.layers[0]
     gated = layer.gated_cross_attn
     for norm in (
-        layer.input_layernorm, layer.post_attention_layernorm,
-        gated.input_layernorm, gated.post_attention_layernorm,
+        layer.input_layernorm, layer.post_attn_layernorm,
+        gated.input_layernorm, gated.post_attn_layernorm,
         gated.cross_attn.q_norm, gated.cross_attn.k_norm, model.norm,
     ):
         width = norm.weight.numel()

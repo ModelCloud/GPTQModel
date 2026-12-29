@@ -119,11 +119,11 @@ def test_awq_folds_are_neutral_on_full_linear_dense_and_moe_layers(kv_heads, ful
         assert all(not source.startswith("self_attn.") for source, _targets in groups)
         if hasattr(layer.mlp, "experts"):
             gate_up = [f"mlp.shared_experts.{p}" for p in ("gate", "up")]
-            norm_groups = [key for key in groups if key[0] == "post_attention_layernorm"]
+            norm_groups = [key for key in groups if key[0] == "post_attn_layernorm"]
             assert len(norm_groups) == 1 and list(norm_groups[0][1][:2]) == gate_up
             assert groups[norm_groups[0]] == ["mlp.router"]
             assert ("mlp.shared_experts.up", ("mlp.shared_experts.down",)) in groups
             assert any(source.startswith("mlp.experts.") for source, _targets in groups)
         else:
-            assert groups[("post_attention_layernorm", ("mlp.gate", "mlp.up"))] == []
+            assert groups[("post_attn_layernorm", ("mlp.gate", "mlp.up"))] == []
             assert ("mlp.up", ("mlp.down",)) in groups

@@ -121,7 +121,7 @@ class OstLayer:
     up_proj: nn.Linear
     down_proj: nn.Linear
     input_layernorm: nn.Module
-    post_attention_layernorm: nn.Module
+    post_attn_layernorm: nn.Module
     w_in: torch.Tensor
     w_post: torch.Tensor
     hidden_size: int
@@ -475,7 +475,7 @@ class _LayerBuilder:
             raise ValueError(f"OSTQuant: `{path}` down input width does not match up output.")
 
         input_norm = _norm(module, "input_layernorm", path)
-        post_norm = _norm(module, "post_attention_layernorm", path)
+        post_norm = _norm(module, "post_attn_layernorm", path)
         w_in = input_norm.weight.detach().to(device=self.device, dtype=torch.float32).clone()
         w_post = post_norm.weight.detach().to(device=self.device, dtype=torch.float32).clone()
         if w_in.numel() != self.hidden_size or w_post.numel() != self.hidden_size:
@@ -496,7 +496,7 @@ class _LayerBuilder:
             up_proj=up_proj,
             down_proj=down_proj,
             input_layernorm=input_norm,
-            post_attention_layernorm=post_norm,
+            post_attn_layernorm=post_norm,
             w_in=w_in,
             w_post=w_post,
             hidden_size=self.hidden_size,
@@ -855,7 +855,7 @@ def effective_layer_parameters(
     params[f"{layer.path}.input_layernorm.weight"] = (
         1.0 / layer.s_norm_qkv.to(dtype)
     ).to(storage_dtype)
-    params[f"{layer.path}.post_attention_layernorm.weight"] = (
+    params[f"{layer.path}.post_attn_layernorm.weight"] = (
         1.0 / layer.s_norm_upgate.to(dtype)
     ).to(storage_dtype)
     return params
@@ -990,7 +990,7 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
             if module.bias is not None:
                 backup(module.bias)
         backup(layer.input_layernorm.weight)
-        backup(layer.post_attention_layernorm.weight)
+        backup(layer.post_attn_layernorm.weight)
     backup(embedding.weight)
     backup(head.weight)
     final_norm = model.get_submodule(state.final_norm_name)
@@ -1053,7 +1053,7 @@ def fuse_state(state: OstState, model: nn.Module) -> callable:
                 layer.input_layernorm.weight.copy_(
                     (1.0 / layer.s_norm_qkv.to(dtype)).to(storage_dtype)
                 )
-                layer.post_attention_layernorm.weight.copy_(
+                layer.post_attn_layernorm.weight.copy_(
                     (1.0 / layer.s_norm_upgate.to(dtype)).to(storage_dtype)
                 )
 

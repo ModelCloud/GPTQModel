@@ -17,7 +17,7 @@ class StandaloneYi(_LlamaCheckpointDecoder):
         def rename(key):
             match = pcre.fullmatch(r"(model\.layers\.\d+\.)ln([12])\.weight", key)
             if match:
-                norm = "input_layernorm" if match[2] == "1" else "post_attention_layernorm"
+                norm = "input_layernorm" if match[2] == "1" else "post_attn_layernorm"
                 return match[1] + norm + ".weight"
             return key
 

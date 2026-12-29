@@ -87,7 +87,7 @@ def test_every_layer_weight_owner_has_the_exact_plan_spec(prefix):
         "input_layernorm",
         "self_attn.q_norm",
         "self_attn.k_norm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "pre_feedforward_layernorm",
         "post_feedforward_layernorm",
     }

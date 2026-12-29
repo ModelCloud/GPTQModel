@@ -9,7 +9,7 @@ _EMBEDDINGS = {
 }
 _BLOCK = {
     "norm1": "input_layernorm",
-    "norm2": "post_attention_layernorm",
+    "norm2": "post_attn_layernorm",
     "attention.q_proj": "self_attn.q",
     "attention.k_proj": "self_attn.k",
     "attention.v_proj": "self_attn.v",

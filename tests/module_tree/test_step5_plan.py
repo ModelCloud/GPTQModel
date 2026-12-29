@@ -151,7 +151,7 @@ def test_registry_loader_and_declaration_contract():
         "self_attn.k_norm",
         "self_attn.indexer.q_norm",
         "self_attn.indexer.k_norm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
     ]
 
 

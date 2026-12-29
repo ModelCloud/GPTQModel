@@ -63,7 +63,7 @@ class PersimmonDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = PersimmonAttention(config, index)
         self.mlp = GPTNeoXMLP(config)
         self.dropout = nn.Dropout(config.hidden_dropout)
@@ -71,7 +71,7 @@ class PersimmonDecoderLayer(GradientCheckpointingLayer):
     def forward(self, hidden_states, **kwargs):
         output, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         hidden_states = hidden_states + output
-        return hidden_states + self.dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
+        return hidden_states + self.dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
 
 
 class PersimmonModel(LlamaModelBase):
