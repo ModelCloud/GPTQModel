@@ -93,11 +93,19 @@ def test_owned_conversion_mapping_matches_framework_table():
     assert owned.keys() - framework.keys() == _NATIVE_ONLY
     assert framework.keys() - owned.keys() == _FRAMEWORK_ONLY
 
-    def signature(transform):
+    def signature(transform, *, oracle=False):
+        targets = list(transform.target_patterns)
+        if oracle:
+            # The native module names abbreviate attention in these two targets.
+            targets = [
+                target.replace("post_attention_layernorm", "post_attn_layernorm")
+                .replace("post_attention_convolution", "post_attn_convolution")
+                for target in targets
+            ]
         return (
             type(transform).__name__,
             list(transform.source_patterns),
-            list(transform.target_patterns),
+            targets,
             [type(op).__name__ for op in getattr(transform, "operations", ())],
         )
 
@@ -105,7 +113,7 @@ def test_owned_conversion_mapping_matches_framework_table():
     # exactly the known differences, so additions and stale exceptions fail.
     differences = {
         name for name in owned.keys() & framework.keys()
-        if list(map(signature, owned[name])) != list(map(signature, framework[name]))
+        if list(map(signature, owned[name])) != [signature(rule, oracle=True) for rule in framework[name]]
     }
     assert differences == {
         "Molmo3TextModel", "Molmo3VisionModel", "molmo3", "deepseek_v4", "step3p7", "unlimited_ocr",
@@ -424,6 +432,31 @@ def test_owned_conversion_engine_matches_framework_renaming_and_chunking():
     assert ours_info.unexpected_keys == theirs_info.unexpected_keys == set()
     for name in ("first", "second"):
         assert torch.equal(getattr(packed_model, name), getattr(packed_reference, name))
+
+
+@pytest.mark.parametrize("as_future", [False, True])
+def test_materialize_resolves_each_shard_once_in_order(as_future):
+    from concurrent.futures import Future
+
+    calls = []
+
+    class TrackedFuture(Future):
+        def result(self, timeout=None):
+            calls.append(self)
+            return super().result(timeout)
+
+    mapping = checkpoint.WeightRenaming("source", "target")
+    jobs = []
+    for value in (torch.tensor(0), None, torch.tensor(2)):
+        future = TrackedFuture()
+        future.set_result(value)
+        jobs.append(future)
+        mapping.add_tensor("target", "source", "source", future if as_future else future.result)
+
+    outputs = mapping.materialize_tensors()
+    assert calls == jobs
+    assert [item.item() for item in outputs["source"]] == [0, 2]
+    assert not mapping.collected_tensors
 
 
 def test_single_device_load_resolves_root_once(monkeypatch):

@@ -180,6 +180,19 @@ flowchart TD
     G --> H
 ```
 
+#### Collecting materialized shards
+
+The loader retrieves each future or deferred copy once, keeping results in input
+order and dropping only `None` from shards assigned to other ranks.
+
+```mermaid
+flowchart LR
+    A[Completed future] -->|Before| B[Read to check ownership]
+    B -->|Owned| C[Read again to collect]
+    A -->|Now| D[Read once]
+    D -->|Owned| E[Collect saved result]
+```
+
 #### Single-device materialization
 
 The loader resolves a root-only input map once per load, including CPU staging for

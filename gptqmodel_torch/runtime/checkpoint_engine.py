@@ -283,10 +283,9 @@ class WeightTransform:
         for key in list(self.collected_tensors.keys()):
             tensors = self.collected_tensors.pop(key)
             if isinstance(tensors[0], Future):
-                tensors = [future.result() for future in tensors if future.result() is not None]
+                tensors = [value for future in tensors if (value := future.result()) is not None]
             elif callable(tensors[0]):
-                tensors = [func() for func in tensors]
-                tensors = [tensor for tensor in tensors if tensor is not None]
+                tensors = [value for func in tensors if (value := func()) is not None]
             collected_tensors[key] = tensors
         return collected_tensors
 
