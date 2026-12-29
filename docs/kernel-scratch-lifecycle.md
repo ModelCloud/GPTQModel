@@ -1490,6 +1490,130 @@ On an RTX 5090 (SM 12.0), the 4096 x 4096 quantizer peak drops from 192.0 MiB to
 192.0 MiB to 48.1 MiB (644.4 us to 592.2 us). Inference outputs are bit-identical.
 [Tests](../tests/kernels/test_fp8_w8a8_quantize_scratch.py)
 
+## FP8 decode, wide-fallback and lean-prescale scratch
+
+`TorchFP8Linear` decodes packed FP8 codes per forward. Three paths used to
+materialise a whole-layer plane beside the visible output:
+
+* `_dequantize_native` / `_dequantize_cpu` widened the entire `N x K` weight to
+  FP32, applied an expanded block-scale plane, and made a second contiguous
+  `[in, out]` copy for `dequantize_weight`.
+* `_forward_wide_matmul` held a full FP32 intermediate and a full FP64 weight
+  plane; the W8A8 block fallback in `_forward_quantized_wide_matmul` held a full
+  FP64 weight plane.
+* `_prescale_lean_activations` held a full magnitude plane, mask plane, two full
+  part planes, and the concatenated two-part operand.
+
+The weight rows, output columns and activation rows are independent, so each
+path now decodes or scales bounded slices and fills the caller-visible output
+directly. The budgets are module constants, not environment switches:
+`_FP8_DECODE_SCRATCH_BYTES` (8 MiB), `_FP8_WIDE_SCRATCH_BYTES` (24 MiB),
+`_FP8_W8A8_BLOCK_SCRATCH_BYTES` (64 MiB) and `_FP8_PRESCALE_SCRATCH_BYTES`
+(8 MiB). No decoded weight or scratch tensor is retained on the module.
+
+```mermaid
+flowchart LR
+    subgraph DEC["Before: full weight and scale planes"]
+        A["dequantize_weight"] --> B["_dequantize_native<br/>FP32 full N x K plane"]
+        B --> C["expanded N x K block scale"]
+        C --> D["transpose().contiguous()<br/>second full plane"]
+        A --> E["_dequantize_cpu"]
+        E --> F["full FP32 result"]
+        F --> G["expanded N x K block scale"]
+        G --> H["transpose().contiguous()<br/>second full plane"]
+    end
+    subgraph WIDE["Before: full FP64 wide fallback"]
+        I["_forward_wide_matmul"] --> J["FP32 full plane"]
+        J --> K["FP64 full N x K plane"]
+        K --> L["FP64 matmul"]
+        M["_forward_quantized_wide_matmul<br/>block FP64 fallback"] --> K
+    end
+    subgraph PRE["Before: full prescale parts"]
+        N["_prescale_lean_activations"] --> O["magnitude M x K"]
+        O --> P["mask M x K"]
+        P --> Q["large_part and small_part"]
+        Q --> R["torch.cat 2M x K"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph DEC["After: bounded decode"]
+        A["TorchFP8Linear.dequantize_weight"] --> B["_dequantize_native / _dequantize_cpu"]
+        B --> C["row chunks sized by _FP8_DECODE_SCRATCH_BYTES"]
+        C --> D["_decode_weight_chunk<br/>FP32 or FP64 chunk"]
+        C --> E["_expanded_scale_chunk<br/>compact block grid per chunk"]
+        D --> F["fill the [in, out] output directly"]
+    end
+    subgraph WIDE["After: bounded wide fallback"]
+        G["_forward_wide_matmul"] --> H["output-column chunks<br/>budget _FP8_WIDE_SCRATCH_BYTES"]
+        H --> I["_decode_weight_chunk FP64"]
+        I --> J["per-chunk matmul, scale, bias and cast"]
+        K["_forward_quantized_wide_matmul<br/>block FP64"] --> L["output-column chunks<br/>budget _FP8_W8A8_BLOCK_SCRATCH_BYTES"]
+        L --> I
+    end
+    subgraph PRE["After: bounded prescale"]
+        M["_prescale_lean_activations"] --> N["one 2M x K combined output"]
+        N --> O["row chunks sized by _FP8_PRESCALE_SCRATCH_BYTES"]
+        O --> P["magnitude and mask per chunk"]
+        P --> Q["fill large and small halves in place"]
+    end
+```
+
+The two-part lean operand is still a single contiguous `2M x K` tensor in
+`[large; small]` order, and the per-row restore vector is still FP32 `(M, 1)`.
+Chunked decode and prescale are bit-identical to the previous formulas. The
+FP64 wide fallback keeps each output column's full reduction in FP64 and casts
+once into the activation dtype; changing the output-column tile can move the
+last FP64 bits of a GEMM (measured maximum `1.1e-13` on a 4096-wide product),
+while the activation-dtype output is unchanged on the tested shapes. Allocation
+failure propagates as before; no fallback retains a larger scratch tensor.
+
+| Path | Before | After |
+| --- | --- | --- |
+| `_dequantize_native`, `_dequantize_cpu` | Full FP32 decode, full expanded block scale, then a second transposed contiguous plane | Row chunks fill the `[in, out]` output directly; compact block scales expand only for the chunk |
+| `_forward_wide_matmul` | Full FP32 plane then full FP64 `N x K` plane | Output-column chunks decoded in FP64 under the 24 MiB budget |
+| `_forward_quantized_wide_matmul` block FP64 | Full FP64 `N x K` plane | Output-column chunks under the 64 MiB budget |
+| `_prescale_lean_activations` | Magnitude, mask, two part planes, then `torch.cat` | One `2M x K` combined allocation filled from bounded row chunks |
+
+Measured on an RTX 5090 (torch 2.15.0+cu132, Triton 3.9.0). Peak is
+`torch.cuda.max_memory_allocated` delta (CUDA) or sampled `VmRSS` delta (CPU);
+latency is synchronized repeated median. CPU rows use `OMP_NUM_THREADS=1
+MKL_NUM_THREADS=1`. Command:
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=2 PYTHONPATH=. \
+  /root/venv/bin/python scripts/bench_fp8_forward_scratch.py --rounds 5
+```
+
+| Workload | Before | After |
+| --- | --- | --- |
+| CUDA wide FP64 fallback, 4096 x 4096, M=1 FP16 | 192.0 MiB / 0.458 ms | 24.2 MiB / 0.308 ms |
+| CUDA wide FP64 fallback, 4096 x 4096, M=2048 FP16 | 264.2 MiB / 56.39 ms | 110.2 MiB / 56.38 ms |
+| CUDA W8A8 block FP64 fallback, 4096 x 4096, M=128 BF16 | 256.5 MiB / 4.14 ms | 79.1 MiB / 3.98 ms |
+| CUDA non-divisible block forward, 4097 x 4097, M=1 BF16 | 196.1 MiB / 0.531 ms | 56.2 MiB / 0.396 ms |
+| CUDA non-divisible block forward, 4097 x 4097, M=1 FP32 | 196.1 MiB / 0.558 ms | 88.3 MiB / 0.312 ms |
+| CUDA row FP32 forward, 4096 x 4096, M=1 | 128.0 MiB / 0.346 ms | 80.0 MiB / 0.214 ms |
+| CPU lean prescale, 4096 x 4096 BF16 | 207.9 MiB / 141.8 ms | 64.0 MiB / 78.5 ms |
+| CPU non-divisible block dequant, 4097 x 4097 FP32 | 196.1 MiB / 158.8 ms | 64.0 MiB / 96.1 ms |
+| CPU non-divisible block forward, 4097 x 4097, M=1 BF16 | 196.1 MiB / 149.7 ms | 64.0 MiB / 93.4 ms |
+| CPU row dequant, 4096 x 4096 FP32 | 128.0 MiB / 130.1 ms | 64.0 MiB / 115.0 ms |
+| CPU row dequant, 4096 x 4096 BF16 | 128.0 MiB / 135.9 ms | 32.0 MiB / 106.1 ms |
+
+Controls on the same command are unchanged: the W8A8 block single-pass path
+(76.6 MiB / 0.310 ms), the lean row BF16 path (88.1 MiB / 0.455 ms) and the
+block single-pass decode (44.1 MiB / 0.069 ms) keep their before numbers.
+
+The [forward dtype contract](../contracts/kernel/forward-dtype.md) is unchanged:
+chunking is internal to one call, output dtype equals the activation dtype, and
+no dtype-keyed cache or post-forward cast is introduced. The
+[deterministic ordering contract](../contracts/quantization/deterministic-ordering.md)
+is unaffected because these paths perform no sorting or top-k selection. Every
+decoded chunk is local to its call; no decoded or expanded weight survives the
+forward.
+
+[Tests](../tests/kernels/test_fp8_forward_scratch_bounds.py)
+
 ## FP4 and NVFP4 transient scratch
 
 The portable NVFP4 activation encoder (`nvfp4_input`) cast a whole prefill

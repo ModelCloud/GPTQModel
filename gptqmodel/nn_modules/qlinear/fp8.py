@@ -76,6 +76,26 @@ _LEAN_SMALL_ACTIVATION_BOOST = 2.0**32
 _FP8_QUANTIZE_DIRECT_ELEMENTS = 4 * 1024 * 1024
 _FP8_QUANTIZE_SCRATCH_BYTES = 32 * 1024 * 1024
 
+#: Upper bound on one decoded-weight chunk (FP32/FP64 working plane). Row and
+#: output-column chunks are independent, so the forward decodes into bounded
+#: slices and fills the caller-visible output directly.
+_FP8_DECODE_SCRATCH_BYTES = 8 * 1024 * 1024
+
+#: Upper bound on the per-row scratch used by ``_prescale_lean_activations``.
+#: The row work (magnitude, mask and part writes) is bounded independently of
+#: the token count; the returned two-part operand still holds every row.
+_FP8_PRESCALE_SCRATCH_BYTES = 8 * 1024 * 1024
+
+#: Upper bound on the FP64 working weight plane used by the wide fallbacks.
+#: Output columns are independent; larger chunks amortise GEMM launches while
+#: staying far below a full ``N x K`` FP64 plane.
+_FP8_WIDE_SCRATCH_BYTES = 24 * 1024 * 1024
+
+#: Per-call budget for the W8A8 block-scale FP64 fallback. Its output column
+#: chunks are wider because the GEMM reduction is FP64 and launch-bound below
+#: the measured crossover; 64 MiB stays far under the old full weight plane.
+_FP8_W8A8_BLOCK_SCRATCH_BYTES = 64 * 1024 * 1024
+
 
 #: ``(hip?, device index, output dtype) -> bool`` answers for the row-wise
 #: ``torch._scaled_mm`` contract, measured once per process.
@@ -761,78 +781,238 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
 
         return self._dequantize_cpu(target_device=target_device, target_dtype=target_dtype)
 
-    def _dequantize_native(
-        self, *, target_device: torch.device, target_dtype: torch.dtype, compute_dtype: torch.dtype = torch.float32
+    def _expanded_scale_chunk(
+        self,
+        start: int,
+        stop: int,
+        *,
+        target_device: torch.device,
+        compute_dtype: torch.dtype,
     ) -> torch.Tensor:
-        weight = self.weight if self.weight.device == target_device else self.weight.to(device=target_device)
-        # Widening FP8 codes is exact. Apply the scale in place instead of
-        # materialising a full N x K scale with `repeat_interleave`.
-        # ``weight_scale_semantics`` decides whether the stored tensor is an
-        # inverse scale (divide) or a DeepSeek/HF multiplier (multiply).
-        deq = weight.to(compute_dtype)
-        scale_inv = self.weight_scale_inv
-        if scale_inv.device != target_device or scale_inv.dtype != compute_dtype:
-            scale_inv = scale_inv.to(device=target_device, dtype=compute_dtype)
+        """Expand a compact block-scale grid for ``weight[start:stop]`` only.
 
+        Mirrors ``_expanded_scale_inv`` row and column padding/cropping without
+        allocating the full ``N x K`` plane.
+        """
+
+        block_rows, block_cols = self.weight_block_size
+        rows, cols = self.weight.shape
+        scale = self.weight_scale_inv
+        if scale.shape == (rows, cols):
+            chunk = scale[start:stop]
+            if chunk.device != target_device or chunk.dtype != compute_dtype:
+                chunk = chunk.to(device=target_device, dtype=compute_dtype)
+            return chunk
+        if scale.device != target_device or scale.dtype != compute_dtype:
+            scale = scale.to(device=target_device, dtype=compute_dtype)
+        first = start // block_rows
+        last = min(scale.shape[0], (stop - 1) // block_rows + 1)
+        block = scale[first:last].repeat_interleave(block_rows, dim=0)
+        offset = start - first * block_rows
+        needed = stop - start
+        if block.shape[0] < offset + needed:
+            block = torch.cat(
+                [
+                    block,
+                    block[-1:].expand(offset + needed - block.shape[0], block.shape[1]),
+                ],
+                dim=0,
+            )
+        block = block[offset : offset + needed]
+        expanded = block.repeat_interleave(block_cols, dim=1)
+        if expanded.shape[1] < cols:
+            expanded = torch.cat(
+                [expanded, expanded[:, -1:].expand(needed, cols - expanded.shape[1])],
+                dim=1,
+            )
+        return expanded[:, :cols]
+
+    def _decode_weight_chunk(
+        self,
+        start: int,
+        stop: int,
+        *,
+        target_device: torch.device,
+        target_dtype: torch.dtype,
+        compute_dtype: torch.dtype = torch.float32,
+        cast_device: torch.device | None = None,
+        apply_scale: bool = True,
+        weight: torch.Tensor | None = None,
+        scale_inv: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Decode ``weight[start:stop]`` into ``target_dtype`` without a full plane.
+
+        FP8 codes are widened exactly, the stored scale is applied in
+        ``compute_dtype``, and the chunk is rounded once into ``target_dtype``.
+        A compact block-scale grid is mapped per element inside the chunk so a
+        non-divisible checkpoint never expands a full ``N x K`` scale plane.
+        """
+
+        weight = self.weight if weight is None else weight
+        rows, cols = weight.shape
+        codes = weight[start:stop]
+        if cast_device is not None:
+            # Older devices cannot cast FP8 codes directly; route through FP32
+            # on the same device that owns the cast, then widen if requested.
+            if codes.device != cast_device:
+                codes = codes.to(device=cast_device)
+            deq = codes.float()
+            if deq.device != target_device or compute_dtype != torch.float32:
+                deq = deq.to(device=target_device, dtype=compute_dtype)
+        else:
+            if codes.device != target_device:
+                codes = codes.to(device=target_device)
+            deq = codes if codes.dtype == compute_dtype else codes.to(dtype=compute_dtype)
+
+        if not apply_scale:
+            return deq.to(dtype=target_dtype)
+
+        scale_inv = self.weight_scale_inv if scale_inv is None else scale_inv
         multiply = self.weight_scale_semantics == "multiplier"
-        if self.weight_scale_method == "tensor":
+        method = self.weight_scale_method
+        if method == "tensor":
+            if scale_inv.device != target_device or scale_inv.dtype != compute_dtype:
+                scale_inv = scale_inv.to(device=target_device, dtype=compute_dtype)
             if multiply:
                 deq.mul_(scale_inv)
             else:
                 deq.div_(scale_inv)
-        elif self.weight_scale_method == "row":
-            if multiply:
-                deq.mul_(scale_inv.view(-1, 1))
+        elif method == "row":
+            if scale_inv.device != target_device or scale_inv.dtype != compute_dtype:
+                scale_inv = scale_inv.to(device=target_device, dtype=compute_dtype)
+            flat = scale_inv.reshape(-1)
+            if flat.numel() == 1:
+                scale_chunk = flat.view(1, 1)
             else:
-                deq.div_(scale_inv.view(-1, 1))
+                scale_chunk = flat[start:stop].view(-1, 1)
+            if multiply:
+                deq.mul_(scale_chunk)
+            else:
+                deq.div_(scale_chunk)
         else:
             if self.weight_block_size is None:
                 raise ValueError("TorchFP8Linear block scaling requires `weight_block_size`.")
             block_rows, block_cols = self.weight_block_size
-            rows, cols = deq.shape
-            if rows % block_rows == 0 and cols % block_cols == 0:
-                view = deq.view(rows // block_rows, block_rows, cols // block_cols, block_cols)
+            if scale_inv.shape == (rows, cols):
+                scale_chunk = scale_inv[start:stop]
+                if scale_chunk.device != target_device or scale_chunk.dtype != compute_dtype:
+                    scale_chunk = scale_chunk.to(device=target_device, dtype=compute_dtype)
                 if multiply:
-                    view.mul_(scale_inv[:, None, :, None])
+                    deq.mul_(scale_chunk)
                 else:
-                    view.div_(scale_inv[:, None, :, None])
+                    deq.div_(scale_chunk)
             else:
-                # Non-divisible block shapes keep the padded/cropped expansion
-                # as a fallback; the common path above never allocates it.
-                expanded = self._expanded_scale_inv(target_device=target_device, target_dtype=compute_dtype)
-                if multiply:
-                    deq.mul_(expanded)
+                if (
+                    rows % block_rows == 0
+                    and cols % block_cols == 0
+                    and start % block_rows == 0
+                    and (stop - start) % block_rows == 0
+                ):
+                    if scale_inv.device != target_device or scale_inv.dtype != compute_dtype:
+                        scale_inv = scale_inv.to(device=target_device, dtype=compute_dtype)
+                    view = deq.view(
+                        (stop - start) // block_rows,
+                        block_rows,
+                        cols // block_cols,
+                        block_cols,
+                    )
+                    scale_chunk = scale_inv[start // block_rows : stop // block_rows]
+                    if multiply:
+                        view.mul_(scale_chunk[:, None, :, None])
+                    else:
+                        view.div_(scale_chunk[:, None, :, None])
                 else:
-                    deq.div_(expanded)
-        return deq.to(target_dtype).transpose(0, 1).contiguous()
+                    scale_chunk = self._expanded_scale_chunk(
+                        start,
+                        stop,
+                        target_device=target_device,
+                        compute_dtype=compute_dtype,
+                    )
+                    if multiply:
+                        deq.mul_(scale_chunk)
+                    else:
+                        deq.div_(scale_chunk)
+        return deq.to(dtype=target_dtype)
+
+    def _dequantize_native(
+        self, *, target_device: torch.device, target_dtype: torch.dtype, compute_dtype: torch.dtype = torch.float32
+    ) -> torch.Tensor:
+        rows, cols = self.weight.shape
+        out = torch.empty((cols, rows), dtype=target_dtype, device=target_device)
+        if rows == 0 or cols == 0:
+            return out
+        # Widening FP8 codes is exact. Decode independent output rows into a
+        # bounded working chunk and fill the visible [in, out] plane directly,
+        # avoiding both a full FP32 plane and a second transposed copy.
+        chunk_rows = max(
+            1,
+            _FP8_DECODE_SCRATCH_BYTES
+            // max(1, cols * torch.empty((), dtype=compute_dtype).element_size()),
+        )
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            tile = self._decode_weight_chunk(
+                start,
+                stop,
+                target_device=target_device,
+                target_dtype=target_dtype,
+                compute_dtype=compute_dtype,
+            )
+            out[:, start:stop] = tile.t()
+        return out
 
     def _dequantize_cpu(self, *, target_device: torch.device, target_dtype: torch.dtype) -> torch.Tensor:
         # Pass the stored scale through with its declared semantics so an
         # inverse scale is divided out directly. Recreating its reciprocal
         # first overflows FP32 for a finite scale below 2**-128 and turns an
         # exact decode into ``inf``/``NaN`` (#5654).
+        rows, cols = self.weight.shape
+        out = torch.empty((cols, rows), dtype=target_dtype, device=target_device)
+        if rows == 0 or cols == 0:
+            return out
+
+        method = self.weight_scale_method
         scale_inv = self.weight_scale_inv
-        if self.weight_scale_method == "block" and self.weight_block_size is not None:
-            block_rows, block_cols = self.weight_block_size
-            rows, cols = self.weight.shape
-            if rows % block_rows or cols % block_cols:
-                # The shared decoder infers one uniform repeat from the scale
-                # shape, which cannot express a ceil-blocked grid's partial
-                # last block. Expand for this call only; nothing is retained
-                # (#5593).
-                scale_inv = self._expanded_scale_inv(
-                    target_device=torch.device("cpu"), target_dtype=torch.float32
+        if method == "tensor":
+            scale_cpu = to_cpu(scale_inv, dtype=torch.float32)
+        elif method == "row":
+            scale_cpu = to_cpu(scale_inv, dtype=torch.float32).reshape(-1)
+        else:
+            scale_cpu = None
+
+        # One chunk holds the FP32 decode result and, for block scales, the
+        # chunk-sized expanded scale plane beside it.
+        chunk_rows = max(1, _FP8_DECODE_SCRATCH_BYTES // max(1, cols * 8))
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            codes_cpu = to_cpu(self.weight[start:stop])
+            if method == "tensor":
+                scale_chunk = scale_cpu
+                axis = 0
+            elif method == "row":
+                scale_chunk = scale_cpu if scale_cpu.numel() == 1 else scale_cpu[start:stop]
+                axis = 0
+            else:
+                if self.weight_block_size is None:
+                    raise ValueError("TorchFP8Linear block scaling requires `weight_block_size`.")
+                scale_chunk = self._expanded_scale_chunk(
+                    start,
+                    stop,
+                    target_device=torch.device("cpu"),
+                    compute_dtype=torch.float32,
                 )
-        weight = dequantize_fp8(
-            to_cpu(self.weight),
-            scale_inv=to_cpu(scale_inv, dtype=torch.float32),
-            scale_semantics=self.weight_scale_semantics,
-            axis=None if self.weight_scale_method == "block" else (0 if self.weight_scale_method == "row" else 0),
-            target_dtype=target_dtype,
-        )
-        if target_device.type != "cpu":
-            weight = weight.to(device=target_device)
-        return weight.transpose(0, 1).contiguous()
+                axis = None
+            chunk = dequantize_fp8(
+                codes_cpu,
+                scale_inv=scale_chunk,
+                scale_semantics=self.weight_scale_semantics,
+                axis=axis,
+                target_dtype=target_dtype,
+            )
+            if target_device.type != "cpu":
+                chunk = chunk.to(device=target_device)
+            out[:, start:stop] = chunk.t()
+        return out
 
     def _scaled_mm_weight_multiplier(self, *, device: torch.device) -> torch.Tensor:
         """The per-column weight multiplier in FP32, before layout expansion."""
@@ -1594,20 +1774,40 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             return x_flat, None
 
         safe_exponent, min_activation = self._lean_prescale_limits()
-        magnitude = x_flat.detach().abs()
-        row_max = magnitude.amax(dim=1, keepdim=True).float()
-        exponent = (torch.ceil(torch.log2(row_max)) - safe_exponent).clamp_min(0)
-        # Preserve ordinary, zero, and non-finite rows in the main operand.
-        exponent = torch.where(torch.isfinite(row_max), exponent, 0.0)
-        restore = torch.exp2(exponent)
+        rows, cols = x_flat.shape
+        combined = torch.empty((2 * rows, cols), dtype=x_flat.dtype, device=x_flat.device)
+        restore = torch.empty((rows, 1), dtype=torch.float32, device=x_flat.device)
+        large_part = combined[:rows]
+        small_part = combined[rows:]
 
-        # Keep products with the smallest nonzero FP8 code out of the FP32
-        # subnormal range whenever a row needs shifting. The low-magnitude
-        # part uses a positive shift so even the smallest BF16 input survives.
-        small = (restore > 1) & (magnitude < restore * min_activation)
-        large_part = x_flat.masked_fill(small, 0.0).mul_(restore.reciprocal().to(x_flat.dtype))
-        small_part = x_flat.masked_fill(~small, 0.0).mul_(_LEAN_SMALL_ACTIVATION_BOOST)
-        return torch.cat((large_part, small_part), dim=0), restore
+        # Each row's magnitude, mask and part writes are independent. Bound
+        # the working rows and fill the returned two-part operand in place,
+        # instead of holding four full-size part planes beside a concatenate.
+        chunk_rows = max(1, _FP8_PRESCALE_SCRATCH_BYTES // max(1, cols * 3))
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            chunk = x_flat[start:stop]
+            magnitude = chunk.detach().abs()
+            row_max = magnitude.amax(dim=1, keepdim=True).float()
+            exponent = (torch.ceil(torch.log2(row_max)) - safe_exponent).clamp_min(0)
+            # Preserve ordinary, zero, and non-finite rows in the main operand.
+            exponent = torch.where(torch.isfinite(row_max), exponent, 0.0)
+            restore_chunk = torch.exp2(exponent)
+            restore[start:stop] = restore_chunk
+
+            # Keep products with the smallest nonzero FP8 code out of the FP32
+            # subnormal range whenever a row needs shifting. The low-magnitude
+            # part uses a positive shift so even the smallest BF16 input survives.
+            small = (restore_chunk > 1) & (magnitude < restore_chunk * min_activation)
+            large_chunk = large_part[start:stop]
+            large_chunk.copy_(chunk)
+            large_chunk.masked_fill_(small, 0.0)
+            large_chunk.mul_(restore_chunk.reciprocal().to(x_flat.dtype))
+            small_chunk = small_part[start:stop]
+            small_chunk.copy_(chunk)
+            small_chunk.masked_fill_(~small, 0.0)
+            small_chunk.mul_(_LEAN_SMALL_ACTIVATION_BOOST)
+        return combined, restore
 
     def _recover_cpu_bf16(self, output: torch.Tensor, x: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
         # The decoded FP32 weight itself may already be infinite. Retry from
@@ -1653,22 +1853,69 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
             )
         )
         cast_device = torch.device("cpu") if needs_cpu_cast else device
-        # Casting through FP32 preserves all FP8 code values.
-        codes = weight.to(device=cast_device).float().to(device=device, dtype=torch.float64)
+        scale_arg = scales
         scales = scales.to(device=device, dtype=torch.float64)
         if self.weight_scale_method == "row":
             scales = scales.reshape(-1)
         apply_scale = torch.Tensor.mul_ if self.weight_scale_semantics == "multiplier" else torch.Tensor.div_
-        if not defer_scale:
-            # Keep per-weight IEEE semantics for a zero inverse scale. A cold
-            # trace or capture cannot read scale values to rule out this case.
-            apply_scale(codes, scales.unsqueeze(-1))
-        output = torch.matmul(x_flat.to(device=device, dtype=torch.float64), codes.t())
-        if defer_scale:
-            apply_scale(output, scales)
-        if bias is not None:
-            output = output + bias.to(device=device, dtype=torch.float64)
-        return output.to(device=x_flat.device, dtype=x_flat.dtype)
+        x_wide = x_flat.to(device=device, dtype=torch.float64)
+        out_features, in_features = weight.shape
+        if x_wide.shape[0] == 0 or out_features == 0:
+            return torch.empty(
+                (x_wide.shape[0], out_features), dtype=x_flat.dtype, device=x_flat.device
+            )
+        bias_wide = (
+            None
+            if bias is None
+            else bias.to(device=device, dtype=torch.float64)
+        )
+        # Output columns are independent. Decode one bounded FP64 weight chunk
+        # at a time, apply the scale/bias and cast it, then assemble the output
+        # in the activation dtype. A small projection keeps its single GEMM.
+        chunk_cols = max(
+            1,
+            _FP8_WIDE_SCRATCH_BYTES // max(1, in_features * 12),
+        )
+        if chunk_cols < out_features and chunk_cols >= 128:
+            chunk_cols -= chunk_cols % 128
+        parts = []
+        for start in range(0, out_features, chunk_cols):
+            stop = min(out_features, start + chunk_cols)
+            # Casting through FP32 preserves all FP8 code values.
+            codes = self._decode_weight_chunk(
+                start,
+                stop,
+                target_device=device,
+                target_dtype=torch.float64,
+                compute_dtype=torch.float64,
+                cast_device=cast_device,
+                apply_scale=not defer_scale,
+                weight=weight,
+                scale_inv=scale_arg,
+            )
+            part = torch.matmul(x_wide, codes.t())
+            del codes
+            if defer_scale:
+                scale_chunk = (
+                    scales[start:stop]
+                    if self.weight_scale_method == "row" and scales.numel() > 1
+                    else scales
+                )
+                apply_scale(part, scale_chunk)
+            if bias_wide is not None:
+                bias_chunk = (
+                    bias_wide[..., start:stop]
+                    if bias_wide.ndim > 0
+                    and bias_wide.shape[-1] == out_features
+                    and bias_wide.numel() > 1
+                    else bias_wide
+                )
+                part = part + bias_chunk
+            parts.append(part.to(device=x_flat.device, dtype=x_flat.dtype))
+            del part
+        if len(parts) == 1:
+            return parts[0]
+        return torch.cat(parts, dim=1)
 
     def _forward_dequant_matmul(
         self, x_flat: torch.Tensor, bias: torch.Tensor | None = None
@@ -1827,10 +2074,49 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
                         weight = self.dequantize_weight(device=device, dtype=torch.float32)
                         output = torch.mm(activations, weight)
                 else:
-                    weight = self._dequantize_native(
-                        target_device=device, target_dtype=torch.float64, compute_dtype=torch.float64
+                    rows, out_features = x_q.shape[0], self.out_features
+                    if rows == 0 or out_features == 0:
+                        return torch.empty(
+                            (rows, out_features), dtype=x_flat.dtype, device=x_flat.device
+                        )
+                    x_wide = x_q.double()
+                    bias_work = None if bias is None else bias.to(device=device)
+                    # Output columns are independent. Decode and reduce one
+                    # bounded FP64 weight chunk at a time so the wide fallback
+                    # never materialises a full N x K FP64 plane.
+                    chunk_cols = max(
+                        1,
+                        _FP8_W8A8_BLOCK_SCRATCH_BYTES // max(1, self.in_features * 8),
                     )
-                    output = torch.mm(x_q.double(), weight)
+                    if chunk_cols < out_features and chunk_cols >= 128:
+                        chunk_cols -= chunk_cols % 128
+                    parts = []
+                    for start in range(0, out_features, chunk_cols):
+                        stop = min(out_features, start + chunk_cols)
+                        weight = self._decode_weight_chunk(
+                            start,
+                            stop,
+                            target_device=device,
+                            target_dtype=torch.float64,
+                            compute_dtype=torch.float64,
+                        )
+                        part = torch.mm(x_wide, weight.t())
+                        del weight
+                        part.mul_(scale_a)
+                        if bias_work is not None:
+                            bias_chunk = (
+                                bias_work[..., start:stop]
+                                if bias_work.ndim > 0
+                                and bias_work.shape[-1] == out_features
+                                and bias_work.numel() > 1
+                                else bias_work
+                            )
+                            part = part + bias_chunk
+                        parts.append(part.to(device=x_flat.device, dtype=x_flat.dtype))
+                        del part
+                    if len(parts) == 1:
+                        return parts[0]
+                    return torch.cat(parts, dim=1)
             else:
                 # Signed FP8 codes fit exactly in FP16. With an FP32 result,
                 # this allows a low-precision GEMM without narrowing the sum.
