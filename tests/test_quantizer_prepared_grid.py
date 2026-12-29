@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 import torch
 
@@ -223,6 +225,79 @@ def test_inference_tensors_without_version_counters_are_not_cached(device):
         second = quantizer._prepared_grid()
 
     assert not torch.equal(first[0], second[0])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("warm_cache", [False, True])
+def test_scale_update_refreshes_finite_code_bounds(device, warm_cache):
+    quantizer = _quantizer(4)
+    x = torch.tensor([[-65000.0, 65000.0]], device=device)
+
+    with torch.inference_mode():
+        quantizer.fit_weight(x, FitLimits.for_dtype(torch.float16))
+        if warm_cache:
+            assert torch.isfinite(quantizer.quantize(x).half()).all()
+
+        quantizer.scale.fill_(16384.0)
+        actual = quantizer.quantize(x)
+
+    # Four steps of the new scale would overflow FP16. The outermost
+    # eligible codes are three steps on either side of the zero point.
+    expected = torch.tensor([[-49152.0, 49152.0]], device=device)
+    assert torch.equal(actual, expected)
+    assert torch.isfinite(actual.half()).all()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_update_keeps_per_channel_bounds_aligned_for_4d_activations(device):
+    quantizer = _quantizer(4)
+    x = torch.tensor([[[[-65000.0, 65000.0]], [[-60000.0, 60000.0]]]], device=device)
+    limits = torch.tensor([65504.0, 40000.0], device=device)
+    quantizer.find_params(x, value_limit=limits)
+    assert (quantizer.quantize(x).abs() <= limits.reshape(1, 2, 1, 1)).all()
+
+    quantizer.scale.fill_(16384.0)
+    expected = torch.tensor([[[[-49152.0, 49152.0]], [[-32768.0, 32768.0]]]], device=device)
+    assert torch.equal(quantizer.quantize(x), expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_deepcopy_recomputes_the_prepared_grid_after_mutation(device):
+    quantizer = _quantizer(4)
+    x = torch.tensor([[-7.0, 7.0]], device=device)
+    quantizer.find_params(x, weight=True)
+
+    # Warm on version 1, which is also the version of the copied buffers.
+    quantizer.scale.fill_(1.0)
+    quantizer.zero.fill_(8.0)
+    assert torch.equal(quantizer.quantize(x), x)
+    quantizer.scale.fill_(2.0)
+
+    clone = copy.deepcopy(quantizer)
+    expected = torch.tensor([[-8.0, 8.0]], device=device)
+    assert torch.equal(clone.quantize(x), expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_assign_preserves_inference_buffer_alias_and_observes_updates(device):
+    quantizer = _quantizer(4)
+    x = torch.tensor([[-65000.0, 65000.0]], device=device)
+    limits = FitLimits.for_dtype(torch.float16)
+    quantizer.fit_weight(x, limits)
+
+    with torch.inference_mode():
+        state = {name: value.clone() for name, value in quantizer.state_dict().items()}
+        state["scale"].fill_(8192.0)
+        target = _quantizer(4)
+        target.fit_weight(x, limits)
+        target.load_state_dict(state, assign=True)
+        before = torch.tensor([[-57344.0, 57344.0]], device=device)
+        assert torch.equal(target.quantize(x), before)
+
+        state["scale"].fill_(16384.0)
+        expected = torch.tensor([[-49152.0, 49152.0]], device=device)
+        assert torch.equal(target.quantize(x), expected)
+        assert target.scale is state["scale"]
 
 
 def _same_code_bounds(left, right) -> bool:

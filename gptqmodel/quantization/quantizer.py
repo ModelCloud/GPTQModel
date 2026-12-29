@@ -333,15 +333,17 @@ def _value_limit_like(
         raise ValueError(
             f"value_limit with {lanes.numel()} entries cannot bound a scalar grid"
         )
-    # The lane axis is the one whose length matches the bound: trailing for the
-    # fitted grid and the candidate axis, leading for the ``[rows, n, 1]``
-    # shrink workspace. Ambiguity is impossible there because the trailing
-    # length of the workspace is one.
+    # Candidate grids carry lanes on the trailing axis or the leading axis
+    # of the ``[rows, n, 1]`` shrink workspace.
     for axis in (scale.dim() - 1, 0):
         if scale.shape[axis] == lanes.numel():
             shape = [1] * scale.dim()
             shape[axis] = lanes.numel()
             return lanes.reshape(shape)
+    # A reshaped fitted grid may carry its only lane axis in the middle,
+    # as in the ``[1, channels, 1, 1]`` layout used for 4-D activations.
+    if scale.numel() == lanes.numel() and lanes.numel() in scale.shape:
+        return lanes.reshape(scale.shape)
     raise ValueError(
         f"value_limit with {lanes.numel()} entries cannot bound a grid of "
         f"shape {tuple(scale.shape)}"
@@ -837,6 +839,15 @@ class WeightGrid:
         return self.code_lo is not None and self.code_hi is not None
 
 
+@dataclass(slots=True)
+class _PreparedGrid:
+    scale: torch.Tensor
+    zero: torch.Tensor
+    scale_version: int
+    zero_version: int
+    sanitized: tuple[torch.Tensor, torch.Tensor] | None = None
+
+
 class Quantizer(nn.Module):
     def __init__(self, qcfg: BaseQuantizeConfig, shape=1, name: str=None):
         super(Quantizer, self).__init__()
@@ -856,12 +867,9 @@ class Quantizer(nn.Module):
         # the checkpoint: they mirror the fitted grid, they are not new state.
         self.register_buffer("code_lo", None, persistent=False)
         self.register_buffer("code_hi", None, persistent=False)
-        # Last ``value_limit`` passed to ``find_params``. A state-dict load
-        # re-derives ``code_lo``/``code_hi`` from the loaded grid with it.
+        # Bound from the most recent fit, used to refresh the grid's code range.
         self._value_limit = None
-        # Source buffers, their version counters, and the sanitized grid for
-        # :meth:`_prepared_grid`.
-        self._prepared_grid_cache = None
+        self._prepared_grid_cache: _PreparedGrid | None = None
 
         self.name=name
 
@@ -1041,7 +1049,7 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.reshape(shape)
                 self.code_hi = self.code_hi.reshape(shape)
-            self._track_grid_mutations()
+            self._finish_grid_fit()
             return
 
         # ``aminmax`` returns both extremes from a single reduction pass; the
@@ -1131,7 +1139,7 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.reshape(shape)
                 self.code_hi = self.code_hi.reshape(shape)
-            self._track_grid_mutations()
+            self._finish_grid_fit()
             return
         if len(shape) == 4:
             self.scale = self.scale.reshape((1, -1, 1, 1))
@@ -1151,7 +1159,7 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.unsqueeze(0)
                 self.code_hi = self.code_hi.unsqueeze(0)
-        self._track_grid_mutations()
+        self._finish_grid_fit()
 
     def _mse_shrink_grid(
         self,
@@ -1233,76 +1241,78 @@ class Quantizer(nn.Module):
         )
 
     def _prepared_grid(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the fitted ``(scale, zero)`` with zero scales replaced.
-
-        ``_replace_zero_scale`` is seven tiny ops.  The block loop quantizes one
-        column at a time and refits the grid once per group, so a
-        dispatch-bound device paid those ops once per column for the same two
-        tensors.  :meth:`find_params` clears the cache on entry -- including the
-        paths that shrink the grid in place -- and a device move replaces the
-        buffers; :meth:`_load_from_state_dict` clears it too, since a checkpoint
-        copy writes into the existing buffers.  Direct in-place edits of the
-        fitted buffers bump their version counters, so the cache key includes
-        both counters as well as the buffer identities.  Buffers without a
-        version counter (inference tensors) are rebuilt on every call rather
-        than risking a stale grid.
-        """
+        """Reuse the sanitized grid while both fitted buffers are current."""
 
         scale, zero = self.scale, self.zero
         scale_version = _tensor_version(scale)
         zero_version = _tensor_version(zero)
-        if scale_version is None or zero_version is None:
-            self._prepared_grid_cache = None
-            return _replace_zero_scale(scale, zero)
+        cached = self._prepared_grid_cache
+        if (
+            cached is not None
+            and cached.scale is scale
+            and cached.zero is zero
+            and cached.scale_version == scale_version
+            and cached.zero_version == zero_version
+        ):
+            if cached.sanitized is None:
+                cached.sanitized = _replace_zero_scale(scale, zero)
+            return cached.sanitized
 
-        cached = getattr(self, "_prepared_grid_cache", None)
-        if cached is not None:
-            (
-                cached_scale,
-                cached_zero,
-                cached_scale_version,
-                cached_zero_version,
-                safe_scale,
-                safe_zero,
-            ) = cached
-            if (
-                cached_scale is scale
-                and cached_zero is zero
-                and cached_scale_version == scale_version
-                and cached_zero_version == zero_version
-            ):
-                return safe_scale, safe_zero
-
-        safe_scale, safe_zero = _replace_zero_scale(scale, zero)
+        sanitized = _replace_zero_scale(scale, zero)
+        # Finite code bounds are derived from the same grid. Keeping the old
+        # bounds after an edit can admit values that overflow the replay dtype.
+        if self._value_limit is not None:
+            self._refresh_code_bounds(*sanitized)
         self._prepared_grid_cache = (
+            _PreparedGrid(scale, zero, scale_version, zero_version, sanitized)
+            if scale_version is not None and zero_version is not None
+            else None
+        )
+        return sanitized
+
+    def _finish_grid_fit(self) -> None:
+        """Keep the per-column cache usable for grids fitted in inference mode."""
+
+        if self._maxq_value < 0:
+            return
+        inference_scale = self.scale.is_inference()
+        inference_zero = self.zero.is_inference()
+        if inference_scale or inference_zero:
+            with torch.inference_mode(False):
+                if inference_scale:
+                    self.scale = self.scale.clone()
+                if inference_zero:
+                    self.zero = self.zero.clone()
+        self._remember_fitted_grid()
+
+    def _remember_fitted_grid(self) -> None:
+        # The fitted bounds already match these buffers. Delay sanitization
+        # until the eager path actually needs it.
+        if self._value_limit is not None:
+            scale_version = _tensor_version(self.scale)
+            zero_version = _tensor_version(self.zero)
+            if scale_version is not None and zero_version is not None:
+                self._prepared_grid_cache = _PreparedGrid(
+                    self.scale, self.zero, scale_version, zero_version
+                )
+
+    def _refresh_code_bounds(self, scale: torch.Tensor, zero: torch.Tensor) -> None:
+        self.code_lo, self.code_hi = _finite_code_bounds(
             scale,
             zero,
-            scale_version,
-            zero_version,
-            safe_scale,
-            safe_zero,
+            self._maxq_value,
+            self.requires_groupwise_processing(),
+            self._value_limit,
         )
-        return safe_scale, safe_zero
+        if getattr(self, "_last_grid", None) is not None:
+            self._last_grid = WeightGrid(self.scale, self.zero, self.code_lo, self.code_hi)
 
-    def _track_grid_mutations(self) -> None:
-        """Ensure the fitted buffers expose version counters for the cache.
-
-        Weight fits run inside ``torch.inference_mode()`` (GPTQ's solver), so
-        the fitted tensors normally lack version counters. Copying them once
-        per fit outside inference mode makes later in-place edits observable
-        without rebuilding the sanitized grid for every quantized column.
-        """
-
-        if (
-            _tensor_version(self.scale) is not None
-            and _tensor_version(self.zero) is not None
-        ):
-            return
-        with torch.inference_mode(False):
-            if _tensor_version(self.scale) is None:
-                self.scale = self.scale.clone()
-            if _tensor_version(self.zero) is None:
-                self.zero = self.zero.clone()
+    def __getstate__(self):
+        # A deep copy can reset the copied tensors' versions to those of a
+        # stale cache entry. Prepared grids are transient, including on copy.
+        state = super().__getstate__()
+        state["_prepared_grid_cache"] = None
+        return state
 
     def _load_from_state_dict(
         self,
@@ -1314,10 +1324,7 @@ class Quantizer(nn.Module):
         unexpected_keys,
         error_msgs,
     ):
-        # A checkpoint copy writes into the existing ``scale``/``zero`` buffers,
-        # so their ids do not change and the identity key would keep a stale
-        # grid. ``find_params`` also clears the cache, but a load need not be
-        # followed by a refit.
+        # Loading publishes a new grid, including its derived code range.
         self._prepared_grid_cache = None
         super()._load_from_state_dict(
             state_dict,
@@ -1331,14 +1338,10 @@ class Quantizer(nn.Module):
         # The bounds mirror the loaded grid; re-derive them instead of keeping
         # the destination's bounds from its previous weights.
         self._maxq_value = int(self.maxq)
-        self.code_lo, self.code_hi = _finite_code_bounds(
-            self.scale,
-            self.zero,
-            self._maxq_value,
-            self.requires_groupwise_processing(),
-            self._value_limit,
-        )
-        self._track_grid_mutations()
+        self._refresh_code_bounds(self.scale, self.zero)
+        # Preserve assigned buffers as-is. Inference tensors reuse neither
+        # sanitization nor code bounds because they have no version counter.
+        self._remember_fitted_grid()
 
     # def enabled(self):
     #     return self.maxq > 0

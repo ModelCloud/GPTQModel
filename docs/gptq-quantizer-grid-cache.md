@@ -12,22 +12,30 @@ a 4096x4096 layer took 481 ms, and removing just those ops brings it to
 
 ## What is cached
 
-| Value | Source | Invalidated by |
+| Value | Source | Refreshed when |
 | --- | --- | --- |
-| `safe_scale`, `safe_zero` | `_replace_zero_scale(scale, zero)` | any `find_params()` call, a `load_state_dict()` copy, an in-place edit of `scale`/`zero`, or a device/dtype move (new buffers) |
+| Sanitized scale and zero | `_replace_zero_scale` | First use, refit, state load, or a change in either buffer's identity or version |
+| Finite code bounds | Fitted grid and replay magnitude limit | Refit, state load, or the next `quantize()` after a grid change |
 
-The cache key is the pair of buffer identities plus their PyTorch version
-counters. An in-place edit bumps those counters even though the identities
-stay the same, so the sanitized grid is rebuilt. `find_params()` also clears
-the cache on entry, which covers the shrink path that rewrites `scale`/`zero`
-in place. A device move replaces the buffers, so the identities change again.
+An in-place edit bumps the source buffer's version counter. Refreshing the
+bounds along with the sanitized grid keeps a valid code on the old grid from
+overflowing the replay dtype on the new one. Deep copies start with an empty
+prepared cache so copied version counters cannot validate an older grid.
 
-Weight fits run inside `torch.inference_mode()` (the GPTQ solver's decorator),
-and inference tensors do not track version counters. `find_params()` copies
-those buffers once per fit outside inference mode, so later in-place edits are
-observable while the per-column cache remains effective. Buffers that still
-lack a version counter are rebuilt on every call rather than reusing a
-possibly stale grid.
+`find_params()` copies inference tensors once outside inference mode to keep
+the per-column cache usable. `load_state_dict(assign=True)` preserves the
+supplied tensors. If either tensor lacks a version counter, each call
+prepares the grid and refreshes any finite code bounds.
+
+```mermaid
+flowchart TD
+    A["Quantizer.quantize()"] --> B["_prepared_grid() checks both buffers"]
+    B --> C{"Same identities and versions?"}
+    C -->|Yes| D["Reuse bounds and lazily sanitize the grid"]
+    C -->|No or versionless| E["Sanitize and refresh finite code bounds"]
+    D --> F["quantize_prepared()"]
+    E --> F
+```
 
 ## Equivalence
 
@@ -64,7 +72,7 @@ without it, for 2-, 3-, 4- and 8-bit group-32 solves
 (`test_gptq_layer_is_bit_identical_without_the_cache`).
 
 On Apple silicon the GPTQ column loop itself is now replaced by a
-single-dispatch Metal kernel, which bypasses `Quantizer.quantize()`; the cache
-still serves the eager loop that CUDA configurations without the fused kernel,
-the CPU, and the QQQ, G²PTQ, FOEM and GPTAQ loops run. See
+single-dispatch Metal kernel that bypasses `Quantizer.quantize()`. The cache
+serves the eager GPTQ loop on CPU and in CUDA configurations that use eager
+updates, along with the G²PTQ, FOEM and GPTAQ loops. See
 [GPTQ Metal block update](gptq-metal-block-update.md).
