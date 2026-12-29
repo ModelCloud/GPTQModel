@@ -108,6 +108,7 @@
     "led": "LEDQModel",
     "table-transformer": "TableTransformerQModel",
     "conditional_detr": "ConditionalDetrQModel",
+    "dab-detr": "DabDetrQModel",
     "detr": "DetrQModel",
     "rt_detr": "RTDetrQModel",
     "rt_detr_v2": "RTDetrV2QModel",
@@ -1238,6 +1239,19 @@
         ["self_attn.v"],
         ["self_attn.out"],
         ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "DabDetrQModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.act_fn:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

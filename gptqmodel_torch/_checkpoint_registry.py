@@ -443,6 +443,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.conditional_detr.configuration.ConditionalDetrConfig": [
         "conditional_detr"
     ],
+    "gptqmodel.models.ports.dab_detr.configuration.DabDetrConfig": [
+        "dab-detr"
+    ],
     "gptqmodel.models.ports.detr.configuration.DetrConfig": [
         "detr"
     ],

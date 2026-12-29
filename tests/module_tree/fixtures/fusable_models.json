@@ -3673,6 +3673,10 @@
       "definition": "ConditionalDetrQModel",
       "reason": "Conditional DETR adds spatial positions to encoder query and key inputs and has no fusion qualification."
     },
+    "dab-detr": {
+      "definition": "DabDetrQModel",
+      "reason": "DAB-DETR adds scaled spatial positions to encoder query and key inputs and has no fusion qualification."
+    },
     "detr": {
       "definition": "DetrQModel",
       "reason": "DETR adds spatial positions to encoder query and key inputs and has no fusion qualification."

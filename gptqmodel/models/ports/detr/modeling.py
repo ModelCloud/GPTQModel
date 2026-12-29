@@ -20,7 +20,7 @@ from .configuration import DetrConfig, TableTransformerConfig
 
 
 class DetrBackbone(nn.Module):
-    def __init__(self, backbone):
+    def __init__(self, backbone, *, track_shortcuts=True):
         super().__init__()
         from torchvision.models.resnet import BasicBlock, Bottleneck
 
@@ -38,7 +38,8 @@ class DetrBackbone(nn.Module):
                 shortcut = nn.Sequential(
                     nn.Conv2d(width, output, 1, stride=stride, bias=False), FrozenBatchNorm(output)
                 )
-                shortcut[1].register_buffer("num_batches_tracked", torch.tensor(0))
+                if track_shortcuts:
+                    shortcut[1].register_buffer("num_batches_tracked", torch.tensor(0))
             blocks = [block(width, inner, stride, shortcut, norm_layer=FrozenBatchNorm)]
             width = output
             blocks.extend(block(width, inner, norm_layer=FrozenBatchNorm) for _ in range(count - 1))
@@ -56,13 +57,18 @@ class DetrAttn(DFineSelfAttn):
             return x.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
+        q = split(self.q(query))
+        scaling = self.head_dim**-0.5
+        if self.config.scale_queries:
+            q = q * scaling
+            scaling = 1.0
         output, _ = attend(
             self,
-            split(self.q(query)),
+            q,
             split(self.k(key)),
             split(self.v(value)),
             attention_mask=mask,
-            scaling=self.head_dim**-0.5,
+            scaling=scaling,
             dropout=self.attention_dropout if self.training else 0.0,
         )
         return self.out(output.flatten(-2))
@@ -123,8 +129,8 @@ class DetrStack(nn.Module):
         return self.layernorm(state)
 
 
-def spatial_positions(mask, width):
-    freq = 10000 ** (torch.arange(width // 4, device=mask.device, dtype=torch.float32) / (width // 4))
+def spatial_positions(mask, width, temperature=10000):
+    freq = temperature ** (torch.arange(width // 4, device=mask.device, dtype=torch.float32) / (width // 4))
     axes = []
     for axis in (1, 2):
         distance = mask.cumsum(axis, dtype=torch.float32)
@@ -132,6 +138,22 @@ def spatial_positions(mask, width):
         angles = phase.unsqueeze(-1) / freq
         axes.append(torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(-2))
     return torch.cat(axes, -1).flatten(1, 2)
+
+
+def spatial_inputs(features, pixel_mask, temperature=10000):
+    batch, width, h, w = features.shape
+    valid = (
+        torch.ones((batch, h, w), device=features.device, dtype=torch.bool)
+        if pixel_mask is None
+        else F.interpolate(pixel_mask[:, None].float(), (h, w))[:, 0].bool()
+    )
+    positions = spatial_positions(valid, width, temperature).to(features.dtype)
+    mask = (
+        torch.zeros_like(valid, dtype=features.dtype)
+        .masked_fill(~valid, torch.finfo(features.dtype).min)
+        .flatten(1)[:, None, None, :]
+    )
+    return positions, mask
 
 
 class DetrModel(nn.Module):
@@ -149,18 +171,8 @@ class DetrModel(nn.Module):
 
     def forward(self, pixels, pixel_mask):
         features = self.input_projection(self.backbone(pixels))
-        batch, width, h, w = features.shape
-        valid = (
-            torch.ones((batch, h, w), device=pixels.device, dtype=torch.bool)
-            if pixel_mask is None
-            else F.interpolate(pixel_mask[:, None].float(), (h, w))[:, 0].bool()
-        )
-        positions = spatial_positions(valid, width).to(features.dtype)
-        mask = (
-            torch.zeros_like(valid, dtype=features.dtype)
-            .masked_fill(~valid, torch.finfo(features.dtype).min)
-            .flatten(1)[:, None, None, :]
-        )
+        batch = features.shape[0]
+        positions, mask = spatial_inputs(features, pixel_mask)
         memory = self.encoder(features.flatten(2).transpose(1, 2), position_embeddings=positions, attention_mask=mask)
         queries = self.query_position_embeddings.weight.expand(batch, -1, -1)
         result = self.decoder(

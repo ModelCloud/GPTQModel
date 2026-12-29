@@ -11,12 +11,15 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
 from gptqmodel.models.definitions.conditional_detr import ConditionalDetrQModel
+from gptqmodel.models.definitions.dab_detr import DabDetrQModel
 from gptqmodel.models.definitions.detr import DetrQModel, TableTransformerQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.conditional_detr.checkpoint import checkpoint_key as conditional_key
 from gptqmodel.models.ports.conditional_detr.configuration import ConditionalDetrConfig
 from gptqmodel.models.ports.conditional_detr.modeling import ConditionalDetrForObjectDetection
 from gptqmodel.models.ports.conditional_detr.processing import ConditionalDetrProcessor
+from gptqmodel.models.ports.dab_detr.checkpoint import checkpoint_key as dab_key
+from gptqmodel.models.ports.dab_detr.modeling import DabDetrForObjectDetection
 from gptqmodel.models.ports.detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.detr.configuration import DetrConfig
 from gptqmodel.models.ports.detr.modeling import DetrForObjectDetection, TableTransformerForObjectDetection
@@ -38,6 +41,13 @@ _TARGETS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.u
             DetrQModel,
             534,
             "0258aede4486f1499768d4e2f6c03c42cc3c861d4de3f881374a7177b33687f8",
+        ),
+        (
+            _RELEASE.with_name("dab_detr"),
+            DabDetrForObjectDetection,
+            DabDetrQModel,
+            608,
+            "03b075aeac75c5895d697b86080d51add799f2a6a86ec8127c3eb9f4511d4a0c",
         ),
         (
             _TABLE,
@@ -88,7 +98,7 @@ def _model(detector=DetrForObjectDetection):
             hidden_size=32,
             intermediate_size=64,
             num_hidden_layers=1,
-            decoder_layers=2 if detector is ConditionalDetrForObjectDetection else 1,
+            decoder_layers=2 if detector in (ConditionalDetrForObjectDetection, DabDetrForObjectDetection) else 1,
             decoder_ffn_dim=64,
         )
     ).eval()
@@ -118,6 +128,7 @@ def test_padding_mask_excludes_spatial_tokens_from_queries():
     [
         (_RELEASE, DetrForObjectDetection),
         (_TABLE, TableTransformerForObjectDetection),
+        (_RELEASE.with_name("dab_detr"), DabDetrForObjectDetection),
         (_RELEASE.with_name("conditional_detr"), ConditionalDetrForObjectDetection),
     ],
 )
@@ -136,6 +147,13 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
     if detector is ConditionalDetrForObjectDetection:
         for key in ("model.decoder.layers.0.ca_qpos_proj.weight", "model.decoder.layers.1.ca_qpos_sine_proj.bias"):
             state[key] = state.pop(conditional_key(key))
+    if detector is DabDetrForObjectDetection:
+        for key in (
+            "model.decoder.layers.1.cross_attn.cross_attn_query_pos_sine_proj.weight",
+            "model.encoder.layers.0.activation_fn.weight",
+            "class_embed.bias",
+        ):
+            state[key] = state.pop(dab_key(key))
     dense.save(root, state_dict=state)
     options = {
         "attn": SDPAttn(),
@@ -226,6 +244,31 @@ def test_conditional_reference_points_and_sigmoid_postprocessing():
     assert output.logits.shape == (1, 5, 3)
     output.logits = torch.linspace(-3, 2, 150).view(1, 5, 30)
     processor = ConditionalDetrProcessor.load(_RELEASE.with_name("conditional_detr"))
-    result, = processor.post_process_object_detection(output, threshold=0)
+    (result,) = processor.post_process_object_detection(output, threshold=0)
     torch.testing.assert_close(result["scores"], output.logits.flatten().flip(0)[:100].sigmoid())
     assert result["labels"][:2].tolist() == [29, 28]
+
+
+@torch.inference_mode()
+def test_dab_zero_refinements_preserve_learned_box_anchors():
+    model = _model(DabDetrForObjectDetection)
+    decoder = model.model.decoder
+    decoder.bbox_embed.layers[-1].weight.zero_()
+    decoder.bbox_embed.layers[-1].bias.zero_()
+    result = model(torch.randn(1, 3, 64, 96))
+    torch.testing.assert_close(result.pred_boxes[0], model.model.query_refpoint_embeddings.weight.sigmoid())
+    assert result.logits.shape == (1, 5, 3)
+    assert decoder.layers[1].cross_attn.query_position is None
+
+
+@torch.inference_mode()
+def test_dab_query_scaling_precedes_dot_product():
+    config = DabDetrForObjectDetection.config_class(hidden_size=32, encoder_attention_heads=4, attn_implementation="eager")
+    from gptqmodel.models.ports.detr.modeling import DetrAttn
+
+    module = DetrAttn(config, 32, 4, 0.0).eval()
+    state = torch.randn(2, 13, 32)
+    q, k, v = (projection(state).view(2, 13, 4, 8).transpose(1, 2) for projection in (module.q, module.k, module.v))
+    scores = (q * (8 ** -0.5)) @ k.transpose(-1, -2)
+    expected = module.out((scores.softmax(-1) @ v).transpose(1, 2).flatten(-2))
+    torch.testing.assert_close(module(state, state, state), expected, atol=0, rtol=0)

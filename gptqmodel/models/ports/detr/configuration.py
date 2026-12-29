@@ -4,6 +4,7 @@ from ..configuration import ModelingConfig
 
 
 class DetrConfig(ModelingConfig):
+    scale_queries = False
     model_type = "detr"
     supported_backbone = "resnet50"
     attribute_map = {
