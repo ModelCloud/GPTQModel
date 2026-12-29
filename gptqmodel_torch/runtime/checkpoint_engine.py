@@ -882,9 +882,10 @@ def convert_and_load_state_dict_in_model(
             del entries
         else:
             storage_dtypes = load_config.resolve_storage_dtypes(model, state_dict)
+    missing = object()
     for original_key, renamed_key, source_pattern, tensor in load_entries:
-        if renamed_key in meta_model_state_dict:
-            empty_param = meta_model_state_dict.get(renamed_key)
+        empty_param = meta_model_state_dict.get(renamed_key, missing)
+        if empty_param is not missing:
             # Each destination collects all of its inputs in one load-local mapping.
             mapping = param_name_to_load.get(renamed_key)
             if mapping is None:
@@ -921,19 +922,17 @@ def convert_and_load_state_dict_in_model(
             if hf_quantizer and hf_quantizer.pre_quantized:
                 _dtype = hf_quantizer.get_new_dtype(mapping, tensor, _dtype)
 
-            tensor_idx = (
-                len(mapping.collected_tensors.get(source_pattern, []))
-                if is_weight_converter(mapping)
-                else None
-            )
-
-            param_device = _get_device(device_map, renamed_key, valid_torch_device=True)
+            tensor_idx = None
             sharding_op = None
             if _is_dtensor(empty_param):
                 sharding_op = DtensorShardOperation(empty_param)
+                if is_weight_converter(mapping):
+                    tensor_idx = len(mapping.collected_tensors.get(source_pattern, ()))
 
-            if sharding_op is None and is_weight_converter(mapping) and getattr(mapping, "force_cpu", False):
+            if sharding_op is None and getattr(mapping, "force_cpu", False) and is_weight_converter(mapping):
                 param_device = "cpu"
+            else:
+                param_device = _get_device(device_map, renamed_key, valid_torch_device=True)
 
             future_or_tensor = spawn_materialize(
                 thread_pool,
