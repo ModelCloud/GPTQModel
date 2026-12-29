@@ -782,6 +782,7 @@ CONFIG_FAMILIES = {
         "pp_formulanet"
     ],
     "gptqmodel.models.ports.ast.configuration.ASTConfig": ["audio-spectrogram-transformer"],
+    "gptqmodel.models.ports.swinv2.configuration.Swinv2Config": ["swinv2"],
     "gptqmodel.models.ports.swin.configuration.SwinConfig": ["swin"],
     "gptqmodel.models.ports.deit.configuration.DeiTConfig": ["deit"],
     "gptqmodel.models.ports.vit.configuration.ViTConfig": ["vit"],

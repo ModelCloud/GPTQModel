@@ -113,6 +113,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "grounding-dino": {"default": _released("grounding_dino/config.json")},
     "kyutai_speech_to_text": {"default": _released("kyutai_speech_to_text/config.json")},
     "audio-spectrogram-transformer": {"default": _released("ast/config.json")},
+    "swinv2": {"default": _released("swinv2/config.json")},
     "swin": {"default": _released("swin/config.json")},
     "deit": {"default": _released("deit/config.json")},
     "vit": {"default": _released("vit/config.json")},

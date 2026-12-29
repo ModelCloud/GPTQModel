@@ -8,6 +8,7 @@
     "fast_vlm": "FastVlmQModel",
     "pp_formulanet": "PPFormulaNetQModel",
     "audio-spectrogram-transformer": "ASTQModel",
+    "swinv2": "Swinv2QModel",
     "swin": "SwinQModel",
     "deit": "DeiTQModel",
     "vit": "ViTQModel",
@@ -1330,6 +1331,18 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Swinv2QModel/gptq": {
+      "layers": ["encoder.stages.3.layers"],
+      "blocks": [
+        ["post_self_attn_layernorm:!"],
+        ["self_attn:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.position_bias.up:!", "self_attn.position_bias.down:!"],
+        ["self_attn.out"],
+        ["post_feedforward_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

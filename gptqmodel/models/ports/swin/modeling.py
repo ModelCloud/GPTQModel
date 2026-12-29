@@ -16,6 +16,7 @@ class SwinEncoder(DonutVisionEncoder):
 
 class SwinForImageClassification(TypedModelBase):
     config_class = SwinConfig
+    encoder_class = SwinEncoder
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
@@ -23,7 +24,7 @@ class SwinForImageClassification(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.encoder = SwinEncoder(config)
+        self.encoder = self.encoder_class(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()

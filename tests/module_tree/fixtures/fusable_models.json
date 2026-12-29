@@ -132,6 +132,10 @@
       "definition": "ASTQModel",
       "reason": "AST uses bidirectional audio attention. Projection fusion remains unqualified."
     },
+    "swinv2": {
+      "definition": "Swinv2QModel",
+      "reason": "Shifted-window classification attention has no qualified fusion profile."
+    },
     "swin": {
       "definition": "SwinQModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."

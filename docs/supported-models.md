@@ -194,6 +194,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT Base](#vit-image-classification) | `vit` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [Swin Tiny](#swin-tiny) | `swin` |
+| [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
@@ -1017,6 +1018,20 @@ For calibration, pass processor batches containing `pixel_values`. GPTQ and plai
 AWQ pack the four attention and two MLP projections per layer. Embeddings, layer
 scales and normalization weights stay dense. Support covers the GELU feature
 encoder. Classification heads and SwiGLU variants are outside this scope.
+
+### SwinV2 Tiny
+
+[Microsoft SwinV2 Tiny](https://huggingface.co/microsoft/swinv2-tiny-patch4-window8-256/tree/40213dad8563a5a916d434a1291443c0fa6358f0)
+classifies 256 × 256 images using 8 × 8 windows. Use
+`GPTQModel.load("microsoft/swinv2-tiny-patch4-window8-256", convert_bin=True)`
+on first load so DataShoal converts the published PyTorch ZIP file to safetensors.
+Use `model(**model.processor(image)).logits.argmax(-1)` to predict a class.
+
+Pass processor output dictionaries for calibration. CPU GPTQ and plain AWQ
+pack the 12 attention and feed-forward projections in the final stage at
+4 bits with group size 64. The continuous position bias networks, learned
+attention scales, earlier stages, patch merging, norms and classifier stay dense.
+This port supports the native training window size and eager attention.
 
 ### Swin Tiny
 
