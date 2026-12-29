@@ -798,6 +798,16 @@
       }
     }
   },
+  "swiftformer": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/swiftformer/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
   "convnextv2": {
     "default": {
       "spec": {"fixture": "fixtures/ports/convnextv2/config.json"},

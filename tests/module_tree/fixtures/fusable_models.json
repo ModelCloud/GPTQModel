@@ -160,6 +160,10 @@
       "definition": "LightGlueQModel",
       "reason": "Cross-image attention exchanges key and value inputs between views."
     },
+    "swiftformer": {
+      "definition": "SwiftFormerQModel",
+      "reason": "The additive mixer has no value projection and no qualified fusion."
+    },
     "convnextv2": {
       "definition": "ConvNextV2QModel",
       "reason": "ConvNeXt V2 has no attention projections."

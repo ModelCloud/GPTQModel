@@ -14,6 +14,7 @@
     "upernet": "UperNetQModel",
     "superglue": "SuperGlueQModel",
     "lightglue": "LightGlueQModel",
+    "swiftformer": "SwiftFormerQModel",
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
     "vitmatte": "VitMatteQModel",
@@ -1509,6 +1510,14 @@
         ["layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "SwiftFormerQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.proj"],
+        ["self_attn.out"]
       ]
     },
     "ConvNextV2QModel/gptq": {

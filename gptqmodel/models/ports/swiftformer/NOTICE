@@ -1,0 +1,4 @@
+SwiftFormer native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+Independent implementation based on SwiftFormer (arXiv:2303.15446)
+and MBZUAI/swiftformer-l3 checkpoint metadata. Transformers 5.26
+served as an external numerical oracle.

@@ -1,0 +1,37 @@
+{
+  "architectures": [
+    "SwiftFormerForImageClassification"
+  ],
+  "batch_norm_eps": 1e-05,
+  "depths": [
+    4,
+    4,
+    12,
+    6
+  ],
+  "down_pad": 1,
+  "down_patch_size": 3,
+  "down_stride": 2,
+  "downsamples": [
+    true,
+    true,
+    true,
+    true
+  ],
+  "drop_path_rate": 0.0,
+  "embed_dims": [
+    64,
+    128,
+    320,
+    512
+  ],
+  "hidden_act": "gelu",
+  "layer_scale_init_value": 1e-05,
+  "mlp_ratio": 4,
+  "model_type": "swiftformer",
+  "num_channels": 3,
+  "torch_dtype": "float32",
+  "transformers_version": "4.30.0.dev0",
+  "use_layer_scale": true,
+  "num_labels": 1000
+}

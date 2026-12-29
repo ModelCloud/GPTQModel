@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..local import LocalModelLoader
+from ..ports.swiftformer.checkpoint import checkpoint_key
+from .vit import ViTQModel
+
+
+class SwiftFormerQModel(ViTQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.swiftformer.configuration.SwiftFormerConfig",
+        model_class="gptqmodel.models.ports.swiftformer.modeling.SwiftFormerForImageClassification",
+        processor_class="gptqmodel.models.ports.vit.processing.ViTProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    calibration_device_modules = ("embedder",)
+    lm_head = "head"
+    module_tree = [
+        "encoder",
+        "layers",
+        "#",
+        {
+            "self_attn": ("q:0", "k:0", "proj:1", "out:2"),
+        },
+    ]

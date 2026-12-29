@@ -199,6 +199,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [FocalNet Tiny](#focalnet-tiny) | `focalnet` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
 | [Hiera Tiny](#hiera-tiny) | `hiera` |
+| [SwiftFormer L3](#swiftformer-l3) | `swiftformer` |
 | [ConvNeXt V2 Tiny](#convnext-v2-tiny) | `convnextv2` |
 | [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
@@ -1321,6 +1322,23 @@ Use processed image batches for calibration. GPTQ and plain AWQ pack
 both linear MLP projections in each of the 18 blocks. A group size of
 32 divides every stage width. Convolutions, normalization, residual
 scales and the classifier stay dense.
+
+### SwiftFormer L3
+
+[SwiftFormer L3](https://huggingface.co/MBZUAI/swiftformer-l3/tree/3f51f84092c610d62a17d5948d66530669c7bfca)
+uses a legacy PyTorch ZIP checkpoint. Load with
+`model = GPTQModel.load("MBZUAI/swiftformer-l3", device="cpu", convert_bin=True)`
+to convert it once through DataShoal. For a PIL image run
+`logits = model.model(**model.processor(image)).logits`. The classifier
+averages both heads after spatial pooling.
+
+On the two release smoke-test images, FP16 compute kept logits closer to FP32
+than BF16. Set `dtypes=DtypeConfig(compute=torch.float16)` on load to use FP16.
+For 4-bit GPTQ or plain AWQ use group size 32 and image batches from
+`model.processor`. Each of the four stages packs query, key, interaction
+and output projections. Convolutions, batch norms, learned layer scales,
+the global weighting vector and classification heads stay dense.
+No AWQ scales are folded across the normalized query and key paths.
 
 ### ConvNeXt V2 Tiny
 
