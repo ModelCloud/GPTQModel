@@ -601,6 +601,14 @@ class AQLM:
         *,
         beam_size: int,
     ) -> torch.Tensor:
+        # Search ranks candidates independently per output row. Rescale both
+        # operands by the same power of two so squared errors neither overflow
+        # nor vanish for extreme FP32/BF16 rows. Keep stored scales unchanged.
+        magnitude = torch.maximum(weight32.abs().amax(dim=1), scales.abs())
+        exponent = torch.frexp(magnitude).exponent
+        factor = torch.ldexp(torch.ones_like(scales), (-exponent).clamp(-126, 126))
+        weight32 = weight32 * factor[:, None]
+        scales = scales * factor
         if beam_size <= 1:
             return self._greedy_search(
                 weight32,
@@ -895,6 +903,12 @@ class AQLM:
             else:
                 self.fallback_used = False
                 hessian64 = candidate
+                # Keep the original Gram for reporting. An extreme calibration
+                # scale can erase the entire metric or overflow FP32 scores.
+                # Leave ordinary gradients (including Adam epsilon) unchanged.
+                peak = float(candidate.diagonal().amax())
+                if peak < 2.0**-60 or peak > 2.0**60:
+                    candidate = candidate / peak
                 hessian32 = candidate.to(dtype=_WORK_DTYPE)
                 if not bool(torch.isfinite(hessian32).all()):
                     self.fallback_used = True

@@ -333,3 +333,36 @@ def test_solver_ignores_ambient_autocast(device):
         actual, _ = _task(weight.cpu(), config).quantize_weight(weight, hessian)
     for name in ("codes", "codebooks", "scales"):
         torch.testing.assert_close(getattr(actual, name), getattr(expected, name), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("beam_size", [1, 2])
+def test_search_preserves_exact_centers_across_row_magnitudes(device, beam_size):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    # Each row has a distinct, exactly representable normalized center.
+    weight = torch.eye(8, device=device)[:3] * torch.tensor([2.0**70, 2.0**-80, 1.0], device=device)[:, None]
+    task = _task(weight.cpu(), _config(epochs=1, beam_size=beam_size))
+    result, loss = task.quantize_weight(weight, torch.eye(8, device=device))
+    torch.testing.assert_close(result.quantized_weight, weight, rtol=0, atol=0)
+    assert loss == 0
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("beam_size", [1, 2])
+@pytest.mark.parametrize("exponent", [-80, 80])
+def test_search_preserves_calibration_signal(device, beam_size, exponent):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    weight = torch.eye(8, device=device)
+    layer = nn.Linear(8, 8, bias=False, device=device)
+    with torch.no_grad():
+        layer.weight.copy_(weight)
+    task = AQLM(layer, _config(epochs=1, beam_size=beam_size))
+    task.fallback = None
+    inputs = weight * 2.0**exponent
+    task.add_batch(inputs)
+    result, _, loss = task.quantize()
+    assert not result.stats["fallback"]
+    torch.testing.assert_close(result.quantized_weight, weight, rtol=0, atol=0)
+    assert loss == 0
