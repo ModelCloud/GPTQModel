@@ -99,9 +99,16 @@ def _reference_stage1(
 
         for step in range(beta_steps):
             beta = 1.0 - step / 100.0
+            one_sided = torch.zeros(rows, dtype=torch.bool)
             if literal:
                 low = w.min(dim=1).values
                 high = w.max(dim=1).values
+                literal_span = high - low
+                one_sided = (literal_span > 0) & (
+                    (low >= 0) | (high <= 0)
+                )
+                low = torch.where(one_sided, torch.minimum(low, torch.zeros_like(low)), low)
+                high = torch.where(one_sided, torch.maximum(high, torch.zeros_like(high)), high)
                 span = high - low
             else:
                 low = torch.minimum(w.min(dim=1).values, torch.zeros(rows, dtype=torch.float64))
@@ -128,7 +135,11 @@ def _reference_stage1(
             if sym:
                 zero = torch.full((rows,), (maxq + 1) // 2, dtype=torch.float64)
             elif literal:
-                zero = torch.zeros((rows,), dtype=torch.float64)
+                zero = torch.where(
+                    one_sided,
+                    torch.clamp(torch.round(-low / scale), 0, maxq),
+                    torch.zeros((rows,), dtype=torch.float64),
+                )
 
             else:
                 zero = torch.clamp(torch.round(-low / scale), 0, maxq)
@@ -490,6 +501,63 @@ def test_stage1_constant_and_all_zero_groups():
         beta_steps=3,
     )
     assert result.zeros.item() == 2.0
+
+
+@pytest.mark.parametrize(
+    "weight",
+    [
+        torch.tensor([[10.0, 20.0]]),
+        torch.tensor([[-20.0, -10.0]]),
+        torch.tensor([[-20.0, 0.0]]),
+        torch.tensor([[0.0, 20.0]]),
+        torch.tensor([[10.0, 12.0, 20.0]]),
+    ],
+)
+def test_stage1_literal_one_sided_groups_fall_back_to_affine_grid(weight):
+    # The literal grid excludes negative weights and can truncate strictly
+    # positive ranges. One-sided groups use the standard affine grid.
+    columns = weight.shape[1]
+    hessian = torch.eye(columns)
+    literal = fit_stage1_grid(
+        weight,
+        hessian,
+        [(0, columns)],
+        bits=2,
+        sym=False,
+        literal=True,
+        beta_steps=100,
+    )
+    affine = fit_stage1_grid(
+        weight,
+        hessian,
+        [(0, columns)],
+        bits=2,
+        sym=False,
+        literal=False,
+        beta_steps=100,
+    )
+    assert torch.equal(literal.scales, affine.scales)
+    assert torch.equal(literal.zeros, affine.zeros)
+
+    scale = literal.scales.item()
+    zero = literal.zeros.item()
+    codes = torch.clamp(torch.round(weight / scale) + zero, 0, 3)
+    reconstructed = scale * (codes - zero)
+    assert torch.allclose(reconstructed, weight, atol=scale, rtol=0)
+
+
+def test_stage1_literal_mixed_sign_group_keeps_literal_grid():
+    weight = torch.tensor([[-3.0, 4.0]])
+    result = fit_stage1_grid(
+        weight,
+        torch.eye(2),
+        [(0, 2)],
+        bits=2,
+        sym=False,
+        literal=True,
+        beta_steps=5,
+    )
+    assert result.zeros.item() == 0.0
 
 
 def test_stage1_tie_selects_earliest_candidate():

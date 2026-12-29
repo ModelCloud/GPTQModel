@@ -11772,6 +11772,7 @@ class TSGOConfig(GPTQConfig):
     # Left-to-right scale refinement sweeps after the frozen-grid GPTQ pass.
     sweeps: int = field(default=1)
     # Literal paper domain [0, 2^b - 1] with zero point 0, no affine offset.
+    # Non-constant one-sided groups fall back to the zero-anchored affine grid.
     literal: bool = field(default=False)
     # Use the measured (X - F) X^T drift term in the scale objective.
     use_drift: bool = field(default=True)
