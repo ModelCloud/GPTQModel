@@ -25,7 +25,7 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from ..runtime.loss import aligned_cross_entropy
-from ..xglm import XGLMDecoderLayer
+from ..xglm import XGLMAttention, XGLMDecoderLayer
 from .configuration import (
     BigBirdPegasusConfig,
     BlenderbotConfig,
@@ -47,10 +47,11 @@ _OFFSET_TWO = {"mbart", "mvp", "plbart", "trocr"}
 
 class _SinusoidalTable(nn.Embedding):
     def reset_parameters(self):
-        positions = torch.arange(self.num_embeddings, device=self.weight.device, dtype=torch.float32)
-        dims = torch.arange(0, self.embedding_dim, 2, device=self.weight.device, dtype=torch.float32)
+        positions = torch.arange(self.num_embeddings, dtype=torch.float64)
+        dims = torch.arange(0, self.embedding_dim, 2, dtype=torch.float64)
         phase = positions[:, None] * (10000 ** (-dims / self.embedding_dim))
-        table = torch.cat([phase.sin(), phase[:, :self.embedding_dim // 2].cos()], -1)
+        table = torch.cat([phase.sin(), phase[:, :self.embedding_dim // 2].cos()], -1).to(torch.float32)
+        table = table.to(device=self.weight.device, dtype=self.weight.dtype)
         init.copy_(self.weight, table)
         self.weight.requires_grad_(False)
 
@@ -87,7 +88,9 @@ class _Decoder(BartModelBase):
         for idx in range(config.layers_hidden):
             if kind in _PRE_NORM:
                 layer = XGLMDecoderLayer(config, idx, ffn_dim=config.decoder_ffn_dim, cross_attention=True,
-                                         bias=config.use_bias)
+                                         bias=config.use_bias, attention_cls=BartAttention)
+            elif kind in {"mvp", "trocr"}:
+                layer = BartDecoderLayer(config, idx, attention_cls=XGLMAttention)
             else:
                 layer = BartDecoderLayer(config, idx)
             cross_width = config.cross_attention_hidden_size

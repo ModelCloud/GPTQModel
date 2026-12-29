@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..local import LocalModelLoader
+from ..ports.dinov3_vit.checkpoint import checkpoint_key
+from .dinov2 import Dinov2QModel
+
+
+class DINOv3ViTQModel(Dinov2QModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.dinov3_vit.configuration.DINOv3ViTConfig",
+        model_class="gptqmodel.models.ports.dinov3_vit.modeling.DINOv3ViTModel",
+        processor_class="gptqmodel.models.ports.dinov3_vit.processing.DINOv3ViTProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)

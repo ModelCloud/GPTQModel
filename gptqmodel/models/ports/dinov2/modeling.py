@@ -1,16 +1,19 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import torch
 from torch import nn
 
 from ..depth_anything.modeling import DinoV2Attention, DinoV2Embeddings, DinoV2Encoder, DinoV2ModelBase
 from ..runtime import BaseModelOutputWithPooling, can_return_tuple, capture_outputs
+from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
-from .configuration import Dinov2Config
+from .configuration import Dinov2Config, Dinov2WithRegistersConfig
 
 
 class Dinov2Model(DinoV2ModelBase):
     config_class = Dinov2Config
+    embedding_class = DinoV2Embeddings
     main_input_name = "pixel_values"
     base_model_prefix = "dinov2"
     input_modalities = ("image",)
@@ -22,7 +25,7 @@ class Dinov2Model(DinoV2ModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embedder = DinoV2Embeddings(config)
+        self.embedder = self.embedding_class(config)
         self.encoder = DinoV2Encoder(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
@@ -40,3 +43,26 @@ class Dinov2Model(DinoV2ModelBase):
         features, states = self.encoder(tokens, trace=trace)
         hidden = self.final_layernorm(features[-1])
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=hidden[:, 0], hidden_states=states)
+
+
+class Dinov2RegisterEmbeddings(DinoV2Embeddings):
+    def __init__(self, config):
+        super().__init__(config)
+        self.antialias = config.interpolate_antialias
+        self.register_embedding = nn.Parameter(torch.empty(1, config.num_register_tokens, config.hidden_size))
+
+    def forward(self, pixel_values, bool_masked_pos=None):
+        tokens = super().forward(pixel_values, bool_masked_pos)
+        registers = self.register_embedding.expand(tokens.shape[0], -1, -1)
+        return torch.cat((tokens[:, :1], registers, tokens[:, 1:]), dim=1)
+
+
+class Dinov2WithRegistersModel(Dinov2Model):
+    config_class = Dinov2WithRegistersConfig
+    base_model_prefix = "dinov2_with_registers"
+    embedding_class = Dinov2RegisterEmbeddings
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, Dinov2RegisterEmbeddings):
+            init.zeros_(module.register_embedding)

@@ -51,6 +51,11 @@ class TesseraQResult:
     ``dequantized`` is a transient calibration value and may be discarded
     after the caller consumes it; inference uses ``codes``, ``scales``,
     ``zeros`` and ``g_idx`` directly.
+
+    The block processor populates ``loss_before`` and ``loss_after`` with the
+    mean per-token squared output error over the full calibration capture.
+    It evaluates initial soft weights and finalized hard weights against
+    the same clean targets and excludes masked padding.
     """
 
     codes: torch.Tensor
@@ -259,10 +264,12 @@ def build_grid(
 ) -> TesseraQGrid:
     """Fit an asymmetric affine grid over contiguous input-column groups.
 
-    The group range is the real min/max of its elements; tail padding never
-    participates. Zero-span groups receive an exact reconstruction grid
-    instead of saturating at the range floor. The returned scale and zero
-    points are FP32 metadata, with integral zero points.
+    The group range is the real min/max of its elements extended to include
+    zero, because integral zero points in ``[0, maxq]`` require the
+    representable grid to contain zero. Tail padding never participates.
+    Zero-span groups receive an exact reconstruction grid instead of
+    saturating at the range floor. The returned scale and zero points are
+    FP32 metadata, with integral zero points.
     """
     _validate_weight(weight)
     if isinstance(bits, bool) or not isinstance(bits, int) or not 2 <= bits <= 8:

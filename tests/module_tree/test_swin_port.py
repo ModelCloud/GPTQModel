@@ -10,10 +10,13 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.swin import SwinQModel
+from gptqmodel.models.definitions.swinv2 import Swinv2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.swin.configuration import SwinConfig
 from gptqmodel.models.ports.swin.modeling import SwinForImageClassification
 from gptqmodel.models.ports.swin.processing import SwinImageProcessor
+from gptqmodel.models.ports.swinv2.configuration import Swinv2Config
+from gptqmodel.models.ports.swinv2.modeling import Swinv2ForImageClassification
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
@@ -39,24 +42,47 @@ def test_swin_released_layout_and_plan():
         assert SwinQModel.awq_fold_declarations(None, layer) == []
 
 
+def test_swinv2_released_layout_and_plan():
+    config = Swinv2Config.load(_RELEASE.with_name("swinv2"))
+    with torch.device("meta"):
+        model = Swinv2ForImageClassification(config)
+    layout = sorted((name, list(tensor.shape)) for name, tensor in model.state_dict().items())
+    assert len(layout) == 245
+    assert hashlib.sha256(json.dumps(layout, separators=(",", ":")).encode()).hexdigest() == (
+        "ea35d85f562f975b8bb9df5dd2a804b79dd3b2f99056dccdc8cd3e4d1796750e"
+    )
+    plan = ModulePlan.from_tree(Swinv2QModel.module_tree)
+    for layer in model.encoder.stages[3].layers:
+        paths = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert {name for name in paths if plan.find(name).quantize} == _TARGETS
+        assert paths - _TARGETS == {
+            "self_attn", "self_attn.position_bias.up", "self_attn.position_bias.down",
+            "post_self_attn_layernorm", "post_feedforward_layernorm",
+        }
+        assert Swinv2QModel.awq_fold_declarations(None, layer) == []
+
+
+@pytest.mark.parametrize("model_cls", [SwinForImageClassification, Swinv2ForImageClassification])
 @torch.inference_mode()
-def test_swin_published_names_and_shifted_windows(tmp_path):
+def test_swin_published_names_and_shifted_windows(tmp_path, model_cls):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
-    reference = oracle.SwinForImageClassification(oracle.SwinConfig(**_TINY, attn_implementation="eager")).eval()
+    config = getattr(oracle, model_cls.config_class.__name__)(**_TINY, attn_implementation="eager")
+    reference = getattr(oracle, model_cls.__name__)(config).eval()
     reference.save_pretrained(tmp_path)
-    native, report = SwinForImageClassification.load(tmp_path, local_files_only=True, output_loading_info=True)
+    native, report = model_cls.load(tmp_path, local_files_only=True, output_loading_info=True)
     assert all(name.endswith(".relative_position_index") for name in report["missing_keys"])
     assert not report["unexpected_keys"]
     pixels = torch.linspace(-1, 1, 2 * 3 * 64 * 64).reshape(2, 3, 64, 64)
     torch.testing.assert_close(native(pixels).logits, reference(pixels).logits, atol=1e-5, rtol=1e-5)
 
 
+@pytest.mark.parametrize("model_cls", [SwinForImageClassification, Swinv2ForImageClassification])
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_swin_packed_reload(tmp_path, method):
+def test_swin_packed_reload(tmp_path, method, model_cls):
     src = tmp_path / "assets"
     with torch.random.fork_rng():
         torch.manual_seed(33)
-        model = SwinForImageClassification(SwinConfig(**_TINY)).eval()
+        model = model_cls(model_cls.config_class(**_TINY)).eval()
     model.save(src)
     SwinImageProcessor.load(_RELEASE, size=64).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}

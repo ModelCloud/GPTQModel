@@ -1,0 +1,3 @@
+PVTv2 B0 independently implements image classification as described in
+arXiv:2106.13797. Behavior checked against Transformers 5.26 and
+OpenGVLab/pvt_v2_b0 revision bafa29fe7664535848bf1b64b72ade2ab27b9360.

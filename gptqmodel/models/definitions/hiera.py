@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+from ..local import LocalModelLoader
+from ..ports.hiera.checkpoint import checkpoint_key
+from .vit import ViTQModel
+
+
+class HieraQModel(ViTQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.hiera.configuration.HieraConfig",
+        model_class="gptqmodel.models.ports.hiera.modeling.HieraForImageClassification",
+        processor_class="gptqmodel.models.ports.dinov2.processing.Dinov2Processor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    calibration_device_modules = ("embeddings",)
+    module_tree = ["encoder", "layers", "#", {
+        "input_layernorm:!": (),
+        "self_attn": ("fused_qkv:0", "out:1"),
+        "post_attention_layernorm:!": (),
+        "mlp": ("up:2", "down:3"),
+    }]

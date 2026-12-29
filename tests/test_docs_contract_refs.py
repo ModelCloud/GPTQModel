@@ -18,15 +18,21 @@ This guard runs every fenced Python block on every page under `docs/`:
 * blocks that cannot be a standalone program (a function-body fragment, a
   config-key excerpt, a continuation that uses variables defined in the prose)
   are skipped through the reviewed `ILLUSTRATIVE_BLOCKS` /
-  `NOT_EXECUTED_BLOCKS` allow-lists. Each entry carries a one-line reason and
-  a digest of the block: editing the block invalidates the skip, so the entry
-  has to be reviewed again instead of silently staying skipped.
+  `NOT_EXECUTED_BLOCKS` allow-lists. Each entry is keyed by the page and a
+  digest of the block and carries a one-line reason. Editing the block
+  invalidates the skip, so the entry has to be reviewed again instead of
+  silently staying skipped. Inserting or moving other blocks on the page does
+  not, so entries never point at a block by its position.
 
 The block runner is bounded: each example gets `BLOCK_TIMEOUT_SECONDS`, and
-the whole execution phase stops at `EXECUTION_BUDGET_SECONDS`.
+the whole execution phase stops at `EXECUTION_BUDGET_SECONDS` of wall time.
+Each example still runs in its own subprocess, but up to `DOC_BLOCK_WORKERS`
+run at once: a fresh `import gptqmodel` costs seconds, so one after another
+the examples outgrew the budget.
 """
 
 import ast
+import concurrent.futures
 import dataclasses
 import hashlib
 import importlib
@@ -178,175 +184,321 @@ CONTRACT_REFS = (
      SYMBOL_CITATION),
 )
 
-# `(doc, block index)` -> `(sha256[:12], reason)`. A block in this mapping is
+# `(doc, sha256(block)[:12])` -> reason. A block in this mapping is
 # not compiled because it is not a Python program: it is a fragment, a
 # pseudo-code sketch or a transcript. The digest is the block text, so editing
 # the block invalidates the entry and forces another review.
 ILLUSTRATIVE_BLOCKS = {
-    ("docs/benchmark-methodology.md", 0): (
-        "9fbd4658e4ff", "function body shown without its `def`; not a standalone program"),
-    ("docs/calibration-replay.md", 0): (
-        "f452878c379e", "upstream Transformers excerpt with `...`; illustrative, not a GPT-QModel example"),
-    ("docs/gptq-w4a-accuracy-notes.md", 2): (
-        "15ff92e98a8c", "`elif` branch fragment; not a standalone program"),
-    ("docs/gptq-w4a-gb10.md", 3): (
-        "39b13fc0596f", "one-key JSON object fragment used to illustrate a config value"),
-    ("docs/gptq-w4a-gb10.md", 4): (
-        "64c73dfe0441", "one-key JSON object fragment used to illustrate a config value"),
-    ("docs/gptq-w4a-gb10.md", 5): (
-        "f86fd4f0cc56", "one-key JSON object fragment used to illustrate a config value"),
-    ("docs/parallel-module-trees.md", 0): (
-        "c38e8e9e1c2d", "pseudo-code module tree with a `{...text leaves...}` placeholder"),
-    ("docs/torch-runtime-safety-gate.md", 0): (
-        "b2702727fb5a", "doctest transcript (`>>>` plus output), not a Python program"),
+    ("docs/benchmark-methodology.md", "9fbd4658e4ff"):
+        "function body shown without its `def`; not a standalone program",
+    ("docs/calibration-replay.md", "f452878c379e"):
+        "upstream Transformers excerpt with `...`; illustrative, not a GPT-QModel example",
+    ("docs/gptq-w4a-accuracy-notes.md", "15ff92e98a8c"):
+        "`elif` branch fragment; not a standalone program",
+    ("docs/gptq-w4a-gb10.md", "39b13fc0596f"):
+        "one-key JSON object fragment used to illustrate a config value",
+    ("docs/gptq-w4a-gb10.md", "64c73dfe0441"):
+        "one-key JSON object fragment used to illustrate a config value",
+    ("docs/gptq-w4a-gb10.md", "f86fd4f0cc56"):
+        "one-key JSON object fragment used to illustrate a config value",
+    ("docs/parallel-module-trees.md", "c38e8e9e1c2d"):
+        "pseudo-code module tree with a `{...text leaves...}` placeholder",
+    ("docs/torch-runtime-safety-gate.md", "b2702727fb5a"):
+        "doctest transcript (`>>>` plus output), not a Python program",
 }
 
-# `(doc, block index)` -> `(sha256[:12], reason)`. These blocks compile but
+# `(doc, sha256(block)[:12])` -> reason. These blocks compile but
 # cannot run in the CI sandbox: they download a checkpoint, need a CUDA device,
 # need an optional runtime, or continue an example whose inputs are defined in
 # the prose. Keep the reason specific; "does not run" is not a reason.
 NOT_EXECUTED_BLOCKS = {
-    ("docs/admmq.md", 0): (
-        "5598378854df",
-        "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose"),
-    ("docs/backend-selection.md", 0): (
-        "51ce4bbd4fc6", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
-    ("docs/calibration-config.md", 0): (
-        "61a4bb44dec4", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
-    ("docs/cptc.md", 0): (
-         "d29c42af6bf2", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
-    ("docs/cptc.md", 1): (
-        "a4416e7bd022", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
-    ("docs/fitq.md", 0): (
-        "6b5dc16e0643", "downloads a model and quantizes it; `calibration` comes from the prose"),
-    ("docs/deepseek-v41-module-inventory.md", 0): (
-         "e77a12d5ecd6", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
-    ("docs/deepseek-v41-module-inventory.md", 1): (
-        "5ce5e4e5839c", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
-    ("docs/deepseek-v41-module-inventory.md", 2): (
-        "a4f942b56374", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
-    ("docs/eora/README.md", 0): (
-         "91cd9300bacb", "downloads a Hub model and adapter"),
-    ("docs/exl3-native-decode.md", 1): (
-         "501612685b0a", "continuation snippet: `checkpoint` is defined in the prose"),
-    ("docs/fusion-planner.md", 0): (
-         "fbac46facac6", "placeholder `/path/to/quantized-llama` checkpoint"),
-    ("docs/fusion-planner.md", 4): (
-         "e74294912483", "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA"),
-    ("docs/ftq.md", 0): (
-        "3ebe7331d258", "downloads `unsloth/Llama-3.2-1B` and needs CUDA"),
-    ("docs/g2ptq.md", 0): (
-         "a68bb345dd03", "placeholder `model-path` and undefined `calibration`"),
-    ("docs/gguf-cpp-activation-quantization.md", 0): (
-        "fd3b3c8f892d", "requires the optional llama-cpp-python package"),
-    ("docs/gguf-package.md", 0): (
-         "c0a3fecb007d", "requires an existing local package directory"),
-    ("docs/gptq-w4a-gb10.md", 0): (
-         "2d38bc00bc5c",
-         "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA"),
-    ("docs/hf_packing_api.md", 1): (
-         "1f0f998865c6",
-         "continuation snippet: `linear`, `scales`, `zeros`, and `g_idx` are defined in the prose"),
-    ("docs/hf_packing_api.md", 2): (
-         "8df2db12455d", "continuation snippet: `gptq_module` is defined in the prose; CUDA"),
-    ("docs/hf_packing_api.md", 3): (
-         "de9b147c4c97", "continuation snippet: `source` is defined in the prose; CUDA"),
-    ("docs/humming.md", 0): (
-          "01137521ad4b", "requires the optional `humming-kernels` package and a Hub model"),
-    ("docs/jointq.md", 0): (
-          "03432d107794", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
-    ("docs/kernel-config.md", 0): (
-          "d5623001b152", "downloads placeholder Hub ids (`org/model`)"),
-    ("docs/kernel-config.md", 1): (
-          "2cbfe7e3d36a", "downloads placeholder Hub ids (`org/model`)"),
-    ("docs/quantize-api.md", 0): (
-        "0331b7472d35", "downloads `Qwen/Qwen3-0.6B`; `texts` comes from the prose"),
-    ("docs/quantize-api.md", 1): (
-        "2e35f0adfedf", "downloads `Qwen/Qwen3-0.6B`; `texts` comes from the prose"),
-    ("docs/quantize-api.md", 2): (
-        "bed505e00361", "continuation snippet: `texts` comes from the prose"),
-    ("docs/quantease.md", 0): (
-        "795dfa83a820", "uses placeholder `/path/to/model` checkpoint paths"),
-    ("docs/signround.md", 0): (
-        "34485cc7004f", "uses placeholder `/path/to/model` checkpoint paths"),
-    ("docs/leapquant.md", 0): (
-          "dce56ec99148", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
-    ("docs/turboquant.md", 0): (
-          "f1431454d106", "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`"),
-    ("docs/turboquant.md", 1): (
-          "d027f10723e9", "continuation snippet: `model` is defined in the prose"),
-    ("docs/turboquant.md", 2): (
-        "2cbff9faf7a1", "requires a supplied checkpoint path for SealKV generation"),
-    ("docs/looper-checkpoint-redesign.md", 0): (
-          "282a7298280f", "continuation snippet: `model_id` and `calibration` are defined in the prose"),
-    ("docs/macaq.md", 0): (
-          "a12bc8ef6a58", "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA"),
-    ("docs/marlin_scratch.md", 0): (
-          "baa187c82d60", "requires a CUDA device; `model` and `inputs` are defined in the prose"),
-    ("docs/measurement.md", 0): (
-           "a014a9ce9b73", "downloads two Hub models and needs CUDA; `texts` comes from the prose"),
-    ("docs/measurement.md", 2): (
-           "a11e98262e31", "continuation snippet: `tokenizer` and `texts` are defined in the prose"),
-    ("docs/measurement.md", 3): (
-           "e564a2d98dc7",
-           "continuation snippet: `texts`, `tokenizer`, `reference_model` and the candidates are defined in the prose"),
-    ("docs/mlx-runtime.md", 0): (
-           "136bf6ff6927", "requires the optional `mlx` package; its inputs are defined in the prose"),
-    ("docs/moequant.md", 0): (
-           "acb8d4582620", "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint"),
-    ("docs/multi_gpu_quantization.md", 0): (
-           "679df289faee", "placeholder model id and undefined `calibration_dataset`; CUDA"),
-    ("docs/multi_gpu_quantization.md", 1): (
-           "b467f288d12d", "placeholder `/path/to/quantized` checkpoint"),
-    ("docs/nf12-tenstorrent.md", 0): (
-           "ee6b147e6d6e", "requires the optional Tenstorrent TTNN runtime; `model` is defined in the prose"),
-    ("docs/parallel-module-trees.md", 1): (
-           "412997e62f48", "placeholder `path-or-repo` model id and CUDA"),
-    ("docs/prism-bonsai-gguf.md", 0): (
-           "9c7432c16093", "downloads `prism-ml/Bonsai-1.7B-gguf`"),
-    ("docs/protocol-actions.md", 0): (
-           "b78266788c2c", "continuation snippet: `model` and `input_ids` are defined in the prose"),
+    ("docs/admmq.md", "5598378854df"):
+        "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose",
+    ("docs/backend-selection.md", "51ce4bbd4fc6"):
+        "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI",
+    ("docs/calibration-config.md", "61a4bb44dec4"):
+        "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose",
+    ("docs/cptc.md", "d29c42af6bf2"):
+        "uses placeholder `path/to/...` checkpoint paths and CUDA",
+    ("docs/cptc.md", "a4416e7bd022"):
+        "uses placeholder `path/to/...` checkpoint paths and CUDA",
+    ("docs/feed.md", "d8e2a1c87d66"):
+        "downloads `Qwen/Qwen3-30B-A3B`; `calibration_config` comes from the prose",
+    ("docs/fitq.md", "6b5dc16e0643"):
+        "downloads a model and quantizes it; `calibration` comes from the prose",
+    ("docs/deepseek-v41-module-inventory.md", "e77a12d5ecd6"):
+        "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint",
+    ("docs/deepseek-v41-module-inventory.md", "5ce5e4e5839c"):
+        "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint",
+    ("docs/deepseek-v41-module-inventory.md", "a4f942b56374"):
+        "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint",
+    ("docs/eora/README.md", "91cd9300bacb"):
+        "downloads a Hub model and adapter",
+    ("docs/exl3-native-decode.md", "501612685b0a"):
+        "continuation snippet: `checkpoint` is defined in the prose",
+    ("docs/fusion-planner.md", "fbac46facac6"):
+        "placeholder `/path/to/quantized-llama` checkpoint",
+    ("docs/fusion-planner.md", "e74294912483"):
+        "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA",
+    ("docs/ftq.md", "3ebe7331d258"):
+        "downloads `unsloth/Llama-3.2-1B` and needs CUDA",
+    ("docs/g2ptq.md", "a68bb345dd03"):
+        "placeholder `model-path` and undefined `calibration`",
+    ("docs/gguf-cpp-activation-quantization.md", "fd3b3c8f892d"):
+        "requires the optional llama-cpp-python package",
+    ("docs/gguf-package.md", "c0a3fecb007d"):
+        "requires an existing local package directory",
+    ("docs/gptq-w4a-gb10.md", "2d38bc00bc5c"):
+        "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA",
+    ("docs/hf_packing_api.md", "1f0f998865c6"):
+        "continuation snippet: `linear`, `scales`, `zeros`, and `g_idx` are defined in the prose",
+    ("docs/hf_packing_api.md", "8df2db12455d"):
+        "continuation snippet: `gptq_module` is defined in the prose; CUDA",
+    ("docs/hf_packing_api.md", "de9b147c4c97"):
+        "continuation snippet: `source` is defined in the prose; CUDA",
+    ("docs/humming.md", "01137521ad4b"):
+        "requires the optional `humming-kernels` package and a Hub model",
+    ("docs/jointq.md", "03432d107794"):
+        "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose",
+    ("docs/kernel-config.md", "d5623001b152"):
+        "downloads placeholder Hub ids (`org/model`)",
+    ("docs/kernel-config.md", "2cbfe7e3d36a"):
+        "downloads placeholder Hub ids (`org/model`)",
+    ("docs/quantize-api.md", "0331b7472d35"):
+        "downloads `Qwen/Qwen3-0.6B`; `texts` comes from the prose",
+    ("docs/quantize-api.md", "2e35f0adfedf"):
+        "downloads `Qwen/Qwen3-0.6B`; `texts` comes from the prose",
+    ("docs/quantize-api.md", "bed505e00361"):
+        "continuation snippet: `texts` comes from the prose",
+    ("docs/quantease.md", "795dfa83a820"):
+        "uses placeholder `/path/to/model` checkpoint paths",
+    ("docs/signround.md", "34485cc7004f"):
+        "uses placeholder `/path/to/model` checkpoint paths",
+    ("docs/leapquant.md", "dce56ec99148"):
+        "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`",
+    ("docs/turboquant.md", "f1431454d106"):
+        "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`",
+    ("docs/turboquant.md", "d027f10723e9"):
+        "continuation snippet: `model` is defined in the prose",
+    ("docs/turboquant.md", "2cbff9faf7a1"):
+        "requires a supplied checkpoint path for SealKV generation",
+    ("docs/looper-checkpoint-redesign.md", "282a7298280f"):
+        "continuation snippet: `model_id` and `calibration` are defined in the prose",
+    ("docs/macaq.md", "a12bc8ef6a58"):
+        "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA",
+    ("docs/marlin_scratch.md", "baa187c82d60"):
+        "requires a CUDA device; `model` and `inputs` are defined in the prose",
+    ("docs/measurement.md", "a014a9ce9b73"):
+        "downloads two Hub models and needs CUDA; `texts` comes from the prose",
+    ("docs/measurement.md", "a11e98262e31"):
+        "continuation snippet: `tokenizer` and `texts` are defined in the prose",
+    ("docs/measurement.md", "e564a2d98dc7"):
+        "continuation snippet: `texts`, `tokenizer`, `reference_model` and the candidates are defined in the prose",
+    ("docs/mlx-runtime.md", "136bf6ff6927"):
+        "requires the optional `mlx` package; its inputs are defined in the prose",
+    ("docs/moequant.md", "acb8d4582620"):
+        "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint",
+    ("docs/multi_gpu_quantization.md", "679df289faee"):
+        "placeholder model id and undefined `calibration_dataset`; CUDA",
+    ("docs/multi_gpu_quantization.md", "b467f288d12d"):
+        "placeholder `/path/to/quantized` checkpoint",
+    ("docs/nf12-tenstorrent.md", "ee6b147e6d6e"):
+        "requires the optional Tenstorrent TTNN runtime; `model` is defined in the prose",
+    ("docs/onecompression-ptq.md", "dc99722f3715"):
+        "uses placeholder `your-llama-checkpoint`; `calibration_rows` comes from the prose",
+    ("docs/onecompression-ptq.md", "c9888cd9a136"):
+        "uses placeholder `your-dense-checkpoint` checkpoint path",
+    ("docs/parallel-module-trees.md", "412997e62f48"):
+        "placeholder `path-or-repo` model id and CUDA",
+    ("docs/prism-bonsai-gguf.md", "9c7432c16093"):
+        "downloads `prism-ml/Bonsai-1.7B-gguf`",
+    ("docs/protocol-actions.md", "b78266788c2c"):
+        "continuation snippet: `model` and `input_ids` are defined in the prose",
     # Same block text as `protocol-actions.md:0`; both pages show the same plan.
-    ("docs/quantization_protocol.md", 7): (
-           "b78266788c2c", "continuation snippet: `model` and `input_ids` are defined in the prose"),
+    ("docs/quantization_protocol.md", "b78266788c2c"):
+        "continuation snippet: `model` and `input_ids` are defined in the prose",
     # `quantization-guide.md` block 0 is the full end-to-end run; blocks 2 and
     # 5-13 are config-only recipes and do run.
-    ("docs/quantization-guide.md", 0): (
-            "124d10789adb", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
-    ("docs/quantization-guide.md", 1): (
-            "4ed125bcaa4c", "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint"),
-    ("docs/quantization-grid-bounds.md", 0): (
-            "1b91a59aca84", "continuation snippet: `module`, `quantizer`, and `block` are defined in the prose"),
-    ("docs/quantization-lifecycle-contracts.md", 0): (
-            "5c79cdce55da", "continuation snippet: `model_id` and `calibration` are defined in the prose"),
-    ("docs/quantization-lifecycle-contracts.md", 4): (
-            "08200ddba4e1", "continuation snippet: `config` and `snapshot` are defined in the prose"),
-    ("docs/quantization-lifecycle-contracts.md", 5): (
-            "77ac43b6fe65",
-            "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder"),
-    ("docs/rocm-rdna4.md", 0): (
-            "9e816f3f452d", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
-    ("docs/sealkv-k2v2-research.md", 1): (
-        "89e4efb28518", "requires a supplied Hub model id and the MLX runtime"),
-    ("docs/sinq.md", 0): (
-            "5bd720a1a196", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
-    ("docs/sinq.md", 1): (
-            "83f945546a10",
-            "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
-    ("docs/rescomp.md", 0): (
-        "d8de1e91bc8d", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
-    ("docs/supported-models.md", 0): (
-        "da509f634181", "requires a local MusicGen decoder checkpoint and calibration_batches"),
-    ("docs/tenstorrent.md", 1): (
-            "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
-    ("docs/transformers5-model-ports.md", 0): (
-        "b0afff1ee645", "downloads the WavTokenizer and PI0.5 checkpoints"),
-    ("docs/triangular-solve.md", 0): (
-        "49bcd99948fe", "requires caller-supplied system and rhs tensors"),
-    ("docs/weight-loader.md", 1): (
-        "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
-    ("docs/weight-loader.md", 2): (
-        "8d450e0d398a", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
+    ("docs/quantization-guide.md", "124d10789adb"):
+        "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA",
+    ("docs/quantization-guide.md", "4ed125bcaa4c"):
+        "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint",
+    ("docs/quantization-grid-bounds.md", "1b91a59aca84"):
+        "continuation snippet: `module`, `quantizer`, and `block` are defined in the prose",
+    ("docs/quantization-lifecycle-contracts.md", "5c79cdce55da"):
+        "continuation snippet: `model_id` and `calibration` are defined in the prose",
+    ("docs/quantization-lifecycle-contracts.md", "08200ddba4e1"):
+        "continuation snippet: `config` and `snapshot` are defined in the prose",
+    ("docs/quantization-lifecycle-contracts.md", "77ac43b6fe65"):
+        "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder",
+    ("docs/rocm-rdna4.md", "9e816f3f452d"):
+        "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose",
+    ("docs/sealkv-k2v2-research.md", "89e4efb28518"):
+        "requires a supplied Hub model id and the MLX runtime",
+    ("docs/sinq.md", "5bd720a1a196"):
+        "downloads `Qwen/Qwen3-0.6B` and needs CUDA",
+    ("docs/sinq.md", "83f945546a10"):
+        "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration",
+    ("docs/rescomp.md", "d8de1e91bc8d"):
+        "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose",
+    ("docs/supported-models.md", "da509f634181"):
+        "requires a local MusicGen decoder checkpoint and calibration_batches",
+    ("docs/supported-models.md", "3f955cd7bdee"):
+        "downloads `microsoft/kosmos-2-patch14-224`; `image` comes from the prose",
+    ("docs/supported-models.md", "f79e1ed84ac9"):
+        "downloads `florence-community/Florence-2-base-ft`; reads reader-supplied `photo.png`; needs CUDA",
+    ("docs/supported-models.md", "0598661b4822"):
+        "downloads `microsoft/udop-large`; reads reader-supplied `invoice.png`; `words`, `boxes` come from the prose; needs CUDA",
+    ("docs/supported-models.md", "632e41dd3b57"):
+        "downloads `microsoft/kosmos-2.5`; `image` comes from the prose",
+    ("docs/supported-models.md", "63e2d750eabf"):
+        "downloads `Salesforce/blip-image-captioning-large`; reads reader-supplied `photo.jpg`; needs CUDA",
+    ("docs/supported-models.md", "b5787300ff1a"):
+        "downloads `deepseek-community/deepseek-vl-7b-chat`; reads reader-supplied `photo.jpg`; needs CUDA",
+    ("docs/supported-models.md", "ba677ddaae86"):
+        "downloads `deepseek-community/Janus-Pro-1B`; reads reader-supplied `photo.jpg`; needs CUDA",
+    ("docs/supported-models.md", "efaee60cae5b"):
+        "downloads `KamilaMila/FastVLM-0.5B`; reads reader-supplied `scene.jpg`; needs CUDA",
+    ("docs/supported-models.md", "cbb7fd29c69f"):
+        "downloads `openbmb/MiniCPM-V-4.7-1B`; reads reader-supplied `photo.png`; needs CUDA",
+    ("docs/supported-models.md", "8ab239da9033"):
+        "downloads `openbmb/MiniCPM-OCR-1.0`; reads reader-supplied `document.png`; needs CUDA",
+    ("docs/supported-models.md", "591a02901e28"):
+        "downloads `PaddlePaddle/PP-Chart2Table_safetensors`; reads reader-supplied `chart.png`; needs CUDA",
+    ("docs/supported-models.md", "d3ce92827dc7"):
+        "downloads `PaddlePaddle/PP-FormulaNet_plus-L_safetensors`; reads reader-supplied `equation.png`; needs CUDA",
+    ("docs/supported-models.md", "bf1292ac6b7e"):
+        "downloads `facebook/dinov2-small`; `image` comes from the prose",
+    ("docs/supported-models.md", "effd4a5feb2a"):
+        "downloads `facebook/vit-msn-small`; `image` comes from the prose",
+    ("docs/supported-models.md", "8a9cb39f6d1c"):
+        "downloads `facebook/deit-tiny-distilled-patch16-224`; reads reader-supplied `photo.jpg`",
+    ("docs/supported-models.md", "c3ac59e41c4b"):
+        "downloads `MCG-NJU/videomae-base-finetuned-kinetics`; `frames` comes from the prose",
+    ("docs/supported-models.md", "29732e1ab079"):
+        "downloads `google/vit-base-patch16-224`; reads reader-supplied `photo.jpg`",
+    ("docs/supported-models.md", "116317b317b2"):
+        "downloads `nvidia/segformer-b0-finetuned-ade-512-512`; reads reader-supplied `photo.jpg`",
+    ("docs/supported-models.md", "3b973d70079b"):
+        "downloads `depth-anything/Depth-Anything-V2-Small-hf`; reads reader-supplied `scene.jpg`",
+    ("docs/supported-models.md", "cc2246108e85"):
+        "downloads `hustvl/yolos-tiny`; `image` comes from the prose",
+    ("docs/supported-models.md", "b95ff38389c5"):
+        "downloads `ustc-community/dfine-nano-coco`; reads reader-supplied `scene.jpg`",
+    ("docs/supported-models.md", "6146f737498d"):
+        "downloads `PekingU/rtdetr_v2_r18vd`; reads reader-supplied `photo.jpg`",
+    ("docs/supported-models.md", "719cee13e0c2"):
+        "downloads `PaddlePaddle/PP-OCRv5_mobile_rec_safetensors`; reads reader-supplied `text-line.png`; needs CUDA",
+    ("docs/supported-models.md", "a0ae4652a57b"):
+        "downloads `PaddlePaddle/PP-OCRv5_server_rec_safetensors`; reads reader-supplied `text-line.png`",
+    ("docs/supported-models.md", "afd5addcc759"):
+        "downloads `PaddlePaddle/PP-OCRv6_small_rec_safetensors`; reads reader-supplied `text-line.png`",
+    ("docs/supported-models.md", "89fc7e6d6904"):
+        "downloads `microsoft/trocr-base-printed`; reads reader-supplied `line.png`; needs CUDA",
+    ("docs/supported-models.md", "48817dae178f"):
+        "downloads `IDEA-Research/grounding-dino-tiny`; reads reader-supplied `garden.jpg`",
+    ("docs/supported-models.md", "083e5f570c77"):
+        "downloads `naver-clova-ix/donut-base-finetuned-docvqa`; reads reader-supplied `invoice.png`",
+    ("docs/supported-models.md", "659013972da9"):
+        "downloads `facebook/nougat-small`; reads reader-supplied `paper-page.png`",
+    ("docs/supported-models.md", "d5409005172a"):
+        "downloads `google/pix2struct-docvqa-base`; reads reader-supplied `invoice.png`",
+    ("docs/supported-models.md", "5f675e1dbdee"):
+        "downloads `Salesforce/blip2-opt-2.7b`; reads reader-supplied `photo.jpg`; needs CUDA",
+    ("docs/supported-models.md", "229d8ed17402"):
+        "downloads `Salesforce/blip2-flan-t5-xl`; reads reader-supplied `photo.jpg`; needs CUDA",
+    ("docs/supported-models.md", "e0e9ed66dff0"):
+        "downloads `Salesforce/instructblip-flan-t5-xl`; reads reader-supplied `photo.jpg`; needs CUDA",
+    ("docs/supported-models.md", "7e64f1d8fd35"):
+        "downloads `Salesforce/instructblip-flan-t5-xl`; needs CUDA",
+    ("docs/supported-models.md", "f298f117ee9a"):
+        "downloads `baidu/Qianfan-OCR`; reads reader-supplied `invoice.png`",
+    ("docs/supported-models.md", "3d412f6988fa"):
+        "downloads `HuggingFaceM4/idefics-9b-instruct`; reads reader-supplied `birds.png`",
+    ("docs/supported-models.md", "d313741cbc5d"):
+        "downloads `HuggingFaceM4/idefics2-8b`; reads reader-supplied `page.png`",
+    ("docs/supported-models.md", "4e7b4dcdaed0"):
+        "downloads `HuggingFaceM4/Idefics3-8B-Llama3`; reads reader-supplied `page.png`",
+    ("docs/supported-models.md", "687746853b33"):
+        "downloads `nvidia/canary-1b-v2`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "853367128c9a"):
+        "downloads `facebook/hf-seamless-m4t-medium`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "832b4742e95a"):
+        "downloads `facebook/seamless-m4t-v2-large`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "9c4d44d977c8"):
+        "downloads `microsoft/speecht5_asr`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "2490757e7d44"):
+        "downloads `facebook/wav2vec2-base-960h`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "771f57ffb89d"):
+        "downloads `samwell/medasr-ghana`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "2ff21eaa4481"):
+        "downloads `hf-audio/wav2vec2-bert-CV16-en`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "7ce1d5d55fdc"):
+        "downloads `facebook/wav2vec2-conformer-rope-large-960h-ft`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "60d94dc7a1ac"):
+        "downloads `facebook/data2vec-audio-base-960h`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "277569909321"):
+        "downloads `microsoft/unispeech-1350-en-168-es-ft-1h`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "db6b23a03dae"):
+        "downloads `microsoft/unispeech-sat-base-100h-libri-ft`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "0440c984e648"):
+        "downloads `FunAudioLLM/Fun-ASR-Nano-2512-hf`; `waveform` comes from the prose; needs CUDA",
+    ("docs/supported-models.md", "a2a1294c43ee"):
+        "downloads `ibm-granite/granite-speech-5.0-470m-turboctc`; `waveform` comes from the prose; needs CUDA",
+    ("docs/supported-models.md", "8443f3d12e3d"):
+        "downloads `hf-audio/omniasr-ctc-300m-v2`; `waveforms` comes from the prose; needs CUDA",
+    ("docs/supported-models.md", "a02be3004070"):
+        "downloads `asapp/sew-tiny-100k-ft-ls100h`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "b7140401848c"):
+        "downloads `asapp/sew-d-tiny-100k-ft-ls100h`; `waveforms` comes from the prose",
+    ("docs/supported-models.md", "9d923940a1d1"):
+        "downloads `patrickvonplaten/wavlm-libri-clean-100h-base-plus`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "aa9417008c3c"):
+        "downloads `openai/whisper-tiny`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "24c0a3e5190a"):
+        "downloads `nvidia/parakeet-tdt-0.6b-v3`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "d888c6b827a2"):
+        "downloads `google/flan-t5-base`",
+    ("docs/supported-models.md", "c7c71265ce2e"):
+        "downloads `google/switch-base-8`",
+    ("docs/supported-models.md", "61f637594913"):
+        "downloads `facebook/wmt19-en-de`",
+    ("docs/supported-models.md", "5e9a29a6e01a"):
+        "downloads `Helsinki-NLP/opus-mt-fr-en`",
+    ("docs/supported-models.md", "baa4ee810b42"):
+        "downloads `allenai/led-base-16384-ms2`; needs CUDA",
+    ("docs/supported-models.md", "e6accad52c9f"):
+        "downloads `google/pegasus-x-base`; needs CUDA",
+    ("docs/supported-models.md", "c2c8b857c9f6"):
+        "downloads `facebook/mbart-large-50-many-to-many-mmt`",
+    ("docs/supported-models.md", "914289aa43d6"):
+        "downloads `facebook/nllb-200-distilled-600M`",
+    ("docs/supported-models.md", "dc4dbc492965"):
+        "downloads `kyutai/stt-2.6b-en-trfs`; `waveform_24khz` comes from the prose; needs CUDA",
+    ("docs/supported-models.md", "d017d8f5d559"):
+        "downloads `nvidia/nemotron-speech-streaming-en-0.6b`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "65e03ff658fa"):
+        "downloads `MIT/ast-finetuned-audioset-10-10-0.4593`; `waveform` comes from the prose",
+    ("docs/supported-models.md", "3e04c0e3dfdd"):
+        "downloads `nvidia/audio-flamingo-3-hf`; `samples` comes from the prose; needs CUDA",
+    ("docs/supported-models.md", "dfb6684b269d"):
+        "downloads `nvidia/music-flamingo-2601-hf`; `samples` comes from the prose; needs CUDA",
+    ("docs/supported-models.md", "045e72d051fe"):
+        "uses placeholder `/path/to/checkpoint` checkpoint path; `waveform` comes from the prose",
+    ("docs/supported-models.md", "4a76465688c5"):
+        "downloads `microsoft/VibeVoice-ASR-HF`; `waveform` comes from the prose; needs CUDA",
+    ("docs/supported-models.md", "f497bcdf6500"):
+        "downloads `facebook/mms-tts-eng`",
+    ("docs/tenstorrent.md", "c8803cfe9ce5"):
+        "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose",
+    ("docs/transformers5-model-ports.md", "b0afff1ee645"):
+        "downloads the WavTokenizer and PI0.5 checkpoints",
+    ("docs/triangular-solve.md", "49bcd99948fe"):
+        "requires caller-supplied system and rhs tensors",
+    ("docs/weight-loader.md", "e6128ef91ece"):
+        "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded",
+    ("docs/weight-loader.md", "8d450e0d398a"):
+        "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`",
 }
 
 PYTHON_BLOCK = pcre.compile(r"```python\n(.*?)```", pcre.S)
@@ -357,6 +509,9 @@ SOURCE_SYMBOL_CITATION = pcre.compile(r"(gptqmodel/[A-Za-z0-9_./-]+\.py)::([A-Za
 # broken example cannot turn the suite into a multi-hour job.
 BLOCK_TIMEOUT_SECONDS = 30
 EXECUTION_BUDGET_SECONDS = 240
+# Each example pays a fresh `import gptqmodel` (about 4.5 s on a 2026 Xeon).
+# #6296 set the budget for 27 examples; 134 run now, so they run concurrently.
+DOC_BLOCK_WORKERS = max(1, min(8, (os.cpu_count() or 2) // 2))
 
 # Modules whose import needs a third-party runtime that is not a test
 # dependency. The block itself is still skip-listed in `NOT_EXECUTED_BLOCKS`.
@@ -396,17 +551,11 @@ def _block_digest(block: str) -> str:
     return hashlib.sha256(block.encode("utf-8")).hexdigest()[:12]
 
 
-def _reviewed_skip(mapping, rel: str, index: int, block: str) -> bool:
-    key = (rel, index)
-    if key not in mapping:
-        return False
-    digest, reason = mapping[key]
-    assert reason.strip(), f"{rel} block {index} has an empty skip reason"
-    assert _block_digest(block) == digest, (
-        f"{rel} block {index} changed since it was skip-listed ({reason}); "
-        "re-review it and update the digest, or make the block runnable"
-    )
-    return True
+def _reviewed_skip(mapping, rel: str, block: str) -> bool:
+    # Keyed by content, not position: a block that is edited after review no
+    # longer matches its entry, and `test_doc_block_skip_lists_are_current`
+    # reports the orphaned entry.
+    return (rel, _block_digest(block)) in mapping
 
 
 def _defines_symbol(source: str, symbol: str) -> bool:
@@ -427,8 +576,8 @@ _EXECUTABLE_BLOCKS = tuple(
     (rel, index, block)
     for rel, index, block in _ALL_BLOCKS
     if GPTQMODEL_IMPORT.search(block)
-    and (rel, index) not in ILLUSTRATIVE_BLOCKS
-    and (rel, index) not in NOT_EXECUTED_BLOCKS
+    and not _reviewed_skip(ILLUSTRATIVE_BLOCKS, rel, block)
+    and not _reviewed_skip(NOT_EXECUTED_BLOCKS, rel, block)
 )
 
 
@@ -488,37 +637,12 @@ def test_doc_python_blocks_only_import_real_gptqmodel_names():
     ids=[_block_id(rel, index) for rel, index, _block in _ALL_BLOCKS],
 )
 def test_every_doc_python_block_compiles(rel, index, block):
-    if _reviewed_skip(ILLUSTRATIVE_BLOCKS, rel, index, block):
+    if _reviewed_skip(ILLUSTRATIVE_BLOCKS, rel, block):
         return
     compile(block, f"{rel}:{index}", "exec")
 
 
-_EXECUTION_DEADLINE = None
-
-
-def _remaining_execution_budget(rel: str, index: int) -> float:
-    global _EXECUTION_DEADLINE
-    now = time.monotonic()
-    if _EXECUTION_DEADLINE is None:
-        _EXECUTION_DEADLINE = now + EXECUTION_BUDGET_SECONDS
-    remaining = _EXECUTION_DEADLINE - now
-    if remaining <= 1:
-        pytest.fail(
-            f"docs block execution budget ({EXECUTION_BUDGET_SECONDS}s) exhausted "
-            f"before {rel}:{index}; an earlier example is too slow or hangs"
-        )
-    return remaining
-
-
-@pytest.mark.docs_blocks
-@pytest.mark.parametrize(
-    "rel,index,block",
-    _EXECUTABLE_BLOCKS,
-    ids=[_block_id(rel, index) for rel, index, _block in _EXECUTABLE_BLOCKS],
-)
-def test_doc_python_example_runs(rel, index, block, tmp_path):
-    timeout = min(BLOCK_TIMEOUT_SECONDS, _remaining_execution_budget(rel, index))
-
+def _doc_block_env() -> dict[str, str]:
     env = dict(os.environ)
     env["CUDA_VISIBLE_DEVICES"] = ""
     env["HF_HUB_OFFLINE"] = "1"
@@ -528,67 +652,177 @@ def test_doc_python_example_runs(rel, index, block, tmp_path):
         entry for entry in env.get("PYTHONPATH", "").split(os.pathsep) if entry
     )
     env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    return env
 
-    cwd = REPO_ROOT
-    if rel == "docs/loader-quantized-redirect.md" or (rel, index) == ("docs/weight-loader.md", 0):
-        # Give each example a real, offline checkpoint and isolate its export.
-        from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
-        from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
-        from tests.tiny_tokenizer import write_tiny_tokenizer
 
-        cwd = tmp_path
-        checkpoint = cwd / "checkpoint"
-        config = LlamaConfig(vocab_size=128, hidden_size=16, intermediate_size=32,
-                             num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2)
-        model = LlamaForCausalLM(config)
-        if rel == "docs/weight-loader.md":
-            # Exercise the legacy input converter with a trusted local fixture.
-            import torch
+def _doc_block_cwd(rel: str, index: int, tmp_path: Path) -> Path:
+    # Every example gets its own empty working directory: examples write files
+    # such as `projection.safetensors`, which would otherwise land in the
+    # checkout and race between concurrent examples.
+    if not (rel == "docs/loader-quantized-redirect.md" or (rel, index) == ("docs/weight-loader.md", 0)):
+        return tmp_path
+    # Give each example a real, offline checkpoint and isolate its export.
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+    from tests.tiny_tokenizer import write_tiny_tokenizer
 
-            config.save(dst=checkpoint)
-            torch.save(model.state_dict(), checkpoint / "pytorch_model.bin")
-        else:
-            model.save(dst=checkpoint)
-        write_tiny_tokenizer(checkpoint)
+    checkpoint = tmp_path / "checkpoint"
+    config = LlamaConfig(vocab_size=128, hidden_size=16, intermediate_size=32,
+                         num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2)
+    model = LlamaForCausalLM(config)
+    if rel == "docs/weight-loader.md":
+        # Exercise the legacy input converter with a trusted local fixture.
+        import torch
 
-    try:
-        result = subprocess.run(
-            [sys.executable, "-c", _BLOCK_RUNNER],
-            input=block,
-            text=True,
-            capture_output=True,
-            cwd=cwd,
-            env=env,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
+        config.save(dst=checkpoint)
+        torch.save(model.state_dict(), checkpoint / "pytorch_model.bin")
+    else:
+        model.save(dst=checkpoint)
+    write_tiny_tokenizer(checkpoint)
+    return tmp_path
+
+
+@dataclasses.dataclass(frozen=True)
+class _DocBlockOutcome:
+    kind: str  # "ok", "failed", "timeout" or "budget"
+    returncode: int = 0
+    detail: str = ""
+    timeout: float = 0.0
+
+
+def _run_doc_blocks(blocks, tmp_path_factory, *, workers: int, budget: float, block_timeout: float):
+    """Run each block in its own subprocess, `workers` at a time, within one wall budget."""
+
+    env = _doc_block_env()
+    # Fixtures import GPT-QModel in this process, so build them before the pool starts.
+    jobs = [
+        (rel, index, block, _doc_block_cwd(rel, index, tmp_path_factory.mktemp("docblock")))
+        for rel, index, block in blocks
+    ]
+    deadline = time.monotonic() + budget
+
+    def run(job):
+        rel, index, block, cwd = job
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            return (rel, index), _DocBlockOutcome("budget")
+        timeout = min(block_timeout, remaining)
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", _BLOCK_RUNNER],
+                input=block,
+                text=True,
+                capture_output=True,
+                cwd=cwd,
+                env=env,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return (rel, index), _DocBlockOutcome("timeout", timeout=timeout)
+        if result.returncode != 0:
+            detail = (result.stdout + result.stderr).strip()
+            return (rel, index), _DocBlockOutcome("failed", result.returncode, detail[-3000:])
+        return (rel, index), _DocBlockOutcome("ok")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        return dict(pool.map(run, jobs))
+
+
+@pytest.fixture(scope="module")
+def doc_block_outcomes(request, tmp_path_factory):
+    # Run only the examples this session selected (`-k`, node ids, xdist split).
+    selected = [
+        (item.callspec.params["rel"], item.callspec.params["index"], item.callspec.params["block"])
+        for item in request.session.items
+        if getattr(item, "originalname", None) == "test_doc_python_example_runs"
+    ]
+    return _run_doc_blocks(
+        selected,
+        tmp_path_factory,
+        workers=DOC_BLOCK_WORKERS,
+        budget=EXECUTION_BUDGET_SECONDS,
+        block_timeout=BLOCK_TIMEOUT_SECONDS,
+    )
+
+
+@pytest.mark.docs_blocks
+@pytest.mark.parametrize(
+    "rel,index,block",
+    _EXECUTABLE_BLOCKS,
+    ids=[_block_id(rel, index) for rel, index, _block in _EXECUTABLE_BLOCKS],
+)
+def test_doc_python_example_runs(rel, index, block, doc_block_outcomes):
+    outcome = doc_block_outcomes[(rel, index)]
+    if outcome.kind == "budget":
         pytest.fail(
-            f"{rel}:{index} did not finish within {timeout:.0f}s; make the "
-            "example cheaper or add it to NOT_EXECUTED_BLOCKS with a reason"
+            f"docs block execution budget ({EXECUTION_BUDGET_SECONDS}s) exhausted "
+            f"before {rel}:{index}; an earlier example is too slow or hangs"
         )
-
-    if result.returncode != 0:
-        detail = (result.stdout + result.stderr).strip()
+    if outcome.kind == "timeout":
+        pytest.fail(
+            f"{rel}:{index} did not finish within {outcome.timeout:.0f}s; make the "
+            "example cheaper or add it to NOT_EXECUTED_BLOCKS as "
+            f"{(rel, _block_digest(block))!r} with a reason"
+        )
+    if outcome.kind == "failed":
         pytest.fail(
             f"{rel}:{index} failed in a CPU-only, Hub-offline subprocess "
-            f"(exit {result.returncode}):\n{detail[-3000:]}"
+            f"(exit {outcome.returncode}). If it cannot run there, add it to "
+            f"NOT_EXECUTED_BLOCKS as {(rel, _block_digest(block))!r} with a reason:\n"
+            f"{outcome.detail}"
         )
+    assert outcome.kind == "ok", outcome
+
+
+def test_doc_block_runner_reports_failures_timeouts_and_budget(tmp_path_factory):
+    blocks = [
+        ("docs/a.md", 0, "pass\n"),
+        ("docs/a.md", 1, "raise SystemExit(3)\n"),
+        ("docs/a.md", 2, "import time\ntime.sleep(30)\n"),
+    ]
+    outcomes = _run_doc_blocks(blocks, tmp_path_factory, workers=3, budget=60, block_timeout=3)
+    assert outcomes[("docs/a.md", 0)].kind == "ok"
+    assert (outcomes[("docs/a.md", 1)].kind, outcomes[("docs/a.md", 1)].returncode) == ("failed", 3)
+    assert outcomes[("docs/a.md", 2)].kind == "timeout"
+
+    # Blocks that would start after the wall budget are reported, not run.
+    late = _run_doc_blocks(blocks[:1], tmp_path_factory, workers=1, budget=0.5, block_timeout=3)
+    assert late == {("docs/a.md", 0): _DocBlockOutcome("budget")}
 
 
 def test_doc_block_skip_lists_are_current():
-    blocks = {(rel, index): block for rel, index, block in _ALL_BLOCKS}
+    present = {(rel, _block_digest(block)) for rel, _index, block in _ALL_BLOCKS}
     stale = []
     for name, mapping in (
         ("ILLUSTRATIVE_BLOCKS", ILLUSTRATIVE_BLOCKS),
         ("NOT_EXECUTED_BLOCKS", NOT_EXECUTED_BLOCKS),
     ):
-        for (rel, index), (_digest, reason) in mapping.items():
-            key = (rel, index)
-            if key not in blocks:
-                stale.append(f"{name}[{_block_id(rel, index)}] has no such block")
-            elif _block_digest(blocks[key]) != _digest:
-                stale.append(f"{name}[{_block_id(rel, index)}] changed ({reason})")
+        for (rel, digest), reason in mapping.items():
+            if not reason.strip():
+                stale.append(f"{name}[{rel}, {digest}] has an empty reason")
+            elif (rel, digest) not in present:
+                stale.append(
+                    f"{name}[{rel}, {digest}] matches no block on the page; the block "
+                    f"was edited or removed ({reason}): re-review it and update the "
+                    "digest, make it runnable, or drop the entry"
+                )
     assert not stale, "reviewed doc-block skip entries are stale: " + "; ".join(stale)
+
+
+def test_doc_block_skips_do_not_depend_on_block_position():
+    # A port PR inserts an example mid-page; the reviewed skips below it must
+    # keep matching the same blocks rather than shift onto their neighbours.
+    page = "docs/supported-models.md"
+    blocks = _python_blocks(page)
+    skipped = [block for block in blocks if _reviewed_skip(NOT_EXECUTED_BLOCKS, page, block)]
+    assert skipped, f"{page} has no skip-listed blocks to exercise"
+    inserted = 'from gptqmodel import GPTQModel\nGPTQModel.load("org/new-model")\n'
+    shifted = blocks[:1] + [inserted] + blocks[1:]
+    assert [block for block in shifted if _reviewed_skip(NOT_EXECUTED_BLOCKS, page, block)] == skipped
+    # The inserted block is not reviewed, so it is executed (and fails loudly).
+    assert not _reviewed_skip(NOT_EXECUTED_BLOCKS, page, inserted)
+    # The same content on another page is not covered by this page's review.
+    assert not _reviewed_skip(NOT_EXECUTED_BLOCKS, "docs/other.md", skipped[0])
 
 
 def test_every_gptqmodel_doc_block_is_executed_or_reviewed():
@@ -598,7 +832,13 @@ def test_every_gptqmodel_doc_block_is_executed_or_reviewed():
         if GPTQMODEL_IMPORT.search(block)
     }
     executed = {(rel, index) for rel, index, _block in _EXECUTABLE_BLOCKS}
-    reviewed = executed | set(NOT_EXECUTED_BLOCKS) | set(ILLUSTRATIVE_BLOCKS)
+    skipped = {
+        (rel, index)
+        for rel, index, block in _ALL_BLOCKS
+        if _reviewed_skip(NOT_EXECUTED_BLOCKS, rel, block)
+        or _reviewed_skip(ILLUSTRATIVE_BLOCKS, rel, block)
+    }
+    reviewed = executed | skipped
     assert gptq_blocks <= reviewed, (
         "gptqmodel doc blocks are neither executed nor skip-listed: "
         f"{sorted(gptq_blocks - reviewed)}"

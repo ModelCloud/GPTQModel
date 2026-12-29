@@ -1,0 +1,5 @@
+Hiera native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+- facebook/hiera-tiny-224-in1k-hf at 338416869b968d22be84f4f70c3bc8a118df9fa7
+- Hiera: A Hierarchical Vision Transformer without the Bells-and-Whistles, arXiv:2306.00989
+- Transformers 5.26.0 for external numerical validation

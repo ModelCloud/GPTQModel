@@ -1,0 +1,4 @@
+ViT-MAE native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+- facebook/vit-mae-base at 25b184bea5538bf5c4c852c79d221195fdd2778d
+- Masked Autoencoders Are Scalable Vision Learners, arXiv:2111.06377
+- Transformers 5.26.0 for external numerical validation

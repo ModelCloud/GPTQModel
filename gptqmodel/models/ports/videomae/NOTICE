@@ -1,0 +1,5 @@
+Native VideoMAE classification copyright 2026 ModelCloud.ai, Apache-2.0.
+References for geometry and public tensor names:
+- VideoMAE (arXiv:2203.12602)
+- MCG-NJU/videomae-base-finetuned-kinetics at 488eb9a0565f257b32866000305c8178965eb9f6
+- Transformers 5.26.0 for isolated numerical validation

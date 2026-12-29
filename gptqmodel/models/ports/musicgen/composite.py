@@ -58,6 +58,7 @@ class MusicgenForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = MusicgenConfig
     decoder_class = MusicgenForCausalLM
     melody = False
+    _supports_sdpa = True
     base_model_prefix = ""
     _tied_weights_keys = {}
     _keys_to_ignore_on_load_unexpected = [r"^decoder\.model\.decoder\.embed_positions\.weights$"]
@@ -66,7 +67,7 @@ class MusicgenForConditionalGeneration(TypedModelBase, GenerationMixin):
         super().__init__(config)
         text = _DEFAULT_TEXT | (config.text_encoder or {})
         audio = _DEFAULT_AUDIO | (config.audio_encoder or {})
-        self.text_encoder = MusicgenTextEncoder(text)
+        self.text_encoder = MusicgenTextEncoder(text, attn_implementation=config._attn_implementation)
         self.audio_encoder = MusicgenCodec(audio)
         self.decoder = self.decoder_class(config.decoder)
         dim = config.decoder.hidden_size
@@ -74,6 +75,10 @@ class MusicgenForConditionalGeneration(TypedModelBase, GenerationMixin):
         if self.melody:
             self.audio_enc_to_dec_proj = nn.Linear(config.chroma, dim)
         self.post_init()
+
+    def set_attn_implementation(self, attn_implementation, allow_all_kernels=False):
+        super().set_attn_implementation(attn_implementation, allow_all_kernels)
+        self.text_encoder.set_attn_implementation(self.config._attn_implementation)
 
     def get_encoder(self):
         return self.text_encoder

@@ -74,6 +74,14 @@ The decoded weight is a local `[in, out]` temporary consumed by the matmul. It
 is not stored on the module, in a buffer, in a cache, or as a compiled graph
 constant. The module keeps `linear_mode == inference` and its packed buffers.
 
+Both decoders fill that local weight one bounded input-row tile at a time and
+broadcast each group's scale and zero row, instead of expanding full
+`[in, out]` metadata planes beside the output. The AVX512 decode uses an 8 MiB
+decode-dtype tile budget. The same CPU int4pack kernels also add a biased FP32
+product's bias in place on the wide plane and release the casting custom op's
+widened operands before the output cast; see
+[portable CPU int4pack forward and decode scratch](kernel-scratch-lifecycle.md#portable-cpu-int4pack-forward-and-decode-scratch).
+
 For `desc_act` ATen layers the runtime codes are in `ret_idx` order, so the
 fallback gathers the activations with `ret_idx` exactly like
 `_fused_op_forward`. AVX512 decodes back to checkpoint order and sets

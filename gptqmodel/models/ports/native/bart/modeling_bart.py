@@ -125,17 +125,24 @@ class BartAttention(nn.Module):
         return self.out(context), weights
 
 
+class PreScaledBartAttention(BartAttention):
+    """Attention whose projected query is scaled before the key matmul."""
+
+    def _project_query(self, hidden_states):
+        return self.q(hidden_states) * self.scaling, 1.0
+
+
 class BartEncoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, layer_idx=None, *, decoder=False):
+    def __init__(self, config, layer_idx=None, *, decoder=False, attention_cls=BartAttention):
         super().__init__()
         width = config.d_model
         heads = config.decoder_attention_heads if decoder else config.encoder_attention_heads
-        self.self_attn = BartAttention(width, heads, config.attention_dropout, is_decoder=decoder,
+        self.self_attn = attention_cls(width, heads, config.attention_dropout, is_decoder=decoder,
                                        is_causal=decoder, config=config, layer_idx=layer_idx)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         if decoder:
-            self.cross_attn = BartAttention(width, heads, config.attention_dropout, is_decoder=True,
-                                              config=config, layer_idx=layer_idx)
+            self.cross_attn = attention_cls(width, heads, config.attention_dropout, is_decoder=True,
+                                            config=config, layer_idx=layer_idx)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         self.activation_fn = ACT2FN[config.activation_function]
         inner = config.decoder_ffn_dim if decoder else config.encoder_ffn_dim
@@ -163,8 +170,8 @@ class BartEncoderLayer(GradientCheckpointingLayer):
 
 
 class BartDecoderLayer(BartEncoderLayer):
-    def __init__(self, config, layer_idx=None):
-        super().__init__(config, layer_idx, decoder=True)
+    def __init__(self, config, layer_idx=None, *, attention_cls=BartAttention):
+        super().__init__(config, layer_idx, decoder=True, attention_cls=attention_cls)
 
     def forward(self, hidden_states, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
                 cache=None, use_cache=True, **kwargs):
