@@ -111,7 +111,7 @@ routed-expert container and layer:
     "layer_index": 0,
     "container": "mlp.experts",
     "model_type": "qwen3_moe",
-    "real_samples": {"mlp.experts.0": 42, ...},
+    "real_samples": {"mlp.experts.0": 42},
     "augmented_experts": [0, 1],
     "candidate_pairs": 12,
     "zero_differences": 0,
