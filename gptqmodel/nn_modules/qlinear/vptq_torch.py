@@ -59,6 +59,11 @@ _BF16_TO_FP16_OVERFLOW = 65408.0
 _VPTQ_FORWARD_TILE_BYTES = 96 * 1024 * 1024
 _VPTQ_FORWARD_TILE_MAX_ROWS = 4096
 _VPTQ_TILED_MAX_TOKENS = 16
+# Bound the residual gather temporary added to the already-materialized main
+# tile. The main gather stays live until the residual add finishes, so a
+# full-size residual copy doubles the decode scratch on the default residual
+# configuration.
+_VPTQ_RESIDUAL_TILE_BYTES = 16 * 1024 * 1024
 
 
 def _as_pair(value: Any, name: str) -> List[int]:
@@ -623,9 +628,8 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     f"represented as finite {self.codebook_dtype} values."
                 )
             codebooks.append(converted)
-        codebook_buffer = torch.stack(codebooks, dim=0).reshape(self.group_num, -1)
 
-        res_codebook_buffer = None
+        res_codebooks = None
         if self.enable_residual:
             res_codebooks = []
             for cidx in range(1, self.group_num + 1):
@@ -641,7 +645,6 @@ class VPTQLinear(WeightOnlyQuantLinear):
                         f"cannot be represented as finite {self.codebook_dtype} values."
                     )
                 res_codebooks.append(converted)
-            res_codebook_buffer = torch.stack(res_codebooks, dim=0).reshape(self.group_num, -1)
 
         outlier_codebook_buffer = None
         outlier_indices_buffer = None
@@ -707,9 +710,6 @@ class VPTQLinear(WeightOnlyQuantLinear):
                     res_bits=self.res_index_bits,
                 )
             )
-        index_buffer = torch.stack(index_rows, dim=0).to(
-            device=device, dtype=torch.int32
-        )
 
         weight_scale_buffer = None
         weight_bias_buffer = None
@@ -769,13 +769,19 @@ class VPTQLinear(WeightOnlyQuantLinear):
                 )
             bias_buffer = stored
 
-        self.centroids.weight.data.copy_(codebook_buffer)
-        if res_codebook_buffer is not None:
-            self.res_centroids.weight.data.copy_(res_codebook_buffer)
+        # Copy each group directly into its retained row. Stacking the group
+        # tensors first would allocate a second full codebook/index buffer on
+        # the source device and a third one on the target device.
+        for group, converted in enumerate(codebooks):
+            self.centroids.weight[group].copy_(converted.reshape(-1))
+        if res_codebooks is not None:
+            for group, converted in enumerate(res_codebooks):
+                self.res_centroids.weight[group].copy_(converted.reshape(-1))
         if outlier_codebook_buffer is not None:
             self.outlier_centroids.weight.data.copy_(outlier_codebook_buffer)
             self.outlier_indices.data.copy_(outlier_indices_buffer)
-        self.indices.data.copy_(index_buffer)
+        for group, packed in enumerate(index_rows):
+            self.indices[group].copy_(packed.to(device=device, dtype=torch.int32))
         if weight_scale_buffer is not None:
             self.weight_scale.data.copy_(weight_scale_buffer)
             self.weight_bias.data.copy_(weight_bias_buffer)
@@ -1009,7 +1015,21 @@ class VPTQLinear(WeightOnlyQuantLinear):
             if gather_dtype != self.res_centroids.weight.dtype:
                 res_table = res_table.to(gather_dtype)
             res_table = res_table.contiguous()
-            selected.add_(res_table[:, group_index, res_indices])
+            # Add residual codebook rows in bounded index-row chunks so the
+            # temporary never becomes a second full decoded tile next to
+            # `selected`.
+            residual_row_bytes = (
+                self.vector_len * self.group_num * self.group_size * res_table.element_size()
+            )
+            residual_rows = max(
+                1, _VPTQ_RESIDUAL_TILE_BYTES // max(1, residual_row_bytes)
+            )
+            index_count = res_indices.shape[1]
+            for start in range(0, index_count, residual_rows):
+                stop = min(start + residual_rows, index_count)
+                selected[:, :, start:stop, :].add_(
+                    res_table[:, group_index, res_indices[:, start:stop, :]]
+                )
         del res_indices, group_index
 
         # The gathered tile is ordered [vector_len, group, index_row, channel]

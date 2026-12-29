@@ -189,6 +189,75 @@ layer width: the same 7.34M-index set peaks at ~90 MiB instead of ~1.9 GiB and
 packs about four times faster. `test_vptq_pack_streams_words_without_per_bit_expansion`
 bounds the peak RSS so the expansion cannot return unnoticed (issue #5034).
 
+### Portable packing and decode scratch
+
+The portable helpers previously widened every input row to `int64` before
+packing and kept a full-size `int64` extraction buffer during unpacking. The
+portable dequantizer also added a full residual gather next to the main
+`selected` tile. The following changes bound each temporary without changing
+the packed words or decoded values.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-size widening and residual gather"]
+        I0["pack_vptq_indices input"] --> W0["reshape and widen all rows to int64"]
+        W0 --> A0["int64 word accumulator"]
+        P0["unpack_vptq_indices packed words"] --> U0["promote all words to int64"]
+        U0 --> M0["merged field tensor"]
+        M0 --> F0["indices and residual int64 tensors"]
+        D0["VPTQLinear.dequantize main gather"] --> R0["full residual tile gather"]
+        R0 --> S0["add to main tile"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded blocks and in-place field split"]
+        I1["pack_vptq_indices input"] --> B1["_PACK_BLOCK_ELEMENTS column block"]
+        B1 --> W1["widen only this block"]
+        W1 --> A1["int64 word accumulator"]
+        P1["unpack_vptq_indices packed words"] --> U1["int32 lane shift per block"]
+        U1 --> M1["in-place mask and field split"]
+        M1 --> F1["indices and residual int64 tensors"]
+        D1["VPTQLinear.dequantize main gather"] --> R1["bounded residual row chunk"]
+        R1 --> S1["in-place add to main tile"]
+    end
+```
+
+`pack_vptq_indices()` converts only one column block at a time, so an
+`int32`/`int16` source never keeps a second full-width `int64` copy beside the
+accumulator. The block is narrower for `int64` inputs because they already
+occupy eight bytes per element. `unpack_vptq_indices()` splits aligned 12+4
+fields in `int32`, builds the two-word window in place, and reuses the merged
+vector for the main field. `load_quant_result()` copies each group directly
+into its retained buffer instead of stacking all groups on the source device
+and converting the stack on the destination device.
+
+`VPTQLinear.dequantize()` adds residual codebook rows in bounded index-row
+chunks. The residual gather temporary is therefore at most 16 MiB per call
+instead of a second full decoded tile; the arithmetic order, dtype casts,
+padding trim, permutation and normalization are unchanged.
+
+Measured on an RTX 4090 (SM 89), torch 2.15.0+cu132, a synthetic 4096x4096
+layer (`vector_len=8`, `4096` main and `16` residual centroids, one group),
+20 repeats after warmup. Peak is the `torch.cuda.max_memory_allocated` delta
+from `scripts/bench_vptq_portable_memory.py`; latency is median event time.
+
+| Operation | Before peak | After peak | Before latency | After latency |
+| --- | ---: | ---: | ---: | ---: |
+| `pack_vptq_indices`, `int64` indices | 20.04 MiB | 20.04 MiB | 0.432 ms | 0.446 ms |
+| `pack_vptq_indices`, `int32` indices | 52.04 MiB | 40.08 MiB | 0.437 ms | 0.304 ms |
+| `unpack_vptq_indices` | 64.00 MiB | 40.00 MiB | 0.074 ms | 0.061 ms |
+| `VPTQLinear.dequantize` FP16 | 160.13 MiB | 112.13 MiB | 0.564 ms | 0.481 ms |
+| `VPTQLinear.forward`, 1 token FP16 | 96.06 MiB | 68.09 MiB | 0.506 ms | 0.497 ms |
+
+On CPU the same shapes measured 64.00 -> 40.00 MiB for unpacking and
+144.13 -> 96.13 MiB for `dequantize`. The `int64` pack timing difference is
+within the shared-host noise floor; the `int32` path is faster because the
+blocked conversion replaces two full-width casts. The regression
+`tests/test_vptq_portable_scratch.py` pins the pack, unpack and dequantize
+live peaks.
+
 ## Group layout resolution
 
 `VPTQ.quantize_weight()` and `VPTQLinear.__init__()` share
