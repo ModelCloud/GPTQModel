@@ -57,7 +57,9 @@ class _Mixer(nn.Module):
         return self.in_proj(hidden)
 
     def gate_output(self, y, gate):
-        return gated_rms_norm(y, gate, self.norm.weight, self.width // self.groups, self.epsilon)
+        return gated_rms_norm(
+            y, gate, self.norm.weight, self.width // self.groups, self.epsilon, round_before_weight=True
+        )
 
     def forward(self, hidden, mask, cache):
         gate, signal, dt = self.project_input(hidden if mask is None else hidden * mask).split(

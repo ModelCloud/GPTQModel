@@ -26,7 +26,9 @@ class Zamba2RMSNormGated(Zamba2RMSNorm):
         self.group_size = group_size
 
     def forward(self, hidden_states, gate=None):
-        return gated_rms_norm(hidden_states, gate, self.weight, self.group_size, self.variance_epsilon)
+        return gated_rms_norm(
+            hidden_states, gate, self.weight, self.group_size, self.variance_epsilon, round_before_weight=True
+        )
 
 
 class Zamba2MambaMixer(nn.Module):

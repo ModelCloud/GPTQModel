@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
 
 from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast, OutputRecorder, use_experts_implementation
@@ -19,7 +20,7 @@ from ..zamba2.modeling_zamba2 import Zamba2MambaMixer, Zamba2RMSNormGated
 from .configuration_nemotron_h import NemotronHConfig
 
 
-class NemotronHRMSNorm(deepseek.DeepseekV3RMSNorm):
+class NemotronHRMSNorm(Float32GainRMSNorm):
     pass
 
 
