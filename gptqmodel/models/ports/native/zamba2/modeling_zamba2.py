@@ -82,7 +82,7 @@ class Zamba2MambaMixer(nn.Module):
         )
         if cache is not None:
             cache.update_recurrent_state(state, self.layer_idx)
-        return self.out_proj(self.norm(y.flatten(-2).to(hidden_states.dtype), gate))
+        return self.out_proj(self.norm(y.flatten(-2), gate).to(hidden_states.dtype))
 
 
 class Zamba2RotaryEmbedding(mistral.MistralRotaryEmbedding):
