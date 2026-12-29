@@ -2200,7 +2200,9 @@ dense.
 
 The router selects one expert per token. Within each sequence, it accepts
 assignments up to each expert's capacity in token order. An overflow token
-receives a zero feed-forward update and retains its residual.
+receives a zero feed-forward update and retains its residual. A cached
+continuation counts assignments among its new decoder positions. A full
+prefix replay counts all positions supplied in that call.
 
 ### UMT5
 
