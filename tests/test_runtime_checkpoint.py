@@ -1047,3 +1047,16 @@ def test_base_model_prefix_matches_literal_path(prefix, source, target, expected
     from gptqmodel_torch.runtime.checkpoint_engine import rename_source_key
 
     assert rename_source_key(source, [], [], prefix, {target: object()}, reverse) == (expected, None)
+
+
+@pytest.mark.parametrize("prefix", [None, ""])
+def test_direct_checkpoint_keys_skip_transform_dispatch(monkeypatch, prefix):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args):
+        pytest.fail("No checkpoint transformation was requested")
+
+    monkeypatch.setattr(engine, "rename_source_key", unexpected)
+    state = {"layer.10": 10, "layer.2": 2}
+    entries = engine._checkpoint_load_entries(state, (), (), prefix, state, set())
+    assert list(entries) == [("layer.2", "layer.2", None, 2), ("layer.10", "layer.10", None, 10)]
