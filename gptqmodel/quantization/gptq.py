@@ -13,7 +13,7 @@ from collections import OrderedDict, defaultdict, deque
 from concurrent.futures import Future
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -77,9 +77,23 @@ log = setup_logger()
 
 
 @contextlib.contextmanager
-def native_correction_precision(device: torch.device):
-    """Keep native correction math in FP32, including a CPU allocation retry."""
-    device_types = (device.type,) if device.type == "cpu" else (device.type, "cpu")
+def native_correction_precision(
+    *devices: Optional[Union[torch.device, str]],
+    include_cpu: bool = True,
+):
+    """Keep calibration and solver math in FP32 across the given devices and CPU retries."""
+    device_types = []
+    for device in devices:
+        if device is None:
+            continue
+        if isinstance(device, torch.device):
+            device_type = device.type
+        else:
+            device_type = str(device).strip().split(":", 1)[0]
+        if device_type and device_type not in device_types:
+            device_types.append(device_type)
+    if include_cpu and "cpu" not in device_types:
+        device_types.append("cpu")
     with contextlib.ExitStack() as contexts:
         for device_type in device_types:
             if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(device_type):
@@ -3680,6 +3694,18 @@ class GPTQ:
 
     @torch.inference_mode()
     def quantize(
+            self,
+            blocksize=128,
+    ):
+        with native_correction_precision(
+            getattr(self.module, "target_device", None),
+            self.module.weight.device,
+            None if self.H is None else self.H.device,
+            *self._device_hessian_partials.keys(),
+        ):
+            return self._quantize_guarded(blocksize=blocksize)
+
+    def _quantize_guarded(
             self,
             blocksize=128,
     ):
