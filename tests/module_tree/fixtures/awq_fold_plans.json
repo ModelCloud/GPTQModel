@@ -938,6 +938,16 @@
       }
     }
   },
+  "zoedepth": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/zoedepth/config.json"},
+      "layers": {
+        "backbone.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "pvt": {
     "default": {
       "spec": {"fixture": "fixtures/ports/pvt/config.json"},

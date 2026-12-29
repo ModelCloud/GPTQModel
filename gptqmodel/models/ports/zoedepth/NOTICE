@@ -1,0 +1,7 @@
+ZoeDepth native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+References for checkpoint geometry and independent numerical validation:
+
+- Intel/zoedepth-nyu at 52ae69caf7896c927909b3ceab4249c235e16dc1
+- ZoeDepth, arXiv:2302.12288
+- Transformers 5.26 ZoeDepth depth estimator as an external oracle

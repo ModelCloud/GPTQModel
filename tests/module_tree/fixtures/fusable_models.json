@@ -216,6 +216,10 @@
       "definition": "DPTQModel",
       "reason": "DPT uses bidirectional ViT attention. Projection fusion remains unqualified."
     },
+    "zoedepth": {
+      "definition": "ZoeDepthQModel",
+      "reason": "ZoeDepth uses relative BEiT attention. Projection fusion remains unqualified."
+    },
     "pvt": {
       "definition": "PvtQModel",
       "reason": "The final PVT stage has no qualified fusion profile."

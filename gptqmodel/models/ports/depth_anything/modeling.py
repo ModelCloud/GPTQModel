@@ -179,6 +179,9 @@ class DepthNeck(nn.Module):
             lateral(reassemble(tokens, grid))
             for tokens, reassemble, lateral in zip(features, self.reassembly, self.laterals, strict=True)
         ]
+        return self.fuse(pyramid)
+
+    def fuse(self, pyramid):
         targets = [level.shape[-2:] for level in reversed(pyramid[:-1])]
         targets.append(tuple(2 * dim for dim in pyramid[0].shape[-2:]))
         state = self.fusion[0](pyramid[-1], targets[0])

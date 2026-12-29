@@ -213,6 +213,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large) | `dpt` |
+| [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](#cvt-13) | `cvt` |
 | [LeViT-128S](#levit-128s) | `levit` |
@@ -1521,6 +1522,21 @@ Use representative trimaps and a consistent padded size. GPTQ and plain AWQ pack
 the fused QKV, output and two MLP projections in all 12 ViTDet blocks.
 The spatial residual convolutions and matte decoder stay dense. Evaluate edge
 quality after packing, particularly around fine foreground detail.
+
+### ZoeDepth NYU
+
+[Intel ZoeDepth NYU](https://huggingface.co/Intel/zoedepth-nyu/tree/52ae69caf7896c927909b3ceab4249c235e16dc1)
+estimates indoor metric depth from RGB images. Load the single-domain
+softplus checkpoint with `model = GPTQModel.load("Intel/zoedepth-nyu")`.
+For a PIL image, use `output = model(**model.processor(image))` and
+`model.processor.post_process_depth_estimation(output, source_sizes=[(image.height, image.width)])[0]["predicted_depth"]`
+to remove reflection padding and recover the source resolution.
+
+For GPTQ or plain AWQ, supply one `dict(model.processor(image))` per
+calibration image with batch size one. Each of the 24 BEiT blocks packs
+four attention and two MLP projections. The relative position biases, scales,
+feature pyramid, relative-depth head and metric bin refinement stay dense.
+The multi-domain routing variant is unsupported.
 
 ### DPT Large
 

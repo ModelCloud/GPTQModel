@@ -139,6 +139,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "segformer": {"default": _released("segformer/config.json")},
     "depth_anything": {"default": _released("depth_anything/config.json")},
     "dpt": {"default": _released("dpt/config.json")},
+    "zoedepth": {"default": _released("zoedepth/config.json")},
     "vit_msn": {"default": _released("vit_msn/config.json")},
     "vjepa2": {"default": _released("vjepa2/config.json")},
     "dinov2": {"default": _released("dinov2/config.json")},
