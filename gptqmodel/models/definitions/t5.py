@@ -32,7 +32,7 @@ class T5QModel(BaseQModel):
     pre_lm_head_norm_module = "decoder.norm"
     module_tree = ["decoder", "layers", "#", {
         "input_layernorm:!": (),
-        "self_attn": ("q:0", "k:0", "v:0", "out:1", "relative_attention_bias:!"),
+        "self_attn": ("q:0", "k:0", "v:0", "out:1", "relative_attn_bias:!"),
         "cross_attn_layer_norm:!": (),
         "cross_attn": ("q:2", "k:3", "v:3", "out:4"),
         "pre_mlp_layernorm:!": (),

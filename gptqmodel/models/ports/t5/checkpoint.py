@@ -6,10 +6,13 @@ from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 _ATTENTION = {
-    "SelfAttn": "self_attn", "EncDecAttention": "cross_attn",
+    "SelfAttention": "self_attn", "SelfAttn": "self_attn", "EncDecAttention": "cross_attn",
     "LocalSelfAttention": "self_attn", "TransientGlobalSelfAttention": "self_attn",
 }
-_ATTENTION_LEAVES = {"o": "out", "global_input_layer_norm": "global_input_layernorm"}
+_ATTENTION_LEAVES = {
+    "o": "out", "global_input_layer_norm": "global_input_layernorm",
+    "relative_attention_bias": "relative_attn_bias", "global_relative_attention_bias": "global_relative_attn_bias",
+}
 _MLP = {"wi": "up", "wi_0": "gate", "wi_1": "up", "wo": "down"}
 _EMBEDDING_FALLBACKS = ("encoder.embed_tokens.weight", "decoder.embed_tokens.weight")
 LAZY_CHECKPOINT_ALIASES = tuple(

@@ -77,7 +77,7 @@ class MusicgenTextEncoder(nn.Module):
         super().__init__()
         self.attn_implementation = attn_implementation
         self.token_embedding = nn.Embedding(config["vocab_size"], config["d_model"])
-        self.relative_attention_bias = nn.Embedding(config["relative_attention_num_buckets"], config["num_heads"])
+        self.relative_attn_bias = nn.Embedding(config["relative_attention_num_buckets"], config["num_heads"])
         self.layers = nn.ModuleList(
             TextLayer(config, attn_implementation) for _ in range(config["num_layers"])
         )
@@ -92,7 +92,7 @@ class MusicgenTextEncoder(nn.Module):
 
     def position_bias(self, positions):
         relative = positions[None, :] - positions[:, None]
-        buckets = self.relative_attention_bias.num_embeddings // 2
+        buckets = self.relative_attn_bias.num_embeddings // 2
         exact = buckets // 2
         distance = relative.abs()
         log_bucket = exact + (
@@ -100,7 +100,7 @@ class MusicgenTextEncoder(nn.Module):
             * ((buckets - exact) / math.log(self.maximum_distance / exact))
         ).long()
         bins = (relative > 0).long() * buckets + torch.where(distance < exact, distance, log_bucket.clamp_max(buckets - 1))
-        return self.relative_attention_bias(bins).permute(2, 0, 1).unsqueeze(0)
+        return self.relative_attn_bias(bins).permute(2, 0, 1).unsqueeze(0)
 
     def forward(self, input_ids, attention_mask=None):
         x = self.dropout(self.token_embedding(input_ids))
@@ -118,11 +118,13 @@ def text_checkpoint_key(key):
         return "text_encoder.token_embedding.weight"
     if name == "encoder.final_layer_norm.weight":
         return "text_encoder.final_layernorm.weight"
+    if name == "relative_attention_bias.weight":
+        return "text_encoder.relative_attn_bias.weight"
     if not name.startswith("encoder.block."):
         return key
     index, tail = name.removeprefix("encoder.block.").split(".", 1)
     if tail == "layer.0.SelfAttention.relative_attention_bias.weight":
-        return "text_encoder.relative_attention_bias.weight"
+        return "text_encoder.relative_attn_bias.weight"
     names = {
         "layer.0.SelfAttention.q": "self_attn.q", "layer.0.SelfAttention.k": "self_attn.k",
         "layer.0.SelfAttention.v": "self_attn.v", "layer.0.SelfAttention.o": "self_attn.out",

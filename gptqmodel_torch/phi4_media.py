@@ -161,6 +161,7 @@ _NATIVE_AUDIO_FFN = {
 
 
 def _media_checkpoint_name(name, *, legacy=False):
+    name = name.replace(".relative_attention_bias_layer.", ".relative_attn_bias_layer.")
     root = "model.embed_tokens_extend."
     if not name.startswith(root):
         return name

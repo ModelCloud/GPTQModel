@@ -9411,7 +9411,7 @@ class BaseQModel(nn.Module):
                 candidate_name = strip_non_quantize_flags(block[-1])
             if not _try_update_last_module(candidate_name) and not block_absent:
                 # This layer owns the block, but its last declaration resolves
-                # to no module: MiMo-V2's `self_attn.attention_sink_bias:!` is a
+                # to no module: MiMo-V2's `self_attn.attn_sink_bias:!` is a
                 # parameter, and an alternative layout may lack the declared
                 # module. The block's output producer is then unknown, so clear
                 # the tracker. Keeping the source from before the block folded

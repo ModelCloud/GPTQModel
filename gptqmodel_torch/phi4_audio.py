@@ -181,15 +181,15 @@ class _CascadesEncoder(nn.Module):
         self.left_chunk = config["left_chunk"]
         self.max_distance = config["bias_max_distance"]
         self.symmetric = config["bias_symmetric"]
-        self.relative_attention_bias_layer = nn.Module()
-        self.relative_attention_bias_layer.bias_values = nn.Embedding(
+        self.relative_attn_bias_layer = nn.Module()
+        self.relative_attn_bias_layer.bias_values = nn.Embedding(
             self.max_distance * (1 if self.symmetric else 2), config["attention_heads"],
         )
 
     def attn_inputs(self, hidden, valid):
         positions = torch.arange(hidden.size(1), device=hidden.device)
         distances = positions[None, :] - positions[:, None]
-        table = self.relative_attention_bias_layer.bias_values
+        table = self.relative_attn_bias_layer.bias_values
         bucket = distances.abs() if self.symmetric else distances + self.max_distance
         bias = table(bucket.clamp(0, table.num_embeddings - 1)).permute(2, 0, 1)[None]
         allowed = valid[:, None, None, :]

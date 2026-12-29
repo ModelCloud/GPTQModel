@@ -771,7 +771,7 @@
     "CpmAntQModel/gptq": {
       "layers": ["cpmant.encoder.layers"],
       "blocks": [
-        ["self_attn.layernorm_before_attention:!"],
+        ["self_attn.layernorm_before_attn:!"],
         ["self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"],
         ["self_attn.attn.out"],
         ["mlp.layernorm_before_ffn:!"],
@@ -2241,7 +2241,7 @@
           "self_attn.q",
           "self_attn.k",
           "self_attn.v",
-          "self_attn.relative_attention_bias:!"
+          "self_attn.relative_attn_bias:!"
         ],
         [
           "self_attn.out"
@@ -2274,7 +2274,7 @@
       "layers": ["language_model.decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attn_bias:!"],
         ["self_attn.out"],
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q"],
@@ -2289,7 +2289,7 @@
       "layers": ["decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attn_bias:!"],
         ["self_attn.out"],
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q"],
@@ -2307,7 +2307,7 @@
       "layers": ["decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attn_bias:!"],
         ["self_attn.out"],
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q"],
@@ -2322,7 +2322,7 @@
       "layers": ["decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attn_bias:!"],
         ["self_attn.out"],
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q"],
@@ -2337,7 +2337,7 @@
       "layers": ["decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attn_bias:!"],
         ["self_attn.out"],
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q"],
@@ -2352,7 +2352,7 @@
       "layers": ["decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attn_bias:!"],
         ["self_attn.out"],
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q"],
@@ -2367,7 +2367,7 @@
       "layers": ["decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attn_bias:!"],
         ["self_attn.out"],
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q"],
@@ -2382,7 +2382,7 @@
       "layers": ["decoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attn_bias:!"],
         ["self_attn.out"],
         ["cross_attn_layer_norm:!"],
         ["cross_attn.q"],
@@ -5438,7 +5438,7 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.fused_qkv", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attention_sink_bias:!"],
+        ["self_attn.fused_qkv", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attn_sink_bias:!"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp:?"],

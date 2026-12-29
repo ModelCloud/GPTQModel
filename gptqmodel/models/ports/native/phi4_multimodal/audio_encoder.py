@@ -199,7 +199,7 @@ class Phi4MultimodalAudioModel(Phi4MultimodalAudioModelBase):
         super().__init__(config)
         self.encoder_embedding = Phi4MultimodalAudioMeanVarianceNormLayer(config)
         self.embed = Phi4MultimodalAudioNemoConvSubsampling(config)
-        self.relative_attention_bias_layer = Phi4MultimodalAudioRelativeAttnBias(config)
+        self.relative_attn_bias_layer = Phi4MultimodalAudioRelativeAttnBias(config)
         self.encoders = nn.ModuleList(
             Phi4MultimodalAudioConformerEncoderLayer(config) for _ in range(config.layers_hidden)
         )
@@ -234,7 +234,7 @@ class Phi4MultimodalAudioModel(Phi4MultimodalAudioModelBase):
             if valid is not None:
                 valid = F.pad(valid, (0, pad)).reshape(-1, block_size)
             allowed = self.calculate_hs_mask(x, x.device, valid)
-        bias = self.relative_attention_bias_layer(x) + allowed.unsqueeze(1)
+        bias = self.relative_attn_bias_layer(x) + allowed.unsqueeze(1)
         for layer in self.encoders:
             x = layer(x, bias)
         if length > block_size:

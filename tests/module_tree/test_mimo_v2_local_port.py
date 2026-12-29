@@ -31,7 +31,7 @@ EXPECTED_PLAN = {
     "layers": ["model.layers"],
     "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.fused_qkv", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attention_sink_bias:!"],
+        ["self_attn.fused_qkv", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.attn_sink_bias:!"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
         ["mlp:?"],
@@ -83,7 +83,7 @@ def test_actual_decoder_tensor_ownership_layout_and_consumer_tags(layout, kv, bi
     for layer in model.model.layers:
         for name, tensor in layer.state_dict().items():
             owner = name.rsplit(".", 1)[0]
-            if name.endswith("attention_sink_bias"):
+            if name.endswith("attn_sink_bias"):
                 owner = name
             spec = plan.find(owner)
             assert spec is not None, name
@@ -155,7 +155,7 @@ def test_awq_scale_folds_preserve_real_dense_moe_and_swa_layers(layout, kv):
 @pytest.mark.parametrize("layout", ["split", "fused_qkv"])
 @pytest.mark.parametrize("kv", [4, 2])
 def test_awq_o_proj_is_not_folded_into_input_layernorm_when_widths_match(layout, kv):
-    """`attention_sink_bias:!` closes the q/k/v block but is a parameter, not a module.
+    """`attn_sink_bias:!` closes the q/k/v block but is a parameter, not a module.
 
     The config defaults use `head_dim == v_head_dim`, so `o_proj` reads exactly
     `hidden_size` columns and the input norm's width no longer rejects it. The
@@ -203,7 +203,9 @@ def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
     omitted = {_canonicalize_live_key(name, state) for name in fixture["model_only_keys"]}
     checkpoint = sorted(set(state) - omitted)
     released = sorted(
-        name.replace(".self_attn.", ".attn.") if name.startswith("visual.") else name for name in checkpoint
+        name.replace(".self_attn.", ".attn.") if name.startswith("visual.")
+        else name.replace(".attn_sink_bias", ".attention_sink_bias")
+        for name in checkpoint
     )
     assert len(checkpoint) == fixture["live_key_count"]
     assert hashlib.sha256("\n".join(released).encode()).hexdigest() == fixture["live_keys_sha256"]

@@ -12,6 +12,11 @@ def test_attention_module_vocabulary():
     definitions = models / "definitions"
     legacy_names = (
         "crossattention",
+        "layernorm_before_attention",
+        "attention_sink_bias",
+        "relative_attention_bias",
+        "global_relative_attention_bias",
+        "relative_attention_bias_layer",
         "attention_residual_gate",
         "self_attention_res_norm",
         "self_attention_res_proj",

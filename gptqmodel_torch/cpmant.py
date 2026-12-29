@@ -94,8 +94,10 @@ class StandaloneCpmAnt(_StandaloneDecoder):
         index = rename_checkpoint_prefixes(index, aliases, "CPM-Ant")
         return rename_checkpoint_keys(
             index,
-            lambda name: name.replace(".self_att.self_attention.", ".self_attn.attn.")
+            lambda name: name.replace(".position_bias.relative_attention_bias", ".position_bias.relative_attn_bias")
+            .replace(".self_att.self_attention.", ".self_attn.attn.")
             .replace(".self_att.", ".self_attn.")
+            .replace(".layernorm_before_attention.", ".layernorm_before_attn.")
             .replace(".self_attn.attn.project_q.", ".self_attn.attn.q.")
             .replace(".self_attn.attn.project_k.", ".self_attn.attn.k.")
             .replace(".self_attn.attn.project_v.", ".self_attn.attn.v.")

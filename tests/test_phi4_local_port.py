@@ -285,7 +285,7 @@ def _audio_oracle(module, features, mask):
     rel = (torch.arange(length)[None] - torch.arange(length)[:, None]).clamp(
         -config.bias_max_distance, config.bias_max_distance - 1
     )
-    bias = w["relative_attention_bias_layer.bias_values.weight"][rel + config.bias_max_distance].permute(2, 0, 1)
+    bias = w["relative_attn_bias_layer.bias_values.weight"][rel + config.bias_max_distance].permute(2, 0, 1)
     for index in range(config.num_blocks):
         root = f"encoders.{index}."
         x = x + 0.5 * mlp(x, root + "feed_forward_in")

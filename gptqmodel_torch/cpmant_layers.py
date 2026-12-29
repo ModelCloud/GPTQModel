@@ -18,10 +18,10 @@ class SegmentPositionBias(nn.Module):
         self.buckets = config.position_bias_num_buckets
         self.max_distance = config.position_bias_max_distance
         self.segments = config.segment_types
-        self.relative_attention_bias = nn.Parameter(
+        self.relative_attn_bias = nn.Parameter(
             torch.empty(self.buckets + self.segments**2, config.attention_heads)
         )
-        nn.init.normal_(self.relative_attention_bias, std=config.init_std)
+        nn.init.normal_(self.relative_attn_bias, std=config.init_std)
 
     def forward(self, segments, past):
         positions = torch.arange(segments.size(1), device=segments.device)
@@ -37,7 +37,7 @@ class SegmentPositionBias(nn.Module):
         key = segments[:, None, :]
         between_segments = self.buckets + query * self.segments + key
         indices = torch.where(query == key, within_segment, between_segments)
-        return F.embedding(indices, self.relative_attention_bias).movedim(-1, 1)
+        return F.embedding(indices, self.relative_attn_bias).movedim(-1, 1)
 
 
 class CpmAntAttn(nn.Module):
@@ -72,7 +72,7 @@ class CpmAntLayer(nn.Module):
         super().__init__()
         width, inner = config.hidden_size, config.dim_ff
         self.self_attn = nn.Module()
-        self.self_attn.layernorm_before_attention = LlamaRMSNorm(width, config.eps)
+        self.self_attn.layernorm_before_attn = LlamaRMSNorm(width, config.eps)
         self.self_attn.attn = CpmAntAttn(config, index, linear)
         self.mlp = nn.Module()
         self.mlp.layernorm_before_ffn = LlamaRMSNorm(width, config.eps)
@@ -84,7 +84,7 @@ class CpmAntLayer(nn.Module):
         self.dropout = nn.Dropout(config.dropout_p)
 
     def forward(self, hidden_states, attention_mask=None, position_bias=None, cache=None, **kwargs):
-        projected = self.self_attn.layernorm_before_attention(hidden_states)
+        projected = self.self_attn.layernorm_before_attn(hidden_states)
         attn, _ = self.self_attn.attn(
             projected, attention_mask, position_bias, cache,
         )

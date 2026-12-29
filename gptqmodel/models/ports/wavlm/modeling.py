@@ -85,11 +85,11 @@ class WavLMAttn(nn.Module):
 class WavLMPositionEmbedding(Wav2Vec2PositionEmbedding):
     def __init__(self, config):
         super().__init__(config)
-        self.relative_attention_bias = T5RelativeAttnBias(config)
+        self.relative_attn_bias = T5RelativeAttnBias(config)
 
     def attn_bias(self, frames):
-        positions = torch.arange(frames, device=self.relative_attention_bias.weight.device)
-        return self.relative_attention_bias(positions, positions, consecutive=True)
+        positions = torch.arange(frames, device=self.relative_attn_bias.weight.device)
+        return self.relative_attn_bias(positions, positions, consecutive=True)
 
 
 class WavLMEncoderLayer(Wav2Vec2EncoderLayer):

@@ -60,7 +60,8 @@ def test_released_t5_inventory_and_plan(model_type, geometry, count, digest):
     config = ModelConfig.build(model_type, **geometry)
     with torch.device("meta"):
         model = model_class(config)
-    shapes = {name: list(value.shape) for name, value in model.state_dict().items()}
+    # The inventory predates the relative bias rename.
+    shapes = {name.replace("relative_attn_bias", "relative_attention_bias"): list(value.shape) for name, value in model.state_dict().items()}
     if config.tie_word_embeddings:
         assert shapes.pop("lm_head.weight") == shapes["encoder.token_embedding.weight"]
     assert len(shapes) == count
@@ -156,7 +157,7 @@ def checkpoint(tmp_path, gated, model_type="t5", *, shared_only=False):
     for source, runtime in (
         ("shared.weight", "encoder.token_embedding.weight"),
         ("encoder.block.0.layer.0.SelfAttention.relative_attention_bias.weight",
-         "encoder.layers.0.self_attn.relative_attention_bias.weight"),
+         "encoder.layers.0.self_attn.relative_attn_bias.weight"),
         ("decoder.block.0.layer.1.EncDecAttention.o.weight", "decoder.layers.0.cross_attn.out.weight"),
         ("decoder.block.0.layer.2.DenseReluDense.wo.weight", "decoder.layers.0.mlp.down.weight"),
     ):
@@ -170,7 +171,7 @@ def checkpoint(tmp_path, gated, model_type="t5", *, shared_only=False):
     if model_type == "umt5":
         for stack in ("encoder", "decoder"):
             for layer in range(len(getattr(model, stack).layers)):
-                key = f"{stack}.layers.{layer}.self_attn.relative_attention_bias.weight"
+                key = f"{stack}.layers.{layer}.self_attn.relative_attn_bias.weight"
                 if key in state:
                     state[f"{stack}.block.{layer}.layer.0.SelfAttention.relative_attention_bias.weight"] = state.pop(key)
     if shared_only:
@@ -253,8 +254,8 @@ def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, me
     def observe_relative_bias(module, _args, kwargs):
         assert kwargs["relative_bias"] is None
         assert kwargs["relative_buckets"].dtype == torch.long
-        actual = module.relative_attention_bias.weight
-        expected = original.decoder.layers[module.layer_idx].self_attn.relative_attention_bias.weight
+        actual = module.relative_attn_bias.weight
+        expected = original.decoder.layers[module.layer_idx].self_attn.relative_attn_bias.weight
         torch.testing.assert_close(actual, expected.to(actual))
         observed.add(module.layer_idx)
 
@@ -282,8 +283,8 @@ def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, me
         torch.testing.assert_close(value, original.encoder.state_dict()[name].to(value.dtype))
     if model_type == "umt5":
         for layer, original_layer in zip(model.decoder.layers, original.decoder.layers, strict=True):
-            bias = layer.self_attn.relative_attention_bias.weight
-            torch.testing.assert_close(bias, original_layer.self_attn.relative_attention_bias.weight.to(bias))
+            bias = layer.self_attn.relative_attn_bias.weight
+            torch.testing.assert_close(bias, original_layer.self_attn.relative_attn_bias.weight.to(bias))
     head = model.get_output_embeddings().weight
     torch.testing.assert_close(head, original.get_output_embeddings().weight.to(head.dtype))
     with torch.no_grad():
@@ -324,3 +325,13 @@ def test_independent_t5_reference(model_type, gated, scale):
         generation = {key: row[key] for key in ("input_ids", "attention_mask")}
         tokens = torch_reference.generate(**generation, max_new_tokens=4, num_beams=2, use_cache=False)
         torch.testing.assert_close(native.generate(**generation, max_new_tokens=4, num_beams=2), tokens)
+
+
+@pytest.mark.parametrize("container", ["SelfAttention", "SelfAttn"])
+def test_t5_attn_checkpoint_container(container):
+    from gptqmodel.models.ports.t5.checkpoint import checkpoint_key, checkpoint_key_for_lazy_load
+
+    prefix = f"encoder.block.0.layer.0.{container}."
+    for rename in (checkpoint_key, checkpoint_key_for_lazy_load):
+        assert rename(prefix + "relative_attention_bias.weight") == "encoder.layers.0.self_attn.relative_attn_bias.weight"
+        assert rename(prefix + "q.weight") == "encoder.layers.0.self_attn.q.weight"

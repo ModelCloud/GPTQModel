@@ -125,7 +125,7 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     ),
     # Fixed planner outcomes that still differ from the derivation.
     ("mimo_v2", "default"): (
-        "tracker-gap: the `attention_sink_bias:!` leaf ends the q/k/v block, so since #6449 o_proj has no source "
+        "tracker-gap: the `attn_sink_bias:!` leaf ends the q/k/v block, so since #6449 o_proj has no source "
         "(fail-closed) and v_proj -> o_proj is not emitted; canonical folds v -> o"
     ),
     ("glm5_next", "default"): (

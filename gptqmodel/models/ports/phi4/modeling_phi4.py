@@ -232,7 +232,7 @@ class AudioEncoder(native.Phi4MultimodalAudioModel):
         self.config = source.config
         self.encoder_embedding = source.encoder_embedding
         self.embed = source.embed
-        self.relative_attention_bias_layer = source.relative_attention_bias_layer
+        self.relative_attn_bias_layer = source.relative_attn_bias_layer
         self.encoders = nn.ModuleList([Phi4MMAudioLayer(layer) for layer in source.encoders])
         self.gradient_checkpointing = False
 
@@ -247,7 +247,7 @@ class AudioEncoder(native.Phi4MultimodalAudioModel):
             if mask is not None:
                 masks_unfold = F.pad(mask.squeeze(1), (0, padding)).reshape(-1, 500)
             hs_mask = self.calculate_hs_mask(hidden_states, hidden_states.device, masks_unfold)
-        bias = self.relative_attention_bias_layer(hidden_states)
+        bias = self.relative_attn_bias_layer(hidden_states)
         # The source uses masked_softmax: false entries must be excluded, not added as 0/1.
         attention_mask = bias.expand(
             bs if seq_len <= 500 else hidden_states.shape[0], -1, hidden_states.shape[1], -1

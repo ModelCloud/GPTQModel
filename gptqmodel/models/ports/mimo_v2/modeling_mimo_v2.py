@@ -94,7 +94,7 @@ def eager_attn_forward(
         attn_weights = attn_weights + causal_mask
 
     if sinks is not None:
-        sinks = module.attention_sink_bias.reshape(1, -1, 1, 1).expand(query.shape[0], -1, query.shape[-2], -1)
+        sinks = module.attn_sink_bias.reshape(1, -1, 1, 1).expand(query.shape[0], -1, query.shape[-2], -1)
         attn_weights = torch.cat([attn_weights, sinks], dim=-1)
 
     attn_weights = attn_weights - attn_weights.max(dim=-1, keepdim=True).values
@@ -224,7 +224,7 @@ class MiMoV2Attn(nn.Module):
         self.v_size = self.num_key_value_heads * self.v_head_dim
         self.o_hidden_size = self.num_attention_heads * self.v_head_dim
         self.v_scale = config.attention_value_scale
-        self.attention_sink_bias = (
+        self.attn_sink_bias = (
             nn.Parameter(torch.zeros(self.num_attention_heads), requires_grad=False)
             if (
                 (config.add_full_attention_sink_bias and not is_swa)
@@ -280,7 +280,7 @@ class MiMoV2Attn(nn.Module):
         attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             attn_implementation, eager_attn_forward
         )
-        if self.attention_sink_bias is not None and attn_implementation == "sdpa":
+        if self.attn_sink_bias is not None and attn_implementation == "sdpa":
             logger.warning_once(
                 "MiMoV2 attention sink bias is not supported by SDPA; falling back to eager attention for correctness."
             )
@@ -293,10 +293,10 @@ class MiMoV2Attn(nn.Module):
             "is_causal": self.is_causal,
         }
         if attn_interface is eager_attn_forward:
-            attention_kwargs["sinks"] = self.attention_sink_bias
+            attention_kwargs["sinks"] = self.attn_sink_bias
         else:
-            if self.attention_sink_bias is not None:
-                attention_kwargs["s_aux"] = self.attention_sink_bias
+            if self.attn_sink_bias is not None:
+                attention_kwargs["s_aux"] = self.attn_sink_bias
             if self.sliding_window is not None:
                 attention_kwargs["sliding_window"] = self.sliding_window
 
@@ -946,8 +946,8 @@ class MiMoV2ModelBase(TypedModelBase):
             init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
             if hasattr(module, "e_score_correction_bias"):
                 init.zeros_(module.e_score_correction_bias)
-        elif isinstance(module, MiMoV2Attn) and module.attention_sink_bias is not None:
-            init.zeros_(module.attention_sink_bias)
+        elif isinstance(module, MiMoV2Attn) and module.attn_sink_bias is not None:
+            init.zeros_(module.attn_sink_bias)
         elif isinstance(module, MiMoVisionAttn) and module.sinks is not None:
             init.zeros_(module.sinks)
         elif isinstance(module, VisionRotaryEmbedding):
