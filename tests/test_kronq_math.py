@@ -228,6 +228,128 @@ def test_rotation_none_is_identity_transform():
     torch.testing.assert_close(recovered, w, rtol=0, atol=0)
 
 
+def test_biip_hadamard_return_gradient_cov_preserves_dead_channels():
+    torch.manual_seed(0)
+    m = n = 4
+    w = torch.randn(m, n, dtype=torch.float64)
+    h = torch.eye(n, dtype=torch.float64)
+    g = torch.eye(m, dtype=torch.float64)
+    g[1, 1] = 0.0
+    t_m = _hadamard_matrix(m)
+
+    for s_in, s_out in (
+        (torch.ones(n, dtype=torch.float64), torch.ones(m, dtype=torch.float64)),
+        (
+            torch.tensor([1, -1, 1, -1], dtype=torch.float64),
+            torch.tensor([-1, 1, 1, -1], dtype=torch.float64),
+        ),
+    ):
+        with_cov = biip_preprocess(
+            w,
+            h,
+            None,
+            g,
+            rotation="hadamard",
+            sign_in=s_in,
+            sign_out=s_out,
+            return_gradient_cov=True,
+        )
+        without_cov = biip_preprocess(
+            w,
+            h,
+            None,
+            g,
+            rotation="hadamard",
+            sign_in=s_in,
+            sign_out=s_out,
+            return_gradient_cov=False,
+        )
+        unrotated = (
+            (t_m @ with_cov.gradient_cov @ t_m.T) * s_out[:, None] * s_out[None, :]
+        )
+        expected = (
+            (g / g.diagonal().max())
+            / with_cov.scale_out[None, :]
+            / with_cov.scale_out[:, None]
+        )
+        torch.testing.assert_close(unrotated, expected, rtol=1e-10, atol=1e-10)
+        assert abs(unrotated[1, 1].item()) < 1e-12
+        assert without_cov.gradient_cov is None
+        torch.testing.assert_close(with_cov.weight, without_cov.weight, rtol=0, atol=0)
+        torch.testing.assert_close(
+            with_cov.hessian, without_cov.hessian, rtol=0, atol=0
+        )
+        torch.testing.assert_close(with_cov.drift, without_cov.drift, rtol=0, atol=0)
+        torch.testing.assert_close(
+            with_cov.scale_in, without_cov.scale_in, rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            with_cov.scale_out, without_cov.scale_out, rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            with_cov.input_mul, without_cov.input_mul, rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            with_cov.output_mul, without_cov.output_mul, rtol=0, atol=0
+        )
+
+    zero_res = biip_preprocess(
+        w,
+        h,
+        None,
+        torch.zeros((m, m), dtype=torch.float64),
+        rotation="hadamard",
+        sign_in=torch.ones(n, dtype=torch.float64),
+        sign_out=torch.ones(m, dtype=torch.float64),
+        return_gradient_cov=True,
+    )
+    assert bool(torch.isfinite(zero_res.scale_out).all())
+    assert bool((zero_res.gradient_cov == 0).all())
+
+
+def test_biip_rotation_none_return_gradient_cov():
+    w, h, c, g = _biip_fixture(m=4, n=12)
+    g[1, 1] = 0.0
+    s_in = torch.ones(12, dtype=torch.float64)
+    s_out = torch.ones(4, dtype=torch.float64)
+
+    res = biip_preprocess(
+        w,
+        h,
+        c,
+        g,
+        rotation="none",
+        sign_in=s_in,
+        sign_out=s_out,
+        return_gradient_cov=True,
+    )
+    assert res.gradient_cov is not None
+    assert res.gradient_cov.dtype == torch.float64
+    assert res.gradient_cov.data_ptr() != g.data_ptr()
+    torch.testing.assert_close(res.gradient_cov, g, rtol=0, atol=0)
+    assert res.gradient_cov[1, 1].item() == 0.0
+
+    res_none = biip_preprocess(
+        w,
+        h,
+        c,
+        g,
+        rotation="none",
+        sign_in=s_in,
+        sign_out=s_out,
+        return_gradient_cov=False,
+    )
+    assert res_none.gradient_cov is None
+
+    with pytest.raises(KronQConfigError, match="gradient covariance matrix"):
+        biip_preprocess(w, h, c, None, rotation="none", return_gradient_cov=True)
+
+    with pytest.raises(KronQConfigError, match="full matrix"):
+        biip_preprocess(
+            w, h, c, torch.ones(4, dtype=torch.float64), rotation="none", return_gradient_cov=True
+        )
+
+
 def _oracle_fit(values, bits):
     """Independent row-wise affine grid fit for one group slice [rows, cols]."""
     maxq = (1 << bits) - 1
