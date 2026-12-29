@@ -287,6 +287,7 @@ CONFIG = vendored.CONFIG | _entries({
     "pvt_v2": "pvt_v2.configuration.PvtV2Config",
     "glpn": "glpn.configuration.GLPNConfig",
     "segformer": "segformer.configuration.SegformerConfig",
+    "upernet": "upernet.configuration.UperNetConfig",
     "depth_anything": "depth_anything.configuration.DepthAnythingConfig",
     "dpt": "dpt.configuration.DPTConfig",
     "zoedepth": "zoedepth.configuration.ZoeDepthConfig",
@@ -517,6 +518,7 @@ CTC = _entries({
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
 SEMANTIC_SEGMENTATION = _entries({
     "segformer": "segformer.modeling.SegformerForSemanticSegmentation",
+    "upernet": "upernet.modeling.UperNetForSemanticSegmentation",
 })
 
 DEPTH_ESTIMATION = _entries({
@@ -588,6 +590,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "pvt_v2": "swin.processing.SwinProcessor",
     "glpn": "glpn.processing.GLPNProcessor",
     "segformer": "segformer.processing.SegformerProcessor",
+    "upernet": "segformer.processing.SegformerProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingProcessor",
     "dpt": "depth_anything.processing.DepthAnythingProcessor",
     "zoedepth": "zoedepth.processing.ZoeDepthProcessor",
@@ -693,6 +696,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "pvt_v2",
     "glpn",
     "segformer",
+    "upernet",
     "depth_anything",
     "dpt",
     "zoedepth",
@@ -780,6 +784,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "pvt_v2": "swin.processing.SwinImageProcessor",
     "glpn": "glpn.processing.GLPNImageProcessor",
     "segformer": "segformer.processing.SegformerImageProcessor",
+    "upernet": "segformer.processing.SegformerImageProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
     "dpt": "depth_anything.processing.DepthAnythingImageProcessor",
     "table-transformer": "detr.processing.DetrImageProcessor",

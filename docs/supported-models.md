@@ -212,6 +212,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SegFormer B0](#segformer-b0) | `segformer` |
 | [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
 | [MaskFormer Swin Tiny](#maskformer-swin-tiny) | `maskformer` |
+| [UperNet ConvNeXt Tiny](#upernet-convnext-tiny) | `upernet` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTPose Base Simple](#vitpose-base-simple) | `vitpose` |
@@ -1473,6 +1474,19 @@ and inference. Decode the class and mask query logits using
 `model.processor.image_processor.post_process_semantic_segmentation(outputs, target_sizes=[(height, width)])`.
 GPTQ and plain AWQ (4 bits, group size 32) quantize the last Swin stage’s 12 attention
 and MLP projections. The earlier stages, feature pyramid, DETR decoder and heads stay dense.
+
+### UperNet ConvNeXt Tiny
+
+[OpenMMLab UperNet ConvNeXt Tiny](https://huggingface.co/openmmlab/upernet-convnext-tiny/tree/876ffc56b819a829448f7e81e9f8606deef6fb65)
+segments images into 150 ADE20K classes. Load it with
+`model = GPTQModel.load("openmmlab/upernet-convnext-tiny")`. For a PIL image, run
+`output = model(**model.processor(image))` and restore its label map with
+`model.processor.post_process_semantic_segmentation(output, [(image.height, image.width)])[0]`.
+
+For GPTQ or plain AWQ, supply one `dict(model.processor(image))` per calibration
+image. Both methods pack the two MLP projections in each of the 18 backbone
+blocks. Convolutions, residual scales, stage norms and both segmentation heads
+remain dense. The auxiliary training head is preserved on export.
 
 ### SegFormer B0
 

@@ -758,6 +758,16 @@
       }
     }
   },
+  "upernet": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/upernet/config.json"},
+      "layers": {
+        "backbone.encoder.layers": [
+        {"layers": "0-17", "groups": []}
+        ]
+      }
+    }
+  },
   "dinov3_convnext": {
     "default": {
       "spec": {"fixture": "fixtures/ports/dinov3_convnext/config.json"},

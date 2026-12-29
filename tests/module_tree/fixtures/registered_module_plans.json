@@ -11,6 +11,7 @@
     "swinv2": "Swinv2QModel",
     "focalnet": "FocalNetQModel",
     "convnext": "ConvNextQModel",
+    "upernet": "UperNetQModel",
     "superglue": "SuperGlueQModel",
     "lightglue": "LightGlueQModel",
     "convnextv2": "ConvNextV2QModel",
@@ -1461,6 +1462,14 @@
     },
     "ConvNextQModel/gptq": {
       "layers": ["encoder.layers"],
+      "blocks": [
+        ["layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "UperNetQModel/gptq": {
+      "layers": ["backbone.encoder.layers"],
       "blocks": [
         ["layernorm:!"],
         ["mlp.up"],

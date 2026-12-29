@@ -141,6 +141,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "pvt_v2": {"default": _released("pvt_v2/config.json")},
     "glpn": {"default": _released("glpn/config.json")},
     "segformer": {"default": _released("segformer/config.json")},
+    "upernet": {"default": _released("upernet/config.json")},
     "depth_anything": {"default": _released("depth_anything/config.json")},
     "dpt": {"default": _released("dpt/config.json")},
     "zoedepth": {"default": _released("zoedepth/config.json")},
