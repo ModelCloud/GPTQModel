@@ -6002,6 +6002,10 @@
       "definition": "FSMTQModel",
       "reason": "FSMT uses split post-norm decoder projections and has no fusion qualification."
     },
+    "vits": {
+      "definition": "VitsQModel",
+      "reason": "VITS retains separate relative key and value terms and uses unfused encoder attention."
+    },
     "m2m_100": {
       "definition": "M2M100QModel",
       "reason": "M2M100 uses split decoder projections for self-attention and encoder cross-attention."

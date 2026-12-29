@@ -248,6 +248,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LongT5 Local and Transient-Global | `longt5` |
 | [LED long-document summarization](#led-long-document-summarization) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
+| MMS VITS speech synthesis | `vits` |
 | M2M100 and dense NLLB | `m2m_100` |
 | [Kyutai Speech-to-Text](#kyutai-speech-to-text) | `kyutai_speech_to_text` |
 | [NVIDIA Nemotron ASR Streaming](#nvidia-nemotron-asr-streaming) | `nemotron_asr_streaming` |
@@ -2574,3 +2575,35 @@ flowchart LR
 ```
 
 [Published VibeVoice ASR checkpoint](https://huggingface.co/microsoft/VibeVoice-ASR-HF/tree/f22241c2062b3b25272bf117397e03d73381037a)
+
+
+## MMS VITS speech synthesis
+
+The native single-speaker VITS port supports the stochastic duration and
+HiFi-GAN geometry in the [MMS English checkpoint](https://huggingface.co/facebook/mms-tts-eng).
+Tokenicer reads the published character inventory and normalization options.
+
+```python
+import torch
+from gptqmodel import EagerAttn, GPTQModel
+
+model = GPTQModel.load("facebook/mms-tts-eng", attn=EagerAttn())
+batch = model.tokenizer("The sky is clear today.", return_tensors="pt").to(model.model.device)
+with torch.inference_mode():
+    result = model(**batch)
+waveform = result.waveform[0, :result.sequence_lengths[0]]
+sampling_rate = model.model.config.sampling_rate
+```
+
+GPTQ and plain AWQ pack the 24 text attention projections. The convolutional
+feed-forward network, position weights, stochastic duration flow, posterior
+weights, and waveform decoder stay dense. Eager attention applies the
+relative key and value terms.
+
+```mermaid
+flowchart LR
+    A["Tokenicer character IDs"] --> B["VitsEncoder relative attention"]
+    B --> C["VitsDuration and latent prior"]
+    C --> D["VitsLatentFlow"]
+    D --> E["VitsVocoder waveform"]
+```
