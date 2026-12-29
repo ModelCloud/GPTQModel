@@ -10,6 +10,9 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, TwoProjectionMLP
 
 
+_CPU_AUDIO_CHUNK_LIMIT = 2 ** 15 - 1
+
+
 class AudioCausalConv(nn.Conv1d):
     def __init__(self, in_channels, out_channels, kernel_size, *, stride=1, groups=1):
         super().__init__(in_channels, out_channels, kernel_size, stride=stride, groups=groups)
@@ -107,7 +110,13 @@ class VibeVoiceAudioTower(nn.Module):
     def _encode(self, audio):
         acoustic_history, semantic_history = {}, {}
         acoustic, semantic = [], []
-        for chunk in audio.split(self.chunk_size, dim=-1):
+        chunk_size = self.chunk_size
+        if audio.device.type == "cpu":
+            # oneDNN's AArch64 depthwise convolution rejects longer signal axes.
+            # Hop-aligned boundaries retain the same causal windows.
+            cpu_chunk = max(1, _CPU_AUDIO_CHUNK_LIMIT // self.hop_length) * self.hop_length
+            chunk_size = min(chunk_size, cpu_chunk)
+        for chunk in audio.split(chunk_size, dim=-1):
             acoustic.append(self.acoustic_encoder(chunk, acoustic_history))
             semantic.append(self.semantic_encoder(chunk, semantic_history))
         return torch.cat(acoustic, dim=1), torch.cat(semantic, dim=1)

@@ -103,6 +103,22 @@ def test_chunked_audio_and_decoder_logits_match_reference():
         actual(**{**tokens, "input_ids": invalid}, sample=False)
 
 
+@torch.inference_mode()
+def test_cpu_waveform_chunks_preserve_audio_frames():
+    fields = tiny_fields() | {"acoustic_tokenizer_chunk_size": 65536}
+    model = VibeVoiceAsrForConditionalGeneration(VibeVoiceAsrConfig(**fields)).eval()
+    tower = model.model.audio_tower
+    audio = torch.sin(torch.arange(32772).reshape(1, 1, -1) / 5) * 0.03
+    observed = []
+    stem = tower.acoustic_encoder.stages[0].conv
+    with stem.register_forward_pre_hook(lambda module, inputs: observed.append(inputs[0].shape[-1])):
+        actual = model.get_audio_features(audio, sample=False)
+    assert observed == [32764, 8]
+    tower.chunk_size = 2048
+    expected = model.get_audio_features(audio, sample=False)
+    torch.testing.assert_close(actual.pooler_output, expected.pooler_output)
+
+
 @pytest.fixture
 def nested_checkpoint(tmp_path):
     root, folder = tmp_path / "source", "checkpoints/asr"
