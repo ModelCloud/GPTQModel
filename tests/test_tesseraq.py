@@ -356,3 +356,178 @@ def test_tesseraq_train_skips_optimizer_step_for_unrouted_batch():
     result = processor._layer_results[module.full_name]
     assert result.loss_after > 0
     assert result.codes.shape == block.proj.weight.shape
+
+
+def _run_tesseraq_block(block, modules, clean_inputs, noisy_inputs, qcfg):
+    processor = TesseraQProcessor(tokenizer=None, qcfg=qcfg, calibration=None)
+    for name, submodule in modules:
+        named = NamedModule(submodule, name, f"layers.0.{name}", 0)
+        processor.preprocess(named)
+    processor.receive_pristine_layer_module(layer_index=0, layer_module=block)
+    processor.receive_input_cache(
+        InputCache(
+            clean_inputs,
+            [{} for _ in clean_inputs],
+            [None for _ in clean_inputs],
+            [None for _ in clean_inputs],
+        )
+    )
+    assert (
+        processor.clean_group_layer_inputs(layer_index=0, layer_inputs=noisy_inputs)
+        is clean_inputs
+    )
+    with torch.inference_mode():
+        targets = [[block(*batch)] for batch in clean_inputs]
+    processor.receive_layer_forward_context(
+        layer_index=0,
+        layer_inputs=noisy_inputs,
+        layer_input_kwargs=[{} for _ in noisy_inputs],
+        layer_outputs=targets,
+        layer_module=block,
+    )
+    return processor, targets
+
+
+def test_tesseraq_diagnostics_report_full_block_losses():
+    class TwoProjectionBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj1 = torch.nn.Linear(4, 4, bias=False)
+            self.proj2 = torch.nn.Linear(4, 2, bias=False)
+            with torch.no_grad():
+                self.proj1.weight.copy_(
+                    torch.tensor(
+                        [
+                            [-1.0, 0.4, 1.3, 2.0],
+                            [2.0, -1.0, 0.4, 1.3],
+                            [0.4, 1.3, -1.0, 2.0],
+                            [1.3, -1.0, 2.0, 0.4],
+                        ]
+                    )
+                )
+                self.proj2.weight.copy_(
+                    torch.tensor(
+                        [
+                            [-1.0, 0.4, 1.1, 2.0],
+                            [1.3, -1.0, 2.0, 0.4],
+                        ]
+                    )
+                )
+
+        def forward(self, hidden):
+            return self.proj2(self.proj1(hidden))
+
+    block = TwoProjectionBlock()
+    clean_inputs = [[torch.zeros(1, 1, 4)] for _ in range(4)]
+    noisy_inputs = [
+        [torch.tensor([[[0.5, -1.0, 1.5, 0.25]]])],
+        [torch.tensor([[[-0.75, 0.2, 0.9, -1.1]]])],
+        [torch.tensor([[[1.2, 0.3, -0.4, 0.8]]])],
+        [torch.tensor([[[-0.2, 1.7, 0.1, -0.9]]])],
+    ]
+    qcfg = TesseraQConfig(
+        bits=2,
+        group_size=4,
+        rounds=1,
+        thresholds=(0.5,),
+        iterations=3,
+        batch_size=2,
+        learning_rate=1e-3,
+        optimize_scale=False,
+        seed=11,
+    )
+    processor, targets = _run_tesseraq_block(
+        block,
+        [("proj1", block.proj1), ("proj2", block.proj2)],
+        clean_inputs,
+        noisy_inputs,
+        qcfg,
+    )
+    result1 = processor._layer_results["layers.0.proj1"]
+    result2 = processor._layer_results["layers.0.proj2"]
+
+    with torch.inference_mode():
+        before_losses = []
+        for batch, target_batch in zip(noisy_inputs, targets, strict=True):
+            produced = block(*batch)
+            residual = produced - target_batch[0]
+            before_losses.append(residual.square().sum(dim=-1).mean())
+        expected_before = torch.stack(before_losses).mean().item()
+
+        after_losses = []
+        for batch, target_batch in zip(noisy_inputs, targets, strict=True):
+            hidden = torch.nn.functional.linear(batch[0], result1.dequantized)
+            produced = torch.nn.functional.linear(hidden, result2.dequantized)
+            residual = produced - target_batch[0]
+            after_losses.append(residual.square().sum(dim=-1).mean())
+        expected_after = torch.stack(after_losses).mean().item()
+
+    assert expected_before > 0.0
+    assert result1.loss_before == pytest.approx(expected_before, rel=1e-5, abs=1e-7)
+    assert result1.loss_after == pytest.approx(expected_after, rel=1e-5, abs=1e-7)
+    assert result2.loss_before == pytest.approx(result1.loss_before, rel=0, abs=1e-7)
+    assert result2.loss_after == pytest.approx(result1.loss_after, rel=0, abs=1e-7)
+
+
+def test_tesseraq_loss_after_independent_of_batch_selection_order(monkeypatch):
+    class NoOpAdam:
+        def __init__(self, params):
+            self.params = params
+
+        def zero_grad(self, set_to_none=False):
+            pass
+
+        def step(self):
+            pass
+
+    monkeypatch.setattr(torch.optim, "Adam", NoOpAdam)
+
+    class ProjectionBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(4, 1, bias=False)
+            with torch.no_grad():
+                self.proj.weight.copy_(torch.tensor([[-1.0, 0.3, 1.1, 2.0]]))
+
+        def forward(self, hidden):
+            return self.proj(hidden)
+
+    clean_inputs = [[torch.zeros(1, 1, 4)] for _ in range(4)]
+    noisy_inputs = [
+        [torch.tensor([[[value, 0.0, 0.0, 0.0]]])]
+        for value in (1.0, 2.0, 3.0, 4.0)
+    ]
+
+    def run(seed):
+        block = ProjectionBlock()
+        qcfg = TesseraQConfig(
+            bits=2,
+            group_size=4,
+            rounds=1,
+            thresholds=(0.5,),
+            iterations=1,
+            batch_size=1,
+            learning_rate=1e-3,
+            optimize_scale=False,
+            seed=seed,
+        )
+        processor, _ = _run_tesseraq_block(
+            block, [("proj", block.proj)], clean_inputs, noisy_inputs, qcfg
+        )
+        return processor._layer_results["layers.0.proj"]
+
+    # These seeds sample different last mini-batches.
+    first = run(1)
+    second = run(2)
+
+    with torch.inference_mode():
+        batch_losses = []
+        for batch in noisy_inputs:
+            produced = torch.nn.functional.linear(batch[0], first.dequantized)
+            batch_losses.append(produced.square().sum(dim=-1).mean())
+        expected_after = torch.stack(batch_losses).mean().item()
+
+    assert first.loss_before == pytest.approx(second.loss_before, rel=0, abs=1e-7)
+    assert first.loss_after == pytest.approx(second.loss_after, rel=0, abs=1e-7)
+    assert first.loss_after == pytest.approx(expected_after, rel=1e-5, abs=1e-7)
+    assert max(batch_losses) - min(batch_losses) > 0.1

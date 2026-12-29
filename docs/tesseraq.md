@@ -103,6 +103,12 @@ The processor validates the reconstructed weight in that dtype before it
 installs the weight. Bias values are preserved and added once by the GPTQ
 inference kernel.
 
+The reported `loss_before` and `loss_after` diagnostics are token-weighted
+means of the full-block reconstruction error over every captured calibration
+batch. They are evaluated before training and again with the finalized
+quantized weights, so they do not depend on which mini-batches a training
+step sampled.
+
 ## Defaults and differences from the reference
 
 The defaults follow the [released Llama 2 configuration](https://github.com/Intelligent-Computing-Lab-Panda/TesseraQ/blob/0013b479a71a0ce0a27fc1692f903062554ba805/configs/quantization/llama2/tesseraq_w2g128_L2_7b.yml)
@@ -162,6 +168,8 @@ The repository tests cover:
 - clean-stream continuity across skipped blocks and independent branches,
   backward through captured masks and rotary embeddings, batches that bypass
   trainable projections, and replay overflow;
+- full-block `loss_before`/`loss_after` diagnostics independent of training
+  batch selection;
 - padded, two-block tiny Llama quantization, save, reload, and forward in
   GPTQ and GPTQ_V2.
 
