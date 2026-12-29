@@ -382,15 +382,16 @@ flowchart LR
 
 Each destination gets one converter copy and collects its inputs in order.
 Native copies share the compiled source pattern because the original rule
-handles matching. Each copy owns its operations and collection tables.
-The loader copies empty tables with built-in list or set factories directly.
-Populated tables and custom factories still use recursive copying.
+handles matching. Each copy owns its operations, pattern lists and collection
+tables. Plain strings can be shared across independent lists. Custom string
+subclasses retain recursive copying so their metadata remains independent.
+Empty tables with built-in list or set factories are copied directly.
 
 ```mermaid
 flowchart LR
-    A[Native collection table] -->|Before| B[Recursive copy]
-    A -->|Now| C{Empty with standard factory?}
-    C -->|Yes| D[Create independent empty table]
+    A[Native pattern list] -->|Before| B[Recursively copy elements]
+    A -->|Now| C{Only plain strings?}
+    C -->|Yes| D[Copy list directly]
     C -->|No| B
 ```
 

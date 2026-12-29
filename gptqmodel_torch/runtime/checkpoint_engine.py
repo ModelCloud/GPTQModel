@@ -535,6 +535,13 @@ def _copy_converter_for_load(converter):
         for table in (converter.collected_tensors, converter.layer_targets):
             if type(table) is defaultdict and not table and (table.default_factory is list or table.default_factory is set):
                 memo[id(table)] = table.copy()
+        # Pattern lists are mutable, but plain strings can be shared.
+        for patterns in (
+            converter.source_patterns, converter.target_patterns,
+            converter._original_source_patterns, converter._original_target_patterns,
+        ):
+            if type(patterns) is list and all(type(item) is str for item in patterns):
+                memo[id(patterns)] = patterns.copy()
         return deepcopy(converter, memo)
     return deepcopy(converter)
 

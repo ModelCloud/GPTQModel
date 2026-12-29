@@ -1893,3 +1893,38 @@ def test_native_converter_preserves_populated_collection_state():
     clone.layer_targets["a"].clear()
     torch.testing.assert_close(converter.collected_tensors["packed"][0], torch.ones(2))
     assert converter.layer_targets["a"] == {"packed"}
+
+
+def test_native_converter_prepares_independent_plain_pattern_lists(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    names = [f"part{i}" for i in range(32)]
+    converter = checkpoint.WeightConverter(names, "packed", operations=[checkpoint.Concatenate(dim=0)])
+    original = engine.deepcopy
+
+    def track(obj, memo):
+        for patterns in (obj.source_patterns, obj._original_source_patterns):
+            assert memo[id(patterns)] == patterns
+            assert memo[id(patterns)] is not patterns
+        return original(obj, memo)
+
+    monkeypatch.setattr(engine, "deepcopy", track)
+    clone = engine._copy_converter_for_load(converter)
+    clone.source_patterns.clear()
+    clone._original_source_patterns.clear()
+    assert converter.source_patterns == converter._original_source_patterns == names
+
+
+def test_native_converter_deepcopies_custom_pattern_metadata():
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    class Pattern(str):
+        pass
+
+    converter = checkpoint.WeightConverter("packed", ["a", "b"], operations=[checkpoint.Chunk(dim=0)])
+    pattern = Pattern("a")
+    pattern.metadata = []
+    converter.target_patterns[0] = pattern
+    clone = engine._copy_converter_for_load(converter)
+    clone.target_patterns[0].metadata.append("changed")
+    assert not pattern.metadata
