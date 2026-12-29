@@ -4120,6 +4120,7 @@ class MODALITY(str, Enum):
     IMAGE_CLASSIFICATION = "image_classification"
     MASKED_IMAGE_MODELING = "masked_image_modeling"
     SEMANTIC_SEGMENTATION = "semantic_segmentation"
+    KEYPOINT_MATCHING = "keypoint_matching"
     IMAGE_TO_DEPTH = "image_to_depth"
     IMAGE_MATTING = "image_matting"
     IMAGE_TO_TEXT = "image_to_text"

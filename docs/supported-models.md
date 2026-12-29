@@ -209,6 +209,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
+| [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large) | `dpt` |
@@ -1471,6 +1472,23 @@ mask, = segmenter.processor.post_process_semantic_segmentation(
 Use image processor batches for calibration. GPTQ and plain AWQ pack the
 12 attention and MLP projections in the final stage. The first three stages,
 patch embeddings, depthwise convolutions, norms and segmentation head stay dense.
+
+### SuperGlue Outdoor
+
+[SuperGlue Outdoor](https://huggingface.co/magic-leap-community/superglue_outdoor/tree/f4041f88aa6789c46558efaafc98316c6b58a382)
+matches keypoints across pairs of images. Load with
+`model = GPTQModel.load("magic-leap-community/superglue_outdoor", device="cpu")`.
+Pass a pair of PIL images to `inputs = model.processor([left, right])` and call
+`output = model.model(**inputs)`. Coordinates are normalized by width and height.
+Use `output.mask` to exclude padding and `output.matches >= 0` to select mutual
+matches. The standard SuperPoint detector processes grayscale views at 480 × 640.
+Detector precision can change the number of points.
+
+For 4-bit GPTQ or plain AWQ use group size 32 and one pair per calibration
+row with visible corners in both views. All 18 graph layers pack query, key,
+value, output and both MLP projections. Cross-view attention swaps the source
+of keys and values. No AWQ scales are folded. The detector, coordinate encoder,
+batch norms, final projection and optimal transport remain dense.
 
 ### GLPN KITTI
 

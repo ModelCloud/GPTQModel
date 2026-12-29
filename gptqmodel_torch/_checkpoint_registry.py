@@ -788,6 +788,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.swinv2.configuration.Swinv2Config": ["swinv2"],
     "gptqmodel.models.ports.focalnet.configuration.FocalNetConfig": ["focalnet"],
     "gptqmodel.models.ports.convnext.configuration.ConvNextConfig": ["convnext"],
+    "gptqmodel.models.ports.superglue.configuration.SuperGlueConfig": ["superglue"],
     "gptqmodel.models.ports.convnext.configuration.ConvNextV2Config": ["convnextv2"],
     "gptqmodel.models.ports.hiera.configuration.HieraConfig": ["hiera"],
     "gptqmodel.models.ports.vitmatte.configuration.VitMatteConfig": ["vitmatte"],
