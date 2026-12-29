@@ -13,7 +13,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import GPTQModel, ShardConfig
+from gptqmodel import GPTQModel, HubConfig, RemoteCodeConfig, ShardConfig
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
@@ -184,7 +184,7 @@ def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
     config_path.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
 
-    model = GPTQModel.load(v41_checkpoint, device="cpu", trust_remote_code=True, code_revision="unused")
+    model = GPTQModel.load(v41_checkpoint, device="cpu", remote=RemoteCodeConfig(model=True, tokenizer=True, revision="unused"))
 
     assert isinstance(model, DeepSeekV41FlashQModel)
     assert type(model.model) is DeepSeekV41FlashForCausalLM
@@ -230,7 +230,7 @@ def test_v41_load_reuses_the_public_checkpoint_selection(v41_checkpoint, tmp_pat
     (parent / "config.json").write_text(json.dumps(root_config), encoding="utf-8")
     shutil.copytree(v41_checkpoint, parent / "nested")
 
-    model = GPTQModel.load(str(parent), subfolder="nested", device="cpu")
+    model = GPTQModel.load(str(parent), hub=HubConfig(subfolder="nested"), device="cpu")
 
     assert isinstance(model, DeepSeekV41FlashQModel)
     assert model.model_local_path == str(parent / "nested")

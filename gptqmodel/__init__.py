@@ -446,6 +446,7 @@ from .backend import (  # noqa: F401
     TorchConfig,
     TTBlockFloatConfig,
 )
+from .load_config import HubConfig, RemoteCodeConfig  # noqa: F401
 from .looper.checkpoint import CheckpointStopped
 from .looper.checkpoint_store import CheckpointConfig
 from .models import (

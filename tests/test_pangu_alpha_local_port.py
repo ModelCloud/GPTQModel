@@ -367,7 +367,7 @@ def test_public_vocabulary_failure_and_repair(tmp_path, damage):
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -379,7 +379,7 @@ def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, 
     with torch.no_grad():
         oracle = expected(ids).logits
     wrapper = GPTQModel.load(
-        str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
+        str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
     )
     assert type(wrapper.model) is GPTPanguForCausalLM
     assert wrapper.tokenizer.encode("你好，世界！", add_special_tokens=False) == ids[0].tolist()
@@ -391,7 +391,7 @@ def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, 
         wrapper.tokenizer.save(str(target))
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
         wrapper = GPTQModel.load(
-            str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
+            str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
         )
         assert wrapper.tokenizer.encode("你好，世界！", add_special_tokens=False) == ids[0].tolist()
         with torch.no_grad():

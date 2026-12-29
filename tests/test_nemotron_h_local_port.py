@@ -203,7 +203,7 @@ def test_missing_mixer_parameters_are_initialized_from_the_config(tmp_path):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.utils.loading import load_model_config
 
     if bypass is None:
@@ -214,7 +214,7 @@ def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path,
     selected = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(selected) is NemotronHConfig
     actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32,
-                           trust_remote_code=trust, attn=EagerAttn())
+                           remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn())
     assert type(actual) is NemotronHQModel
     assert type(actual.model) is NemotronHForCausalLM
     assert not marker.exists()

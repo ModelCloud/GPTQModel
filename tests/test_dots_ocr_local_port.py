@@ -23,7 +23,7 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.dots_ocr import DotsOCRQModel
 from gptqmodel.models.ports.dots_ocr import (
     DotsImageProcessor,
@@ -921,7 +921,7 @@ def test_hostile_auto_map_is_ignored_for_loader_and_public_load(monkeypatch):
 
         loaded = GPTQModel.load(
             str(target),
-            trust_remote_code=True,
+            remote=RemoteCodeConfig(model=True, tokenizer=True),
             device="cpu",
             dtype=torch.float32,
             tokenizer=_synthetic_tokenizer(),

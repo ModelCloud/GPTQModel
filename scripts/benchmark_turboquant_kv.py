@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import GPTQModel, TurboQuantConfig
+from gptqmodel import GPTQModel, HubConfig, TurboQuantConfig
 from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_sync
@@ -242,7 +242,7 @@ def main() -> None:
         args.model,
         device=args.device,
         dtype=dtype,
-        local_files_only=args.local_files_only,
+        hub=HubConfig(offline=args.local_files_only),
     )
     lengths = [int(item) for item in args.context_lengths.split(",") if item.strip()]
     dense_bytes = _dense_bytes(model.model, lengths, dtype)

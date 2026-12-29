@@ -17,7 +17,7 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
   `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=` and
   `offload_buffers=`. Use `placement=` (a `Placement`, a target string such as
   `"accel"` / `"accel:0"` / `"cpu>accel:0"`, a rules dict, or
-  `Placement.budget({...})`) and `offload_dir=` for `disk>` targets.
+  `Placement.budget({...})`) with `offload_dir=` on the placement for `disk>` targets.
 - **External callers** own Accelerate dispatch when they load a checkpoint
   through Transformers or Optimum. See [Accelerate scope](#accelerate-scope).
 
@@ -209,7 +209,7 @@ and `device=`:
 | `placement={"": "accel:0", "model.layers.[16:]": "accel:1"}` | those rules (the Placement language) |
 | `placement=Placement.budget({...})` | budget packing (quantized loads use GPT-QModel's deterministic layer-wise builder under the budget) |
 | `device="accel:1"` / `"cuda:1"` / `("accel:0", "accel:1")` | one device (whole model) or a device pool (layer-wise split) |
-| `offload_dir=...` | directory for `disk>` targets of an explicit placement |
+| `placement=Placement(rules, offload_dir=...)` | directory for `disk>` targets, retained when binding a policy |
 
 Passing `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=`
 or `offload_buffers=` raises `TypeError` naming the replacement: there is no

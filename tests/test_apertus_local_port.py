@@ -167,7 +167,7 @@ def test_checkpoint_code_never_replaces_definition(tmp_path, monkeypatch, kind, 
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_public_load_uses_native_or_package_owned_class(tmp_path, monkeypatch, kind, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     original, marker = poisoned_checkpoint(tmp_path, kind)
     if kind.removesuffix("_pruned") == "apertus1p5":
@@ -178,7 +178,7 @@ def test_public_load_uses_native_or_package_owned_class(tmp_path, monkeypatch, k
         monkeypatch.setenv(BYPASS_ENV, "1")  # Both opt-ins still cannot supersede the owned definition.
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float32)
     assert type(loaded.model) is type(original)
     if kind.removesuffix("_pruned") == "apertus1p5":
         assert loaded.processor.tokenizer is loaded.tokenizer.tokenizer
@@ -366,7 +366,7 @@ def test_tied_pruned_head_mutation_rejected_at_constructor(kind, outer_tied, inn
 
 @pytest.mark.parametrize("kind,outer_tied,inner_tied", PRUNED_TYING_CASES)
 def test_public_load_rejects_tied_pruned_head_and_retries(tmp_path, monkeypatch, kind, outer_tied, inner_tied):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     original, marker = poisoned_checkpoint(tmp_path, kind + "_pruned")
     if kind == "apertus1p5":
@@ -380,13 +380,13 @@ def test_public_load_rejects_tied_pruned_head_and_retries(tmp_path, monkeypatch,
     (tmp_path / "config.json").write_text(json.dumps(payload))
     monkeypatch.setenv(BYPASS_ENV, "1")
     with pytest.raises(StrictDataclassClassValidationError, match="tie_word_embeddings.*pruned"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
     payload["tie_word_embeddings"] = False
     if kind == "apertus1p5":
         payload["text_config"]["tie_word_embeddings"] = False
     (tmp_path / "config.json").write_text(json.dumps(payload))
-    restored = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True).model
+    restored = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True)).model
     with torch.inference_mode():
         ids = torch.tensor([[1, 12, 13]])
         result = restored(ids, labels=ids, use_cache=False)

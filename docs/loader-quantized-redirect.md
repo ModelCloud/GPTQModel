@@ -90,6 +90,43 @@ config.save(dst=output)
 processor.save(dst=output)
 ```
 
+### Checkpoint selection, permissions and offload
+
+Previously, `GPTQModel.load` forwarded individual Hub and trust keywords.
+It now rejects them before reading the checkpoint, even for `None`.
+Import `HubConfig` and `RemoteCodeConfig` from `gptqmodel`, and `Placement`
+from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtype`, `device`, `backend`
+and `quant` on the load call.
+
+| Former load keyword | Current spelling |
+| --- | --- |
+| `revision`, `subfolder`, `cache_dir` | `hub=HubConfig(revision="v1", subfolder="packed", cache_dir="/models")` |
+| `local_files_only`, `force_download` | `HubConfig(offline=True)` or `HubConfig(force=True)` |
+| Snapshot controls such as `max_workers` | `HubConfig(max_workers=4)` |
+| `trust_remote_code`, `tokenizer_trust_remote_code` | `remote=RemoteCodeConfig(model=False, tokenizer=False)` |
+| `code_revision` | `RemoteCodeConfig(revision="code-ref")` for model code |
+| `offload_dir` | `placement=Placement({"": "cpu", "model.layers.0": "disk>cpu"}, offload_dir="/tmp/offload")` |
+
+Omit `remote` to deny both permissions. Enabling one never enables the other.
+Checkpoint Python also requires the [existing safety bypass](trust-remote-code-isolation.md).
+A model code revision is separate from the weights revision. Package-owned
+implementations continue to ignore checkpoint Python.
+
+Use `HubConfig(revision=...)` for a commit pin. Remove `_commit_hash`,
+`resume_download`, `proxies`, `_fast_init`, `low_cpu_mem_usage`, `weights_only`
+and `use_safetensors`. The loader controls initialization and safe weight loading.
+
+```mermaid
+flowchart LR
+    A[Load arguments] --> B{Legacy keyword?}
+    B -->|Yes| C[TypeError before I/O]
+    B -->|No| D[Validate typed controls]
+    D --> E[Select one checkpoint]
+    E --> F[Resolve model and tokenizer permissions separately]
+    F --> G[Load dense or packed weights]
+    G --> H[Bind placement with its offload directory]
+```
+
 ### Selecting attention
 
 Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string
@@ -202,6 +239,17 @@ Nemotron Labs Diffusion reads the prefix during denoising. Use
 `cache=output.cache` with `use_cache=True` on the pass that commits
 the completed block. Raon1 Mini returns a hybrid cache that also holds
 convolution and recurrent state. Reuse it across chunks of the same request.
+
+## Generation and KV controls
+
+Keep request options on `model.generate`. For quantized KV caches,
+`_prepare_kv_quant_cache` resolves explicit arguments first, then the supplied
+`generation_config`, then model defaults. `use_cache=False` bypasses cache
+creation. Only dynamic caches are supported with KV quantization. A supplied
+`cache` must match the configured cache type. Compiled generation and static
+caches are incompatible with this path. Keep `kv=` on `GPTQModel.load` for
+the quantization policy. Moving `cache_implementation` into that policy would
+change per-request overrides and affect users who generate without KV quantization.
 
 ## Generation settings during checkpoint loading
 

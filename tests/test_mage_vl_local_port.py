@@ -149,7 +149,7 @@ def _vision_oracle(model, pixels, grid, positions):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_load_ignores_all_hostile_checkpoint_maps(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.models.local import LocalModelLoader
 
     model = _model()
@@ -169,7 +169,7 @@ def test_public_load_ignores_all_hostile_checkpoint_maps(tmp_path, monkeypatch, 
     if bypass is not None:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     assert isinstance(MageVLQModel.loader, LocalModelLoader)
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded) is MageVLQModel
     assert type(loaded.model) is MageVLForConditionalGeneration
     assert type(loaded.model.config) is MageVLConfig

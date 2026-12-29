@@ -63,6 +63,7 @@ from gptqmodel_torch import defusing as defuser
 
 from ..adapter.adapter import Adapter, normalize_adapter
 from ..adapter.remote import RemoteAdapter, configure_explicit_remote_adapter, resolve_checkpoint_adapter_path
+from ..load_config import HUB_FIELDS
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from ..nn_modules.qlinear import BaseQuantLinear, GPTQQuantLinear, checkpoint_qzeros_layout
@@ -102,6 +103,7 @@ from ..utils.importer import (
 )
 from ..utils.inspect import safe_kwargs_call
 from ..utils.loading import (
+    CONFIG_SELECTION_KWARGS,
     INTERNAL_CHECKPOINT_SELECTION_KWARG,
     INTERNAL_GGUF_FILE_KWARG,
     CheckpointSelection,
@@ -1459,7 +1461,7 @@ def _resolve_default_layerwise_device(device, backend: BACKEND):
 _REMOVED_PLACEMENT_KWARGS = {
     "device_map": "placement=",
     "max_memory": "placement=Placement.budget({...})",
-    "offload_folder": "offload_dir=",
+    "offload_folder": "placement=Placement(rules, offload_dir=...)",
     "offload_state_dict": "nothing (CPU tensors are file-backed by the reader)",
     "offload_buffers": "nothing",
 }
@@ -2603,19 +2605,18 @@ def _accepted_quantized_load_kwargs(cls, consumed):
         name for name in parameters if name not in {"cls", "kwargs", "src"}
     }
     accepted.update(consumed)
-    try:
-        accepted.update(inspect.signature(snapshot_download).parameters)
-    except (TypeError, ValueError):
-        # A shim without a Python signature: the Hub options are then simply
-        # not offered as close-match suggestions.
-        pass
+    accepted.update(HUB_FIELDS)
     accepted.discard("token")
-    accepted.discard(ATTN_IMPLEMENTATION)
+    accepted.difference_update({
+        ATTN_IMPLEMENTATION, "trust_remote_code", "tokenizer_trust_remote_code",
+        "code_revision", "offload_dir", "_commit_hash", "proxies", "resume_download",
+    })
     accepted.update({"auth", "attn"})
     return accepted
 
 
 def _raise_unexpected_quantized_load_kwargs(cls, leftover, accepted):
+    accepted = accepted.difference(HUB_FIELDS).union({"hub", "remote"})
     details = []
     for key in sorted(leftover):
         matches = difflib.get_close_matches(key, sorted(accepted), n=1)
@@ -3387,6 +3388,9 @@ def ModelLoader(cls):
             src, checkpoint_selection=checkpoint_selection,
             convert_bin=convert_bin, **model_init_kwargs_without_internal
         )
+        # Staging controls belong to the snapshot request, never the model constructor.
+        for name in HUB_FIELDS.keys() - set(CONFIG_SELECTION_KWARGS):
+            model_init_kwargs_without_internal.pop(name, None)
         # The snapshot is local. Keep credentials out of model and processor kwargs.
         model_init_kwargs_without_internal.pop("token", None)
         model_init_kwargs.pop("token", None)
@@ -3617,7 +3621,7 @@ def ModelLoader(cls):
         )
         if cls.require_trust_remote_code and not trust_remote_code and not native_support:
             raise ValueError(
-                f"{src} requires trust_remote_code=True. Please set trust_remote_code=True to load this model."
+                f"{src} requires remote=RemoteCodeConfig(model=True)."
             )
 
         check_versions(cls, cls.require_pkgs)
@@ -3857,7 +3861,7 @@ def ModelLoader(cls):
         }
         _reject_accelerate_placement_kwargs(f"{cls.__name__}._load_quantized", kwargs_without_internal)
         # Directory for ``disk>`` targets of an explicit placement.
-        offload_dir = kwargs_without_internal.pop("offload_dir", None)
+        offload_dir = kwargs_without_internal.pop("offload_dir", getattr(placement, "offload_dir", None))
         device = resolve_accel_device(device)
         tokenizer_trust_remote_code = kwargs_without_internal.pop("tokenizer_trust_remote_code", trust_remote_code)
         # Resolve the backend first: whether an indexed `device` is checkpoint
@@ -3929,7 +3933,7 @@ def ModelLoader(cls):
             and not has_native_model_port_support(model_local_path, cls.loader, **config_load_kwargs)
         ):
             raise ValueError(
-                f"{src} requires trust_remote_code=True. Please set trust_remote_code=True to load this model."
+                f"{src} requires remote=RemoteCodeConfig(model=True)."
             )
 
         check_versions(cls, cls.require_pkgs)
@@ -3948,6 +3952,7 @@ def ModelLoader(cls):
         # checkpoint shards, and a relative adapter manifest all read that same
         # directory; it must stay inside the checkpoint the caller named.
         checkpoint_dir = checkpoint_selection.require_local_path()
+        code_revision = kwargs_without_internal.pop("code_revision", None)
         commit_hash = kwargs_without_internal.pop("_commit_hash", None)
         attn_implementation = kwargs_without_internal.pop("attn_implementation", None)
         # ``QuantizeConfig.load`` consumes ``format`` below. Pop it
@@ -4024,6 +4029,8 @@ def ModelLoader(cls):
             "_commit_hash": commit_hash,
             "attn_implementation": attn_implementation,
         }
+        if trust_remote_code and code_revision is not None:
+            cached_file_kwargs["code_revision"] = code_revision
         processor_load_kwargs = get_config_selection_kwargs({**kwargs_without_internal, **cached_file_kwargs})
 
         # == step1: prepare configs and file names == #

@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     ADMMQConfig,
@@ -217,7 +217,7 @@ def main() -> None:
                 args.model,
                 device=args.device,
                 dtype=torch.float16,
-                local_files_only=args.local_files_only,
+                hub=HubConfig(offline=args.local_files_only),
             )
             ppl = _perplexity(dense.model, eval_tokens, args.device, args.eval_seq_len)
             del dense

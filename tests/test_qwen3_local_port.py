@@ -18,7 +18,7 @@ from transformers import (
     Qwen3ForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.qwen3 import Qwen3QModel
 from gptqmodel.models.definitions.qwen3_5_text import Qwen3_5TextQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -230,7 +230,7 @@ def test_public_native_selection_tokenizer_generation_and_reload(tmp_path, monke
         device="cpu",
         backend=BACKEND.TORCH,
         dtype=torch.float32,
-        trust_remote_code=trust,
+        remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         attn=EagerAttn(),
     )
     assert type(loaded.model) is VendoredQwen3ForCausalLM
@@ -255,7 +255,7 @@ def test_public_native_selection_tokenizer_generation_and_reload(tmp_path, monke
             device="cpu",
             backend=BACKEND.TORCH,
             dtype=torch.float32,
-            trust_remote_code=trust,
+            remote=RemoteCodeConfig(model=trust, tokenizer=trust),
             attn=EagerAttn(),
         )
         assert type(loaded.model) is VendoredQwen3ForCausalLM
@@ -288,7 +288,7 @@ def test_raw_marin_public_fail_repair_retry_same_checkpoint(tmp_path, monkeypatc
     payload["model_type"] = "marin"
     config_path.write_text(json.dumps(payload))
     with pytest.raises(ValueError, match="Marin.*model_type=qwen3"):
-        GPTQModel.load(str(tmp_path), device="cpu", backend=BACKEND.TORCH, trust_remote_code=trust)
+        GPTQModel.load(str(tmp_path), device="cpu", backend=BACKEND.TORCH, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert not marker.exists()
     config_path.write_bytes(valid)
     loaded = GPTQModel.load(
@@ -296,7 +296,7 @@ def test_raw_marin_public_fail_repair_retry_same_checkpoint(tmp_path, monkeypatc
         device="cpu",
         backend=BACKEND.TORCH,
         dtype=torch.float32,
-        trust_remote_code=trust,
+        remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         attn=EagerAttn(),
     )
     assert_released_state_matches(source, loaded.model)
@@ -525,11 +525,11 @@ def test_subfolder_selection_and_corrupt_safetensors_repair_retry(tmp_path):
     original = tensor_path.read_bytes()
     tensor_path.write_bytes(b"broken header")
     with pytest.raises((OSError, ValueError, SafetensorError)):
-        GPTQModel.load(str(tmp_path), subfolder="nested", device="cpu", backend=BACKEND.TORCH)
+        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), device="cpu", backend=BACKEND.TORCH)
     tensor_path.write_bytes(original)
     loaded = GPTQModel.load(
         str(tmp_path),
-        subfolder="nested",
+        hub=HubConfig(subfolder="nested"),
         device="cpu",
         backend=BACKEND.TORCH,
         dtype=torch.float32,

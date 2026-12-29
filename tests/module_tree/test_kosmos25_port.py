@@ -11,7 +11,7 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, ShardConfig
 from gptqmodel.models.definitions.kosmos25 import Kosmos25QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.kosmos25.checkpoint import checkpoint_key
@@ -146,7 +146,7 @@ def test_local_loader_selects_nested_processor_assets(checkpoint, tmp_path):
     load_options = {"revision": "fixture", "auth": "fixture-token", "local_files_only": True}
     direct = Kosmos25QModel.loader.load_processor(selected, **load_options)
     root_processor = Kosmos25QModel.loader.load_processor(root, **load_options)
-    model = GPTQModel.load(root, subfolder=subfolder, device="cpu", backend=BACKEND.TORCH, **load_options)
+    model = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, revision=load_options["revision"], offline=True), auth=load_options["auth"], device="cpu", backend=BACKEND.TORCH)
     inputs = {"images": images()[:1], "text": "<ocr> <receipt>"}
     actual = model.processor(**inputs)
     root_batch = root_processor(**inputs)

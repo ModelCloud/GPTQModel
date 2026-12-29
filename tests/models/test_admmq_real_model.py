@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.quantization.config import METHOD, ADMMQConfig, QuantizeConfig
 
 
@@ -88,7 +88,7 @@ def _packed_state(model):
 
 def test_qwen_admmq_real_model_roundtrip(tmp_path):
     model_id = _resolve_model()
-    load_kwargs = {"local_files_only": True} if model_id == HF_MODEL_ID else {}
+    load_kwargs = {"hub": HubConfig(offline=True)} if model_id == HF_MODEL_ID else {}
     qcfg = ADMMQConfig(
         bits=4,
         group_size=128,
@@ -226,7 +226,7 @@ def test_admmq_perplexity_beats_gptq_on_real_model():
     """
 
     model_id = _resolve_model()
-    load_kwargs = {"local_files_only": True} if model_id == HF_MODEL_ID else {}
+    load_kwargs = {"hub": HubConfig(offline=True)} if model_id == HF_MODEL_ID else {}
     calibration_rows = 24
     seq_len = 2048
 

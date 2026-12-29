@@ -9,7 +9,7 @@ import pytest
 import torch
 from tokenicer.compat.tokenization.legacy_udop import UdopTokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig, ModelConfig
 from gptqmodel.models.definitions.udop import UdopQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.udop.checkpoint import checkpoint_key
@@ -126,7 +126,7 @@ def test_nested_assets_and_tokenicer_document_alignment(checkpoint, tmp_path):
     _save_processor(selected, selected=True)
     options = {"revision": "fixture-revision", "auth": "fixture-token", "local_files_only": True}
     direct = UdopQModel.loader.load_processor(selected, **options)
-    nested = GPTQModel.load(root, subfolder=subfolder, device="cpu", **options)
+    nested = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, revision=options["revision"], offline=True), auth=options["auth"], device="cpu")
     root_processor = UdopQModel.loader.load_processor(root, **options)
     batch = _page_arguments()
     actual = nested.processor(**batch)

@@ -21,7 +21,7 @@ from transformers import AutoConfig, AutoTokenizer
 from transformers.models.deepseek_v3.configuration_deepseek_v3 import DeepseekV3Config as NativeDeepseekV3Config
 from transformers.models.deepseek_v3.modeling_deepseek_v3 import DeepseekV3ForCausalLM as NativeDeepseekV3ForCausalLM
 
-from gptqmodel import EagerAttn, GPTQModel
+from gptqmodel import EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.deepseek_v3 import DeepSeekV3QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -250,7 +250,7 @@ def test_public_entrypoints_reject_partial_group_kimi_before_weights_or_python(t
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
     with pytest.raises(ValueError, match="Kimi-K2 partial-group routing"):
-        GPTQModel.load(str(tmp_path), trust_remote_code=trust)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert not marker.exists()
 
 
@@ -643,8 +643,8 @@ def test_public_model_load_with_actual_kimi_tokenizer(tmp_path, monkeypatch, rea
     reference, marker = write_checkpoint(tmp_path, payload)
     tokenizer_checkpoint(tmp_path, real_tokenizer_assets)
     model = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=False,
-        attn=EagerAttn(), local_files_only=True,
+        str(tmp_path), device="cpu", dtype=torch.float32, hub=HubConfig(offline=True), remote=RemoteCodeConfig(model=False, tokenizer=False),
+        attn=EagerAttn(),
     )
     tokenizer = model.tokenizer
     assert tokenizer.encode(TOKENIZER_TEXT) == KIMI_IDS

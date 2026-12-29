@@ -26,6 +26,7 @@ from gptqmodel import (
     CalibrationConfig,
     CodeBookSearchConfig,
     GPTQModel,
+    HubConfig,
     LLVQConfig,
     SinkTokenPolicy,
 )
@@ -192,7 +193,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="real-checkpoint Tetra round trip needs an accelerator")
 def test_qwen_tetra_real_model_roundtrip(tmp_path):
     model_id = _resolve_model()
-    load_kwargs = {"local_files_only": True} if model_id == HF_MODEL_ID else {}
+    load_kwargs = {"hub": HubConfig(offline=True)} if model_id == HF_MODEL_ID else {}
     qcfg = TetraConfig(search_effort="fast", percdamp=0.01, offload_to_disk=False)
     model = GPTQModel.load(
         model_id,

@@ -14,7 +14,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import NemotronHConfig, NemotronHForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.nemotron_omni import NemotronOmniQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.nemotron_h.modeling_nemotron_h import (
@@ -212,7 +212,7 @@ def test_public_model_tokenizer_processor_ignores_hostile_maps(tmp_path, monkeyp
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
+    actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                            attn=EagerAttn())
     assert type(actual) is NemotronOmniQModel
     assert type(actual.model) is NemotronH_Omni_Reasoning_V3
@@ -232,10 +232,10 @@ def test_public_malformed_media_asset_is_fail_closed_then_repairs_on_retry(tmp_p
     original = filename.read_bytes()
     filename.write_text("{broken JSON")
     with pytest.raises(Exception, match="JSON|line"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
     filename.write_bytes(original)
-    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert type(repaired.processor) is NemotronOmniProcessor
     with torch.inference_mode():
         assert torch.isfinite(repaired.model(**image_inputs()).logits).all()

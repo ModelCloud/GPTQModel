@@ -8,7 +8,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, EagerAttn, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.xing4_0 import Xing4_0QModel
 from gptqmodel.models.ports.xing4_0.configuration_xing4_0 import Xing4_0Config
 from gptqmodel.models.ports.xing4_0.modeling_xing4_0 import Xing4_0ForCausalLM
@@ -203,8 +203,8 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     expected, marker = checkpoint(tmp_path / "source")
-    loaded = GPTQModel.load(str(tmp_path / "source"), trust_remote_code=trust, dtype=torch.float32,
-                           device="cpu", attn=EagerAttn(), code_revision="untrusted")
+    loaded = GPTQModel.load(str(tmp_path / "source"), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True, revision="untrusted"), dtype=torch.float32,
+                           device="cpu", attn=EagerAttn(), )
     assert type(loaded.model) is Xing4_0ForCausalLM
     assert type(loaded.model.config) is Xing4_0Config
     assert type(loaded.tokenizer.tokenizer) is Xing4_0Tokenizer
@@ -226,7 +226,7 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
         destination = tmp_path / f"cycle-{index}"
         loaded.model.save(destination)
         loaded.tokenizer.save(destination)
-        loaded = GPTQModel.load(str(destination), dtype=torch.float32, device="cpu", trust_remote_code=trust,
+        loaded = GPTQModel.load(str(destination), dtype=torch.float32, device="cpu", remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True),
                                attn=EagerAttn())
     assert not marker.exists()
 
@@ -424,10 +424,10 @@ def test_public_corrupt_vocabulary_fails_then_repair_retries(tmp_path, monkeypat
     original = vocab.read_bytes()
     vocab.write_bytes(b"invalid proto")
     with pytest.raises(RuntimeError, match="Xing4_0Tokenizer.*tokenizer.model"):
-        GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtype=torch.float32)
     assert not marker.exists()
     vocab.write_bytes(original)
-    restored = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    restored = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtype=torch.float32)
     assert restored.tokenizer.tokenizer.encode("A\x00B", add_special_tokens=False) == [465, 140, 124428]
     assert not marker.exists()
 

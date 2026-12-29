@@ -391,7 +391,7 @@ def _checkpoint(path, **overrides):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.models.ports.phi4.processing_phi4 import Phi4MMProcessor
     from gptqmodel.models.ports.runtime import TokenizersBackend
 
@@ -402,7 +402,7 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
     path = tmp_path / "source"
     source, marker = _checkpoint(path)
     wrapped = GPTQModel.load(
-        str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn()
+        str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     assert type(wrapped.model) is Phi4MMForCausalLM
     assert type(wrapped.model.config) is Phi4MMConfig
@@ -427,7 +427,7 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
         wrapped.model.save(destination)
         wrapped.processor.save(destination)
         wrapped = GPTQModel.load(
-            str(destination), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn()
+            str(destination), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
         )
         assert type(wrapped.processor) is Phi4MMProcessor
         for text, ids in cases.items():
@@ -443,13 +443,13 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
     # #6475: GPTQModel.load screens checkpoint metadata before the processor parses it.
     with pytest.raises(UnsafeModelArtifactError, match="invalid JSON"):
         GPTQModel.load(
-            str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn()
+            str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
         )
     asset.write_bytes(original)
     restored = Phi4MMGPTQ.loader.load_processor(path, tokenizer=wrapped.tokenizer, trust_remote_code=trust)
     assert restored("hello world")["input_ids"].tolist() == [[24912, 2375]]
     retry = GPTQModel.load(
-        str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn=EagerAttn()
+        str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     with torch.inference_mode():
         torch.testing.assert_close(retry.model(**inputs).logits, expected, atol=0, rtol=0)
@@ -549,7 +549,7 @@ def test_media_generation_cache_and_two_safetensors_cycles(tmp_path, mode, dtype
 def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media(
     tmp_path, offload, mode, monkeypatch
 ):
-    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -600,7 +600,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
         quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
         attn=EagerAttn(),
     )
     import numpy as np

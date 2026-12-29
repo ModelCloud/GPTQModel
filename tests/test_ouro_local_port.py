@@ -10,7 +10,7 @@ from awq_neutrality import assert_awq_folds_neutral
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig, ShardConfig
 from gptqmodel.models.definitions.ouro import OuroQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.ouro import OuroConfig, OuroForCausalLM, UniversalTransformerCache
@@ -304,7 +304,7 @@ def test_public_owned_loader_hostile_metadata_and_same_path_retry(tmp_path, monk
     loaded = GPTQModel.load(
         str(tmp_path),
         quant=None,
-        trust_remote_code=trust,
+        remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         device="cpu",
         dtype=torch.float32,
         backend=BACKEND.TORCH,

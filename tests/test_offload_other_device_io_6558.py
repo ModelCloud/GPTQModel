@@ -109,8 +109,7 @@ def test_quantized_offload_on_other_device_generates(storage):
     with tempfile.TemporaryDirectory() as offload_dir:
         model = GPTQModel.load(
             _CHECKPOINT,
-            placement={"": "accel:0", "model.layers.[2:10]": f"{storage}>accel:1"},
-            offload_dir=offload_dir,
+            placement=Placement({"": "accel:0", "model.layers.[2:10]": f"{storage}>accel:1"}, offload_dir=offload_dir),
         )
         assert model.model.hf_device_map["model.layers.2"] == storage
         with torch.inference_mode():

@@ -170,7 +170,7 @@ def test_cache_generation_and_safetensors_roundtrip(tmp_path, mla, q_lora, metho
 def test_poisoned_checkpoint_cannot_replace_packaged_components(tmp_path, monkeypatch, trust, bypass):
     import json
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.models.auto import check_and_get_model_definition
     from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
@@ -203,7 +203,7 @@ def test_poisoned_checkpoint_cannot_replace_packaged_components(tmp_path, monkey
         tmp_path, config=config, tokenizer=tokenizer, trust_remote_code=trust
     )
     assert type(processor).__module__.startswith("gptqmodel.")
-    public = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, dtype=torch.float32)
+    public = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float32)
     assert type(public.model) is DeepseekVLV2ForCausalLM
     assert type(public.processor) is type(processor)
     assert public.processor.tokenizer is public.tokenizer.tokenizer
@@ -647,7 +647,7 @@ def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeyp
 
     import json
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -686,7 +686,7 @@ def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeyp
             device="cpu",
         ),
         dtype=torch.float16,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
 
     # A fallback that only replaces the rotary TypeError with a scale-group

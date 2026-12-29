@@ -53,7 +53,7 @@ def requant_embed_lm_head(args: argparse.Namespace) -> Path:
     """Run embedding requantization after GPU visibility has been configured."""
     import torch
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
     from gptqmodel.quantization.config import QuantizeEmbed
 
     set_torch_threads()
@@ -72,7 +72,7 @@ def requant_embed_lm_head(args: argparse.Namespace) -> Path:
     model = GPTQModel.load(
         args.model_path,
         device_map="auto",
-        trust_remote_code=args.trust_remote_code,
+        remote=RemoteCodeConfig(model=args.trust_remote_code, tokenizer=args.trust_remote_code),
         backend=BACKEND.AUTO,
     )
 

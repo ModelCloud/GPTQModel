@@ -10,7 +10,7 @@ import torch
 from PIL import Image
 from tokenizers import Tokenizer
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.fastvlm import FastVlmQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.fastvlm.configuration import FastVlmConfig
@@ -145,8 +145,8 @@ def test_fastvlm_nested_assets_and_checkpoint_round_trip(tmp_path, quantizer):
     _fixture(tmp_path, image_size=64)
     _fixture(source)
     config = quantizer(bits=4, group_size=16, device="cpu", offload_to_disk=True, fallback=None)
-    args = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH, "local_files_only": True}
-    wrapper = GPTQModel.load(tmp_path, subfolder=folder, quant=config, **args)
+    args = {"dtype": torch.bfloat16, "backend": BACKEND.TORCH}
+    wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder=folder, offline=True), quant=config, **args)
     direct = FastVlmQModel.loader.load_processor(source, local_files_only=True)
     rows = [_prepare(wrapper.processor, color) for color in ("purple", "orange")]
     assert rows[0].pixel_values.shape == (1, 3, 128, 128)
@@ -158,7 +158,7 @@ def test_fastvlm_nested_assets_and_checkpoint_round_trip(tmp_path, quantizer):
     wrapper.quantize(CalibrationConfig(dataset=rows, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapper.save(output)
-    packed = GPTQModel.load(output, device="cpu", **args)
+    packed = GPTQModel.load(output, device="cpu", hub=HubConfig(offline=True), **args)
     expected = {f"model.language_model.layers.{i}.{part}" for i in range(2) for part in _PARTS}
     assert {name for name, layer in packed.model.named_modules() if isinstance(layer, BaseQuantLinear)} == expected
     assert packed.model.get_input_embeddings().weight is packed.model.lm_head.weight

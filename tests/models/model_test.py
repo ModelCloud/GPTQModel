@@ -123,6 +123,7 @@ from gptqmodel import (  # noqa: E402
     EagerAttn,
     Flash2Attn,
     GPTQModel,
+    RemoteCodeConfig,
     ShardConfig,
     SinkTokenPolicy,
 )
@@ -1860,7 +1861,7 @@ class ModelTest(unittest.TestCase):
             # below the continuous-batching cache budget used during
             # evaluation, so keep small models on one device end to end.
             quantize_config.compute_device_filter = _first_cuda_device_filter
-        load_kwargs = dict(trust_remote_code=trust_remote_code, dtype=dtype, **args)
+        load_kwargs = dict(remote=RemoteCodeConfig(model=trust_remote_code, tokenizer=trust_remote_code), dtype=dtype, **args)
         if "placement" not in load_kwargs and "device" not in load_kwargs:
             if self.LOAD_BACKEND == torch_fused_backend:
                 load_kwargs["placement"] = "cpu"
@@ -2095,7 +2096,7 @@ class ModelTest(unittest.TestCase):
 
         model = GPTQModel.load(
             src,
-            trust_remote_code=trust_remote_code,
+            remote=RemoteCodeConfig(model=trust_remote_code, tokenizer=trust_remote_code),
             backend=active_backend,
             adapter=self.EORA,
             **load_kwargs

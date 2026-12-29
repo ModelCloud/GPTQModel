@@ -302,8 +302,8 @@ def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
     ckpt.mkdir()
     _save(reference, str(ckpt))
     model = _meta_model()
-    placement = Placement({"": "cpu", "layers.[1:3]": "disk>cpu"})
-    loader = WeightLoader(placement, offload_dir=str(tmp_path / "off"))
+    placement = Placement({"": "cpu", "layers.[1:3]": "disk>cpu"}, offload_dir=tmp_path / "off")
+    loader = WeightLoader(placement)
     report = loader.load(model, str(ckpt))
     assert any(name.startswith("layers.1.") for name in report.offloaded)
     assert model.layers[1].proj.weight.device.type == "meta"

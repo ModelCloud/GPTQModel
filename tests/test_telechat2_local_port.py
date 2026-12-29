@@ -304,7 +304,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import EagerAttn, GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
     if bypass is not None:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     else:
@@ -322,7 +322,7 @@ def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path,
         payload["tokenizer_class"] = "ForeignTokenizer"
         path.write_text(json.dumps(payload))
     for cycle in range(3):
-        loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
+        loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
                                attn=EagerAttn())
         assert type(loaded.model) is Telechat2ForCausalLM
         assert isinstance(loaded.tokenizer, Telechat2Tokenizer)

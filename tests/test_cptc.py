@@ -11,7 +11,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, CodebookConfig, CPTCConfig, CPTCodebookConfig, GPTQModel
+from gptqmodel import CalibrationConfig, CodebookConfig, CPTCConfig, CPTCodebookConfig, GPTQModel, HubConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.cptc import CPTCLinear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
@@ -1093,7 +1093,7 @@ def test_gptqmodel_cptc_save_reload_and_resave(tmp_path, pack_on_gpu, yaqa, code
         del metadata["cptc_codebook_format"]
         save_file(payload, checkpoint, metadata=metadata)
 
-    load_options = {"placement": "cpu", "dtype": torch.bfloat16, "local_files_only": True}
+    load_options = {"placement": "cpu", "dtype": torch.bfloat16, "hub": HubConfig(offline=True)}
     reloaded = GPTQModel.load(str(quantized), **load_options)
     resaved = tmp_path / "resaved"
     reloaded.save(str(resaved))
@@ -1846,9 +1846,9 @@ def test_cptc_legacy_dynamic_rules_survive_canonical_reload_and_resave(tmp_path,
     def dynamic(q, k):
         return {f"-:.*\\.{k}$": {}, f"+:.*\\.{q}$": {"bits": 3}, "+:.*": {"bits": 4}}
 
-    options = {"placement": "cpu", "dtype": torch.float32, "local_files_only": True}
+    options = {"placement": "cpu", "dtype": torch.float32, "hub": HubConfig(offline=True)}
     qcfg = CPTCConfig(bits=4, trellis_depth=8, offload_to_disk=False, device="cpu", dynamic=dynamic("q", "k"))
-    source = GPTQModel.load(str(dense), quant=qcfg, dtype=torch.float32, local_files_only=True)
+    source = GPTQModel.load(str(dense), quant=qcfg, dtype=torch.float32, hub=HubConfig(offline=True))
     source.quantize()
     source.save(str(quantized))
     expected = GPTQModel.load(str(quantized), **options)

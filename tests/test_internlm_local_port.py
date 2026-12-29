@@ -237,7 +237,7 @@ def _write_release_tokenizer(path):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_internlm_public_dispatch_uses_definition_owned_model(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     model = _model()
     model.save(tmp_path)
     _write_release_tokenizer(tmp_path)
@@ -252,7 +252,7 @@ def test_internlm_public_dispatch_uses_definition_owned_model(tmp_path, monkeypa
     (tmp_path / "checkpoint_code.py").write_text(
         f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint Python executed')\n"
     )
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert isinstance(loaded, InternLMQModel)
     assert type(loaded.model).__module__.startswith(
         "gptqmodel.models.ports.internlm.")

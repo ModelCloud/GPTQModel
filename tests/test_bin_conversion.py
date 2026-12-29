@@ -9,7 +9,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models import loader
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError, validate_tensor_files
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
@@ -66,10 +66,7 @@ def test_load_bin_locally_or_in_cached_subfolder(checkpoint, monkeypatch, sharde
         # The config reader has a separate offline local-cache lookup before it
         # hands off to the snapshot resolver. Build that standard cache layout.
         source = "example/model"
-        selection = {
-            "subfolder": "source", "revision": revision,
-            "cache_dir": str(cached_repo.parent), "local_files_only": True,
-        }
+        selection = {"hub": HubConfig(subfolder="source", revision=revision, cache_dir=str(cached_repo.parent), offline=True)}
         complete = root / "model.safetensors.index.json"
     else:
         torch.save(weights, legacy)

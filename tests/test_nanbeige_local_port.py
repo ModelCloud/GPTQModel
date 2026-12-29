@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.nanbeige import NanbeigeQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.nanbeige.configuration_nanbeige import NanbeigeConfig
@@ -439,19 +439,11 @@ def test_public_hostile_config_model_tokenizer_and_repaired_safetensors_retry(tm
             device="cpu",
             backend=BACKEND.TORCH,
             dtype=torch.float32,
-            trust_remote_code=trust,
-            code_revision="nonexistent",
-            subfolder="not-present",
+            hub=HubConfig(subfolder="not-present"), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="nonexistent"),
         )
     selected = load_model_config(str(tmp_path), trust_remote_code=trust, code_revision="nonexistent")
     assert type(selected) is NanbeigeConfig
-    kwargs = {
-        "device": "cpu",
-        "backend": BACKEND.TORCH,
-        "dtype": torch.float32,
-        "trust_remote_code": trust,
-        "code_revision": "nonexistent",
-    }
+    kwargs = {"device": "cpu", "backend": BACKEND.TORCH, "dtype": torch.float32, "remote": RemoteCodeConfig(model=trust, tokenizer=trust, revision="nonexistent")}
     wrapped = GPTQModel.load(str(tmp_path), **kwargs)
     assert type(wrapped) is NanbeigeQModel
     assert type(wrapped.model) is NanbeigeForCausalLM
@@ -788,12 +780,10 @@ def test_public_local_port_loads_selected_subfolder_not_hostile_root(tmp_path, m
     (tmp_path / "evil.py").write_text('raise RuntimeError("root checkpoint Python executed")')
     wrapped = GPTQModel.load(
         str(tmp_path),
-        subfolder="owned",
+        hub=HubConfig(subfolder="owned"), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted"),
         device="cpu",
         backend=BACKEND.TORCH,
         dtype=torch.float32,
-        trust_remote_code=trust,
-        code_revision="untrusted",
     )
     assert type(wrapped.model) is NanbeigeForCausalLM
     assert not marker.exists()

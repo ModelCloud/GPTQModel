@@ -15,7 +15,7 @@ from tokenizers.models import WordLevel
 from transformers import Kimi_K25Config as OracleConfig
 from transformers import Kimi_K25ForConditionalGeneration as OracleKimi
 
-from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP, check_and_get_model_definition
 from gptqmodel.models.definitions.kimi_k25 import KimiK25QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -254,7 +254,7 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, trust, byp
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is Kimi_K25Config
     shell = KimiK25QModel.loader.build(load_model_config(tmp_path), trust_remote_code=trust)
     assert type(shell) is PackagedKimi
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded) is KimiK25QModel
     assert type(loaded.model) is PackagedKimi
     assert type(loaded.processor) is PackagedProcessor
@@ -323,7 +323,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
     reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH,
-                            dtype=torch.float16, attn=EagerAttn(), trust_remote_code=False)
+                            dtype=torch.float16, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert wrapper.processor.tokenizer is wrapper.tokenizer.tokenizer
     assert_shared_tokenizer_contract(wrapper.tokenizer.tokenizer, reference)
     calibration = [wrapper.tokenizer(text, return_tensors="pt") for text in (
@@ -358,7 +358,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
         serialized = json.loads((saved / "tokenizer_config.json").read_text())
         assert len(serialized["extra_special_tokens"]) == 13
         wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-                                attn=EagerAttn(), trust_remote_code=False)
+                                attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
         assert wrapper.quantized and wrapper.processor.tokenizer is wrapper.tokenizer.tokenizer
         assert_shared_tokenizer_contract(wrapper.tokenizer.tokenizer, reference)
         assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == packed_count
@@ -471,7 +471,7 @@ def test_real_released_media_tokenizer_to_native_generation(tmp_path, media):
     save_real_tokenizer(tmp_path)
     (tmp_path / "processor_config.json").unlink()
     (tmp_path / "preprocessor_config.json").write_bytes((TOKENIZER_FIXTURES / "upstream_preprocessor.json").read_bytes())
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=False)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False))
     pixels = torch.arange(3 * 28 * 28, dtype=torch.uint8).reshape(3, 28, 28)
     kwargs = {}
     text = "Hello"

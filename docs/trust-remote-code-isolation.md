@@ -45,7 +45,7 @@ families retain the ordinary security gate; neither checkpoint paths nor
 
 The existing security bypass is `GPTQ_BYPASS_SAFETY_CHECKS=1`. It is additional
 consent: it does not turn trust on. For a remote-only implementation, both that
-flag and the explicit API argument `trust_remote_code=True` are necessary.
+flag and `remote=RemoteCodeConfig(model=True)` on `GPTQModel.load` are necessary.
 Local ports ignore both for model/config selection. Package-owned implementations
 continue to override remote trust. The package-owned Ling loader selects dense
 or MLA Bailing Hybrid layouts from `q_lora_rank`; checkpoint Python cannot
@@ -187,7 +187,7 @@ load with the package-owned model, but their released tokenizers (`YiTokenizer`,
 `Arcade100kTokenizer`) exist only as checkpoint Python. A definition lists such
 model types in `LocalModelLoader.remote_tokenizer_model_types`. Loading one always
 logs that the tokenizer is unsafe checkpoint code and requires both
-`trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`; without both it raises
+`remote=RemoteCodeConfig(tokenizer=True)` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. Without both it raises
 `RemoteCodeSecurityError`. No other package-owned model loads tokenizer Python from
 the checkpoint.
 
