@@ -180,6 +180,23 @@ flowchart TD
     G --> H
 ```
 
+#### Single-device materialization
+
+The loader resolves a root-only input map once per load, including CPU staging for
+disk targets. It still reads the full slice so lazy tensors materialize and ordinary
+tensors retain view semantics. A plain CPU tensor already in the requested dtype
+can skip the conversion call for a `"cpu"` destination.
+
+```mermaid
+flowchart LR
+    A[Root device] -->|Before| B[Resolve per input]
+    A -->|Now| C[Resolve once]
+    B --> D[Read full slice]
+    C --> D
+    D -->|Matching CPU tensor| E[Return view]
+    D -->|Conversion required| F[Apply device and dtype]
+```
+
 #### Placement after conversion
 
 When no target uses disk, ordinary outputs already have their destination device.
