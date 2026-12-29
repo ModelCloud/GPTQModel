@@ -423,6 +423,7 @@ from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.timesformer import TimesformerQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
+from .definitions.ijepa import IJepaQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
 from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
 from .definitions.pvt import PvtQModel  # noqa: E402
@@ -598,6 +599,7 @@ MODEL_MAP = {
     "timesformer": TimesformerQModel,
     "vit_mae": ViTMAEQModel,
     "vit": ViTQModel,
+    "ijepa": IJepaQModel,
     "vit_msn": ViTMSNQModel,
     "vjepa2": VJEPA2QModel,
     "pvt": PvtQModel,

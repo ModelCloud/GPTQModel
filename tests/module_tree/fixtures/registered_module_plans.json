@@ -29,6 +29,7 @@
     "vit": "ViTQModel",
     "dpt": "DPTQModel",
     "zoedepth": "ZoeDepthQModel",
+    "ijepa": "IJepaQModel",
     "vit_msn": "ViTMSNQModel",
     "vjepa2": "VJEPA2QModel",
     "pvt": "PvtQModel",
@@ -1567,6 +1568,17 @@
     },
     "DeiTQModel/gptq": {
       "layers": ["deit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "IJepaQModel/gptq": {
+      "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

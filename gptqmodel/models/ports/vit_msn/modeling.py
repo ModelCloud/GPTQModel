@@ -13,6 +13,7 @@ from .configuration import ViTMSNConfig
 
 class ViTMSNModel(DinoV2ModelBase):
     config_class = ViTMSNConfig
+    embedding_class = DinoV2Embeddings
     base_model_prefix = "vit"
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -24,7 +25,7 @@ class ViTMSNModel(DinoV2ModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.embedder = DinoV2Embeddings(config)
+        self.embedder = self.embedding_class(config)
         self.encoder = ViTEncoder(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_init()
@@ -36,8 +37,8 @@ class ViTMSNModel(DinoV2ModelBase):
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, pixel_values, interpolate_pos_encoding=False, **kwargs):
         if pixel_values.ndim != 4 or pixel_values.shape[1] != self.config.channels:
-            raise ValueError("ViT-MSN requires batched channel-first pixels")
+            raise ValueError("Image encoder requires batched channel-first pixels")
         if not interpolate_pos_encoding and pixel_values.shape[-2:] != (self.config.image_size,) * 2:
-            raise ValueError("ViT-MSN requires the configured image size or interpolate_pos_encoding=True")
+            raise ValueError("Image encoder requires the configured image size or interpolate_pos_encoding=True")
         encoded = self.encoder(self.embedder(pixel_values))
         return BaseModelOutput(last_hidden_state=self.final_layernorm(encoded.last_hidden_state))

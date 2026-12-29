@@ -1,0 +1,5 @@
+Independent native I-JEPA implementation.
+Assran et al., Self-Supervised Learning from Images with a Joint-Embedding Predictive Architecture
+https://arxiv.org/abs/2301.08243
+https://huggingface.co/facebook/ijepa_vith14_1k/tree/f157467ea509bc356ff9f61fd3c0d840eec5e04e
+Behavior reference: Transformers 5.26 IJepaModel outputs.
