@@ -3459,6 +3459,24 @@
       }
     }
   },
+  "pp_ocrv6_small_rec": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv6_tiny_rec": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
   "prophetnet": {
     "default": {
       "spec": {"overrides": {"architectures": ["ProphetNetForCausalLM"]}},

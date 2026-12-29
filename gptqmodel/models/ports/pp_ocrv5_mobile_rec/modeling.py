@@ -19,10 +19,12 @@ from .configuration import PPOCRV5MobileRecConfig
 
 
 class ConvNorm(nn.Sequential):
-    def __init__(self, inputs, outputs, kernel, *, stride=1, groups=1, activation=None):
+    def __init__(self, inputs, outputs, kernel, *, stride=1, groups=1, activation=None, padding=None):
         spatial_kernel = (kernel, kernel) if isinstance(kernel, int) else tuple(kernel)
         super().__init__()
-        self.conv = nn.Conv2d(inputs, outputs, spatial_kernel, stride=stride, padding=tuple(k // 2 for k in spatial_kernel),
+        if padding is None:
+            padding = tuple(k // 2 for k in spatial_kernel)
+        self.conv = nn.Conv2d(inputs, outputs, spatial_kernel, stride=stride, padding=padding,
                               groups=groups, bias=False)
         self.norm = nn.BatchNorm2d(outputs)
         if activation is not None:

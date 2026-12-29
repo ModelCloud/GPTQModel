@@ -132,6 +132,14 @@
       "definition": "PPOCRV5MobileRecQModel",
       "reason": "PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
     },
+    "pp_ocrv6_small_rec": {
+      "definition": "PPOCRV6SmallRecQModel",
+      "reason": "PP-OCRv6 small uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
+    },
+    "pp_ocrv6_tiny_rec": {
+      "definition": "PPOCRV6TinyRecQModel",
+      "reason": "PP-OCRv6 tiny has one quantized temporal projection with no adjacent quantized projections to fuse."
+    },
     "blip-2": {
       "definition": "Blip2QModel",
       "reason": "BLIP-2 OPT and FLAN-T5 XL decoder fusion with image-conditioned input remains unqualified."

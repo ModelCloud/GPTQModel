@@ -754,6 +754,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
         "pp_ocrv5_mobile_rec"
     ],
+    "gptqmodel.models.ports.pp_ocrv6_rec.configuration.PPOCRV6SmallRecConfig": [
+        "pp_ocrv6_small_rec"
+    ],
+    "gptqmodel.models.ports.pp_ocrv6_rec.configuration.PPOCRV6TinyRecConfig": [
+        "pp_ocrv6_tiny_rec"
+    ],
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
     ],
