@@ -178,6 +178,8 @@ CONFIG = vendored.CONFIG | _entries({
     "video_llama_3_vision": "video_llama_3.configuration.VideoLlama3VisionConfig",
     "vipllava": "vipllava.configuration.VipLlavaConfig",
     "lighton_ocr": "lighton_ocr.configuration.LightOnOcrConfig",
+    "qianfan_ocr": "qianfan_ocr.configuration.QianfanOCRConfig",
+    "qianfan_ocr_vision": "qianfan_ocr.configuration.QianfanOCRVisionConfig",
     **{key: path + "Config" for key, path in _DECODERS.items()},
     "blt_patcher": "blt.BltPatcherConfig",
     "blt_local_encoder": "blt.BltLocalEncoderConfig",
@@ -266,6 +268,8 @@ MODEL = vendored.MODEL | _entries({
     "video_llama_3_vision": "video_llama_3.vision.VideoLlama3VisionModel",
     "vipllava": "vipllava.modeling.VipLlavaModel",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrModel",
+    "qianfan_ocr": "qianfan_ocr.modeling.QianfanOCRModel",
+    "qianfan_ocr_vision": "qianfan_ocr.modeling.QianfanOCRVisionModel",
     **{key: path + "Model" for key, path in _DECODERS.items()},
     "moss_transcribe_diarize_audio": "moss_transcribe_diarize.MossTranscribeDiarizeAudioModel",
     "moss_transcribe_diarize": "moss_transcribe_diarize.MossTranscribeDiarizeModel",
@@ -380,6 +384,7 @@ _CONDITIONAL = _entries({
     "video_llama_3": "video_llama_3.modeling.VideoLlama3ForConditionalGeneration",
     "vipllava": "vipllava.modeling.VipLlavaForConditionalGeneration",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrForConditionalGeneration",
+    "qianfan_ocr": "qianfan_ocr.modeling.QianfanOCRForConditionalGeneration",
     "aria": "aria.AriaForConditionalGeneration",
     "git": "git.GitForCausalLM",
     "fuyu": "fuyu.FuyuForCausalLM",
@@ -469,6 +474,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "video_llama_3": "video_llama_3.processing.VideoLlama3Processor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
     "lighton_ocr": "lighton_ocr.processing.LightOnOcrProcessor",
+    "qianfan_ocr": "qianfan_ocr.processing.QianfanOCRProcessor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeProcessor",
     "aria": "aria.processing.AriaProcessor",
     "git": "git.processing.GitProcessor",
@@ -498,7 +504,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text",
-    "trocr_vision", "udop", "video_llava", "video_llama_3",
+    "qianfan_ocr", "trocr_vision", "udop", "video_llava", "video_llama_3",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrVideoProcessor",
@@ -555,7 +561,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "molmo2": "molmo2.processing.Molmo2ImageProcessor",
     "molmo3": "molmo3.image_processing_molmo2.Molmo2ImageProcessor",
     "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
-}) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"]}
+}) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"], "qianfan_ocr": vendored.IMAGE_PROCESSOR["got_ocr2"]}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "canary": "native.parakeet.feature_extraction_parakeet.ParakeetFeatureExtractor",
     "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",

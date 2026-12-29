@@ -3712,6 +3712,7 @@ def ModelLoader(cls):
                     checkpoint_aliases=cls.get_lazy_checkpoint_aliases(model.config),
                     zero_pad_row_suffixes=getattr(cls, "lazy_zero_pad_row_suffixes", ()),
                     checkpoint_key_for_load=getattr(cls, "checkpoint_key_for_lazy_load", None),
+                    index_from_shard_headers=cls.loader.checkpoint_index_from_shard_headers,
                 )
 
                 if checkpoint_source is None:

@@ -473,7 +473,8 @@ def get_model_conversion_mapping(model, key_mapping=None, hf_quantizer=None, add
         and model_type not in USER_REGISTERED_MAPPINGS
     ):
         conversions = get_checkpoint_conversion_mapping(class_name)
-        if conversions is None and model_type:
+        # An owned loader can retain checkpoint layouts that the framework mapping splits.
+        if conversions is None and model_type and not getattr(model, "_owns_checkpoint_key_normalization", False):
             conversions = get_checkpoint_conversion_mapping(model_type)
         if conversions is not None:
             weight_conversions.extend(conversions)

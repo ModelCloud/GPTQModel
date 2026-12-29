@@ -300,6 +300,7 @@
     "parakeet_rnnt": "ParakeetRNNTQModel",
     "parakeet_tdt": "ParakeetTDTQModel",
     "fun_asr_nano": "FunAsrNanoQModel",
+    "qianfan_ocr": "QianfanOCRQModel",
     "qwen3_asr": "Qwen3ASRQModel",
     "nemotron_parse": "NemotronParseQModel",
     "nemotronh_nano_omni_reasoning_v3": "NemotronOmniQModel",
@@ -3182,6 +3183,36 @@
         ["mlp.shared_experts.down"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "QianfanOCRQModel/gptq": {
+      "layers": [
+        "model.language_model.layers"
+      ],
+      "blocks": [
+        [
+          "input_layernorm:!"
+        ],
+        [
+          "self_attn.q_norm:!",
+          "self_attn.k_norm:!",
+          "self_attn.q",
+          "self_attn.k",
+          "self_attn.v"
+        ],
+        [
+          "self_attn.out"
+        ],
+        [
+          "post_attention_layernorm:!"
+        ],
+        [
+          "mlp.gate",
+          "mlp.up"
+        ],
+        [
+          "mlp.down"
+        ]
       ]
     },
     "QwenQModel/gptq": {

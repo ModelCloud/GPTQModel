@@ -757,6 +757,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
     ],
+    "gptqmodel.models.ports.qianfan_ocr.configuration.QianfanOCRConfig": [
+        "qianfan_ocr"
+    ],
     "gptqmodel.models.ports.qwen.configuration_qwen.QWenConfig": [
         "qwen"
     ],

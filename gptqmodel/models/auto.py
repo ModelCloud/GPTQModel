@@ -184,6 +184,7 @@ from .definitions.intern_s2_preview import InternS2PreviewQModel  # noqa: E402
 from .definitions.interns2_mobius import InternS2MobiusQModel  # noqa: E402
 from .definitions.interns1 import InternS1QModel  # noqa: E402
 from .definitions.internvl import InternVLQModel  # noqa: E402
+from .definitions.qianfan_ocr import QianfanOCRQModel  # noqa: E402
 from .definitions.internvl_chat import InternVLChatQModel  # noqa: E402
 from .definitions.jamba import JambaQModel  # noqa: E402
 from .definitions.k2_horizon import K2HorizonQModel  # noqa: E402
@@ -703,6 +704,7 @@ MODEL_MAP = {
     "interns2_mobius": InternS2MobiusQModel,
     "interns1": InternS1QModel,
     "internvl": InternVLQModel,
+    "qianfan_ocr": QianfanOCRQModel,
     "internvl_chat": InternVLChatQModel,
     "hrm_text": HrmTextQModel,
     "hunyuan_v1_dense": HunYuanDenseV1QModel,

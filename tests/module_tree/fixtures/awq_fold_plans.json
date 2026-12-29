@@ -3014,6 +3014,16 @@
       }
     }
   },
+  "qianfan_ocr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/qianfan_ocr/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-35", "groups": []}
+        ]
+      }
+    }
+  },
   "qwen3_asr": {
     "default": {
       "layers": {

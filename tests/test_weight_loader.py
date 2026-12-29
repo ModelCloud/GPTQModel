@@ -2059,6 +2059,23 @@ def test_checkpoint_session_explicit_index_disambiguates_directory(tmp_path):
     assert session.read(["weight"])["weight"].item() == 2.0
 
 
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_checkpoint_session_header_index_rejects_ambiguous_inventory(tmp_path, duplicate):
+    from gptqmodel.weight_loader import CheckpointSession
+
+    a = tmp_path / "a.safetensors"
+    b = tmp_path / "b.safetensors"
+    save_file({"weight": torch.tensor([1.0])}, a)
+    name = "weight" if duplicate else "extra"
+    save_file({name: torch.tensor([2.0])}, b)
+    index = tmp_path / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"weight": a.name, "other": b.name}}), encoding="utf-8")
+
+    error = "appears in both" if duplicate else "declare different tensor names"
+    with pytest.raises(ValueError, match=error):
+        CheckpointSession(src=index, index_from_shard_headers=True)
+
+
 @pytest.mark.parametrize("placed", [False, True], ids=["in-place", "placement"])
 @pytest.mark.parametrize("reverse", [False, True], ids=["released-first", "canonical-first"])
 def test_rejects_two_checkpoint_sources_for_one_runtime_owner(tmp_path, placed, reverse):
