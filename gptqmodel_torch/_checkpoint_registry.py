@@ -440,6 +440,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.detr.configuration.TableTransformerConfig": [
         "table-transformer"
     ],
+    "gptqmodel.models.ports.conditional_detr.configuration.ConditionalDetrConfig": [
+        "conditional_detr"
+    ],
     "gptqmodel.models.ports.detr.configuration.DetrConfig": [
         "detr"
     ],

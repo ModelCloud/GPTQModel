@@ -191,6 +191,7 @@ CONFIG = vendored.CONFIG | _entries({
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
     "table-transformer": "detr.configuration.TableTransformerConfig",
+    "conditional_detr": "conditional_detr.configuration.ConditionalDetrConfig",
     "detr": "detr.configuration.DetrConfig",
     "rt_detr": "rt_detr_v2.configuration.RTDetrConfig",
     "rt_detr_v2": "rt_detr_v2.configuration.RTDetrV2Config",
@@ -537,6 +538,7 @@ TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
     "table-transformer": "detr.processing.DetrProcessor",
+    "conditional_detr": "conditional_detr.processing.ConditionalDetrProcessor",
     "detr": "detr.processing.DetrProcessor",
     "rt_detr": "rt_detr_v2.processing.RTDetrV2Processor",
     "rt_detr_v2": "rt_detr_v2.processing.RTDetrV2Processor",
@@ -662,6 +664,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "table-transformer",
+    "conditional_detr",
     "detr",
     "rt_detr",
     "rt_detr_v2",
@@ -788,6 +791,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
     "dpt": "depth_anything.processing.DepthAnythingImageProcessor",
     "table-transformer": "detr.processing.DetrImageProcessor",
+    "conditional_detr": "conditional_detr.processing.ConditionalDetrImageProcessor",
     "detr": "detr.processing.DetrImageProcessor",
     "zoedepth": "zoedepth.processing.ZoeDepthImageProcessor",
     "rt_detr": "rt_detr_v2.processing.RTDetrV2ImageProcessor",

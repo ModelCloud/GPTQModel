@@ -10,8 +10,13 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
+from gptqmodel.models.definitions.conditional_detr import ConditionalDetrQModel
 from gptqmodel.models.definitions.detr import DetrQModel, TableTransformerQModel
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.conditional_detr.checkpoint import checkpoint_key as conditional_key
+from gptqmodel.models.ports.conditional_detr.configuration import ConditionalDetrConfig
+from gptqmodel.models.ports.conditional_detr.modeling import ConditionalDetrForObjectDetection
+from gptqmodel.models.ports.conditional_detr.processing import ConditionalDetrProcessor
 from gptqmodel.models.ports.detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.detr.configuration import DetrConfig
 from gptqmodel.models.ports.detr.modeling import DetrForObjectDetection, TableTransformerForObjectDetection
@@ -58,6 +63,23 @@ def test_checkpoint_inventory_and_encoder_plan(release, detector, definition, co
         assert definition.awq_fold_declarations(None, layer) == []
 
 
+def test_conditional_detection_inventory():
+    config = ConditionalDetrConfig.load(_RELEASE.with_name("conditional_detr"))
+    with torch.device("meta"):
+        native = ConditionalDetrForObjectDetection(config)
+    shapes = {k: list(t.shape) for k, t in native.state_dict().items()}
+    assert len(shapes) == 592
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
+        "86105849d90ef243b8b14758bef58821ca2b5d821e25bb5f5ee8b5922c587562"
+    )
+    assert shapes["class_labels_classifier.weight"] == [91, 256]
+    plan = ModulePlan.from_tree(ConditionalDetrQModel.module_tree)
+    for layer in native.model.encoder.layers:
+        owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
+        assert {key for key in owners if plan.find(key).quantize} == _TARGETS
+        assert ConditionalDetrQModel.awq_fold_declarations(None, layer) == []
+
+
 def _model(detector=DetrForObjectDetection):
     return detector(
         detector.config_class(
@@ -66,7 +88,7 @@ def _model(detector=DetrForObjectDetection):
             hidden_size=32,
             intermediate_size=64,
             num_hidden_layers=1,
-            decoder_layers=1,
+            decoder_layers=2 if detector is ConditionalDetrForObjectDetection else 1,
             decoder_ffn_dim=64,
         )
     ).eval()
@@ -92,7 +114,12 @@ def test_padding_mask_excludes_spatial_tokens_from_queries():
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 @pytest.mark.parametrize(
-    ("release", "detector"), [(_RELEASE, DetrForObjectDetection), (_TABLE, TableTransformerForObjectDetection)]
+    ("release", "detector"),
+    [
+        (_RELEASE, DetrForObjectDetection),
+        (_TABLE, TableTransformerForObjectDetection),
+        (_RELEASE.with_name("conditional_detr"), ConditionalDetrForObjectDetection),
+    ],
 )
 def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
     root = tmp_path / "dense"
@@ -106,6 +133,9 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
         "model.decoder.layers.0.encoder_attn.out_proj.bias",
     ):
         state[key] = state.pop(checkpoint_key(key))
+    if detector is ConditionalDetrForObjectDetection:
+        for key in ("model.decoder.layers.0.ca_qpos_proj.weight", "model.decoder.layers.1.ca_qpos_sine_proj.bias"):
+            state[key] = state.pop(conditional_key(key))
     dense.save(root, state_dict=state)
     options = {
         "attn": SDPAttn(),
@@ -177,3 +207,25 @@ def test_table_detector_scalar_long_edge_and_pre_norm():
         residual = state + layer.self_attn(shifted, shifted, normalized)
         expected = residual + layer.mlp(layer.pre_mlp_layernorm(residual))
         torch.testing.assert_close(layer(state, position_embeddings=positions), expected)
+
+
+@torch.inference_mode()
+def test_conditional_reference_points_and_sigmoid_postprocessing():
+    model = _model(ConditionalDetrForObjectDetection)
+    decoder = model.model.decoder
+    assert decoder.layers[0].cross_attn.query_position is not None
+    assert decoder.layers[1].cross_attn.query_position is None
+    assert decoder.layers[1].cross_attn.query_sine is not None
+    decoder.ref_point_head.layers[-1].weight.zero_()
+    decoder.ref_point_head.layers[-1].bias.copy_(torch.tensor([-1.0, 2.0]))
+    model.bbox_predictor.layers[-1].weight.zero_()
+    model.bbox_predictor.layers[-1].bias.copy_(torch.tensor([0.25, 0.0, -1.5, 0.5]))
+    output = model(torch.rand(1, 3, 64, 96))
+    expected = torch.tensor([-0.75, 2.0, -1.5, 0.5]).sigmoid()
+    torch.testing.assert_close(output.pred_boxes, expected.expand(1, 5, 4))
+    assert output.logits.shape == (1, 5, 3)
+    output.logits = torch.linspace(-3, 2, 150).view(1, 5, 30)
+    processor = ConditionalDetrProcessor.load(_RELEASE.with_name("conditional_detr"))
+    result, = processor.post_process_object_detection(output, threshold=0)
+    torch.testing.assert_close(result["scores"], output.logits.flatten().flip(0)[:100].sigmoid())
+    assert result["labels"][:2].tolist() == [29, 28]

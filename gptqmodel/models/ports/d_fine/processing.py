@@ -21,6 +21,8 @@ class DFineImageProcessor(TorchvisionBackend):
     image_mean = (0.485, 0.456, 0.406)
     image_std = (0.229, 0.224, 0.225)
 
+    detection_limit = None
+
     def post_process_object_detection(self, outputs, threshold=0.5, target_sizes=None):
         logits, boxes = outputs.logits, center_to_corners_format(outputs.pred_boxes)
         if target_sizes is not None:
@@ -29,7 +31,8 @@ class DFineImageProcessor(TorchvisionBackend):
                 raise ValueError("D-FINE target sizes must supply one (height, width) pair per image")
             scale = sizes.flip(-1).repeat(1, 2)
             boxes = boxes * scale.unsqueeze(1)
-        scores, indices = logits.sigmoid().flatten(1).topk(logits.shape[1], dim=1)
+        count = self.detection_limit or logits.shape[1]
+        scores, indices = logits.sigmoid().flatten(1).topk(min(count, logits.shape[1] * logits.shape[2]), dim=1)
         labels = indices.remainder(logits.shape[-1])
         query_indices = indices.div(logits.shape[-1], rounding_mode="floor")
         boxes = boxes.gather(1, query_indices[..., None].expand(-1, -1, 4))

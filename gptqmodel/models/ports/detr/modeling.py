@@ -135,13 +135,17 @@ def spatial_positions(mask, width):
 
 
 class DetrModel(nn.Module):
+    @staticmethod
+    def build_decoder(config):
+        return DetrStack(config, decoder=True)
+
     def __init__(self, config):
         super().__init__()
         self.backbone = DetrBackbone(config.backbone)
         self.input_projection = nn.Conv2d(self.backbone.output_channels, config.hidden_size, 1)
         self.query_position_embeddings = nn.Embedding(config.num_queries, config.hidden_size)
         self.encoder = DetrStack(config)
-        self.decoder = DetrStack(config, decoder=True)
+        self.decoder = self.build_decoder(config)
 
     def forward(self, pixels, pixel_mask):
         features = self.input_projection(self.backbone(pixels))
@@ -175,14 +179,16 @@ class DetrOutput(DFineDetectionOutput):
 
 
 class DetrForObjectDetection(TypedModelBase):
+    model_class = DetrModel
+    background_classes = 1
     config_class = DetrConfig
     main_input_name = "pixel_values"
     _supports_sdpa = True
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = DetrModel(config)
-        self.class_labels_classifier = nn.Linear(config.hidden_size, config.num_labels + 1)
+        self.model = self.model_class(config)
+        self.class_labels_classifier = nn.Linear(config.hidden_size, config.num_labels + self.background_classes)
         self.bbox_predictor = RegressionHead(config.hidden_size, config.hidden_size, 4, 3)
         self.post_init()
 
@@ -192,7 +198,9 @@ class DetrForObjectDetection(TypedModelBase):
             raise ValueError("DETR inference requires nonempty RGB batches")
         if pixel_mask is not None and pixel_mask.shape != pixel_values[:, 0].shape:
             raise ValueError("Expected a BHW pixel mask")
-        state, memory = self.model(pixel_values, pixel_mask)
+        return self.predict(*self.model(pixel_values, pixel_mask))
+
+    def predict(self, state, memory):
         return DetrOutput(
             logits=self.class_labels_classifier(state),
             pred_boxes=self.bbox_predictor(state).sigmoid(),
