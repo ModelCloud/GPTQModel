@@ -187,6 +187,16 @@ example, a checkpoint’s `q_proj` weight and bias keep their individual
 dtypes when loaded as `q`. Use the model path ending in `q` for dynamic
 overrides. Converter inputs retain their original keys.
 
+If no direct rename changes a lookup key, the dtype planner reads the
+original checkpoint mapping. It still records the load order so stateful
+renames run once.
+
+```mermaid
+flowchart LR
+    A[Canonical checkpoint keys] -->|Before| B[Copy all entries into a new mapping]
+    A -->|Now| C[Reuse the checkpoint mapping]
+```
+
 ```mermaid
 flowchart LR
     A[Checkpoint names] -->|Before| B[Plan storage before renaming]
