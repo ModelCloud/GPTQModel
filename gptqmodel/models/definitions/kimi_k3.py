@@ -11,8 +11,8 @@ from ._routed_experts import CANONICAL_TO_W1W3W2, W1W3W2_TO_CANONICAL, routed_ex
 _ROUTED_MODULES = {
     "input_layernorm": ("input_layernorm:!",),
     "post_attn_layernorm": ("post_attn_layernorm:!",),
-    "self_attention_res_norm": ("self_attention_res_norm:!",),
-    "self_attention_res_proj": ("self_attention_res_proj:!",),
+    "self_attn_res_norm": ("self_attn_res_norm:!",),
+    "self_attn_res_proj": ("self_attn_res_proj:!",),
     "mlp_res_norm": ("mlp_res_norm:!",),
     "mlp_res_proj": ("mlp_res_proj:!",),
     "self_attn:!": (
@@ -59,6 +59,7 @@ _MOE_KEY_MARKERS = (
 
 def kimi_key_for_load(name: str) -> str:
     """Map released K3 MoE containers and expert leaves to canonical runtime names."""
+    name = name.replace(".self_attention_res_", ".self_attn_res_")
     if ".block_sparse_moe." not in name:
         return name
     name = name.replace(".block_sparse_moe.", ".mlp.")
@@ -68,6 +69,7 @@ def kimi_key_for_load(name: str) -> str:
 
 def kimi_key_for_save(name: str) -> str:
     """Restore the released K3 MoE container, router, and expert spellings."""
+    name = name.replace(".self_attn_res_", ".self_attention_res_")
     if not any(marker in name for marker in _MOE_KEY_MARKERS):
         return name
     name = routed_expert_key(name, CANONICAL_TO_W1W3W2, container="mlp")
@@ -76,6 +78,7 @@ def kimi_key_for_save(name: str) -> str:
 
 
 KIMI_CHECKPOINT_ALIASES = (
+    (r"\.self_attn_res_", ".self_attention_res_"),
     (r"\.mlp\.(?:router|gate)\.", ".block_sparse_moe.gate."),
     (r"\.mlp\.experts\.", ".block_sparse_moe.experts."),
     (r"\.mlp\.shared_experts\.", ".block_sparse_moe.shared_experts."),

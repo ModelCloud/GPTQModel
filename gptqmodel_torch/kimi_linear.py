@@ -34,6 +34,7 @@ class _KimiLinearLayer(_KDALayer):
 
 
 def _rename_key(name):
+    name = name.replace(".self_attention_res_", ".self_attn_res_")
     if ".block_sparse_moe." in name:
         name = name.replace(".block_sparse_moe.", ".mlp.")
         name = pcre.sub(

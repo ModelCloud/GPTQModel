@@ -250,7 +250,7 @@ def test_released_routed_expert_names_load_into_canonical_modules(tmp_path):
     state = load_file(payload)
     released = {}
     for name, tensor in state.items():
-        released_name = name
+        released_name = name.replace(".self_attn_res_", ".self_attention_res_")
         if ".mlp.router." in name:
             released_name = name.replace(".mlp.router.", ".block_sparse_moe.gate.")
         elif ".mlp.experts." in name:
@@ -262,6 +262,7 @@ def test_released_routed_expert_names_load_into_canonical_modules(tmp_path):
         elif ".mlp.routed_expert_" in name:
             released_name = name.replace(".mlp.routed_expert_", ".block_sparse_moe.routed_expert_")
         released[released_name] = tensor
+    assert any(".self_attention_res_norm." in name for name in released)
     assert any(".w1." in name for name in released)
     assert any(".block_sparse_moe.gate." in name for name in released)
     save_file(released, payload, metadata={"format": "pt"})
@@ -279,6 +280,7 @@ def test_lazy_checkpoint_aliases_map_released_moe_layout():
     from gptqmodel.weight_loader.translate import CheckpointTranslator
 
     checkpoint = {
+        "model.layers.1.self_attention_res_proj.weight": None,
         "model.layers.1.block_sparse_moe.gate.weight": None,
         "model.layers.1.block_sparse_moe.gate.e_score_correction_bias": None,
         "model.layers.1.block_sparse_moe.experts.0.w1.weight": None,
@@ -296,6 +298,7 @@ def test_lazy_checkpoint_aliases_map_released_moe_layout():
         checkpoint_aliases=KIMI_CHECKPOINT_ALIASES,
     )
     for module, leaf, expected in (
+        ("model.layers.1.self_attn_res_proj", "weight", "model.layers.1.self_attention_res_proj.weight"),
         ("model.layers.1.mlp.router", "weight", "model.layers.1.block_sparse_moe.gate.weight"),
         (
             "model.layers.1.mlp.router",

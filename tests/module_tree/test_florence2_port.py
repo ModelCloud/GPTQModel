@@ -43,7 +43,8 @@ def test_released_base_tensor_inventory():
                 "encoder_ffn_dim": 3072, "decoder_ffn_dim": 3072,
             },
         ))
-    tensors = {name: list(value.shape) for name, value in model.state_dict().items()
+    # Preserve the original inventory spelling for the pinned digest.
+    tensors = {name.replace(".attn_conv.", ".attention_conv."): list(value.shape) for name, value in model.state_dict().items()
                if name not in model.all_tied_weights_keys}
     assert len(tensors) == 665
     digest = hashlib.sha256(json.dumps(tensors, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -222,3 +223,10 @@ def test_florence_modality_access_and_label_scoring():
     actual = model(input_ids=ids, labels=labels, logits_to_keep=1)
     torch.testing.assert_close(actual.logits, expected)
     torch.testing.assert_close(actual.loss, torch.nn.functional.cross_entropy(expected.transpose(1, 2), labels))
+
+
+def test_attn_conv_checkpoint_aliases():
+    owner = "model.vision_tower.stages.0.0.0.attn_conv.weight"
+    assert checkpoint_key("model.vision_tower.blocks.0.0.spatial_block.conv1.weight") == owner
+    assert checkpoint_key("model.vision_tower.stages.0.0.0.attention_conv.weight") == owner
+    assert checkpoint_key(owner) == owner

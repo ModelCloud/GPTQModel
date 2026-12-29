@@ -57,7 +57,7 @@ def test_levit_reference_crop_and_teacher_heads():
     native = LevitForImageClassificationWithTeacher(LevitConfig(**opts)).eval()
     result = native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=False)
     assert not result.unexpected_keys
-    assert all(k.endswith("attention_bias_idxs") for k in result.missing_keys)
+    assert all(k.endswith("attn_bias_idxs") for k in result.missing_keys)
     pixels = torch.randn(2, 3, 64, 64)
     actual = native(pixels)
     expected = reference(pixels)
@@ -95,3 +95,11 @@ def test_levit_packed_reload(tmp_path, method):
         pixels = loaded.processor(image)
         torch.testing.assert_close(dict(pixels), rows[0], rtol=0, atol=0)
         torch.testing.assert_close(loaded(**pixels).logits, wrapper(**pixels).logits, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("suffix", ["biases", "bias_idxs"])
+def test_attn_bias_checkpoint_aliases(suffix):
+    owner = f"stages.0.layers.0.self_attn.attn_{suffix}"
+    assert checkpoint_key(f"levit.encoder.stages.0.layers.0.module.attention_{suffix}") == owner
+    assert checkpoint_key(f"stages.0.layers.0.self_attn.attention_{suffix}") == owner
+    assert checkpoint_key(owner) == owner

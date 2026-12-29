@@ -19,7 +19,7 @@ from gptqmodel.quantization.config import AWQConfig
 
 
 # sha256 of the canonical layers/blocks plan of both aliases; the live owner test below checks semantics.
-PLAN_SHA256 = "58c3c3e91e10e0c6715831ad5b7b48fd3977294b158bb68a0fa0c58411fbc6a8"
+PLAN_SHA256 = "d296bf033906357b418ab32acaac9128b12323b671127e8b51d81827fa47b340"
 
 
 def test_port_registry_plan_is_pinned_for_both_aliases():
@@ -92,8 +92,8 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
             for name in (
                 "input_layernorm",
                 "post_attn_layernorm",
-                "self_attention_res_norm",
-                "self_attention_res_proj",
+                "self_attn_res_norm",
+                "self_attn_res_proj",
                 "mlp_res_norm",
                 "mlp_res_proj",
             )
@@ -188,3 +188,16 @@ def test_awq_rejected_before_capture_or_weight_mutation(nested):
         definition.awq_get_modules_for_scaling(SimpleNamespace(), model.model.layers[1], {}, {})
     for key, value in model.state_dict().items():
         torch.testing.assert_close(value, before[key], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("suffix", ["norm", "proj"])
+def test_kimi_residual_checkpoint_names(suffix):
+    from gptqmodel_torch.kimi_linear import _rename_key
+
+    prefix = "language_model.model.layers.1."
+    released = f"{prefix}self_attention_res_{suffix}.weight"
+    runtime = f"{prefix}self_attn_res_{suffix}.weight"
+    assert KimiK3QModel.checkpoint_key_for_load(released) == runtime
+    assert KimiK3QModel.checkpoint_key_for_save(runtime) == released
+    assert _rename_key(released) == runtime
+    assert _rename_key(runtime) == runtime

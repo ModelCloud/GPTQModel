@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import torch
 
-from .checkpoint import _FLOAT_TYPES, CheckpointIndexView, split_checkpoint_rows, TransposedCheckpointWeight
+from .checkpoint import _FLOAT_TYPES, CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows, TransposedCheckpointWeight
 from .mx import MxFp4Weight
 
 
@@ -29,7 +29,7 @@ def ergo_release_weights(layer_types, *, native):
             ("post_attn_layernorm.weight", "post_attention_norm.weight", False),
             ("pre_feedforward_layernorm.weight", "ffn_norm.weight", False),
             ("post_feedforward_layernorm.weight", "post_ffn_norm.weight", False),
-            ("attention_residual_gate.weight", "post_attention_residual.scale", False),
+            ("attn_residual_gate.weight", "post_attention_residual.scale", False),
             ("feedforward_residual_gate.weight", "post_ffn_residual.scale", False),
         ]
         if kind == "dense":
@@ -87,6 +87,9 @@ def _expert_projections(refs, prefix, name, count, inputs, outputs, native):
 
 
 def normalize_ergo_index(index, config, *, native):
+    index = rename_checkpoint_keys(
+        index, lambda name: name.replace(".attention_residual_gate.", ".attn_residual_gate."), "Ergo"
+    )
     refs = dict(index.refs)
     types = config["mlp_layer_types"]
     for key, source, transpose in ergo_release_weights(types, native=True):

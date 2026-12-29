@@ -210,12 +210,12 @@ class ErgoDecoderLayer(GradientCheckpointingLayer):
         self.post_attn_layernorm = ErgoRMSNorm(width, eps)
         self.pre_feedforward_layernorm = ErgoRMSNorm(width, eps)
         self.post_feedforward_layernorm = ErgoRMSNorm(width, eps)
-        self.attention_residual_gate = ErgoResidualGate(width)
+        self.attn_residual_gate = ErgoResidualGate(width)
         self.feedforward_residual_gate = ErgoResidualGate(width)
 
     def forward(self, x, **kwargs):
         attended, _ = self.self_attn(self.input_layernorm(x), **kwargs)
-        state = self.attention_residual_gate(self.post_attn_layernorm(attended.float()), x)
+        state = self.attn_residual_gate(self.post_attn_layernorm(attended.float()), x)
         feature = self.mlp(self.pre_feedforward_layernorm(state))
         return self.feedforward_residual_gate(self.post_feedforward_layernorm(feature.float()), state)
 
@@ -228,7 +228,7 @@ class ErgoModelBase(TypedModelBase):
     _no_split_modules = ["ErgoDecoderLayer"]
     _keep_in_fp32_modules_strict = [
         "post_expert_norm", "pre_feedforward_layernorm", "norm", "token_embedding", "input_layernorm",
-        "mlp.router.linear.weight", "post_feedforward_layernorm", "q_norm", "attention_residual_gate",
+        "mlp.router.linear.weight", "post_feedforward_layernorm", "q_norm", "attn_residual_gate",
         "k_norm", "e_score_correction_bias", "feedforward_residual_gate", "post_attn_layernorm",
     ]
     _can_record_outputs = {"hidden_states": ErgoDecoderLayer, "attentions": OutputRecorder(ErgoAttn, index=1),

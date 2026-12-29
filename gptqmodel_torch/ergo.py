@@ -105,12 +105,12 @@ class _ErgoLayer(_Layer):
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.pre_feedforward_layernorm = ErgoRMSNorm(width, eps)
         self.post_feedforward_layernorm = ErgoRMSNorm(width, eps)
-        self.attention_residual_gate = ErgoResidualGate(width)
+        self.attn_residual_gate = ErgoResidualGate(width)
         self.feedforward_residual_gate = ErgoResidualGate(width)
 
     def forward(self, x, rotations, mask, cache, *, activation_dtype):
         attended = self.self_attn(self.input_layernorm(x).to(activation_dtype), rotations, mask, cache)
-        x = self.attention_residual_gate(self.post_attn_layernorm(attended.float()), x)
+        x = self.attn_residual_gate(self.post_attn_layernorm(attended.float()), x)
         update = self.mlp(self.pre_feedforward_layernorm(x).to(activation_dtype))
         return self.feedforward_residual_gate(self.post_feedforward_layernorm(update.float()), x)
 

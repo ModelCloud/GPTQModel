@@ -322,3 +322,10 @@ def test_nested_module_alias_resolves_through_native_and_candidate_loaders():
     model = _model_with_parameters([runtime])
     assert native_checkpoint_key_mapping(model.state_dict(), [released]) == {released: runtime}
     assert released in checkpoint_leaf_candidates(runtime, model)
+
+
+def test_ergo_attn_residual_gate_native_alias():
+    old = "model.layers.1.attention_residual_gate.weight"
+    runtime = "model.layers.1.attn_residual_gate.weight"
+    assert canonicalize_checkpoint_leaf(old) == runtime
+    assert default_checkpoint_leaf(runtime) == old

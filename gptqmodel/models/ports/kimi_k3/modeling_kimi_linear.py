@@ -851,9 +851,9 @@ class KimiDecoderLayer(nn.Module):
         self.use_attn_residuals = config.attn_res_block_size is not None
         if self.use_attn_residuals:
             self.attn_res_block_size = config.attn_res_block_size
-            self.self_attention_res_norm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+            self.self_attn_res_norm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
             self.mlp_res_norm = KimiRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-            self.self_attention_res_proj = nn.Linear(config.hidden_size, 1, bias=False)
+            self.self_attn_res_proj = nn.Linear(config.hidden_size, 1, bias=False)
             self.mlp_res_proj = nn.Linear(config.hidden_size, 1, bias=False)
 
     def forward(
@@ -926,8 +926,8 @@ class KimiDecoderLayer(nn.Module):
             hidden_states = _apply_attn_res(
                 prefix_sum.view(-1, hidden_size),
                 block_residual,
-                self.self_attention_res_proj,
-                self.self_attention_res_norm,
+                self.self_attn_res_proj,
+                self.self_attn_res_norm,
             ).view(batch_size, seq_len, hidden_size)
 
         if self.layer_idx % self.attn_res_block_size == 0:

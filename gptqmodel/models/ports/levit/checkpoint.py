@@ -3,6 +3,8 @@
 
 
 def checkpoint_key(name):
+    if name.startswith("stages."):
+        return name.replace(".self_attn.attention_bias", ".self_attn.attn_bias")
     if name.startswith("levit.patch_embeddings."):
         _, _, layer, kind, tail = name.split(".", 4)
         return f"embedder.{int(layer[-1]) - 1}.{int(kind == 'batch_norm')}.{tail}"
@@ -17,7 +19,7 @@ def checkpoint_key(name):
     rest = rest.removeprefix("module.")
     op, _, suffix = rest.partition(".")
     if op.startswith("attention_bias"):
-        return prefix + "self_attn." + rest
+        return prefix + "self_attn.attn_" + rest.removeprefix("attention_")
     path = {
         "linear_up": "mlp.up",
         "linear_down": "mlp.down",

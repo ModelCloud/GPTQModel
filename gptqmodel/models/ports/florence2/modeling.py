@@ -73,7 +73,7 @@ class Florence2VisionAttn(nn.Module):
 class Florence2VisionLayer(GradientCheckpointingLayer):
     def __init__(self, config, width, groups, window, drop_path):
         super().__init__()
-        self.attention_conv = nn.Conv2d(width, width, 3, padding=1, groups=width)
+        self.attn_conv = nn.Conv2d(width, width, 3, padding=1, groups=width)
         self.input_layernorm = nn.LayerNorm(width)
         self.self_attn = Florence2VisionAttn(width, groups, window=window, bias=config.qkv_bias)
         self.mlp_conv = nn.Conv2d(width, width, 3, padding=1, groups=width)
@@ -83,7 +83,7 @@ class Florence2VisionLayer(GradientCheckpointingLayer):
         self.drop_path = DropPath(drop_path)
 
     def forward(self, image):
-        image = image + self.attention_conv(image)
+        image = image + self.attn_conv(image)
         grid = image.movedim(1, -1)
         grid = grid + self.drop_path(self.self_attn(self.input_layernorm(grid)))
         image = grid.movedim(-1, 1)

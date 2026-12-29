@@ -8,7 +8,7 @@ import torch
 
 from gptqmodel.weight_loader import safe_open
 
-from ..runtime import ConversionOps, ModelBase, WeightConverter, load_checkpoint
+from ..runtime import ConversionOps, ModelBase, WeightConverter, WeightRenaming, load_checkpoint
 
 
 class ActiveKDAHeads(ConversionOps):
@@ -40,6 +40,7 @@ class ActiveKDAHeads(ConversionOps):
 class KimiCheckpointMixin:
     def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         weight_mapping = list(load_config.weight_mapping or [])
+        weight_mapping.append(WeightRenaming(r"\.self_attention_res_", ".self_attn_res_"))
         heads = self.config.get_text_config().linear_attn_config
         heads = heads.attention_heads if heads is not None else None
         if heads is not None:

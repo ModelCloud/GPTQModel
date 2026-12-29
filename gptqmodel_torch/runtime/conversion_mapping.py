@@ -516,7 +516,7 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(r"\.post_attention_norm\.", ".post_attn_layernorm."),
             WeightRenaming(r"\.ffn_norm\.", ".pre_feedforward_layernorm."),
             WeightRenaming(r"\.post_ffn_norm\.", ".post_feedforward_layernorm."),
-            WeightRenaming(r"\.post_attention_residual\.scale", ".attention_residual_gate.weight"),
+            WeightRenaming(r"\.post_attention_residual\.scale", ".attn_residual_gate.weight"),
             WeightRenaming(r"\.post_ffn_residual\.scale", ".feedforward_residual_gate.weight"),
             WeightRenaming(r"\.attention\.wqkv\.", ".self_attn.qkv_proj."),
             WeightRenaming(r"\.attention\.wo\.", ".self_attn.o_proj."),
