@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""MobileViT image classification using a native ViT encoder for each patch grid."""
+"""MobileViT image classification and segmentation using a native ViT encoder for each patch grid."""
 
 from copy import copy
 
@@ -10,6 +10,7 @@ from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
 from ..runtime import ImageClassifierOutput, can_return_tuple
+from ..segformer.modeling import SegformerOutput
 from ..vit.modeling import ViTEncoder
 from .checkpoint import normalize_checkpoint_state
 from .configuration import MobileViTConfig
@@ -45,7 +46,8 @@ class PatchStage(nn.Module):
         src, dst = config.neck_hidden_sizes[index + 2:index + 4]
         width = config.hidden_sizes[index]
         self.patch = config.patch_size
-        self.downsampling_layer = InvertedResidual(config, src, dst, 2)
+        stride = 1 if index == 2 and config.output_stride == 16 else 2
+        self.downsampling_layer = InvertedResidual(config, src, dst, stride)
         self.conv_kxk = _conv(dst, dst, 3)
         self.conv_1x1 = nn.Sequential(nn.Conv2d(dst, width, 1, bias=False))
         local = copy(config)
@@ -77,7 +79,7 @@ class PatchStage(nn.Module):
         return self.fusion(torch.cat((residual, self.conv_projection(grid)), dim=1))
 
 
-class MobileViTForImageClassification(TypedModelBase):
+class MobileViTBase(TypedModelBase):
     config_class = MobileViTConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -98,22 +100,88 @@ class MobileViTForImageClassification(TypedModelBase):
             ),
             *(PatchStage(config, i, depth) for i, depth in enumerate((2, 4, 3))),
         ])
-        self.conv_1x1_exp = _conv(channels[-2], channels[-1])
-        self.classifier = nn.Linear(channels[-1], config.num_labels)
-        self.post_init()
+
 
     def get_input_embeddings(self):
         return self.conv_stem[0]
 
-    @can_return_tuple
-    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+    def _features(self, pixel_values, output_hidden_states, labels):
         if labels is not None:
-            raise NotImplementedError("MobileViT supports classifier inference only")
+            raise NotImplementedError("MobileViT supports inference only")
         x = self.conv_stem(pixel_values.to(dtype=self.conv_stem[0].weight.dtype))
         states = []
         for stage in self.stages:
             x = stage(x)
             if output_hidden_states:
                 states.append(x)
+        return x, tuple(states) or None
+
+
+class MobileViTForImageClassification(MobileViTBase):
+    def __init__(self, config):
+        super().__init__(config)
+        channels = config.neck_hidden_sizes
+        self.conv_1x1_exp = _conv(channels[-2], channels[-1])
+        self.classifier = nn.Linear(channels[-1], config.num_labels)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+        x, states = self._features(pixel_values, output_hidden_states, labels)
         pooled = self.conv_1x1_exp(x).mean(dim=(-2, -1))
-        return ImageClassifierOutput(logits=self.classifier(pooled), hidden_states=tuple(states) or None)
+        return ImageClassifierOutput(logits=self.classifier(pooled), hidden_states=states)
+
+
+def _branch(src, dst, rate=0):
+    return nn.Sequential(
+        nn.Conv2d(src, dst, 3 if rate else 1, padding=rate, dilation=rate or 1, bias=False),
+        nn.BatchNorm2d(dst),
+        nn.ReLU(),
+    )
+
+
+class GlobalContext(nn.Module):
+    def __init__(self, src, dst):
+        super().__init__()
+        self.conv_1x1 = _branch(src, dst)
+
+    def forward(self, x):
+        context = self.conv_1x1(x.mean(dim=(-2, -1), keepdim=True))
+        return context.expand(-1, -1, *x.shape[-2:])
+
+
+class AtrousPyramid(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        src, dst = config.neck_hidden_sizes[-2], config.aspp_out_channels
+        self.convs = nn.ModuleList([
+            _branch(src, dst), *(_branch(src, dst, rate) for rate in config.atrous_rates), GlobalContext(src, dst),
+        ])
+        self.project = _branch(len(self.convs) * dst, dst)
+        self.dropout = nn.Dropout(config.aspp_dropout_prob)
+
+    def forward(self, x):
+        return self.dropout(self.project(torch.cat([branch(x) for branch in self.convs], dim=1)))
+
+
+class DeepLabHead(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.aspp = AtrousPyramid(config)
+        self.dropout = nn.Dropout2d(config.classifier_dropout_prob)
+        self.classifier = nn.Sequential(nn.Conv2d(config.aspp_out_channels, config.num_labels, 1))
+
+    def forward(self, x):
+        return self.classifier(self.dropout(self.aspp(x)))
+
+
+class MobileViTForSemanticSegmentation(MobileViTBase):
+    def __init__(self, config):
+        super().__init__(config)
+        self.segmentation_head = DeepLabHead(config)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, output_hidden_states=False, labels=None, **kwargs):
+        x, states = self._features(pixel_values, output_hidden_states, labels)
+        return SegformerOutput(logits=self.segmentation_head(x), hidden_states=states)
