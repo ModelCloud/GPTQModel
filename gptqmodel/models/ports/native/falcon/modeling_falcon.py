@@ -107,7 +107,7 @@ class FalconAttention(nn.Module):
             value,
             attention_mask,
             scaling=self.scaling,
-            dropout=self.config.attention_dropout if self.training and self.config.alibi else 0.0,
+            dropout=self.config.attention_dropout if self.training else 0.0,
         )
         return self.out(context.reshape(batch, length, width)), weights
 

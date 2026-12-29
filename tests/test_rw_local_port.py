@@ -431,3 +431,57 @@ def test_legacy_mqa_accepts_only_equivalent_explicit_kv_metadata(kv):
     assert model.transformer.h[0].self_attn.fused_qkv.weight.shape == (48, 32)
     with pytest.raises(ValueError, match="MHA/MQA"):
         RWConfig(model_type="RefinedWebModel", hidden_size=32, n_head=4, multi_query=True, n_head_kv=2)
+
+
+@pytest.mark.parametrize("alibi", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_falcon_attention_dropout_independent_of_alibi(alibi, dtype, monkeypatch):
+    from gptqmodel.models.ports.native.falcon import modeling_falcon
+
+    torch.manual_seed(7)
+    cfg = tiny_config(
+        "gqa",
+        num_hidden_layers=1,
+        alibi=alibi,
+        attention_dropout=0.5,
+    )
+    attn = modeling_falcon.FalconAttention(cfg, 0).to(dtype).train()
+    for param in attn.parameters():
+        param.data.mul_(0.2)
+    hidden = torch.randn(1, 9, cfg.hidden_size, dtype=dtype) * 0.2
+    mask = torch.full((1, 1, 9, 9), torch.finfo(dtype).min, dtype=dtype).triu(1)
+    allowed = torch.ones(1, 1, 9, 9, dtype=torch.bool).tril()
+
+    _, train_weights = attn(hidden, attention_mask=mask)
+    assert ((train_weights == 0) & allowed).sum().item() > 0
+
+    attn.eval()
+    _, eval_weights = attn(hidden, attention_mask=mask)
+    assert ((eval_weights == 0) & allowed).sum().item() == 0
+
+    sdpa_cfg = tiny_config(
+        "gqa",
+        num_hidden_layers=1,
+        alibi=alibi,
+        attention_dropout=0.5,
+    )
+    sdpa_cfg._attn_implementation = "sdpa"
+    sdpa_attn = modeling_falcon.FalconAttention(sdpa_cfg, 0).to(dtype).train()
+    captured = {}
+
+    class _StubRegistry:
+        @staticmethod
+        def get_interface(name, default):
+            def _capture(*args, **kwargs):
+                captured["backend"] = name
+                captured["dropout"] = kwargs["dropout"]
+                return modeling_falcon.eager_attention_forward(*args, **kwargs)
+
+            return _capture
+
+    monkeypatch.setattr(modeling_falcon, "ALL_ATTENTION_FUNCTIONS", _StubRegistry())
+    sdpa_attn(hidden, attention_mask=mask)
+    assert captured == {"backend": "sdpa", "dropout": 0.5}
+    sdpa_attn.eval()
+    sdpa_attn(hidden, attention_mask=mask)
+    assert captured == {"backend": "sdpa", "dropout": 0.0}
