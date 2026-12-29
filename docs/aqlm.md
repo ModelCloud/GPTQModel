@@ -125,6 +125,42 @@ projection with `in_group_size=8` and FP16 codebooks and scales, the payload is
 Codebook and scale dtypes follow the model/checkpoint dtype; the 4.066 figure
 assumes FP16 storage for both.
 
+Because the codebooks are per projection, stored BPW also depends on the
+projection dimensions. On a small model, codebook overhead can dominate the
+index payload. The validation table below includes the measured stored payload
+rate for each recipe.
+
+## Small-model validation
+
+The following end-to-end check uses `HuggingFaceTB/SmolLM2-135M`, WikiText-2
+raw (`wikitext-2-raw-v1`), FP16 model and compute dtypes, and a portable Torch
+AQLM runtime. Calibration rows are 512 tokens from the training split; the
+evaluation set is 8x512 tokens from the test split, scored on the next-token
+shift (4,088 tokens). Dense WikiText-2 perplexity is 20.85. The 20-step runs
+use 8 calibration rows, `kmeans_iters=5`, and `kmeans_sample_limit=2048`
+(`4096` for 1x16); the 100-step runs use 32 calibration rows,
+`kmeans_iters=10`, and `kmeans_sample_limit=4096`.
+
+| Recipe | Nominal bpw | Stored payload bpw* | Budget | PPL | KL (dense to quant) | Top-1 agreement |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| 1x8 | 1 | 1.09 | 20 steps | 227,170.68 | 9.138 | 0.007 |
+| 2x8 | 2 | 2.15 | 20 steps | 1,108.35 | 3.929 | 0.174 |
+| 2x8 | 2 | 2.15 | 100 steps | 808.98 | 3.560 | 0.201 |
+| 1x16 | 2 | 18.62 | 20 steps | 32.66 | 0.440 | 0.675 |
+| 2x12 | 3 | 6.10 | 20 steps | 40.73 | 0.666 | 0.606 |
+| 2x12 | 3 | 6.10 | 100 steps | 31.12 | 0.403 | 0.688 |
+
+*Stored payload bpw counts the AQLM `codebooks`, `codes`, and `scales` tensors
+over all quantized projections in this model, excluding embeddings, biases,
+file headers, and sidecar files.
+
+These numbers are a small-model sanity check, not a claim of parity with the
+paper's larger-model results. On this 576-wide model, 1x8 and 2x8 do not
+preserve usable quality, while 1x16 is competitive in quality only at a much
+higher stored rate because its 65,536-entry codebooks are amortized over few
+output rows. The 2x12 recipe improves with more calibration and optimizer
+steps and is the practical recipe in this validation.
+
 ## Runtime contract
 
 The first version provides only the portable Torch decoder `AQLMLinear`
