@@ -1456,6 +1456,28 @@ def test_direct_checkpoint_keys_skip_transform_dispatch(monkeypatch, prefix):
     assert list(entries) == [("layer.2", "layer.2", None, 2), ("layer.10", "layer.10", None, 10)]
 
 
+@pytest.mark.parametrize("converter_only", [False, True])
+def test_checkpoint_skips_absent_rules_during_transform_and_fallback(monkeypatch, converter_only):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args):
+        pytest.fail("The empty transform pass should be skipped")
+
+    class Rule:
+        def rename_source_key(self, key):
+            return "new." + key, key
+
+    monkeypatch.setattr(engine, "apply_renamings" if converter_only else "apply_converters", unexpected)
+    renames, converters = ([], [Rule()]) if converter_only else ([Rule()], [])
+    state = {"a": 1, "b": 2}
+    meta = {"model.new.a": 0, "b": 0, "model.b": 0}
+    entries = engine._checkpoint_load_entries(state, renames, converters, "model", meta, set())
+    assert list(entries) == [
+        ("a", "model.new.a", "a" if converter_only else None, 1),
+        ("b", "model.b", None, 2),
+    ]
+
+
 def test_prefix_only_entries_skip_empty_transform_lists(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 
