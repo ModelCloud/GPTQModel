@@ -73,7 +73,7 @@ def test_attention_module_vocabulary():
     assert not violations
 
 
-def _long_attention_symbols(tree):
+def _long_attention_symbols(tree, *, bert_container=False):
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
             if "Attention" in node.name:
@@ -87,6 +87,11 @@ def _long_attention_symbols(tree):
                 yield node
         elif isinstance(node, (ast.Name, ast.arg, ast.Attribute)):
             if isinstance(node, ast.Attribute):
+                if node.attr == "attention" and not bert_container and (
+                    isinstance(node.value, ast.Name) and node.value.id == "self"
+                    or isinstance(node.value, ast.Attribute) and node.value.attr in {"self_attn", "cross_attn"}
+                ):
+                    yield node
                 if not isinstance(node.ctx, ast.Store):
                     continue
                 name = node.attr
@@ -109,7 +114,11 @@ def test_model_attn_symbols():
             source = path.read_text(encoding="utf-8")
             if "attention" not in source.lower():
                 continue
-            for node in _long_attention_symbols(ast.parse(source)):
+            bert_container = path.relative_to(directory).as_posix() in {
+                "bert.py", "bert_decoders/adapters.py", "bert_decoders/prenorm.py",
+                "native/roberta/modeling_roberta.py",
+            }
+            for node in _long_attention_symbols(ast.parse(source), bert_container=bert_container):
                 violations.append((str(path.relative_to(root)), node.lineno, source.splitlines()[node.lineno - 1]))
     assert not violations
 
@@ -120,5 +129,6 @@ class SampleAttention:
     def get_attention(self, attention_mask):
         attention = self.self_attn
         self.attention_class = type(self.self_attn)
+        self.attention = self.self_attn.attention
 """)
-    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5]
+    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5, 6, 6]
