@@ -21,8 +21,10 @@ import torch
 
 # Elements per block for `pack_vptq_indices`. The streaming packer allocates a
 # handful of int64 temporaries per element in a block, so this bounds its peak
-# host memory independently of the layer width (~4 MiB per temporary).
-_PACK_BLOCK_ELEMENTS = 1 << 19
+# host memory independently of the layer width and row count. int64 inputs
+# already occupy eight bytes per element, so they use half the block width to
+# keep the transient arithmetic at the same byte ceiling as narrower inputs.
+_PACK_BLOCK_ELEMENTS = 1 << 20
 
 
 def vptq_index_bits(num_centroids: int) -> int:
@@ -206,34 +208,49 @@ def pack_vptq_indices(
     # same element, and a shift is linear, so `(index | res << index_bits) << s`
     # is `(index << s) + ((res << index_bits) << s)`. Scattering them
     # separately avoids materializing a full-size merged copy of the indices.
-    rows = indices.reshape(-1, num_elements).to(torch.int64)
-    res_rows = None
-    if res_indices is not None:
-        res_rows = res_indices.reshape(-1, num_elements).to(torch.int64)
+    flat_indices = indices.reshape(-1, num_elements)
+    flat_res_indices = (
+        res_indices.reshape(-1, num_elements) if res_indices is not None else None
+    )
+    num_rows = flat_indices.shape[0]
+    packed = torch.zeros(
+        num_rows, words + 1, dtype=torch.int64, device=indices.device
+    )
+    if num_rows == 0:
+        return packed[:, :words].to(torch.int32).reshape(*indices.shape[:-1], words)
 
     # Word arithmetic instead of expanding every index into one int64 per bit.
     # A `total_bits`-wide element starts inside one 32-bit word and spills into
     # the next, so two scatter-adds per element replace the
-    # `2 * 8 * total_bits` bytes of per-bit temporaries that the expansion
-    # allocated (about 256 B per index at the default 12+4 bits). Fields of
-    # different elements never overlap, so summing equals OR-ing.
+    # `2 * 8 * total_bits` bytes of per-bit temporaries (about 256 B per index
+    # at the default 12+4 bits). Fields of different elements never overlap, so
+    # summing equals OR-ing.
     #
     # The last column absorbs the spill of the final element; it is dropped
-    # after the accumulation. Blocks of columns keep the per-block temporaries
-    # bounded so the peak does not grow with the layer width.
-    packed = torch.zeros(rows.shape[0], words + 1, dtype=torch.int64, device=rows.device)
-    block = max(1, _PACK_BLOCK_ELEMENTS // max(1, rows.shape[0]))
+    # after the accumulation. Column blocks keep the per-block temporaries
+    # bounded, and each block widens only its own slice so an int32/int16 input
+    # never keeps a full int64 copy next to the accumulator.
+    block_elements = _PACK_BLOCK_ELEMENTS
+    if indices.element_size() > 4 or (
+        res_indices is not None and res_indices.element_size() > 4
+    ):
+        block_elements //= 2
+    block = max(1, block_elements // max(1, num_rows))
     mask = 0xFFFFFFFF
 
-    def add(values, word_offsets, next_word, shifts, spill):
+    def add(packed, values, word_offsets, next_word, shifts, spill):
         # Low 32 bits of `values << shifts`, then the bits that cross into the
         # next word. `shifts == 0` makes the second term zero.
-        packed.scatter_add_(1, word_offsets.expand_as(values), (values << shifts) & mask)
+        packed.scatter_add_(
+            1, word_offsets.expand_as(values), (values << shifts) & mask
+        )
         packed.scatter_add_(1, next_word.expand_as(values), values >> spill)
 
     for start in range(0, num_elements, block):
         stop = min(start + block, num_elements)
-        positions = torch.arange(start, stop, dtype=torch.int64, device=rows.device)
+        positions = torch.arange(
+            start, stop, dtype=torch.int64, device=packed.device
+        )
         positions.mul_(total_bits)
         word_offsets = torch.div(positions, 32, rounding_mode="floor")
         next_word = word_offsets + 1
@@ -242,9 +259,23 @@ def pack_vptq_indices(
         # `2**total_bits`, so no shift here can reach the int64 sign bit.
         spill = 32 - shifts
 
-        add(rows[:, start:stop], word_offsets, next_word, shifts, spill)
-        if res_rows is not None:
-            add(res_rows[:, start:stop] << index_bits, word_offsets, next_word, shifts, spill)
+        main_block = flat_indices[:, start:stop]
+        if main_block.dtype != torch.int64:
+            main_block = main_block.to(torch.int64)
+        add(packed, main_block, word_offsets, next_word, shifts, spill)
+        del main_block
+        if flat_res_indices is not None:
+            res_block = flat_res_indices[:, start:stop]
+            if res_block.dtype != torch.int64:
+                res_block = res_block.to(torch.int64)
+            add(
+                packed,
+                res_block << index_bits,
+                word_offsets,
+                next_word,
+                shifts,
+                spill,
+            )
 
     return packed[:, :words].to(torch.int32).reshape(*indices.shape[:-1], words)
 
@@ -282,6 +313,28 @@ def unpack_vptq_indices(
             f"need at least {num_elements * total_bits}."
         )
 
+    if 32 % total_bits == 0 and total_bits < 32:
+        # Every field fits in one int32 word. Keep the split in int32 and only
+        # widen the returned fields; promoting the packed words to int64 first
+        # would allocate an extra full-size buffer alongside the results.
+        lanes = 32 // total_bits
+        shifts = (
+            torch.arange(lanes, device=packed.device, dtype=torch.int32) * total_bits
+        )
+        words = (num_elements + lanes - 1) // lanes
+        merged = (
+            packed[..., :words].unsqueeze(-1) >> shifts
+        ).flatten(-2)[..., :num_elements]
+        if res_bits > 0:
+            res_mask = (1 << res_bits) - 1
+            res_indices = ((merged >> index_bits) & res_mask).to(torch.int64)
+        else:
+            res_indices = None
+        index_mask = (1 << index_bits) - 1
+        merged.bitwise_and_(index_mask)
+        indices = merged.to(torch.int64)
+        return indices, res_indices
+
     if 32 % total_bits == 0:
         # Every index fits in one word, including the default 12+4 layout.
         # Masking each field below removes the sign extension of int32 words.
@@ -299,16 +352,27 @@ def unpack_vptq_indices(
         )
         word_offsets = bit_offsets // 32
         shifts = bit_offsets % 32
-        lower = packed[..., word_offsets].to(torch.int64) & 0xFFFFFFFF
-        upper = packed[..., (word_offsets + 1).clamp_max(packed.shape[-1] - 1)]
-        merged = lower | ((upper.to(torch.int64) & 0xFFFFFFFF) << 32)
-        merged = merged >> shifts
+        # Build the two-word window in place. The caller's packed tensor may be
+        # an int64 view, so copy before masking to keep the input immutable.
+        merged = packed[..., word_offsets].to(dtype=torch.int64, copy=True)
+        merged.bitwise_and_(0xFFFFFFFF)
+        upper = packed[..., (word_offsets + 1).clamp_max(packed.shape[-1] - 1)].to(
+            dtype=torch.int64, copy=True
+        )
+        upper.bitwise_and_(0xFFFFFFFF)
+        upper.bitwise_left_shift_(32)
+        merged.bitwise_or_(upper)
+        del upper
+        merged.bitwise_right_shift_(shifts)
 
     index_mask = (1 << index_bits) - 1
-    indices = merged & index_mask
     if res_bits > 0:
         res_mask = (1 << res_bits) - 1
         res_indices = (merged >> index_bits) & res_mask
     else:
         res_indices = None
+    # Reuse the merged buffer for the main field instead of allocating a third
+    # full-size int64 tensor while the residual field is still live.
+    merged.bitwise_and_(index_mask)
+    indices = merged
     return indices, res_indices

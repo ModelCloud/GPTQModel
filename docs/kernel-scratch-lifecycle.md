@@ -1936,6 +1936,9 @@ plane before the change and are equal afterwards; the negated output matches
 - MACaQ Torch fallback weight decode and activation quantization run in bounded
   row tiles and release their dense temporaries after each forward; the packed
   weights, scales and transform buffers are the only retained state.
+- VPTQ portable packing widens one column block at a time, index unpacking
+  reuses one extraction buffer, and residual decoding adds bounded index-row
+  chunks; see [portable packing and decode scratch](vptq.md#portable-packing-and-decode-scratch).
 - A SealKV encode scratch pair is keyed by device, stream, head width and
   dtype.  Its views and encode pointer cache are dropped when a plane grows,
   and the rotation pointer cache is cleared when a staging call returns.
