@@ -1098,8 +1098,76 @@ Measured on an RTX 4090 (`torch.cuda.max_memory_allocated` delta):
 | CPTC CPU, 192 rows x 128 values, 1 bit, depth 16 | 816.1 MiB | 255.1 MiB |
 | FITQ CUDA, 512 rings x 256 values, t4 keep=1024 | 128.2 MiB | 64.2 MiB |
 
-Inference kernels are unchanged.
+Encoder kernels are unchanged by that change.
 [Tests](../tests/kernels/test_cptc_fitq_scratch.py)
+
+## CPTC and FITQ inference scratch
+
+The portable FITQ decoder materialized every tile's int64 bit windows, gather
+and weighted product at once, and both FITQ and YAQA CPTC allocated full-size
+FP32 activation, sign-product, butterfly and output-rotation copies. Those
+transients grew with the whole layer or prefill batch even though the packed
+weights are the only persistent representation.
+
+The bit-window decoder now narrows the stream bits and gathered windows to
+int32, folds the weighted sums in place, and decodes rings in chunks under a
+256 MiB scratch budget. FITQ rotation consumes one owned FP32 activation copy
+and runs its butterfly in place; tile outputs are written into one visible
+output buffer when the output is larger than a decoded weight tile. CPTC YAQA
+uses the same in-place activation/sign path, stages the FP32 output only when
+the visible output exceeds one weight tile, and its CPU Hadamard uses a
+ping-pong buffer instead of the three full-size intermediates of the portable
+matrix multiply. Non-YAQA CPTC keeps its original tiled list because its tile
+dtype already equals the visible output.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before"]
+        O1["x.float() * signs"] --> O2["Hadamard allocates another FP32 tensor"]
+        O2 --> O3["decode_rings: full int64 bits + gather + product"]
+        O3 --> O4["retain every tile and torch.cat a full copy"]
+        O4 --> O5["output rotation allocates again"]
+    end
+    subgraph NEW["After"]
+        N1["owned FP32 activation: copy, then mul_(signs) in place"] --> N2["Hadamard butterfly mutates owned tensor"]
+        N2 --> N3{"decode rings in 256 MiB chunks?"}
+        N3 -- yes --> N4["int32 bit windows and in-place weighted sums"]
+        N3 -- no --> N4
+        N4 --> N5{"output larger than one weight tile?"}
+        N5 -- yes --> N6["write each tile into one visible output buffer"]
+        N5 -- no --> N7["retain tiles only for small outputs"]
+        N6 --> N8["in-place unrotate, bias and one final cast"]
+        N7 --> N8
+    end
+```
+
+Measured on an RTX 4090 with BF16 activations and synthetic packed buffers
+(`torch.cuda.max_memory_allocated` delta above the pre-call baseline; median of
+10 latency samples). The host CPU was shared with other jobs; both arms used
+the same idle GPU and script.
+
+| Path (4096 x 4096, M tokens) | Peak MiB before | Peak MiB after | Median ms before | Median ms after |
+| --- | ---: | ---: | ---: | ---: |
+| FITQ Torch, M=64 | 620.8 | 209.0 | 8.79 | 4.88 |
+| FITQ Torch, M=512 | 633.0 | 223.0 | 9.31 | 5.37 |
+| FITQ Torch, M=2048 | 675.0 | 271.0 | 11.82 | 7.14 |
+| FITQ native CUDA, M=512 | 60.4 | 60.4 | 0.186 | 0.187 |
+| CPTC fallback, M=512 | 37.1 | 37.1 | 0.738 | 0.727 |
+| CPTC YAQA, M=512 | 40.1 | 40.1 | 0.800 | 0.797 |
+| CPTC YAQA, M=2048 | 160.0 | 96.1 | 2.119 | 2.106 |
+
+Portable CPU peaks (live storage bytes from a `TorchDispatchMode` probe):
+
+| Path | Before | After |
+| --- | ---: | ---: |
+| FITQ Torch, 1024 x 1024, M=64 | 155.4 MiB | 52.4 MiB |
+| FITQ tiled, 1024 x 512, M=2048 | 28.2 MiB | 13.8 MiB |
+| CPTC YAQA, 2048 x 2048, M=2048 | 90.1 MiB | 66.1 MiB |
+
+Outputs are bitwise identical to the baseline on the tested FITQ Torch and
+CPTC paths; the native FITQ and non-YAQA CPTC paths are untouched. Reproduce
+the GPU table with `PYTHONPATH=. python scripts/benchmark_cptc_fitq_forward_memory.py`.
+[Tests](../tests/kernels/test_cptc_fitq_forward_scratch.py)
 
 ## FP8 W8A8 activation quantization scratch
 
