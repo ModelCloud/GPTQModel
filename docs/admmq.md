@@ -550,11 +550,25 @@ through `ADMMQConfig.export_quant_method()`, which returns `METHOD.GPTQ`. A
 loaded ADMM-Q checkpoint therefore runs on any GPTQ kernel and remains loadable
 by Transformers, vLLM and SGLang as a standard GPTQ artifact.
 
+## Transient memory
+
+The solve is quantization-time scratch: it retains no Hessian, eigenvector or
+iterate after the layer returns, and `_quantize_impl` clears `self.H` in its
+`finally` block. The FP64 Hessian is filled from bounded FP32 row chunks after
+the `W'` and `W' H'` planes are deferred until factorization completes. The
+iteration reuses one set of full-shape buffers, double-buffers the discrete
+iterate, and passes caller-owned scratch into the objective, projection and
+early-stop computations. The RTN projection is recomputed only when the
+fallback is selected. PairSwap keeps integer codes in `INT16` and scores at
+most 128 pairs at a time while preserving its first-winner tie and NaN rules.
+The detailed tensor lifetimes, failure paths and before/after measurements are
+in [ADMM-Q solve scratch](kernel-scratch-lifecycle.md#admm-q-solve-scratch).
+
 ## Cost and limitations
 
 - One float64 symmetric eigendecomposition per layer. On a 4096-wide layer it
   takes about 0.5 s on a current NVIDIA GPU and about 1.1 s on a current AMD
-  GPU, with a peak of about 0.7 GiB; the peak and the runtime grow with the
+  GPU, with a solve peak of about 0.75 GiB; the peak and the runtime grow with the
   square and cube of the width respectively. Very wide layers (tens of
   thousands of input features) need the memory for the float64 factor.
 - Each iteration is two dense matrix products per chunked row block. The default
@@ -597,8 +611,8 @@ flowchart LR
 
 | Step | Previous | Current |
 | --- | --- | --- |
-| Initialize codes | Build four full-width scale, zero and code-bound tensors | Broadcast per-group scales and zeros into the code buffer |
-| Score sampled pairs | Index full-width grid metadata by input column | Map the sampled columns to their groups and gather the compact metadata |
+| Initialize codes | Build four full-width scale, zero and code-bound tensors | Broadcast per-group scales and zeros into an INT16 code buffer in bounded group blocks |
+| Score sampled pairs | Index full-width grid metadata and score the whole batch | Map sampled columns to their groups and score at most 128 pairs per chunk |
 | Apply a winning pair | Decode with the selected entries of the full-width scales and zeros | Decode with the scales and zeros from the selected groups |
 
 ```mermaid

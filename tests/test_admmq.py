@@ -798,6 +798,114 @@ def test_pairswap_workspace_keeps_group_metadata_compact():
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_pairswap_chunked_scoring_matches_host_decision_reference(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    torch.manual_seed(5)
+    rows, columns = 8, 192
+    weight = torch.randn(rows, columns, device=device) * 0.2
+    x = torch.randn(64, columns, device=device)
+    x[:, 0] *= 20.0
+    hessian = _damped_hessian(x, 0.01)
+    config = _small_config(
+        group_size=16,
+        pairswap_mode="always",
+        pairswap_rounds=2,
+        pairswap_batch=2,
+        pairswap_pairs=100,
+        pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    solver.quantizer.configure(perchannel=True)
+    solver.add_batch(x, None)
+    grids = solver._fit_grids(weight)
+    initial = solver._project(weight, grids)
+
+    expected, expected_flips = _pairswap_reference(solver, weight, initial.clone(), hessian, grids)
+    actual, flips = solver._pairswap(weight, initial.clone(), hessian, grids)
+
+    assert flips == expected_flips > 0
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_pairswap_chunked_scoring_preserves_ties(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+
+    rows, columns = 1, 200
+    weight = torch.full((rows, columns), 0.75, device=device)
+    initial = torch.zeros_like(weight)
+    hessian = torch.eye(columns, device=device)
+    scale = torch.ones((rows, 1), device=device)
+    grid = _Grid(0, columns, scale, torch.zeros_like(scale), None, None, 7)
+    config = _small_config(
+        group_size=-1,
+        pairswap_mode="always",
+        pairswap_rounds=1,
+        pairswap_batch=1,
+        pairswap_pairs=100,
+        pairswap_seed=17,
+    )
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=config)
+    expected, expected_flips = _pairswap_reference(solver, weight, initial.clone(), hessian, [grid])
+    actual, flips = solver._pairswap(weight, initial.clone(), hessian.clone(), [grid])
+
+    assert flips == expected_flips == 1
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="requires NVIDIA CUDA",
+)
+def test_pairswap_workspace_bounds_large_pair_batches():
+    width = 1024
+    pairs = width // 2
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(0)
+    module = nn.Linear(width, width, bias=False, device=device)
+    solver = ADMMQ(
+        module,
+        qcfg=_small_config(
+            group_size=128,
+            pairswap_mode="always",
+            pairswap_rounds=1,
+            pairswap_batch=1,
+            pairswap_pairs=pairs,
+            pairswap_seed=17,
+        ),
+    )
+    with torch.no_grad():
+        weight = module.weight.detach()
+        basis = torch.randn(width, width, device=device) * 0.1
+        hessian = torch.eye(width, device=device) + basis.t() @ basis
+        grids = solver._fit_grids(weight)
+        initial = solver._project(weight, grids)
+        workspace_sizes = (
+            torch.backends.cuda.cublas_workspace_size(),
+            torch.backends.cuda.cublaslt_workspace_size(),
+        )
+        try:
+            torch.backends.cuda.cublas_workspace_size(0)
+            torch.backends.cuda.cublaslt_workspace_size(0)
+            solver._pairswap(weight, initial.clone(), hessian.clone(), grids)
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
+            before = torch.cuda.memory_allocated(device)
+            actual, flips = solver._pairswap(weight, initial.clone(), hessian.clone(), grids)
+            torch.cuda.synchronize(device)
+            peak = torch.cuda.max_memory_allocated(device) - before
+        finally:
+            torch.backends.cuda.cublas_workspace_size(workspace_sizes[0])
+            torch.backends.cuda.cublaslt_workspace_size(workspace_sizes[1])
+
+    assert flips > 0
+    assert peak < 8 * initial.nbytes
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
 @pytest.mark.parametrize("improves", [False, True], ids=["no-gain", "tied-gains"])
 def test_pairswap_bounds_host_reads_per_batch(device, improves):
     if device == "cuda" and not torch.cuda.is_available():
@@ -994,6 +1102,128 @@ def test_admmq_projection_stays_exactly_on_the_fitted_grid():
 
     # The solver must not retain dense Hessian/workspace state after the solve.
     assert solver.H is None
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_admmq_objective_and_projection_reuse_buffers_bitwise(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    torch.manual_seed(9)
+    rows, columns = 6, 24
+    weight = torch.randn(rows, columns, device=device) * 0.2
+    quantized = torch.randn(rows, columns, device=device) * 0.2
+    factor = torch.randn(columns, columns, device=device)
+    hessian = factor.t() @ factor
+    solver = ADMMQ(_make_layer(weight.cpu()).to(device), qcfg=_small_config())
+
+    expected_objective = solver._objective(weight, quantized, hessian)
+    delta_scratch = torch.empty_like(weight)
+    product_scratch = torch.empty_like(weight)
+    actual_objective = solver._objective(
+        weight,
+        quantized,
+        hessian,
+        scratch_delta=delta_scratch,
+        scratch_product=product_scratch,
+    )
+    delta = weight - quantized
+    product = (delta @ hessian) * delta
+    assert torch.equal(actual_objective, expected_objective)
+    assert torch.equal(delta_scratch, delta)
+    assert torch.equal(product_scratch, product)
+
+    # Independent FP64 oracle for the same reconstruction objective.
+    delta64 = weight.double() - quantized.double()
+    oracle = 0.5 * (delta64 * (delta64 @ hessian.double())).sum()
+    torch.testing.assert_close(
+        actual_objective.double(), oracle, rtol=1e-5, atol=1e-5
+    )
+
+    grids = solver._fit_grids(weight)
+    expected_projection = solver._project(weight, grids)
+    projection_scratch = torch.empty_like(weight)
+    actual_projection = solver._project(weight, grids, out=projection_scratch)
+    assert actual_projection is projection_scratch
+    assert torch.equal(actual_projection, expected_projection)
+
+    # Empty row boundaries keep the scratch shapes and return the neutral
+    # objective without a special-case allocation.
+    empty_weight = torch.empty((0, columns), device=device)
+    empty_grid = _Grid(
+        0,
+        columns,
+        torch.empty((0, 1), device=device),
+        torch.empty((0, 1), device=device),
+        None,
+        None,
+        7,
+    )
+    empty_out = torch.empty_like(empty_weight)
+    empty_projection = solver._project(empty_weight, [empty_grid], out=empty_out)
+    assert empty_projection is empty_out
+    assert empty_projection.shape == (0, columns)
+    empty_delta = torch.empty_like(empty_weight)
+    empty_product = torch.empty_like(empty_weight)
+    empty_objective = solver._objective(
+        empty_weight,
+        empty_weight,
+        hessian,
+        scratch_delta=empty_delta,
+        scratch_product=empty_product,
+    )
+    assert empty_objective.item() == 0.0
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="requires NVIDIA CUDA",
+)
+def test_admmq_solve_workspace_is_bounded_by_row_chunks():
+    width = 4096
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(0)
+    weight = torch.randn(width, width, device=device) * 0.2
+    basis = torch.randn(64, width, device=device)
+    hessian = (torch.eye(width, device=device) + (basis.t() @ basis) / width).contiguous()
+    module = nn.Linear(width, width, bias=False, device=device)
+    config = _small_config(
+        bits=4,
+        group_size=128,
+        max_iter=1,
+        update_iter=1,
+        switch_iter=0,
+        early_stop_tol=0.0,
+        pairswap_mode="off",
+        grid_search="off",
+        mse=0.0,
+        refresh_on_stagnation=False,
+    )
+    solver = ADMMQ(module, qcfg=config)
+    workspace_sizes = (
+        torch.backends.cuda.cublas_workspace_size(),
+        torch.backends.cuda.cublaslt_workspace_size(),
+    )
+    try:
+        torch.backends.cuda.cublas_workspace_size(0)
+        torch.backends.cuda.cublaslt_workspace_size(0)
+        system = solver._prepare_admm_system(weight, hessian, eigh_durations=[])
+        torch.cuda.synchronize(device)
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats(device)
+        before = torch.cuda.memory_allocated(device)
+        quantized, _, _ = solver._admm_solve_with_norm(
+            weight, hessian, 0.0, lambda: system
+        )
+        torch.cuda.synchronize(device)
+        peak = torch.cuda.max_memory_allocated(device) - before
+    finally:
+        torch.backends.cuda.cublas_workspace_size(workspace_sizes[0])
+        torch.backends.cuda.cublaslt_workspace_size(workspace_sizes[1])
+
+    assert bool(torch.isfinite(quantized).all())
+    assert peak < 10 * weight.nbytes, (
+        f"iteration workspace peak {peak / weight.nbytes:.2f} x matrix exceeded 10x"
+    )
 
 
 def test_admmq_grid_search_keeps_the_best_standard_start():
@@ -1829,12 +2059,12 @@ def test_admmq_retries_only_allocation_failures_from_pristine_state(monkeypatch,
     project = solver._project
     attempts = []
 
-    def project_with_failure(weight, grids):
+    def project_with_failure(weight, grids, *args, **kwargs):
         attempts.append(weight.device.type)
         if attempts == ["cuda"] * 4:
             # RTN plus two completed ADMM iterations preceded the failure.
             raise error_type("injected out of memory" if error_type is torch.OutOfMemoryError else "injected solver error")
-        return project(weight, grids)
+        return project(weight, grids, *args, **kwargs)
 
     monkeypatch.setattr(solver, "_project", project_with_failure)
     if error_type is RuntimeError:
