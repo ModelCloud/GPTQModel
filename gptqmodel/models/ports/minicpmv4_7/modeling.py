@@ -7,13 +7,22 @@ import torch
 
 from ..native.minicpmv4_6.modeling_minicpmv4_6 import MiniCPMV4_6ForConditionalGeneration, MiniCPMV4_6Model
 from ..runtime import can_return_tuple
+from ..runtime.cache import cache_multimodal_rope_delta
 from .canvas import place_canvas
 from .configuration import MiniCPMV4_7Config
 
 
 def _canvas_delta(positions, attention_mask):
-    sequence_lengths = positions.size(-1) if attention_mask is None else attention_mask.sum(-1, keepdim=True)
-    return positions.amax(dim=(0, 2)).unsqueeze(-1) + 1 - sequence_lengths
+    if attention_mask is None:
+        sequence_lengths = positions.size(-1)
+    elif isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 2:
+        sequence_lengths = attention_mask.sum(-1, keepdim=True)
+    elif positions.size(0) == 4:
+        # Static-cache generation supplies layer masks and keeps the ordinary positions on the first axis.
+        sequence_lengths = positions[0].amax(-1, keepdim=True) + 1
+    else:
+        raise ValueError("MiniCPM-V 4.7 needs text positions with prepared attention masks")
+    return positions[-3:].amax(dim=(0, 2)).unsqueeze(-1) + 1 - sequence_lengths
 
 
 class MiniCPMV4_7Model(MiniCPMV4_6Model):
@@ -73,7 +82,7 @@ class MiniCPMV4_7Model(MiniCPMV4_6Model):
                     input_ids, mm_token_type_ids, target_sizes, target_sizes_videos, downsample_mode, attention_mask,
                 )
             elif position_ids is not None and position_ids.ndim == 3:
-                delta = _canvas_delta(position_ids[-3:], attention_mask)
+                delta = _canvas_delta(position_ids, attention_mask)
         elif position_ids is None and (delta := getattr(cache, "multimodal_rope_delta", None)) is not None:
             source = input_ids if input_ids is not None else inputs_embeds
             length = source.size(1)
@@ -108,8 +117,7 @@ class MiniCPMV4_7ForConditionalGeneration(MiniCPMV4_6ForConditionalGeneration):
                 )},
             )
         else:
-            cache = model_kwargs.get("cache")
-            delta = getattr(cache, "multimodal_rope_delta", None) if cache is not None and cache.get_seq_length() else None
+            delta = cache_multimodal_rope_delta(model_kwargs.get("cache"))
             if delta is None:
                 return positions
             rope = (positions + delta.to(positions.device)).unsqueeze(0).expand(3, -1, -1)

@@ -132,6 +132,11 @@ def test_cache_delta_follows_padded_image_and_video_rows(tiny_components):
         cached_ids = model.generate(**batch, use_cache=True, do_sample=False, pad_token_id=0, max_new_tokens=3)
         full_ids = model.generate(**batch, use_cache=False, do_sample=False, pad_token_id=0, max_new_tokens=3)
         torch.testing.assert_close(cached_ids, full_ids)
+        static_ids = model.generate(
+            **batch, cache_implementation="static", disable_compile=True, do_sample=False, pad_token_id=0,
+            max_new_tokens=3,
+        )
+        torch.testing.assert_close(static_ids, full_ids)
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
