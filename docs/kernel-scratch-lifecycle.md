@@ -5085,6 +5085,184 @@ tree.
 | Runtime contract | Quantization-time solver and eager `AQLMLinear`; no graph-capture or compile claim changes |
 | Selectability | No new environment switch, backend, config field or public API; existing `owns_hessian` ownership contract documented |
 
+## RPTQ scratch lifecycle
+
+RPTQ's packed codec, `RPTQLinear` row-tile decode and `solve_rptq_weight`
+staging used to materialize whole-projection temporary planes. The codec
+widened a full `[rows, columns]` code plane to INT64 before packing and
+unpacking, and `.contiguous()` added a second packed copy. The linear module
+decoded each 1M-value output tile through full-tile scale, zero, code and
+activation planes, and the dynamic activation fake-quant allocated a second
+full FP32 activation copy. The solver indexed its Hessian twice into a full
+copy and then cloned it, cloned the full permuted weight and Hessian again for
+the GPTQ loop, and decoded and scored the whole projection through full FP64
+error and Hessian planes.
+
+The codec now processes bounded row chunks into a preallocated packed or
+signed output; 4-bit and 8-bit codecs use the same nibble/byte layout without
+full INT64 staging. The linear module gathers in the input dtype before the
+FP32 cast, fake-quantizes its owned FP32 activation plane in place, and decodes
+weight tiles in bounded row chunks directly into the returned tile. The solver
+owns one row-chunked permutation of the weight and one row-chunked permutation
+of the Hessian, reuses those buffers for the GPTQ loop, and fills the decoded
+weight, MSE and projection in row/column chunks. No transient plane is retained
+after the call.
+
+```mermaid
+flowchart LR
+    subgraph OLD_RPTQ["Before: full-plane RPTQ staging"]
+        direction TB
+        P0["signed codes"] --> U0["full unsigned int64 plane"]
+        U0 --> B0["full padded int64 plane"]
+        B0 --> O0["packed uint8 output"]
+        P0 --> X0["unpack int64 values and unsigned planes"]
+        X0 --> T0["signed int32 tile"]
+        T0 --> D0["full scale and zero column planes"]
+        D0 --> W0["decoded weight tile"]
+        A0["input activation"] --> A1["FP32 copy then permuted FP32 copy"]
+        A1 --> A2["dynamic fake-quant output copy"]
+        H0["Hessian"] --> H1["row permute copy"]
+        H1 --> H2["column permute copy and clone"]
+        W1["weight"] --> W2["full permuted and cloned solver copy"]
+        H2 --> W2
+        W2 --> E0["full decoded and FP64 error planes"]
+        H0 --> E1["full FP64 Hessian plane"]
+        E0 --> S0["MSE and projection"]
+        E1 --> S0
+    end
+    style U0 fill:#ffccc7,stroke:#cf1322
+    style B0 fill:#ffccc7,stroke:#cf1322
+    style X0 fill:#ffccc7,stroke:#cf1322
+    style D0 fill:#ffccc7,stroke:#cf1322
+    style A1 fill:#ffccc7,stroke:#cf1322
+    style A2 fill:#ffccc7,stroke:#cf1322
+    style H1 fill:#ffccc7,stroke:#cf1322
+    style H2 fill:#ffccc7,stroke:#cf1322
+    style E0 fill:#ffccc7,stroke:#cf1322
+    style E1 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_RPTQ["After: bounded row chunks and owned buffers"]
+        direction TB
+        C1["codec row chunk"] --> U1["bounded int32 or uint8 planes"]
+        U1 --> O1["packed or signed output slice"]
+        O1 --> MORE1{"more rows?"}
+        MORE1 -- yes --> C1
+        MORE1 -- no --> OUT1["preallocated output"]
+        A1["input activation"] --> A2["input-dtype permuted gather"]
+        A2 --> A3["owned FP32 activation plane"]
+        A3 --> A4["in-place dynamic fake-quant"]
+        A4 --> W1["chunked weight decode into tile"]
+        W2["Hessian"] --> P1["row-chunk permute into owned buffer"]
+        W3["weight"] --> P2["row-chunk permute into owned buffer"]
+        P1 --> S1["GPTQ solver reuses owned buffers"]
+        P2 --> S1
+        S1 --> Q1["row-chunk decode into preallocated weight"]
+        Q1 --> E1["row-chunk FP64 error"]
+        E1 --> H1["column-chunk FP64 Hessian slice"]
+        H1 --> S2["accumulated MSE and projection"]
+        Q1 --> PK1["row-chunk pack into preallocated bytes"]
+    end
+    style U1 fill:#d9f7be,stroke:#237804
+    style OUT1 fill:#d9f7be,stroke:#237804
+    style A4 fill:#d9f7be,stroke:#237804
+    style W1 fill:#d9f7be,stroke:#237804
+    style P1 fill:#d9f7be,stroke:#237804
+    style P2 fill:#d9f7be,stroke:#237804
+    style Q1 fill:#d9f7be,stroke:#237804
+    style H1 fill:#d9f7be,stroke:#237804
+    style PK1 fill:#d9f7be,stroke:#237804
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Packed codec | Full rows x columns INT64 unsigned and padded planes, plus `.contiguous()` output copy | Bounded row chunk with direct fill of the preallocated `uint8` output |
+| Unpack codec | Full rows x columns INT64 values and unsigned planes | Bounded row chunk; 4-bit and 8-bit use direct byte/nibble operations |
+| `RPTQLinear` decode | Full-tile `unpack_codes`, full scale/zero column planes, full activation output copy | 524,288-value row chunks; decode into the returned tile, activation gathered before cast and fake-quantized in place |
+| Explicit dequantize/decode helpers | Full FP64/FP32 decoded planes and full permutation copy | Bounded row chunks written directly into the requested output dtype |
+| Solver permutation | Hessian row copy, column copy, then clone; full weight copy and solver clone | One chunked permutation into an owned weight and Hessian buffer |
+| Solver decode and score | Full decoded FP32/FP64 planes, full FP64 error and Hessian planes | Row-chunk decode and error; column-chunk FP64 Hessian slice; bounded accumulation of MSE and projection |
+| Packing in solver | Full INT64 planes for the whole projection | Bounded codec row chunks into the CPU payload |
+
+Measured on an NVIDIA GeForce RTX 4090 (GPU 1, `CUDA_VISIBLE_DEVICES=1`,
+CUDA 13.2, Torch `2.15.0+cu132`, Triton 3.9.0, Python 3.14.4) and on the
+shared host CPU (AMD Eng Sample 100-000001458-01). GPU 1 was idle (`4 MiB`
+used) before and after the runs; the host was shared with other workers
+(`load average` about 61-103 on 320 threads). GPU peak is
+`torch.cuda.max_memory_allocated()` delta around one call after a warmup;
+latency is the median of five synchronized calls after two warmups (three
+calls after one warmup for solver cases). CPU peak is the
+`torch.profiler` event-tree live-byte peak around one call; CPU latency used
+`torch.set_num_threads(4)`, interop thread 1, three rounds of five timed calls
+after two warmups (three calls after one warmup for solver cases), reported as
+the median of the round medians.
+
+| Case | Device | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `pack_codes` `2048 x 4096`, 4-bit | RTX 4090 | 164.00 MiB | **24.00 MiB** | -140.00 MiB (-85.4%) | 0.785 ms | 0.278 ms | -64.6% |
+| `unpack_codes` `2048 x 4096`, 4-bit | RTX 4090 | 196.00 MiB | **36.00 MiB** | -160.00 MiB (-81.6%) | 0.884 ms | 0.340 ms | -61.5% |
+| `RPTQLinear` `4096 x 4096`, act 16, M=1 | RTX 4090 | 24.59 MiB | **14.12 MiB** | -10.47 MiB (-42.6%) | 2.332 ms | 3.006 ms | +28.9% |
+| `RPTQLinear` `4096 x 4096`, act 16, M=128 | RTX 4090 | 28.44 MiB | **17.97 MiB** | -10.47 MiB (-36.8%) | 2.355 ms | 3.075 ms | +30.6% |
+| `RPTQLinear` `4096 x 4096`, act 4 dynamic, M=1 | RTX 4090 | 24.59 MiB | **14.12 MiB** | -10.47 MiB (-42.6%) | 6.129 ms | 6.757 ms | +10.2% |
+| `RPTQLinear` `4096 x 4096`, act 4 dynamic, M=128 | RTX 4090 | 28.44 MiB | **17.97 MiB** | -10.47 MiB (-36.8%) | 6.145 ms | 6.798 ms | +10.6% |
+| Solver RTN `1024 x 1024` | RTX 4090 | 48.14 MiB | **32.14 MiB** | -16.00 MiB (-33.2%) | 16.8 ms | 16.7 ms | -0.6% |
+| Solver GPTQ `1024 x 1024` | RTX 4090 | **68.27 MiB** | **40.14 MiB** | -28.13 MiB (-41.2%) | 86.3 ms | 95.8 ms | +11.0% |
+| `pack_codes` `2048 x 4096`, 4-bit | CPU, 4 threads | 164.00 MiB | **24.00 MiB** | -140.00 MiB (-85.4%) | 84.792 ms | 11.702 ms | -86.2% |
+| `unpack_codes` `2048 x 4096`, 4-bit | CPU, 4 threads | 196.00 MiB | **36.00 MiB** | -160.00 MiB (-81.6%) | 92.039 ms | 5.017 ms | -94.5% |
+| `RPTQLinear` `4096 x 4096`, act 16, M=1 | CPU, 4 threads | 24.59 MiB | **14.12 MiB** | -10.47 MiB (-42.6%) | 122.471 ms | 43.826 ms | -64.2% |
+| `RPTQLinear` `4096 x 4096`, act 16, M=128 | CPU, 4 threads | 28.44 MiB | **17.97 MiB** | -10.47 MiB (-36.8%) | 126.352 ms | 85.996 ms | -31.9% |
+| `RPTQLinear`, act 4 dynamic, M=1 | CPU, 4 threads | 24.59 MiB | **14.12 MiB** | -10.47 MiB (-42.6%) | 94.044 ms | 45.931 ms | -51.2% |
+| `RPTQLinear`, act 4 dynamic, M=128 | CPU, 4 threads | 28.44 MiB | **17.97 MiB** | -10.47 MiB (-36.8%) | 134.426 ms | 69.061 ms | -48.6% |
+| Solver RTN `1024 x 1024` | CPU, 4 threads | 48.65 MiB | **32.14 MiB** | -16.51 MiB (-33.9%) | 24.2 ms | 20.211 ms | -16.5% |
+| Solver GPTQ `1024 x 1024` | CPU, 4 threads | **60.65 MiB** | **40.14 MiB** | -20.51 MiB (-33.8%) | 132.843 ms | 120.41 ms | -9.3% |
+
+The CUDA forward latency increase is the cost of splitting the 1M-value tile
+decode into two 524,288-value chunks and issuing the associated bounded row
+operations; it buys a 10.47 MiB lower peak on both activation modes. The
+codec speedup and CPU forward speedup more than offset it on the measured
+shapes. The solver stats remain within a strict 1e-9 relative oracle tolerance;
+the chunked FP64 reduction can differ in the last rounding digit (for example
+`4795.778806373339` before and `4795.778806373342` after in the parity probe).
+
+```bash
+# CUDA peak + latency (run in base and branch trees):
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=<tree> /root/venv/bin/python \
+  /tmp/r9_measure.py cuda
+
+# CPU profiler peak + latency with torch.set_num_threads(4):
+PYTHONPATH=<tree> /root/venv/bin/python /tmp/r9_measure.py cpu
+PYTHONPATH=<tree> /root/venv/bin/python /tmp/r9_cpu_lat.py
+```
+
+The regression suite is [tests/test_rptq_memory.py](../tests/test_rptq_memory.py).
+On unmodified base `13c98f46c`, 12 peak assertions fail at their intended
+thresholds (pack CPU/CUDA 20.50 MiB against 15 MiB, unpack 24.50 against 15 MiB,
+forward 24.75 against 20 MiB, RTN solver 48.65 CPU / 48.14 CUDA against 40 MiB,
+GPTQ solver 60.65 CPU / 68.27 CUDA against 50 MiB); the 26 independent codec,
+linear and solver parity nodes pass on both trees. After the change all 38 nodes
+pass, together with the existing `tests/test_rptq_codec.py` and
+`tests/test_rptq.py` suite (64 nodes). The parity nodes check odd widths and
+chunk-boundary rows against an independent bit oracle, decode and forward
+against independent dense references for static/dynamic activation modes, and
+the solver against an independent FP64 MSE/projection oracle.
+
+### RPTQ scratch contract
+
+| Field | Value |
+| --- | --- |
+| Operation | RPTQ per-cluster affine weight quantization, packed codec, and portable Torch linear decode |
+| Regimes | Any positive output/input shape and batch size; 2/3/4/8-bit weights, 3/4/8/16-bit activations, dynamic or static grids |
+| Dispatch domain | Unchanged: `METHOD.RPTQ`, `FORMAT.RPTQ`, `BACKEND.RPTQ_TORCH`; AUTO still selects `RPTQLinear` on CPU, CUDA and ROCm |
+| Layouts | Unchanged `rptq-cluster-v1`: packed UINT8 codes, FP16 scales, INT16 zeros, INT32 permutation and bounds, FP16/INT16 activation parameters; no padding alignment requirement |
+| Numerics | Weight codes, packed bytes, scales, zeros, permutation, bounds and `quantized_weight` stay bitwise identical; decode and forward parity holds against independent references; solver FP64 statistics remain within 1e-9 relative oracle tolerance |
+| Determinism | Clustering, code ordering and per-row/per-cluster arithmetic unchanged; no new sorts, top-k, atomics or device-dependent ordering |
+| Arch coverage | CPU and NVIDIA RTX 4090 (`sm_89`) run; ROCm and other CUDA architectures were not rerun here |
+| Resources | Codec row chunk target 1M values; linear decode chunk target 524,288 values; solver staging chunk target 524,288 values; preallocated output tensors only; no retained dense or expanded cache |
+| Runtime contract | Eager operations on the current stream; `SUPPORTS_GRAPH_CAPTURE = False`, `SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER` and forward dtype lock unchanged |
+| Selectability | No new environment switch, config field, backend or public API; existing `backend="rptq_torch"` still selects the portable path |
+
 ## TesseraQ quantization scratch
 
 TesseraQ learns per-weight rounding offsets and per-group scales against a

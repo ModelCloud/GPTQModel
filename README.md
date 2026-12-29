@@ -231,6 +231,8 @@ QQQ quantization reuses its working FP32 plane for the quantized output and SINQ
 
 AQLM reuses captured FP64 Hessian partials, tiles owned Hessian symmetrization, bounds solver FP64 and greedy-search planes, and writes bounded decode tiles into one output; see [AQLM quantization scratch](docs/kernel-scratch-lifecycle.md#aqlm-quantization-scratch).
 
+RPTQ packs and unpacks codes, decodes linear weight tiles, fake-quantizes owned activation planes, and stages solver permutation, decode and FP64 scoring in bounded row chunks; see [RPTQ scratch lifecycle](docs/kernel-scratch-lifecycle.md#rptq-scratch-lifecycle).
+
 TesseraQ quantization broadcasts per-group scale and zero metadata over bounded group chunks, recomputes backward chunks from saved tensor references, uses CPU order statistics for hardening, and backpropagates processor training one sampled batch at a time; see [TesseraQ quantization scratch](docs/kernel-scratch-lifecycle.md#tesseraq-quantization-scratch).
 
 GPTVQ quantization reuses an owned Hessian, stores 4-bit indices as `uint8`, chunks selection, packing, decode and FP64 loss scratch, and keeps `GPTVQLinear` forward tiles on the direct decode path; see [GPTVQ quantization scratch](docs/kernel-scratch-lifecycle.md#gptvq-quantization-scratch).

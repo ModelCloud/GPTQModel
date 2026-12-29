@@ -22,9 +22,9 @@ from ...quantization import FORMAT, METHOD
 from ...quantization.rptq_codec import (
     SUPPORTED_ACTIVATION_BITS,
     SUPPORTED_BITS,
+    _quantize_dequantize_activations_dynamic_fp32_inplace,
     balanced_bounds,
     packed_bytes,
-    quantize_dequantize_activations_dynamic,
     unpack_codes,
     validate_rptq_tensors,
 )
@@ -33,6 +33,9 @@ from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import rptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_epilogue_context
+
+
+_DECODE_CHUNK_VALUES = 1 << 19
 
 
 class RPTQLinear(WeightOnlyQuantLinear):
@@ -464,17 +467,34 @@ class RPTQLinear(WeightOnlyQuantLinear):
         dtype: torch.dtype = torch.float32,
     ) -> torch.Tensor:
         rows = stop - start
-        signed = unpack_codes(
-            self.rptq_codes[start:stop],
-            rows,
-            self.in_features,
-            self.bits,
+        decoded = torch.empty(
+            (rows, self.in_features), dtype=dtype, device=self.rptq_codes.device
         )
-        scales = self.rptq_scales[start:stop].to(device=signed.device, dtype=dtype)
-        zeros = self.rptq_zeros[start:stop].to(device=signed.device, dtype=dtype)
-        scale_cols = scales[:, cluster_columns]
-        zero_cols = zeros[:, cluster_columns]
-        return scale_cols * (signed.to(dtype) - zero_cols)
+        rows_per_chunk = max(
+            1, min(rows, _DECODE_CHUNK_VALUES // max(1, self.in_features))
+        )
+        for offset in range(0, rows, rows_per_chunk):
+            chunk_stop = min(offset + rows_per_chunk, rows)
+            chunk_rows = chunk_stop - offset
+            signed = unpack_codes(
+                self.rptq_codes[start + offset : start + chunk_stop],
+                chunk_rows,
+                self.in_features,
+                self.bits,
+            )
+            scales = self.rptq_scales[start + offset : start + chunk_stop].to(
+                device=signed.device, dtype=dtype
+            )
+            zeros = self.rptq_zeros[start + offset : start + chunk_stop].to(
+                device=signed.device, dtype=dtype
+            )
+            scale_cols = scales[:, cluster_columns]
+            zero_cols = zeros[:, cluster_columns]
+            decoded_chunk = decoded[offset:chunk_stop]
+            decoded_chunk.copy_(signed)
+            decoded_chunk.sub_(zero_cols)
+            decoded_chunk.mul_(scale_cols)
+        return decoded
 
     def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
         """Decode the full projection into original input-column order."""
@@ -483,18 +503,26 @@ class RPTQLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
         device = self.rptq_codes.device
         cluster_columns = self._cluster_columns(device)
-        decoded = self._decoded_rows(
-            0, self.out_features, cluster_columns, dtype=torch.float64
+        perm = self.rptq_perm.to(device=device, dtype=torch.int64)
+        original = torch.empty(
+            (self.out_features, self.in_features), dtype=dtype, device=device
         )
-        original = torch.empty_like(decoded)
-        original[:, self.rptq_perm.to(torch.int64)] = decoded
-        return original.to(dtype)
+        rows_per_chunk = max(
+            1, _DECODE_CHUNK_VALUES // max(1, self.in_features)
+        )
+        for start in range(0, self.out_features, rows_per_chunk):
+            stop = min(start + rows_per_chunk, self.out_features)
+            decoded = self._decoded_rows(
+                start, stop, cluster_columns, dtype=torch.float64
+            )
+            original[start:stop, perm] = decoded.to(dtype)
+        return original
 
     def _apply_activation_quant(self, values: torch.Tensor) -> torch.Tensor:
         if self.activation_bits == 16:
             return values
         if self.activation_dynamic:
-            return quantize_dequantize_activations_dynamic(
+            return _quantize_dequantize_activations_dynamic_fp32_inplace(
                 values, self.rptq_bounds, self.activation_bits
             )
         device = values.device
@@ -526,9 +554,11 @@ class RPTQLinear(WeightOnlyQuantLinear):
         if not self._packed_validated:
             self._validate_loaded_state()
         dtype = x.dtype
-        flat = x.reshape(rows, self.in_features).to(torch.float32)
+        flat = x.reshape(rows, self.in_features)
         perm = self.rptq_perm.to(device=flat.device, dtype=torch.int64)
         flat = flat.index_select(1, perm)
+        if flat.dtype != torch.float32:
+            flat = flat.to(torch.float32)
         flat = self._apply_activation_quant(flat)
 
         cluster_columns = self._cluster_columns(self.rptq_codes.device)

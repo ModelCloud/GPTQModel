@@ -37,6 +37,47 @@ from .rptq_codec import (
 
 log = setup_logger()
 
+_RPTQ_CHUNK_VALUES = 1 << 19
+
+
+def _permute_weight_rows(
+    weight: torch.Tensor,
+    perm: torch.Tensor,
+    work_dtype: torch.dtype,
+    device: torch.device,
+) -> torch.Tensor:
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    source = weight.detach()
+    source_perm = perm.to(device=source.device, dtype=torch.int64)
+    out = torch.empty((rows, columns), dtype=work_dtype, device=device)
+    rows_per_chunk = max(1, min(rows, _RPTQ_CHUNK_VALUES // max(1, columns)))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        out[start:stop] = source[start:stop, source_perm].to(
+            device=device, dtype=work_dtype
+        )
+    return out
+
+
+def _permute_square_rows(
+    matrix: torch.Tensor,
+    perm: torch.Tensor,
+    work_dtype: torch.dtype,
+    device: torch.device,
+) -> torch.Tensor:
+    columns = int(matrix.shape[0])
+    source = matrix.detach()
+    source_perm = perm.to(device=source.device, dtype=torch.int64)
+    out = torch.empty((columns, columns), dtype=work_dtype, device=device)
+    rows_per_chunk = max(1, min(columns, _RPTQ_CHUNK_VALUES // max(1, columns)))
+    for start in range(0, columns, rows_per_chunk):
+        stop = min(start + rows_per_chunk, columns)
+        chunk = source.index_select(0, source_perm[start:stop])
+        chunk = chunk.index_select(1, source_perm)
+        out[start:stop] = chunk.to(device=device, dtype=work_dtype)
+    return out
+
+
 @dataclass(frozen=True)
 class ClusterPlan:
     """Canonical channel permutation and non-empty cluster boundaries."""
@@ -341,8 +382,10 @@ def _quantize_gptq_columns(
 
     rows, columns = weight_perm.shape
     clusters = int(bounds.numel() - 1)
-    work_weight = weight_perm.clone()
-    work_hessian = hessian_perm.clone()
+    # The solver owns its permuted weight and Hessian buffers; solve_rptq_weight
+    # hands over freshly allocated copies and discards them after the solve.
+    work_weight = weight_perm
+    work_hessian = hessian_perm
     factor, used_damp = recover_damped_hessian_factor(
         work_hessian,
         damp_percent=float(damping),
@@ -571,7 +614,7 @@ def solve_rptq_weight(
     perm = plan.perm.to(device=device, dtype=torch.int64)
 
     work_dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
-    weight_perm = weight.detach().to(device=device, dtype=work_dtype)[:, perm]
+    weight_perm = _permute_weight_rows(weight, perm, work_dtype, device)
     bounds = plan.bounds
     if hessian is not None:
         if not isinstance(hessian, torch.Tensor) or hessian.ndim != 2:
@@ -587,8 +630,7 @@ def solve_rptq_weight(
             raise ValueError("RPTQ GPTQ solver requires a calibration Hessian.")
     dead_columns = None
     if solver == "gptq":
-        hessian_perm = hessian.detach().to(device=device, dtype=work_dtype)[perm][:, perm]
-        hessian_perm = hessian_perm.clone()
+        hessian_perm = _permute_square_rows(hessian, perm, work_dtype, device)
         # Zero dead columns before fitting each cluster's affine grid so the
         # grid can represent the zeroed weight exactly.
         dead_count = 0
@@ -599,10 +641,8 @@ def solve_rptq_weight(
                 dead_count = int(dead_diag.sum().item())
                 dead_columns = dead_diag
                 diagonal.masked_fill_(dead_diag, 1.0)
-                weight_perm = weight_perm.clone()
                 weight_perm.masked_fill_(dead_diag.unsqueeze(0), 0.0)
         else:
-            weight_perm = weight_perm.clone()
             dead_mask = torch.zeros(columns, dtype=torch.bool, device=device)
             for cluster in range(clusters):
                 start = int(bounds[cluster])
@@ -671,29 +711,64 @@ def solve_rptq_weight(
         stats.update(extra)
         stats["dead_columns"] = dead_count
 
-    cluster_of_column = _cluster_column_map(bounds, clusters, device)
-    scale_cols = scales.to(device=device, dtype=work_dtype)[:, cluster_of_column]
-    zero_cols = zeros.to(device=device, dtype=work_dtype)[:, cluster_of_column]
-    decoded_perm = scale_cols * (codes_perm.to(work_dtype) - zero_cols)
-    decoded_original = torch.empty_like(decoded_perm)
-    decoded_original[:, perm] = decoded_perm
-    quantized_weight = decoded_original.to(dtype=weight.dtype)
+    del weight_perm
+    if solver == "gptq":
+        del hessian_perm
 
-    packed = pack_codes(codes_perm, bits).to(device="cpu")
+    cluster_of_column = _cluster_column_map(bounds, clusters, device)
+    quantized_weight = torch.empty(
+        (rows, columns), dtype=weight.dtype, device=device
+    )
+    rows_per_chunk = max(1, _RPTQ_CHUNK_VALUES // max(1, columns))
+    cols_per_chunk = max(1, _RPTQ_CHUNK_VALUES // max(1, columns))
+    sum_squared = torch.zeros((), dtype=torch.float64, device=device)
+    projection_sum = torch.zeros((), dtype=torch.float64, device=device)
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        scale_cols = scales[start:stop].to(
+            device=device, dtype=work_dtype
+        )[:, cluster_of_column]
+        zero_cols = zeros[start:stop].to(
+            device=device, dtype=work_dtype
+        )[:, cluster_of_column]
+        decoded_perm = scale_cols * (
+            codes_perm[start:stop].to(work_dtype) - zero_cols
+        )
+        decoded_original = torch.empty(
+            (stop - start, columns), dtype=work_dtype, device=device
+        )
+        decoded_original[:, perm] = decoded_perm
+        quantized_weight[start:stop] = decoded_original.to(dtype=weight.dtype)
+        error = decoded_original.to(torch.float64) - weight[start:stop].to(
+            device=device, dtype=torch.float64
+        )
+        sum_squared = sum_squared + error.square().sum()
+        if hessian is not None:
+            for col_start in range(0, columns, cols_per_chunk):
+                col_stop = min(col_start + cols_per_chunk, columns)
+                h_chunk = hessian[:, col_start:col_stop].to(
+                    device=device, dtype=torch.float64
+                )
+                projection_sum = projection_sum + (
+                    (error @ h_chunk) * error[:, col_start:col_stop]
+                ).sum()
+    del decoded_perm, decoded_original, error, scale_cols, zero_cols
+    if hessian is not None:
+        del h_chunk
+    stats["weight_mse"] = float(sum_squared.item()) / float(rows * columns)
+    if hessian is not None:
+        stats["projection"] = float(projection_sum.item())
+
+    packed_gpu = pack_codes(codes_perm, bits)
+    del codes_perm
+    packed = packed_gpu.to(device="cpu")
+    del packed_gpu
     scales_cpu = scales.to(device="cpu")
     zeros_cpu = zeros.to(device="cpu")
     perm_cpu = plan.perm.to(torch.int32)
     bounds_cpu = bounds.to(torch.int32)
     act_scales_cpu = act_scales.to(device="cpu")
     act_zeros_cpu = act_zeros.to(device="cpu")
-
-    error = decoded_original.to(torch.float64) - weight.to(device=device, dtype=torch.float64)
-    stats["weight_mse"] = float(error.square().mean().item())
-    if hessian is not None:
-        h_orig = hessian.to(device=device, dtype=torch.float64)
-        stats["projection"] = float(
-            torch.einsum("oi,ij,oj->", error, h_orig, error).item()
-        )
     stats["payload_bytes"] = payload_bytes(
         rows,
         columns,
@@ -736,16 +811,29 @@ def unpack_weight_codes(result: RPTQQuantResult) -> torch.Tensor:
 def decode_result_weight(result: RPTQQuantResult, dtype: torch.dtype = torch.float32) -> torch.Tensor:
     """Decode an RPTQ result into original input-column order."""
 
-    signed = unpack_weight_codes(result)
+    rows = int(result.out_features)
+    columns = int(result.in_features)
+    device = result.codes.device
     cluster_of_column = _cluster_column_map(
-        result.bounds, result.clusters, signed.device
+        result.bounds, result.clusters, device
     )
-    scale_cols = result.scales.to(signed.device, torch.float32)[:, cluster_of_column]
-    zero_cols = result.zeros.to(signed.device, torch.float32)[:, cluster_of_column]
-    decoded_perm = scale_cols * (signed.to(torch.float32) - zero_cols)
-    original = torch.empty_like(decoded_perm)
-    original[:, result.perm.to(torch.int64)] = decoded_perm
-    return original.to(dtype)
+    perm = result.perm.to(device=device, dtype=torch.int64)
+    original = torch.empty((rows, columns), dtype=dtype, device=device)
+    rows_per_chunk = max(1, min(rows, _RPTQ_CHUNK_VALUES // max(1, columns)))
+    for start in range(0, rows, rows_per_chunk):
+        stop = min(start + rows_per_chunk, rows)
+        signed = unpack_codes(
+            result.codes[start:stop], stop - start, columns, result.bits
+        )
+        scale_cols = result.scales[start:stop].to(
+            device=device, dtype=torch.float32
+        )[:, cluster_of_column]
+        zero_cols = result.zeros[start:stop].to(
+            device=device, dtype=torch.float32
+        )[:, cluster_of_column]
+        decoded_perm = scale_cols * (signed.to(torch.float32) - zero_cols)
+        original[start:stop, perm] = decoded_perm
+    return original
 
 
 class RPTQ:
