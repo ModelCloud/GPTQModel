@@ -190,6 +190,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small](#dinov2-small) | `dinov2` |
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
+| [DINOv3 ViT Small](#dinov3-vit-small) | `dinov3_vit` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [BEiT Base](#beit-base) | `beit` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
@@ -1006,6 +1007,24 @@ spacing. Build calibration rows from processor `pixel_values` and Tokenicer
 `labels` or `decoder_input_ids`. GPTQ and plain AWQ pack ten attention and
 feed-forward projections per decoder layer. The image encoder, token
 embedding and language-model head use dense weights.
+
+### DINOv3 ViT Small
+
+[DINOv3 ViT-S/16](https://huggingface.co/facebook/dinov3-vits16-pretrain-lvd1689m)
+is a standalone image encoder. The official release requires access approval.
+Validation used the [public snapshot](https://huggingface.co/Tooony133/dinov3-vits16-pretrain-lvd1689m/tree/fc6921f7a0b44d5b33ab4482cfed5443db6ccd81)
+with the same safetensors SHA-256. Follow the DINOv3 license for use of the weights.
+
+Load a local snapshot with `model = GPTQModel.load(path)` and run
+`features = model(**model.processor(images=image))`. For a 224 × 224 image,
+`features.pooler_output` contains the 384-dimensional class vector.
+`features.last_hidden_state[:, 5:]` holds the 14 × 14 patch grid in row-major
+order after one class token and four registers. Only patches receive 2D rotary
+positions.
+
+GPTQ and plain AWQ quantize 72 attention and MLP projections across 12 blocks.
+The patch convolution, learned tokens, layer scales and normalization stay
+dense. This port covers the ungated ViT Small architecture.
 
 ### DINOv2 Small
 
