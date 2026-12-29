@@ -825,7 +825,8 @@ def convert_and_load_state_dict_in_model(
     storage_dtypes = getattr(load_config, "storage_dtypes", {})
     weight_mapping = load_config.weight_mapping or []
     meta_model_state_dict = model.state_dict()
-    model_buffers = {k for k, _ in model.named_buffers()}
+    has_disk = "disk" in device_map.values()
+    resident_buffers = {k for k, _ in model.named_buffers()} if has_disk and not offload_buffers else set()
 
     loading_info = LoadStateDictInfo(
         missing_keys=set(meta_model_state_dict.keys()),
@@ -839,7 +840,7 @@ def convert_and_load_state_dict_in_model(
     has_on_the_fly_quantization = hf_quantizer is not None and not hf_quantizer.pre_quantized
     if (
         _is_env_variable_true("HF_DEACTIVATE_ASYNC_LOAD")
-        or "disk" in device_map.values()
+        or has_disk
         or has_on_the_fly_quantization
     ):
         thread_pool = None
@@ -965,12 +966,14 @@ def convert_and_load_state_dict_in_model(
                     hf_quantizer=hf_quantizer,
                     loading_info=loading_info,
                 )
+                # Only offloading and CPU-staged conversions need output placement.
+                force_cpu = getattr(mapping, "force_cpu", False)
                 for target_name, param in realized_value.items():
                     param = param[0] if isinstance(param, list) else param
-                    param_device = _get_device(device_map, target_name)
-                    if getattr(mapping, "force_cpu", False) and param_device != "disk":
+                    param_device = _get_device(device_map, target_name) if has_disk or force_cpu else None
+                    if force_cpu and param_device != "disk":
                         param = param.to(param_device)
-                    if param_device == "disk" and (target_name not in model_buffers or offload_buffers):
+                    if param_device == "disk" and target_name not in resident_buffers:
                         disk_offload_index = offload_and_maybe_resave_param(
                             target_name, param, loading_info, disk_offload_folder, disk_offload_index, mapping
                         )

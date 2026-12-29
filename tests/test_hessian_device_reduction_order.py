@@ -9,7 +9,9 @@ import torch
 
 import gptqmodel.quantization.gsq_qqq as gsq_qqq
 from gptqmodel.quantization import QuantizeConfig
+from gptqmodel.quantization.aqlm import AQLM
 from gptqmodel.quantization.config import (
+    AQLMConfig,
     GSQConfig,
     MacaqConfig,
     NVFP4Config,
@@ -65,6 +67,18 @@ def _task_factories():
         return torch.nn.Linear(16, 2, bias=False)
 
     return {
+        "aqlm": lambda: AQLM(
+            linear(),
+            AQLMConfig(
+                num_codebooks=1,
+                nbits_per_codebook=8,
+                in_group_size=8,
+                epochs=0,
+                steps_per_epoch=0,
+                kmeans_iters=0,
+                offload_to_disk=False,
+            ),
+        ),
         "qqq": lambda: QQQ(linear(), QQQConfig()),
         "vptq": lambda: VPTQ(
             linear(),
@@ -83,6 +97,7 @@ def _task_factories():
 @pytest.mark.parametrize(
     ("kind", "dtype", "partial_attr", "count_attr", "expected_offdiag"),
     [
+        ("aqlm", torch.float64, "_device_hessian_partials", "_device_sample_counts", 1.0 / 3.0),
         ("qqq", torch.float32, "_device_hessian_partials", "_device_sample_counts", 2.0 / 3.0),
         ("vptq", torch.float64, "_device_hessian_partials", "_device_sample_counts", 1.0 / 3.0),
         ("tetra", torch.float64, "_device_hessian_partials", "_device_sample_counts", 1.0 / 3.0),
@@ -126,7 +141,7 @@ def test_hessian_materialization_uses_device_order_not_arrival(
         expected.add_(payloads[index])
     if kind == "qqq":
         expected.mul_(2.0 / 3.0)
-    elif kind in ("vptq", "tetra"):
+    elif kind in ("vptq", "tetra", "aqlm"):
         expected.div_(3.0)
 
     expected_offdiag_tensor = torch.tensor(expected_offdiag, dtype=dtype)

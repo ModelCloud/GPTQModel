@@ -180,6 +180,21 @@ flowchart TD
     G --> H
 ```
 
+#### Placement after conversion
+
+When no target uses disk, ordinary outputs already have their destination device.
+Only CPU-staged conversions still need output device lookup. Disk loads enumerate
+model buffers only when those buffers must remain in memory.
+
+```mermaid
+flowchart LR
+    A[Converted output] -->|Before| B[Resolve output device]
+    A -->|Now| C{Disk map or CPU staging?}
+    C -->|Yes| B
+    C -->|No| D[Assign parameter]
+    B --> E[Apply placement policy]
+```
+
 #### Shard indices during collection
 
 The loader fetches each destination once during collection. Only a sharded

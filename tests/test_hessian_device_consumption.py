@@ -13,7 +13,8 @@ import pytest
 import torch
 
 import gptqmodel.quantization.qqq as qqq_module
-from gptqmodel.quantization.config import QQQConfig, VPTQConfig
+from gptqmodel.quantization.aqlm import AQLM
+from gptqmodel.quantization.config import AQLMConfig, QQQConfig, VPTQConfig
 from gptqmodel.quantization.qqq import QQQ
 from gptqmodel.quantization.vptq import VPTQ
 
@@ -84,6 +85,45 @@ def test_vptq_quantize_uses_the_layer_device_after_a_foreign_materialization(mon
     torch.manual_seed(2)
     layer = torch.nn.Linear(16, 8, bias=False)
     task = VPTQ(layer, VPTQConfig(num_centroids=[-1, 16], num_res_centroids=[-1, -1], vector_lens=[-1, 4]))
+    task.fallback = None
+    task.add_batch(torch.randn(4, 8, 16), None)
+
+    inspected = task.materialize_hessian(torch.device("cuda:0"))
+    assert inspected.device.type == "cuda"
+
+    seen = {}
+    original = task.quantize_weight
+
+    def record(weight, hessian, *args, **kwargs):
+        seen["weight"] = weight.device
+        seen["hessian"] = hessian.device
+        return original(weight, hessian, *args, **kwargs)
+
+    monkeypatch.setattr(task, "quantize_weight", record)
+
+    task.quantize()
+
+    assert seen["hessian"].type == "cpu"
+    assert seen["hessian"] == seen["weight"]
+
+
+def test_aqlm_quantize_uses_the_layer_device_after_a_foreign_materialization(monkeypatch):
+    """AQLM consumes the device-corrected Hessian returned by the solver."""
+
+    torch.manual_seed(3)
+    layer = torch.nn.Linear(16, 8, bias=False)
+    task = AQLM(
+        layer,
+        AQLMConfig(
+            num_codebooks=1,
+            nbits_per_codebook=8,
+            in_group_size=8,
+            epochs=0,
+            steps_per_epoch=0,
+            kmeans_iters=0,
+            offload_to_disk=False,
+        ),
+    )
     task.fallback = None
     task.add_batch(torch.randn(4, 8, 16), None)
 

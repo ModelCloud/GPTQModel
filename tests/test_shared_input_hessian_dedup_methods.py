@@ -19,6 +19,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.looper.aqlm_processor import AQLMProcessor
 from gptqmodel.looper.exllamav3_processor import EXL3Processor
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import LoopProcessor
@@ -33,6 +34,7 @@ from gptqmodel.looper.shared_input import (
 from gptqmodel.looper.vptq_processor import VPTQProcessor
 from gptqmodel.models.shared_input import SharedInputPlan, build_shared_input_plan
 from gptqmodel.quantization.config import (
+    AQLMConfig,
     CalibrationConfig,
     EXL3Config,
     FOEMConfig,
@@ -650,6 +652,16 @@ def test_gptaq_foem_gate_up_group_dedups(kind: str):
 
 
 _PROCESSOR_CONFIGS = [
+    (
+        AQLMProcessor,
+        AQLMConfig(
+            num_codebooks=1,
+            nbits_per_codebook=8,
+            in_group_size=8,
+            epochs=0,
+            steps_per_epoch=0,
+        ),
+    ),
     (GPTQProcessor, GPTQConfig(bits=4, group_size=8, desc_act=False)),
     (QQQProcessor, QQQConfig(bits=4, group_size=8, desc_act=False)),
     (VPTQProcessor, _vptq_config()),

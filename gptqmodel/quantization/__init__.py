@@ -96,6 +96,7 @@ from .config import (
                      TesseraQConfig,
                      VPTQConfig,
                      TetraConfig,
+                     AQLMConfig,
                      LLVQConfig,
                      FITQConfig,
     FTQConfig,
