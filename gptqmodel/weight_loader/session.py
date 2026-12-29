@@ -37,7 +37,7 @@ SINGLE_NAME = "model.safetensors"
 class CheckpointSession:
     """Shard map and targeted reads for one safetensors checkpoint."""
 
-    def __init__(self, src: str | os.PathLike[str]):
+    def __init__(self, src: str | os.PathLike[str], *, index_from_shard_headers: bool = False):
         from ..utils.checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
         path = os.fspath(src)
@@ -54,14 +54,16 @@ class CheckpointSession:
             # Shard names are later joined to an output directory. Reject an
             # absolute or `..` entry here so every consumer sees a contained
             # relative name; HF blob symlinks are resolved by the reader.
-            for filename in set(weight_map.values()):
+            shards = tuple(dict.fromkeys(weight_map.values()))
+            for filename in shards:
                 validate_relative_checkpoint_path(filename, kind="checkpoint weight_map shard")
                 assert_source_read_allowed(self.root, os.path.join(self.root, filename), kind="checkpoint shard")
             self.weight_map: Dict[str, str] = {str(name): str(filename) for name, filename in weight_map.items()}
             self.index_filename = os.path.basename(checkpoint_file)
             # Validate every shard header up front (no tensor bytes are read).
-            for filename in set(self.weight_map.values()):
-                parse_safetensors(self.shard_path(filename))
+            headers = {filename: parse_safetensors(self.shard_path(filename)) for filename in shards}
+            if index_from_shard_headers:
+                self._index_validated_shard_owners(headers)
         elif checkpoint_file.endswith(".safetensors"):
             keys = list(parse_safetensors(checkpoint_file).wire.tensors)
             if not keys:
@@ -72,6 +74,17 @@ class CheckpointSession:
         self._tensor_names = tuple(sorted(self.weight_map))
         self._tensor_name_order = {name: index for index, name in enumerate(self.weight_map)}
         self._indexes: Dict[str, CheckpointIndex] = {}
+
+    def _index_validated_shard_owners(self, headers):
+        owners = {}
+        for shard, header in headers.items():
+            for name in header.wire.tensors:
+                if name in owners:
+                    raise ValueError(f"Tensor {name!r} occurs in both {owners[name]!r} and {shard!r}")
+                owners[name] = shard
+        if owners.keys() != self.weight_map.keys():
+            raise ValueError("The shard headers and checkpoint index declare different tensor names")
+        self.weight_map = {name: owners[name] for name in self.weight_map}
 
     @staticmethod
     def _discover(root: str):

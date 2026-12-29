@@ -21,6 +21,7 @@ from gptqmodel.models.ports.qianfan_ocr.modeling import QianfanOCRForConditional
 from gptqmodel.models.ports.qianfan_ocr.processing import QianfanOCRProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+from gptqmodel.reshard import ShardConfig
 from gptqmodel_torch.defusing import get_checkpoint_conversion_mapping
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -104,7 +105,7 @@ def checkpoint(tmp_path):
     )
     for source in released_keys:
         weights[source] = weights.pop(checkpoint_key(source))
-    model.save(tmp_path, state_dict=weights)
+    model.save(tmp_path, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
 
     config_path = tmp_path / "config.json"
     fields = json.loads(config_path.read_text())
@@ -195,8 +196,20 @@ def test_qianfan_ocr_loads_selected_processor_assets(tmp_path, checkpoint):
 
 @pytest.mark.parametrize("algorithm", [GPTQConfig, AWQConfig])
 def test_qianfan_ocr_pack_reload_with_processor(tmp_path, checkpoint, algorithm):
+    index_path = tmp_path / "model.safetensors.index.json"
+    index = json.loads(index_path.read_text())
+    names = index["weight_map"]
+    key = "language_model.model.layers.1.self_attn.q_proj.weight"
+    shard = names[key]
+    assert list(names.values()).count(shard) > 1
+    names[key] = next(other for other in names.values() if other != shard)
+    stale_index = json.dumps(index)
+    index_path.write_text(stale_index)
+
     quant = algorithm(bits=4, group_size=16, device="cpu", offload_to_disk=algorithm is GPTQConfig, fallback=None)
     wrapper = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    if algorithm is GPTQConfig:
+        assert wrapper.checkpoint_source.session.shard_of(key) == shard
     page = Image.new("RGB", (32, 32), "red")
     sample = chat(wrapper.processor, page)
     calibration = CalibrationConfig(dataset=[sample], batch_size=1, min_length=1)
@@ -215,3 +228,4 @@ def test_qianfan_ocr_pack_reload_with_processor(tmp_path, checkpoint, algorithm)
         original = wrapper.model(**sample, use_cache=False).logits
         torch.testing.assert_close(restored.model(**reparsed, use_cache=False).logits, original, atol=0, rtol=0)
     assert torch.isfinite(original).all()
+    assert index_path.read_text() == stale_index

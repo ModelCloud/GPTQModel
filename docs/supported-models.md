@@ -1375,7 +1375,10 @@ question answering. The processor crops each image into square tiles, appends
 a thumbnail for multi-tile images, and adds 256 context tokens per tile.
 Set `crop_to_patches=False` to process each image as a single tile. GPTQ and
 AWQ quantize the Qwen3 text decoder's projections and keep the vision tower
-and projector in floating point. [Released checkpoint](https://huggingface.co/baidu/Qianfan-OCR/tree/623bf5d20d446abdb36606aa4547cd0c18886fe5)
+and projector in floating point. The lazy loader resolves tensor ownership
+from the indexed shards' validated headers because the release index names
+the wrong shard for three tensors. It keeps the checkpoint files intact.
+[Released checkpoint](https://huggingface.co/baidu/Qianfan-OCR/tree/623bf5d20d446abdb36606aa4547cd0c18886fe5)
 
 ```python
 from PIL import Image

@@ -79,6 +79,8 @@ class LocalModelLoader:
     remote_tokenizer_model_types: tuple[str, ...] = ()
     # Family-specific eager aliases take precedence if the runtime slot exists.
     checkpoint_key_for_load: Callable[[str], str] | None = None
+    # Recover misplaced tensor names from the selected, validated shard headers.
+    checkpoint_index_from_shard_headers: bool = False
 
     def __post_init__(self):
         if not isinstance(self.tokenicer_options, tuple) or any(

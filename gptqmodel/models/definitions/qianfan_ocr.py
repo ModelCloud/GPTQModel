@@ -15,6 +15,8 @@ class QianfanOCRQModel(InternVLQModel):
         model_class="gptqmodel.models.ports.qianfan_ocr.modeling.QianfanOCRForConditionalGeneration",
         processor_class="gptqmodel.models.ports.qianfan_ocr.processing.QianfanOCRProcessor",
         checkpoint_key_for_load=checkpoint_key,
+        # Three tensors in the original release are indexed under the wrong shard.
+        checkpoint_index_from_shard_headers=True,
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = checkpoint_key
