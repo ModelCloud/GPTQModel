@@ -58,11 +58,11 @@ class _GraniteMoeLayer(nn.Module):
         self.mlp = _GraniteExperts(config, group)
         self.shared_experts = _SharedExperts(config, group) if config.get("shared_intermediate_size") else None
         self.input_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
-        self.post_attention_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
+        self.post_attn_layernorm = _RMSNorm(config["hidden_size"], config.get("rms_norm_eps", 1e-6))
 
     def forward(self, x, rotations, mask, cache):
         x = x + self.residual_multiplier * self.self_attn(self.input_layernorm(x), rotations, mask, cache)
-        normalized = self.post_attention_layernorm(x)
+        normalized = self.post_attn_layernorm(x)
         update = self.mlp(normalized)
         if self.shared_experts is not None:
             update = update + self.shared_experts(normalized)

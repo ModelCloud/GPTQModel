@@ -67,7 +67,7 @@ class DeepSeekV3QModel(BaseQModel):
                 "q:0:q", "q_a_proj:0:q:in=h", "kv_a_proj_with_mqa:0:k:v:in=h",
                 "q_b_proj:1:q:in=q_a", "kv_b_proj:1:k:v:in=kv_a", "out:2:o",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 "router": ("router:!", "e_score_correction_bias:!"),

@@ -204,7 +204,7 @@ def test_empty_declared_root_uses_a_captured_expert(tmp_path):
 
     nodes = model.awq_get_modules_for_scaling(layer, input_feat, {})
 
-    (group,) = [node for node in nodes if node["prev_op"] is layer.post_attention_layernorm]
+    (group,) = [node for node in nodes if node["prev_op"] is layer.post_attn_layernorm]
     assert group["_input_feature_name"] == "mlp.experts.0.gate"
     assert group["inp"] is input_feat["mlp.experts.0.gate"]
     assert len(group["layers"]) == 2 * 8

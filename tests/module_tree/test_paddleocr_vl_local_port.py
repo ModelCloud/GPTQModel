@@ -24,7 +24,7 @@ EXPECTED_BLOCKS = [
     ["input_layernorm:!"],
     ["self_attn.q", "self_attn.k", "self_attn.v"],
     ["self_attn.out"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
 ]
@@ -61,7 +61,7 @@ def test_real_decoder_plan_and_owner_coverage(method):
     assert prefixes == ["model.layers.0", "model.layers.1"]
     expected_owners = {
         "input_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "self_attn.q",
         "self_attn.k",
         "self_attn.v",

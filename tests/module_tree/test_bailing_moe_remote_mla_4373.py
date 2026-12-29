@@ -69,7 +69,7 @@ class _Layer(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(8)
         self.attention = attention
-        self.post_attention_layernorm = nn.LayerNorm(8)
+        self.post_attn_layernorm = nn.LayerNorm(8)
 
 
 class _NativeLayer(nn.Module):
@@ -77,7 +77,7 @@ class _NativeLayer(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(8)
         self.self_attn = _NativeAttention()
-        self.post_attention_layernorm = nn.LayerNorm(8)
+        self.post_attn_layernorm = nn.LayerNorm(8)
 
 
 def _shell(*layers: nn.Module) -> nn.Module:

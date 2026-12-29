@@ -134,7 +134,7 @@ class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
         self.mlp = Gemma4UnifiedTextMLP(config, width)
         for name in (
             "input_layernorm",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "pre_feedforward_layernorm",
             "post_feedforward_layernorm",
         ):
@@ -145,7 +145,7 @@ class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
         attention, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache, **kwargs
         )
-        hidden_states = hidden_states + self.post_attention_layernorm(attention)
+        hidden_states = hidden_states + self.post_attn_layernorm(attention)
         hidden_states = hidden_states + self.post_feedforward_layernorm(
             self.mlp(self.pre_feedforward_layernorm(hidden_states))
         )

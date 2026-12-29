@@ -16,7 +16,7 @@ def checkpoint_key(name):
         name = "model.vision_tower." + name.removeprefix("model.vision_model.")
         if name.startswith("model.vision_tower.blocks."):
             name = (name.replace(".norm1.", ".input_layernorm.")
-                    .replace(".norm2.", ".post_attention_layernorm.")
+                    .replace(".norm2.", ".post_attn_layernorm.")
                     .replace(".attn.qkv.", ".self_attn.fused_qkv.")
                     .replace(".attn.proj.", ".self_attn.proj."))
     # Both towers use dense MLP gates, including in native exports.

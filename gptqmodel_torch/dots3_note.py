@@ -228,7 +228,7 @@ def _composite_key(name):
             name = "merger." + name.removeprefix("adapter.")
         name = (
             name.replace("post_trunk_norm.", "norm.")
-            .replace(".norm_1.", ".input_layernorm.").replace(".norm_2.", ".post_attention_layernorm.")
+            .replace(".norm_1.", ".input_layernorm.").replace(".norm_2.", ".post_attn_layernorm.")
             .replace(".mlp.gate_weight", ".mlp.gate.weight").replace(".mlp.router_bias", ".mlp.e_score_correction_bias")
         )
         names = {"1": "gate", "2": "down", "3": "up"}
@@ -244,7 +244,7 @@ def _composite_key(name):
             name.replace(".fc1.", ".mlp.fused_gate_up.").replace(".fc2.", ".mlp.down.")
             .replace(".self_attn.out.", ".self_attn.out.")
             .replace(".self_attn_layer_norm.", ".input_layernorm.")
-            .replace(".final_layernorm.", ".post_attention_layernorm.")
+            .replace(".final_layernorm.", ".post_attn_layernorm.")
         )
         return "model.audio_tower." + name
     adapter = "audio_encoder.audio_adapter.proj."

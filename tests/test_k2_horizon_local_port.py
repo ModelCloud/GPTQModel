@@ -272,7 +272,7 @@ def _reference_logits(model, ids, position_ids):
             gate = F.silu(gate) if c.attention_gate_func == "silu" else F.softplus(gate, beta=math.log(2))
             attention = attention * gate
         hidden = hidden + linear(attention.reshape(*x.shape[:-1], -1), path + ".out")
-        x = norm(hidden, root + ".post_attention_layernorm", c.layernorm_num_groups)
+        x = norm(hidden, root + ".post_attn_layernorm", c.layernorm_num_groups)
         if sparse:
             output = routed(x, root + ".mlp", c.num_experts, c.num_experts_per_tok)
             if c.num_shared_experts:

@@ -22,10 +22,10 @@ EXPECTED_BLOCKS = [
     ["self_attn.q", "self_attn.k", "self_attn.v"],
     ["self_attn.out"],
     ["input_layernorm_2:!"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
-    ["post_attention_layernorm_2:!"],
+    ["post_attn_layernorm_2:!"],
 ]
 
 
@@ -125,7 +125,7 @@ def test_registered_plan_baseline_remains_exact():
     assert case["blocks"] == EXPECTED_BLOCKS
     plan = ModulePlan.from_tree(OuroQModel.module_tree)
     assert plan.find("input_layernorm_2").quantize is False
-    assert plan.find("post_attention_layernorm_2").quantize is False
+    assert plan.find("post_attn_layernorm_2").quantize is False
     for name in ("self_attn.q", "self_attn.k", "self_attn.v", "mlp.gate", "mlp.up"):
         assert set(plan.find(name).flags) == {"0", "in=x"}
     for name in ("self_attn.out", "mlp.down"):

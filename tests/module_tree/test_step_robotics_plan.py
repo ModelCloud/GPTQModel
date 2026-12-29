@@ -109,11 +109,11 @@ def test_every_decoder_weight_has_an_owner_and_only_linears_are_quantized():
 
     assert (
         model.model.language_model.layers[0].self_attn.q.node_path
-        == ".text.layer.0.attention.q"
+        == ".text.layer.0.self_attn.q"
     )
     vision_qkv = model.model.vision_model.layers[0].self_attn.fused_qkv
     assert vision_qkv.node_name == "fused_qkv"
-    assert vision_qkv.node_path == ".vision.layer.0.attention.fused_qkv"
+    assert vision_qkv.node_path == ".vision.layer.0.self_attn.fused_qkv"
 
 
 def test_awq_inventory_records_plain_quantization_policy():

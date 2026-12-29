@@ -174,7 +174,7 @@ class _HyV4Layer(_IndexedLayer):
         branch = self.self_attn(self.input_layernorm(pooled), rotations, mask, cache, index_selection=index_selection)
         x = x + distribute.unsqueeze(-1) * branch.unsqueeze(-2)
         pooled, distribute = self.ffn_hc(x)
-        branch = self.mlp(self.post_attention_layernorm(pooled))
+        branch = self.mlp(self.post_attn_layernorm(pooled))
         return x + distribute.unsqueeze(-1) * branch.unsqueeze(-2)
 
 

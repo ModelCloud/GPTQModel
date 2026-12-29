@@ -17,7 +17,7 @@ class AriaTextQModel(Qwen3MoeQModel):
         "model", "layers", "#", {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
                 "experts": {"#": ("gate:0:in=x", "up:0:in=x", "down:1")},

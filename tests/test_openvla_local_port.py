@@ -185,7 +185,7 @@ def _llama_equations(model, embeddings, padding):
         scores = ((rotate(q) @ k.transpose(-1, -2)) / (dim ** 0.5)).masked_fill(~allowed, -torch.inf)
         attention = (scores.softmax(-1) @ v).transpose(1, 2).reshape(batch, length, width)
         x = x + linear(attention, p + "self_attn.out")
-        hidden = norm(x, p + "post_attention_layernorm")
+        hidden = norm(x, p + "post_attn_layernorm")
         hidden = F.silu(linear(hidden, p + "mlp.gate")) * linear(hidden, p + "mlp.up")
         x = x + linear(hidden, p + "mlp.down")
     return linear(norm(x, "model.norm"), "lm_head")
@@ -565,7 +565,7 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
     expected_paths = {f"language_model.model.layers.{i}.{name}" for i in range(2) for name in linears}
     # AWQ folds its activation scales into the Llama/Mistral pre-norm gains.
     folded = set() if phi else {f"language_model.model.layers.{i}.{name}.weight" for i in range(2)
-                                for name in ("input_layernorm", "post_attention_layernorm")}
+                                for name in ("input_layernorm", "post_attn_layernorm")}
     dense = {k: v.clone() for k, v in original.state_dict().items()
              if k.rsplit(".", 1)[0] not in expected_paths and k not in folded}
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
@@ -601,7 +601,7 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
     # heads) narrows it below `out`'s input, so the processor drops it and
     # Phi takes the plain AWQ path.
     assert awq_sources == (["self_attn.v"] if phi else [
-        "input_layernorm", "self_attn.v", "post_attention_layernorm", "mlp.up",
+        "input_layernorm", "self_attn.v", "post_attn_layernorm", "mlp.up",
     ])
     wrapper.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),

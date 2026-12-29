@@ -103,7 +103,7 @@ def upstream_equations(model, ids, mask=None, positions=None):
         weights = F.softmax(scores, dim=-1, dtype=torch.float32 if config.position_embedding_type == "rope" else None).to(v.dtype)
         a = (weights @ v).transpose(1, 2).reshape(b, s, config.hidden_size)
         x = x + linear(a, prefix + "self_attn.out")
-        a = norm(x, prefix + "post_attention_layernorm.weight")
+        a = norm(x, prefix + "post_attn_layernorm.weight")
         x = x + linear(F.silu(linear(a, prefix + "mlp.gate")) * linear(a, prefix + "mlp.up"), prefix + "mlp.down")
     x = norm(x, "model.norm.weight")
     head = state["lm_head.weight"]

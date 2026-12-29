@@ -19,7 +19,7 @@ EXPECTED_BLOCKS = [
     ["input_layernorm:!"],
     ["self_attn.q", "self_attn.k", "self_attn.v"],
     ["self_attn.out"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
 ]
@@ -54,7 +54,7 @@ def test_live_weight_owners_and_plan(device, kv, bias, sharing, shared_embedding
             expected.add(root + path + ".weight")
             if bias:
                 expected.add(root + path + ".bias")
-        for path in ["input_layernorm", "post_attention_layernorm"]:
+        for path in ["input_layernorm", "post_attn_layernorm"]:
             spec = plan.find(path)
             assert spec is not None and not spec.quantize and "norm" in spec.flags
             expected.add(root + path + ".weight")
@@ -92,7 +92,7 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(kv, bias, sharing):
     expected = [("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], [])]
     if kv == 4:
         expected.append(("self_attn.v", ["self_attn.out"], []))
-    expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+    expected += [("post_attn_layernorm", ["mlp.gate", "mlp.up"], []),
                  ("mlp.up", ["mlp.down"], [])]
     for layer in model.model.layers:
         assert assert_awq_folds_neutral(MobileLLMQModel, model, layer, forward) == expected

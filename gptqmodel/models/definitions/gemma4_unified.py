@@ -76,7 +76,7 @@ _GEMMA4_UNIFIED_DECODER = {
         "v:0:nosrc",
         "out:1",
     ),
-    "post_attention_layernorm": ("post_attention_layernorm:!",),
+    "post_attn_layernorm": ("post_attn_layernorm:!",),
     "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
     "mlp": ("gate:0", "up:0", "down:1"),
     # Applied to the MLP output before the residual add.

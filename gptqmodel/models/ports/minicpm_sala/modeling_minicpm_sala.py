@@ -455,7 +455,7 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = MiniCPMSALARMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
-        self.post_attention_layernorm = MiniCPMSALARMSNorm(
+        self.post_attn_layernorm = MiniCPMSALARMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
         if self.layer_type == "full_attention":
@@ -490,7 +490,7 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
         )
         hidden_states = residual + self.residual_gain * attention_output
         residual = hidden_states
-        normalized = self.post_attention_layernorm(hidden_states)
+        normalized = self.post_attn_layernorm(hidden_states)
         mlp_output = self.mlp(normalized)
         hidden_states = residual + self.residual_gain * mlp_output
         return hidden_states

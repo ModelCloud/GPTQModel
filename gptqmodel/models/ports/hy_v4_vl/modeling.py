@@ -237,7 +237,7 @@ class _DecoderLayer(nn.Module):
         self.self_attn = _IndexedAttention(config, idx)
         self.mlp = _MoE(config) if config.mlp_layer_types[idx] == "sparse" else DeepseekV32MLP(config)
         self.input_layernorm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.attn_hc = _HyperConnection(config)
         self.ffn_hc = _HyperConnection(config)
 
@@ -257,7 +257,7 @@ class _DecoderLayer(nn.Module):
         )
         x = x + weights[..., None] * delta.unsqueeze(-2)
         weights, merged = self.ffn_hc(x)
-        delta = self.mlp(self.post_attention_layernorm(merged))
+        delta = self.mlp(self.post_attn_layernorm(merged))
         return x + weights[..., None] * delta.unsqueeze(-2), indices
 
 

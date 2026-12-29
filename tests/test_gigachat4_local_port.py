@@ -979,7 +979,7 @@ def test_dense_draft_without_indexer_respects_layernorm_mode(layernorm_type):
     norm_names = (
         "input_layernorm",
         "post_self_attn_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "post_feedforward_layernorm",
     )
     observed = []
@@ -1821,7 +1821,7 @@ def test_layernorm_modes_omit_unused_normalizations(layernorm_type, pre, post):
         state = model.state_dict()
         for index in range(config.num_hidden_layers):
             prefix = f"model.layers.{index}"
-            for name in ("input_layernorm", "post_attention_layernorm"):
+            for name in ("input_layernorm", "post_attn_layernorm"):
                 assert (f"{prefix}.{name}.weight" in state) is pre
             for name in ("post_self_attn_layernorm", "post_feedforward_layernorm"):
                 assert (f"{prefix}.{name}.weight" in state) is post

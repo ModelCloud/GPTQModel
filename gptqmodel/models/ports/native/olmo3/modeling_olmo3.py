@@ -81,7 +81,7 @@ class Olmo3DecoderLayer(PostNormDecoderForward, GradientCheckpointingLayer):
         self.hidden_size = config.hidden_size
         self.self_attn = Olmo3Attention(config, layer_idx)
         self.mlp = Olmo3MLP(config)
-        self.post_attention_layernorm = Olmo3RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Olmo3RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Olmo3RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 

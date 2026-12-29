@@ -38,7 +38,7 @@ class JetNemotronQModel(BaseQModel):
                 "dynamic_conv1d.kernel_generator.input:0",
                 "dynamic_conv1d.kernel_generator.output:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
         },
     ]

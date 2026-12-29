@@ -73,7 +73,7 @@ def _community_released(state):
                 .replace(".mlp.up.", ".ffn.up_proj.")
                 .replace(".mlp.down.", ".ffn.down_proj.")
                 .replace(".input_layernorm.", ".rms_norm1.")
-                .replace(".post_attention_layernorm.", ".rms_norm2.")
+                .replace(".post_attn_layernorm.", ".rms_norm2.")
             )
         released[name] = value
     return released
@@ -105,13 +105,13 @@ def test_ovis2_vision_blocks_register_canonical_containers():
             assert resolve_projection_name(block.self_attn, "out") == "out"
             assert hasattr(block.self_attn, "fused_qkv")
         children = dict(block.named_children())
-        assert {"self_attn", "mlp", "input_layernorm", "post_attention_layernorm"} <= set(children)
+        assert {"self_attn", "mlp", "input_layernorm", "post_attn_layernorm"} <= set(children)
         assert not {"attention", "attn", "ffn", "rms_norm1", "norm_1"} & set(children)
 
     native = _native_model()
     layer = native.model.vision_tower.transformer.encoder.layers[0]
     assert hasattr(layer, "self_attn") and hasattr(layer, "mlp")
-    assert hasattr(layer, "input_layernorm") and hasattr(layer, "post_attention_layernorm")
+    assert hasattr(layer, "input_layernorm") and hasattr(layer, "post_attn_layernorm")
     assert not hasattr(layer, "ffn") and not hasattr(layer, "rms_norm1")
 
 
@@ -128,7 +128,7 @@ def test_native_ovis2_released_keys_map_to_canonical():
         _NATIVE_VISION + "ffn.up_proj.weight": _NATIVE_VISION + "mlp.up.weight",
         _NATIVE_VISION + "ffn.down_proj.weight": _NATIVE_VISION + "mlp.down.weight",
         _NATIVE_VISION + "rms_norm1.weight": _NATIVE_VISION + "input_layernorm.weight",
-        _NATIVE_VISION + "rms_norm2.weight": _NATIVE_VISION + "post_attention_layernorm.weight",
+        _NATIVE_VISION + "rms_norm2.weight": _NATIVE_VISION + "post_attn_layernorm.weight",
     }
     for released, canonical in pairs.items():
         assert Ovis2QModel.checkpoint_key_for_load(released) == canonical
@@ -181,7 +181,7 @@ def test_standalone_ovis2_released_schema_round_trip(tmp_path, variant):
             vision_prefix + "mlp.up.weight",
             vision_prefix + "mlp.down.weight",
             vision_prefix + "input_layernorm.weight",
-            vision_prefix + "post_attention_layernorm.weight",
+            vision_prefix + "post_attn_layernorm.weight",
         }
     else:
         options = config.pop("vision_config") | {"model_type": "aimv2_visual_tokenizer"}
@@ -210,7 +210,7 @@ def test_standalone_ovis2_released_schema_round_trip(tmp_path, variant):
             vision_prefix + "mlp.up.weight",
             vision_prefix + "mlp.down.weight",
             vision_prefix + "input_layernorm.weight",
-            vision_prefix + "post_attention_layernorm.weight",
+            vision_prefix + "post_attn_layernorm.weight",
         }
     source = tmp_path / "source"
     _write_source(source, config, released)

@@ -128,7 +128,7 @@ def _oracle(model, ids, mask=None, positions=None):
             if c.gate_full_precision:
                 gate = gate.float()
             attended = attended * gate.sigmoid().to(attended.dtype)
-        hidden = hidden + norm(linear(attended, p + "self_attn.out"), p + "post_attention_layernorm")
+        hidden = hidden + norm(linear(attended, p + "self_attn.out"), p + "post_attn_layernorm")
         h = norm(hidden, p + "pre_feedforward_layernorm")
         gate, up = linear(h, p + "mlp.gate"), linear(h, p + "mlp.up")
         if c.ffn_clamp_threshold:

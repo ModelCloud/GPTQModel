@@ -623,7 +623,7 @@ def test_pinned_1b_checkpoint_parameter_names_and_shapes_on_meta():
                 .replace(".attn.qkv_proj.", ".attn.qkv.")
                 .replace(".attn.o_proj.", ".attn.proj.")
                 .replace(".input_layernorm.", ".norm1.")
-                .replace(".post_attention_layernorm.", ".norm2.")
+                .replace(".post_attn_layernorm.", ".norm2.")
                 .replace(".mlp.up.", ".mlp.fc1.")
                 .replace(".mlp.down.", ".mlp.fc2.")
             )
@@ -678,7 +678,7 @@ def _vision_oracle(model, pixels):
         score = ((q * (c // cfg.num_attention_heads) ** -0.5) @ k.transpose(-1, -2)).softmax(-1)
         y = (score @ v).transpose(1, 2).reshape(b, n, c)
         x = x + linear(y, p + ".self_attn.proj") * state[p + ".ls1"]
-        y = F.gelu(linear(norm(x, p + ".post_attention_layernorm"), p + ".mlp.up"))
+        y = F.gelu(linear(norm(x, p + ".post_attn_layernorm"), p + ".mlp.up"))
         x = x + linear(y, p + ".mlp.down") * state[p + ".ls2"]
         states.append(x)
     return states

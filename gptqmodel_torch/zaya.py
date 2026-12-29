@@ -173,7 +173,7 @@ class _ZayaLayer(nn.Module):
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.self_attn = _ZayaAttention(config, index, heads, kv_heads, dim, group)
         self.input_layernorm = _ZayaNorm(width, eps)
-        self.post_attention_layernorm = _ZayaNorm(width, eps)
+        self.post_attn_layernorm = _ZayaNorm(width, eps)
         self.post_attention_residual_scale = _ResidualScale(width)
         self.post_mlp_residual_scale = _ResidualScale(width)
         self.mlp = _ZayaExperts(config, index, group)
@@ -181,7 +181,7 @@ class _ZayaLayer(nn.Module):
     def forward(self, hidden, rotations, mask, padding, cache, router):
         attention = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache, padding=padding)
         hidden = self.post_attention_residual_scale(attention, hidden)
-        branch, router = self.mlp(self.post_attention_layernorm(hidden), router)
+        branch, router = self.mlp(self.post_attn_layernorm(hidden), router)
         return self.post_mlp_residual_scale(branch, hidden), router
 
 

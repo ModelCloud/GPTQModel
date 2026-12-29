@@ -23,7 +23,7 @@ EXPECTED_BLOCKS = [
     ["self_attn:!"],
     ["self_attn.q", "self_attn.k", "self_attn.v"],
     ["self_attn.out"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.up"],
     ["mlp.down"],
 ]
@@ -77,7 +77,7 @@ def test_plan_owns_all_state_and_plain_awq_excludes_no_linear(device, layers, he
             "self_attn.k",
             "self_attn.v",
             "self_attn.out",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "mlp.up",
             "mlp.down",
         }

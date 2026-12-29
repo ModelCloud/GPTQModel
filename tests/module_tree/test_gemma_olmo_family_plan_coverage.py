@@ -64,14 +64,14 @@ CASES = {
             "self_attn.k",
             "self_attn.v",
             "self_attn.out",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "pre_feedforward_layernorm",
             "mlp.gate",
             "mlp.up",
             "mlp.down",
             "post_feedforward_layernorm",
         ),
-        tagged_norms=("input_layernorm", "post_attention_layernorm"),
+        tagged_norms=("input_layernorm", "post_attn_layernorm"),
     ),
     "gemma3_text": FamilyCase(
         model_type="gemma3_text",
@@ -92,14 +92,14 @@ CASES = {
             "self_attn.k",
             "self_attn.v",
             "self_attn.out",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "pre_feedforward_layernorm",
             "mlp.gate",
             "mlp.up",
             "mlp.down",
             "post_feedforward_layernorm",
         ),
-        tagged_norms=("input_layernorm", "post_attention_layernorm"),
+        tagged_norms=("input_layernorm", "post_attn_layernorm"),
     ),
     "gemma3": FamilyCase(
         model_type="gemma3",
@@ -120,7 +120,7 @@ CASES = {
             "self_attn.k",
             "self_attn.v",
             "self_attn.out",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "pre_feedforward_layernorm",
             "mlp.gate",
             "mlp.up",
@@ -148,14 +148,14 @@ CASES = {
             "self_attn.k_norm",
             "self_attn.v",
             "self_attn.out",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "mlp.gate",
             "mlp.up",
             "mlp.down",
             "post_feedforward_layernorm",
         ),
         # OLMo 2 has no pre-attention `input_layernorm`.
-        tagged_norms=("post_attention_layernorm",),
+        tagged_norms=("post_attn_layernorm",),
     ),
 }
 
@@ -317,7 +317,7 @@ def test_dense_norm_blocks_keep_the_decoder_forward_order(family_case):
 
     The extra feed-forward norm must therefore sit between attention and the MLP
     block, and the post-feed-forward norm after the MLP block. Before this fix
-    both were absent, so Gemma 2's MLP scaling used ``post_attention_layernorm``
+    both were absent, so Gemma 2's MLP scaling used ``post_attn_layernorm``
     as its previous operator even though the forward feeds the MLP from
     ``pre_feedforward_layernorm``.
     """
@@ -341,7 +341,7 @@ def test_dense_norm_blocks_keep_the_decoder_forward_order(family_case):
 
     if "pre_feedforward_layernorm" in case.added_dense:
         assert flat.index("pre_feedforward_layernorm") == gate_up - 1
-        assert "post_attention_layernorm" in flat[:gate_up]
+        assert "post_attn_layernorm" in flat[:gate_up]
     if "post_feedforward_layernorm" in case.added_dense:
         assert flat.index("post_feedforward_layernorm") == down + 1
     # The norms consume projected Q/K. Preserve the order of the real attention

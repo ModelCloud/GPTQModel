@@ -27,11 +27,11 @@ def test_declared_norm_fold_rejects_unrepresentable_source_weights_before_mutati
             param.zero_()
         for layer in model.model.layers:
             layer.input_layernorm.weight.fill_(1)
-            layer.post_attention_layernorm.weight.fill_(1)
+            layer.post_attn_layernorm.weight.fill_(1)
         model.model.norm.weight.fill_(1)
-        first.post_attention_layernorm.weight[0] = 2
+        first.post_attn_layernorm.weight[0] = 2
         first.mlp.up.weight[0, 0] = 2
-        failing.post_attention_layernorm.weight[0] = 2
+        failing.post_attn_layernorm.weight[0] = 2
         failing.mlp.gate.weight[0, 1] = 0.25
         failing.mlp.up.weight[0, 0] = 65504
         failing.mlp.down.weight[0, 0] = 1
@@ -61,4 +61,4 @@ def test_declared_norm_fold_rejects_unrepresentable_source_weights_before_mutati
     assert failing.mlp.up.weight[1, 2] == 65504
     assert not model.config.tie_word_embeddings
     assert model.lm_head.weight is not model.get_input_embeddings().weight
-    assert torch.equal(failing.post_attention_layernorm.weight, torch.ones_like(failing.post_attention_layernorm.weight))
+    assert torch.equal(failing.post_attn_layernorm.weight, torch.ones_like(failing.post_attn_layernorm.weight))

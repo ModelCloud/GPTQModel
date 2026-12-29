@@ -257,6 +257,9 @@ def resolve_module_constructor_config(
             ):
                 if key in overrides:
                     options[key] = overrides[key]
+        elif format == FORMAT.RPTQ:
+            if "activation_bits" in overrides:
+                options["activation_bits"] = overrides["activation_bits"]
 
     return ModuleConstructorConfig(
         bits=tmp_bits,
@@ -349,6 +352,12 @@ def module_constructor_config(
         options = {
             "weak_columns": int(getattr(module, "weak_columns", 0)),
             "layout_version": getattr(module, "layout_version", "owq-v1"),
+        }
+    elif quant_type == "rptq":
+        options = {
+            "activation_bits": int(module.activation_bits),
+            "activation_dynamic": bool(module.activation_dynamic),
+            "clusters": int(module.clusters),
         }
     elif quant_type == "aqlm":
         options = {

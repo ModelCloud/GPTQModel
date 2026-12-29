@@ -114,7 +114,7 @@ def _pinned_keys(config):
     """Runtime templates from the three pinned indexes after container canonicalization."""
     keys = {"model.token_embedding.weight", "model.norm.weight", "lm_head.weight"}
     for idx in range(config.num_hidden_layers + config.num_nextn_predict_layers):
-        names = {"input_layernorm.weight", "post_attention_layernorm.weight", "self_attn.out.weight"}
+        names = {"input_layernorm.weight", "post_attn_layernorm.weight", "self_attn.out.weight"}
         linear = config.model_type == "bailing_hybrid" and idx < 32 and (idx + 1) % 8 != 0
         if config.model_type == "bailing_moe" or linear:
             names.add("self_attn.fused_qkv.weight")

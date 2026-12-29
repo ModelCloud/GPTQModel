@@ -64,7 +64,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]
@@ -97,7 +97,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
                 elif child == "mlp":
                     parts[4] = cls.vision_checkpoint_mlp_leaves.get(parts[4], parts[4])
                 else:
-                    parts[3] = {"input_layernorm": "norm1", "post_attention_layernorm": "norm2"}.get(child, child)
+                    parts[3] = {"input_layernorm": "norm1", "post_attn_layernorm": "norm2"}.get(child, child)
             return ".".join(parts)
         return released
 

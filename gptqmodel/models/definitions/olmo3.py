@@ -80,7 +80,7 @@ class Olmo3QModel(BaseQModel):
             ),
             # OLMo 3 adds the normalized attention output to the residual, so
             # the norm does not feed the MLP directly.
-            "post_attention_layernorm": ("post_attention_layernorm:!:postnorm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:postnorm",),
             "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
         },

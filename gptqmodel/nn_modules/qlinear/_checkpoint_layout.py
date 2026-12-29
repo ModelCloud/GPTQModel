@@ -392,6 +392,41 @@ def kronq_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def rptq_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the RPTQ channel-cluster affine module."""
+
+    from ...quantization.rptq_codec import packed_bytes
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    options = dict(module_config.get("options") or {})
+    clusters = int(options.get("clusters", 32))
+    activation_bits = int(options.get("activation_bits", 4))
+    if clusters <= 0 or clusters > in_features:
+        raise ValueError(
+            f"RPTQ clusters must be in [1, {in_features}], got {clusters}."
+        )
+    if activation_bits not in (3, 4, 8, 16):
+        raise ValueError(
+            f"RPTQ activation_bits must be one of (3, 4, 8, 16), got {activation_bits}."
+        )
+    rules = {
+        "rptq_codes": TensorRule.fixed(
+            (out_features, packed_bytes(in_features, bits)), (torch.uint8,)
+        ),
+        "rptq_scales": TensorRule.fixed((out_features, clusters), (torch.float16,)),
+        "rptq_zeros": TensorRule.fixed((out_features, clusters), (torch.int16,)),
+        "rptq_perm": TensorRule.fixed((in_features,), (torch.int32,)),
+        "rptq_bounds": TensorRule.fixed((clusters + 1,), (torch.int32,)),
+        "rptq_act_scales": TensorRule.fixed((clusters,), (torch.float16,)),
+        "rptq_act_zeros": TensorRule.fixed((clusters,), (torch.int16,)),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def recast_tensor_rules(module_config) -> dict[str, TensorRule]:
     """Layout declared by the ReCast uniform group-grid module."""
 
@@ -660,6 +695,7 @@ __all__ = [
     "nvfp4_tensor_rules",
     "owq_tensor_rules",
     "recast_tensor_rules",
+    "rptq_tensor_rules",
     "squeezellm_tensor_rules",
     "tetra_tensor_rules",
     "torch_dtype",

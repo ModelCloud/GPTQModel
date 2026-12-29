@@ -458,13 +458,13 @@ def test_public_image_awq_scale_search_pack_infer_and_two_exact_cycles(
     layer_types = source.config.llm_config.layer_types
     assert applied == [
         ["input_layernorm"] + (["self_attn.v"] if kind == "full_attention" and kv_heads == 4 else [])
-        + ["post_attention_layernorm", "mlp.up"]
+        + ["post_attn_layernorm", "mlp.up"]
         for kind in layer_types
     ]
     # Fold sources and compensated consumers absorb the scales; every other
     # unquantized tensor (vision tower, projector, embeddings, q/k norms,
     # DeltaNet conv/norm/A/dt) stays bit-exact.
-    folded = ("input_layernorm.weight", "post_attention_layernorm.weight",
+    folded = ("input_layernorm.weight", "post_attn_layernorm.weight",
               "linear_attn.in_proj_a.weight", "linear_attn.in_proj_b.weight", "self_attn.v.bias")
     for key, value in model.model.state_dict().items():
         if key in dense and not key.endswith(folded):

@@ -146,6 +146,7 @@ class DeepseekV4Attention(ops.V4AttentionForward, nn.Module):
         self.layer_type = config.layer_types[layer_idx]
         self.rope_layer_type = "main" if self.layer_type == "sliding_attention" else "compress"
         self.num_heads = config.attention_heads
+        self.num_key_value_groups = config.attention_heads
         self.head_dim = config.head_dim
         self.scaling = self.head_dim**-0.5
         self.sinks = nn.Parameter(torch.zeros(self.num_heads))
@@ -170,7 +171,7 @@ class DeepseekV4DecoderLayer(ops.V4LayerForward, GradientCheckpointingLayer):
         self.self_attn = DeepseekV4Attention(config, layer_idx)
         self.mlp = DeepseekV4SparseMoeBlock(config, layer_idx)
         self.input_layernorm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.attn_hc = DeepseekV4HyperConnection(config)
         self.ffn_hc = DeepseekV4HyperConnection(config)
 
@@ -192,7 +193,7 @@ class DeepseekV4ModelBase(NativeModelBase):
         "q_a_norm",
         "kv_norm",
         "input_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "norm",
     ]
     config_class = DeepseekV4Config
@@ -251,13 +252,8 @@ class DeepseekV4Model(DeepseekV4ModelBase):
         x = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
-        if position_ids is None:
-            offset = cache.get_seq_length() if cache is not None else 0
-            if isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 2:
-                position_ids = (attention_mask.long().cumsum(-1) - 1).clamp_min(0)[:, -x.size(1) :]
-            else:
-                position_ids = (torch.arange(x.size(1), device=x.device) + offset).unsqueeze(0)
-        if not isinstance(attention_mask, dict):
+        masks = attention_mask
+        if not isinstance(masks, dict):
             masks = {
                 "sliding_attention": create_sliding_window_causal_mask(
                     self.config, x, attention_mask, cache, position_ids
@@ -265,8 +261,12 @@ class DeepseekV4Model(DeepseekV4ModelBase):
             }
             if any(t != "sliding_attention" for t in self.config.layer_types):
                 masks["compression"] = create_compression_mask(self.config, x, attention_mask, cache)
-        else:
-            masks = attention_mask
+        if position_ids is None:
+            if "compression" in masks:
+                position_ids = (masks["compression"][:, -x.size(1) :] - 1).clamp_min(0)
+            else:
+                offset = cache.get_seq_length() if cache is not None else 0
+                position_ids = (torch.arange(x.size(1), device=x.device) + offset).unsqueeze(0)
         angles = {kind: self.rotary_emb(x, position_ids, kind) for kind in self.config.rope_parameters}
         streams = x.unsqueeze(-2).expand(*x.shape[:2], self.config.hc_mult, x.size(-1))
         for layer in self.layers:

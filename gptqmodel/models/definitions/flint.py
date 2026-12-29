@@ -40,7 +40,7 @@ class FlintQModel(BaseQModel):
                 "v:0:in=x",
                 "out:1",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 # Flint's first two decoder layers use a dense SwiGLU MLP.
                 "": ("gate:0:gate", "up:0:up", "down:1:down"),

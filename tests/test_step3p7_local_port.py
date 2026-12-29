@@ -354,7 +354,7 @@ def test_model_load_maps_fixture_names_to_canonical_layout(tmp_path):
         "model.vision_model.position_embedding.weight",
         "model.vision_model.patch_layernorm.weight",
         "model.vision_model.layers.0.input_layernorm.weight",
-        "model.vision_model.layers.0.post_attention_layernorm.weight",
+        "model.vision_model.layers.0.post_attn_layernorm.weight",
         "model.vision_model.layers.0.self_attn.q.weight",
         "model.vision_model.layers.0.self_attn.k.weight",
         "model.vision_model.layers.0.self_attn.v.weight",

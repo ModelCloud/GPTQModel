@@ -303,7 +303,7 @@ def reference_logits(m, ids, mask=None, trace=None):
             else:
                 x = x + y
                 mlp_input = x
-            z = norm(mlp_input, layer.post_attention_layernorm)
+            z = norm(mlp_input, layer.post_attn_layernorm)
             y = linear(F.silu(linear(z, layer.mlp.gate)) * linear(z, layer.mlp.up), layer.mlp.down)
             x = (residual + post.unsqueeze(-1) * y.unsqueeze(-2)).flatten(-2) if c.enable_hyper_connection else x + y
         if c.enable_hyper_connection:
@@ -630,7 +630,7 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
     folded = {
         f"model.layers.{i}.{norm}.weight"
         for i in range(source.config.num_hidden_layers)
-        for norm in ("input_layernorm", "post_attention_layernorm")
+        for norm in ("input_layernorm", "post_attn_layernorm")
     }
     for key, value in original.items():
         if key.rsplit(".", 1)[0] not in expected and key not in folded:

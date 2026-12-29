@@ -52,8 +52,8 @@ class GigaChat35QModel(BaseQModel):
                 "gate_up_projection:!",
                 "gate_down_projection:!",
             ),
-            "post_attention_layernorm": (
-                "post_attention_layernorm:!",
+            "post_attn_layernorm": (
+                "post_attn_layernorm:!",
                 "gate_up_projection:!",
                 "gate_down_projection:!",
             ),

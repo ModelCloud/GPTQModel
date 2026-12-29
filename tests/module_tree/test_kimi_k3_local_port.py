@@ -91,7 +91,7 @@ def test_live_checkpoint_owners_and_routed_expert_tags(mode, nested, device):
             f"{name}.weight"
             for name in (
                 "input_layernorm",
-                "post_attention_layernorm",
+                "post_attn_layernorm",
                 "self_attention_res_norm",
                 "self_attention_res_proj",
                 "mlp_res_norm",

@@ -4,7 +4,7 @@
 
 _VISION = {
     "layer_norm1": "input_layernorm",
-    "layer_norm2": "post_attention_layernorm",
+    "layer_norm2": "post_attn_layernorm",
     "post_layernorm": "final_layernorm",
     "qkv": "fused_qkv",
     "projection": "out",

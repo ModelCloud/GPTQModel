@@ -4,7 +4,7 @@
 """Instella must declare its own decoder norm names.
 
 Issue #4093 item 1: Instella inherits ``LlamaQModel`` but its decoder layer
-names the norms ``pre_attention_layernorm`` / ``pre_feedforward_layernorm``
+names the norms ``pre_attn_layernorm`` / ``pre_feedforward_layernorm``
 (``modeling_instella.py:663-664``). The inherited Llama tree therefore found
 no scaling source for q/k/v and folded ``mlp.gate/up`` into
 ``self_attn.o_proj`` across the residual add (PPL 14616 vs RTN 27.71).
@@ -24,11 +24,11 @@ INSTELLA_PATH = Path("/monster/data/model/Instella-3B-Instruct")
 
 def test_instella_tree_uses_real_norm_names():
     layer_specs = InstellaQModel.module_tree[3]
-    assert "pre_attention_layernorm" in layer_specs
+    assert "pre_attn_layernorm" in layer_specs
     assert "pre_feedforward_layernorm" in layer_specs
     # The inherited Llama names do not exist on an Instella layer.
     assert "input_layernorm" not in layer_specs
-    assert "post_attention_layernorm" not in layer_specs
+    assert "post_attn_layernorm" not in layer_specs
 
     blocks = InstellaQModel.simple_layer_modules(
         model_config=SimpleNamespace(model_type="instella"),
@@ -38,7 +38,7 @@ def test_instella_tree_uses_real_norm_names():
 
     assert "self_attn.q" in flat
     assert "input_layernorm" not in flat
-    assert "post_attention_layernorm" not in flat
+    assert "post_attn_layernorm" not in flat
 
 
 def test_instella_attention_and_mlp_read_their_own_norm():
@@ -75,17 +75,17 @@ def test_instella_module_plan_resolves_on_the_real_decoder_layer():
     hf = InstellaForCausalLM(config).eval()
     layer = hf.model.layers[0]
 
-    assert hasattr(layer, "pre_attention_layernorm")
+    assert hasattr(layer, "pre_attn_layernorm")
     assert hasattr(layer, "pre_feedforward_layernorm")
     assert not hasattr(layer, "input_layernorm")
-    assert not hasattr(layer, "post_attention_layernorm")
+    assert not hasattr(layer, "post_attn_layernorm")
 
     tree = InstellaQModel._resolve_effective_module_tree(hf, None)
     plan = ModulePlan.from_tree(tree)
-    assert plan.find("pre_attention_layernorm") is not None
+    assert plan.find("pre_attn_layernorm") is not None
     assert plan.find("pre_feedforward_layernorm") is not None
     assert plan.find("input_layernorm") is None
-    assert plan.find("post_attention_layernorm") is None
+    assert plan.find("post_attn_layernorm") is None
 
     # Every declared quantizable path must resolve on the real layer.
     for spec in plan.specs:

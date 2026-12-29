@@ -112,7 +112,7 @@ class _TwoProjectionLayer(_Layer):
             norm = _RMSNorm
             eps = config.get("rms_norm_eps", 1e-5)
         self.input_layernorm = norm(config["hidden_size"], eps=eps)
-        self.post_attention_layernorm = norm(config["hidden_size"], eps=eps)
+        self.post_attn_layernorm = norm(config["hidden_size"], eps=eps)
 
 
 class LayerRotaryEmbedding(nn.Module):
@@ -205,7 +205,7 @@ class _HyperLayer(_Layer):
     def forward(self, x, rotations, mask, cache):
         delta = self.self_attn(self.input_layernorm(x), rotations, mask, cache)
         x = x + self.multiplier * self.post_norm1(delta)
-        return x + self.multiplier * self.post_norm2(self.mlp(self.post_attention_layernorm(x)))
+        return x + self.multiplier * self.post_norm2(self.mlp(self.post_attn_layernorm(x)))
 
 
 class StandaloneHyperCLOVAX(_StandaloneDecoder):
@@ -227,8 +227,8 @@ class _VaultGemmaLayer(_GemmaLayer):
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        self.pre_feedforward_layernorm = self.post_attention_layernorm
-        self.post_attention_layernorm = nn.Identity()
+        self.pre_feedforward_layernorm = self.post_attn_layernorm
+        self.post_attn_layernorm = nn.Identity()
         self.post_feedforward_layernorm = nn.Identity()
 
 

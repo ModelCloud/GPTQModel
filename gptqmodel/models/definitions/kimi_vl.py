@@ -73,7 +73,7 @@ class KimiVLQModel(BaseQModel):
                 "wkv_b:1:k:v:in=kv_a",
                 "out:2:o",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "": ("gate:0:in=x", "up:0:in=x", "down:1"),
                 "router": ("router:!", "e_score_correction_bias:!"),

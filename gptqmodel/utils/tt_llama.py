@@ -428,7 +428,7 @@ class TTLlama:
                 "up": self._put_blockfloat(weights[p + "mlp.up_proj"], p + "up_proj"),
                 "down": self._put_blockfloat(weights[p + "mlp.down_proj"], p + "down_proj"),
                 "attn_norm": self._norm(weights[p + "input_layernorm.weight"]),
-                "mlp_norm": self._norm(weights[p + "post_attention_layernorm.weight"]),
+                "mlp_norm": self._norm(weights[p + "post_attn_layernorm.weight"]),
             })
         self.final_norm = self._norm(weights["model.norm.weight"])
         self.head = self._put_blockfloat(weights["embed"], "lm_head")

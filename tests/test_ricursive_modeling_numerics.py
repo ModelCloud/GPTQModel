@@ -67,7 +67,7 @@ def oracle(model, ids, mask):
         values = (weights @ v).transpose(1, 2).reshape(batch, length, -1)
         if model.config.use_gated_attention:
             values *= F.linear(h, att.g_proj.weight).sigmoid()
-        x = x + norm(F.linear(values, att.out.weight), layer.post_attention_layernorm)
+        x = x + norm(F.linear(values, att.out.weight), layer.post_attn_layernorm)
         h = norm(x, layer.pre_feedforward_layernorm)
         gate = F.linear(h, layer.mlp.gate.weight)
         up = F.linear(h, layer.mlp.up.weight)

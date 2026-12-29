@@ -198,7 +198,7 @@ class SDARDecoderLayer(GradientCheckpointingLayer):
         self.hidden_size = config.hidden_size
         self.input_layernorm = SDARRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.self_attn = SDARSelfAttention(config, layer_idx)
-        self.post_attention_layernorm = SDARRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = SDARRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = SDARMLP(config)
 
     def forward(
@@ -226,7 +226,7 @@ class SDARDecoderLayer(GradientCheckpointingLayer):
         )
         hidden_states = residual + hidden_states
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = residual + self.mlp(hidden_states)
         return hidden_states
 

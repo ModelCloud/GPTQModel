@@ -42,7 +42,7 @@ class OvisQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]
@@ -71,7 +71,7 @@ class OvisQModel(BaseQModel):
         tree = super()._resolve_effective_module_tree(model, quantize_config, detector)
         config = getattr(getattr(model, "config", None), "llm_config", None)
         if getattr(config, "model_type", None) == "gemma2":
-            # Gemma 2 sandwich norms: `post_attention_layernorm` normalizes the
+            # Gemma 2 sandwich norms: `post_attn_layernorm` normalizes the
             # attention output before the residual add, and the MLP reads
             # `pre_feedforward_layernorm`. Declare the MLP input norm before the
             # MLP so AWQ folds gate/up into it rather than into the post-norm.

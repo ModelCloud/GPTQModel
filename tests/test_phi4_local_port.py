@@ -135,7 +135,7 @@ def _oracle(model, ids, mode=0, padding=None, positions=None, embeddings=None):
         score = (q @ k.transpose(-1, -2) / dim**0.5).masked_fill(~allowed, float("-inf"))
         out = (score.softmax(-1) @ v).transpose(1, 2).reshape(batch, length, -1)
         x = x + linear(out, root + "self_attn.out")
-        gate, up = linear(norm(x, root + "post_attention_layernorm"), root + "mlp.gate_up_proj").chunk(2, -1)
+        gate, up = linear(norm(x, root + "post_attn_layernorm"), root + "mlp.gate_up_proj").chunk(2, -1)
         x = x + linear(F.silu(gate) * up, root + "mlp.down")
     return F.linear(norm(x, "model.norm"), weights["lm_head.weight"]), cache
 
@@ -226,7 +226,7 @@ def _vision_oracle(module, pixels):
         ]
         a = ((q @ k.transpose(-1, -2) / 2).softmax(-1) @ v).transpose(1, 2).reshape(z.shape)
         x = x + linear(a, prefix + "self_attn.out")
-        z = norm(x, prefix + "post_attention_layernorm")
+        z = norm(x, prefix + "post_attn_layernorm")
         x = x + linear(F.gelu(linear(z, prefix + "mlp.up"), approximate="tanh"), prefix + "mlp.down")
         states.append(x)
     x = states[config.feature_layer].reshape(-1, 4, 4, 8).permute(0, 3, 1, 2)
@@ -661,7 +661,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     # Both decoder layers searched and folded the two norm groups.
     assert applied == 2 * [
         ("input_layernorm", ("self_attn.fused_qkv.base_layer",)),
-        ("post_attention_layernorm", ("mlp.gate_up_proj.base_layer",)),
+        ("post_attn_layernorm", ("mlp.gate_up_proj.base_layer",)),
     ]
     # A norm fold divides the norm gain and multiplies the input columns of the
     # adapters that read it; their product is what the forward uses. Every
@@ -669,7 +669,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     folded = {}
     for i in range(2):
         for norm, projection in (("input_layernorm", "self_attn.fused_qkv"),
-                                 ("post_attention_layernorm", "mlp.gate_up_proj")):
+                                 ("post_attn_layernorm", "mlp.gate_up_proj")):
             norm_name = f"model.layers.{i}.{norm}.weight"
             folded[norm_name] = norm_name
             for adapter in ("vision", "speech"):

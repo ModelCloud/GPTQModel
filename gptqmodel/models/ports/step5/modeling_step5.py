@@ -803,7 +803,7 @@ class Step5DecoderLayer(GradientCheckpointingLayer):
             zero_centered=config.zero_centered,
         )
         self.self_attn = Step5Attention(config, layer_idx)
-        self.post_attention_layernorm = Step5RMSNorm(
+        self.post_attn_layernorm = Step5RMSNorm(
             config.hidden_size,
             eps=config.rms_norm_eps,
             zero_centered=config.zero_centered,
@@ -843,7 +843,7 @@ class Step5DecoderLayer(GradientCheckpointingLayer):
             residual = residual + attn_output
 
         norm_input = residual.to(activation_dtype) if self.config.fp32_residual_connection else residual
-        normed = self.post_attention_layernorm(norm_input)
+        normed = self.post_attn_layernorm(norm_input)
         if isinstance(self.mlp, Step5MoEBlock):
             mlp_output, router_logits = self.mlp(normed)
         else:
@@ -859,7 +859,7 @@ class Step5DecoderLayer(GradientCheckpointingLayer):
 _FP32_MODULE_PATTERNS = [
     "^model.final_layernorm.weight$",
     "^model.layers.*.input_layernorm.weight$",
-    "^model.layers.*.post_attention_layernorm.weight$",
+    "^model.layers.*.post_attn_layernorm.weight$",
     "^model.layers.*.self_attn.q_norm.weight$",
     "^model.layers.*.self_attn.k_norm.weight$",
     "^model.layers.*.self_attn.indexer.q_norm.weight$",
@@ -1229,7 +1229,7 @@ class Step5VisionBlock(nn.Module):
         width = config.width
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.self_attn = Step5VisionAttention(width, config.heads)
-        self.post_attention_layernorm = nn.LayerNorm(
+        self.post_attn_layernorm = nn.LayerNorm(
             width, eps=config.layer_norm_eps
         )
         up_width = int(math.floor(width * config.mlp_ratio))
@@ -1266,7 +1266,7 @@ class Step5VisionBlock(nn.Module):
         hidden_states = residual + attn_output
 
         residual = hidden_states
-        normed = self.post_attention_layernorm(hidden_states)
+        normed = self.post_attn_layernorm(hidden_states)
         up = self.mlp.up(normed)
         activated = up * torch.sigmoid(1.702 * up)
         mlp_output = self.mlp.down(activated)

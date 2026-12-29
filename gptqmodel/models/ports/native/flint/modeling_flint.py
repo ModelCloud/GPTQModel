@@ -117,7 +117,7 @@ class FlintDecoderLayer(mixtral.MixtralDecoderLayer):
         )
         self.mlp = FlintSparseMoeBlock(config) if sparse else FlintMLP(config)
         self.input_layernorm = FlintRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = FlintRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = FlintRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class FlintModelBase(mixtral.MixtralModelBase):

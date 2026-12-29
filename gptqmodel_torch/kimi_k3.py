@@ -150,7 +150,7 @@ class _K3Text(_KDADecoder):
         attention = layer.self_attn(layer.input_layernorm(attention), None, recurrent_mask if layer.linear else mask, cache)
         prefix = attention if x is None else x + attention
         mlp = _attend_residuals(prefix, blocks, layer.mlp_res_norm, layer.mlp_res_proj)
-        return prefix + layer.mlp(layer.post_attention_layernorm(mlp))
+        return prefix + layer.mlp(layer.post_attn_layernorm(mlp))
 
     def finish_layers(self, x, blocks):
         return _attend_residuals(x, blocks, self.model.output_attn_res_norm, self.model.output_attn_res_proj)

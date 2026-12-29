@@ -125,7 +125,7 @@ class VoxtralRealtimeDecoderLayer(MistralDecoderLayer):
             cache=cache, use_cache=use_cache, position_ids=position_ids, **kwargs,
         )
         residual = hidden_states + attended
-        normalized = self.post_attention_layernorm(residual)
+        normalized = self.post_attn_layernorm(residual)
         return residual + self.mlp(normalized * (1 + self.delay_gate(delay_embedding)))
 
 
@@ -290,7 +290,7 @@ def checkpoint_key(key):
     if key.startswith("model.audio_tower."):
         key = key.replace(".audio_tower.norm.", ".audio_tower.final_layernorm.")
         key = key.replace(".self_attn_layer_norm.", ".input_layernorm.")
-        key = key.replace(".final_layer_norm.", ".post_attention_layernorm.")
+        key = key.replace(".final_layer_norm.", ".post_attn_layernorm.")
     if key.startswith("model.multi_modal_projector."):
         key = key.replace(".linear_1.", ".up.").replace(".linear_2.", ".down.")
     key = key.replace(".ada_rms_norm.linear1.", ".delay_gate.gate_up_projection.")

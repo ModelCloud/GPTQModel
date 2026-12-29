@@ -328,12 +328,12 @@ class _Layer(nn.Module):
         self.add_module(self.mlp_name, (self.mlp_class if mlp_class is None else mlp_class)(config, group))
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = self.norm_class(width, epsilon)
-        self.post_attention_layernorm = self.norm_class(width, epsilon)
+        self.post_attn_layernorm = self.norm_class(width, epsilon)
 
     def forward(self, x, rotations, mask, cache, **attention_inputs):
         attention = self._modules[self.attention_name]
         x = x + attention(self.input_layernorm(x), rotations, mask, cache, **attention_inputs)
-        return x + self._modules[self.mlp_name](self.post_attention_layernorm(x))
+        return x + self._modules[self.mlp_name](self.post_attn_layernorm(x))
 
 
 class _AppendCache:

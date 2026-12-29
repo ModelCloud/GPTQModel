@@ -13,10 +13,10 @@ def checkpoint_key(name):
     name = name.replace(".embed_positions.pe_k.", ".relative_position_embedding.")
     name = name.replace(".feature_encoder.conv_layers.", ".feature_encoder.layers.")
     if name.startswith("model.encoder.layers."):
-        name = name.replace(".layer_norm.", ".post_attention_layernorm.")
+        name = name.replace(".layer_norm.", ".post_attn_layernorm.")
     name = name.replace(".layer_norm.", ".layernorm.")
     name = name.replace(".attention.", ".self_attn.").replace(".encoder_attn.", ".cross_attn.")
-    name = name.replace(".self_attn_layer_norm.", ".post_attention_layernorm.")
+    name = name.replace(".self_attn_layer_norm.", ".post_attn_layernorm.")
     name = name.replace(".encoder_attn_layer_norm.", ".cross_attn_layer_norm.")
     name = name.replace(".final_layer_norm.", ".final_layernorm.")
     name = name.replace(".feed_forward.intermediate_dense.", ".mlp.up.").replace(".feed_forward.output_dense.", ".mlp.down.")

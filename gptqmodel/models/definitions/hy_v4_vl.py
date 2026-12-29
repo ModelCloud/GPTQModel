@@ -59,7 +59,7 @@ class HYV4VLQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):
             "attn_hc": ("attn_hc:!:nosrc",),
             "ffn_hc": ("ffn_hc:!:nosrc",),
             "input_layernorm": ("input_layernorm:!:nosrc",),
-            "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:nosrc",),
             "self_attn": (
                 "q_a_layernorm:!:nosrc",
                 "kv_a_layernorm:!:nosrc",

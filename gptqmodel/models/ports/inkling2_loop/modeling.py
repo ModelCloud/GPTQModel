@@ -142,7 +142,7 @@ class Inkling2LoopModelBase(TypedModelBase):
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
         "mlp.router.weight",
-        "post_attention_convolution",
+        "post_attn_convolution",
         "post_mlp_convolution",
         "sconv.conv1d",
         "attention_input",

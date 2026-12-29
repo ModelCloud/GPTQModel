@@ -20,7 +20,7 @@ class SpeechT5QModel(MoonshineQModel):
     calibration_device_modules = ("model.encoder", "model.decoder.token_embedding")
     module_tree = [*MoonshineQModel.module_tree[:-1], {
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "post_attention_layernorm": ("post_attention_layernorm:!",),
+        "post_attn_layernorm": ("post_attn_layernorm:!",),
         "cross_attn": ("q:0", "k:0", "v:0", "out:1"),
         "cross_attn_layer_norm": ("cross_attn_layer_norm:!",),
         "mlp": ("up:0", "down:1"),

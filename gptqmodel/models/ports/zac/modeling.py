@@ -101,7 +101,7 @@ class Block(nn.Module):
     def __init__(self, width, cfg, window):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(width, eps=cfg["norm_eps"])
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=cfg["norm_eps"])
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=cfg["norm_eps"])
         self.self_attn = LocalAttention(width, cfg, window)
         self.mlp = nn.Module()
         inner = width * cfg["mlp_ratio"]
@@ -112,7 +112,7 @@ class Block(nn.Module):
 
     def forward(self, x):
         x = x + self.attn_scale * self.self_attn(self.input_layernorm(x))
-        return x + self.mlp_scale * self.mlp.down(F.gelu(self.mlp.up(self.post_attention_layernorm(x))))
+        return x + self.mlp_scale * self.mlp.down(F.gelu(self.mlp.up(self.post_attn_layernorm(x))))
 
 
 class Stage(nn.Module):

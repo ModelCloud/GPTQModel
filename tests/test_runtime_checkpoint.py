@@ -426,6 +426,36 @@ def test_owned_conversion_engine_matches_framework_renaming_and_chunking():
         assert torch.equal(getattr(packed_model, name), getattr(packed_reference, name))
 
 
+def test_single_device_load_resolves_root_once(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    calls = []
+    resolve = engine._get_device
+
+    def record(devices, name, valid_torch_device=False):
+        calls.append(name)
+        return resolve(devices, name, valid_torch_device)
+
+    monkeypatch.setattr(engine, "_get_device", record)
+    state = {"first": torch.ones(2, 2), "second": torch.zeros(2, 2)}
+    checkpoint.convert_and_load_state_dict_in_model(_engine_model(), state, _engine_load_config([]))
+    assert calls == [""]
+
+
+def test_cpu_materialization_preserves_view_and_skips_redundant_cast(monkeypatch):
+    from gptqmodel_torch.runtime.checkpoint_engine import _materialize_copy
+
+    source = torch.arange(8, dtype=torch.float32)[::2]
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "to", lambda *args, **kwargs: pytest.fail("Already on CPU in requested dtype"))
+        result = _materialize_copy(source, "cpu", source.dtype)
+    assert result is not source
+    assert result.data_ptr() == source.data_ptr()
+    assert result.stride() == source.stride()
+    converted = _materialize_copy(source, "cpu", torch.float64)
+    torch.testing.assert_close(converted, source.double())
+
+
 def test_resident_load_skips_offload_inventory_and_output_lookup(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 

@@ -122,7 +122,7 @@ def test_minicpm_attention_and_mlp_folds_preserve_layer_output(model_type):
 
     flat = {(source, tuple(targets)) for source, targets, _consumers in checked}
     assert ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")) in flat
-    assert ("post_attention_layernorm", ("mlp.gate", "mlp.up")) in flat
+    assert ("post_attn_layernorm", ("mlp.gate", "mlp.up")) in flat
     assert ("mlp.up", ("mlp.down",)) in flat
 
     blocks = [
@@ -600,7 +600,7 @@ def test_bailing_moe_awq_folds_are_neutral_on_production_config(layout):
         )
 
     # `first_k_dense_replace=1`: layer 0 is the dense prefix, layer 1 is MoE.
-    assert ("post_attention_layernorm", ("mlp.gate", "mlp.up"), ()) in emitted[0]
+    assert ("post_attn_layernorm", ("mlp.gate", "mlp.up"), ()) in emitted[0]
     assert ("mlp.up", ("mlp.down",), ()) in emitted[0]
 
     # The MoE block folds the norm into the shared expert and every routed
@@ -610,7 +610,7 @@ def test_bailing_moe_awq_folds_are_neutral_on_production_config(layout):
         for expert in range(4)
         for suffix in ("gate", "up")
     )
-    assert ("post_attention_layernorm", moe_targets, ("mlp.router",)) in emitted[1], (
+    assert ("post_attn_layernorm", moe_targets, ("mlp.router",)) in emitted[1], (
         f"{layout}: MoE norm group did not cover shared and routed experts; "
         f"got {sorted(emitted[1])}"
     )

@@ -130,7 +130,7 @@ class StepRoboticsVisionBlock(GradientCheckpointingLayer):
         self.layer_scale_1 = StepRoboticsLayerScale(
             config.hidden_size, config.ls_init_value
         )
-        self.post_attention_layernorm = nn.LayerNorm(
+        self.post_attn_layernorm = nn.LayerNorm(
             config.hidden_size, eps=1e-5
         )
         self.mlp = StepRoboticsVisionMLP(config)
@@ -149,7 +149,7 @@ class StepRoboticsVisionBlock(GradientCheckpointingLayer):
         )
         hidden_states = hidden_states + self.layer_scale_1(attention)
         return hidden_states + self.layer_scale_2(
-            self.mlp(self.post_attention_layernorm(hidden_states))
+            self.mlp(self.post_attn_layernorm(hidden_states))
         )
 
 

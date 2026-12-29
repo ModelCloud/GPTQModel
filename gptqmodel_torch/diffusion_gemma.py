@@ -44,12 +44,12 @@ class _Layer(Gemma4FeedForwardLayer):
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.self_attn = _Attention(config, dimensions, index, kind, False, False, group)
         self.input_layernorm = GemmaScaledRMSNorm(width, eps)
-        self.post_attention_layernorm = GemmaScaledRMSNorm(width, eps)
+        self.post_attn_layernorm = GemmaScaledRMSNorm(width, eps)
         self.register_buffer("layer_scalar", torch.ones(1))
 
     def forward(self, x, rotation, mask, cache, scalar):
         attended = self.self_attn(self.input_layernorm(x), rotation, mask, cache, None)
-        x = x + self.post_attention_layernorm(attended)
+        x = x + self.post_attn_layernorm(attended)
         return (x + self.feed_forward(x)) * scalar
 
 

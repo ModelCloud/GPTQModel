@@ -228,7 +228,7 @@ class Granite4VisionDecoderLayer(GraniteDecoderLayer):
             **kwargs,
         )
         hidden_states = hidden_states + self.residual_multiplier * delta
-        delta = self.mlp(self.post_attention_layernorm(hidden_states), vision_rows=vision_rows)
+        delta = self.mlp(self.post_attn_layernorm(hidden_states), vision_rows=vision_rows)
         return hidden_states + self.residual_multiplier * delta
 
 
@@ -530,7 +530,7 @@ def checkpoint_key(key):
         "o_proj": "out",
         "out_proj": "out",
         "layer_norm1": "input_layernorm",
-        "layer_norm2": "post_attention_layernorm",
+        "layer_norm2": "post_attn_layernorm",
         "fc1": "up",
         "fc2": "down",
         "shared_mlp": "mlp",

@@ -185,7 +185,7 @@ def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monke
     assert names == wanted
     assert applied == 2 * [
         ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
-        ("post_attention_layernorm", ("mlp.gate", "mlp.up")),
+        ("post_attn_layernorm", ("mlp.gate", "mlp.up")),
         ("mlp.up", ("mlp.down",)),
     ]
     with torch.inference_mode():

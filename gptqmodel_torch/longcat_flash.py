@@ -77,12 +77,12 @@ class _LongcatLayer(nn.Module):
         self.mlps = nn.ModuleList(_MLP(config, group) for _ in range(2))
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = nn.ModuleList(_RMSNorm(width, eps) for _ in range(2))
-        self.post_attention_layernorm = nn.ModuleList(_RMSNorm(width, eps) for _ in range(2))
+        self.post_attn_layernorm = nn.ModuleList(_RMSNorm(width, eps) for _ in range(2))
 
     def forward(self, x, rotations, mask, cache):
         for i, attention in enumerate(self.self_attn):
             x = x + attention(self.input_layernorm[i](x), rotations, mask, cache)
-            normalized = self.post_attention_layernorm[i](x)
+            normalized = self.post_attn_layernorm[i](x)
             if i == 0:
                 shortcut = self.mlp(normalized)
             x = x + self.mlps[i](normalized)

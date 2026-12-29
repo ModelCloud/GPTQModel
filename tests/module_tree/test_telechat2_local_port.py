@@ -117,7 +117,7 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(kvheads, postnorm):
     # residuals the norms feed the residual too, so they are not sources either.
     norm_groups = [
         ("input_layernorm", ["self_attn.q", "self_attn.fused_kv"], []),
-        ("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+        ("post_attn_layernorm", ["mlp.gate", "mlp.up"], []),
     ]
     expected = ([] if postnorm else norm_groups) + [("mlp.up", ["mlp.down"], [])]
     for layer in model.transformer.h:

@@ -148,7 +148,7 @@ class Kimi_K25VisionEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size)
         self.self_attn = Kimi_K25VisionAttention(config)
         self.mlp = Kimi_K25VisionMLP(config)
 
@@ -156,7 +156,7 @@ class Kimi_K25VisionEncoderLayer(GradientCheckpointingLayer):
         state = hidden_states + self.self_attn(
             self.input_layernorm(hidden_states), cu_seqlens, position_embeddings, **kwargs
         )
-        return state + self.mlp(self.post_attention_layernorm(state))
+        return state + self.mlp(self.post_attn_layernorm(state))
 
 
 class Kimi_K25ModelBase(NativeModelBase):

@@ -73,7 +73,7 @@ def oracle(model, ids, shards=2, trace=None):
         projected = row_linear(values, att.out.weight)
         if trace is not None:
             trace[f"model.layers.{index}.self_attn.out"] = projected
-        x = x + norm(projected, layer.post_attention_layernorm)
+        x = x + norm(projected, layer.post_attn_layernorm)
         h = norm(x, layer.pre_feedforward_layernorm)
         gate, up = F.linear(h, layer.mlp.gate.weight), F.linear(h, layer.mlp.up.weight)
         if model.config.ffn_clamp_threshold:

@@ -167,7 +167,7 @@ def reference_forward(model, ids, mask, positions, *, window=None):
         probabilities = scores.float().softmax(-1).to(hidden.dtype)
         attention = (probabilities @ v).transpose(1, 2).reshape(batch, seq, width)
         hidden = hidden + linear(attention, "self_attn.out")
-        x = norm(hidden, "post_attention_layernorm").reshape(-1, width)
+        x = norm(hidden, "post_attn_layernorm").reshape(-1, width)
         router = linear(x, "mlp.router")
         weights, experts = reference_routing(router, config.router_jitter_noise)
         result = torch.zeros_like(x)
@@ -376,7 +376,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False)
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH,
                              dtype=torch.float16, remote=RemoteCodeConfig(model=False, tokenizer=False))
-    norm = wrapper.model.model.layers[0].post_attention_layernorm
+    norm = wrapper.model.model.layers[0].post_attn_layernorm
     norm_weight, norm_bias = norm.weight.detach().float().clone(), norm.bias.detach().float().clone()
     attn_norm_weight = wrapper.model.model.layers[0].input_layernorm.weight.detach().clone()
     router = wrapper.model.model.layers[0].mlp.router.weight.detach().float().clone()
@@ -400,9 +400,9 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
     # reads the post-attention norm output, so its input columns carry the
     # inverse scale and the routing logits are unchanged.
     assert not torch.equal(layer.input_layernorm.weight, attn_norm_weight)
-    scale = norm_weight / layer.post_attention_layernorm.weight.detach().float()
+    scale = norm_weight / layer.post_attn_layernorm.weight.detach().float()
     assert not torch.allclose(scale, torch.ones_like(scale))
-    torch.testing.assert_close(layer.post_attention_layernorm.bias.float() * scale, norm_bias, atol=2e-3, rtol=2e-3)
+    torch.testing.assert_close(layer.post_attn_layernorm.bias.float() * scale, norm_bias, atol=2e-3, rtol=2e-3)
     torch.testing.assert_close(layer.mlp.router.weight.float(), router * scale, atol=2e-3, rtol=2e-3)
     with torch.inference_mode():
         logits = wrapper.model(**calibration[0], use_cache=False).logits

@@ -40,7 +40,7 @@ class HunYuanMoEV1QModel(BaseQModel):
                 "query_layernorm:!",
                 "key_layernorm:!",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe:?": {
                 # Router weights are tiny and are not useful weight-only targets.
                 "router": ("wg:!",),

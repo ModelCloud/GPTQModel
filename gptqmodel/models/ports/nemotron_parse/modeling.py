@@ -72,12 +72,12 @@ class VisionLayer(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = VisionAttention(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = RadioMLP(config)
 
     def forward(self, x):
         x = x + self.self_attn(self.input_layernorm(x))
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class DocumentEncoder(nn.Module):
@@ -133,7 +133,7 @@ class DecoderLayer(nn.Module):
         d = config.d_model
         self.input_layernorm = nn.LayerNorm(d)
         self.cross_attn_layer_norm = nn.LayerNorm(d)
-        self.post_attention_layernorm = nn.LayerNorm(d)
+        self.post_attn_layernorm = nn.LayerNorm(d)
         self.self_attn = BartAttention(d, config.decoder_attention_heads, is_decoder=True, is_causal=True,
                                        config=config, layer_idx=index)
         self.cross_attn = BartAttention(d, config.decoder_attention_heads, is_decoder=True,
@@ -144,7 +144,7 @@ class DecoderLayer(nn.Module):
         x = hidden_states
         x = x + self.self_attn(self.input_layernorm(x), attention_mask=attention_mask, cache=cache)[0]
         x = x + self.cross_attn(self.cross_attn_layer_norm(x), key_value_states=encoder_hidden_states, cache=cache)[0]
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class DocumentDecoder(nn.Module):

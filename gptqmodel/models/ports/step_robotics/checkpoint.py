@@ -20,7 +20,7 @@ _TEXT_LOAD = (
 
 _VISION_BLOCK_LOAD = (
     (".ln_1.", ".input_layernorm."),
-    (".ln_2.", ".post_attention_layernorm."),
+    (".ln_2.", ".post_attn_layernorm."),
     (".ls_1.", ".layer_scale_1."),
     (".ls_2.", ".layer_scale_2."),
     (".attn.in_proj_weight", ".self_attn.fused_qkv.weight"),
@@ -99,7 +99,7 @@ def checkpoint_mapping() -> list[CheckpointRename]:
     add(r"\.attn\.in_proj_bias$", ".self_attn.fused_qkv.bias")
     add(r"\.attn\.out_proj\.", ".self_attn.out.")
     add(r"\.ln_1\.", ".input_layernorm.")
-    add(r"\.ln_2\.", ".post_attention_layernorm.")
+    add(r"\.ln_2\.", ".post_attn_layernorm.")
     add(r"\.ls_1\.", ".layer_scale_1.")
     add(r"\.ls_2\.", ".layer_scale_2.")
     add(r"\.mlp\.c_fc\.", ".mlp.up.")

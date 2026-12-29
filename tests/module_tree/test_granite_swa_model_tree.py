@@ -122,7 +122,7 @@ def test_every_checkpoint_weight_owner_is_declared(case):
 
 
 def test_nonquantized_owners_carry_explicit_tags(case):
-    for name in ("input_layernorm", "self_attn", "post_attention_layernorm"):
+    for name in ("input_layernorm", "self_attn", "post_attn_layernorm"):
         spec = case.plan.find(name)
         assert spec is not None and not spec.quantize, (case.model_type, name)
 

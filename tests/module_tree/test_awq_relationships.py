@@ -161,7 +161,7 @@ def test_real_model_weight_owners_are_declared(case):
     ("longcat_flash", ["self_attn.0.o_proj", "mlps.0.down_proj"]),
     ("glm_moe_dsa", ["input_layernorm", "self_attn.indexer.wk", "self_attn.kv_b_proj"]),
     ("qwen", ["mlp.up"]),
-    ("inkling_mm_model", ["post_attention_layernorm"]),
+    ("inkling_mm_model", ["post_attn_layernorm"]),
 ])
 def test_nonlinear_and_residual_boundaries_are_not_fold_sources(family, paths):
     plan = ModulePlan.from_tree(MODEL_MAP[family].module_tree)
@@ -189,7 +189,7 @@ def test_every_inferred_fold_preserves_full_text_outputs(case):
         if case.family == "axk2":
             sources = {get_op_name(layer, node["prev_op"]) for node in _foldable_groups(layer, nodes)}
             assert not sources & {
-                "input_layernorm.norm", "post_attention_layernorm.norm", "self_attn.indexer.weights_proj",
+                "input_layernorm.norm", "post_attn_layernorm.norm", "self_attn.indexer.weights_proj",
             }
         checked += _assert_fold_preservation(layer, nodes, reference, lambda: _text_output(case.model, ids))
     assert checked
@@ -307,7 +307,7 @@ def test_cross_branch_groups_reject_incomplete_replay(case):
     layer = case.layers[0]
     _, features = _capture(case.model, layer, torch.ones((1, 8), dtype=torch.long))
     nodes = case.wrapper.awq_get_modules_for_scaling(layer, features, {})
-    node = next(node for node in nodes if node["prev_op"] is layer.post_attention_layernorm)
+    node = next(node for node in nodes if node["prev_op"] is layer.post_attn_layernorm)
     assert layer.shared_experts.input_linear in node["layers"]
     verdict, _ = check_replay(
         layer, node["prev_op"], node["layers"], node["inp"], node["module2inspect"], node.get("_scale_consumers"),

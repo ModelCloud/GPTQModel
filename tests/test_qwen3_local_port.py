@@ -340,7 +340,7 @@ def test_public_awq_scaling_pack_infer_two_exact_reloads(tmp_path, family, offlo
     scaled_norms = {
         f"model.layers.{index}.{name}.weight"
         for index in (0, 1)
-        for name in ("input_layernorm", "post_attention_layernorm")
+        for name in ("input_layernorm", "post_attn_layernorm")
     }
     for key, value in dense.items():
         actual = loaded.model.state_dict()[key]
@@ -428,7 +428,7 @@ def independent_decoder(model, ids, positions):
         scores = scores.masked_fill(~permitted, -torch.inf).softmax(-1)
         context = (scores @ values).transpose(1, 2).reshape(*ids.shape, heads * head_dim)
         x = x + linear(context, resolve_projection(attention, "out"))
-        y = norm(x, layer.post_attention_layernorm)
+        y = norm(x, layer.post_attn_layernorm)
         mlp = layer.mlp
         gate = linear(y, resolve_projection(mlp, "gate"))
         x = x + linear(gate.sigmoid() * gate * linear(y, resolve_projection(mlp, "up")), resolve_projection(mlp, "down"))

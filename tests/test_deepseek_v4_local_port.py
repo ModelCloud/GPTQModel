@@ -137,7 +137,7 @@ def source_checkpoint(model):
         for old, new in (
             (".attn_hc.fn", ".hc_attn_fn"), (".attn_hc.base", ".hc_attn_base"), (".attn_hc.scale", ".hc_attn_scale"),
             (".ffn_hc.fn", ".hc_ffn_fn"), (".ffn_hc.base", ".hc_ffn_base"), (".ffn_hc.scale", ".hc_ffn_scale"),
-            (".input_layernorm.", ".attn_norm."), (".post_attention_layernorm.", ".ffn_norm."),
+            (".input_layernorm.", ".attn_norm."), (".post_attn_layernorm.", ".ffn_norm."),
             (".self_attn.compressor.indexer.scorer.weights_proj.", ".attn.indexer.weights_proj."),
             (".self_attn.compressor.indexer.q_b_proj.", ".attn.indexer.wq_b."),
             (".self_attn.compressor.indexer.", ".attn.indexer.compressor."),

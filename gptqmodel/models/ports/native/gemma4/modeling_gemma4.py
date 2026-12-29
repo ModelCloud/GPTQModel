@@ -182,7 +182,7 @@ class Gemma4TextDecoderLayer(Gemma4UnifiedTextDecoderLayer):
         attended, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache, **kwargs
         )
-        residual = hidden_states + self.post_attention_layernorm(attended)
+        residual = hidden_states + self.post_attn_layernorm(attended)
         dense = self.mlp(self.pre_feedforward_layernorm(residual))
         if self.enable_moe_block:
             flat = residual.flatten(0, 1)

@@ -74,12 +74,12 @@ class GlmAsrEncoderLayer(GradientCheckpointingLayer):
         self.self_attn = GlmAsrAttention(config)
         self.mlp = GlmAsrMLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size)
 
     def forward(self, hidden_states, position_embeddings, **kwargs):
         delta, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings, **kwargs)
         state = hidden_states + delta
-        return state + self.mlp(self.post_attention_layernorm(state))
+        return state + self.mlp(self.post_attn_layernorm(state))
 
 
 class GlmAsrModelBase(NativeModelBase):

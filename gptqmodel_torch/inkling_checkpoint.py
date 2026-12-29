@@ -61,7 +61,7 @@ def _canonical_name(name, backbone):
         (".attn_sconv.weight", ".attn_sconv.conv1d.weight"),
         (".mlp_sconv.weight", ".mlp_sconv.conv1d.weight"),
         (".attn_norm.weight", ".input_layernorm.weight"),
-        (".mlp_norm.weight", ".post_attention_layernorm.weight"),
+        (".mlp_norm.weight", ".post_attn_layernorm.weight"),
         (".mlp.shared_experts.shared_w2_weight", ".mlp.shared_experts.down_proj"),
     ):
         if name.endswith(old):

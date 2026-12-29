@@ -89,7 +89,7 @@ class GotOcr2VisionLayer(GradientCheckpointingLayer):
         self.window_size = window_size
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = GotOcr2VisionAttention(config, window_size)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = GotOcr2MLPBlock(config)
 
     def forward(self, hidden_states, output_attentions=False):
@@ -100,7 +100,7 @@ class GotOcr2VisionLayer(GradientCheckpointingLayer):
         if self.window_size:
             x = restore_vision_windows(x, self.window_size, padded, hidden_states.shape[1:3])
         x = hidden_states + x
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class GotOcr2LayerNorm(nn.LayerNorm):
@@ -121,11 +121,11 @@ class GotOcr2VisionNeck(nn.Module):
         self.conv1 = nn.Conv2d(config.hidden_size, d, 1, bias=False)
         self.input_layernorm = GotOcr2LayerNorm(d, data_format="channels_first")
         self.conv2 = nn.Conv2d(d, d, 3, padding=1, bias=False)
-        self.post_attention_layernorm = GotOcr2LayerNorm(d, data_format="channels_first")
+        self.post_attn_layernorm = GotOcr2LayerNorm(d, data_format="channels_first")
 
     def forward(self, x):
         x = self.input_layernorm(self.conv1(x.permute(0, 3, 1, 2)))
-        return self.post_attention_layernorm(self.conv2(x))
+        return self.post_attn_layernorm(self.conv2(x))
 
 
 class GotOcr2ModelBase(DeepseekVLModelBase):

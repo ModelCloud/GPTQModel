@@ -135,7 +135,7 @@ def vision_oracle(model, pixels):
         v = _linear(hidden, layer.self_attn.v).reshape(shape).transpose(1, 2)
         weights = (q @ k.transpose(-1, -2) / (8**0.5)).softmax(-1)
         x = x + _linear((weights @ v).transpose(1, 2).reshape_as(hidden), layer.self_attn.out)
-        hidden = _norm(x, layer.post_attention_layernorm)
+        hidden = _norm(x, layer.post_attn_layernorm)
         x = x + _linear(F.gelu(_linear(hidden, layer.mlp.up)), layer.mlp.down)
     if cfg.drop_cls_token:
         x = x[:, 1:]
@@ -615,7 +615,7 @@ def test_awq_scale_folds_are_neutral_on_every_decoder_variant(layout, kv_heads):
     for layer in model.llm.model.layers:
         checked = assert_awq_folds_neutral(OvisQModel, model, layer, forward, tree=tree)
         groups = {(source, tuple(targets)) for source, targets, _consumers in checked}
-        mlp_norm = "pre_feedforward_layernorm" if "gemma2" in layout else "post_attention_layernorm"
+        mlp_norm = "pre_feedforward_layernorm" if "gemma2" in layout else "post_attn_layernorm"
         expected = {
             ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")),
             (mlp_norm, ("mlp.gate", "mlp.up")),

@@ -534,6 +534,7 @@ from .quantization import (
     ReCastConfig,
     RecipeMix,
     ResCompConfig,
+    RPTQConfig,
     RTNConfig,
     SignRoundConfig,
     SinkTokenPolicy,

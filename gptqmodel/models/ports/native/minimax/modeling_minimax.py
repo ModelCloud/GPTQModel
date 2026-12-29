@@ -156,7 +156,7 @@ class MiniMaxDecoderLayer(GradientCheckpointingLayer):
         linear = self.block_type == "linear_attention"
         self.self_attn = (MiniMaxLightningAttention if linear else MiniMaxAttention)(config, layer_idx)
         self.input_layernorm = MiniMaxRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = MiniMaxRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = MiniMaxRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = MixtralSparseMoeBlock(config)
         self.attn_alpha_factor = config.linear_attn_alpha_factor if linear else config.full_attn_alpha_factor
         self.attn_beta_factor = config.linear_attn_beta_factor if linear else config.full_attn_beta_factor
@@ -171,7 +171,7 @@ class MiniMaxDecoderLayer(GradientCheckpointingLayer):
             normed, position_embeddings=position_embeddings, attention_mask=attention_mask, cache=cache, **kwargs
         )
         state = normed * self.attn_alpha_factor + delta * self.attn_beta_factor
-        state = self.post_attention_layernorm(state)
+        state = self.post_attn_layernorm(state)
         return state * self.mlp_alpha_factor + self.mlp(state) * self.mlp_beta_factor
 
 

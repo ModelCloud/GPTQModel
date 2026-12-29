@@ -123,7 +123,7 @@ def source_oracle(model, ids, mask=None, positions=None, return_attentions=False
         residual = hidden
         if not c.new_decoder_architecture and not c.parallel_attn:
             residual = residual + attention
-            mlp_input = norm(residual, prefix + "post_attention_layernorm")
+            mlp_input = norm(residual, prefix + "post_attn_layernorm")
         mlp = linear(F.gelu(linear(mlp_input, prefix + "mlp.up")), prefix + "mlp.down")
         hidden = residual + mlp
         if c.new_decoder_architecture or c.parallel_attn:
@@ -444,7 +444,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
     packed = {name for name, module in modules.items() if isinstance(module, BaseQuantLinear)}
     assert packed == expected
     state = {name: value.clone() for name, value in wrapped.model.state_dict().items()}
-    norms = {"input_layernorm", "post_attention_layernorm", "ln_attn", "ln_mlp"}
+    norms = {"input_layernorm", "post_attn_layernorm", "ln_attn", "ln_mlp"}
     folded = {key for key in dense if key.startswith("transformer.h.") and key.split(".")[3] in norms}
     # Every layout folds its searched input scales into the decoder norms.
     assert any(not torch.equal(state[key], dense[key]) for key in folded)

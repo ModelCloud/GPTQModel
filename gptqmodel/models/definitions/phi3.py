@@ -37,7 +37,7 @@ class Phi3QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("fused_qkv:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0:in=x", "up:0:in=x", "down:1"),
         }
     ]
@@ -67,7 +67,7 @@ class PhiMoEGPTQForCausalLM(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp|block_sparse_moe:moe:?": {
                 "router": ("router:!",),  # PhimoeTopKRouter.forward() returns two values, skipping its quantization.
                 "experts": {

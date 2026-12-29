@@ -395,7 +395,7 @@ def test_inkling2_loop_tree_declares_attention_and_routed_experts():
         "self_attn.relative_position_bias",
         "self_attn.relative_position_bias.linear",
         "self_attn.relative_position_bias.norm",
-        "post_attention_convolution.conv1d",
+        "post_attn_convolution.conv1d",
         "post_mlp_convolution.conv1d",
         "q_message_gate.down",
         "k_message_gate.forget_gate_proj",
@@ -563,7 +563,7 @@ def test_inkling2_loop_rejects_undeclared_and_similar_paths():
         "mlp.experts.0.gate.undeclared",
         "mlp.gate.undeclared",
         "mlp.experts.undeclared",
-        "post_attention_convolution.undeclared",
+        "post_attn_convolution.undeclared",
         "q_message_gate.undeclared",
     ):
         assert plan.find(path) is None, path
@@ -1178,7 +1178,7 @@ EXPERT_UP_DOWN_FOLDS = [
 def test_inkling2_loop_awq_folds_only_per_expert_up_down(inkling2_awq_case, layer_index):
     """Tree order is not data flow: only the routed activation fold survives.
 
-    The generic planner folds ``post_attention_layernorm`` into q/k/v (which
+    The generic planner folds ``post_attn_layernorm`` into q/k/v (which
     read the *input* norm) and ``o_proj.linear`` into the attention-input
     ``o_proj.gate``. Both change the layer output. The per-expert
     ``up_proj -> down_proj`` fold multiplies ``up_proj``'s output straight
@@ -1201,8 +1201,8 @@ def test_inkling2_loop_awq_folds_only_per_expert_up_down(inkling2_awq_case, laye
     "source,expected",
     [
         (
-            "post_attention_layernorm",
-            r"post_attention_layernorm -> \[.*\] changed the layer output by",
+            "post_attn_layernorm",
+            r"post_attn_layernorm -> \[.*\] changed the layer output by",
         ),
         (
             "out",
@@ -1223,8 +1223,8 @@ def test_inkling2_loop_awq_dropped_attention_folds_are_not_neutral(
         nodes = BaseQModel._awq_generic_get_modules_for_scaling(
             wrapper, module, input_feat, module_kwargs
         )
-        if source == "post_attention_layernorm":
-            return [node for node in nodes if node["prev_op"] is module.post_attention_layernorm]
+        if source == "post_attn_layernorm":
+            return [node for node in nodes if node["prev_op"] is module.post_attn_layernorm]
         return [node for node in nodes if node["prev_op"] is module.self_attn.out.linear]
 
     with pytest.raises(AssertionError, match=expected):

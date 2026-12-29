@@ -724,7 +724,7 @@ class CloverDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = CloverRMSNorm(
             config.hidden_size, config.rms_norm_eps, offset=True
         )
-        self.post_attention_layernorm = CloverRMSNorm(
+        self.post_attn_layernorm = CloverRMSNorm(
             config.hidden_size, config.rms_norm_eps, offset=True
         )
 
@@ -763,7 +763,7 @@ class CloverDecoderLayer(GradientCheckpointingLayer):
             )
         hidden_states = residual + attention_output
         residual = hidden_states
-        normalized = self.post_attention_layernorm(hidden_states)
+        normalized = self.post_attn_layernorm(hidden_states)
         hidden_states = residual + self.mlp(
             normalized, attention_mask, preview=preview
         )

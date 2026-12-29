@@ -166,7 +166,7 @@ class Idefics2PerceiverLayer(GradientCheckpointingLayer):
         self.input_latents_norm = LlamaRMSNorm(d, config.rms_norm_eps)
         self.input_context_norm = LlamaRMSNorm(d, config.rms_norm_eps)
         self.self_attn = Idefics2PerceiverAttention(config, layer_idx)
-        self.post_attention_layernorm = LlamaRMSNorm(d, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(d, config.rms_norm_eps)
         self.mlp = Idefics2MLP(d, 4 * d, d, config.hidden_act)
 
     def forward(self, latents, context, attention_mask=None, **kwargs):
@@ -174,7 +174,7 @@ class Idefics2PerceiverLayer(GradientCheckpointingLayer):
             self.input_latents_norm(latents), self.input_context_norm(context), attention_mask, **kwargs
         )
         latents = latents + update
-        return latents + self.mlp(self.post_attention_layernorm(latents))
+        return latents + self.mlp(self.post_attn_layernorm(latents))
 
 
 class Idefics2PerceiverResampler(Idefics2ModelBase):

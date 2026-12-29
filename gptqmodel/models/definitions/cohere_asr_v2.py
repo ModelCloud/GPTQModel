@@ -28,7 +28,7 @@ class CohereAsrV2QModel(BaseQModel):
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
         "cross_attn_layer_norm": ("cross_attn_layer_norm:!",),
         "cross_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "post_attention_layernorm": ("post_attention_layernorm:!",),
+        "post_attn_layernorm": ("post_attn_layernorm:!",),
         "mlp": ("up:0", "gate:0", "down:1"),
     }]
 

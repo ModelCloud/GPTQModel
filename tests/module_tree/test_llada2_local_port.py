@@ -23,7 +23,7 @@ def test_exact_central_plan_proposal_and_no_fusion_admission():
         ["input_layernorm:!"],
         ["self_attn.fused_qkv", "self_attn.query_layernorm:!", "self_attn.key_layernorm:!"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!", "mlp.router.expert_bias:!"],
         ["mlp.gate", "mlp.up"],
@@ -102,14 +102,14 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_outputs(version, overrides
              for source, targets, consumers in assert_awq_folds_neutral(LLaDA2MoeQModel, model, dense_layer, forward)}
     assert dense == {
         "input_layernorm": (["self_attn.fused_qkv"], []),
-        "post_attention_layernorm": (["mlp.gate", "mlp.up"], []),
+        "post_attn_layernorm": (["mlp.gate", "mlp.up"], []),
         "mlp.up": (["mlp.down"], []),
     }
 
     checked = assert_awq_folds_neutral(LLaDA2MoeQModel, model, moe_layer, forward)
     moe = {source: (targets, consumers) for source, targets, consumers in checked}
     assert moe["input_layernorm"] == (["self_attn.fused_qkv"], [])
-    targets, consumers = moe["post_attention_layernorm"]
+    targets, consumers = moe["post_attn_layernorm"]
     # Shared and every routed gate/up read one norm; the biased sigmoid router
     # reads it too and is compensated, so expert selection is unchanged.
     assert targets == ["mlp.shared_experts.gate", "mlp.shared_experts.up"] + [

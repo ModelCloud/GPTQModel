@@ -266,6 +266,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.LLVQ,
     ProcessorStep.FITQ,
     ProcessorStep.CDQUANT,
+    ProcessorStep.RPTQ,
     ProcessorStep.KRONQ,
     ProcessorStep.OWQ,
     ProcessorStep.SQUEEZELLM,
@@ -1324,6 +1325,7 @@ _METHOD_PACK_BACKEND = {
     METHOD.LLVQ: BACKEND.LLVQ_TORCH,
     METHOD.FITQ: BACKEND.FITQ_TORCH,
     METHOD.CDQUANT: BACKEND.CDQUANT_TORCH,
+    METHOD.RPTQ: BACKEND.RPTQ_TORCH,
     METHOD.KRONQ: BACKEND.KRONQ_TORCH,
     METHOD.OWQ: BACKEND.OWQ_TORCH,
     METHOD.SQUEEZELLM: BACKEND.SQUEEZELLM_TORCH,
@@ -2682,7 +2684,7 @@ class BaseQModel(nn.Module):
 
         The flag marks eligibility; `NormConfig.types` decides which families are trained.
 
-        Example (Qwen3): ["input_layernorm", "self_attn.q_norm", "self_attn.k_norm", "post_attention_layernorm"]
+        Example (Qwen3): ["input_layernorm", "self_attn.q_norm", "self_attn.k_norm", "post_attn_layernorm"]
         """
         return list(ModulePlan.from_tree(_module_tree_for_class(cls)).flagged(NORM_FLAG))
 
@@ -10368,6 +10370,7 @@ class BaseQModel(nn.Module):
             METHOD.LLVQ,
             METHOD.FITQ,
             METHOD.CDQUANT,
+            METHOD.RPTQ,
             METHOD.KRONQ,
             METHOD.OWQ,
             METHOD.SQUEEZELLM,
@@ -10382,7 +10385,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/AQLM/LLVQ/FITQ/CDQUANT/KRONQ/OWQ/SQUEEZELLM/RECAST/GPTVQ/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/AQLM/LLVQ/FITQ/CDQUANT/RPTQ/KRONQ/OWQ/SQUEEZELLM/RECAST/GPTVQ/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

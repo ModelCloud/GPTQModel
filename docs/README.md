@@ -123,6 +123,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Tetra 2-bit block quantization](tetra.md)
 - [FITQ trellis quantization](fitq.md)
 - [CDQuant affine group-grid quantization](cdquant.md)
+- [RPTQ channel-cluster affine quantization](rptq.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
 - [OWQ outlier-aware weak-column quantization](owq.md)
 - [SqueezeLLM non-uniform codebook quantization](squeezellm.md)

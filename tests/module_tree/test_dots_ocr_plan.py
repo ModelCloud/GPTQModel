@@ -18,7 +18,7 @@ EXPECTED_BLOCKS = [
     ["input_layernorm:!"],
     ["self_attn.q", "self_attn.k", "self_attn.v"],
     ["self_attn.out"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
 ]
@@ -81,16 +81,16 @@ def test_actual_decoder_ownership_quantization_scope_and_node_paths():
 
     first = model.model.layers[0]
     assert first.self_attn.q.node_name == "q"
-    assert first.self_attn.q.node_path == ".text.layer.0.attention.q"
-    assert first.self_attn.out.node_path == ".text.layer.0.attention.out"
+    assert first.self_attn.q.node_path == ".text.layer.0.self_attn.q"
+    assert first.self_attn.out.node_path == ".text.layer.0.self_attn.out"
     assert first.mlp.gate.node_path == ".text.layer.0.mlp.gate"
     assert first.input_layernorm.node_name == "input_layernorm"
     assert first.input_layernorm.node_path == ".text.layer.0.input_layernorm"
 
     vision_block = model.vision_tower.layers[0]
     assert vision_block.self_attn.fused_qkv.node_name == "fused_qkv"
-    assert vision_block.self_attn.fused_qkv.node_path == ".vision.layer.0.attention.fused_qkv"
-    assert vision_block.self_attn.out.node_path == ".vision.layer.0.attention.out"
+    assert vision_block.self_attn.fused_qkv.node_path == ".vision.layer.0.self_attn.fused_qkv"
+    assert vision_block.self_attn.out.node_path == ".vision.layer.0.self_attn.out"
     assert vision_block.mlp.gate.node_path == ".vision.layer.0.mlp.gate"
     assert vision_block.input_layernorm.node_path == (
         ".vision.layer.0.input_layernorm"

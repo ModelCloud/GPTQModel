@@ -545,7 +545,7 @@ class JetNemotronDecoderLayer(GradientCheckpointingLayer):
             self.self_attn = JetNemotronAttention(config, layer_idx)
         self.mlp = JetNemotronMLP(config, layer_idx)
         self.input_layernorm = JetNemotronRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = JetNemotronRMSNorm(
+        self.post_attn_layernorm = JetNemotronRMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
 
@@ -555,7 +555,7 @@ class JetNemotronDecoderLayer(GradientCheckpointingLayer):
         if isinstance(mixed, tuple):
             mixed = mixed[0]
         hidden_states = residual + mixed
-        mlp_out = self.mlp(self.post_attention_layernorm(hidden_states))
+        mlp_out = self.mlp(self.post_attn_layernorm(hidden_states))
         return hidden_states + mlp_out
 
 

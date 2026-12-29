@@ -122,7 +122,7 @@ def _boundary_policy(name: str, config) -> tuple[str, str | None]:
     parts = name.split(".")
     if parts[0:2] != ["model", "layers"] or len(parts) < 3:
         raise ValueError(f"Not a decoder boundary: {name}")
-    is_mlp = len(parts) > 3 and parts[3] in {"mlp", "post_attention_layernorm"}
+    is_mlp = len(parts) > 3 and parts[3] in {"mlp", "post_attn_layernorm"}
     if is_mlp:
         if int(parts[2]) in (config.activation_mlp_fp8_layers or ()):
             return "w4afp8", None
@@ -191,7 +191,7 @@ def _audit_handoffs(samples: dict, selected_layers: list[str]) -> int:
     for layer in selected_layers:
         for norm, consumers in (
             ("input_layernorm", ("self_attn", "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")),
-            ("post_attention_layernorm", ("mlp", "mlp.gate_proj", "mlp.up_proj")),
+            ("post_attn_layernorm", ("mlp", "mlp.gate_proj", "mlp.up_proj")),
         ):
             for consumer in consumers:
                 edge(f"{layer}.{norm}", f"{layer}.{consumer}")

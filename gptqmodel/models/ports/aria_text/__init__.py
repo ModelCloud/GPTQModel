@@ -83,7 +83,7 @@ class AriaTextDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = LlamaAttention(config, idx)
         self.mlp = AriaTextMoE(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class AriaTextModel(LlamaModelBase):

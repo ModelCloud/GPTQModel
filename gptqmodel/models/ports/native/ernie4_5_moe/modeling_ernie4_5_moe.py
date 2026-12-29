@@ -104,7 +104,7 @@ class Ernie4_5_MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer
                        and (layer_idx - config.moe_layer_start_index) % config.moe_layer_interval == 0)
         self.mlp = Ernie4_5_MoeSparseMoeBlock(config) if use_experts else Ernie4_5_MoeMLP(config)
         self.input_layernorm = Ernie4_5_MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Ernie4_5_MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Ernie4_5_MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
 class Ernie4_5_MoeModelBase(NativeModelBase):

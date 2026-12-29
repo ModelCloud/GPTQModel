@@ -48,7 +48,7 @@ class _SparkLayer(_Layer):
     def forward(self, x, rotations, mask, cache):
         normalized = self.input_layernorm(x).to(self.input_layernorm.weight.dtype)
         x = x + self.self_attn(normalized, rotations, mask, cache)
-        normalized = self.post_attention_layernorm(x).to(self.post_attention_layernorm.weight.dtype)
+        normalized = self.post_attn_layernorm(x).to(self.post_attn_layernorm.weight.dtype)
         return x + self.mlp(normalized)
 
 

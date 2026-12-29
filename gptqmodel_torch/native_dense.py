@@ -80,7 +80,7 @@ class _StableLmLayer(_Layer):
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
         self.parallel_residual = config.get("use_parallel_residual", False)
         if not self.parallel_residual:
-            self.post_attention_layernorm = nn.LayerNorm(width, eps=eps)
+            self.post_attn_layernorm = nn.LayerNorm(width, eps=eps)
 
     def forward(self, x, rotations, mask, cache):
         if not self.parallel_residual:

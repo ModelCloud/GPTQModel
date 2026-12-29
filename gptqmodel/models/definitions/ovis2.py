@@ -35,7 +35,7 @@ class Ovis2QModel(BaseQModel):
         (".ffn.up_proj.", ".mlp.up."),
         (".ffn.down_proj.", ".mlp.down."),
         (".rms_norm1.", ".input_layernorm."),
-        (".rms_norm2.", ".post_attention_layernorm."),
+        (".rms_norm2.", ".post_attn_layernorm."),
     )
 
     loader = LocalModelLoader(
@@ -55,7 +55,7 @@ class Ovis2QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0", "up:0", "down:1"),
         }
     ]

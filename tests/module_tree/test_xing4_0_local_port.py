@@ -110,10 +110,10 @@ def _expected_xing_groups(layer, qlora, kv_latent):
         groups.append(("self_attn.kv_a_layernorm", ["self_attn.kv_b_proj"]))
     if hasattr(layer.mlp, "router"):
         owners = [f"mlp.experts.{expert}" for expert in range(len(layer.mlp.experts))] + ["mlp.shared_experts"]
-        groups.append(("post_attention_layernorm", [f"{owner}.{name}" for owner in owners for name in ("gate", "up")]))
+        groups.append(("post_attn_layernorm", [f"{owner}.{name}" for owner in owners for name in ("gate", "up")]))
         groups += [(f"{owner}.up", [f"{owner}.down"]) for owner in owners]
     else:
-        groups += [("post_attention_layernorm", ["mlp.gate", "mlp.up"]), ("mlp.up", ["mlp.down"])]
+        groups += [("post_attn_layernorm", ["mlp.gate", "mlp.up"]), ("mlp.up", ["mlp.down"])]
     return groups
 
 
@@ -131,7 +131,7 @@ def test_awq_scale_folds_preserve_dense_and_moe_hyperconnection_layers(qlora, kv
         assert [(source, targets) for source, targets, _ in checked] == _expected_xing_groups(layer, qlora, kv_latent)
         consumers = {source: consumers for source, _, consumers in checked}
         # The noaux_tc router reads the same normalized MoE input as the experts.
-        assert consumers["post_attention_layernorm"] == (["mlp.router"] if hasattr(layer.mlp, "router") else [])
+        assert consumers["post_attn_layernorm"] == (["mlp.router"] if hasattr(layer.mlp, "router") else [])
 
 
 def test_awq_drops_latent_norm_fold_into_the_other_mla_branch():

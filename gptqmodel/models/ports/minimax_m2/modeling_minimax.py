@@ -179,7 +179,7 @@ class MiniMaxText01DecoderLayer(MiniMaxDecoderLayer):
         )
         hidden_states = residual * self.attn_alpha_factor + hidden_states * self.attn_beta_factor
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         if self.postnorm:
             residual = hidden_states
         routed = self.mlp(hidden_states)

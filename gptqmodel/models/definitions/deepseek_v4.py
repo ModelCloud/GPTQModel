@@ -253,7 +253,7 @@ class DeepSeekV4QModel(DeepSeekV3QModel):
                 "compressor.indexer.scorer.weights_proj:!",
             ),
             "ffn_hc:!": ("input_norm:!",),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!", "e_score_correction_bias:!", "tid2eid:!"),
                 "experts": {

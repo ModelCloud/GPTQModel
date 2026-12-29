@@ -106,7 +106,7 @@ def test_explicit_central_registry_case_for_integrator():
          "self_attn.kv_a_proj_with_mqa"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["mlp.router:!"],

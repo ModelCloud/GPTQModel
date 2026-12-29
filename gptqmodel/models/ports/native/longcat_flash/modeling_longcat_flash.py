@@ -102,7 +102,7 @@ class LongcatFlashDecoderLayer(mistral.MistralDecoderLayer):
         self.input_layernorm = nn.ModuleList(
             LongcatFlashRMSNorm(config.hidden_size, config.rms_norm_eps) for _ in range(2)
         )
-        self.post_attention_layernorm = nn.ModuleList(
+        self.post_attn_layernorm = nn.ModuleList(
             LongcatFlashRMSNorm(config.hidden_size, config.rms_norm_eps) for _ in range(2)
         )
 
@@ -121,7 +121,7 @@ class LongcatFlashDecoderLayer(mistral.MistralDecoderLayer):
                 self.input_layernorm[i](hidden_states), position_embeddings, attention_mask, cache, **kwargs
             )
             hidden_states = hidden_states + result
-            normalized = self.post_attention_layernorm[i](hidden_states)
+            normalized = self.post_attn_layernorm[i](hidden_states)
             if i == 0:
                 routed = self.mlp(normalized)
             hidden_states = hidden_states + self.mlps[i](normalized)

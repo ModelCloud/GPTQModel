@@ -19,7 +19,7 @@ class DogeQModel(BaseQModel):
             "post_attention_residual": ("post_attention_residual:!",),
             "input_layernorm": ("input_layernorm:!",),
             "self_attn:!": ("q:0", "k:0", "v:0", "out:1", "q_norm:!", "k_norm:!", "dt_proj:!"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0", "up:0", "down:1", "router_gate:!", "down_embed:!", "up_embed:!"),
         },
     ]

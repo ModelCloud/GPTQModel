@@ -151,7 +151,7 @@ def _source_forward(state, config, ids, past=None, padding=None):
         all_probs.append(probs)
         context = torch.einsum("bhqk,bhkd->bhqd", probs, v).transpose(1, 2).reshape(batch, length, -1)
         x = residual + linear(context, "self_attn.out")
-        normalized = norm(x, root + "post_attention_layernorm")
+        normalized = norm(x, root + "post_attn_layernorm")
         residual = normalized if config.apply_residual_connection_post_layernorm else x
         x = residual + linear(F.silu(linear(normalized, "mlp.gate")) * linear(normalized, "mlp.up"), "mlp.down")
         if index + 1 != config.n_layer:

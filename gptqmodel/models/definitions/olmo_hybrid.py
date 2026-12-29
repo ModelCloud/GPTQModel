@@ -61,14 +61,14 @@ class OlmoHybridQModel(BaseQModel):
                 "conv1d:0:!",
                 "o_norm:0:!",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
             "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
         },
     ]
 
     def awq_post_norm_modules(self, layer):
-        """Only the full-attention layer's `post_attention_layernorm` is a post-norm.
+        """Only the full-attention layer's `post_attn_layernorm` is a post-norm.
 
         ``OlmoHybridAttentionDecoderLayer`` post-norms the attention output and
         adds it to the residual, so folding a consumer's input scale into that
@@ -79,7 +79,7 @@ class OlmoHybridQModel(BaseQModel):
 
         modules = super().awq_post_norm_modules(layer)
         if getattr(layer, "self_attn", None) is not None:
-            modules.add("post_attention_layernorm")
+            modules.add("post_attn_layernorm")
         return modules
 
 

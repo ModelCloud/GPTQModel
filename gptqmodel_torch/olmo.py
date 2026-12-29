@@ -40,7 +40,7 @@ class _OlmoLayer(_Layer):
         self.self_attn = _OlmoAttention(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _MLP(config, group)
         self.input_layernorm = _LayerNorm(config["hidden_size"])
-        self.post_attention_layernorm = _LayerNorm(config["hidden_size"])
+        self.post_attn_layernorm = _LayerNorm(config["hidden_size"])
 
 
 class StandaloneOlmo(_StandaloneDecoder):

@@ -94,6 +94,6 @@ def checkpoint_key(key):
         "embed_tokens": "token_embedding", "post_layernorm": "final_layernorm",
         "q_proj": "q", "k_proj": "k", "v_proj": "v", "o_proj": "out", "out_proj": "out",
         "fc1": "up", "fc2": "down", "gate_proj": "gate", "up_proj": "up", "down_proj": "down",
-        "layer_norm1": "input_layernorm", "layer_norm2": "post_attention_layernorm",
+        "layer_norm1": "input_layernorm", "layer_norm2": "post_attn_layernorm",
     }
     return ".".join(aliases.get(part, part) for part in key.split("."))

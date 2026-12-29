@@ -82,7 +82,7 @@ class Zonos3Small(nn.Module):
                 depth = 2 * i + j
                 x = mix_depth(sources, self.depth_queries[depth], cfg.rms_norm_eps)
                 if j:
-                    delta = layer.mlp(layer.post_attention_layernorm(x))
+                    delta = layer.mlp(layer.post_attn_layernorm(x))
                 else:
                     mixer = layer.linear_attn if hasattr(layer, "linear_attn") else layer.self_attn
                     delta = mixer(layer.input_layernorm(x), cache=cache)

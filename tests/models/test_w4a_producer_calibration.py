@@ -227,8 +227,8 @@ def test_headroom_norm_scale_follows_attention_and_mlp_policies(dtype):
     assert getattr(layer0.input_layernorm, norm_scale, None) is not None
     assert getattr(layer1.input_layernorm, norm_scale, None) is not None
     # Layer 0's MLP is FP8, so its post-attention norm owns no NVFP4 scale.
-    assert not hasattr(layer0.post_attention_layernorm, norm_scale)
-    assert getattr(layer1.post_attention_layernorm, norm_scale, None) is not None
+    assert not hasattr(layer0.post_attn_layernorm, norm_scale)
+    assert getattr(layer1.post_attn_layernorm, norm_scale, None) is not None
     with torch.inference_mode():
         logits = packed(input_ids=torch.arange(17, device="cuda")[None], use_cache=False).logits
     assert torch.isfinite(logits).all()
@@ -251,7 +251,7 @@ def test_fp8_attention_does_not_demand_qkv_headroom_scales(dtype):
         mlp_fp8_layers=(),
     )
     assert not hasattr(layer0.input_layernorm, norm_scale)
-    assert getattr(layer0.post_attention_layernorm, norm_scale, None) is not None
+    assert getattr(layer0.post_attn_layernorm, norm_scale, None) is not None
     with torch.inference_mode():
         logits = packed(input_ids=torch.arange(17, device="cuda")[None], use_cache=False).logits
     assert torch.isfinite(logits).all()
@@ -270,7 +270,7 @@ def test_attention_headroom_with_dynamic_mlp_keeps_input_norm_scale(dtype):
     )
     layer0 = packed.model.layers[0]
     assert getattr(layer0.input_layernorm, norm_scale, None) is not None
-    assert not hasattr(layer0.post_attention_layernorm, norm_scale)
+    assert not hasattr(layer0.post_attn_layernorm, norm_scale)
     with torch.inference_mode():
         logits = packed(input_ids=torch.arange(17, device="cuda")[None], use_cache=False).logits
     assert torch.isfinite(logits).all()
@@ -321,7 +321,7 @@ def test_headroom_norm_uses_live_consumer_scale_after_buffer_replacement(dtype, 
     with torch.inference_mode():
         for layer in packed.model.layers:
             for norm, consumer in ((layer.input_layernorm, layer.self_attn.q_proj),
-                                   (layer.post_attention_layernorm, layer.mlp.gate_proj)):
+                                   (layer.post_attn_layernorm, layer.mlp.gate_proj)):
                 encoded = norm(carrier)
                 assert encoded.global_scale.device == consumer.activation_global_scale.device
                 assert encoded.global_scale.data_ptr() == consumer.activation_global_scale.data_ptr()
@@ -425,7 +425,7 @@ def test_headroom_probe_capture_and_native_norm_share_operands(monkeypatch, dtyp
     replay.install_w4a_llama_replay(model, processor.qcfg)
     layer = model.model.layers[0]
     leaves = ("q_proj", "k_proj", "v_proj") if group == "self_attn" else ("gate_proj", "up_proj")
-    norm_name = "input_layernorm" if group == "self_attn" else "post_attention_layernorm"
+    norm_name = "input_layernorm" if group == "self_attn" else "post_attn_layernorm"
     norm = getattr(layer, norm_name)
     subset, captured, pristine = {}, {}, {}
     for leaf in leaves:

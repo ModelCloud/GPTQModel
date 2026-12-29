@@ -41,7 +41,7 @@ def test_kimi_k25_awq_folds_preserve_dense_and_moe_layer_output(q_lora_rank):
     checked = assert_awq_folds_neutral(KimiK25QModel, model, dense, forward)
     assert checked == [
         ("input_layernorm", attention, []),
-        ("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+        ("post_attn_layernorm", ["mlp.gate", "mlp.up"], []),
         ("mlp.up", ["mlp.down"], []),
     ]
 
@@ -51,7 +51,7 @@ def test_kimi_k25_awq_folds_preserve_dense_and_moe_layer_output(q_lora_rank):
     assert checked == [
         ("input_layernorm", attention, []),
         # The router reads the same normed hidden state and is compensated.
-        ("post_attention_layernorm", gate_up, ["mlp.router"]),
+        ("post_attn_layernorm", gate_up, ["mlp.router"]),
         *[(f"mlp.experts.{e}.up", [f"mlp.experts.{e}.down"], []) for e in range(EXPERTS)],
         ("mlp.shared_experts.up", ["mlp.shared_experts.down"], []),
     ]

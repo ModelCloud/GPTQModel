@@ -220,7 +220,7 @@ def test_awq_does_not_fold_across_the_state_space_path(case):
 def test_awq_post_attention_norm_is_not_a_scale_source(case):
     """The MoE source feeds three consumers but the replay boundary is one block.
 
-    ``post_attention_layernorm`` drives the router, the routed experts and
+    ``post_attn_layernorm`` drives the router, the routed experts and
     ``shared_experts``. The group's ``module2inspect`` is the MoE block, which does
     not contain ``shared_experts``, so compensating only the router and the experts
     still changes the shared branch (measured 1.5e-2 relative logit drift on a
@@ -228,10 +228,10 @@ def test_awq_post_attention_norm_is_not_a_scale_source(case):
     quantizes plainly.
     """
 
-    assert "nosrc" in case.plan.find("post_attention_layernorm").flags
+    assert "nosrc" in case.plan.find("post_attn_layernorm").flags
     for layer in case.layers:
         nodes = case.wrapper.awq_get_modules_for_scaling(layer, _features(layer), {})
-        assert all(node.get("prev_op") is not layer.post_attention_layernorm for node in nodes)
+        assert all(node.get("prev_op") is not layer.post_attn_layernorm for node in nodes)
         for name in (
             "mlp.experts.0.gate",
             "mlp.experts.0.up",

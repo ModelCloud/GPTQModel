@@ -26,7 +26,7 @@ _VISION_RENAMES = (
     (".mlp.w1.", ".mlp.fused_gate_up."),
     (".mlp.w2.", ".mlp.down."),
     (".norm1.", ".input_layernorm."),
-    (".norm2.", ".post_attention_layernorm."),
+    (".norm2.", ".post_attn_layernorm."),
 )
 
 

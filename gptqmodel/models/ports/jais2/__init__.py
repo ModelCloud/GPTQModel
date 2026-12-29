@@ -53,7 +53,7 @@ class Jais2DecoderLayer(GradientCheckpointingLayer):
         self.self_attn = LlamaAttention(config, layer_idx)
         self.mlp = Jais2MLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
 
 class Jais2Model(LlamaModelBase):

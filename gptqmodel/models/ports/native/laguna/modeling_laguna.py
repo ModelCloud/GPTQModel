@@ -71,11 +71,11 @@ class LagunaDecoderLayer(GradientCheckpointingLayer):
         self.self_attn = Lfm2Attention(c, i)
         self.mlp = LagunaMLP(c, c.intermediate_size) if c.mlp_layer_types[i] == "dense" else LagunaSparseMoeBlock(c)
         self.input_layernorm = Lfm2RMSNorm(c.hidden_size, eps=c.rms_norm_eps)
-        self.post_attention_layernorm = Lfm2RMSNorm(c.hidden_size, eps=c.rms_norm_eps)
+        self.post_attn_layernorm = Lfm2RMSNorm(c.hidden_size, eps=c.rms_norm_eps)
 
     def forward(self, x, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         x = x + self.self_attn(self.input_layernorm(x), position_embeddings, attention_mask, cache=cache, **kwargs)[0]
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class LagunaRotaryEmbedding(Lfm2RotaryEmbedding):

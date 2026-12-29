@@ -92,7 +92,7 @@ class KlearDecoderLayer(GradientCheckpointingLayer):
         sparse = config.experts > 0 and (layer_idx + 1) % config.decoder_sparse_step == 0
         self.mlp = KlearSparseMoeBlock(config) if sparse and layer_idx not in config.mlp_only_layers else KlearMLP(config)
         self.input_layernorm = KlearRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = KlearRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = KlearRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         residual = hidden_states
@@ -102,7 +102,7 @@ class KlearDecoderLayer(GradientCheckpointingLayer):
         )
         hidden_states = residual + output
         residual = hidden_states
-        output = self.mlp(self.post_attention_layernorm(hidden_states))
+        output = self.mlp(self.post_attn_layernorm(hidden_states))
         if isinstance(output, tuple):
             output = output[0]
         return residual + output

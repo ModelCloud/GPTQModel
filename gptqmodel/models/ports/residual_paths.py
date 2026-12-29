@@ -26,7 +26,7 @@ class ResidualPath:
 
 
 _LAYER_INPUT = ResidualSource()
-_POST_ATTENTION_INPUT = ResidualSource("post_attention_layernorm")
+_POST_ATTENTION_INPUT = ResidualSource("post_attn_layernorm")
 _ATTENTION_OUTPUT = ResidualSource("self_attn", output=True)
 
 
@@ -46,7 +46,7 @@ def parallel_residual_paths(_layer):
 
 def postnorm_residual_paths(_layer, *, mlp_input="mlp"):
     return {
-        "self_attn.out": ResidualPath((_LAYER_INPUT,), post_norm="post_attention_layernorm"),
+        "self_attn.out": ResidualPath((_LAYER_INPUT,), post_norm="post_attn_layernorm"),
         "mlp.down": ResidualPath((ResidualSource(mlp_input),), post_norm="post_feedforward_layernorm"),
     }
 

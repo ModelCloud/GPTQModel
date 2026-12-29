@@ -59,7 +59,7 @@ class _ErnieVLLayer(_ErnieLayer):
         if not self.sparse:
             return super().forward(x, rotations, mask, cache)
         x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
-        return x + self.mlp(self.post_attention_layernorm(x), vision_tokens)
+        return x + self.mlp(self.post_attn_layernorm(x), vision_tokens)
 
 
 class _Text(_MultimodalPositions, StandaloneErnie45):

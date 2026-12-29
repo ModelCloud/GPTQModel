@@ -146,7 +146,7 @@ def _build_qwen3_fp8_source(path: Path) -> None:
         state[prefix + "input_layernorm.weight"] = torch.ones(
             hidden, dtype=torch.bfloat16
         )
-        state[prefix + "post_attention_layernorm.weight"] = torch.ones(
+        state[prefix + "post_attn_layernorm.weight"] = torch.ones(
             hidden, dtype=torch.bfloat16
         )
         state[prefix + "self_attn.q_norm.weight"] = torch.ones(
@@ -270,7 +270,7 @@ def _build_gpt_oss_mxfp4_source(path: Path) -> None:
         state[prefix + "input_layernorm.weight"] = torch.ones(
             hidden, dtype=torch.bfloat16
         )
-        state[prefix + "post_attention_layernorm.weight"] = torch.ones(
+        state[prefix + "post_attn_layernorm.weight"] = torch.ones(
             hidden, dtype=torch.bfloat16
         )
         state[prefix + "self_attn.sinks"] = bf16((heads,))

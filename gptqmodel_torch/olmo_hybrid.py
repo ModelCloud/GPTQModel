@@ -55,13 +55,13 @@ class _LinearLayer(nn.Module):
 
         self.linear_attn = OlmoGatedDeltaNet(SimpleNamespace(**config), index, projection_factory=projection)
         self.input_layernorm = _Olmo2Norm(width, eps)
-        self.post_attention_layernorm = _Olmo2Norm(width, eps)
+        self.post_attn_layernorm = _Olmo2Norm(width, eps)
         self.mlp = _MLP(config, group)
 
     def forward(self, x, _rotations, padding, cache):
         update = self.linear_attn(self.input_layernorm(x), cache=cache, attention_mask=padding)
         x = x + update
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 def _hybrid_layer(config, index, heads, kv_heads, head_dim, group):

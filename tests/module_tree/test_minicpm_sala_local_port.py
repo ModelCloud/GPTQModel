@@ -177,7 +177,7 @@ def test_module_plan_canonical_roles_and_exclusions():
         "self_attn.k_norm",
         "self_attn.o_norm",
         "input_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
     ):
         spec = plan.find(excluded)
         assert spec is not None and not spec.quantize and "!" in spec.flags

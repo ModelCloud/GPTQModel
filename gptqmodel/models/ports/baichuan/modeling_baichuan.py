@@ -55,7 +55,7 @@ class DecoderLayer(nn.Module):
         self.self_attn = Attention(config, layer_idx)
         self.mlp = MLP(config)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None,
                 cache=None, output_attentions=False, use_cache=False, **kwargs):
@@ -66,7 +66,7 @@ class DecoderLayer(nn.Module):
             output_attentions=output_attentions, use_cache=use_cache,
         )
         hidden_states = residual + attention
-        hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        hidden_states = hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
         return hidden_states, weights
 
 

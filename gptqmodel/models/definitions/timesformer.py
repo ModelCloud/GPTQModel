@@ -25,6 +25,6 @@ class TimesformerQModel(ViTQModel):
         "": ("temporal_projection:2",),
         "input_layernorm:!": (),
         "self_attn": ("fused_qkv:3", "out:4"),
-        "post_attention_layernorm:!": (),
+        "post_attn_layernorm:!": (),
         "mlp": ("up:5", "down:6"),
     }]

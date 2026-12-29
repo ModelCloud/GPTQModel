@@ -489,7 +489,7 @@ class K2HorizonDecoderLayer(GradientCheckpointingLayer):
             hidden_size=config.hidden_size,
             n_groups=config.layernorm_num_groups,
             eps=config.rms_norm_eps)
-        self.post_attention_layernorm = K2HorizonRMSNorm(
+        self.post_attn_layernorm = K2HorizonRMSNorm(
             hidden_size=config.hidden_size,
             n_groups=config.layernorm_num_groups,
             eps=config.rms_norm_eps)
@@ -541,7 +541,7 @@ class K2HorizonDecoderLayer(GradientCheckpointingLayer):
 
         # Fully Connected
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         # For the MoE layers, we need to unpack
         if isinstance(hidden_states, tuple):

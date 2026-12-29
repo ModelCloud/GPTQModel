@@ -182,6 +182,13 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "recast_codes",
     "recast_scales",
     "recast_zeros",
+    "rptq_codes",
+    "rptq_scales",
+    "rptq_zeros",
+    "rptq_perm",
+    "rptq_bounds",
+    "rptq_act_scales",
+    "rptq_act_zeros",
     "gptvq_indices",
     "gptvq_codebook",
     "gptvq_codebook_scale",
@@ -2999,6 +3006,19 @@ def ModelWriter(cls):
                     if quantize_config.weak_columns is None
                     else str(quantize_config.weak_columns)
                 ),
+            )
+        elif quant_method == METHOD.RPTQ:
+            metadata_dict.update(
+                quant_method=METHOD.RPTQ.value,
+                checkpoint_format=FORMAT.RPTQ.value,
+                layout_version=quantize_config.layout_version,
+                rptq_bits=str(quantize_config.bits),
+                rptq_group_size=str(quantize_config.group_size),
+                rptq_activation_bits=str(quantize_config.activation_bits),
+                rptq_activation_dynamic=str(quantize_config.activation_dynamic),
+                rptq_clusters=str(quantize_config.clusters),
+                rptq_solver=quantize_config.solver,
+                rptq_hessian_mode=quantize_config.hessian_mode,
             )
         elif quant_method == METHOD.KRONQ:
             metadata_dict.update(

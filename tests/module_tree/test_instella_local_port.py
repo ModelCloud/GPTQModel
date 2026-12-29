@@ -18,7 +18,7 @@ LINEARS = {
     "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
     "mlp.gate", "mlp.up", "mlp.down",
 }
-NORMS = {"pre_attention_layernorm", "pre_feedforward_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
+NORMS = {"pre_attn_layernorm", "pre_feedforward_layernorm", "self_attn.q_norm", "self_attn.k_norm"}
 
 
 @pytest.mark.parametrize("heads", [1, 2, 4])
@@ -78,11 +78,12 @@ def test_instella_production_checkpoint_index_and_registry_contract():
     assert set(model.state_dict()) == expected
     # Independently extracted from the pinned upstream safetensors index:
     # sha256("\n".join(sorted(index["weight_map"])).encode()).
-    digest = hashlib.sha256("\n".join(sorted(model.state_dict())).encode()).hexdigest()
+    released = (key.replace(".pre_attn_layernorm.", ".pre_attention_layernorm.") for key in model.state_dict())
+    digest = hashlib.sha256("\n".join(sorted(released)).encode()).hexdigest()
     assert digest == "f826f7e282c4f4eb9d2685093010706af2e7d1c68fe0e384af9861905f887e74"
     assert model.model.layers[0].self_attn.q_norm.weight.shape == (2560,)
     assert InstellaQModel.build_layer_modules(InstellaQModel.module_tree, include_capture_only=True) == [
-        ["pre_attention_layernorm:!"],
+        ["pre_attn_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["pre_feedforward_layernorm:!"],
@@ -103,7 +104,7 @@ def test_awq_scale_folds_preserve_layer_output(kv_heads, bias):
     def forward():
         return model(ids, use_cache=False).logits
 
-    expected = [("pre_attention_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])]
+    expected = [("pre_attn_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"])]
     if kv_heads == 4:
         expected.append(("self_attn.v", ["self_attn.out"]))
     expected += [("pre_feedforward_layernorm", ["mlp.gate", "mlp.up"]),

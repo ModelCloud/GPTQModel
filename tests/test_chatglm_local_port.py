@@ -206,7 +206,7 @@ def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, releas
         if key.startswith(('transformer.embedding.', 'transformer.output_layer.', 'transformer.rotary_pos_emb.',
                            'transformer.encoder.final_layernorm.')):
             torch.testing.assert_close(value, dense[key].to(value.dtype), atol=0, rtol=0)
-        elif key.endswith(('input_layernorm.weight', 'post_attention_layernorm.weight')):
+        elif key.endswith(('input_layernorm.weight', 'post_attn_layernorm.weight')):
             # AWQ folds its searched activation scales into both pre-norm gains.
             assert not torch.equal(value, dense[key].to(value.dtype)), key
     with torch.inference_mode():
@@ -372,7 +372,7 @@ def _oracle(weights, config, ids, positions, padding):
         attention = linear(context, prefix + "self_attn.out")
         residual = normalized if config.apply_residual_connection_post_layernorm else hidden
         hidden = attention + (residual.float() if config.fp32_residual_connection else residual)
-        normalized = norm(hidden, prefix + "post_attention_layernorm")
+        normalized = norm(hidden, prefix + "post_attn_layernorm")
         gate, up = linear(normalized, prefix + "mlp.fused_gate_up").chunk(2, -1)
         output = linear(F.silu(gate) * up, prefix + "mlp.down")
         residual = normalized if config.apply_residual_connection_post_layernorm else hidden
@@ -848,7 +848,7 @@ def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, pos
     for name, value in wrapper.model.state_dict().items():
         if "layernorm" not in name:
             continue
-        if not post_residual and name.endswith(("input_layernorm.weight", "post_attention_layernorm.weight")):
+        if not post_residual and name.endswith(("input_layernorm.weight", "post_attn_layernorm.weight")):
             # AWQ folds its searched activation scales into both pre-norm gains.
             assert not torch.equal(value, model.state_dict()[name].half()), name
         else:

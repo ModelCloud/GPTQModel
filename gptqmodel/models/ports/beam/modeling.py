@@ -178,7 +178,7 @@ class BeamLayer(GradientCheckpointingLayer):
         self.self_attn = BeamAttention(c, index)
         self.mlp = DenseMLP(c) if c.mlp_layer_types[index] == "dense" else SparseMLP(c)
         self.input_layernorm = BeamRMSNorm(c.hidden_size, eps=c.rms_norm_eps)
-        self.post_attention_layernorm = BeamRMSNorm(c.hidden_size, eps=c.rms_norm_eps)
+        self.post_attn_layernorm = BeamRMSNorm(c.hidden_size, eps=c.rms_norm_eps)
         self.pre_feedforward_layernorm = BeamRMSNorm(c.hidden_size, eps=c.rms_norm_eps)
         self.post_feedforward_layernorm = BeamRMSNorm(c.hidden_size, eps=c.rms_norm_eps)
 
@@ -187,7 +187,7 @@ class BeamLayer(GradientCheckpointingLayer):
     def forward(self, x, attention_mask, positions, cache=None, **kwargs):
         attn, _ = self.self_attn(self.input_layernorm(x), attention_mask, positions, cache, **kwargs)
         count = 2 + self.index * 2
-        x = self.add_contribution(x, self.post_attention_layernorm(attn), count)
+        x = self.add_contribution(x, self.post_attn_layernorm(attn), count)
         update = self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(x)))
         return self.add_contribution(x, update, count + 1)
 

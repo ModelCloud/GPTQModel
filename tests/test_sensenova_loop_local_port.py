@@ -316,7 +316,7 @@ def test_mhc_layer_matches_native_sublayers_with_float64_routing(physical):
                                          attention_mask=kwargs["attention_mask"])
             residual = _merge64(residual, out.double(), post, mix)
             branch, post, mix = _router64(layer.mhc_ffn, residual)
-            residual = _merge64(residual, layer.mlp(layer.post_attention_layernorm(branch.float())).double(), post, mix)
+            residual = _merge64(residual, layer.mlp(layer.post_attn_layernorm(branch.float())).double(), post, mix)
             expected = residual.mean(-2) if physical == MHC["end"] - 1 else residual.flatten(-2)
         assert actual.shape[-1] == (32 if physical == MHC["end"] - 1 else 64)
         torch.testing.assert_close(actual.double(), expected, rtol=1e-4, atol=1e-5)
@@ -460,7 +460,7 @@ def test_full_size_meta_model_matches_released_key_inventory():
         for short, released in (("gate", "gate_proj"), ("up", "up_proj"), ("down", "down_proj")):
             name = name.replace(f".mlp.{short}.", f".mlp.{released}.")
         if ".visual.blocks." in name:
-            name = name.replace(".input_layernorm.", ".norm1.").replace(".post_attention_layernorm.", ".norm2.")
+            name = name.replace(".input_layernorm.", ".norm1.").replace(".post_attn_layernorm.", ".norm2.")
             name = name.replace(".self_attn.fused_qkv.", ".attn.qkv.").replace(".self_attn.proj.", ".attn.proj.")
         return name
 
@@ -609,7 +609,7 @@ def test_awq_scale_folds_neutral_on_looped_and_plain_layers(kv_heads):
     def forward():
         return model(**inputs, use_cache=False).logits
 
-    mlp = {("post_attention_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))}
+    mlp = {("post_attn_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))}
     # 0/1/6: plain linear, 7: plain full; 2/4/5: looped mHC linear, 3: looped mHC full.
     for index, layer in enumerate(model.model.language_model.layers):
         checked = assert_awq_folds_neutral(SenseNovaLoopQModel, model, layer, forward)

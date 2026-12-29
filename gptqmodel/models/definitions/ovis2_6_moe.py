@@ -39,7 +39,7 @@ class Ovis2_6_MoeQModel(Ovis2_5QModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe:?": {
                 "router": ("router:!",),
                 "experts": {
@@ -128,7 +128,7 @@ class Ovis2_6_NextQModel(Ovis2_6_MoeQModel):
             # Token mixers
             "self_attn": ("q_norm:!", "k_norm:!", "q:0", "k:0", "v:0", "out:1"),
             "linear_attn": ("linear_attn:!", "norm:!", "conv1d:!", "in_proj_qkvz:0", "in_proj_ba:!:0", "out_proj:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             # MLP / MoE
             "mlp:moe": {
                 # MoE router + shared expert (Qwen3NextSparseMoeBlock)

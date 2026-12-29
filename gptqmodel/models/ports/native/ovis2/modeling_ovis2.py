@@ -98,12 +98,12 @@ class Ovis2VisionEncoderLayer(GradientCheckpointingLayer):
         self.self_attn = Ovis2VisionAttention(config)
         self.mlp = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         attn, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, **kwargs)
         x = hidden_states + attn
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class Ovis2VisionEncoder(nn.Module):

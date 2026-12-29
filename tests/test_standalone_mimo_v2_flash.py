@@ -68,7 +68,7 @@ def packed_mimo(request, tmp_path_factory):
     for i, (q_rows, k_rows, v_rows, out_width) in enumerate(((64, 32, 16, 32), (48, 48, 64, 64))):
         layer = f"model.layers.{i}"
         tensors[layer + ".input_layernorm.weight"] = torch.ones(64, dtype=torch.bfloat16)
-        tensors[layer + ".post_attention_layernorm.weight"] = torch.ones(64, dtype=torch.bfloat16)
+        tensors[layer + ".post_attn_layernorm.weight"] = torch.ones(64, dtype=torch.bfloat16)
         attention = layer + ".self_attn"
         if fused:
             name = attention + ".qkv_proj"

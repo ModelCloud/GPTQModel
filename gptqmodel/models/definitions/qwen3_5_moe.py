@@ -69,7 +69,7 @@ class Qwen3_5_MoeQModel(BaseQwen3VLGPTQ):
                 "in_proj_a:!:1",
                 "out_proj:2",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe:?": {
                 "router": ("router:!",),  # <-- 0.5MB per layer. Not worth quantizing
                 "shared_expert_gate": ("shared_expert_gate:!",),

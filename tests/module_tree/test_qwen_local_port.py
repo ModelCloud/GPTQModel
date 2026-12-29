@@ -23,7 +23,7 @@ from tests.port_assets import read_port_json
 EXPECTED_PLAN = {
     "layers": ["transformer.h"],
     "blocks": [["input_layernorm:!"], ["self_attn.fused_qkv"], ["self_attn.out"],
-               ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]],
+               ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]],
 }
 
 
@@ -39,7 +39,7 @@ def expected_shapes(c):
         "self_attn.fused_qkv.weight": (3 * h, h),
         "self_attn.fused_qkv.bias": (3 * h,),
         "self_attn.out.weight": (h, h),
-        "post_attention_layernorm.weight": (h,),
+        "post_attn_layernorm.weight": (h,),
         "mlp.gate.weight": (mid, h),
         "mlp.up.weight": (mid, h),
         "mlp.down.weight": (h, mid),
@@ -88,7 +88,7 @@ def test_every_cpu_checkpoint_weight_resolves_through_live_plan(no_bias, rotary_
                 owner = key.rsplit(".", 1)[0]
                 spec = plan.find(owner)
                 assert spec is not None, key
-                assert spec.quantize == (owner not in {"input_layernorm", "post_attention_layernorm"})
+                assert spec.quantize == (owner not in {"input_layernorm", "post_attn_layernorm"})
                 if spec.quantize:
                     targets.add(owner)
                 else:
@@ -117,7 +117,7 @@ def test_awq_folds_are_neutral_and_cover_norms_and_linear_mlp_branch(kwargs):
         # linear gate branch is the only producer folded into the MLP down.
         assert [(source, targets) for source, targets, _consumers in checked] == [
             ("input_layernorm", ["self_attn.fused_qkv"]),
-            ("post_attention_layernorm", ["mlp.gate", "mlp.up"]),
+            ("post_attn_layernorm", ["mlp.gate", "mlp.up"]),
             ("mlp.gate", ["mlp.down"]),
         ]
 

@@ -9,7 +9,7 @@ IMAGE_GENERATION_PREFIXES = ("model.vqmodel.", "model.generation_")
 
 _VISION_LEAF_NAMES = {
     "layer_norm1": "input_layernorm",
-    "layer_norm2": "post_attention_layernorm",
+    "layer_norm2": "post_attn_layernorm",
     "post_layernorm": "final_layernorm",
     "projection_layer": "out",
     "fc1": "up",

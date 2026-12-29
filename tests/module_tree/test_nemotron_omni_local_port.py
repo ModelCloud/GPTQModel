@@ -57,7 +57,7 @@ def source_to_runtime_shapes(source):
             name = name.replace(old, new)
         if name.startswith("vision_model."):
             name = name.replace(".norm1.", ".input_layernorm.")
-            name = name.replace(".norm2.", ".post_attention_layernorm.")
+            name = name.replace(".norm2.", ".post_attn_layernorm.")
             name = name.replace(".mlp.fc1.", ".mlp.up.").replace(".mlp.fc2.", ".mlp.down.")
         elif name.startswith("audio_tower."):
             for old, new in (

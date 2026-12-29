@@ -125,14 +125,14 @@ class CodecTransformerLayer(GradientCheckpointingLayer):
         self.self_attn = MistralAttention(config, index)
         self.mlp = CodecMLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
         self.self_attn_layer_scale = CodecLayerScale(config)
         self.mlp_layer_scale = CodecLayerScale(config)
 
     def forward(self, states, rotary, mask, cache):
         attended, _ = self.self_attn(self.input_layernorm(states), rotary, mask, cache=cache)
         states = states + self.self_attn_layer_scale(attended)
-        return states + self.mlp_layer_scale(self.mlp(self.post_attention_layernorm(states)))
+        return states + self.mlp_layer_scale(self.mlp(self.post_attn_layernorm(states)))
 
 
 class CodecTransformer(nn.Module):

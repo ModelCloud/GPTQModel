@@ -39,7 +39,7 @@ class VoxtralRealtimeQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "delay_gate": ("gate_up_projection:!", "gate_down_projection:!"),
             "mlp": ("gate:0", "up:0", "down:1"),
         },

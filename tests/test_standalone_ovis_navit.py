@@ -195,7 +195,7 @@ def _oracle_tensors(unpacked, expected, variant):
             key = key.replace(".mlp.up.", ".mlp.fc1.").replace(".mlp.down.", ".mlp.fc2.")
             if variant == "community":
                 key = key.replace(".layer_norm1.", ".input_layernorm.").replace(
-                    ".layer_norm2.", ".post_attention_layernorm."
+                    ".layer_norm2.", ".post_attn_layernorm."
                 )
                 for released, canonical in (
                     (".q_proj.", ".q."), (".k_proj.", ".k."), (".v_proj.", ".v."),

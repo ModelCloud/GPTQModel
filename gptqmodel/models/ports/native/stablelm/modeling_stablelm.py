@@ -101,7 +101,7 @@ class StableLmDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = nn.LayerNorm(self.hidden_size, eps=config.layer_norm_eps)
         self.use_parallel_residual = config.use_parallel_residual
         if not self.use_parallel_residual:
-            self.post_attention_layernorm = nn.LayerNorm(self.hidden_size, eps=config.layer_norm_eps)
+            self.post_attn_layernorm = nn.LayerNorm(self.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout)
 
     @lpcd_residual_paths(lambda layer: (parallel_residual_paths(layer) if layer.use_parallel_residual else sequential_residual_paths(layer)))
@@ -127,7 +127,7 @@ class StableLmDecoderLayer(GradientCheckpointingLayer):
         if self.use_parallel_residual:
             return hidden_states + update + self.dropout(self.mlp(normalized))
         residual = hidden_states + update
-        return residual + self.dropout(self.mlp(self.post_attention_layernorm(residual)))
+        return residual + self.dropout(self.mlp(self.post_attn_layernorm(residual)))
 
 
 class StableLmModelBase(NativeModelBase):

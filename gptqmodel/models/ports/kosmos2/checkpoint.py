@@ -6,7 +6,7 @@
 _NAMES = {
     "q_proj": "q", "k_proj": "k", "v_proj": "v", "out_proj": "out",
     "embed_tokens": "token_embedding", "ffn": "mlp", "fc1": "up", "fc2": "down",
-    "layer_norm1": "input_layernorm", "layer_norm2": "post_attention_layernorm",
+    "layer_norm1": "input_layernorm", "layer_norm2": "post_attn_layernorm",
     "post_layernorm": "final_layernorm", "layer_norm": "final_layernorm",
     "self_attn_layer_norm": "input_layernorm", "inner_attn_ln": "context_layernorm",
     "ffn_layernorm": "activation_layernorm", "final_layer_norm": "pre_mlp_layernorm",

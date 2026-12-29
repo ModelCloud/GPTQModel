@@ -115,7 +115,7 @@ def _vision_keys(name):
     if not name.startswith(_VISION + "layers."):
         return name
     for original, runtime in (
-        ("input_layernorm", "input_layernorm"), ("post_attention_layernorm", "post_attention_layernorm"), ("self_attn.q", "attn.q"),
+        ("input_layernorm", "input_layernorm"), ("post_attention_layernorm", "post_attn_layernorm"), ("self_attn.q", "attn.q"),
         ("self_attn.k", "attn.k"), ("self_attn.v", "attn.v"), ("self_attn.out", "attn.proj"),
     ):
         name = name.replace(f".{original}.", f".{runtime}.")

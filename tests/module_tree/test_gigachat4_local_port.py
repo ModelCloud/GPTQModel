@@ -186,7 +186,7 @@ def test_released_fixture_config_module_plan_covers_all_live_weights():
                     or owner.endswith(
                         (
                             "input_layernorm",
-                            "post_attention_layernorm",
+                            "post_attn_layernorm",
                             "post_self_attn_layernorm",
                             "post_feedforward_layernorm",
                             "self_attn.q_a_layernorm",

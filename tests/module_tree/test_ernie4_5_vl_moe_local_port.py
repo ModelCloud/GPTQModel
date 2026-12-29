@@ -116,10 +116,10 @@ def test_awq_folds_preserve_dense_and_modality_moe_layer_output(alias, kv_heads,
         # v_proj -> o_proj only folds when the widths match (MHA, not GQA).
         assert ("self_attn.v" in groups) == (kv_heads == 2)
         if kind == "dense":
-            assert groups["post_attention_layernorm"] == (["mlp.gate", "mlp.up"], [])
+            assert groups["post_attn_layernorm"] == (["mlp.gate", "mlp.up"], [])
             assert groups["mlp.up"] == (["mlp.down"], [])
         else:
-            assert groups["post_attention_layernorm"] == (EXPERT_GATE_UP, ROUTERS)
+            assert groups["post_attn_layernorm"] == (EXPERT_GATE_UP, ROUTERS)
             assert groups["mlp.shared_experts.up"] == (["mlp.shared_experts.down"], [])
             experts = [source for source in groups if source.startswith(("mlp.text_moe.", "mlp.vision_moe."))]
             assert experts and all(groups[source] == ([source.replace(".up", ".down")], [])
@@ -196,7 +196,7 @@ def test_awq_scale_search_quantizes_all_real_dense_and_modality_expert_linears(a
         counts.append(len(modules))
     assert counts == [7, 19]
     dense, sparse = applied
-    assert dense["post_attention_layernorm"] == (["mlp.gate", "mlp.up"], [])
+    assert dense["post_attn_layernorm"] == (["mlp.gate", "mlp.up"], [])
     assert sparse["input_layernorm"][0] == ["self_attn.q", "self_attn.k", "self_attn.v"]
-    assert sparse["post_attention_layernorm"] == (EXPERT_GATE_UP, ROUTERS)
+    assert sparse["post_attn_layernorm"] == (EXPERT_GATE_UP, ROUTERS)
     assert sparse["mlp.shared_experts.up"] == (["mlp.shared_experts.down"], [])

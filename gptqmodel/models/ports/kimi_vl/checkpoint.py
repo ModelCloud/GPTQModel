@@ -50,6 +50,7 @@ def checkpoint_key_for_load(name: str) -> str:
     if is_derived_rope_key(name):
         return name
     if name.startswith("language_model."):
+        name = name.replace(".post_attention_layernorm.", ".post_attn_layernorm.", 1)
         name = _apply_rules(name, _LOAD_TEXT_RULES)
         if _is_moe_router_weight(name):
             return name.replace(".mlp.gate.weight", ".mlp.router.weight", 1)
@@ -62,7 +63,7 @@ def checkpoint_key_for_load(name: str) -> str:
             .replace("vision_tower.patch_embed.pos_emb.", "vision_tower.position_embedding.")
             .replace("vision_tower.encoder.blocks.", "vision_tower.encoder.layers.")
             .replace(".norm0.", ".input_layernorm.")
-            .replace(".norm1.", ".post_attention_layernorm.")
+            .replace(".norm1.", ".post_attn_layernorm.")
             .replace(".wqkv.", ".self_attn.fused_qkv.")
             .replace(".wo.", ".self_attn.out.")
             .replace(".mlp.fc0.", ".mlp.up.")
@@ -80,6 +81,7 @@ def checkpoint_key_for_save(name: str) -> str:
             1,
         )
     if name.startswith("language_model."):
+        name = name.replace(".post_attn_layernorm.", ".post_attention_layernorm.", 1)
         name = name.replace(".self_attn.q.", ".self_attn.q_proj.", 1)
         name = name.replace(".self_attn.out.", ".self_attn.o_proj.", 1)
         name = name.replace(".self_attn.wkv_a.", ".self_attn.kv_a_proj_with_mqa.", 1)
@@ -112,7 +114,7 @@ def checkpoint_key_for_save(name: str) -> str:
             1,
         )
         name = name.replace(".input_layernorm.", ".norm0.", 1)
-        name = name.replace(".post_attention_layernorm.", ".norm1.", 1)
+        name = name.replace(".post_attn_layernorm.", ".norm1.", 1)
         name = name.replace(".self_attn.fused_qkv.", ".wqkv.", 1)
         name = name.replace(".self_attn.out.", ".wo.", 1)
         name = name.replace(".mlp.up.", ".mlp.fc0.", 1)

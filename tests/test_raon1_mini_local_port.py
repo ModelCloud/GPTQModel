@@ -130,7 +130,7 @@ def _source_oracle(model, tokens):
     streams = F.embedding(tokens, w["model.token_embedding.weight"]).unsqueeze(2).expand(-1, -1, c.raon_mhc_streams, -1)
     for idx in range(c.num_hidden_layers):
         p = f"model.layers.{idx}"
-        for site, norm_name in [("self_attn", "input_layernorm"), ("mlp", "post_attention_layernorm")]:
+        for site, norm_name in [("self_attn", "input_layernorm"), ("mlp", "post_attn_layernorm")]:
             pre, post, mix = route(streams, p + "." + site + "_raon_mhc")
             x = norm((pre[..., None] * streams).sum(2), p + "." + norm_name, c.rms_norm_eps)
             if site == "mlp":
@@ -650,7 +650,7 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
     folded = {
         f"model.layers.{i}.{norm}.weight"
         for i in range(len(model.model.layers))
-        for norm in ("input_layernorm", "post_attention_layernorm", "moe.router")
+        for norm in ("input_layernorm", "post_attn_layernorm", "moe.router")
     }
     dense = {
         name: value.clone()

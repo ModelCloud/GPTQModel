@@ -46,7 +46,7 @@ class _PatchBlock(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.input_layernorm = nn.LayerNorm(width, eps=1e-6)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=1e-6)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=1e-6)
         self.self_attn = _PrismaticAttention(config, fused_qkv=True)
         self.mlp = _VisionMLP(config)
         self.ls1 = _ResidualScale(width) if scale else nn.Identity()
@@ -54,7 +54,7 @@ class _PatchBlock(nn.Module):
 
     def forward(self, tokens):
         tokens = tokens + self.ls1(self.self_attn(self.input_layernorm(tokens)))
-        return tokens + self.ls2(self.mlp(self.post_attention_layernorm(tokens)))
+        return tokens + self.ls2(self.mlp(self.post_attn_layernorm(tokens)))
 
 
 class _PatchTower(nn.Module):
@@ -193,7 +193,7 @@ class StandaloneOpenVLA(nn.Module, metaclass=StandaloneConfigBoundary):
             key.replace(".self_attn.fused_qkv.", ".attn.qkv.")
             .replace(".self_attn.", ".attn.")
             .replace(".input_layernorm.", ".norm1.")
-            .replace(".post_attention_layernorm.", ".norm2.")
+            .replace(".post_attn_layernorm.", ".norm2.")
         )
 
     def load_generation_settings(self, src):

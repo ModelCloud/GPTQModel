@@ -99,7 +99,7 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     ("qwen3_vl_moe", "default"): _TRACKER_VO,
     ("afmoe", "default"): (
         _TRACKER_VO + "; the dense layer 0 also loses pre_mlp_layernorm -> mlp because the stale source is the "
-        "postnorm post_attention_layernorm (canonical fold verified neutral)"
+        "postnorm post_attn_layernorm (canonical fold verified neutral)"
     ),
     ("qwen3_5", "default"): _DELTANET,
     ("qwen_drive", "default"): _DELTANET,
@@ -160,7 +160,7 @@ TRACKER_PLANNED: dict[tuple[str, str], str] = {
     ("mimo_v2", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),
     ("olmo_hybrid", "default"): _ADDS.format(
         "input_layernorm -> linear_attn, linear_attn.v_proj -> o_proj (canonical-unsafe) and the dense "
-        "post_attention_layernorm -> mlp fold"
+        "post_attn_layernorm -> mlp fold"
     ),
     ("qwen3_5", "default"): _ADDS.format("input_layernorm -> linear_attn.in_proj_qkv, in_proj_z"),
     ("qwen3_vl", "default"): _ADDS.format("self_attn.v_proj -> o_proj"),

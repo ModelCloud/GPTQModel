@@ -30,7 +30,7 @@ _AIM_COMPONENTS = {
     # Canonical port spellings.
     "ffn.gate": "mlp.fc1", "ffn.up": "mlp.fc3", "ffn.down": "mlp.fc2",
     "mlp.gate": "mlp.fc1", "mlp.up": "mlp.fc3", "mlp.down": "mlp.fc2",
-    "input_layernorm": "norm_1", "post_attention_layernorm": "norm_2",
+    "input_layernorm": "norm_1", "post_attn_layernorm": "norm_2",
     "self_attn.out": "attn.proj",
 }
 
@@ -361,7 +361,7 @@ def test_packed_prompt_expansion_and_interleaved_generation(tmp_path, variant, f
                     .replace(".ffn.up_proj.", ".mlp.up.")
                     .replace(".ffn.down_proj.", ".mlp.down.")
                     .replace(".rms_norm1.", ".input_layernorm.")
-                    .replace(".rms_norm2.", ".post_attention_layernorm.")
+                    .replace(".rms_norm2.", ".post_attn_layernorm.")
                 )
             mapped[key] = value
         dense = mapped

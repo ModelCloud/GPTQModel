@@ -45,14 +45,14 @@ def packed(request, tmp_path_factory):
     with torch.no_grad():
         for layer in model.model.layers:
             layer.input_layernorm.weight.uniform_(0.6, 1.4)
-            layer.post_attention_layernorm.weight.uniform_(0.6, 1.4)
+            layer.post_attn_layernorm.weight.uniform_(0.6, 1.4)
     model.half().save_pretrained(dense)
     path = dense / "config.json"
     config = json.loads(path.read_text())
     if family == "Yi":
         source = dense / "model.safetensors"
         tensors = {
-            k.replace(".input_layernorm.", ".ln1.").replace(".post_attention_layernorm.", ".ln2."): v
+            k.replace(".input_layernorm.", ".ln1.").replace(".post_attn_layernorm.", ".ln2."): v
             for k, v in load_file(source).items()
         }
         save_file(tensors, source)
@@ -74,7 +74,7 @@ def packed(request, tmp_path_factory):
     if family == "Yi":
         packed_tensors = load_file(folder / "packed" / "model.safetensors")
         for i, layer in enumerate(model.model.layers):
-            for name in ("input_layernorm", "post_attention_layernorm"):
+            for name in ("input_layernorm", "post_attn_layernorm"):
                 torch.testing.assert_close(
                     packed_tensors[f"model.layers.{i}.{name}.weight"], getattr(layer, name).weight
                 )

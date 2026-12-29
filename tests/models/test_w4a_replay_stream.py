@@ -67,7 +67,7 @@ def test_stream_bindings_follow_data_parallel_replicas():
         # problem cannot occur and the assertions below would prove nothing.
         assert getattr(replica, "_former_parameters", None) is not None
         for module in (replica, replica.self_attn, replica.mlp,
-                       replica.input_layernorm, replica.post_attention_layernorm):
+                       replica.input_layernorm, replica.post_attn_layernorm):
             assert getattr(module.forward, "__self__", None) is module
 
     source = torch.randn((1, 3, 128), generator=torch.Generator().manual_seed(17),
@@ -808,13 +808,13 @@ def _headroom_replay_model(activation, dtype=torch.bfloat16):
      ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"),
      "self_attn.q_proj", "input_layernorm"),
     ({"mode": "w4a_nvfp4", "recipe": "nvidia_headroom"},
-     ("mlp.gate_proj", "mlp.up_proj"), "mlp.gate_proj", "post_attention_layernorm"),
+     ("mlp.gate_proj", "mlp.up_proj"), "mlp.gate_proj", "post_attn_layernorm"),
     ({"mode": "w4a_nvfp4", "recipe": "least_squares",
       "attention": {"mode": "w4a_nvfp4", "recipe": "nvidia_headroom"}},
      ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"),
      "self_attn.q_proj", "input_layernorm"),
     ({"mode": "w4a_nvfp4", "recipe": "nvidia_headroom", "attention": {"mode": "w4afp8"}},
-     ("mlp.gate_proj", "mlp.up_proj"), "mlp.gate_proj", "post_attention_layernorm"),
+     ("mlp.gate_proj", "mlp.up_proj"), "mlp.gate_proj", "post_attn_layernorm"),
 ])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_installed_norm_replay_uses_frozen_headroom_scale(monkeypatch, activation, leaves,

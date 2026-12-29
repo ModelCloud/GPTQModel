@@ -29,7 +29,7 @@ def test_released_checkpoint_geometry_and_decoder_plan():
     plan = ModulePlan.from_tree(VideoLlavaQModel.module_tree)
     layer = model.model.language_model.layers[0]
     owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
-    dense = {"input_layernorm", "post_attention_layernorm"}
+    dense = {"input_layernorm", "post_attn_layernorm"}
     packed = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
     assert owners == dense | packed
     assert all(plan.find(name).quantize for name in packed)

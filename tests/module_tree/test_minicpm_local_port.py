@@ -98,7 +98,7 @@ def test_every_checkpoint_tensor_has_deepest_live_plan_owner(moe, kv, bias):
     assert declared == expected
     for layer in model.model.layers:
         owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
-        assert owners == expected | {"input_layernorm", "post_attention_layernorm"} | ({"mlp.router"} if moe else set())
+        assert owners == expected | {"input_layernorm", "post_attn_layernorm"} | ({"mlp.router"} if moe else set())
         for owner in owners:
             spec = plan.find(owner)
             assert spec is not None
@@ -120,7 +120,7 @@ def test_every_checkpoint_tensor_has_deepest_live_plan_owner(moe, kv, bias):
 
 def test_dense_registry_plan_is_unchanged_and_moe_selection_is_request_local():
     expected = [["input_layernorm:!"], ["self_attn.q", "self_attn.k", "self_attn.v"],
-                ["self_attn.out"], ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]]
+                ["self_attn.out"], ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]]
     assert MiniCPMGPTQ.build_layer_modules(MiniCPMGPTQ.module_tree, include_capture_only=True) == expected
     with torch.device("meta"):
         moe = MiniCPMForCausalLM(_config(num_experts=3, num_experts_per_tok=2))
@@ -160,11 +160,11 @@ def test_awq_scale_folds_preserve_dense_and_moe_layer_output(moe, kv, bias):
         expected.append(("self_attn.v", ["self_attn.out"], []))
     if moe:
         # The unquantized router reads the same normed tensor and is compensated.
-        expected.append(("post_attention_layernorm",
+        expected.append(("post_attn_layernorm",
                          [f"mlp.experts.{i}.{name}" for i in range(3) for name in ("w1", "w3")], ["mlp.router"]))
         expected += [(f"mlp.experts.{i}.w3", [f"mlp.experts.{i}.w2"], []) for i in range(3)]
     else:
-        expected += [("post_attention_layernorm", ["mlp.gate", "mlp.up"], []),
+        expected += [("post_attn_layernorm", ["mlp.gate", "mlp.up"], []),
                      ("mlp.up", ["mlp.down"], [])]
     # The processor plans against the compiled effective (MoE) tree.
     with MiniCPMGPTQ._module_tree_context(tree):

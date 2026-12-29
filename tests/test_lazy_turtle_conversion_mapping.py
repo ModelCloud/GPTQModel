@@ -686,7 +686,7 @@ def test_inkling2_loop_reverse_map_resolves_message_gates_and_packed_experts(tmp
         "model.llm.layers.6.attn.rel_l2_clip.scale"
     )
     assert resolve("model.language_model.token_embedding.embed_norm.weight") == "model.llm.embed_norm.weight"
-    assert resolve("model.language_model.layers.6.post_attention_convolution.conv1d.weight") == (
+    assert resolve("model.language_model.layers.6.post_attn_convolution.conv1d.weight") == (
         "model.llm.layers.6.attn_sconv.weight"
     )
     assert resolve("model.language_model.layers.6.mlp.experts.gate_up_weight") == (

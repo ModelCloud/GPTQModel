@@ -31,7 +31,7 @@ EXPECTED_PLAN = {
     "blocks": [["input_layernorm:!"],
                ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
                ["self_attn.out"],
-               ["post_attention_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]],
+               ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]],
 }
 
 
@@ -49,10 +49,10 @@ def _released_checkpoint_key(name):
         name = name.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
         if ".blocks." in name:
             name = name.replace(".input_layernorm.", ".norm1.")
-            name = name.replace(".post_attention_layernorm.", ".norm2.")
+            name = name.replace(".post_attn_layernorm.", ".norm2.")
         elif ".layers." in name:
             name = name.replace(".input_layernorm.", ".layer_norm1.")
-            name = name.replace(".post_attention_layernorm.", ".layer_norm2.")
+            name = name.replace(".post_attn_layernorm.", ".layer_norm2.")
         else:
             name = name.replace(".final_layernorm.", ".post_layernorm.")
     return name

@@ -73,7 +73,7 @@ class VJEPA2Layer(ViTLayer):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, output_attentions=False, use_cache=False):
         update, weights = self.self_attn(self.input_layernorm(hidden_states), position_embeddings, attention_mask)
         residual = hidden_states + update
-        states = residual + self.mlp(self.post_attention_layernorm(residual))
+        states = residual + self.mlp(self.post_attn_layernorm(residual))
         return (states, weights) if output_attentions else states
 
 

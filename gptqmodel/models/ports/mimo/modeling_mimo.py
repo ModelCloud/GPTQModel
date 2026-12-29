@@ -28,7 +28,7 @@ class MiMoMTPLayers(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = Qwen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = Qwen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = Qwen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.token_layernorm = Qwen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.hidden_layernorm = Qwen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.input_proj = nn.Linear(2 * config.hidden_size, config.hidden_size, bias=False)
@@ -70,7 +70,7 @@ class MiMoMTPLayers(nn.Module):
             **kwargs,
         )
         hidden_states = residual + hidden_states
-        hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        hidden_states = hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
         return self.final_layernorm(hidden_states)
 
 

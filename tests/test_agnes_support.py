@@ -55,7 +55,7 @@ def test_agnes_simple_and_full_layer_modules_cover_delta_global_and_parallel_ffn
     full_names = {name for block in full for name in block}
     for excluded in (
         "input_layernorm:!",
-        "post_attention_layernorm:!",
+        "post_attn_layernorm:!",
         "delta_attn.norm:!",
         "delta_attn:!",
         "delta_attn.conv1d:!",

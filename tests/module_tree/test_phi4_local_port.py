@@ -21,7 +21,7 @@ from tests.test_phi4_local_port import _config, _model
 
 
 PROJECTIONS = ("self_attn.fused_qkv", "self_attn.out", "mlp.gate_up_proj", "mlp.down")
-NORMS = ("input_layernorm", "post_attention_layernorm")
+NORMS = ("input_layernorm", "post_attn_layernorm")
 ADAPTERS = tuple(f"{p}.lora_{ab}.{mode}" for p in PROJECTIONS for ab in ("A", "B") for mode in ("vision", "speech"))
 EXPECTED_PLAN = {
     "prefix": "model.layers",
@@ -33,7 +33,7 @@ EXPECTED_PLAN = {
         ["self_attn.out.base_layer"],
         ["self_attn.out.lora_A.vision:!", "self_attn.out.lora_A.speech:!"],
         ["self_attn.out.lora_B.vision:!", "self_attn.out.lora_B.speech:!"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.gate_up_proj.base_layer"],
         ["mlp.gate_up_proj.lora_A.vision:!", "mlp.gate_up_proj.lora_A.speech:!"],
         ["mlp.gate_up_proj.lora_B.vision:!", "mlp.gate_up_proj.lora_B.speech:!"],
@@ -93,7 +93,7 @@ def test_awq_norm_folds_compensate_modality_loras(mode):
         assert checked == [
             ("input_layernorm", ["self_attn.fused_qkv.base_layer"],
              ["self_attn.fused_qkv.lora_A.vision", "self_attn.fused_qkv.lora_A.speech"]),
-            ("post_attention_layernorm", ["mlp.gate_up_proj.base_layer"],
+            ("post_attn_layernorm", ["mlp.gate_up_proj.base_layer"],
              ["mlp.gate_up_proj.lora_A.vision", "mlp.gate_up_proj.lora_A.speech"]),
         ]
 
@@ -119,12 +119,12 @@ def _released_key(name):
     for leaf in ("q", "k", "v", "out"):
         name = name.replace(f".self_attn.{leaf}.", f".self_attn.{leaf}_proj.")
     return (
-        name.replace(".img_processor.post_attention_layernorm.", ".img_processor.post_layernorm.")
+        name.replace(".img_processor.post_attn_layernorm.", ".img_processor.post_layernorm.")
         .replace(".head.self_attn.", ".head.attention.")
         .replace(".mlp.up.", ".mlp.fc1.")
         .replace(".mlp.down.", ".mlp.fc2.")
         .replace(".input_layernorm.", ".layer_norm1.")
-        .replace(".post_attention_layernorm.", ".layer_norm2.")
+        .replace(".post_attn_layernorm.", ".layer_norm2.")
     )
 
 

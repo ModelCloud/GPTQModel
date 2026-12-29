@@ -68,7 +68,7 @@ class GraniteMoeHybridQModel(BaseQModel):
             # branch (measured 1.5e-2 relative logit drift on a tiny model).
             # Disable the fold instead of emitting an unscoreable group; every
             # projection still quantizes plainly.
-            "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:nosrc",),
             "mlp:moe:?": {
                 # The top-k router owns a 2-D checkpoint weight on the MoE
                 # block input. Declare it so the plan covers that weight; it

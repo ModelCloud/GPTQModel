@@ -37,7 +37,7 @@ _LLAMA_GGUF_TENSORS = (
     ("output_norm.weight", "model.norm.weight"),
     ("output.weight", "lm_head.weight"),
     ("blk.0.attn_norm.weight", "model.layers.0.input_layernorm.weight"),
-    ("blk.0.ffn_norm.weight", "model.layers.0.post_attention_layernorm.weight"),
+    ("blk.0.ffn_norm.weight", "model.layers.0.post_attn_layernorm.weight"),
     ("blk.0.attn_q.weight", "model.layers.0.self_attn.q.weight"),
     ("blk.0.attn_k.weight", "model.layers.0.self_attn.k.weight"),
     ("blk.0.attn_v.weight", "model.layers.0.self_attn.v.weight"),
@@ -52,7 +52,7 @@ _GEMMA2_GGUF_TENSORS = (
     ("output_norm.weight", "model.norm.weight"),
     ("output.weight", "lm_head.weight"),
     ("blk.0.attn_norm.weight", "model.layers.0.input_layernorm.weight"),
-    ("blk.0.post_attention_norm.weight", "model.layers.0.post_attention_layernorm.weight"),
+    ("blk.0.post_attention_norm.weight", "model.layers.0.post_attn_layernorm.weight"),
     ("blk.0.ffn_norm.weight", "model.layers.0.pre_feedforward_layernorm.weight"),
     ("blk.0.post_ffw_norm.weight", "model.layers.0.post_feedforward_layernorm.weight"),
     ("blk.0.attn_q.weight", "model.layers.0.self_attn.q.weight"),
@@ -81,7 +81,7 @@ _GEMMA3_GGUF_TENSORS = (
         0,
         (
             ("attn_norm.weight", "input_layernorm.weight"),
-            ("post_attention_norm.weight", "post_attention_layernorm.weight"),
+            ("post_attention_norm.weight", "post_attn_layernorm.weight"),
             ("ffn_norm.weight", "pre_feedforward_layernorm.weight"),
             ("post_ffw_norm.weight", "post_feedforward_layernorm.weight"),
             ("attn_q.weight", "self_attn.q.weight"),
@@ -106,7 +106,7 @@ _PHI3_GGUF_TENSORS = (
         0,
         (
             ("attn_norm.weight", "input_layernorm.weight"),
-            ("ffn_norm.weight", "post_attention_layernorm.weight"),
+            ("ffn_norm.weight", "post_attn_layernorm.weight"),
             ("attn_qkv.weight", "self_attn.fused_qkv.weight"),
             ("attn_output.weight", "self_attn.out.weight"),
             ("ffn_up.weight", "mlp.gate_up_proj.weight"),
@@ -131,8 +131,8 @@ _GPT2_GGUF_TENSORS = (
             ("attn_qkv.bias", "self_attn.fused_qkv.bias"),
             ("attn_output.weight", "self_attn.out.weight"),
             ("attn_output.bias", "self_attn.out.bias"),
-            ("ffn_norm.weight", "post_attention_layernorm.weight"),
-            ("ffn_norm.bias", "post_attention_layernorm.bias"),
+            ("ffn_norm.weight", "post_attn_layernorm.weight"),
+            ("ffn_norm.bias", "post_attn_layernorm.bias"),
             ("ffn_up.weight", "mlp.up.weight"),
             ("ffn_up.bias", "mlp.up.bias"),
             ("ffn_down.weight", "mlp.down.weight"),
@@ -621,7 +621,7 @@ def _write_tiny_bloom_gguf(path, model):
             "input_layernorm": "attn_norm",
             "self_attn.fused_qkv": "attn_qkv",
             "self_attn.out": "attn_output",
-            "post_attention_layernorm": "ffn_norm",
+            "post_attn_layernorm": "ffn_norm",
             "mlp.up": "ffn_up",
             "mlp.down": "ffn_down",
         },
@@ -697,7 +697,7 @@ def _write_tiny_stablelm_gguf(path, model):
         layer_out_prefix="blk.0.",
         suffixes={
             "input_layernorm": "attn_norm",
-            "post_attention_layernorm": "ffn_norm",
+            "post_attn_layernorm": "ffn_norm",
             "self_attn.q": "attn_q",
             "self_attn.k": "attn_k",
             "self_attn.v": "attn_v",
@@ -734,7 +734,7 @@ def _write_tiny_starcoder2_gguf(path, model):
         layer_out_prefix="blk.0.",
         suffixes={
             "input_layernorm": "attn_norm",
-            "post_attention_layernorm": "ffn_norm",
+            "post_attn_layernorm": "ffn_norm",
             "self_attn.q": "attn_q",
             "self_attn.k": "attn_k",
             "self_attn.v": "attn_v",
@@ -1071,7 +1071,7 @@ def test_gguf_state_round_trips_qwen2_moe(tmp_path):
         "output_norm.weight": sd["model.norm.weight"],
         "output.weight": sd["lm_head.weight"],
         "blk.0.attn_norm.weight": sd[L+"input_layernorm.weight"],
-        "blk.0.ffn_norm.weight": sd[L+"post_attention_layernorm.weight"],
+        "blk.0.ffn_norm.weight": sd[L+"post_attn_layernorm.weight"],
         "blk.0.attn_q.weight": sd[L+"self_attn.q.weight"], "blk.0.attn_q.bias": sd[L+"self_attn.q.bias"],
         "blk.0.attn_k.weight": sd[L+"self_attn.k.weight"], "blk.0.attn_k.bias": sd[L+"self_attn.k.bias"],
         "blk.0.attn_v.weight": sd[L+"self_attn.v.weight"], "blk.0.attn_v.bias": sd[L+"self_attn.v.bias"],
@@ -1111,7 +1111,7 @@ def test_gguf_state_round_trips_gpt_oss(tmp_path):
         idx, _, tail = k[len("model.layers."):].partition(".")
         if tail in ("input_layernorm.weight",):
             t[f"blk.{idx}.attn_norm.weight"] = v
-        elif tail == "post_attention_layernorm.weight":
+        elif tail == "post_attn_layernorm.weight":
             t[f"blk.{idx}.post_attention_norm.weight"] = v
         elif tail.startswith("self_attn."):
             leaf = tail[len("self_attn."):]
@@ -1218,8 +1218,8 @@ def test_gguf_state_round_trips_nemotron(tmp_path):
         idx, _, tail = k[len("model.layers."):].partition(".")
         if tail == "input_layernorm.weight": t[f"blk.{0}.attn_norm.weight"] = v + 1
         elif tail == "input_layernorm.bias": t[f"blk.{0}.attn_norm.bias"] = v
-        elif tail in ("post_attention_layernorm.weight",): t["blk.0.ffn_norm.weight"] = v + 1
-        elif tail == "post_attention_layernorm.bias": t["blk.0.ffn_norm.bias"] = v
+        elif tail in ("post_attn_layernorm.weight",): t["blk.0.ffn_norm.weight"] = v + 1
+        elif tail == "post_attn_layernorm.bias": t["blk.0.ffn_norm.bias"] = v
         elif tail.startswith("self_attn."):
             leaf = tail[len("self_attn."):].replace("out.", "output.")
             t[f"blk.0.attn_{leaf}"] = v
@@ -1248,7 +1248,7 @@ def test_gguf_state_round_trips_deci(tmp_path):
         if not k.startswith("model.layers."): continue
         idx, _, tail = k[len("model.layers."):].partition(".")
         if tail == "input_layernorm.weight": t[f"blk.{0}.attn_norm.weight"] = v
-        elif tail in ("post_attention_layernorm.weight",): t["blk.0.ffn_norm.weight"] = v
+        elif tail in ("post_attn_layernorm.weight",): t["blk.0.ffn_norm.weight"] = v
         elif tail.startswith("self_attn."):
             leaf = tail[len("self_attn."):].replace("out.", "output.")
             if leaf in ("q.weight", "q.bias"):
@@ -1268,7 +1268,7 @@ def test_gguf_state_round_trips_deci(tmp_path):
         elif k.startswith("model.layers."):
             idx, _, tail = k[len("model.layers."):].partition(".")
             if tail == "input_layernorm.weight": t2[f"blk.{idx}.attn_norm.weight"] = v
-            elif tail == "post_attention_layernorm.weight": t2[f"blk.{idx}.ffn_norm.weight"] = v
+            elif tail == "post_attn_layernorm.weight": t2[f"blk.{idx}.ffn_norm.weight"] = v
             elif tail.startswith("self_attn."):
                 leaf = tail[len("self_attn."):].replace("out.", "output.")
                 if leaf in ("q.weight", "q.bias"): v = qk_fwd(v, 2)
@@ -1304,7 +1304,7 @@ def test_gguf_state_round_trips_qwen3_5(tmp_path):
         idx, _, tail = k[len("model.layers."):].partition(".")
         p = f"blk.{idx}."
         if tail == "input_layernorm.weight": t[p+"attn_norm.weight"] = v + 1
-        elif tail == "post_attention_layernorm.weight": t[p+"post_attention_norm.weight"] = v + 1
+        elif tail == "post_attn_layernorm.weight": t[p+"post_attention_norm.weight"] = v + 1
         elif tail == "self_attn.q_norm.weight": t[p+"attn_q_norm.weight"] = v + 1
         elif tail == "self_attn.k_norm.weight": t[p+"attn_k_norm.weight"] = v + 1
         elif tail.startswith("self_attn."):
@@ -1360,7 +1360,7 @@ def test_gguf_state_round_trips_qwen3_5_moe(tmp_path):
         idx, _, tail = k[len("model.layers."):].partition(".")
         p = f"blk.{idx}."
         if tail == "input_layernorm.weight": t[p+"attn_norm.weight"] = v + 1
-        elif tail == "post_attention_layernorm.weight": t[p+"post_attention_norm.weight"] = v + 1
+        elif tail == "post_attn_layernorm.weight": t[p+"post_attention_norm.weight"] = v + 1
         elif tail == "self_attn.q_norm.weight": t[p+"attn_q_norm.weight"] = v + 1
         elif tail == "self_attn.k_norm.weight": t[p+"attn_k_norm.weight"] = v + 1
         elif tail.startswith("self_attn."):

@@ -33,7 +33,7 @@ def test_actual_checkpoint_owners_plan_roles_lifecycle_and_looper(device, bias, 
     expected_quantized = {f"self_attn.{name}" for name in ("q", "k", "v", "out")}
     expected_quantized |= {f"mlp.experts.{i}.{name}" for i in range(experts)
                            for name in ("gate", "up", "down")}
-    expected_nonquantized = {"input_layernorm", "post_attention_layernorm", "mlp.router"}
+    expected_nonquantized = {"input_layernorm", "post_attn_layernorm", "mlp.router"}
     declared = {name for block in wrapper.simple_layer_modules(config, qcfg) for name in block}
     assert declared == expected_quantized
     awq_declared = {name for block in wrapper.simple_layer_modules(config, qcfg, is_awq_quantize=True)
@@ -85,7 +85,7 @@ def test_awq_scale_folds_preserve_real_layer_output(kv_heads):
         checked = assert_awq_folds_neutral(GrinMoeQModel, model, layer, forward)
         groups = {source: (targets, consumers) for source, targets, consumers in checked}
         assert groups["input_layernorm"][0] == ["self_attn.q", "self_attn.k", "self_attn.v"]
-        assert groups["post_attention_layernorm"] == (
+        assert groups["post_attn_layernorm"] == (
             [f"mlp.experts.{i}.{name}" for i in range(experts) for name in ("gate", "up")],
             ["mlp.router"],
         )

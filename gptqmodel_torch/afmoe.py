@@ -85,7 +85,7 @@ class _AfmoeLayer(_Layer):
 
     def forward(self, x, rotations, mask, cache):
         attended = self.self_attn(self.input_layernorm(x), rotations, mask, cache)
-        x = x + self.post_attention_layernorm(attended)
+        x = x + self.post_attn_layernorm(attended)
         return x + self.post_mlp_layernorm(self.mlp(self.pre_mlp_layernorm(x)))
 
 

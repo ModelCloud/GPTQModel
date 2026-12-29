@@ -73,7 +73,7 @@ class _XingLayer(_DeepseekLayer):
 
     def forward(self, stream, rotations, mask, cache):
         stream = self.attn_hc(stream, self.self_attn, self.input_layernorm, rotations, mask, cache)
-        return self.ffn_hc(stream, self.mlp, self.post_attention_layernorm)
+        return self.ffn_hc(stream, self.mlp, self.post_attn_layernorm)
 
 
 class StandaloneXing4(StandaloneDeepseekV3):

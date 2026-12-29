@@ -100,7 +100,7 @@ def _legacy_key(name, depth):
     index, expert_layer = divmod(physical, 2)
     prefix = f"model.layers.{index}."
     if leaf.startswith("input_norm."):
-        norm = "post_attention_layernorm" if expert_layer else "input_layernorm"
+        norm = "post_attn_layernorm" if expert_layer else "input_layernorm"
         return prefix + norm + "." + leaf.removeprefix("input_norm.")
     if leaf.startswith("res_scale."):
         field = leaf.removeprefix("res_scale.")

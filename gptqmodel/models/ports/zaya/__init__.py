@@ -215,7 +215,7 @@ class ZayaDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.self_attn = ZayaAttention(config, idx)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = ZayaSparseMoE(config, idx)
         self.post_attention_residual_scale = ZayaResidualScale(config)
         self.post_mlp_residual_scale = ZayaResidualScale(config)
@@ -223,7 +223,7 @@ class ZayaDecoderLayer(GradientCheckpointingLayer):
     def forward(self, hidden_states, router_states=None, **kwargs):
         branch, _ = self.self_attn(self.input_layernorm(hidden_states.to(self.input_layernorm.weight.dtype)), **kwargs)
         x = self.post_attention_residual_scale(branch, hidden_states)
-        branch, state = self.mlp(self.post_attention_layernorm(x.to(self.post_attention_layernorm.weight.dtype)), router_states)
+        branch, state = self.mlp(self.post_attn_layernorm(x.to(self.post_attn_layernorm.weight.dtype)), router_states)
         return self.post_mlp_residual_scale(branch, x), state
 
 

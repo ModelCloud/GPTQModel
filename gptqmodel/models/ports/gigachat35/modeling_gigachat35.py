@@ -623,13 +623,13 @@ class GigaChat35DecoderLayer(GradientCheckpointingLayer):
 
         if self.use_pre:
             self.input_layernorm = _build_norm(config, config.hidden_size)
-            self.post_attention_layernorm = _build_norm(
+            self.post_attn_layernorm = _build_norm(
                 config, config.hidden_size
             )
         else:
             # Post-only checkpoints still store these two unused RMSNorm weights.
             self.input_layernorm = GigaChat35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-            self.post_attention_layernorm = GigaChat35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+            self.post_attn_layernorm = GigaChat35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         if self.use_post:
             self.post_self_attn_layernorm = _build_norm(
                 config, config.hidden_size
@@ -672,7 +672,7 @@ class GigaChat35DecoderLayer(GradientCheckpointingLayer):
 
         residual = hidden_states
         if self.use_pre:
-            hidden_states = self.post_attention_layernorm(hidden_states)
+            hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         if self.use_post:
             hidden_states = self.post_feedforward_layernorm(hidden_states)

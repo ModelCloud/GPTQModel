@@ -430,7 +430,7 @@ class DeepseekV2DecoderLayer(GradientCheckpointingLayer):
         )
         self.mlp = DeepseekV2MoE(config) if is_moe else DeepseekV2MLP(config)
         self.input_layernorm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = DeepseekV2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, cache=None, **kwargs):
         residual = hidden_states
@@ -439,7 +439,7 @@ class DeepseekV2DecoderLayer(GradientCheckpointingLayer):
             attention_mask=attention_mask, cache=cache, **kwargs,
         )
         hidden_states = residual + hidden_states
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class DeepseekV2ModelBase(TypedModelBase):

@@ -509,7 +509,7 @@ def test_fused_norms_are_the_inverse_scalings():
                 atol=1e-6,
             )
             assert torch.allclose(
-                layer.post_attention_layernorm.weight,
+                layer.post_attn_layernorm.weight,
                 1.0 / state_layer.s_norm_upgate,
                 atol=1e-6,
             )

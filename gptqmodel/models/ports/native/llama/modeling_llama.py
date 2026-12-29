@@ -73,7 +73,7 @@ class LlamaDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         self.self_attn = LlamaAttention(config, layer_idx)
         self.mlp = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
 class LlamaModelBase(NativeModelBase):

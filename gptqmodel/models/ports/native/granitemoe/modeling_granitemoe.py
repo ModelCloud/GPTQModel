@@ -113,7 +113,7 @@ class GraniteMoeDecoderLayer(GradientCheckpointingLayer):
         self.residual_multiplier = config.residual_multiplier
         self.self_attn = self.attention_class(config, layer_idx)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.mlp = self.moe_class(config)
 
     def _feed_forward(self, values):
@@ -123,7 +123,7 @@ class GraniteMoeDecoderLayer(GradientCheckpointingLayer):
         attention, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask,
                                       cache=cache, position_embeddings=position_embeddings, **kwargs)
         residual = hidden_states + self.residual_multiplier * attention
-        return residual + self.residual_multiplier * self._feed_forward(self.post_attention_layernorm(residual))
+        return residual + self.residual_multiplier * self._feed_forward(self.post_attn_layernorm(residual))
 
 
 class GraniteMoeModelBase(GraniteModelBase):

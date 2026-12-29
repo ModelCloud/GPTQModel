@@ -448,7 +448,7 @@ def test_independent_decoder_equations_and_3axis_rope(kv_heads, implementation):
         scores.masked_fill_(torch.ones(seq, seq, dtype=torch.bool).triu(1), -torch.inf)
         attended = (scores.float().softmax(-1).double() @ v).transpose(1, 2).reshape(2, seq, 32)
         hidden = hidden + F.linear(attended, state[root + "self_attn.out.weight"])
-        x = norm(hidden, state[root + "post_attention_layernorm.weight"])
+        x = norm(hidden, state[root + "post_attn_layernorm.weight"])
         hidden = hidden + F.linear(
             F.silu(F.linear(x, state[root + "mlp.gate.weight"]))
             * F.linear(x, state[root + "mlp.up.weight"]),
@@ -611,7 +611,7 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
             actual = wrapper.model.state_dict()[name]
             in_decoder = name.startswith("layers.") or ".layers." in name
             expect_fold = in_decoder and name.endswith(
-                (".input_layernorm.weight", ".post_attention_layernorm.weight")
+                (".input_layernorm.weight", ".post_attn_layernorm.weight")
             )
             assert torch.equal(actual, value) is not expect_fold, name
     ids = calibration[0]["input_ids"]

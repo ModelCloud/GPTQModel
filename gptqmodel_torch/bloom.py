@@ -82,13 +82,13 @@ class _Layer(nn.Module):
         eps = config.get("layer_norm_epsilon", 1e-5)
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
         self.self_attn = _Attention(config, index, group)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=eps)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = _MLP(config, group)
 
     def forward(self, x, slopes, mask, cache):
         norm = self.input_layernorm(x)
         x = (norm if self.post_norm_residual else x) + self.self_attn(norm, slopes, mask, cache)
-        norm = self.post_attention_layernorm(x)
+        norm = self.post_attn_layernorm(x)
         return (norm if self.post_norm_residual else x) + self.mlp(norm)
 
 

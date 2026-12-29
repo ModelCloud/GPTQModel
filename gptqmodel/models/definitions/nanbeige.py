@@ -28,7 +28,7 @@ class NanbeigeQModel(LoopedLayerCaptureMixin, BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0:q", "k:0:k", "v:0:v", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("gate:0:gate", "up:0:up", "down:1:down"),
         },
     ]

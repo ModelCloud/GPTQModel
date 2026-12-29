@@ -82,7 +82,7 @@ def test_awq_scale_folds_preserve_real_media_decoder_output(layout, kv_heads):
         with eager_torch_ssm_kernels():
             return model(**inputs, use_cache=False).logits
 
-    mlp = {("post_attention_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))}
+    mlp = {("post_attn_layernorm", ("mlp.gate", "mlp.up")), ("mlp.up", ("mlp.down",))}
     for layer, kind in zip(model.vlm.model.language_model.layers, model.config.vlm_config.text_config.layer_types):
         checked = assert_awq_folds_neutral(QwenDriveQModel, model, layer, forward)
         groups = {(source, tuple(targets)) for source, targets, _ in checked}

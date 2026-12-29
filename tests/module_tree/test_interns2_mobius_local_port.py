@@ -50,7 +50,7 @@ NONQUANTIZED_LEAVES = {
     "linear_attn.in_proj_a",
     "mlp.shared_expert_gate",
     "input_layernorm",
-    "post_attention_layernorm",
+    "post_attn_layernorm",
     "router",
     "experts",
     "patch_embedding",
@@ -136,11 +136,11 @@ def test_registration_loader_policy_and_metadata():
 def test_module_node_identities_and_embedding_replacement():
     model = _tiny_model()
     query = model.model.language_model.layers[3].self_attn.q
-    assert (query.node_name, query.node_path) == ("q", ".text.layer.3.attention.q")
+    assert (query.node_name, query.node_path) == ("q", ".text.layer.3.self_attn.q")
     vision_qkv = model.model.visual.blocks[0].self_attn.fused_qkv
     assert (vision_qkv.node_name, vision_qkv.node_path) == (
         "fused_qkv",
-        ".vision.layer.0.attention.fused_qkv",
+        ".vision.layer.0.self_attn.fused_qkv",
     )
     for path, module in model.named_modules():
         expected_name = path.rsplit(".", 1)[-1] if path else "model"
@@ -161,7 +161,7 @@ def test_module_node_identities_and_embedding_replacement():
     assert (
         causal.model.layers[3].self_attn.q.node_name,
         causal.model.layers[3].self_attn.q.node_path,
-    ) == ("q", ".text.layer.3.attention.q")
+    ) == ("q", ".text.layer.3.self_attn.q")
     causal.set_input_embeddings(torch.nn.Embedding(80, 32))
     assert causal.model.token_embedding.node_path == ".text.token_embedding"
 
@@ -169,7 +169,7 @@ def test_module_node_identities_and_embedding_replacement():
     assert (
         vision.blocks[0].self_attn.fused_qkv.node_name,
         vision.blocks[0].self_attn.fused_qkv.node_path,
-    ) == ("fused_qkv", ".vision.layer.0.attention.fused_qkv")
+    ) == ("fused_qkv", ".vision.layer.0.self_attn.fused_qkv")
 
 
 def test_module_plan_quantizes_layer_projections_and_preserves_shared_owners(monkeypatch):

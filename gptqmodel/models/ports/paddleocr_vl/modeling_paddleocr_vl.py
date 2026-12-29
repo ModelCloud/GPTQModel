@@ -136,7 +136,7 @@ class PaddleOCRVLDecoderLayer(GradientCheckpointingLayer):
         self.hidden_size = config.hidden_size
         self.input_layernorm = PaddleOCRVLRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.self_attn = PaddleOCRVLAttention(config, layer_idx)
-        self.post_attention_layernorm = PaddleOCRVLRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = PaddleOCRVLRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = PaddleOCRVLMLP(config)
 
     def forward(
@@ -161,7 +161,7 @@ class PaddleOCRVLDecoderLayer(GradientCheckpointingLayer):
         )
         hidden_states = residual + update
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = residual + self.mlp(hidden_states)
         return hidden_states, weights
 
@@ -324,7 +324,7 @@ class PaddleOCRVisionEncoderLayer(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = PaddleOCRVisionAttention(config)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = PaddleOCRVisionMLP(config)
 
     def forward(self, hidden_states: torch.Tensor, height: int, width: int) -> torch.Tensor:
@@ -332,7 +332,7 @@ class PaddleOCRVisionEncoderLayer(nn.Module):
         normalized = self.input_layernorm(hidden_states)
         hidden_states = residual + self.self_attn(normalized, height, width)
         residual = hidden_states
-        normalized = self.post_attention_layernorm(hidden_states)
+        normalized = self.post_attn_layernorm(hidden_states)
         return residual + self.mlp(normalized)
 
 

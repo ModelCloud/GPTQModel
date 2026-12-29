@@ -201,7 +201,7 @@ class Ernie4_5_VLMoeDecoderLayer(core.Ernie4_5_MoeDecoderLayer):
             else Ernie4_5_VLMoeMLP(config)
         )
         self.input_layernorm = Ernie4_5_VLMoeRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Ernie4_5_VLMoeRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Ernie4_5_VLMoeRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(
         self,
@@ -220,7 +220,7 @@ class Ernie4_5_VLMoeDecoderLayer(core.Ernie4_5_MoeDecoderLayer):
             **kwargs,
         )
         x = hidden_states + attn
-        z = self.post_attention_layernorm(x)
+        z = self.post_attn_layernorm(x)
         return x + (
             self.mlp(z, moe_mm_token_type_ids)[0] if isinstance(self.mlp, Ernie4_5_VLMoeMoeBlock) else self.mlp(z)
         )

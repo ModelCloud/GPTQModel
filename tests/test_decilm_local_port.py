@@ -174,7 +174,7 @@ def reference_forward(model, ids, mask=None, positions=None):
                 value = linear(value, prefix + "self_attn.out")
             x = x + value
         if not f.get("no_op"):
-            value = norm(x, prefix + "post_attention_layernorm")
+            value = norm(x, prefix + "post_attn_layernorm")
             if f.get("replace_with_linear"):
                 value = linear(value, prefix + "mlp.linear_mlp")
             else:

@@ -27,6 +27,7 @@ CHECKPOINT_SHAPES_SHA256 = "27ce703dd46fc370956fe6f965ac05884377bf413ae1cd6ef509
 # Released checkpoint spellings. Runtime modules use the canonical vocabulary;
 # only the pinned safetensors headers keep the published names.
 _RELEASED_LEAVES = {
+    ".post_attn_layernorm.": ".post_attention_layernorm.",
     ".self_attn.fused_qkv.": ".self_attn.q_k_v_proj.",
     ".self_attn.out.": ".self_attn.out_proj.",
     ".mlp.gate.": ".mlp.gate_proj.",
@@ -75,10 +76,10 @@ def test_real_weight_owners_resolve_to_exact_module_plan(bias, gate, kv_heads, d
     expected = {"self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
     assert declared == expected
     for layer in model.model.layers:
-        owners = expected | {"input_layernorm", "post_attention_layernorm"} | ({"self_attn.g_proj"} if gate else set())
+        owners = expected | {"input_layernorm", "post_attn_layernorm"} | ({"self_attn.g_proj"} if gate else set())
         keys = {name + ".weight" for name in owners}
         if bias:
-            keys |= {name + ".bias" for name in owners - {"input_layernorm", "post_attention_layernorm"}}
+            keys |= {name + ".bias" for name in owners - {"input_layernorm", "post_attn_layernorm"}}
         assert set(layer.state_dict()) == keys
         for key in keys:
             owner = key.rsplit(".", 1)[0]
@@ -107,8 +108,8 @@ def test_awq_scale_folds_preserve_sliding_and_full_layer_outputs(gate, bias, kv_
         groups = {source: (targets, consumers) for source, targets, consumers in checked}
         # The unquantized head gate reads the same normed input and is compensated.
         assert groups["input_layernorm"] == (["self_attn.fused_qkv"], ["self_attn.g_proj"] if gate else [])
-        assert groups["post_attention_layernorm"] == (["mlp.gate", "mlp.up"], [])
+        assert groups["post_attn_layernorm"] == (["mlp.gate", "mlp.up"], [])
         assert groups["mlp.up"] == (["mlp.down"], [])
         # `out` reads the attention output; no layer producer can absorb its scale.
-        assert set(groups) == {"input_layernorm", "post_attention_layernorm", "mlp.up"}
+        assert set(groups) == {"input_layernorm", "post_attn_layernorm", "mlp.up"}
         assert all("self_attn.out" not in targets for targets, _ in groups.values())

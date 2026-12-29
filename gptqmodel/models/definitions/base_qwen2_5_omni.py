@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 _THINKER_LAYER_MODULES = {
     "input_layernorm": ("input_layernorm:!",),
     "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-    "post_attention_layernorm": ("post_attention_layernorm:!",),
+    "post_attn_layernorm": ("post_attn_layernorm:!",),
     "mlp": ("gate:0", "up:0", "down:1"),
 }
 
@@ -102,7 +102,7 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
         if name.startswith("thinker.visual."):
             name = name.replace(".self_attn.", ".attn.")
             name = name.replace(".input_layernorm.", ".norm1.").replace(
-                ".post_attention_layernorm.", ".norm2."
+                ".post_attn_layernorm.", ".norm2."
             )
             return default_checkpoint_leaf(name)
         return default_checkpoint_leaf(default_checkpoint_attention_key(name))

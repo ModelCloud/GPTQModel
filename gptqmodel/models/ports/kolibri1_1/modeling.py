@@ -186,7 +186,7 @@ class Layer(GradientCheckpointingLayer):
         super().__init__()
         self.self_attn = Attention(c, i)
         self.mlp = DeepseekV3MLP(c, c.mlp_only_intermediate_size) if i in c.mlp_only_layers else Mixture(c)
-        for name in ("input_layernorm", "post_attention_layernorm", "post_self_attn_layernorm", "post_mlp_layernorm"):
+        for name in ("input_layernorm", "post_attn_layernorm", "post_self_attn_layernorm", "post_mlp_layernorm"):
             setattr(self, name, Qwen3RMSNorm(c.hidden_size, c.rms_norm_eps))
 
     def forward(self, x, attention_mask, position_embeddings, shared, pools, cache=None, **kwargs):
@@ -194,7 +194,7 @@ class Layer(GradientCheckpointingLayer):
             self.input_layernorm(x), position_embeddings, attention_mask, cache, shared, pools, **kwargs
         )
         x = x + self.post_self_attn_layernorm(attended)
-        return x + self.post_mlp_layernorm(self.mlp(self.post_attention_layernorm(x)))
+        return x + self.post_mlp_layernorm(self.mlp(self.post_attn_layernorm(x)))
 
 
 class KolibriModelBase(NativeModelBase):

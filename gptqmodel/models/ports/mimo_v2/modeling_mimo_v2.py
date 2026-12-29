@@ -363,7 +363,7 @@ class MiMoV2DecoderLayer(GradientCheckpointingLayer):
             else MiMoV2MLP(config)
         )
         self.input_layernorm = MiMoV2RMSNorm(config.hidden_size, eps=config.layernorm_epsilon)
-        self.post_attention_layernorm = MiMoV2RMSNorm(config.hidden_size, eps=config.layernorm_epsilon)
+        self.post_attn_layernorm = MiMoV2RMSNorm(config.hidden_size, eps=config.layernorm_epsilon)
 
     def forward(
         self,
@@ -389,7 +389,7 @@ class MiMoV2DecoderLayer(GradientCheckpointingLayer):
         hidden_states = residual + hidden_states
 
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         hidden_states = residual + hidden_states
         return hidden_states
@@ -658,7 +658,7 @@ class MiMoVisionBlock(nn.Module):
     ):
         super().__init__()
         self.input_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
-        self.post_attention_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
+        self.post_attn_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
         self.self_attn = MiMoVisionAttention(
             dim=dim, num_heads=num_heads, num_kv_heads=num_kv_heads, head_dim=head_dim,
             use_sinks=use_sinks, window_size=window_size,
@@ -676,7 +676,7 @@ class MiMoVisionBlock(nn.Module):
             self.input_layernorm(hidden_states), cu_seqlens=cu_seqlens,
             position_embeddings=position_embeddings, full_attn=full_attn,
         )
-        hidden_states = hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        hidden_states = hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
         return hidden_states
 
 

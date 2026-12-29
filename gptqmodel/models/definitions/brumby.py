@@ -30,7 +30,7 @@ class BrumbyQModel(BaseQModel):
                 "q_norm:0:!",
                 "k_norm:0:!",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:1:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:1:!",),
             "mlp": (
                 "gate:0",
                 "up:0",

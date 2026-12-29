@@ -179,7 +179,7 @@ class K2HorizonQModel(BaseQModel):
                     "#": ("#",),
                 },
             },
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp:moe": {
                 "router": ("router:!",),
                 "experts": {

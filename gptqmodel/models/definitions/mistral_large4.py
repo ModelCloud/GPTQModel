@@ -38,7 +38,7 @@ _MODULE_TREE = [
             "indexer.weights_proj:!",
             "indexer.softmax_scaling:!",
         ),
-        "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+        "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
         "mlp": ("gate:0", "up:0", "down:1"),
         "mlp:moe": {
             "router": ("router:!",),

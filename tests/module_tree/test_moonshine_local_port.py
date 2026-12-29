@@ -62,7 +62,7 @@ def checkpoint(tmp_path):
             layer.cross_attn_layer_norm.weight.copy_(torch.linspace(0.5, 1.25, 48))
             layer.pre_mlp_layernorm.weight.copy_(torch.linspace(1.25, 0.5, 48))
     state = dict(model.state_dict())
-    for original, target in (("cross_attn_layer_norm", "post_attention_layernorm"),
+    for original, target in (("cross_attn_layer_norm", "post_attn_layernorm"),
                              ("pre_mlp_layernorm", "final_layernorm"), ("mlp.fused_gate_up", "mlp.fc1")):
         original, target = ("model.decoder.layers.0." + name for name in (original, target))
         for name in tuple(state):

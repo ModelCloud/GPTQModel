@@ -66,7 +66,7 @@ class SpeechT5Layer(GradientCheckpointingLayer):
         attention = {"config": config, "layer_idx": index, "is_decoder": decoder}
         self.self_attn = SpeechT5Attention(width, config.attention_heads, config.attention_dropout,
                                            is_causal=decoder, **attention)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         if decoder:
             self.cross_attn = SpeechT5Attention(width, config.attention_heads, config.attention_dropout, **attention)
             self.cross_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
@@ -78,7 +78,7 @@ class SpeechT5Layer(GradientCheckpointingLayer):
                 relative_keys=None, **kwargs):
         update, _ = self.self_attn(hidden_states, attention_mask=attention_mask, cache=cache,
                                    relative_keys=relative_keys)
-        state = self.post_attention_layernorm(hidden_states + self.dropout(update))
+        state = self.post_attn_layernorm(hidden_states + self.dropout(update))
         if memory is not None:
             update, _ = self.cross_attn(state, key_value_states=memory, attention_mask=memory_mask, cache=cache)
             state = self.cross_attn_layer_norm(state + self.dropout(update))

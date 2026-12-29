@@ -34,7 +34,7 @@ def test_audioset_encoder_plan():
     for layer in model.encoder.layers:
         owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
         assert {key for key in owners if plan.find(key).quantize} == _TARGETS
-        assert owners - _TARGETS == {"input_layernorm", "post_attention_layernorm"}
+        assert owners - _TARGETS == {"input_layernorm", "post_attn_layernorm"}
         assert ASTQModel.awq_fold_declarations(None, layer) == []
 
 

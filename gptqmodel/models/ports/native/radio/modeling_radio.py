@@ -188,14 +188,14 @@ class RadioLayer(GradientCheckpointingLayer):
         self.self_attn = RadioAttention(c)
         self.layer_scale1 = RadioLayerScale(c)
         self.drop_path = RadioDropPath(c.drop_path_rate) if c.drop_path_rate else nn.Identity()
-        self.post_attention_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.mlp = (RadioSwiGLUFFN if c.use_swiglu_ffn else RadioMLP)(c)
         self.layer_scale2 = RadioLayerScale(c)
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         delta, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, **kwargs)
         hidden_states = hidden_states + self.drop_path(self.layer_scale1(delta))
-        return hidden_states + self.drop_path(self.layer_scale2(self.mlp(self.post_attention_layernorm(hidden_states))))
+        return hidden_states + self.drop_path(self.layer_scale2(self.mlp(self.post_attn_layernorm(hidden_states))))
 
 
 class RadioModelBase(NativeModelBase):

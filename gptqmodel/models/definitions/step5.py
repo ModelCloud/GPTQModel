@@ -68,7 +68,7 @@ class Step5TextQModel(BaseQModel):
                 "indexer.k_norm:!:norm",
                 "ssmax_s:!",
             ),
-            "post_attention_layernorm": ("post_attention_layernorm:!:norm",),
+            "post_attn_layernorm": ("post_attn_layernorm:!:norm",),
             "mlp:moe:?": {
                 "router": ("router:!",),
                 "experts": {

@@ -336,7 +336,7 @@ class LongLlamaDecoderLayer(nn.Module):
             hidden_size=self.hidden_size, intermediate_size=config.intermediate_size, hidden_act=config.hidden_act
         )
         self.input_layernorm = LongLlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = LongLlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.post_attn_layernorm = LongLlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
     @lpcd_residual_paths(sequential_residual_paths)
     def forward(
@@ -359,7 +359,7 @@ class LongLlamaDecoderLayer(nn.Module):
         )
         hidden_states = residual + hidden_states
         residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.post_attn_layernorm(hidden_states)
         hidden_states = self.mlp(hidden_states)
         return residual + hidden_states, cache_layer
 

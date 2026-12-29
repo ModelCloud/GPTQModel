@@ -523,6 +523,8 @@ class WeightConverter(WeightTransform):
 
 def _materialize_copy(tensor: torch.Tensor, device=None, dtype=None) -> torch.Tensor:
     tensor = tensor[...]
+    if type(tensor) is torch.Tensor and device == "cpu" and tensor.is_cpu and tensor.dtype is dtype:
+        return tensor
     if dtype is not None or device is not None:
         tensor = tensor.to(device=device, dtype=dtype)
     return tensor
@@ -826,6 +828,8 @@ def convert_and_load_state_dict_in_model(
     weight_mapping = load_config.weight_mapping or []
     meta_model_state_dict = model.state_dict()
     has_disk = "disk" in device_map.values()
+    root_only = len(device_map) == 1 and "" in device_map
+    input_device = _get_device(device_map, "", valid_torch_device=True) if root_only else None
     resident_buffers = {k for k, _ in model.named_buffers()} if has_disk and not offload_buffers else set()
 
     loading_info = LoadStateDictInfo(
@@ -932,6 +936,8 @@ def convert_and_load_state_dict_in_model(
 
             if sharding_op is None and getattr(mapping, "force_cpu", False) and is_weight_converter(mapping):
                 param_device = "cpu"
+            elif root_only:
+                param_device = input_device
             else:
                 param_device = _get_device(device_map, renamed_key, valid_torch_device=True)
 

@@ -135,7 +135,7 @@ class _DecoderLayer(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(8)
         self.self_attn = attention
-        self.post_attention_layernorm = nn.LayerNorm(8)
+        self.post_attn_layernorm = nn.LayerNorm(8)
         self.mlp = mlp
 
 

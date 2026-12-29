@@ -39,7 +39,7 @@ class Starcoder2QModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             # ``down`` consumes the GELU of ``up``, so folding a scale into
             # ``up`` would not preserve the MLP output.
             "mlp": ("up:0:nosrc", "down:1"),

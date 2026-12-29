@@ -27,7 +27,7 @@ _MODULE_TREE = [
             "v:0",
             "out:1",
         ),
-        "post_attention_layernorm": ("post_attention_layernorm:!",),
+        "post_attn_layernorm": ("post_attn_layernorm:!",),
         "mlp": ("gate:0", "up:0", "down:1"),
     },
 ]

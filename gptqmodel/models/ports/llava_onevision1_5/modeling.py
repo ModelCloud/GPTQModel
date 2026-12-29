@@ -26,13 +26,13 @@ class VisionBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = Qwen3VLVisionAttention(config)
         self.mlp = SiglipMLP(config)
 
     def forward(self, x, boundaries, embeddings):
         x = x + self.self_attn(self.input_layernorm(x), boundaries, position_embeddings=embeddings)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class LlavaOnevision15VisionModel(NativeModelBase):

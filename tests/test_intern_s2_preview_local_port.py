@@ -361,7 +361,7 @@ def test_public_awq_scaled_quantized_safetensors_roundtrip(tmp_path, monkeypatch
                     for proj in ("gate", "up"))
     assert ("input_layernorm", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z")) in applied
     assert ("input_layernorm", ("self_attn.q", "self_attn.k", "self_attn.v")) in applied
-    assert applied.count(("post_attention_layernorm", experts)) == 2
+    assert applied.count(("post_attn_layernorm", experts)) == 2
     assert ("mlp.shared_expert.up", ("mlp.shared_expert.down",)) in applied
     assert not any(prev.startswith("linear_attn.") for prev, _ in applied)
     ids = torch.tensor([[1,2,3,4]])

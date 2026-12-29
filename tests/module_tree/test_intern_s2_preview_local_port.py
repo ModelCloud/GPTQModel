@@ -94,7 +94,7 @@ def test_live_decoder_owners_defuser_and_plan_consumers(layout, bias):
     experts = {f"mlp.{branch}.{projection}" for branch in ["shared_expert", "experts.0", "experts.1", "experts.2"]
                for projection in ["gate", "up", "down"]}
     common = {name + ".weight" for name in experts} | {
-        "input_layernorm.weight", "post_attention_layernorm.weight", "mlp.router.weight", "mlp.shared_expert_gate.weight"}
+        "input_layernorm.weight", "post_attn_layernorm.weight", "mlp.router.weight", "mlp.shared_expert_gate.weight"}
     for kind, layer in zip(layout, model.model.language_model.layers):
         if kind == "linear_attention":
             linears = {"linear_attn." + name for name in ("in_proj_qkv", "in_proj_z", "out_proj")}
@@ -240,7 +240,7 @@ def test_awq_folds_preserve_hybrid_model_output(layout):
         else:
             assert groups["input_layernorm"] == (["self_attn.q", "self_attn.k", "self_attn.v"], [])
         # Router and shared-expert gate read the same norm output as every expert.
-        assert groups["post_attention_layernorm"] == (EXPERT_GATE_UP, ["mlp.router", "mlp.shared_expert_gate"])
+        assert groups["post_attn_layernorm"] == (EXPERT_GATE_UP, ["mlp.router", "mlp.shared_expert_gate"])
         for branch in ("shared_expert", "experts.0", "experts.1", "experts.2"):
             assert groups[f"mlp.{branch}.up"] == ([f"mlp.{branch}.down"], [])
         assert len(groups) == len(checked) == 6

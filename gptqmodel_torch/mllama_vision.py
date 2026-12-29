@@ -123,7 +123,7 @@ class MllamaVisionEncoderLayer(nn.Module):
         self.self_attn = self.attention_class(config)
         self.mlp = self.make_mlp(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
         self.gate_attn = nn.Parameter(torch.zeros(1)) if is_gated else None
         self.gate_ffn = nn.Parameter(torch.zeros(1)) if is_gated else None
 
@@ -135,7 +135,7 @@ class MllamaVisionEncoderLayer(nn.Module):
         if self.gate_attn is not None:
             y = self.gate_attn.tanh() * y
         x = hidden_states + y
-        y = self.mlp(self.post_attention_layernorm(x))
+        y = self.mlp(self.post_attn_layernorm(x))
         if self.gate_ffn is not None:
             y = self.gate_ffn.tanh() * y
         return x + y

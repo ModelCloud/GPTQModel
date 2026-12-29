@@ -74,12 +74,12 @@ class _Block(nn.Module):
         width, eps = config["hidden_size"], config.get("layer_norm_epsilon", 1e-6)
         self.input_layernorm = _RMSNorm(width, eps)
         self.self_attn = _Attention(config, group, index)
-        self.post_attention_layernorm = _RMSNorm(width, eps)
+        self.post_attn_layernorm = _RMSNorm(width, eps)
         self.mlp = _MLP(config, group)
 
     def forward(self, x, tables, gain, mask, cache):
         x = x + self.self_attn(self.input_layernorm(x), tables, gain, mask, cache)
-        return x + self.mlp(self.post_attention_layernorm(x))
+        return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class StandaloneQwen(_StandaloneDecoder):

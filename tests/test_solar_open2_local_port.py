@@ -235,7 +235,7 @@ def test_independent_float64_full_decoder(kv_heads, full_proj, bias):
             else:
                 contribution = attention_oracle(normalized, layer.self_attn, positions, padding)
             expected += contribution
-            expected += moe_oracle(norm(expected, layer.post_attention_layernorm), layer.mlp)
+            expected += moe_oracle(norm(expected, layer.post_attn_layernorm), layer.mlp)
         expected = linear(norm(expected, model.model.norm), model.lm_head)
         actual = model(ids, attention_mask=padding, position_ids=positions, use_cache=False).logits
         torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
@@ -409,7 +409,7 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
     assert {(0, "self_attn.q"), (1, "self_attn.q"), (1, "mlp.shared_experts.gate")} <= searched
     # AWQ folds into both decoder norms and compensates the dense consumers
     # that read the same normed input (router and KDA decay/beta/gate inputs).
-    folded = ("input_layernorm.weight", "post_attention_layernorm.weight", "mlp.router.weight",
+    folded = ("input_layernorm.weight", "post_attn_layernorm.weight", "mlp.router.weight",
               "self_attn.b_proj.weight", "self_attn.f_proj.weight", "self_attn.f_a_proj.weight",
               "self_attn.g_a_proj.weight")
     before = {k: v.detach().clone() for k, v in wrapper.model.state_dict().items()}

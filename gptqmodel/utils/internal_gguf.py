@@ -181,7 +181,7 @@ _DENSE_DECODER_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
     (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.up$"), "blk.{bid}.ffn_up"),
     (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.down$"), "blk.{bid}.ffn_down"),
     (pcre.compile(r"^model\.layers\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.ffn_norm"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.post_attn_layernorm$"), "blk.{bid}.ffn_norm"),
 )
 _GEMMA2_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
     (pcre.compile(r"^model\.layers\.(\d+)\.self_attn\.q$"), "blk.{bid}.attn_q"),
@@ -192,7 +192,7 @@ _GEMMA2_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
     (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.up$"), "blk.{bid}.ffn_up"),
     (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.down$"), "blk.{bid}.ffn_down"),
     (pcre.compile(r"^model\.layers\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.post_attention_norm"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.post_attn_layernorm$"), "blk.{bid}.post_attention_norm"),
     (pcre.compile(r"^model\.layers\.(\d+)\.pre_feedforward_layernorm$"), "blk.{bid}.ffn_norm"),
     (pcre.compile(r"^model\.layers\.(\d+)\.post_feedforward_layernorm$"), "blk.{bid}.post_ffw_norm"),
 )
@@ -206,13 +206,13 @@ _PHI3_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
     (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.gate_up_proj$"), "blk.{bid}.ffn_up"),
     (pcre.compile(r"^model\.layers\.(\d+)\.mlp\.down$"), "blk.{bid}.ffn_down"),
     (pcre.compile(r"^model\.layers\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
-    (pcre.compile(r"^model\.layers\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.ffn_norm"),
+    (pcre.compile(r"^model\.layers\.(\d+)\.post_attn_layernorm$"), "blk.{bid}.ffn_norm"),
 )
 _GPT2_BLOCK_PATTERNS: tuple[tuple[pcre.Pattern, str], ...] = (
     (pcre.compile(r"^transformer\.h\.(\d+)\.input_layernorm$"), "blk.{bid}.attn_norm"),
     (pcre.compile(r"^transformer\.h\.(\d+)\.self_attn\.fused_qkv$"), "blk.{bid}.attn_qkv"),
     (pcre.compile(r"^transformer\.h\.(\d+)\.self_attn\.out$"), "blk.{bid}.attn_output"),
-    (pcre.compile(r"^transformer\.h\.(\d+)\.post_attention_layernorm$"), "blk.{bid}.ffn_norm"),
+    (pcre.compile(r"^transformer\.h\.(\d+)\.post_attn_layernorm$"), "blk.{bid}.ffn_norm"),
     (pcre.compile(r"^transformer\.h\.(\d+)\.mlp\.up$"), "blk.{bid}.ffn_up"),
     (pcre.compile(r"^transformer\.h\.(\d+)\.mlp\.down$"), "blk.{bid}.ffn_down"),
 )
@@ -231,7 +231,7 @@ _TRANSFORMER_H_SUFFIX_MAP: dict[str, dict[str, str]] = {
         "input_layernorm": "attn_norm",
         "self_attn.fused_qkv": "attn_qkv",
         "self_attn.out": "attn_output",
-        "post_attention_layernorm": "ffn_norm",
+        "post_attn_layernorm": "ffn_norm",
         "mlp.up": "ffn_up",
         "mlp.down": "ffn_down",
     },
@@ -239,7 +239,7 @@ _TRANSFORMER_H_SUFFIX_MAP: dict[str, dict[str, str]] = {
         "input_layernorm": "attn_norm",
         "ln_attn": "attn_norm_2",
         "ln_mlp": "attn_norm",
-        "post_attention_layernorm": "ffn_norm",
+        "post_attn_layernorm": "ffn_norm",
         "self_attn.fused_qkv": "attn_qkv",
         "self_attn.out": "attn_output",
         "mlp.up": "ffn_up",
@@ -256,7 +256,7 @@ _MODEL_LAYER_SUFFIX_MAP: dict[str, dict[str, str]] = {
         "mlp.up": "ffn_up",
         "mlp.down": "ffn_down",
         "input_layernorm": "attn_norm",
-        "post_attention_layernorm": "ffn_norm",
+        "post_attn_layernorm": "ffn_norm",
     },
     "starcoder2": {
         "self_attn.q": "attn_q",
@@ -266,7 +266,7 @@ _MODEL_LAYER_SUFFIX_MAP: dict[str, dict[str, str]] = {
         "mlp.up": "ffn_up",
         "mlp.down": "ffn_down",
         "input_layernorm": "attn_norm",
-        "post_attention_layernorm": "ffn_norm",
+        "post_attn_layernorm": "ffn_norm",
     },
 }
 _QWEN3_LINEAR_TENSOR_RE = pcre.compile(
@@ -547,11 +547,11 @@ _DENSE_LAYER_SUFFIX = {
     "mlp.shared_expert.up": "ffn_up_shexp",
     "mlp.shared_expert.down": "ffn_down_shexp",
     "input_layernorm": "attn_norm",
-    "post_attention_layernorm": "ffn_norm",
+    "post_attn_layernorm": "ffn_norm",
 }
 _QWEN35_LAYER_SUFFIX = {
     **_DENSE_LAYER_SUFFIX,
-    "post_attention_layernorm": "post_attention_norm",
+    "post_attn_layernorm": "post_attention_norm",
 }
 _GPT_OSS_LAYER_SUFFIX = dict(_QWEN35_LAYER_SUFFIX)
 _LFM2_LAYER_SUFFIX = {
@@ -708,7 +708,7 @@ class _MinimalTensorNameMap:
         if self.arch in {"qwen3_5", "qwen3_5_moe"}:
             if suffix == ".weight" and (
                 base == "model.norm"
-                or base.endswith(("input_layernorm", "post_attention_layernorm", "self_attn.q_norm", "self_attn.k_norm"))
+                or base.endswith(("input_layernorm", "post_attn_layernorm", "self_attn.q_norm", "self_attn.k_norm"))
             ):
                 return "subtract_one"
             match = pcre.fullmatch(r"model\.layers\.\d+\.linear_attn\.(.+)", base)
@@ -732,7 +732,7 @@ class _MinimalTensorNameMap:
         if self.arch == "nemotron":
             if suffix == ".weight" and (
                 base == "model.norm"
-                or base.endswith(("input_layernorm", "post_attention_layernorm"))
+                or base.endswith(("input_layernorm", "post_attn_layernorm"))
             ):
                 return "subtract_one"
             return None

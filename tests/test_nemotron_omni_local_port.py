@@ -339,7 +339,7 @@ def legacy_state(model):
                 name.replace(".attention.o_proj.", ".attn.proj.")
                 .replace(".self_attn.out.", ".attn.proj.")
                 .replace(".input_layernorm.", ".norm1.")
-                .replace(".post_attention_layernorm.", ".norm2.")
+                .replace(".post_attn_layernorm.", ".norm2.")
                 .replace(".mlp.up.", ".mlp.fc1.")
                 .replace(".mlp.down.", ".mlp.fc2.")
             )

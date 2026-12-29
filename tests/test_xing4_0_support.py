@@ -55,7 +55,7 @@ def test_xing4_0_module_tree_covers_mla_dense_and_moe_paths():
         "input_layernorm:!",
         "self_attn.q_a_layernorm:!",
         "self_attn.kv_a_layernorm:!",
-        "post_attention_layernorm:!",
+        "post_attn_layernorm:!",
         "mlp.router:!",
         "mlp.router.e_score_correction_bias:!",
         "attn_hc.hc_fn:!",

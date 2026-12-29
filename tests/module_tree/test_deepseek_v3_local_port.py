@@ -165,7 +165,7 @@ def test_awq_scale_folds_preserve_real_mla_dense_and_moe_layers(tmp_path, model_
         expected = {("input_layernorm", (q_in, "self_attn.kv_a_proj_with_mqa"), ())}
         if index < config.first_k_dense_replace:
             expected |= {
-                ("post_attention_layernorm", ("mlp.gate", "mlp.up"), ()),
+                ("post_attn_layernorm", ("mlp.gate", "mlp.up"), ()),
                 ("mlp.up", ("mlp.down",), ()),
             }
         else:
@@ -173,7 +173,7 @@ def test_awq_scale_folds_preserve_real_mla_dense_and_moe_layers(tmp_path, model_
             # Routed and shared experts read one norm and fold as one group;
             # the router reads it too and is compensated.
             expected.add((
-                "post_attention_layernorm",
+                "post_attn_layernorm",
                 tuple(f"{owner}.{proj}" for owner in owners for proj in ("gate", "up")),
                 ("mlp.router",),
             ))

@@ -123,7 +123,7 @@ class GPT2Block(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.self_attn = GPT2Attention(config, layer_idx=layer_idx)
-        self.post_attention_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
+        self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         if config.add_cross_attention:
             self.crossattention = GPT2Attention(config, is_cross_attention=True, layer_idx=layer_idx)
             self.ln_cross_attn = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
@@ -137,7 +137,7 @@ class GPT2Block(GradientCheckpointingLayer):
             cross, _ = self.crossattention(self.ln_cross_attn(hidden_states), cache, attention_mask,
                                             encoder_hidden_states, encoder_attention_mask, **kwargs)
             hidden_states = hidden_states + cross
-        return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
+        return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
 class GPT2ModelBase(NativeModelBase):

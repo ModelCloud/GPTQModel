@@ -442,7 +442,7 @@ def _checkpoint_oracle(config, weights, ids, mask):
             scores = scores.masked_fill(~(causal[None, None] & mask[:, None, None].bool()), torch.finfo(scores.dtype).min)
             attention = (scores.float().softmax(-1).to(value.dtype) @ value).transpose(1, 2).reshape(batch, length, -1)
         hidden = hidden + linear(attention, attn + ".out")
-        x = norm(hidden, prefix + ".post_attention_layernorm")
+        x = norm(hidden, prefix + ".post_attn_layernorm")
         if layer < config.first_k_dense_replace or config.num_experts is None:
             out = mlp(x, prefix + ".mlp")
         else:

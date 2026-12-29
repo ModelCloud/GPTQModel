@@ -495,7 +495,7 @@ def test_awq_scale_folds_are_neutral_on_every_decoder_layer_type(definition, con
             assert ("self_attn.v" in groups) == (kv == 4)
             if kv == 4:
                 assert groups["self_attn.v"][0] == ["self_attn.out"]
-        targets, consumers = groups["post_attention_layernorm"]
+        targets, consumers = groups["post_attn_layernorm"]
         if config_class is Ovis2_6_Next_Config:
             assert targets == ["mlp.shared_expert.gate", "mlp.shared_expert.up", *routed]
             assert consumers == ["mlp.router", "mlp.shared_expert_gate"]
@@ -703,7 +703,7 @@ def visual_oracle(model, patches, grids):
         probabilities = scores.softmax(-1, dtype=torch.float32).to(value.dtype)
         attended = torch.einsum("hij,jhd->ihd", probabilities, value).reshape(-1, width)
         x = x + linear(attended, root + ".self_attn.out")
-        z = norm(x, "post_attention_layernorm")
+        z = norm(x, "post_attn_layernorm")
         z = F.gelu(linear(z, root + ".mlp.up"), approximate="tanh")
         x = x + linear(z, root + ".mlp.down")
     merged = x.reshape(-1, width * stride**2)

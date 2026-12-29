@@ -57,7 +57,7 @@ class ExaoneMoeDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.self_attn = Exaone4Attention(config, idx)
         self.input_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = DeepseekV3MLP(config) if config.mlp_layer_types[idx] == "dense" else DeepseekV3MoE(config)
 
 

@@ -54,6 +54,7 @@ def _packed_dense_oracle(reference, folder, fmt):
     # The quantized checkpoint uses the canonical vocabulary; the reference is
     # the released Transformers model.
     def _reference_key(key):
+        key = key.replace(".post_attn_convolution.", ".post_attention_convolution.")
         key = default_checkpoint_leaf(default_checkpoint_attention_key(key))
         if ".vision_tower." in key:
             key = key.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")

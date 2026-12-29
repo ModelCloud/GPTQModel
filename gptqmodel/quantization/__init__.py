@@ -30,6 +30,7 @@ from .config import (
                      CPTCConfig,
                      CPTCodebookConfig,
                      CDQuantConfig,
+                     RPTQConfig,
                      KronQConfig,
                      OWQConfig,
                      SqueezeLLMConfig,
@@ -159,5 +160,6 @@ from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant
 from .owq import OWQ
+from .rptq import RPTQ
 from .kronq import KronQ
 from .squeezellm import SqueezeLLM

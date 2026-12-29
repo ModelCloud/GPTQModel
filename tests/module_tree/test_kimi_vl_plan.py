@@ -28,7 +28,7 @@ EXPECTED_BLOCKS = [
     ["self_attn.q", "self_attn.wkv_a", "self_attn.kv_a_layernorm:!"],
     ["self_attn.wkv_b"],
     ["self_attn.out"],
-    ["post_attention_layernorm:!"],
+    ["post_attn_layernorm:!"],
     ["mlp.gate", "mlp.up"],
     ["mlp.down"],
     ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
@@ -126,7 +126,7 @@ def test_kimi_vl_live_plan_owns_quantizable_linears_only():
 
     for excluded in (
         "input_layernorm",
-        "post_attention_layernorm",
+        "post_attn_layernorm",
         "self_attn.kv_a_layernorm",
         "mlp.router",
         "mlp.router.e_score_correction_bias",

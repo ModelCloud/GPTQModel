@@ -42,7 +42,7 @@ def _unchanged_name(name):
     if layer is None:
         return None
     _, tail = layer
-    for prefix in ("input_layernorm", "post_attention_layernorm"):
+    for prefix in ("input_layernorm", "post_attn_layernorm"):
         if tail == prefix or tail.startswith(prefix + "."):
             return name
     return None

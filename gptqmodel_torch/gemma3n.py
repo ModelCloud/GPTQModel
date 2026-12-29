@@ -26,7 +26,7 @@ class _Layer(nn.Module):
         width, eps = cfg["hidden_size"], cfg["rms_norm_eps"]
         for name in (
             "input_layernorm",
-            "post_attention_layernorm",
+            "post_attn_layernorm",
             "pre_feedforward_layernorm",
             "post_feedforward_layernorm",
             "post_per_layer_input_norm",

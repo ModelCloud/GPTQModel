@@ -34,7 +34,7 @@ def packed_models(tmp_path_factory):
             layer.self_attn.q_norm.weight.uniform_(0.7, 1.4)
             layer.self_attn.k_norm.weight.uniform_(0.6, 1.3)
             layer.self_attn.gate.weight.uniform_(-0.1, 0.12)
-            layer.post_attention_layernorm.weight.uniform_(0.8, 1.2)
+            layer.post_attn_layernorm.weight.uniform_(0.8, 1.2)
             layer.post_mlp_layernorm.weight.uniform_(0.8, 1.2)
         model.model.layers[1].mlp.router.gate.weight.normal_(std=0.16)
         model.model.layers[1].mlp.expert_bias.copy_(torch.tensor([0.03, -0.08, 0.20, -0.05]))

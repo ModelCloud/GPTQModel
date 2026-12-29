@@ -19,7 +19,7 @@ _VISION_BLOCK_LOAD = {
     "attn.qkv.": "self_attn.fused_qkv.",
     "attn.proj.": "self_attn.out.",
     "norm1.": "input_layernorm.",
-    "norm2.": "post_attention_layernorm.",
+    "norm2.": "post_attn_layernorm.",
     "mlp.fc1.": "mlp.gate.",
     "mlp.fc3.": "mlp.up.",
     "mlp.fc2.": "mlp.down.",

@@ -44,7 +44,7 @@ class RwgQModel(BaseQModel):
             "ln_attn": ("ln_attn:!",),
             "ln_mlp": ("ln_mlp:!",),
             "self_attn": ("fused_qkv:0:in=x", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             # GELU between the two MLP projections is not positively homogeneous.
             "mlp": ("up:0:in=x:nosrc", "down:1"),
         },
@@ -69,7 +69,7 @@ class RwgQModel(BaseQModel):
                     tree[-1] = {
                         name: leaves[name]
                         for name in ("input_layernorm", "ln_attn", "self_attn", "ln_mlp",
-                                     "post_attention_layernorm", "mlp")
+                                     "post_attn_layernorm", "mlp")
                     }
         return tree
 
@@ -88,7 +88,7 @@ class RwgQModel(BaseQModel):
 # Falcon's two-norm parallel decoder (`new_decoder_architecture=True`, or
 # `num_ln_in_parallel_attn=2`) normalizes each branch on its own: `ln_attn`
 # feeds `self_attn`, `ln_mlp` feeds `mlp`. There is no shared
-# `input_layernorm` and no sequential `post_attention_layernorm`, so the
+# `input_layernorm` and no sequential `post_attn_layernorm`, so the
 # branches must not be folded into each other (#5414).
 _FALCON_TWO_NORM_TREE = [
     "transformer",
@@ -128,7 +128,7 @@ class FalconQModel(RwgQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": ("fused_qkv:0:in=x", "out:1"),
-            "post_attention_layernorm": ("post_attention_layernorm:!",),
+            "post_attn_layernorm": ("post_attn_layernorm:!",),
             "mlp": ("up:0:in=x:nosrc", "down:1"),
         },
     ]

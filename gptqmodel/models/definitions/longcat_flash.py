@@ -40,10 +40,10 @@ class LongCatFlashQModel(BaseQModel):
             # produce the compressed latents, `q_b`/`kv_b` consume them, and
             # `out` consumes the attention output.
             "self_attn.0": ("q_a_layernorm:!:nosrc", "kv_a_layernorm:!:nosrc", "q_a_proj:0:nosrc", "q_b_proj:1:in=q_a:nosrc", "kv_a_proj_with_mqa:0:nosrc", "kv_b_proj:1:in=kv_a:nosrc", "out:2:nosrc"),
-            "post_attention_layernorm.0": ("0:!:nosrc",),
+            "post_attn_layernorm.0": ("0:!:nosrc",),
             "mlps.0": ("gate:0", "up:0", "down:1:nosrc"),
             "self_attn.1": ("q_a_layernorm:!:nosrc", "kv_a_layernorm:!:nosrc", "q_a_proj:0:nosrc", "q_b_proj:1:in=q_a:nosrc", "kv_a_proj_with_mqa:0:nosrc", "kv_b_proj:1:in=kv_a:nosrc", "out:2:nosrc"),
-            "post_attention_layernorm.1": ("1:!:nosrc",),
+            "post_attn_layernorm.1": ("1:!:nosrc",),
             "mlps.1": ("gate:0", "up:0", "down:1:nosrc"),
             "mlp:moe": {
                 "router:!": ("classifier:!:nosrc",),

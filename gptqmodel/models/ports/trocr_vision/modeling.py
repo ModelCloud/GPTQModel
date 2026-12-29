@@ -67,7 +67,7 @@ class TrOCRVisionLayer(CLIPEncoderLayer):
     def forward(self, hidden_states, attention_mask, **kwargs):
         attended, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, **kwargs)
         hidden_states = hidden_states + self.dropout(attended)
-        return hidden_states + self.dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
+        return hidden_states + self.dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
 
 
 class TrOCRVisionStack(CLIPEncoder):

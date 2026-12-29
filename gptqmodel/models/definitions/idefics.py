@@ -29,13 +29,13 @@ class IdeficsQModel(BaseQModel):
     CAPTURE_DERIVE_POSITION_IDS = False
     module_tree = ["model", "layers", "#", {
         "gated_cross_attn": (
-            "gated_cross_attn:!", "input_layernorm:!", "post_attention_layernorm:!",
+            "gated_cross_attn:!", "input_layernorm:!", "post_attn_layernorm:!",
             "cross_attn.q:!", "cross_attn.k:!", "cross_attn.v:!", "cross_attn.out:!",
             "cross_attn.q_norm:!", "cross_attn.k_norm:!", "mlp.gate:!", "mlp.up:!", "mlp.down:!",
         ),
         "input_layernorm:!": (),
         "self_attn": ("q:0", "k:0", "v:0", "out:1"),
-        "post_attention_layernorm:!": (),
+        "post_attn_layernorm:!": (),
         "mlp": ("gate:0", "up:0", "down:1"),
     }]
 

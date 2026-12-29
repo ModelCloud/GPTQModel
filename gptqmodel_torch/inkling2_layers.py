@@ -736,10 +736,10 @@ class Inkling2DecoderLayer(nn.Module):
             self.self_attn = Inkling2LoopSlidingAttention(config, layer_idx)
             self.input_layernorm = Inkling2LoopRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = Inkling2LoopSparseMoeBlock(config, experts)
-        self.post_attention_layernorm = Inkling2LoopRMSNorm(
+        self.post_attn_layernorm = Inkling2LoopRMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
-        self.post_attention_convolution = Inkling2LoopShortConvolution(
+        self.post_attn_convolution = Inkling2LoopShortConvolution(
             config.hidden_size, config.conv_kernel_size, layer_idx=layer_idx, conv_idx=2
         ).to(dtype=torch.float32)
         self.post_mlp_convolution = Inkling2LoopShortConvolution(
@@ -802,7 +802,7 @@ class Inkling2DecoderLayer(nn.Module):
             cache_offset=cache_offset,
             **kwargs,
         )
-        hidden_states = self.post_attention_convolution(
+        hidden_states = self.post_attn_convolution(
             hidden_states, cache=cache, conv_mask=conv_mask, cache_offset=cache_offset, **kwargs
         )
 
@@ -815,7 +815,7 @@ class Inkling2DecoderLayer(nn.Module):
         hidden_states = self.mlp_input(block_states, hidden_states)[0]
         if mlp_message is not None:
             hidden_states = self.mlp_message_gate(hidden_states, mlp_message)
-        hidden_states = self.mlp(self.post_attention_layernorm(hidden_states).to(dtype))
+        hidden_states = self.mlp(self.post_attn_layernorm(hidden_states).to(dtype))
         hidden_states = self.post_mlp_convolution(
             hidden_states, cache=cache, conv_mask=conv_mask, cache_offset=cache_offset, **kwargs
         )

@@ -55,7 +55,7 @@ class Glm4DecoderLayer(GradientCheckpointingLayer):
         self.self_attn = Glm4Attention(config, layer_idx)
         self.mlp = self.mlp_class(config)
         self.input_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_self_attn_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_mlp_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
 
@@ -78,7 +78,7 @@ class Glm4DecoderLayer(GradientCheckpointingLayer):
             **kwargs,
         )
         residual = hidden_states + self.post_self_attn_layernorm(update)
-        return residual + self.post_mlp_layernorm(self.mlp(self.post_attention_layernorm(residual)))
+        return residual + self.post_mlp_layernorm(self.mlp(self.post_attn_layernorm(residual)))
 
 
 class Glm4ModelBase(NativeModelBase):

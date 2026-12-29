@@ -649,7 +649,7 @@ class IQuestQ1DecoderLayer(GradientCheckpointingLayer):
         self.post_self_attn_layernorm = IQuestQ1RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
-        self.post_attention_layernorm = IQuestQ1RMSNorm(
+        self.post_attn_layernorm = IQuestQ1RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
         if self.is_dense:
@@ -702,7 +702,7 @@ class IQuestQ1DecoderLayer(GradientCheckpointingLayer):
             diagnostics, prefix + "residual_after_attn", residual_after_attn
         )
 
-        feed_forward_norm = self.post_attention_layernorm(residual_after_attn)
+        feed_forward_norm = self.post_attn_layernorm(residual_after_attn)
         _put_diag(
             diagnostics, prefix + "feed_forward_norm", feed_forward_norm
         )

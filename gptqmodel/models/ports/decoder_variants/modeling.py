@@ -87,7 +87,7 @@ class _ArceeLayer(GradientCheckpointingLayer):
         self.self_attn = LlamaAttention(config, idx)
         self.mlp = _TwoProjectionMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class _NemotronAttention(LlamaAttention):
@@ -110,7 +110,7 @@ class _NemotronLayer(GradientCheckpointingLayer):
         self.self_attn = _NemotronAttention(config, idx)
         self.mlp = _TwoProjectionMLP(config)
         self.input_layernorm = _LayerNorm1P(config.hidden_size, eps=config.norm_eps)
-        self.post_attention_layernorm = _LayerNorm1P(config.hidden_size, eps=config.norm_eps)
+        self.post_attn_layernorm = _LayerNorm1P(config.hidden_size, eps=config.norm_eps)
 
 
 class _MinistralAttention(LlamaAttention):
@@ -130,7 +130,7 @@ class _MinistralLayer(GradientCheckpointingLayer):
         self.self_attn = _MinistralAttention(config, idx)
         self.mlp = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class _HyperLayer(LlamaDecoderLayer):
@@ -148,7 +148,7 @@ class _HyperLayer(LlamaDecoderLayer):
     def forward(self, hidden_states, **kwargs):
         attention, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
         x = hidden_states + self.multiplier * self.post_norm1(attention)
-        return x + self.multiplier * self.post_norm2(self.mlp(self.post_attention_layernorm(x)))
+        return x + self.multiplier * self.post_norm2(self.mlp(self.post_attn_layernorm(x)))
 
 
 class _Decoder(LlamaModelBase):
@@ -317,7 +317,7 @@ class _VaultLayer(GradientCheckpointingLayer):
         self.mlp = Gemma2MLP(config)
         self.input_layernorm = Gemma2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.pre_feedforward_layernorm = Gemma2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = nn.Identity()
+        self.post_attn_layernorm = nn.Identity()
         self.post_feedforward_layernorm = nn.Identity()
 
 
@@ -375,7 +375,7 @@ class _AXK1Layer(GradientCheckpointingLayer):
         self.self_attn = DeepseekV3Attention(config, idx)
         self.mlp = DeepseekV3MLP(config) if config.mlp_layer_types[idx] == "dense" else _AXK1MoE(config)
         self.input_layernorm = DeepseekV3RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.post_attention_layernorm = DeepseekV3RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.post_attn_layernorm = DeepseekV3RMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
 class AXK1Model(DeepseekV3Model):

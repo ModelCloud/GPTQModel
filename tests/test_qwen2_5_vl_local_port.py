@@ -529,7 +529,7 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
     }
     for key, value in excluded.items():
         actual = wrapped.model.state_dict()[key]
-        expect_fold = key.endswith((".input_layernorm.weight", ".post_attention_layernorm.weight"))
+        expect_fold = key.endswith((".input_layernorm.weight", ".post_attn_layernorm.weight"))
         assert torch.equal(actual, value) is not expect_fold, key
     with torch.inference_mode():
         expected = wrapped.model(**calibration[0], use_cache=False).last_hidden_state

@@ -117,7 +117,7 @@ def test_solar_open_module_tree_covers_gqa_and_moe_paths():
     assert "mlp.shared_experts.down" in flat_modules
     assert "mlp.router" not in flat_modules
     assert "input_layernorm:!" in capture_modules
-    assert "post_attention_layernorm:!" in capture_modules
+    assert "post_attn_layernorm:!" in capture_modules
     assert "mlp.router:!" in capture_modules
 
 

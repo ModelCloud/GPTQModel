@@ -9,7 +9,7 @@ def checkpoint_mapping(*, multimodal=True):
     if multimodal:
         names.update({
             r"^vit\.layers\.(\d+)\.input_layernorm\.": r"model.vision_tower.layers.\1.layer_norm1.",
-            r"^vit\.layers\.(\d+)\.post_attention_layernorm\.": r"model.vision_tower.layers.\1.layer_norm2.",
+            r"^vit\.layers\.(\d+)\.post_attn_layernorm\.": r"model.vision_tower.layers.\1.layer_norm2.",
             r"^vit\.": "model.vision_tower.",
         })
         for owner in ("layers", "norm", "embed_tokens", "hc_head"):

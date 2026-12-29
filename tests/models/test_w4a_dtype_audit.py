@@ -24,9 +24,9 @@ from tests.w4a_hardware_marks import NVFP4_HARDWARE
     ("model.layers.0", "w4afp8"),
     ("model.layers.0.input_layernorm", "w4afp8"),
     ("model.layers.0.self_attn.o_proj", "w4afp8"),
-    ("model.layers.0.post_attention_layernorm", "w4afp8"),
+    ("model.layers.0.post_attn_layernorm", "w4afp8"),
     ("model.layers.0.mlp.down_proj", "w4afp8"),
-    ("model.layers.1.post_attention_layernorm", "w4a_nvfp4"),
+    ("model.layers.1.post_attn_layernorm", "w4a_nvfp4"),
     ("model.layers.1.mlp.gate_proj", "w4a_nvfp4"),
 ])
 def test_audit_policy_follows_attention_and_per_layer_mlp_overrides(name, mode):
@@ -180,7 +180,7 @@ def _calls():
 def _samples():
     layer = "model.layers.0"
     return {f"{layer}.{name}": {"calls": _calls()} for name in (
-        "input_layernorm", "post_attention_layernorm", "self_attn", "self_attn.q_proj",
+        "input_layernorm", "post_attn_layernorm", "self_attn", "self_attn.q_proj",
         "self_attn.k_proj", "self_attn.v_proj", "mlp", "mlp.gate_proj", "mlp.up_proj",
     )}
 

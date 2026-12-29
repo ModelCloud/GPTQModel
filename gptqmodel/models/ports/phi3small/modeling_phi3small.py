@@ -493,7 +493,7 @@ class Phi3SmallDecoderLayer(GradientCheckpointingLayer):
             config.hidden_size, eps=config.layer_norm_epsilon
         )
         self.self_attn = Phi3SmallAttention(config, layer_idx)
-        self.post_attention_layernorm = nn.LayerNorm(
+        self.post_attn_layernorm = nn.LayerNorm(
             config.hidden_size, eps=config.layer_norm_epsilon
         )
         self.mlp = Phi3SmallMLP(config)
@@ -530,7 +530,7 @@ class Phi3SmallDecoderLayer(GradientCheckpointingLayer):
             **kwargs,
         )
         hidden_states = residual + attention_output
-        normalized = self.post_attention_layernorm(hidden_states)
+        normalized = self.post_attn_layernorm(hidden_states)
         hidden_states = hidden_states + self.mlp(normalized, **kwargs)
         return hidden_states
 

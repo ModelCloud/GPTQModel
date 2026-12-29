@@ -36,7 +36,7 @@ class Gemma4AssistantQModel(BaseQModel):
     module_tree = ["model", "layers", "#", {
         "input_layernorm": ("input_layernorm:!",),
         "self_attn": ("q:0", "out:1"),
-        "post_attention_layernorm": ("post_attention_layernorm:!",),
+        "post_attn_layernorm": ("post_attn_layernorm:!",),
         "pre_feedforward_layernorm": ("pre_feedforward_layernorm:!",),
         "mlp": ("gate:0", "up:0", "down:1"),
         "post_feedforward_layernorm": ("post_feedforward_layernorm:!",),
