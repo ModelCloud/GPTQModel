@@ -639,6 +639,7 @@ def _gptq_explicit_quantized_modules(
         METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.OSTQUANT,
+        METHOD.OMNIQUANT,
         METHOD.TSGO,
     ):
         return None
@@ -730,6 +731,7 @@ def _gptq_block_name_to_quantize(
         METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.OSTQUANT,
+        METHOD.OMNIQUANT,
         METHOD.TSGO,
     ):
         return None

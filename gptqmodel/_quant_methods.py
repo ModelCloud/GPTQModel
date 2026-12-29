@@ -35,6 +35,7 @@ EXPORTED_QUANT_METHOD_NAMES = {
     "vqround": "gptq",
     "ostquant": "gptq",
     "tsgo": "gptq",
+    "omniquant": "gptq",
     "sinq": SINQ_EXPORT_QUANT_METHOD,
 }
 

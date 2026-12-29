@@ -87,6 +87,11 @@ class LlamaQModel(BaseQModel):
     # see `gptqmodel.models.base.ost_supported`.
     supports_ost = frozenset({"llama"})
 
+    # OmniQuant's block-wise equivalent transformations rely on the same plain
+    # decoder layout: separate norm -> q/k/v and norm -> gate/up edges plus a
+    # v -> out edge. The declaration is per model type and never inherited.
+    supports_omni = frozenset({"llama"})
+
     fusable = FusableConfig((
         "llama", "cohere", "cohere2", "gemma", "granite", "helium", "mistral",
         "olmo", "olmo2", "seed_oss", "smollm3", "stablelm",

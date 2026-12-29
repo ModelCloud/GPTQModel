@@ -133,7 +133,7 @@ def _restrict_quant_devices_for_method(method: Any, quant_devices: List[torch.de
     except (TypeError, ValueError):
         normalized_method = None
 
-    if normalized_method != METHOD.PARO or not quant_devices:
+    if normalized_method not in (METHOD.PARO, METHOD.OMNIQUANT) or not quant_devices:
         return quant_devices
 
     non_cpu_devices = [device for device in quant_devices if getattr(device, "type", None) != "cpu"]
@@ -322,8 +322,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         )
         if restricted_quant_devices != quant_devices:
             log.warn(
-                "ModuleLooper: METHOD.PARO forcing single-device quantization on `%s`; "
+                "ModuleLooper: %s forcing single-device quantization on `%s`; "
                 "ignoring additional devices %s to avoid multi-GPU sync issues.",
+                getattr(self.gptq_model.quantize_config, "method", None),
                 restricted_quant_devices[0],
                 [str(device) for device in quant_devices if device != restricted_quant_devices[0]],
             )
@@ -1396,7 +1397,11 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         TSGO does not apply.
         """
 
-        if self.gptq_model.quantize_config.method in (METHOD.AWQ, METHOD.OSTQUANT):
+        if self.gptq_model.quantize_config.method in (
+            METHOD.AWQ,
+            METHOD.OSTQUANT,
+            METHOD.OMNIQUANT,
+        ):
             return None
 
         override = {"bits": 8, "group_size": 32, "sym": True, "desc_act": False}

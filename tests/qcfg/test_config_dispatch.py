@@ -483,6 +483,12 @@ _FACTORY_CONTRACT = {
     "CDQuantConfig": (METHOD.CDQUANT, FORMAT.CDQUANT, (), None),
     "KronQConfig": (METHOD.KRONQ, FORMAT.KRONQ, (), None),
     "ReCastConfig": (METHOD.RECAST, FORMAT.RECAST, (), None),
+    "OmniQuantConfig": (
+        METHOD.OMNIQUANT,
+        FORMAT.GPTQ,
+        (FORMAT.GPTQ_V2, FORMAT.GPTQ_P, FORMAT.MARLIN, FORMAT.BITBLAS),
+        None,
+    ),
     "NF12Config": (METHOD.NF12, FORMAT.NF12, (), None),
     "TTBlockfloatConfig": (METHOD.TT_BLOCKFLOAT, FORMAT.TT_BLOCKFLOAT, (), None),
     "EXL3Config": (METHOD.EXL3, FORMAT.EXL3, (), None),
@@ -546,6 +552,7 @@ _DECLARED_CONTRACT = {
     "TSGOConfig": (METHOD.TSGO, _GPTQ_FORMATS, False, False, False),
     "VQRoundConfig": (METHOD.VQROUND, _GPTQ_FORMATS, False, False, False),
     "OstQuantConfig": (METHOD.OSTQUANT, _GPTQ_FORMATS, False, False, False),
+    "OmniQuantConfig": (METHOD.OMNIQUANT, _GPTQ_FORMATS, False, False, False),
     "AWQConfig": (
         METHOD.AWQ,
         (FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.MARLIN, FORMAT.BITBLAS, FORMAT.LLM_AWQ),
@@ -654,6 +661,7 @@ _RESOLUTION_ORDER = (
     ("quantease", None, "QuantEaseConfig"),
     ("signround", None, "SignRoundConfig"),
     ("tsgo", None, "TSGOConfig"),
+    ("omniquant", None, "OmniQuantConfig"),
     ("vqround", None, "VQRoundConfig"),
     ("awq", None, "AWQConfig"),
 )

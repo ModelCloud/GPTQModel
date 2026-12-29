@@ -29,6 +29,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [VQRound weight quantization](vqround.md)
 - [OSTQuant weight quantization](ostquant.md)
 - [Two-stage grid optimization (TSGO)](tsgo.md)
+- [OmniQuant block-wise weight clipping and equivalent transformations](omniquant.md)
 - [TWLA ternary weights with low-bit activations](twla.md)
 - [AWQ affine range and packed decode](awq-affine-range.md)
 - [AWQ on MPS: host float64 fallback in scale search](awq-mps-float64-host-fallback.md)

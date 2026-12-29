@@ -55,6 +55,7 @@ from .config import (
                      NormConfig,
                      NormType,
                      OstQuantConfig,
+                     OmniQuantConfig,
                      ParoConfig,
                      PreProcessorCode,
                      PreProcessorConfig,

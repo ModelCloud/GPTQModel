@@ -86,6 +86,8 @@ def _normalize_method(quant_method: Optional[Union[str, METHOD]]) -> METHOD:
         return METHOD.GPTQ
     if method == METHOD.TSGO:
         return METHOD.GPTQ
+    if method == METHOD.OMNIQUANT:
+        return METHOD.GPTQ
     return method
 
 
