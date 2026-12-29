@@ -847,6 +847,35 @@ def test_owned_special_operations_reverse_is_owned():
         assert isinstance(operation.reverse_op, checkpoint.ConversionOps)
 
 
+def test_dense_replay_releases_consumed_lazy_tensors(monkeypatch):
+    import weakref
+
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    refs = {}
+
+    class LazyState(dict):
+        def __getitem__(self, key):
+            tensor = torch.ones(2, 2)
+            refs[key] = weakref.ref(tensor)
+            return tensor
+
+    seen = []
+
+    def record(key, model, loading_info):
+        seen.append(key)
+        if key == "y":
+            assert refs["old.x"]() is None
+
+    monkeypatch.setattr(engine, "_add_unmatched_checkpoint_key", record)
+    config = _engine_load_config([checkpoint.WeightRenaming(r"^old\.", "")])
+    config.dense_dtypes = object()
+    config.resolve_storage_dtypes = lambda model, tensors: {}
+    state = LazyState.fromkeys(["old.y", "old.x"])
+    checkpoint.convert_and_load_state_dict_in_model(_engine_model(), state, config)
+    assert seen == ["x", "y"]
+
+
 def test_dense_planning_reuses_canonical_checkpoint_mapping():
     model = _engine_model()
     state = {"first": torch.ones(2, 2), "second": torch.zeros(2, 2)}
