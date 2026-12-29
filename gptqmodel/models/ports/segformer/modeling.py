@@ -27,7 +27,7 @@ class ReducedAttention(DFineSelfAttention):
     def __init__(self, config, width, heads, ratio):
         super().__init__(config, width, heads, config.attention_probs_dropout_prob)
         self.reduction = nn.Conv2d(width, width, ratio, stride=ratio)
-        self.norm = nn.LayerNorm(width)
+        self.norm = nn.LayerNorm(width, eps=config.encoder_norm_eps)
 
     def forward(self, states, shape):
         memory = self.norm(_tokens(self.reduction(_pixels(states, shape))))
@@ -51,9 +51,8 @@ class SegformerLayer(GradientCheckpointingLayer):
         width = config.hidden_sizes[index]
         heads = config.attention_heads[index]
         ratio = config.sr_ratios[index]
-        # The released encoder uses torch's default LayerNorm epsilon throughout.
-        self.input_layernorm = nn.LayerNorm(width)
-        self.pre_mlp_layernorm = nn.LayerNorm(width)
+        self.input_layernorm = nn.LayerNorm(width, eps=config.encoder_norm_eps)
+        self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.encoder_norm_eps)
         if ratio == 1:
             self.self_attn = DFineSelfAttention(config, width, heads, config.attention_probs_dropout_prob)
         else:
@@ -78,9 +77,9 @@ class SegformerStage(nn.Module):
         width = config.hidden_sizes[index]
         kernel = config.patch_sizes[index]
         self.patch_embedding = nn.Conv2d(inputs, width, kernel, stride=config.strides[index], padding=kernel // 2)
-        self.patch_norm = nn.LayerNorm(width)
+        self.patch_norm = nn.LayerNorm(width, eps=config.encoder_norm_eps)
         self.layers = nn.ModuleList(SegformerLayer(config, index) for _ in range(config.depths[index]))
-        self.norm = nn.LayerNorm(width)
+        self.norm = nn.LayerNorm(width, eps=config.encoder_norm_eps)
 
     def forward(self, state):
         patches = self.patch_embedding(state)

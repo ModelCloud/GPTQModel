@@ -21,6 +21,11 @@ class SegformerConfig(ModelingConfig):
     classifier_dropout_prob: float = 0.1
     attention_probs_dropout_prob: float = 0.0
 
+    @property
+    def encoder_norm_eps(self):
+        # SegFormer uses the torch default even when layer_norm_eps is present.
+        return 1e-5
+
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         geometry = (self.hidden_sizes, self.attention_heads, self.patch_sizes, self.depths, self.strides,
