@@ -281,8 +281,15 @@ def _oracle_solve(w, h, c, *, bits, group_size, damp_percent, alpha, block_size,
     group_size = columns if group_size <= 0 else group_size
     current_scale = None
     current_zero = None
-    for i1 in range(0, columns, block_size):
-        i2 = min(i1 + block_size, columns)
+    blocks = []
+    start = 0
+    while start < columns:
+        stop = min(start + block_size, columns)
+        if group_size < columns:
+            stop = min(stop, ((start // group_size) + 1) * group_size)
+        blocks.append((start, stop))
+        start = stop
+    for i1, i2 in blocks:
         count = i2 - i1
         w1 = w[:, i1:i2].clone()
         q1 = torch.zeros_like(w1)
@@ -364,6 +371,49 @@ def test_solver_matches_independent_fp64_block_oracle():
         alpha=0.25, block_size=256, desc_act=False,
     )
     assert not torch.equal(result.codes, wide.codes)
+
+
+@pytest.mark.parametrize(
+    "columns, group_size, block_size",
+    [
+        (16, 4, 16),
+        (10, 4, 7),
+        (10, 4, 3),
+        (11, 6, 20),
+    ],
+)
+def test_grouped_solve_fits_from_feedback_updated_weight(columns, group_size, block_size):
+    torch.manual_seed(53)
+    rows = 3
+    w = torch.randn(rows, columns, dtype=torch.float64) * 0.4
+    x = torch.randn(columns, 24, dtype=torch.float64)
+    h = x @ x.T + 0.1 * torch.eye(columns, dtype=torch.float64)
+    c = torch.randn(columns, columns, dtype=torch.float64) * 0.05
+
+    result = kronq_quantize_working(
+        w, h, c, bits=4, group_size=group_size, damp_percent=0.01,
+        damp_auto_increment=0.0, alpha=0.0, block_size=block_size,
+        desc_act=False,
+    )
+    codes, scale, zero, gid = _oracle_solve(
+        w, h, c, bits=4, group_size=group_size, damp_percent=0.01,
+        alpha=0.0, block_size=block_size, desc_act=False,
+    )
+    assert torch.equal(result.codes.to(torch.int64), codes)
+    assert torch.equal(result.gid, gid)
+    torch.testing.assert_close(result.scale, scale, rtol=1e-10, atol=1e-10)
+    torch.testing.assert_close(result.zero, zero, rtol=1e-10, atol=1e-10)
+
+    # Requested blocks wider than a group must not change the group fits or
+    # codes when drift correction is disabled.
+    narrow = kronq_quantize_working(
+        w, h, c, bits=4, group_size=group_size, damp_percent=0.01,
+        damp_auto_increment=0.0, alpha=0.0, block_size=group_size,
+        desc_act=False,
+    )
+    assert torch.equal(result.codes, narrow.codes)
+    torch.testing.assert_close(result.scale, narrow.scale, rtol=1e-10, atol=1e-12)
+    torch.testing.assert_close(result.zero, narrow.zero, rtol=1e-10, atol=1e-12)
 
 
 def test_grouped_actorder_gid_and_scale_roundtrip():

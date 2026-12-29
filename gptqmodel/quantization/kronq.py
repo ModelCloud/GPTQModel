@@ -23,7 +23,7 @@ import torch.nn as nn
 from ..utils.logger import setup_logger
 from .config import KronQConfig
 from .gptaq import GPTAQ, NativeHessianGPTQ
-from .gptq import recover_damped_hessian_factor
+from .gptq import _dynamic_group_processing_blocks, recover_damped_hessian_factor
 from .kronq_codec import (
     KRONQ_LAYOUT_VERSION,
     decode_affine,
@@ -575,8 +575,9 @@ def kronq_quantize_working(
     if not grouped:
         fit_group(0)
 
-    for i1 in range(0, columns, block_size):
-        i2 = min(i1 + block_size, columns)
+    for i1, i2 in _dynamic_group_processing_blocks(
+        columns, block_size, group_width if grouped else -1
+    ):
         count = i2 - i1
         w1 = w[:, i1:i2].clone()
         err1 = torch.zeros_like(w1)
