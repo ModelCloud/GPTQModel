@@ -13,73 +13,18 @@ from ..looper.gptq_processor import GPTQProcessor, clone_gptq_config_for_module
 from ..looper.loop_processor import bind_resolved_module_config
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
+from ..nn_modules.hooked_linear import StopForward
 from ..nn_modules.qlinear.rptq import RPTQLinear
 from ..quantization.config import FORMAT, METHOD
 from ..quantization.rptq import RPTQ
-from ..quantization.rptq_codec import quantize_dequantize_activations_dynamic
 from ..utils.backend import BACKEND
 from ..utils.logger import log_time_block, setup_logger
 from ..utils.model import move_to
+from ..utils.p2p import safe_move_to
 from ..utils.torch import CPU
 
 
 log = setup_logger()
-
-
-
-def _enable_activation_replay(module, result) -> None:
-    """Fake-quantize activations during calibration replay for later layers.
-
-    The layer's own activation grid was fitted from the captured inputs.  Later
-    layers must observe those quantized outputs while their input ranges are
-    being measured, otherwise the calibrated grids describe an unquantized
-    activation distribution and saturate at inference time.
-    """
-
-    activation_bits = int(result.activation_bits)
-    if activation_bits >= 16 or getattr(module, "_rptq_replay_enabled", False):
-        return
-    perm_cpu = result.perm.to(dtype=torch.int64)
-    inv_perm_cpu = torch.argsort(perm_cpu, stable=True)
-    bounds = [int(value) for value in result.bounds.tolist()]
-    scales_cpu = result.act_scales.to(dtype=torch.float32)
-    zeros_cpu = result.act_zeros.to(dtype=torch.float32)
-    dynamic = bool(getattr(result, "activation_dynamic", False))
-    bounds_cpu = result.bounds.to(dtype=torch.int64)
-    code_lo = -(1 << (activation_bits - 1))
-    code_hi = (1 << (activation_bits - 1)) - 1
-    original_forward = module.forward
-
-    def quantized_forward(self, x):
-        source_dtype = x.dtype
-        device = x.device
-        shape = x.shape
-        work = x.reshape(-1, shape[-1]).to(torch.float32)
-        perm = perm_cpu.to(device=device)
-        inv_perm = inv_perm_cpu.to(device=device)
-        work = work.index_select(-1, perm)
-        if dynamic:
-            work = quantize_dequantize_activations_dynamic(
-                work, bounds_cpu, activation_bits
-            )
-        else:
-            scales = scales_cpu.to(device=device)
-            zeros = zeros_cpu.to(device=device)
-            for cluster in range(len(bounds) - 1):
-                start = bounds[cluster]
-                stop = bounds[cluster + 1]
-                segment = work[:, start:stop]
-                codes = (
-                    torch.round(segment / scales[cluster]) + zeros[cluster]
-                ).clamp(min=code_lo, max=code_hi)
-                work[:, start:stop] = scales[cluster] * (
-                    codes - zeros[cluster]
-                )
-        restored = work.index_select(-1, inv_perm).reshape(shape).to(source_dtype)
-        return original_forward(restored)
-
-    module.forward = MethodType(quantized_forward, module)
-    module._rptq_replay_enabled = True
 
 
 class RPTQProcessor(GPTQProcessor):
@@ -137,6 +82,63 @@ class RPTQProcessor(GPTQProcessor):
             return weight.t()
         return weight
 
+    @staticmethod
+    @torch.inference_mode()
+    def _packed_replay_forward(linear, x: torch.Tensor) -> torch.Tensor:
+        replay = linear._rptq_replay
+        original_device = x.device
+        x = safe_move_to(x, replay.rptq_codes.device)
+        output = replay(x)
+        # HookedLinear normally calls this inline after its projection. Its
+        # capture and early-stop semantics also apply during packed replay.
+        hook = getattr(linear, "forward_hook", None)
+        if hook is not None:
+            hook(linear, (x,), output)
+            if getattr(linear, "forward_hook_last", False):
+                raise StopForward("Forwarding stopped")
+        return safe_move_to(output, original_device)
+
+    def _install_packed_replay(self, module: NamedModule, task: RPTQ, result) -> None:
+        linear = module.module
+        replay = self.linear_cls(
+            bits=result.bits,
+            in_features=result.in_features,
+            out_features=result.out_features,
+            bias=linear.bias is not None,
+            pack_dtype=task.qcfg.pack_dtype,
+            dtype=module.module_dtype,
+            activation_bits=result.activation_bits,
+            activation_dynamic=result.activation_dynamic,
+            clusters=result.clusters,
+        )
+        replay.pack(linear=linear, rptq_result=result)
+        # A registered child follows the source during device moves and
+        # replication. The replay method resolves the child on each replica.
+        linear._rptq_replay = replay.to(linear.weight.device)
+        module.state["rptq_original_forward"] = linear.__dict__.get("forward")
+        linear.forward = MethodType(self._packed_replay_forward, linear)
+
+    @staticmethod
+    def _remove_packed_replay(module: NamedModule) -> None:
+        if "rptq_original_forward" not in module.state:
+            return
+        linear = module.module
+        original = module.state.pop("rptq_original_forward")
+        if original is None:
+            linear.__dict__.pop("forward", None)
+        else:
+            linear.forward = original
+        del linear._rptq_replay
+
+    def prepare_layer_post_quantize(
+        self, *, model: BaseQModel, layer_module: torch.nn.Module, layer_index: int,
+        processed_modules: Dict[str, NamedModule], is_lm_head_module: bool,
+    ) -> None:
+        del model, layer_module, layer_index, is_lm_head_module
+        for module in processed_modules.values():
+            if isinstance(module, NamedModule):
+                self._remove_packed_replay(module)
+
     def process(
         self,
         module: NamedModule,
@@ -167,7 +169,7 @@ class RPTQProcessor(GPTQProcessor):
             w_wq_diff = None
 
         result = self._result_to_cpu(result)
-        _enable_activation_replay(module.module, result)
+        self._install_packed_replay(module, task, result)
 
         with self.lock:
             module.state["rptq_result"] = result
@@ -187,6 +189,7 @@ class RPTQProcessor(GPTQProcessor):
 
     def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
         del kwargs
+        self._remove_packed_replay(module)
         if self.calculate_w_wq_diff:
             module.weight.data = module.state.pop("wq").to(CPU)
         else:

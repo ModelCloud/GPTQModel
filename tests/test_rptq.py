@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ from gptqmodel.looper.checkpoint_tensor_schema import (
     capture_tensor_schema,
     restore_tensor_schema,
 )
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.rptq_processor import RPTQProcessor
 from gptqmodel.models._const import DEVICE
 from gptqmodel.models.quantization_run_plan import (
@@ -26,6 +28,7 @@ from gptqmodel.models.quantization_run_plan import (
     QuantizationRunPlan,
     processor_class,
 )
+from gptqmodel.nn_modules.hooked_linear import HookedLinear
 from gptqmodel.nn_modules.qlinear._checkpoint_layout import rptq_tensor_rules
 from gptqmodel.nn_modules.qlinear.rptq import RPTQLinear
 from gptqmodel.quantization.config import (
@@ -552,6 +555,8 @@ def test_pack_rejects_invalid_payload_without_changing_buffers():
     bad = replace(result, scales=result.scales[:, :-1])
     with pytest.raises((ValueError, RuntimeError)):
         module.pack(linear, rptq_result=bad)
+    with pytest.raises(ValueError, match="activation_dynamic"):
+        module.pack(linear, rptq_result=replace(result, activation_dynamic=False))
     for name, tensor in module.state_dict().items():
         assert torch.equal(before[name], tensor), name
 
@@ -682,3 +687,71 @@ def test_processor_capture_and_quantize_path():
         calibration=calibration,
     )
     assert processor.name() == "rptq"
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+@pytest.mark.parametrize("activation_bits,activation_dynamic", [(4, True), (4, False), (16, True)])
+def test_processor_replay_matches_packed_projection(
+    monkeypatch, device, activation_bits, activation_dynamic,
+):
+    qcfg = _config(
+        clusters=1, solver="rtn", activation_bits=activation_bits,
+        activation_dynamic=activation_dynamic,
+    )
+    # The wide decoded weight is 257, which the source BF16 weight cannot
+    # represent. After adding the bias, the wide output is 1.
+    linear = torch.nn.Linear(1, 1, dtype=torch.bfloat16, device=device)
+    with torch.no_grad():
+        linear.weight.fill_(256)
+        linear.bias.fill_(-256)
+    named = NamedModule(HookedLinear.from_linear(linear), "proj", "proj", 0)
+    processor = RPTQProcessor(tokenizer=None, qcfg=qcfg, calibration=CalibrationConfig())
+    monkeypatch.setattr(processor, "draw_progress", lambda *args: None)
+    monkeypatch.setattr(processor, "record_stat_row", lambda *args, **kwargs: None)
+    processor.preprocess(named)
+    task = processor.tasks["proj"]
+    x = torch.ones((2, 1), dtype=torch.bfloat16, device=device)
+    task.add_batch(x)
+    result, _, _ = task.quantize()
+    result.codes = pack_codes(torch.ones((1, 1), dtype=torch.int32), 4)
+    result.scales.fill_(257)
+    result.zeros.zero_()
+    monkeypatch.setattr(task, "quantize", lambda: (result, 0.0, 0.0))
+
+    packed = RPTQLinear(
+        bits=4,
+        in_features=1,
+        out_features=1,
+        bias=True,
+        activation_bits=activation_bits,
+        activation_dynamic=activation_dynamic,
+        clusters=1,
+    )
+    packed.pack(linear, rptq_result=result)
+    packed.to(device)
+    processor.process(named)
+    replica = deepcopy(named.module)
+    hook_calls = []
+    replica.forward_hook = lambda module, inputs, output: hook_calls.append(module)
+    expected = torch.ones_like(x)
+    torch.testing.assert_close(packed(x), expected, rtol=0, atol=0)
+    torch.testing.assert_close(replica(x), expected, rtol=0, atol=0)
+    assert hook_calls == [replica]
+    processor.prepare_layer_post_quantize(
+        model=None, layer_module=named.module, layer_index=0,
+        processed_modules={"proj": named}, is_lm_head_module=False,
+    )
+    assert "forward" not in named.module.__dict__
+    assert "_rptq_replay" not in dict(named.module.named_children())
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [("rptq", 8), ("rptq_static", 8), ("rptq4_block", 4)],
+)
+def test_rptq_benchmark_uses_requested_activation_bits(name, expected):
+    from scripts.benchmark_rptq_ppl import build_config, config_activation_bits
+
+    args = SimpleNamespace(activation_bits=8, bits=4, clusters=32, device="cpu")
+    assert build_config(name, args).activation_bits == expected
+    assert config_activation_bits(name, args) == expected

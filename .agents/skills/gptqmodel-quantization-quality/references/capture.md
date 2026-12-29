@@ -11,6 +11,16 @@ window wider than one block and verify the next window's cached anchor against
 an independent forward through the updated packed prefix. Checking only the
 current block input leaves stale intermediate inputs undetected.
 
+## Replay of packed projections
+
+When later calibration consumes a quantized projection, compare replay output
+with the deployed packed forward on the same input and source dtype. Use a
+decoded weight that rounds in the source dtype and a bias that cancels most of
+the projection, so early rounding changes the next layer's calibration input.
+Exercise active activation quantization and a weight-only control. For replay
+on replicas, verify the replica supplies the projection and calls its own
+capture hook. See the [RPTQ replay test](../../../../tests/test_rptq.py).
+
 ## Ambient autocast during capture and solve
 
 Autocast can narrow a matrix product even with FP32 inputs and FP32 storage.

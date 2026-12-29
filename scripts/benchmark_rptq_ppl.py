@@ -19,12 +19,14 @@ Config names:
   rptq4_rtn         RPTQ W4A4 with RTN weight encoding (no Hessian)
   rptq4_static      RPTQ W4A4 with static (calibration-range) activation grids
 
-A trailing digit on rtn/gptq selects that bit width (e.g. ``gptq4``).
+A trailing digit on rtn/gptq selects that weight bit width (e.g. ``gptq4``).
+An RPTQ configuration without a bit width uses ``--activation-bits``.
 
 Example:
     python scripts/benchmark_rptq_ppl.py \
         --model Qwen/Qwen2.5-0.5B-Instruct \
-        --configs dense,rtn,gptq,rptq16,rptq4
+        --configs dense,rtn,gptq,rptq16,rptq4 \
+        --output-dir rptq-results
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     GPTQConfig,
@@ -100,12 +102,10 @@ def perplexity(model, chunks, device):
 def _parse_rptq(name):
     """Return (activation_bits, hessian_mode, solver, dynamic) for an RPTQ name."""
 
-    if name == "rptq":
-        return None
     match = pcre.fullmatch(r"rptq(\d*)(?:_(block|rtn|static))?", name)
     if match is None:
         return None
-    activation_bits = int(match.group(1)) if match.group(1) else 4
+    activation_bits = int(match.group(1)) if match.group(1) else None
     modifier = match.group(2)
     hessian_mode = "block" if modifier == "block" else "full"
     solver = "rtn" if modifier == "rtn" else "gptq"
@@ -187,7 +187,9 @@ def quantize(name, args, calibration, output_dir):
     qcfg = build_config(name, args)
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
-    model = GPTQModel.load(args.model, quant=qcfg, dtype=torch.float16)
+    model = GPTQModel.load(
+        args.model, quant=qcfg, dtype=torch.float16, hub=HubConfig(offline=args.local_files_only)
+    )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=args.batch_size),
         backend=_backend(name),
@@ -263,6 +265,7 @@ def main():
                 args.model,
                 device=args.device,
                 dtype=torch.float16,
+                hub=HubConfig(offline=args.local_files_only),
             )
             score = perplexity(model.model, eval_chunks, args.device)
             del model

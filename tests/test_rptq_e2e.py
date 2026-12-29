@@ -29,7 +29,7 @@ def _tiny_source(tmp_path):
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     config = Qwen2Config(
-        num_hidden_layers=1,
+        num_hidden_layers=2,
         hidden_size=32,
         intermediate_size=64,
         num_attention_heads=4,
@@ -226,11 +226,12 @@ def test_rptq_tiny_model_w4a4_dynamic_save_reload(tmp_path, device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_rptq_tiny_model_w4a16_round_trip(tmp_path, device):
+@pytest.mark.parametrize("activation_bits", [4, 16])
+def test_rptq_tiny_model_static_round_trip(tmp_path, device, activation_bits):
     source_dir = _tiny_source(tmp_path)
     qcfg = RPTQConfig(
         bits=4,
-        activation_bits=16,
+        activation_bits=activation_bits,
         activation_dynamic=False,
         clusters=4,
         solver="rtn",
@@ -255,7 +256,7 @@ def test_rptq_tiny_model_w4a16_round_trip(tmp_path, device):
         if isinstance(module, RPTQLinear)
     ]
     assert modules
-    assert all(module.activation_bits == 16 for module in modules)
+    assert all(module.activation_bits == activation_bits for module in modules)
     assert all(module.activation_dynamic is False for module in modules)
     with torch.inference_mode():
         torch.testing.assert_close(

@@ -364,6 +364,12 @@ def pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
     return out.view(rows, full_bytes)[:, :nbytes].contiguous()
 
 
+def _validate_padding(packed: torch.Tensor, columns: int, bits: int) -> None:
+    used_bits = (columns * bits) % 8
+    if used_bits and bool((packed[:, -1] >> used_bits).any()):
+        raise ValueError("RPTQ packed codes have non-zero padding bits.")
+
+
 def unpack_codes(
     packed: torch.Tensor,
     out_features: int,
@@ -386,6 +392,8 @@ def unpack_codes(
         raise ValueError(
             f"RPTQ packed codes must have shape {(out_features, expected)}, got {tuple(packed.shape)}."
         )
+    if check_padding:
+        _validate_padding(packed, in_features, bits)
     codes_per_chunk, bytes_per_chunk, chunks, full_bytes = _stream_layout(in_features, bits)
     padded = torch.zeros(
         (out_features, full_bytes), dtype=torch.uint8, device=packed.device
@@ -402,9 +410,6 @@ def unpack_codes(
     mask = (1 << bits) - 1
     for index in range(codes_per_chunk):
         unsigned[:, index::codes_per_chunk] = (values >> (index * bits)) & mask
-    if check_padding and padded_columns != in_features:
-        if bool((unsigned[:, in_features:] != 0).any()):
-            raise ValueError("RPTQ packed codes have non-zero padding bits.")
     signed = unsigned[:, :in_features] - (1 << (bits - 1))
     return signed.to(torch.int32)
 
@@ -459,13 +464,8 @@ def validate_rptq_tensors(
         raise ValueError(
             f"RPTQ codes must be uint8 {expected_codes}, got {codes.dtype} {tuple(codes.shape)}."
         )
-    unpack_codes(
-        codes,
-        out_features,
-        in_features,
-        bits,
-        check_padding=check_padding,
-    )
+    if check_padding:
+        _validate_padding(codes, in_features, bits)
     if tuple(scales.shape) != (out_features, clusters) or scales.dtype != torch.float16:
         raise ValueError(
             f"RPTQ scales must be float16 {(out_features, clusters)}, "
@@ -561,9 +561,8 @@ def quantize_dequantize_activations_dynamic(
 ) -> torch.Tensor:
     """Fake-quantize activations with per-row, per-cluster dynamic grids.
 
-    Each row (token) derives its own affine grid per cluster from that row's
-    channel range inside the cluster.  Constant rows use the same guard as
-    :func:`fit_affine_params` so a constant value decodes exactly.
+    Each row derives an FP32 grid from its channel range in each cluster.
+    The constant-row guard keeps the scale positive.
     """
 
     bits = _validate_bits(bits, activation=True)
@@ -590,8 +589,8 @@ def quantize_dequantize_activations_dynamic(
     if not bool(torch.isfinite(work).all()):
         raise ValueError("RPTQ activations must be finite.")
     out = torch.empty_like(work)
-    qmax = float(1 << bits)
     midpoint = float(1 << (bits - 1))
+    limit = torch.finfo(values.dtype).max
     code_lo = -(1 << (bits - 1))
     code_hi = (1 << (bits - 1)) - 1
     for cluster in range(len(bounds_list) - 1):
@@ -601,18 +600,22 @@ def quantize_dequantize_activations_dynamic(
         low = segment.amin(dim=1, keepdim=True)
         high = segment.amax(dim=1, keepdim=True)
         constant = high == low
-        span_scale = (high - low) / qmax
-        midpoint_value = (low + high) * 0.5
+        # Halve before summing or subtracting to keep finite FP32 endpoints
+        # from overflowing before the scale or midpoint is used.
+        half_low = low * 0.5
+        half_high = high * 0.5
+        span_scale = (half_high - half_low) / midpoint
+        midpoint_value = half_low + half_high
         offset_scale = midpoint_value.abs() / (ZERO_BUDGET * 0.999)
         safe_scale = torch.clamp(low.abs(), min=SCALE_FLOOR) / midpoint
         raw_scale = torch.where(
             constant, safe_scale, torch.maximum(span_scale, offset_scale)
         )
-        scale = torch.clamp(raw_scale, min=SCALE_FLOOR, max=SCALE_CEIL)
-        zero = -torch.round((low + high) / (2.0 * scale))
+        scale = raw_scale.clamp_min(SCALE_FLOOR)
+        zero = -torch.round(midpoint_value / scale)
         codes = (torch.round(segment / scale) + zero).clamp(min=code_lo, max=code_hi)
         out[:, start:stop] = scale * (codes - zero)
-    return out.to(dtype=values.dtype)
+    return out.clamp_(min=-limit, max=limit).to(dtype=values.dtype)
 
 
 def quantize_dequantize_activations(

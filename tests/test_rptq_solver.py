@@ -379,6 +379,7 @@ def test_solve_matches_independent_fp64_oracle(solver, hessian_mode):
         channel_max,
         bits=4,
         activation_bits=4,
+        activation_dynamic=False,
         clusters=3,
         solver=solver,
         hessian_mode=hessian_mode,
@@ -764,3 +765,23 @@ def test_task_quantize_and_free_release_hessian_state():
     assert task.H2 is None
     assert task._channel_min is None
     assert task._channel_max is None
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_dynamic_activations_do_not_require_a_storable_static_grid(device):
+    linear = torch.nn.Linear(4, 2, device=device)
+    # The runtime derives its grid in FP32. A static grid for this offset
+    # would require a zero point outside INT16, even at the largest scale.
+    rows = torch.tensor([[4e8, 4e8, 4e8, 4e8]], device=device)
+    dynamic = RPTQ(linear, _task_config(solver="rtn", activation_bits=4, clusters=1))
+    dynamic.add_batch(rows)
+    result, _, _ = dynamic.quantize()
+    assert torch.equal(result.act_scales, torch.ones(1, dtype=torch.float16))
+    assert torch.equal(result.act_zeros, torch.zeros(1, dtype=torch.int16))
+
+    static = RPTQ(
+        linear, _task_config(solver="rtn", activation_bits=4, activation_dynamic=False, clusters=1)
+    )
+    static.add_batch(rows)
+    with pytest.raises(ValueError, match="INT16 range"):
+        static.quantize()

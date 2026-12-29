@@ -1,6 +1,6 @@
 # RPTQ
 
-RPTQ (Reorder and Quantize, [arXiv:2304.01089v4](https://arxiv.org/abs/2304.01089))
+RPTQ (Reorder and Quantize, [arXiv:2304.01089v4](https://arxiv.org/abs/2304.01089v4))
 clusters input channels by their calibration activation ranges, reorders the
 input channels so each cluster is contiguous, and fits one asymmetric affine
 grid per output row and input cluster. GPT-QModel's implementation is
@@ -36,22 +36,39 @@ and channel ranges `X_min`, `X_max`, RPTQ:
    diagonal block independently. Blocks never cross a cluster boundary, and
    each cluster's grid is refitted from the current error-adjusted weights when
    that cluster is entered, mirroring group-grid refitting in GPTQ. The
-   propagated error is divided by the corresponding Hessian diagonal before
+   propagated error is divided by the pivot of the upper Cholesky factor of
+   the inverse damped Hessian before
    being applied to later columns and blocks. Dead Hessian diagonals are
    replaced with 1 and their weight columns are zeroed. When a cluster
    contains a dead column, the affine grid spans `min(low, 0) .. max(high, 0)`
-   over `2^k - 1` steps so both live endpoints and the zeroed column are
-   represented exactly. Factorization failure raises instead of falling back
+   over `2^k - 1` steps before scale rounding, with an exact zero for the
+   dead column. Factorization failure raises instead of falling back
    to RTN.
 5. Activation quantization is enabled when `activation_bits < 16`. With
    `activation_dynamic=True` (default), every activation row derives its own
-   per-cluster affine grid from that row's channel range, using the same
-   constant-cluster guard as the weights. With `activation_dynamic=False`, the
+   FP32 affine grid per cluster from that row's channel range. The grid uses
+   a positive scale floor, and fake-quantized values stay within the finite
+   FP32 range. With `activation_dynamic=False`, the
    calibrated per-cluster activation range produces one FP16 scale and INT16
    zero point per cluster. At inference the gathered activation rows are
-   fake-quantized per cluster before the matrix multiply. During calibration,
-   later layers replay already-quantized activations from earlier layers so
-   their measured activation ranges match the inference path.
+   fake-quantized per cluster before the matrix multiply.
+
+## Calibration replay
+
+| Stage | Before review | Current flow |
+| --- | --- | --- |
+| Activation grids | Fit a stored static grid for every activation mode | Fit a static grid only for calibrated low-bit static activation |
+| Subset and layer replay | Run a dense source-dtype linear on fake-quantized inputs | Run the packed projection with its deployment arithmetic |
+| Checkpoint validation | Expand the entire code stream | Inspect the unused high bits of each row's last byte |
+
+```mermaid
+flowchart TD
+    A["RPTQ.add_batch captures calibration rows"] --> B["RPTQ.quantize creates packed payload"]
+    B --> C["RPTQProcessor.process installs temporary RPTQLinear"]
+    C --> D["RPTQLinear.forward supplies subset and layer replay"]
+    D --> E["prepare_layer_post_quantize removes the temporary projection"]
+    E --> F["submodule_finalize packs and publishes the permanent projection"]
+```
 
 The optional fallback uses RTN when calibration samples are below the fallback
 threshold or absent. Without samples, clustering uses the weight column ranges
@@ -70,6 +87,7 @@ The persisted layout is `rptq-cluster-v1`:
 * `rptq_perm`: `int32`, `new -> old` input-channel permutation.
 * `rptq_bounds`: `int32`, `clusters + 1` cumulative cluster boundaries.
 * `rptq_act_scales`, `rptq_act_zeros`: `float16` / `int16` per cluster.
+  Dynamic and 16-bit activation modes write unit scales and zero points of 0.
 * Optional `bias`: `float32`.
 
 Checkpoint metadata records the bit widths, activation mode (`rptq_activation_dynamic`),

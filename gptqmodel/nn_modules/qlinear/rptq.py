@@ -339,6 +339,11 @@ class RPTQLinear(WeightOnlyQuantLinear):
                 f"RPTQLinear `{self.name}`: built for activation_bits={self.activation_bits} "
                 f"but the result has {rptq_result.activation_bits}."
             )
+        if self.activation_bits < 16 and rptq_result.activation_dynamic != self.activation_dynamic:
+            raise ValueError(
+                f"RPTQLinear `{self.name}`: built for activation_dynamic={self.activation_dynamic} "
+                f"but the result has {rptq_result.activation_dynamic}."
+            )
         if int(rptq_result.in_features) != self.in_features:
             raise ValueError(
                 f"RPTQLinear `{self.name}`: in_features {self.in_features} != "

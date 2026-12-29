@@ -342,3 +342,45 @@ def test_decode_weight_uses_non_self_inverse_permutation_and_cluster_grids():
             )
             expected[row, old_col] = value
     torch.testing.assert_close(decoded, expected, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+@pytest.mark.parametrize("bits,columns", [(2, 3), (3, 3), (4, 5), (8, 5)])
+def test_checkpoint_validation_checks_padding_without_expanding_codes(monkeypatch, device, bits, columns):
+    codes = codec.pack_codes(torch.zeros(2, columns, dtype=torch.int32), bits).to(device)
+    args = (
+        torch.ones(2, 1, dtype=torch.float16, device=device),
+        torch.zeros(2, 1, dtype=torch.int16, device=device),
+        torch.arange(columns, dtype=torch.int32, device=device),
+        torch.tensor([0, columns], dtype=torch.int32, device=device),
+        torch.ones(1, dtype=torch.float16, device=device),
+        torch.zeros(1, dtype=torch.int16, device=device),
+    )
+    kwargs = {
+        "in_features": columns, "out_features": 2, "clusters": 1,
+        "bits": bits, "activation_bits": 4,
+    }
+
+    def unexpected_decode(*args, **kwargs):
+        pytest.fail("Checkpoint validation must not unpack the projection")
+
+    monkeypatch.setattr(codec, "unpack_codes", unexpected_decode)
+    codec.validate_rptq_tensors(codes, *args, **kwargs)
+    if columns * bits % 8:
+        codes[-1, -1] |= 128
+        with pytest.raises(ValueError, match="non-zero padding"):
+            codec.validate_rptq_tensors(codes, *args, **kwargs)
+        codec.validate_rptq_tensors(codes, *args, **kwargs, check_padding=False)
+
+
+@pytest.mark.parametrize("device", ["cpu"] + (["cuda"] if torch.cuda.is_available() else []))
+def test_dynamic_activation_grid_handles_large_finite_ranges(device):
+    limit = torch.finfo(torch.float32).max
+    values = torch.tensor([[-limit, limit], [limit, limit]], device=device)
+    result = codec.quantize_dequantize_activations_dynamic(
+        values, torch.tensor([0, 2], dtype=torch.int32), 4
+    )
+    # For the symmetric range the grid step is 2*limit/16 and the signed
+    # endpoints are -8 and 7. The constant row uses its exact value.
+    expected = torch.tensor([[-limit, limit * 7 / 8], [limit, limit]], device=device)
+    torch.testing.assert_close(result, expected, rtol=1e-7, atol=0)

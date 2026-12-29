@@ -1010,7 +1010,7 @@ details are available in the [citation reference](docs/citations.md).
 | [CPTC](docs/cptc.md) | Muhammed Fatih Balın | [Paper](https://arxiv.org/abs/2611.22019) |
 | [FITQ](docs/fitq.md) | Morrowmake | [Specification](https://github.com/Morrowmake/fitq) |
 | [CDQuant](docs/cdquant.md) | Pranav Ajit Nair and Arun Sai Suggala, NeurIPS 2024 Compression Workshop | [Paper](https://arxiv.org/abs/2406.17542) |
-| [RPTQ](docs/rptq.md) | Yuhang Li, Ruihao Gong, Xu Tan, Yang Yang, Peng Hu, Wei Zhang, Haojie Li, and Xianglong Liu | [Paper](https://arxiv.org/abs/2304.01089) · [Reference](https://github.com/hahnyuan/RPTQ4LLM) |
+| [RPTQ](docs/rptq.md) | Zhihang Yuan, Lin Niu, Jiawei Liu, Wenyu Liu, Xinggang Wang, Yuzhang Shang, Guangyu Sun, Qiang Wu, Jiaxiang Wu, and Bingzhe Wu | [Paper](https://arxiv.org/abs/2304.01089v4) · [Reference](https://github.com/hahnyuan/RPTQ4LLM) |
 | [KronQ](docs/kronq.md) | Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda | [Paper](https://arxiv.org/abs/2607.07964) · [Code](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) |
 | [ReCast](docs/recast.md) | Zi Yang, Naigang Wang, and Penghang Yin | [Paper](https://arxiv.org/abs/2612.19368) |
 | [FTQ](docs/ftq.md) | Feiteng Li | [Project](https://github.com/lifeiteng/FTQ) · [Citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) |

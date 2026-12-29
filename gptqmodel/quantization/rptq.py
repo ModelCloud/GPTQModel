@@ -271,10 +271,11 @@ def _fit_activation_grids(
     perm: torch.Tensor,
     bounds: torch.Tensor,
     activation_bits: int,
+    activation_dynamic: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     clusters = int(bounds.numel() - 1)
     device = channel_min.device
-    if activation_bits == 16:
+    if activation_bits == 16 or activation_dynamic:
         return (
             torch.ones(clusters, dtype=torch.float16, device=device),
             torch.zeros(clusters, dtype=torch.int16, device=device),
@@ -624,6 +625,7 @@ def solve_rptq_weight(
         perm,
         bounds,
         activation_bits,
+        activation_dynamic,
     )
 
     stats: Dict[str, Any] = {
