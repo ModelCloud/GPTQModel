@@ -5,7 +5,7 @@
 FEED ("No Expert Left Behind: Calibrating MoE Quantization from the Router
 Itself", Houji Wen, Jiangyong Yu, Yuan Cheng, Zukang Xu, Zhixuan Chen, Xing Hu,
 Jian Yang, Jun Li, and Dawei Yang,
-[arXiv:2612.29854v1](https://arxiv.org/abs/2612.29854)) augments a sparse MoE
+[arXiv:2612.29854v1](https://arxiv.org/abs/2612.29854v1)) augments a sparse MoE
 calibration set with synthetic tokens constructed from the router's own weight
 differences. It is a calibration option for GPTQ, not a new quantization format
 or inference kernel. FEED changes the calibration statistics used to fit the
