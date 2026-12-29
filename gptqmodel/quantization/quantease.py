@@ -43,6 +43,13 @@ _RELAXED_MODULO = 3
 _RELAXED_FIRST_REMAINDER = 1
 _RELAXED_MAX_ROUND = 25
 
+# Row-chunk element budgets for the transient working planes.  Each solver
+# chunk owns one ``[chunk_rows, columns]`` copy and residual plane, and each
+# objective chunk owns its delta, Gram product and weighted product planes.
+_SOLVER_CHUNK_ELEMENTS = 10_000_000
+_OBJECTIVE_CHUNK_ELEMENTS = 2_000_000
+_PERMUTE_CHUNK_ELEMENTS = 4_000_000
+
 
 @dataclass(frozen=True)
 class QuantEaseGrid:
@@ -81,8 +88,52 @@ def quantease_objective(
 ) -> torch.Tensor:
     """Return the half-scaled Hessian-weighted reconstruction error."""
 
+    if (
+        weight.dim() == 2
+        and quantized.shape == weight.shape
+        and hessian.dim() == 2
+        and hessian.shape[0] == weight.shape[1]
+    ):
+        rows, columns = weight.shape
+        if rows == 0:
+            delta = weight - quantized
+            return 0.5 * (delta * (delta @ hessian)).sum()
+        chunk_rows = _row_chunk_size(rows, columns, _OBJECTIVE_CHUNK_ELEMENTS)
+        total = None
+        for start in range(0, rows, chunk_rows):
+            end = min(rows, start + chunk_rows)
+            delta = weight[start:end] - quantized[start:end]
+            part = (delta * (delta @ hessian)).sum()
+            total = part if total is None else total + part
+            del delta
+        return 0.5 * total
     delta = weight - quantized
     return 0.5 * (delta * (delta @ hessian)).sum()
+
+
+def _row_chunk_size(rows: int, columns: int, budget: int) -> int:
+    """Return balanced row chunks whose planes stay within ``budget`` elements."""
+
+    if rows <= 0:
+        return 1
+    total = int(rows) * max(1, int(columns))
+    if total <= budget:
+        return int(rows)
+    chunks = (total + int(budget) - 1) // int(budget)
+    return max(1, (int(rows) + chunks - 1) // chunks)
+
+
+def _reorder_columns_inplace(tensor: torch.Tensor, order: torch.Tensor) -> torch.Tensor:
+    """Reorder columns to ``tensor[:, order]`` with a bounded staging chunk."""
+
+    if not tensor.is_contiguous():
+        return tensor[:, order]
+    rows, columns = tensor.shape
+    chunk_rows = _row_chunk_size(rows, columns, _PERMUTE_CHUNK_ELEMENTS)
+    for start in range(0, rows, chunk_rows):
+        end = min(rows, start + chunk_rows)
+        tensor[start:end] = tensor[start:end][:, order]
+    return tensor
 
 
 def _column_tensors(
@@ -90,22 +141,26 @@ def _column_tensors(
     rows: int,
     device: torch.device,
     dtype: torch.dtype,
+    start: int = 0,
+    end: Optional[int] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Broadcast one group's grid tensors onto the solver's working axis."""
+    """Broadcast one group's grid tensors onto a row span of the solver axis."""
+
+    end = rows if end is None else end
+    span = end - start
 
     def rows_of(value: Optional[torch.Tensor], fallback: Optional[torch.Tensor] = None) -> torch.Tensor:
         if value is None:
             return fallback.to(device=device, dtype=dtype)
-        value = value.to(device=device, dtype=dtype)
         if value.numel() == 1:
-            return value.reshape(1).expand(rows)
-        return value.reshape(rows)
+            return value.to(device=device, dtype=dtype).reshape(1).expand(span)
+        return value.reshape(rows)[start:end].to(device=device, dtype=dtype)
 
     scale = rows_of(grid.scale)
-    zero = rows_of(grid.zero, torch.zeros(rows, device=device, dtype=dtype))
+    zero = rows_of(grid.zero, torch.zeros(span, device=device, dtype=dtype))
     scale, zero = _replace_zero_scale(scale, zero)
-    lo = rows_of(grid.code_lo, torch.zeros(rows, device=device, dtype=dtype))
-    hi = rows_of(grid.code_hi, torch.full((rows,), float(grid.maxq), device=device, dtype=dtype))
+    lo = rows_of(grid.code_lo, torch.zeros(span, device=device, dtype=dtype))
+    hi = rows_of(grid.code_hi, torch.full((span,), float(grid.maxq), device=device, dtype=dtype))
     return scale, zero, lo, hi
 
 
@@ -171,11 +226,11 @@ def quantease_solve(
         else torch.float32
     )
     device = weight.device
-    w = weight.to(dtype=work_dtype, device=device)
-    sigma = hessian.to(dtype=work_dtype, device=device)
-    b = w.clone()
-
-    diagonal = sigma.diagonal()
+    # Read the Hessian one column at a time instead of casting a full plane.
+    # When it already matches the working dtype and device, ``hessian[column]``
+    # is a contiguous view with no allocation.
+    cast_hessian = hessian.dtype is not work_dtype or hessian.device != device
+    diagonal = hessian.diagonal().to(dtype=work_dtype, device=device)
     if dead_columns is None:
         dead = (diagonal <= 0) | ~torch.isfinite(diagonal)
     else:
@@ -183,33 +238,55 @@ def quantease_solve(
     # Shift the mask to the host once so the sweep can enqueue column updates
     # without a device synchronization for each scalar branch.
     dead_by_column = dead.tolist()
-
-    params = [None] * columns
-    for grid in ordered:
-        scale, zero, lo, hi = _column_tensors(grid, rows, device, work_dtype)
-        for column in range(grid.start, grid.end):
-            params[column] = (scale, zero, lo, hi)
+    has_dead = any(dead_by_column)
 
     # B starts at W, so the residual product starts at zero. Accumulating
     # it directly preserves corrections that would disappear in B H - W H.
-    residual_product = torch.zeros_like(b)
+    # Each row chunk runs the full sweep independently, which keeps the
+    # working weight and residual planes bounded while preserving the
+    # per-row arithmetic exactly.
+    result = torch.empty((rows, columns), dtype=work_dtype, device=device)
+    chunk_rows = _row_chunk_size(rows, columns, _SOLVER_CHUNK_ELEMENTS)
+    for row_start in range(0, rows, chunk_rows):
+        row_end = min(rows, row_start + chunk_rows)
+        # The output plane doubles as the chunk's working weight, so no
+        # second full-size copy is held beside it.
+        b = result[row_start:row_end]
+        b.copy_(weight[row_start:row_end])
+        w = (
+            weight[row_start:row_end].to(device=device, dtype=work_dtype, copy=True)
+            if has_dead
+            else None
+        )
+        residual_product = torch.zeros_like(b)
+        params = [None] * columns
+        for grid in ordered:
+            scale, zero, lo, hi = _column_tensors(
+                grid, rows, device, work_dtype, row_start, row_end
+            )
+            for column in range(grid.start, grid.end):
+                params[column] = (scale, zero, lo, hi)
 
-    for round_index in range(rounds):
-        skip = quantease_skips_projection(round_index, rounds, bool(relax_projection))
-        for column in range(columns):
-            scale, zero, lo, hi = params[column]
-            if dead_by_column[column]:
-                # A calibration-dead column carries no signal; take its own
-                # RTN projection rather than dividing by a zero curvature.
-                new_column = _project_column(w[:, column], scale, zero, lo, hi)
-            else:
-                target = b[:, column] - residual_product[:, column] / diagonal[column]
-                new_column = target if skip else _project_column(target, scale, zero, lo, hi)
-            delta = new_column - b[:, column]
-            b[:, column] = new_column
-            residual_product.addr_(delta, sigma[column])
+        for round_index in range(rounds):
+            skip = quantease_skips_projection(round_index, rounds, bool(relax_projection))
+            for column in range(columns):
+                scale, zero, lo, hi = params[column]
+                if dead_by_column[column]:
+                    # A calibration-dead column carries no signal; take its own
+                    # RTN projection rather than dividing by a zero curvature.
+                    new_column = _project_column(w[:, column], scale, zero, lo, hi)
+                else:
+                    target = b[:, column] - residual_product[:, column] / diagonal[column]
+                    new_column = target if skip else _project_column(target, scale, zero, lo, hi)
+                delta = new_column - b[:, column]
+                b[:, column] = new_column
+                sigma_column = hessian[column]
+                if cast_hessian:
+                    sigma_column = sigma_column.to(device=device, dtype=work_dtype)
+                residual_product.addr_(delta, sigma_column)
+        del b, w, residual_product, params
 
-    return b
+    return result
 
 
 class QuantEase(GPTQ):
@@ -302,14 +379,20 @@ class QuantEase(GPTQ):
             # Keep the captured Hessian and source weight intact for CPU retry.
             # An all-dead module retains its weight-range fallback.
             if bool(dead_columns.any()) and bool(live_columns.any()):
-                weight = weight.masked_fill(dead_columns.unsqueeze(0), 0.0)
+                if module_copy is None:
+                    weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
+                else:
+                    weight = weight.masked_fill(dead_columns.unsqueeze(0), 0.0)
 
             if damping > 0.0:
                 live_mean = original_diagonal.masked_fill(dead_columns, 0.0).sum()
                 live_mean = live_mean / live_columns.sum().clamp_min(1)
 
             if permutation is not None:
-                weight = weight[:, permutation]
+                if module_copy is None:
+                    weight = _reorder_columns_inplace(weight, permutation)
+                else:
+                    weight = weight[:, permutation]
                 hessian = hessian[permutation[:, None], permutation]
                 dead_columns = dead_columns[permutation]
 
@@ -360,7 +443,7 @@ class QuantEase(GPTQ):
 
             if permutation is not None:
                 inverse = torch.argsort(permutation, stable=True)
-                quantized = quantized[:, inverse]
+                quantized = _reorder_columns_inplace(quantized, inverse)
 
             group_size = (
                 self.columns
