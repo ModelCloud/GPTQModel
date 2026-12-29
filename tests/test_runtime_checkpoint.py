@@ -1060,3 +1060,25 @@ def test_direct_checkpoint_keys_skip_transform_dispatch(monkeypatch, prefix):
     state = {"layer.10": 10, "layer.2": 2}
     entries = engine._checkpoint_load_entries(state, (), (), prefix, state, set())
     assert list(entries) == [("layer.2", "layer.2", None, 2), ("layer.10", "layer.10", None, 10)]
+
+
+def test_direct_dtype_planning_precedes_entry_reads():
+    reads = []
+
+    class State(dict):
+        def __getitem__(self, key):
+            reads.append(key)
+            return super().__getitem__(key)
+
+    state = State(first=torch.ones(2, 2), second=torch.zeros(2, 2))
+    config = _engine_load_config([])
+    config.dense_dtypes = object()
+
+    def plan(model, tensors):
+        assert tensors is state
+        assert not reads
+        return {}
+
+    config.resolve_storage_dtypes = plan
+    checkpoint.convert_and_load_state_dict_in_model(_engine_model(), state, config)
+    assert reads == ["first", "second"]
