@@ -27,6 +27,7 @@ import pcre
 import torch
 import torch.nn as nn
 
+from gptqmodel_torch.paged_kv import PagedKVConfig
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
@@ -5903,7 +5904,9 @@ class BaseQModel(nn.Module):
             return SpeechBatcher(dispatcher)
         return ContinuousBatcher(dispatcher)
 
-    def continuous_dispatch(self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None):
+    def continuous_dispatch(
+        self, *, page_size=16, max_batch_size=8, max_prefix_pages=256, generation_kwargs=None, kv_cache: PagedKVConfig | None = None,
+    ):
         """Schedule native decoding with model-specific cache and generation semantics."""
         from gptqmodel_torch.conditional_dispatch import ConditionalDispatchAdapter
         from gptqmodel_torch.diffusion_dispatch import DiffusionDispatch, supports_diffusion_dispatch
@@ -5916,8 +5919,24 @@ class BaseQModel(nn.Module):
         model = self.model
         if model.training:
             raise ValueError("Continuous inference requires evaluation mode")
-        if getattr(self, "kv_quant", None) is not None:
-            raise ValueError("Native continuous dispatch currently requires unquantized KV")
+        if kv_cache is not None and not isinstance(kv_cache, PagedKVConfig):
+            raise TypeError("kv_cache must be a PagedKVConfig")
+        quant = getattr(self, "kv_quant", None)
+        if quant is not None:
+            from ..utils.sealkv import SealKVConfig
+
+            if not isinstance(quant, SealKVConfig) or quant.balance or quant.dynamic or quant.two_direction_fit:
+                raise ValueError("Paged KV requires plain SealKV without MLX or value-fit options")
+            if kv_cache is None:
+                kv_cache = PagedKVConfig(page_size=page_size, max_prefix_pages=max_prefix_pages)
+                page_size, max_prefix_pages = 16, 256
+            if kv_cache.quantize and (kv_cache.bits, kv_cache.seed, kv_cache.codebook) != (
+                quant.bits, quant.seed, quant.codebook,
+            ):
+                raise ValueError("Conflicting model and paged SealKV policies")
+            kv_cache = dataclasses.replace(kv_cache, quantize=quant.bits, seed=quant.seed, codebook=quant.codebook)
+        if kv_cache and kv_cache.quantize and getattr(self, "state_quant", None) is not None:
+            raise ValueError("Paged SealKV cannot be combined with recurrent-state quantization")
         devices = {tensor.device for tensor in (*model.parameters(), *model.buffers())}
         if len(devices) != 1 or next(iter(devices)).type not in {"cpu", "cuda"} or has_cpu_offload_hooks(model):
             found = ", ".join(sorted(str(device) for device in devices)) or "no tensors"
@@ -5934,6 +5953,8 @@ class BaseQModel(nn.Module):
             )
         device = next(iter(devices))
         diffusion = supports_diffusion_dispatch(model)
+        if kv_cache and (diffusion or model.config.model_type in MUSICGEN_MODEL_TYPES | SPEECH_MODEL_TYPES):
+            raise ValueError("kv_cache requires a paged text dispatcher")
         if model.config.model_type in MUSICGEN_MODEL_TYPES:
             return MusicgenDispatch(model, page_size=page_size, max_batch_size=max_batch_size,
                                    generation_kwargs=generation_kwargs, forward_context=model_global_state_lock().reader)
@@ -5957,7 +5978,7 @@ class BaseQModel(nn.Module):
         conditional = ConditionalDispatchAdapter(model, device=device)
         return ContinuousDispatch(
             adapter if adapter is not None else self.forward, device=device, dtype=model.dtype, vocab_size=getattr(config, "vocab_size", None),
-            layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional,
+            layer_count=getattr(config, "num_hidden_layers", 0), conditional=conditional, kv_cache=kv_cache,
             model_masks=encoder_decoder or adapter.model_masks, replay_prefix=bool(adapter and adapter.replay_prefix),
             independent_prefix_replay=bool(adapter and adapter.independent_prefix_replay),
             requires_source=encoder_decoder, full_prefill=getattr(adapter, "full_prefill", False),
@@ -6479,12 +6500,12 @@ class BaseQModel(nn.Module):
         self.state_quant = config
         return self
 
-    def enable_kv_quant(self, config=None):
+    def enable_kv_quant(self, config=True):
         """Enable or disable softmax-attention KV-cache quantization.
 
-        ``config`` is a :class:`gptqmodel.TurboQuantConfig`, a :class:`gptqmodel.SealKVConfig`, or ``None`` to
-        restore the dense cache.  The policy is runtime-only: it is never
-        written into a checkpoint and does not change ``quant_method``.  Call
+        True (the default) selects SealKV K4V4. Pass a TurboQuantConfig or
+        SealKVConfig for an explicit policy, or False or None to restore the dense cache.
+        The runtime policy never changes checkpoints or ``quant_method``. Call
         this before the first generation; an already-created cache keeps the
         policy it was built with. The MLX runtime installs both policies into
         ``mlx_lm`` generation through ``SealKVMlxCache`` and
@@ -6494,9 +6515,11 @@ class BaseQModel(nn.Module):
         from ..utils.sealkv import SealKVConfig
         from ..utils.turboquant import TurboQuantConfig
 
+        if type(config) is bool:
+            config = SealKVConfig() if config else None
         if config is not None and not isinstance(config, (TurboQuantConfig, SealKVConfig)):
             raise TypeError(
-                f"kv must be a TurboQuantConfig, SealKVConfig or None, got {type(config).__name__}"
+                f"kv must be a bool, TurboQuantConfig, SealKVConfig or None, got {type(config).__name__}"
             )
         if config is not None and getattr(self, "state_quant", None) is not None:
             raise ValueError(

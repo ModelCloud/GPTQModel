@@ -11,6 +11,7 @@ from threading import Lock
 import torch
 
 from .compressed_cache import CompressedCacheMixin
+from .paged_kv import CacheStats, PageCodec, PagedKVConfig, SealedRows, paged_attn, read_rows
 
 
 DEFAULT_PREFIX_STATE_BYTES = 1 << 30
@@ -31,7 +32,7 @@ class _Page:
 
 
 class _PrefixPageIndex(OrderedDict):
-    """Keep full immutable pages in a bounded radix index."""
+    """Keep immutable KV spans under a shared page and snapshot budget."""
 
     def __init__(self, limit, state_limit=DEFAULT_PREFIX_STATE_BYTES):
         super().__init__()
@@ -40,6 +41,32 @@ class _PrefixPageIndex(OrderedDict):
         self.limit = limit
         self.state_limit = state_limit
         self.state_bytes = 0
+        self.evictions = 0
+        self.branches = defaultdict(dict)
+
+    def partial(self, parent, tokens, page_size):
+        """Find the longest common leading span under one radix parent."""
+        if not tokens:
+            return None, 0
+        best, count = None, 0
+        for edge, page in self.branches.get((parent, tokens[0]), {}).items():
+            if page.sequence_state or not page.layers or not all(
+                isinstance(t, torch.Tensor) and t.ndim == 3 for t in page.layers.values()
+            ):
+                continue
+            length = 0
+            for a, b in zip(tokens, edge):
+                if a != b:
+                    break
+                length += 1
+            if length > count:
+                best, count = edge, length
+                if length == len(tokens):
+                    break
+        if best is None:
+            return None, 0
+        page = self.lookup(parent, best)
+        return _copy_span(page, count, page_size), count
 
     def lookup(self, parent, tokens):
         edge = parent, tokens
@@ -71,6 +98,12 @@ class _PrefixPageIndex(OrderedDict):
         # Requests retain references to KV and independent copies of the
         # state dictionary after the index drops its snapshot.
         evicted = self.pop(victim)
+        self.evictions += 1
+        parent, tokens = victim
+        branch = self.branches[parent, tokens[0]]
+        del branch[tokens]
+        if not branch:
+            del self.branches[parent, tokens[0]]
         evicted.indexed = False
         evicted.prefix_parent = None
         self.state_bytes -= evicted.snapshot_bytes
@@ -91,6 +124,7 @@ class _PrefixPageIndex(OrderedDict):
         if window_payloads is not None:
             page.window_payloads = window_payloads
         self[parent, tokens] = page
+        self.branches[parent, tokens[0]][tokens] = page
         page.indexed = True
         page.prefix_parent = parent
         page.snapshot_bytes = size
@@ -98,6 +132,15 @@ class _PrefixPageIndex(OrderedDict):
         if parent is not None:
             parent.children += 1
         return True
+
+
+def _copy_span(source, count, capacity):
+    page = _Page()
+    for name, tensor in source.layers.items():
+        target = tensor.new_empty(tensor.size(0), capacity, tensor.size(2))
+        target[:, :count].copy_(tensor[:, :count])
+        page.layers[name] = target
+    return page
 
 
 def _clone_page(source):
@@ -230,27 +273,24 @@ class _LayerView:
         return req.position > 0 and any((self.index, 0) in page.layers for _, page in self.cache._layer_pages(req, self.index))
 
     def _history(self, slot):
-        rows = []
+        output = None
         offsets = self.cache.key_offsets_for_layer(self.index)
         max_history = max(req.position - offset for req, offset in zip(self.cache.requests, offsets))
-        for req, offset in zip(self.cache.requests, offsets):
-            parts = []
-            pages = self.cache._layer_pages(req, self.index)
-            for i, page in pages:
+        for row, (req, offset) in enumerate(zip(self.cache.requests, offsets)):
+            for i, page in self.cache._layer_pages(req, self.index):
                 start = i * self.cache.page_size
                 lo = max(offset - start, 0)
                 hi = min(self.cache.page_size, req.position - start)
                 if lo < hi:
-                    parts.append(page.layers[self.index, slot][:, lo:hi])
-            if parts:
-                history = torch.cat(parts, dim=1)
-            else:
-                tensor = next(page.layers[self.index, slot] for _, page in self.cache._layer_pages(req, self.index) if (self.index, slot) in page.layers)
-                history = tensor[:, :0]
-            if history.size(1) < max_history:
-                history = torch.nn.functional.pad(history, (0, 0, 0, max_history - history.size(1)))
-            rows.append(history)
-        return torch.stack(rows)
+                    data = read_rows(page.layers[self.index, slot])
+                    if output is None:
+                        output = data.new_zeros(len(offsets), data.size(0), max_history, data.size(-1))
+                    output[row, :, start + lo - offset:start + hi - offset].copy_(data[:, lo:hi])
+        if output is None:
+            data = next(read_rows(page.layers[self.index, slot]) for req in self.cache.requests
+                        for _, page in self.cache._layer_pages(req, self.index) if (self.index, slot) in page.layers)
+            return data.new_empty(len(offsets), data.size(0), 0, data.size(-1))
+        return output
 
     @property
     def keys(self):
@@ -282,6 +322,9 @@ class _BatchCache(CompressedCacheMixin):
     """Gather each sequence's pages into a masked attention operand for this step."""
 
     def __init__(self, requests, page_size, layer_count=0, sliding_window=None, layer_windows=None):
+        self.native = False
+        self.native_calls = 0
+        self.dispatch_mask = None
         self.layer_windows = layer_windows
         self.layers = _Layers(self, layer_count)
         self.requests = requests
@@ -393,6 +436,50 @@ class _BatchCache(CompressedCacheMixin):
         self._write_state(("conv", layer_idx, state_idx), joined[..., -width:])
         return joined
 
+    def sealkv_decode(self, module, query, key, value, mask, options):
+        """Native Llama/Qwen hook. Custom attention outputs need the model path."""
+        if not self.native or options.get("output_attentions") or getattr(module, "sliding_window", None) is not None:
+            return None
+        result = self.attend(query, key, value, module.layer_idx, mask, module.scaling)
+        return result.transpose(1, 2) if result is not None else None
+
+    def attend(self, query, key, value, layer_idx, mask, scale):
+        if (not self.native or query.ndim != 4 or query.size(2) != 1 or key.shape != value.shape
+                or key.ndim != 4 or key.size(2) != 1 or query.size(-1) != key.size(-1)
+                or query.size(1) % key.size(1) or query.dtype != key.dtype or key.dtype != value.dtype
+                or query.dtype not in (torch.float16, torch.float32, torch.bfloat16)
+                or query.stride(-1) != 1 or self.layer_windows is not None or self.sliding_window is not None):
+            return None
+        if mask is self.dispatch_mask:
+            # Row spans already exclude right padding.
+            mask = None
+        if mask is not None and (mask.ndim != 4 or mask.shape[1:3] != (1, 1)
+                                 or mask.size(0) not in (1, len(self.requests))
+                                 or mask.size(-1) < max(r.position for r in self.requests) + 1):
+            return None
+
+        def spans(row, req):
+            for i, page in enumerate(req.pages):
+                start = i * self.page_size
+                length = min(self.page_size, req.position + 1 - start)
+                if length <= 0:
+                    break
+                if start <= req.position < start + self.page_size:
+                    for slot, tensor in enumerate((key, value)):
+                        name = layer_idx, slot
+                        if name not in page.layers:
+                            page.layers[name] = tensor.new_empty(tensor.size(1), self.page_size, tensor.size(3))
+                        page.layers[name][:, length - 1].copy_(tensor[row, :, 0])
+                bias = None if mask is None else mask[row % mask.size(0), :, :, start:start + length]
+                yield (read_rows(page.layers[layer_idx, 0])[:, :length],
+                       read_rows(page.layers[layer_idx, 1])[:, :length], bias)
+
+        self.native_calls += 1
+        output = torch.empty_like(query)
+        for row, request in enumerate(self.requests):
+            output[row] = paged_attn(query[row], spans(row, request), scale)
+        return output
+
     def update(self, key, value, layer_idx, *args, **kwargs):
         return self._gather_kv(key, value, layer_idx, write=True)
 
@@ -431,11 +518,17 @@ class _BatchCache(CompressedCacheMixin):
                     if lo < stop:
                         destination = lo - first_key
                         if parts and destination != cursor:
-                            output[row, :, part_start:cursor].copy_(torch.cat(parts, dim=1))
+                            _join_pages(parts, output[row, :, part_start:cursor])
                             parts = []
                         if not parts:
                             part_start = destination
                         page = stored.layers[name]
+                        if isinstance(page, SealedRows):
+                            if parts:
+                                _join_pages(parts, output[row, :, part_start:cursor])
+                                parts = []
+                            output[row, :, destination:destination + stop - lo].copy_(page.read()[:, lo - start:stop - start])
+                            continue
                         if lo == start and stop == start + page_size:
                             parts.append(page)
                         else:
@@ -444,18 +537,27 @@ class _BatchCache(CompressedCacheMixin):
                 if not write:
                     begin = req.position - first_key
                     if parts and begin != cursor:
-                        output[row, :, part_start:cursor].copy_(torch.cat(parts, dim=1))
+                        _join_pages(parts, output[row, :, part_start:cursor])
                         parts = []
                     if not parts:
                         part_start = begin
                     parts.append(tensor[row])
                     cursor = begin + query_length
                 if parts:
-                    values = parts[0] if len(parts) == 1 else torch.cat(parts, dim=1)
-                    output[row, :, part_start:cursor].copy_(values)
+                    _join_pages(parts, output[row, :, part_start:cursor])
             return output
 
         return gather(key, 0), gather(value, 1)
+
+
+def _join_pages(parts, destination):
+    """Write directly into the compatibility operand without a second full KV allocation."""
+    if len(parts) == 1:
+        destination.copy_(parts[0])
+    elif torch.is_grad_enabled() and any(part.requires_grad for part in parts):
+        destination.copy_(torch.cat(parts, dim=1))
+    else:
+        torch.cat(parts, dim=1, out=destination)
 
 
 class ContinuousDispatch:
@@ -490,7 +592,16 @@ class ContinuousDispatch:
         max_prefix_position=None,
         sliding_window=None,
         layer_windows=None,
+        kv_cache: PagedKVConfig | None = None,
     ):
+        if kv_cache is not None:
+            if not isinstance(kv_cache, PagedKVConfig):
+                raise TypeError("kv_cache must be a PagedKVConfig")
+            if (page_size, max_prefix_pages, max_prefix_state_bytes) != (16, 256, DEFAULT_PREFIX_STATE_BYTES):
+                raise ValueError("Set page and prefix limits in kv_cache only")
+            page_size = kv_cache.page_size
+            max_prefix_pages = kv_cache.max_prefix_pages
+            max_prefix_state_bytes = kv_cache.max_prefix_state_bytes
         if page_size < 1 or max_batch_size < 1 or max_prefix_pages < 0:
             raise ValueError("invalid page size, batch size or prefix cache capacity")
         if max_prefix_position is not None and (type(max_prefix_position) is not int or max_prefix_position < 0):
@@ -526,6 +637,17 @@ class ContinuousDispatch:
         self.max_batch_size = max_batch_size
         self.max_prefix_pages = max_prefix_pages
         self.max_prefix_position = max_prefix_position
+        self.kv_cache = kv_cache or PagedKVConfig(
+            page_size=page_size, max_prefix_pages=max_prefix_pages,
+            max_prefix_state_bytes=max_prefix_state_bytes, attn="gather",
+        )
+        self._codec = None
+        if self.kv_cache.bits:
+            if self.full_prefill or replay_prefix or requires_source or sliding_window or self.layer_windows:
+                raise ValueError("Paged SealKV requires token-wise full attention")
+            self._codec = PageCodec(self.kv_cache, self.device)
+        self._partial = self.kv_cache.partial_prefix and not (sliding_window or self.layer_windows)
+        self._requests = self._hits = self._partial_hits = self._reused = self._native_calls = 0
         self._prefix = _PrefixPageIndex(max_prefix_pages, max_prefix_state_bytes)
         self._exact_prefix = (
             _ExactPrefillIndex(max_prefix_pages, max_prefix_state_bytes) if exact_text_prefill else None
@@ -535,6 +657,32 @@ class ContinuousDispatch:
         self._pending_events = []
         self._ids = set()
         self._lock = Lock()
+
+    def cache_stats(self):
+        """Snapshot radix counters and physical KV payloads without reading device data."""
+        with self._lock:
+            unique = {}
+            logical = 0
+            for req in self._active.values():
+                for page in req.pages:
+                    unique[page] = unique.get(page, 0) + 1
+                for entries in req.window_pages.values():
+                    for page in entries.values():
+                        unique[page] = unique.get(page, 0) + 1
+            for page in self._prefix.values():
+                unique.setdefault(page, 0)
+                for payload in getattr(page, "window_payloads", {}).values():
+                    unique.setdefault(payload, 0)
+            physical = shared = 0
+            for page, refs in unique.items():
+                for rows in page.layers.values():
+                    if isinstance(rows, (torch.Tensor, SealedRows)):
+                        physical += rows.nbytes
+                        logical += rows.dense_bytes if isinstance(rows, SealedRows) else rows.nbytes
+                        shared += max(0, refs - 1) * rows.nbytes
+            return CacheStats(self._requests, self._hits, self._partial_hits, self._reused,
+                              self._prefix.evictions, len(self._prefix), self._prefix.state_bytes,
+                              physical, logical, shared, self._native_calls)
 
     @property
     def conditional(self):
@@ -581,6 +729,8 @@ class ContinuousDispatch:
             elif not self.replay_prefix and self._requires_rotary_context:
                 context = self.conditional.new_context()
                 context.text_forward = self.forward
+            if context is not None and self._codec:
+                raise ValueError("Paged SealKV requires plain text without a private model context")
             req = _Request(tokens, max_new_tokens, frozenset(eos_token_ids), context, len(tokens))
             self._waiting.append((request_id, req))
             self._ids.add(request_id)
@@ -600,6 +750,7 @@ class ContinuousDispatch:
             self._active[ident] = req
             if req.context is not None or self.replay_prefix or self.full_prefill:
                 continue
+            self._requests += 1
             # Replay the final prompt token to produce its next-token logits.
             parent = None
             while req.position + self.page_size < len(req.tokens):
@@ -616,6 +767,16 @@ class ContinuousDispatch:
                 parent = page
             if parent is not None:
                 req.sequence_state.update(parent.sequence_state)
+            if self._partial and self.max_prefix_pages and not req.sequence_state:
+                stop = min(len(req.tokens) - 1, req.position + self.page_size - 1)
+                page, count = self._prefix.partial(parent, req.tokens[req.position:stop], self.page_size)
+                if page is not None:
+                    req.pages.append(page)
+                    req.position += count
+                    self._partial_hits += 1
+            if req.position:
+                self._hits += 1
+                self._reused += req.position
 
     @torch.no_grad()
     def step(self, *, return_exceptions=False):
@@ -623,12 +784,13 @@ class ContinuousDispatch:
         with self._lock:
             events, self._pending_events = self._pending_events, []
             if not events:
-                self._admit()
-                if not self._active:
-                    return []
                 stream = torch.cuda.stream(self.stream) if self.stream is not None else nullcontext()
-                with stream, self.forward_context():
-                    events = self._advance()
+                with stream:
+                    self._admit()
+                    if not self._active:
+                        return []
+                    with self.forward_context():
+                        events = self._advance()
             if not return_exceptions:
                 for i, (_, value, _) in enumerate(events):
                     if isinstance(value, Exception):
@@ -645,6 +807,7 @@ class ContinuousDispatch:
             logits = self.forward(input_ids=ids, attention_mask=torch.ones_like(ids), cache=None).logits
             return self._text_choices(logits[:, -1])
         cache = _BatchCache(requests, self.page_size, self.layer_count, self.sliding_window, self.layer_windows)
+        cache.native = self.kv_cache.attn == "native" and requests[0].context is None and not self.full_prefill
         exact_key = None
         if self._exact_prefix is not None and requests[0].context is None and positions[0] == 0:
             exact_key = tuple(requests[0].tokens)
@@ -667,6 +830,7 @@ class ContinuousDispatch:
                 mask = torch.zeros(valid.shape, device=device, dtype=self.dtype)
                 mask.masked_fill_(~valid, torch.finfo(mask.dtype).min)
                 mask = mask[:, None, None, :]
+                cache.dispatch_mask = mask
             else:
                 pos = pos + torch.arange(length, device=device)
                 visible = max(p + length - k for p, k in zip(positions, cache.key_offsets))
@@ -680,6 +844,18 @@ class ContinuousDispatch:
             logits = self.forward(
                 input_ids=ids, position_ids=pos, attention_mask=mask, cache=cache, use_cache=True
             ).logits
+        self._native_calls += cache.native_calls
+        if self._codec:
+            for req in requests:
+                page = req.pages[-1]
+                if req.sequence_state or not page.layers or not all(
+                    isinstance(t, torch.Tensor) and t.ndim == 3 and t.size(1) == self.page_size
+                    and isinstance(name, tuple) and len(name) == 2 and name[1] in (0, 1)
+                    for name, t in page.layers.items()
+                ):
+                    raise ValueError("Paged SealKV requires dense attention KV")
+                if (req.position + length) % self.page_size == 0:
+                    page.layers = {name: self._codec.pack(rows, name[1]) for name, rows in page.layers.items()}
         logits = logits[:, -1]
         if exact_key is not None and (self.max_prefix_position is None or length <= self.max_prefix_position):
             self._exact_prefix.publish(exact_key, cache, logits, length=length)
@@ -747,6 +923,13 @@ class ContinuousDispatch:
                 and req.position % self.page_size == 0
             ):
                 self._publish_page(req)
+            elif (
+                self._partial and self.max_prefix_pages and req.position == req.prompt_length
+                and req.context is None and not self.full_prefill and not self.replay_prefix
+                and not req.sequence_state and not req.model_state and req.position % self.page_size
+                and (self.max_prefix_position is None or req.position <= self.max_prefix_position)
+            ):
+                self._publish_tail(req)
             self._release_old_pages(req)
             if req.position == len(req.tokens):
                 token_id, event, stop = self._unpack_choice(req, token)
@@ -774,6 +957,22 @@ class ContinuousDispatch:
             del req.pages[:count]
             req.first_page = first_page
 
+    def _publish_tail(self, req):
+        # Never let a short prompt displace a reusable complete page.
+        if len(self._prefix) >= self.max_prefix_pages:
+            return
+        page = req.pages[-1]
+        if not page.layers or not all(isinstance(t, torch.Tensor) and t.ndim == 3 for t in page.layers.values()):
+            return
+        parent = req.pages[-2] if len(req.pages) > 1 else None
+        if parent is not None and not parent.indexed:
+            return
+        count = req.position % self.page_size
+        tokens = tuple(req.tokens[-count:])
+        if any(edge[:count] == tokens for edge in self._prefix.branches.get((parent, tokens[0]), ())):
+            return
+        self._prefix.publish(parent, tokens, _copy_span(page, count, count))
+
     def _publish_page(self, req):
         _publish_prefix_page(self._prefix, req, self.page_size, req.position)
 
@@ -790,6 +989,9 @@ class ContinuousBatcher:
         self._closed = False
         self._worker = Thread(target=self._run, name="gptqmodel-decode", daemon=True)
         self._worker.start()
+
+    def cache_stats(self):
+        return self.dispatcher.cache_stats()
 
     def submit(self, input_ids, *, max_new_tokens, eos_token_ids=(), processor_inputs=None, **dispatch_options):
         from concurrent.futures import Future

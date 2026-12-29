@@ -1,0 +1,33 @@
+<!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0 -->
+
+# Continuous decoder KV contract
+
+New causal text decoders must consume the dispatcher-owned cache. Route through
+ContinuousDispatch with the shared page and radix defaults. Pass the supplied
+cache through every layer, with a stable layer index and the model's actual
+positions, scaling and mask. Use the shared single-query attention path after
+positional transforms for ordinary softmax attention. Custom attention may use
+cache.update and its own math. Do not silently replace the cache, rebuild full
+prompts or store request state on the model.
+
+A dispatcher owns one immutable model and configuration. Publish only successful
+steps. Indexed pages are immutable. Branches copy a dense partial prefix into a
+private tail and replay the final prompt token for logits. Never borrow partial
+recurrent state or a fragment of a sealed block whose mean includes future tokens.
+Eviction releases index ownership only. Private inputs, replay and full-prefill
+models keep their specialized semantics and must document any exception.
+
+The shared kernel accepts a single query per request in [batch, heads, 1, width]
+with matching floating K/V and integral query groups per KV head. It reads only
+valid page spans in increasing position order, applies the matching mask span
+and scale, and combines page outputs by log-sum-exp in FP32. Output dtype follows
+the [forward contract](../kernel/forward-dtype.md). Multi-token prefill, custom
+attention and unsupported layouts retain model-owned math. No graph capture or
+multi-device guarantee. Packing changes KV storage only.
+
+Exercise the actual public dispatcher with cold, warm, divergent and concurrent
+requests. Compare against independent full-context logits or greedy tokens.
+Assert reused token counts, immutable ownership under eviction and the zero-budget
+control. For lossy storage compare warm to cold under the same quantization policy.
+An unsupported model must fail explicitly or have a tested specialized dispatcher.

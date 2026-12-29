@@ -82,6 +82,15 @@ Read every applicable procedure before working on these paths.
 - [Native bounds, launch audits, overflow and non-finite guards](references/native.md)
 - [Tensor geometry, router precision and group selection, effective weights, AWQ, GPTQ and rounding](references/arithmetic.md)
 
+## Paged decoder changes
+
+Apply the [paged KV contract](../../../contracts/model/paged-kv.md).
+Use two requests sharing a full page, a divergent dense tail and a zero-budget
+control. Assert hit counts, live ownership after eviction, packed storage and
+the final token replay. Compare against full-context attention for dense KV
+and a separate cold run for SealKV. Check that a failed forward publishes
+nothing and a cancelled request releases its private state.
+
 ## Make coverage executable and report it honestly
 
 The PR's validation table must name: invariant/trigger, test node, red evidence,

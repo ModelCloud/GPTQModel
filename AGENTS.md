@@ -44,6 +44,11 @@ add code, caches or tests that make a contract-violating call work. Close
 issues and PRs whose reproduction requires a violation, and link the contract
 when you close them.
 
+- **Continuous decoding** ([paged KV contract](contracts/model/paged-kv.md)).
+  New causal decoders must use the shared dispatcher and supplied cache.
+  Prove actual prefix reuse and uncached parity in the family tests. Document
+  and test specialized layouts before opting out of any cache behavior.
+
 - **Kernel/module forward dtype**
   ([contract](contracts/kernel/forward-dtype.md)):
   - **Kernel modules:** one input dtype per module, set by the first forward;
