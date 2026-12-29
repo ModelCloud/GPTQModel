@@ -50,6 +50,13 @@ _PARO_OPTIMIZERS: tuple[str, ...] = ("adamw", "adam", "sgd")
 # Best-state snapshots are a separate memory policy from the always-fp32 live optimization path.
 _PARO_BEST_STATE_DTYPES: tuple[str, ...] = ("fp16", "bf16", "fp32")
 _PARO_LARGE_TRAIN_QUANT_COMPILE_MIN_NUMEL = 8_000_000
+# Fixed number of row chunks the eager torch affine backward uses. Each chunk is
+# processed and released before the next, bounding the transient working set.
+# The compiled path keeps one chunk: dynamo's fused reductions can reorder the
+# per-row sums when the loop is unrolled into several chunks, which breaks the
+# bitwise parity contract, and materializing every chunk at once raises peak
+# memory instead of lowering it.
+_PARO_STE_BACKWARD_CHUNKS = 8
 # Set once if the optional compiled accelerator is rejected at call time so the
 # rest of the process runs the eager reference path instead of aborting.
 _LARGE_TRAIN_QUANT_COMPILE_DISABLED = False
@@ -166,6 +173,62 @@ def _snapshot_model_state(
             [sources[index] for index in indices],
         )
     return dict(zip(keys, snapshots))
+
+
+def _active_param_names(
+    model: nn.Module,
+    param_groups: Sequence[dict[str, object]],
+) -> tuple[str, ...]:
+    """Return the model parameter names the stage's optimizer can mutate."""
+    active_ids = {
+        id(param)
+        for group in param_groups
+        for param in group.get("params", [])
+        if isinstance(param, nn.Parameter) and param.requires_grad
+    }
+    return tuple(name for name, param in model.named_parameters() if id(param) in active_ids)
+
+
+def _snapshot_active_state(
+    model: nn.Module,
+    active_names: Sequence[str],
+    *,
+    target_dtype: Optional[torch.dtype] = None,
+) -> dict[str, torch.Tensor]:
+    """Capture only the stage's mutable parameters as a best-state snapshot.
+
+    Parameters outside the optimizer groups keep their values for the whole
+    stage, so snapshotting them would retain full-weight copies that can never
+    change. Each captured entry is a fresh tensor, optionally dtype-compressed
+    like :func:`_snapshot_model_state`.
+    """
+    named = dict(model.named_parameters())
+    snapshots: dict[str, torch.Tensor] = {}
+    for name in active_names:
+        source = named[name]
+        dtype = _snapshot_state_dtype(source, target_dtype)
+        snapshots[name] = source.detach().to(device=source.device, dtype=dtype, copy=True)
+    return snapshots
+
+
+def _update_active_snapshot(model: nn.Module, snapshot: dict[str, torch.Tensor]) -> None:
+    """Refresh an active-parameter snapshot in place without allocating a copy."""
+    if not snapshot:
+        return
+    named = dict(model.named_parameters())
+    with torch.no_grad():
+        for name, target in snapshot.items():
+            target.copy_(named[name])
+
+
+def _restore_active_snapshot(model: nn.Module, snapshot: dict[str, torch.Tensor]) -> None:
+    """Restore a snapshot's mutable parameters into the live model."""
+    if not snapshot:
+        return
+    named = dict(model.named_parameters())
+    with torch.no_grad():
+        for name, source in snapshot.items():
+            named[name].copy_(source)
 
 
 def _quantizer_sym_for_impl(sym: bool, quantizer_impl: str) -> bool:
@@ -299,22 +362,115 @@ class _AffineQuantDequantSTE(torch.autograd.Function):
         scaled = view / bounded_scale
         quant = (scaled.round() + round_zero_point).clamp(code_lo, code_hi)
         centered = quant - round_zero_point
-        ctx.save_for_backward(scaled, bounded_scale, centered)
+        # Save only the input weight and the small per-group parameters; the
+        # backward recomputes ``centered`` and ``-scaled / bounded_scale`` in
+        # bounded row chunks instead of holding two full-size intermediates.
+        saved = [view, bounded_scale, round_zero_point]
+        if isinstance(code_lo, torch.Tensor):
+            saved.append(code_lo)
+        if isinstance(code_hi, torch.Tensor):
+            saved.append(code_hi)
+        ctx.save_for_backward(*saved)
         ctx.group_size = group_size
         ctx.zero_point_shape = zero_point_float.shape
+        ctx.code_lo_is_tensor = isinstance(code_lo, torch.Tensor)
+        ctx.code_hi_is_tensor = isinstance(code_hi, torch.Tensor)
+        ctx.code_lo_int = code_lo if not isinstance(code_lo, torch.Tensor) else None
+        ctx.code_hi_int = code_hi if not isinstance(code_hi, torch.Tensor) else None
         return (centered * bounded_scale).reshape_as(weight)
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):
-        scaled, bounded_scale, centered = ctx.saved_tensors
+        saved = ctx.saved_tensors
+        view, bounded_scale, round_zero_point = saved[:3]
+        cursor = 3
+        code_lo = ctx.code_lo_int
+        if ctx.code_lo_is_tensor:
+            code_lo = saved[cursor]
+            cursor += 1
+        code_hi = ctx.code_hi_int
+        if ctx.code_hi_is_tensor:
+            code_hi = saved[cursor]
         grad_view = grad_output.reshape(-1, ctx.group_size)
-        grad_scaled = grad_view * bounded_scale
-        grad_weight = grad_scaled / bounded_scale
-        grad_scale = (grad_view * centered).sum(dim=1, keepdim=True) + (grad_scaled * (-scaled / bounded_scale)).sum(
-            dim=1, keepdim=True
+        grad_weight, grad_scale = _affine_chunked_torch_backward(
+            view,
+            bounded_scale,
+            round_zero_point,
+            grad_view,
+            code_lo,
+            code_hi,
         )
         grad_zero_point = grad_scale.new_zeros(ctx.zero_point_shape)
         return grad_weight.reshape_as(grad_output), grad_scale, grad_zero_point, None, None, None
+
+
+def _row_chunks(tensor: torch.Tensor, chunks: int) -> tuple[torch.Tensor, ...]:
+    """Split rows into fixed chunks, or keep one tensor for the compiled path."""
+    if chunks == 1:
+        return (tensor,)
+    return tuple(torch.tensor_split(tensor, chunks, dim=0))
+
+
+def _affine_chunked_torch_backward(
+    weight_view: torch.Tensor,
+    bounded_scale: torch.Tensor,
+    round_zero_point: torch.Tensor,
+    grad_view: torch.Tensor,
+    code_lo,
+    code_hi,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Recompute affine STE partials in a fixed number of bounded row chunks.
+
+    The per-row reductions stay in torch, so ``grad_scale`` keeps the reference
+    reduction order bitwise. Eager execution splits the rows into a fixed number
+    of chunks to bound the transient working set; a compiled trace keeps a single
+    chunk so dynamo cannot reassociate the per-row sums across chunk boundaries.
+    """
+    chunks = 1 if dynamo_is_compiling() else _PARO_STE_BACKWARD_CHUNKS
+    grad_weight = torch.empty_like(weight_view)
+    grad_scale = torch.empty(
+        (weight_view.shape[0], 1),
+        dtype=weight_view.dtype,
+        device=weight_view.device,
+    )
+    weight_chunks = _row_chunks(weight_view, chunks)
+    grad_chunks = _row_chunks(grad_view, chunks)
+    scale_chunks = _row_chunks(bounded_scale, chunks)
+    round_zero_point_chunks = _row_chunks(round_zero_point, chunks)
+    grad_weight_chunks = _row_chunks(grad_weight, chunks)
+    grad_scale_chunks = _row_chunks(grad_scale, chunks)
+    if isinstance(code_lo, torch.Tensor):
+        code_lo_chunks = _row_chunks(code_lo, chunks)
+    else:
+        code_lo_chunks = (code_lo,) * chunks
+    if isinstance(code_hi, torch.Tensor):
+        code_hi_chunks = _row_chunks(code_hi, chunks)
+    else:
+        code_hi_chunks = (code_hi,) * chunks
+    for weight_chunk, grad_chunk, bounded, round_zp, grad_weight_chunk, grad_scale_chunk, lo, hi in zip(
+        weight_chunks,
+        grad_chunks,
+        scale_chunks,
+        round_zero_point_chunks,
+        grad_weight_chunks,
+        grad_scale_chunks,
+        code_lo_chunks,
+        code_hi_chunks,
+    ):
+        scaled = weight_chunk / bounded
+        neg_scaled_over_scale = -scaled / bounded
+        scaled.round_()
+        scaled.add_(round_zp)
+        scaled.clamp_(lo, hi)
+        scaled.sub_(round_zp)
+        centered = scaled
+        grad_scale_mul = (grad_chunk * centered).sum(dim=1, keepdim=True)
+        del centered, scaled
+        grad_scaled = grad_chunk * bounded
+        torch.div(grad_scaled, bounded, out=grad_weight_chunk)
+        grad_scale_div = (grad_scaled * neg_scaled_over_scale).sum(dim=1, keepdim=True)
+        grad_scale_chunk.copy_(grad_scale_mul + grad_scale_div)
+    return grad_weight, grad_scale
 
 
 @lru_cache(maxsize=1)
@@ -1266,6 +1422,7 @@ class _ParoOptimLinear(nn.Module):
         scale_clamp_min: float = PARO_OPT_SCALE_CLAMP_MIN_DEFAULT,
         scale_clamp_max: float = PARO_OPT_SCALE_CLAMP_MAX_DEFAULT,
         fused_rotation: Optional[bool] = None,
+        clone_weight: bool = True,
     ) -> None:
         """Materialize a replayable linear layer in the original input domain."""
         super().__init__()
@@ -1288,7 +1445,7 @@ class _ParoOptimLinear(nn.Module):
         # the per-step path launch-free for the fully-packed layouts that every
         # default Paro configuration produces.
         self._theta_mask_active = bool(theta_mask.any().item())
-        self.weight = nn.Parameter(weight.clone())
+        self.weight = nn.Parameter(weight.clone() if clone_weight else weight)
         self.bias = None if bias is None else nn.Parameter(bias.clone())
         self.theta = nn.Parameter(torch.zeros((pairs.shape[0], weight.shape[1] // 2), device=weight.device, dtype=weight.dtype))
         self.channel_scales_opt = nn.Parameter(torch.ones((weight.shape[1],), device=weight.device, dtype=weight.dtype))
@@ -1875,7 +2032,8 @@ def _run_stage_gptqmodel_impl(
     global_step = 0
     best_state_snapshot_dtype = _resolve_best_state_snapshot_dtype(best_state_dtype=best_state_dtype, device=inputs_train.device)
 
-    best_state = _snapshot_model_state(model, target_dtype=best_state_snapshot_dtype)
+    active_names = _active_param_names(model, normalized_groups)
+    best_state = _snapshot_active_state(model, active_names, target_dtype=best_state_snapshot_dtype)
     best_val_loss = float("inf")
     # The first epoch assigns `last_train_loss` before anything reads it, so
     # seeding it with an evaluation only buys a full forward pass plus a device
@@ -1906,9 +2064,9 @@ def _run_stage_gptqmodel_impl(
         val_loss = _evaluate_model(model, inputs_val, targets_val, use_amp=use_amp)
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            best_state = _snapshot_model_state(model, target_dtype=best_state_snapshot_dtype)
+            _update_active_snapshot(model, best_state)
 
-    model.load_state_dict(best_state, strict=True)
+    _restore_active_snapshot(model, best_state)
     model.reset_masked_angles()
     return last_train_loss, best_val_loss
 
@@ -1979,7 +2137,8 @@ def _run_stage_gptqmodel_cudagraph(
     global_step = 0
     best_state_snapshot_dtype = _resolve_best_state_snapshot_dtype(best_state_dtype=best_state_dtype, device=inputs_train.device)
 
-    best_state = _snapshot_model_state(model, target_dtype=best_state_snapshot_dtype)
+    active_names = _active_param_names(model, normalized_groups)
+    best_state = _snapshot_active_state(model, active_names, target_dtype=best_state_snapshot_dtype)
     best_val_loss = float("inf")
     # Overwritten by the first epoch before any read; see `_run_stage_gptqmodel_impl`.
     last_train_loss = 0.0
@@ -2051,9 +2210,9 @@ def _run_stage_gptqmodel_cudagraph(
         val_loss = _evaluate_model(model, inputs_val, targets_val, use_amp=False)
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            best_state = _snapshot_model_state(model, target_dtype=best_state_snapshot_dtype)
+            _update_active_snapshot(model, best_state)
 
-    model.load_state_dict(best_state, strict=True)
+    _restore_active_snapshot(model, best_state)
     model.reset_masked_angles()
     return last_train_loss, best_val_loss
 
@@ -2100,7 +2259,7 @@ def _run_stage_gptqmodel(
             use_amp=use_amp,
         )
 
-    initial_state = {key: tensor.detach().clone() for key, tensor in model.state_dict().items()}
+    initial_state = _snapshot_active_state(model, _active_param_names(model, param_groups))
 
     try:
         return _run_stage_gptqmodel_cudagraph(
@@ -2116,7 +2275,7 @@ def _run_stage_gptqmodel(
             best_state_dtype=best_state_dtype,
         )
     except Exception:
-        model.load_state_dict(initial_state, strict=True)
+        _restore_active_snapshot(model, initial_state)
         if hasattr(model, "reset_masked_angles"):
             model.reset_masked_angles()
         return _run_stage_gptqmodel_impl(
@@ -2172,7 +2331,8 @@ def _run_stage_reference(
     global_step = 0
     best_state_snapshot_dtype = _resolve_best_state_snapshot_dtype(best_state_dtype=best_state_dtype, device=inputs_train.device)
 
-    best_state = _snapshot_model_state(model, target_dtype=best_state_snapshot_dtype)
+    active_names = _active_param_names(model, normalized_groups)
+    best_state = _snapshot_active_state(model, active_names, target_dtype=best_state_snapshot_dtype)
     best_val_loss = _evaluate_model(model, inputs_val, targets_val, use_amp=use_amp)
     # Overwritten by the first epoch before any read; see `_run_stage_gptqmodel_impl`.
     last_train_loss = 0.0
@@ -2198,9 +2358,9 @@ def _run_stage_reference(
         val_loss = _evaluate_model(model, inputs_val, targets_val, use_amp=use_amp)
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            best_state = _snapshot_model_state(model, target_dtype=best_state_snapshot_dtype)
+            _update_active_snapshot(model, best_state)
 
-    model.load_state_dict(best_state, strict=True)
+    _restore_active_snapshot(model, best_state)
     model.reset_masked_angles()
     return last_train_loss, best_val_loss
 
@@ -2453,6 +2613,7 @@ def optimize_paro_linear(
             seed=seed,
             device=opt_device,
         )
+    weight_aliases_input = weight_opt.untyped_storage().data_ptr() == weight.untyped_storage().data_ptr()
     model = _ParoOptimLinear(
         weight_opt,
         bias_opt,
@@ -2464,7 +2625,9 @@ def optimize_paro_linear(
         scale_clamp_min=scale_clamp_min,
         scale_clamp_max=scale_clamp_max,
         fused_rotation=fused_rotation,
+        clone_weight=weight_aliases_input,
     ).to(device=opt_device, dtype=opt_dtype)
+    del weight_opt, bias_opt
     model.reset_masked_angles()
 
     _run_stage(

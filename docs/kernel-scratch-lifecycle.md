@@ -3437,6 +3437,112 @@ Contracts:
 - Empty relaxation geometry still returns to the eager path, and an empty
   document list has zero staged batches.
 
+## Paro STE calibration scratch
+
+The Paro calibration loop evaluates the affine and symmetric
+quantize/dequantize straight-through estimators once per optimizer step. The
+Triton forwards originally saved full-size intermediates for their backwards:
+
+| Path | Old saved/transient tensors | New saved/transient tensors |
+| --- | --- | --- |
+| Affine Triton forward | `centered` and `-scaled / bounded_scale`, two full-size FP32 tensors beside the output | Dequantized output plus `bounded_scale` and `round_zero_point` per-group buffers |
+| Affine hybrid backward | Saved intermediates plus full-size `grad_scaled`, `grad_scale_mul` and `grad_scale_div` | Recomputes centered and neg-scaled factors in 2 Mi-element row chunks; one full-size `grad_weight` |
+| Affine Triton backward (`paro_affine_ste_triton_backward=True`) | Saved intermediates plus three full-size partials (`grad_weight`, `grad_scale_mul`, `grad_scale_div`) | Recomputes centered and neg-scaled factors in two kernels; one full-size `grad_weight` plus one reused full-size partial buffer |
+| Symmetric Triton STE | `quant` and `-scaled / bounded_scale` saved full-size; full-size partials in the backward | Dequantized output plus `bounded_scale`; recomputes in 2 Mi-element row chunks |
+| Eager `_AffineQuantDequantSTE` | Saved `scaled`, `bounded_scale` and `centered`; full-size backward partials | Saves the input view plus small qparams; recomputes in eight row chunks in eager execution and one chunk inside a Dynamo trace |
+
+The chunk size is 2,097,152 elements (8 MiB of FP32) per row chunk in the
+Triton hybrid and symmetric backward; the eager torch node uses eight row
+chunks. Both keep the per-row reductions in Torch so `grad_scale` keeps the
+reference reduction order bitwise. The Triton affine backward writes one reused
+full-size partial buffer and reduces it twice, trading one extra kernel launch
+for removing two full-size partials. The compiled large-train path keeps one
+chunk because Dynamo can reassociate sums across unrolled chunks (breaking
+bitwise parity) and materialize the chunk buffers concurrently (raising peak
+memory).
+
+The optimizer stage's best-state snapshot used to copy every parameter and
+buffer in `state_dict`, including the frozen weight, on every stage entry and
+validation improvement. It now copies only parameters that the stage's
+optimizer can mutate and refreshes the snapshot in place. `optimize_paro_linear`
+also reuses the freshly cast FP32 weight when the input was FP16/BF16 instead of
+cloning it again; FP32 inputs are still cloned so the caller's weight is never
+mutated.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-size saved intermediates"]
+        W1["weight N"] --> F1["fused forward"]
+        F1 --> O1["output N"]
+        F1 --> C1["centered N saved"]
+        F1 --> N1["neg_scaled_over_scale N saved"]
+        O1 --> B1["backward"]
+        C1 --> B1
+        N1 --> B1
+        B1 --> P1["grad_weight N + grad_scale_mul N + grad_scale_div N"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded recompute"]
+        W2["weight view N (saved)"] --> F2["fused forward"]
+        F2 --> O2["output N"]
+        F2 --> Q2["bounded_scale + round_zero_point<br/>per-group buffers"]
+        W2 --> B2["backward, 2 Mi-element row chunks"]
+        Q2 --> B2
+        B2 --> GW2["grad_weight N"]
+        B2 --> GS2["grad_scale small"]
+        B2 -.->|"released per chunk"| CH2["centered + neg-scaled chunk, 8 MiB each"]
+        O2 -.->|"opt-in Triton backward"| T2["one reused N partial buffer"]
+    end
+```
+
+Measured on an idle RTX 4090 (SM 8.9, GPU 0 at 0% utilization before both runs),
+torch 2.16.0.dev20261102+cu130, Triton 3.9.0, `CUDA_VISIBLE_DEVICES=0`, FP32
+group size 128, with synchronized CUDA-event runs (warmup 5, 20 iterations).
+Peak is the delta of `torch.cuda.max_memory_allocated()` around one call;
+latency is the median forward or forward+backward call.
+
+| Path and shape | Forward peak before / after | Step peak before / after | Forward median before / after | Step median before / after |
+| --- | --- | --- | --- | --- |
+| Affine hybrid, 4096x4096 | 192.5 / 65.0 MiB | 385.5 / 169.6 MiB | 0.322 / 0.170 ms | 1.105 / 0.944 ms |
+| Affine Triton backward, 4096x4096 | 192.5 / 65.0 MiB | 386.0 / 194.5 MiB | 0.319 / 0.168 ms | 0.907 / 0.799 ms |
+| Symmetric, 4096x4096 | 192.0 / 64.5 MiB | 385.5 / 169.1 MiB | 0.319 / 0.165 ms | 1.133 / 0.835 ms |
+| Affine hybrid, 4096x14336 | 673.8 / 227.5 MiB | 1349.2 / 493.4 MiB | 1.025 / 0.531 ms | 4.327 / 3.210 ms |
+| Affine Triton backward, 4096x14336 | 673.8 / 227.5 MiB | 1351.0 / 680.8 MiB | 1.025 / 0.529 ms | 3.183 / 2.799 ms |
+| Symmetric, 4096x14336 | 672.0 / 225.8 MiB | 1349.2 / 491.6 MiB | 1.034 / 0.523 ms | 4.060 / 2.696 ms |
+
+The same change was measured through `optimize_paro_linear` on a 4096x4096
+FP32 weight, group 128, one rotation and one finetune epoch, 48 train / 16
+validation rows, batch 16, reference quantizer, RTX 4090:
+
+| Optimize configuration | Peak before | Peak after |
+| --- | --- | --- |
+| Both stages | 546.2 MiB | 518.6 MiB |
+| Rotation only | 546.2 MiB | 482.1 MiB |
+| Finetune only | 518.7 MiB | 518.6 MiB |
+| Best state FP16 | 514.2 MiB | 486.1 MiB |
+| CUDA-graph stage | 611.0 MiB | 584.3 MiB |
+| Fast quantizer | 709.0 MiB | 515.9 MiB |
+
+The remaining full-optimize peak is dominated by rotation backward in
+`gptqmodel/utils/paro.py`, which is outside this change. The CPU composed
+reference path is unchanged (4096x4096 FP32 affine 258.0 MiB, symmetric
+193.5 MiB before and after); no CPU kernel path was modified.
+
+The regression tests live in
+[tests/kernels/test_paro_ste_memory.py](../tests/kernels/test_paro_ste_memory.py).
+They pin forward and step peak ceilings, bitwise forward/backward parity
+against the composed graph for group sizes 32/64/128, bits 2/4/8, boundary ties
+and clamp endpoints, non-contiguous upstream gradients, an independent FP64
+forward/gradient oracle, compiled parity against the previous graph, and
+active-only snapshot staging. On the unmodified base commit `9af52cb0e`, the
+memory and snapshot tests fail (5 failures: affine forward 192.5 MiB against
+96 MiB, affine training 385.5/386.0 MiB against 260 MiB, symmetric forward
+192.0 MiB against 96 MiB, and missing active-snapshot helpers); the 24
+correctness tests pass on both.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -3514,6 +3620,7 @@ Contracts:
 - Machete and Swordfish forwards keep no extra output-sized FP32 tensor, activation copy, or reconstructed weight past its consumer. The native FP32 image is folded in place, the permuted activation is materialized once, and the Swordfish reconstructed weight is released before the bias add and output cast.
 - ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 kernel output in place; only a wider-than-FP32 bias or a grad-enabled call keeps an out-of-place second output.
 - Paro dense fallbacks dequantize bounded output-column tiles above 64 MiB, stream dtype-mismatch casts in 32 MiB tiles, and release the reconstructed weight before the output cast on large Triton batches; no dequantized weight is retained between forwards.
+- Paro calibration STE forwards save only the input view and per-group qparams, and their backwards recompute full-size intermediates in bounded row chunks or reuse one partial buffer; the optimizer snapshots only parameters it can mutate, and no full-size saved intermediate or duplicate FP32 weight copy survives a stage.
 - TT int4 packing and reference staging are bounded to chunks of uint8 codes or
   words, never a whole-layer int64 plane or lane stack.  The Triton block-float
   projection negates a negative-view activation in the kernel instead of
