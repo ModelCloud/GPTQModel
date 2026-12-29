@@ -55,6 +55,7 @@
   | Image features | [DINOv2 Small with and without registers](docs/supported-models.md#dinov2-small), [ViT-MSN Small](docs/supported-models.md#vit-msn-small) |
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification) |
   | Image classification | [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
+  | Semantic segmentation | [SegFormer B0](docs/supported-models.md#segformer-b0) |
   | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) |
   | Object detection | [YOLOS Tiny](docs/supported-models.md#yolos-tiny), [D-FINE Nano](docs/supported-models.md#d-fine-nano), [Grounding DINO Tiny](docs/supported-models.md#grounding-dino), [RT-DETR R18](docs/supported-models.md#rt-detr-r18), [RT-DETRv2 R18](docs/supported-models.md#rt-detrv2-r18) |
   | OCR and document understanding | Donut, dots.ocr, Kosmos-2.5, LightOnOCR 1 and 2, MiniCPM-OCR 1.0, Nemotron Parse, Nougat, PaddleOCR-VL, Pix2Struct, PP-Chart2Table, PP-FormulaNet L and Plus L, PP-OCRv5 mobile and server recognition, PP-OCRv6 small and tiny recognition, Qianfan-OCR, TrOCR, UDOP |
@@ -605,6 +606,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](docs/supported-models.md#videomae-video-classification) | `videomae` |
 | [ViT Base](docs/supported-models.md#vit-image-classification) | `vit` |
+| [SegFormer B0](docs/supported-models.md#segformer-b0) | `segformer` |
 | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) | `depth_anything` |
 | [Swin Tiny](docs/supported-models.md#swin-tiny) | `swin` |
 | [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny) | `swinv2` |

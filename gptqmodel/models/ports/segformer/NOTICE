@@ -1,0 +1,4 @@
+SegFormer B0 independently implements the multiscale image encoder and
+semantic segmentation head described in arXiv:2105.15203. Behavior checked
+against Transformers 5.26 and nvidia/segformer-b0-finetuned-ade-512-512
+revision 489d5cd81a0b59fab9b7ea758d3548ebe99677da.

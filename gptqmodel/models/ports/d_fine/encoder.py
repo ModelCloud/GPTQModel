@@ -126,12 +126,15 @@ class DFineSelfAttention(nn.Module):
     def forward(self, states, position_embeddings=None):
         shifted = states if position_embeddings is None else states + position_embeddings
 
+        return self._attend(shifted, shifted, states)
+
+    def _attend(self, queries, keys, values):
         def split(value):
             return value.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attention)
         context, _ = attend(
-            self, split(self.q(shifted)), split(self.k(shifted)), split(self.v(states)),
+            self, split(self.q(queries)), split(self.k(keys)), split(self.v(values)),
             attention_mask=None, scaling=self.head_dim ** -0.5,
             dropout=self.attention_dropout if self.training else 0.0,
         )
