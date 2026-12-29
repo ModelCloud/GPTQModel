@@ -63,17 +63,17 @@ the solver exports the final update.
 
 | Stage | GPTQ | SignRound |
 | --- | --- | --- |
-| Capture | Accumulate the calibration Gram | Also keep a uniform reservoir of at most `calibration_rows` rows per projection |
-| Solve | Use the Gram for error feedback | Reduce the Gram capture to its diagonal, release the capture buffers, and optimize against the reservoir |
+| Capture | Accumulate the calibration Gram | Accumulate per-column input energy and a uniform reservoir of at most `calibration_rows` rows per projection |
+| Solve | Use the Gram for error feedback | Reduce the energy to its diagonal, release the capture buffers, and optimize against the reservoir in bounded output-row chunks |
 | Replay and save | Hand off source-dtype replay and a packing source | Use the same handoff and GPTQ checkpoint writer |
 
 ```mermaid
 flowchart TD
-    Capture["SignRound.add_batch"] --> Solve["SignRound._quantize_impl"]
+    Capture["SignRound.add_batch: energy vector + CPU reservoir"] --> Solve["SignRound._quantize_impl"]
     Solve -->|Embedding, convolution or calibration fallback| GPTQ["GPTQ._quantize_impl"]
-    Solve -->|Calibrated linear| Mask["Reduce the full capture to an input-column mask"]
+    Solve -->|Calibrated linear| Mask["Reduce the energy vector to a dead-column mask"]
     Mask --> Release["release_hessian_state"]
-    Release --> Train["signround_train"]
+    Release --> Train["signround_train: bounded row chunks"]
     Train -->|Accelerator allocation failure| Retry["Retry signround_train on CPU"]
     Train -->|Finite reconstruction| Handoff["GPTQ.finalize_replay_pack"]
     Retry -->|Finite reconstruction| Handoff
@@ -82,10 +82,17 @@ flowchart TD
 ```
 
 Embeddings and convolutions use the existing GPTQ path. For calibrated linears,
-the full-capture mask keeps live columns eligible for the clipping grid even
-when the reservoir missed them. Tensor-parallel padding is excluded from the
-training objective. Accelerator allocation failures retry the training step
-with the captured rows, mask, and weights on the CPU.
+the per-column energy mask keeps live columns eligible for the clipping grid
+even when the reservoir missed them. Tensor-parallel padding is excluded from
+the training objective. Accelerator allocation failures retry the training
+step with the captured rows, mask, and weights on the CPU.
+
+The calibration reservoir stays on CPU in the source FP16/BF16 precision when
+possible and is fed to the solver in bounded chunks. The solver decodes and
+backpropagates output-row chunks so full-size dequantization, error and
+autograd planes do not coexist; the final weights and INT32 codes are filled
+chunk by chunk. Peak-memory measurements and the scratch contract are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#signround-calibration-and-solver-scratch).
 
 ## Bit widths, groups and checkpoint layout
 

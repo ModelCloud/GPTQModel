@@ -527,10 +527,13 @@ def test_signround_oom_retries_training_on_cpu(monkeypatch):
     task.add_batch(inputs.to(device), None)
 
     devices = []
+    activation_devices = []
 
     def train_with_oom(weight, activations, **kwargs):
         devices.append(weight.device.type)
-        assert activations.device == weight.device
+        activation_devices.append(activations.device.type)
+        # Calibration rows stay CPU-resident and stream to the solve device.
+        assert activations.device.type == "cpu"
         if weight.is_cuda:
             raise torch.OutOfMemoryError("CUDA out of memory")
         return signround_train(weight, activations, **kwargs)
@@ -538,6 +541,7 @@ def test_signround_oom_retries_training_on_cpu(monkeypatch):
     monkeypatch.setattr(signround_module, "signround_train", train_with_oom)
     actual = task.quantize()[:4]
     assert devices == ["cuda", "cpu"]
+    assert activation_devices == ["cpu", "cpu"]
     assert actual[0].is_cuda
     for observed, reference in zip(actual, expected):
         torch.testing.assert_close(observed.cpu(), reference, rtol=0, atol=0)
