@@ -43,7 +43,8 @@ class Qwen2MoeRotaryEmbedding(RotaryEmbedding):
 
 
 class Qwen2MoeAttention(Qwen2Attention):
-    pass
+    def __init__(self, config, layer_idx):
+        super().__init__(config, layer_idx, qkv_bias=config.qkv_bias)
 
 
 class Qwen2MoeMLP(ActivatedGatedMLP):
