@@ -718,6 +718,16 @@
       }
     }
   },
+  "swin": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/swin/config.json"},
+      "layers": {
+        "encoder.stages.3.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "depth_anything": {
     "default": {
       "spec": {"fixture": "fixtures/ports/depth_anything/config.json"},

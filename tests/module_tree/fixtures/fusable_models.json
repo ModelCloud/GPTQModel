@@ -132,6 +132,10 @@
       "definition": "ASTQModel",
       "reason": "AST uses bidirectional audio attention. Projection fusion remains unqualified."
     },
+    "swin": {
+      "definition": "SwinQModel",
+      "reason": "Shifted-window classification attention has no qualified fusion profile."
+    },
     "depth_anything": {
       "definition": "DepthAnythingQModel",
       "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."

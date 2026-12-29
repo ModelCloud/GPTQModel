@@ -190,6 +190,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small](#dinov2-small) | `dinov2` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
+| [Swin Tiny](#swin-tiny) | `swin` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
@@ -1007,6 +1008,18 @@ For calibration, pass processor batches containing `pixel_values`. GPTQ and plai
 AWQ pack the four attention and two MLP projections per layer. Embeddings, layer
 scales and normalization weights stay dense. Support covers the GELU feature
 encoder. Classification heads and SwiGLU variants are outside this scope.
+
+### Swin Tiny
+
+[Swin Tiny](https://huggingface.co/microsoft/swin-tiny-patch4-window7-224/tree/d00d478bfaf1f417d34a1186673ad4b4be264c51)
+classifies RGB images using a 224 × 224 bicubic resize and ImageNet normalization.
+Load with `GPTQModel.load` and pass `model.processor(image)` as keyword arguments.
+The predicted class index is `model(**model.processor(image)).logits.argmax(-1)`.
+
+For calibration, supply a list of processor output dictionaries. GPTQ and plain
+AWQ pack the 12 attention and MLP projections in the two final-stage blocks.
+The patch embedding, earlier stages, relative position tables, norms and
+classification head use dense weights. CPU validation used 4 bits and group size 64.
 
 ### Depth Anything V2 Small
 

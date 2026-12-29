@@ -405,6 +405,7 @@ from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTQModel  # noqa: E402
+from .definitions.swin import SwinQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
 from .definitions.dinov2 import Dinov2QModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
@@ -549,6 +550,7 @@ MODEL_MAP = {
     "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
     "audio-spectrogram-transformer": ASTQModel,
+    "swin": SwinQModel,
     "depth_anything": DepthAnythingQModel,
     "dinov2": Dinov2QModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
