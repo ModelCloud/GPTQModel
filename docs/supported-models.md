@@ -188,6 +188,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | PaddleOCR-VL | `paddleocr_vl` |
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
+| [DINOv2 Small](#dinov2-small) | `dinov2` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
@@ -987,6 +988,24 @@ spacing. Build calibration rows from processor `pixel_values` and Tokenicer
 `labels` or `decoder_input_ids`. GPTQ and plain AWQ pack ten attention and
 feed-forward projections per decoder layer. The image encoder, token
 embedding and language-model head use dense weights.
+
+### DINOv2 Small
+
+The native [DINOv2 Small checkpoint](https://huggingface.co/facebook/dinov2-small/tree/ed25f3a31f01632728cabb09d1542f84ab7b0056)
+returns a pooled class token and the full sequence of normalized image features.
+The released processor resizes the short edge to 256 pixels and crops a 224-pixel square.
+
+```python
+from gptqmodel import GPTQModel
+
+encoder = GPTQModel.load("facebook/dinov2-small", device="cpu")
+features = encoder(**encoder.processor(images=image)).pooler_output
+```
+
+For calibration, pass processor batches containing `pixel_values`. GPTQ and plain
+AWQ pack the four attention and two MLP projections per layer. Embeddings, layer
+scales and normalization weights stay dense. Support covers the GELU feature
+encoder. Classification heads and SwiGLU variants are outside this scope.
 
 ### Depth Anything V2 Small
 

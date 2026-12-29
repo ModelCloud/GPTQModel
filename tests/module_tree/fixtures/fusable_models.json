@@ -132,6 +132,10 @@
       "definition": "DepthAnythingQModel",
       "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."
     },
+    "dinov2": {
+      "definition": "Dinov2QModel",
+      "reason": "DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified."
+    },
     "pp_ocrv5_mobile_rec": {
       "definition": "PPOCRV5MobileRecQModel",
       "reason": "PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
