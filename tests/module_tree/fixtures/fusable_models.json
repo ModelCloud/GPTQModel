@@ -156,6 +156,10 @@
       "definition": "ViTQModel",
       "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."
     },
+    "dpt": {
+      "definition": "DPTQModel",
+      "reason": "DPT uses bidirectional ViT attention. Projection fusion remains unqualified."
+    },
     "segformer": {
       "definition": "SegformerQModel",
       "reason": "The final SegFormer stage has no qualified fusion profile."

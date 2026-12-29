@@ -196,6 +196,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
+| [DPT Large](#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [Swin Tiny](#swin-tiny) | `swin` |
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
@@ -1185,6 +1186,27 @@ mask, = segmenter.processor.post_process_semantic_segmentation(
 Use image processor batches for calibration. GPTQ and plain AWQ pack the
 12 attention and MLP projections in the final stage. The first three stages,
 patch embeddings, depthwise convolutions, norms and segmentation head stay dense.
+
+### DPT Large
+
+[Intel DPT Large](https://huggingface.co/Intel/dpt-large/tree/bc15f29aa3a80d532f2ed650b5e16ac48d8958f9)
+predicts relative depth from an RGB image. This port supports the nonhybrid ViT
+backbone with projected class-token readout. Hybrid convolutional backbones
+are outside this port's scope.
+
+```python
+model = GPTQModel.load("Intel/dpt-large")
+inputs = model.processor(images=image, return_tensors="pt")
+output = model(**inputs)
+depth = model.processor.post_process_depth_estimation(
+    output, target_sizes=[(image.height, image.width)]
+)[0]["predicted_depth"]
+```
+
+GPTQ and plain AWQ quantize six attention and MLP projections in each of
+24 encoder blocks. Patch embeddings, readouts, reassembly, fusion and the
+depth head stay dense. The first fusion block has no skip input, so the
+native model omits its unused skip branch, matching the published weights.
 
 ### Depth Anything V2 Small
 

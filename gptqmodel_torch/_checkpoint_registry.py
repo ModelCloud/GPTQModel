@@ -790,6 +790,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.vit.configuration.ViTConfig": ["vit"],
     "gptqmodel.models.ports.segformer.configuration.SegformerConfig": ["segformer"],
     "gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig": ["depth_anything"],
+    "gptqmodel.models.ports.dpt.configuration.DPTConfig": ["dpt"],
     "gptqmodel.models.ports.vit_msn.configuration.ViTMSNConfig": ["vit_msn"],
     "gptqmodel.models.ports.dinov2.configuration.Dinov2Config": ["dinov2"],
     "gptqmodel.models.ports.dinov2.configuration.Dinov2WithRegistersConfig": ["dinov2_with_registers"],
