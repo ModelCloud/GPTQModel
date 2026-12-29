@@ -7,6 +7,7 @@
     "pp_chart2table": "PPChart2TableQModel",
     "fast_vlm": "FastVlmQModel",
     "pp_formulanet": "PPFormulaNetQModel",
+    "audio-spectrogram-transformer": "ASTQModel",
     "depth_anything": "DepthAnythingQModel",
     "dinov2": "Dinov2QModel",
     "pp_ocrv5_mobile_rec": "PPOCRV5MobileRecQModel",
@@ -1313,6 +1314,17 @@
         ["cross_attn.k", "cross_attn.v"],
         ["cross_attn.out"],
         ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ASTQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]

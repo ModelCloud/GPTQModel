@@ -778,6 +778,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
         "pp_formulanet"
     ],
+    "gptqmodel.models.ports.ast.configuration.ASTConfig": ["audio-spectrogram-transformer"],
     "gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig": ["depth_anything"],
     "gptqmodel.models.ports.dinov2.configuration.Dinov2Config": ["dinov2"],
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [

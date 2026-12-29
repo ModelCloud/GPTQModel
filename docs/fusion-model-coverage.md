@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **435 registered model types**: **75 qualified** and **360 not
+accounts for all **436 registered model types**: **75 qualified** and **361 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -192,6 +192,7 @@ layout alone does not authorize it.
 | `arcee` | `ArceeQModel` | Definition does not opt this model type into projection fusion. |
 | `aria` | `AriaQModel` | Definition does not opt this model type into projection fusion. |
 | `aria_text` | `AriaTextQModel` | Definition does not opt this model type into projection fusion. |
+| `audio-spectrogram-transformer` | `ASTQModel` | AST uses bidirectional audio attention. Projection fusion remains unqualified. |
 | `audioflamingo3` | `AudioFlamingo3QModel` | Whisper-conditioned Qwen2 text decoder. Fusion has not been qualified. |
 | `axk1` | `AXK1QModel` | Definition does not opt this model type into projection fusion. |
 | `axk2` | `AXK2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
