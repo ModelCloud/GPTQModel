@@ -754,6 +754,7 @@ def configure_native_floatx_source_quantization(
         METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.TSGO,
+        METHOD.OMNIQUANT,
         METHOD.TESSERAQ,
         METHOD.AWQ,
     ):

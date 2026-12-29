@@ -37,6 +37,10 @@ SPDX-License-Identifier: Apache-2.0 -->
 - For [AWQ rounding](../../gptqmodel-regression-test-design/references/arithmetic.md#awq-affine-rounding),
   check that the oracle widens before division and distinguishes a true
   half-step from one created by FP32 division.
+- For an affine quantizer-to-packer handoff, verify the saved integer codes
+  against the quantizer's selected codes. Use an odd zero point and weights
+  exactly half a step from two codes: round-to-even changes if the packer
+  moves the integer zero point across the rounding operation.
 - When a packer repairs an affine scale, compare the codes the fitter admits
   with those used to justify the repair. Check a [reachable and an excluded
   endpoint](../../gptqmodel-regression-test-design/references/arithmetic.md#asymmetric-gptq-scale-storage).
