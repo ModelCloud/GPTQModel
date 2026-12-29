@@ -9,7 +9,7 @@ quantization. Packed checkpoints supply their own settings.
 Options after `src` and `dst` are keyword-only. For a gated repository, pass
 `auth=os.environ["HF_TOKEN"]` to supply a credential string. Omit `auth`
 to use the Hub client’s default credential handling.
-Use `dtype=` for load precision. Saves default to flat output. Import
+Use [`dtypes=`](#weight-storage-and-compute) for mixed precision. Saves default to flat output. Import
 `ShardConfig` from `gptqmodel` to select a layout and size limit, for example
 `model.save(dst="./output", shard=ShardConfig(layout="flat", max_shard_size="4GB"))`.
 Use `layout="single"` for a single file or `layout="per_layer"` for layer directories.
@@ -95,7 +95,7 @@ processor.save(dst=output)
 Previously, `GPTQModel.load` forwarded individual Hub and trust keywords.
 It now rejects them before reading the checkpoint, even for `None`.
 Import `HubConfig` and `RemoteCodeConfig` from `gptqmodel`, and `Placement`
-from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtype`, `device`, `backend`
+from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtypes`, `device`, `backend`
 and `quant` on the load call.
 
 | Former load keyword | Current spelling |
@@ -126,6 +126,142 @@ flowchart LR
     F --> G[Load dense or packed weights]
     G --> H[Bind placement with its offload directory]
 ```
+
+### Weight storage and compute
+
+Previously, a single `dtype=` controlled both model construction and floating
+weight conversion. It remains available during migration and emits a
+`DeprecationWarning`. Pass either that keyword or `dtypes=`. Omitting both
+preserves existing automatic selection.
+
+```python
+import torch
+from gptqmodel import DtypeConfig, GPTQModel, KernelConfig, RuntimeConfig
+
+model = GPTQModel.load(
+    "./checkpoint",
+    device="cpu",
+    dtypes=DtypeConfig(
+        compute=torch.bfloat16,
+        weights=torch.float16,
+        dynamic={"model.layers.*.input_layernorm": torch.float32},
+    ),
+    runtime=RuntimeConfig(cpu_workers=2),
+    kernel=KernelConfig(cpu_bf16x3_matmul=False),
+)
+```
+
+- `compute` selects the model's execution dtype. Individual kernels retain
+  their accumulation rules.
+- On native dense loads, `weights` casts eligible linear and embedding weights.
+  Omit it to keep the stored dtype for matching checkpoint keys. Use
+  `DtypeConfig(compute=t, weights=t)` for a dense conversion to `t`.
+- `dynamic` matches canonical module paths with shell globs. The first match
+  wins. Unmatched patterns and conflicting tied-weight requests raise errors.
+  Normalization parameters can be selected explicitly. Protected FP32 and
+  checkpoint-owned parameters stay under model control.
+- Supported requests are FP16, BF16 and FP32. A linear layer whose weight
+  differs from its input casts the weight for that operation. This can cost
+  additional time and temporary memory. Placement budgets describe resident storage.
+- For quantization, packed checkpoints and specialized loaders such as DeepSeek
+  V4.1 Flash, request only `compute`. Their format controls storage. On Torch
+  models, inspect `model.dtypes.compute` and `model.dtypes.for_tensor(name)`
+  after loading. Reapply the policy when reloading.
+
+```mermaid
+flowchart TD
+    A[DtypeConfig] --> B[Resolve compute for device and backend]
+    B --> C{Native dense source?}
+    C -->|Yes| D[Resolve eligible module storage before reading weights]
+    C -->|No| E[Keep format-owned storage]
+    D --> F[Materialize tensors and bind placement]
+    E --> G[Specialized loader]
+    F --> H[Inspect resolved dtypes]
+    G --> H
+```
+
+#### Checkpoint names
+
+The loader resolves direct renames before planning dense storage. For
+example, a checkpoint’s `q_proj` weight and bias keep their individual
+dtypes when loaded as `q`. Use the model path ending in `q` for dynamic
+overrides. Converter inputs retain their original keys.
+
+If no direct rename changes a lookup key, the dtype planner reads the
+original checkpoint mapping. It still records the load order so stateful
+renames run once.
+
+```mermaid
+flowchart LR
+    A[Canonical checkpoint keys] -->|Before| B[Copy all entries into a new mapping]
+    A -->|Now| C[Reuse the checkpoint mapping]
+```
+
+```mermaid
+flowchart LR
+    A[Checkpoint names] -->|Before| B[Plan storage before renaming]
+    A -->|Now| C[Resolve direct renames once]
+    C --> D[Plan storage from tensor metadata]
+    D --> E[Load tensors]
+```
+
+#### Reusing dtype rules
+
+`DtypeConfig` takes a read-only snapshot of `dynamic`. Rule order affects
+both matching and config equality. Put specific patterns before broad ones.
+To change a policy, use `dataclasses.replace(config, dynamic=new_rules)`.
+
+```mermaid
+flowchart LR
+    A[Validated rules] -->|Before| B[Mutable mapping with order-insensitive equality]
+    A -->|Now| C[Read-only ordered snapshot]
+    C --> D[Compare and hash in matching order]
+```
+
+#### Inspecting resolved storage
+
+`model.dtypes` records storage at load time. Its parameter and buffer maps
+are read-only and compare by name and dtype regardless of insertion order.
+After manually casting a model, use `DtypePlan.from_model(model, compute)`
+to take a fresh snapshot with the intended compute dtype.
+
+```mermaid
+flowchart LR
+    A[Caller edits original mapping] -->|Before| B[Plan reports changed storage]
+    A -->|Now| C[Plan retains its snapshot]
+```
+
+#### Shared layers and parameters
+
+- A dynamic rule can select a shared layer through any registered path.
+  The first match wins per path. Conflicting requests for one layer or
+  tied parameter raise an error.
+- The loader groups declared ties and parameters that already share the
+  same object, including chains and cycles. If a checkpoint saves only one
+  copy, every name in the group inherits its storage dtype. For example,
+  a tied output head can use the embedding’s saved dtype.
+- After loading, `model.dtypes` reports storage under every registered
+  name for shared parameters and buffers.
+
+```mermaid
+flowchart LR
+    A[One saved copy across tied names] -->|Before| B[Check direct ties only]
+    A -->|Now| C[Group declared and object identity ties]
+    C --> D[Infer storage from any saved name]
+    D --> E[Reject conflicting storage dtypes]
+```
+
+#### Linear and LayerNorm
+
+Standard Linear and LayerNorm layers infer weight and bias storage independently,
+even from different paths. An explicit module conversion applies to both
+eligible parameters. The loader adapts layers in place, preserving shared
+references and existing hook handles.
+
+A forward call casts parameters to the input dtype as needed, so standard
+LayerNorm can retain FP16 or BF16 storage with FP32 input. Custom LayerNorm
+subclasses keep their forward methods and require the compute dtype or FP32
+for parameter storage.
 
 ### Selecting attention
 

@@ -41,6 +41,13 @@ from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
+from .exl3_solver import (
+    BestOf,
+    GoldenSectionScaleSolverConfig,
+    LDLQSolverConfig,
+    normalize_exl3_scale_solver,
+    normalize_exl3_solver,
+)
 from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
 from .nvfp4 import _validate_half_window
@@ -252,6 +259,9 @@ class METHOD(str, Enum):
     SIGNROUND = "signround"
     # VQRound: vector-quantized adaptive rounding over the GPTQ affine grid.
     VQROUND = "vqround"
+    # TesseraQ: block-reconstruction progressive adaptive rounding over the
+    # GPTQ affine grid.
+    TESSERAQ = "tesseraq"
     # OSTQuant: a calibration-time orthogonal/scaling transformation stage
     # applied before the ordinary GPTQ weight solve. It exports GPTQ packing.
     OSTQUANT = "ostquant"
@@ -341,6 +351,10 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.SIGNROUND: (2, 3, 4, 5, 6, 7, 8),
     # VQRound is a GPTQ-family adaptive-rounding solver over the same grids.
     METHOD.VQROUND: (2, 3, 4, 5, 6, 7, 8),
+    # TesseraQ trains per-weight rounding and per-group dequantization scales
+    # over the GPTQ affine grid. The first release exposes the paper's 2/3/4
+    # bit range.
+    METHOD.TESSERAQ: (2, 3, 4),
     # TSGO shares GPTQ's 2-8 bit affine grids and packing.
     METHOD.TSGO: (2, 3, 4, 5, 6, 7, 8),
     # OSTQuant is a GPTQ-family pre-transform: it produces the same packed
@@ -2525,12 +2539,32 @@ def _normalize_budget_bytes(value: Union[int, str, None], field_name: str) -> Op
     raise ValueError(f"MSEConfig: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
 
 
+#: Exponent of the automatic, input-weighted search. With the input energy as
+#: the weight, 2 is the diagonal of the ``dW H dW^T`` objective GPTQ minimizes.
+_AUTO_MSE_NORM = 2.0
+
+#: Widest codes the automatic search runs for. Clipping pays when codes are
+#: coarse; see docs/input-weighted-scale-search.md for the measurements.
+_AUTO_MSE_MAX_BITS = 4
+
+
 @dataclass
 class MSEConfig:
     """MSE shrink-grid search controls used at calibration.
 
     ``norm`` is the exponent of the ``|deq(x)-x|^norm`` objective; ``0``
-    disables the search. The GPTQ/QQQ MSE shrink grid and the AWQ clip grid
+    disables the search. ``None`` (the default) lets the solver decide: the
+    search runs with exponent ``2`` when the solver can weight it by input
+    energy and the codes are narrow enough to gain from it
+    (``_AUTO_MSE_MAX_BITS``), and stays off otherwise.
+
+    ``input_weighted`` multiplies each column's error by the energy of the
+    input that column receives (the calibration Hessian's diagonal), so the
+    search minimizes the error of the layer's output rather than of the weight.
+    It applies to an explicit ``norm`` too. A module without calibration
+    statistics has no energy and is searched unweighted.
+
+    The GPTQ/QQQ MSE shrink grid and the AWQ clip grid
     evaluate candidates in batched chunks; the budget fields bound each
     chunk's workspace in bytes (ints) or postfixed strings (``"256M"``,
     ``"1G"``). They are chunk-sizing targets, not limits on total process
@@ -2546,9 +2580,12 @@ class MSEConfig:
     the stored quantized weights.
     """
 
-    norm: float = field(
-        default=0.0,
-        metadata={"help": "Exponent of the MSE objective; 0 disables the shrink-grid search"},
+    norm: Optional[float] = field(
+        default=None,
+        metadata={
+            "help": "Exponent of the MSE objective; 0 disables the shrink-grid search, "
+            "None enables it for codes of up to 4 bits where it can be weighted by input energy"
+        },
     )
     grid_budget: Optional[Union[int, str]] = field(
         default=None,
@@ -2558,16 +2595,37 @@ class MSEConfig:
         default=None,
         metadata={"help": "Workspace budget per scratch buffer for the AWQ clip grid (bytes, or '256M'/'1G')"},
     )
+    input_weighted: bool = field(
+        default=True,
+        metadata={"help": "Weight the GPTQ shrink-grid search by calibration input energy when it is available"},
+    )
 
     def __post_init__(self):
-        self.norm = _validate_finite_float(
-            "MSEConfig", "norm", self.norm, minimum=0.0
-        )
+        if self.norm is not None:
+            self.norm = _validate_finite_float(
+                "MSEConfig", "norm", self.norm, minimum=0.0
+            )
+        if not isinstance(self.input_weighted, bool):
+            raise ValueError("MSEConfig: `input_weighted` must be a bool.")
         self.grid_budget = _normalize_budget_bytes(self.grid_budget, "grid_budget")
         self.clip_grid_budget = _normalize_budget_bytes(self.clip_grid_budget, "clip_grid_budget")
 
     def __bool__(self):
-        return self.norm > 0.0
+        return bool(self.norm)
+
+    def search_exponent(self, has_energy: bool = False, bits: Optional[int] = None) -> float:
+        """Return the exponent a fit of ``bits``-wide codes uses, or ``0.0`` for no search."""
+        if self.norm is not None:
+            return self.norm
+        if not has_energy or not self.input_weighted:
+            return 0.0
+        return _AUTO_MSE_NORM if bits is None or bits <= _AUTO_MSE_MAX_BITS else 0.0
+
+    def meta_value(self) -> Union[None, float, Dict[str, Any]]:
+        """Return the checkpoint form: the bare exponent unless weighting is off."""
+        if self.input_weighted:
+            return self.norm
+        return {"norm": self.norm, "input_weighted": False}
 
     @staticmethod
     def resolve_budget_bytes(budget: Optional[int], device: torch.device) -> int:
@@ -3658,6 +3716,13 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.MARLIN,
         FORMAT.BITBLAS,
     },
+    METHOD.TESSERAQ: {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    },
     METHOD.TSGO: {
         FORMAT.GPTQ,
         FORMAT.GPTQ_V2,
@@ -3753,6 +3818,10 @@ GPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.GPTQ_P,
     FORMAT.MARLIN,
     FORMAT.BITBLAS,
+)
+TESSERAQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.GPTQ,
+    FORMAT.GPTQ_V2,
 )
 AWQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.GEMM,
@@ -4859,6 +4928,8 @@ def _serialize_dynamic_override_value(value: Any) -> Any:
         return str(value)
     if isinstance(value, Enum):
         return value.value
+    if isinstance(value, (LDLQSolverConfig, BestOf, GoldenSectionScaleSolverConfig)):
+        return value.to_dict()
     if isinstance(value, (GPTAQConfig, FOEMConfig)):
         payload = asdict(value)
         # Typed dynamic defaults inherit staging; an explicit dict "auto" overrides it.
@@ -5727,6 +5798,31 @@ def _normalize_hessian(hessian: Optional[Union[HessianConfig, Dict[str, Any]]]) 
     return hessian
 
 
+def mse_search_exponent(qcfg: Any, has_energy: bool = False) -> float:
+    """Return the shrink-search exponent ``qcfg`` asks for, ``0.0`` when off."""
+
+    mse = getattr(qcfg, "mse", None)
+    if isinstance(mse, MSEConfig):
+        bits = getattr(qcfg, "bits", None)
+        return mse.search_exponent(has_energy, bits if isinstance(bits, int) else None)
+    return float(mse or 0.0)
+
+
+def mse_uses_input_energy(qcfg: Any) -> bool:
+    """Whether ``qcfg`` weights its shrink search by input energy.
+
+    The method must be listed as reading ``mse.input_weighted``: ADMM-Q, OSTQuant
+    and QQQ fit their grids through the same quantizer but pair the search with
+    a transform or solver that was built for the unweighted objective.
+    """
+
+    mse = getattr(qcfg, "mse", None)
+    if not isinstance(mse, MSEConfig) or not mse.input_weighted:
+        return False
+    method = getattr(qcfg, "method", None)
+    return "input_weighted" in _MSE_APPLIED_COMPONENTS.get(method, frozenset())
+
+
 def _normalize_mse(
     mse: Optional[Union[MSEConfig, Dict[str, Any], int, float]],
     base: Optional[MSEConfig] = None,
@@ -6443,6 +6539,10 @@ _DYNAMIC_NUMERIC_BOUNDS: Dict[str, Tuple[float, Optional[float], bool, bool, str
     "opt_channel_scale_clamp_min": (0.0, None, False, True, "positive"),
     "opt_channel_scale_clamp_max": (0.0, None, False, True, "positive"),
     "learning_rate": (0.0, None, False, True, "positive"),
+    # TesseraQ block-reconstruction and scale-factor learning rates.
+    "scale_learning_rate": (0.0, None, False, True, "positive"),
+    "scale_weight_decay": (0.0, None, True, True, "non-negative"),
+    "scale_floor": (0.0, None, False, True, "positive"),
     "ridge": (0.0, None, True, True, "non-negative"),
     "pre_alpha": (0.0, 1.0, True, True, "between 0 and 1"),
     # ADMM-Q solver schedule.
@@ -6481,6 +6581,8 @@ _DYNAMIC_INTEGER_BOUNDS: Dict[str, Tuple[int, Optional[int], bool, bool, str]] =
     "calibration_rows": (1, None, True, True, "a positive integer"),
     # QuantEase coordinate-descent round count.
     "rounds": (1, None, True, True, "a positive integer"),
+    # TesseraQ progressive hardening and block reconstruction controls.
+    "iterations": (1, None, True, True, "a positive integer"),
     # VQRound codebook geometry and k-means iteration count.
     "vector_dim": (1, None, True, True, "a positive integer"),
     "codebook_size": (1, None, True, True, "a positive integer"),
@@ -6500,6 +6602,10 @@ _ADMMQ_GRID_SEARCH_MODES = ("off", "fallback", "always")
 _ADMMQ_DYNAMIC_CHOICES = {
     "pairswap_mode": _ADMMQ_PAIRSWAP_MODES,
     "grid_search": _ADMMQ_GRID_SEARCH_MODES,
+}
+_TESSERAQ_DYNAMIC_CHOICES = {
+    "rounding_activation": ("rectified", "sigmoid"),
+    "harden_direction": ("high_score", "low_score"),
 }
 
 
@@ -6595,7 +6701,21 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
             if number not in (4, 8):
                 raise ValueError(f"{owner_name}: `{label}` must be 4 or 8, got {value!r}.")
             continue
+        if canonical == "thresholds":
+            if not isinstance(value, (list, tuple)) or not value:
+                raise ValueError(
+                    f"{owner_name}: `{label}` must be a nonempty list of floats in (0, 1)."
+                )
+            for index, threshold in enumerate(value):
+                number = _validate_finite_float(owner_name, f"{label}[{index}]", threshold)
+                if not 0.0 < number < 1.0:
+                    raise ValueError(
+                        f"{owner_name}: `{label}[{index}]` must be in (0, 1), got {threshold!r}."
+                    )
+            continue
         choices = _ADMMQ_DYNAMIC_CHOICES.get(canonical)
+        if choices is None:
+            choices = _TESSERAQ_DYNAMIC_CHOICES.get(canonical)
         if choices is not None:
             if not isinstance(value, str) or value not in choices:
                 raise ValueError(
@@ -6623,7 +6743,8 @@ def _validate_dynamic_numeric_overrides(owner, layer_name: str, layer_dict: Mapp
         number = _validate_finite_float(owner_name, label, value)
         if (
             canonical == "damp_percent"
-            and getattr(owner, "method", None) in (METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND)
+            and getattr(owner, "method", None)
+            in (METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND, METHOD.TESSERAQ)
             and number == 0.0
         ):
             # QuantEase and VQRound allow an explicit unregularized Hessian.
@@ -6661,7 +6782,7 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST):
+    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.TESSERAQ):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -6674,7 +6795,7 @@ def _default_damp_percent(method: METHOD) -> float:
         # SignRound trains directly against captured outputs; it has no
         # Hessian damping step.
         return 0.0
-    if method in (METHOD.KRONQ, METHOD.VQROUND):
+    if method in (METHOD.KRONQ, METHOD.VQROUND, METHOD.TESSERAQ):
         # VQRound uses this damping for Hessian-aware residual initialization.
         return 0.01
     return 0.05
@@ -6684,7 +6805,15 @@ def _default_damp_auto_increment(method: METHOD) -> float:
     if method == METHOD.KRONQ:
         # The paper fixes one damping pass; recovery is opt-in.
         return 0.0
-    if method in (METHOD.ADMMQ, METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND, METHOD.TSGO, METHOD.RECAST):
+    if method in (
+        METHOD.ADMMQ,
+        METHOD.QUANTEASE,
+        METHOD.SIGNROUND,
+        METHOD.VQROUND,
+        METHOD.TESSERAQ,
+        METHOD.TSGO,
+        METHOD.RECAST,
+    ):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
         # would only be persisted in the checkpoint (#5583).
@@ -6985,6 +7114,24 @@ _VQROUND_META_KEYS = (
     "rounding_gamma",
     "rounding_zeta",
 )
+# TesseraQ progressive-rounding and block-reconstruction controls. They only
+# change calibration math, so they are persisted under `meta` and lifted back
+# on reload.
+_TESSERAQ_META_KEYS = (
+    "rounds",
+    "thresholds",
+    "iterations",
+    "batch_size",
+    "learning_rate",
+    "scale_learning_rate",
+    "scale_weight_decay",
+    "optimize_scale",
+    "seed",
+    "rounding_activation",
+    "harden_direction",
+    "quant_out",
+    "scale_floor",
+)
 # TSGO grid/solver settings. They only change calibration math, so they are
 # persisted under `meta` and lifted back on reload.
 _TSGO_META_KEYS = (
@@ -7014,7 +7161,9 @@ _QESC_META_KEYS = (
     "qesc_variant",
 )
 # Declared `to_dict()` fields that serialize as a fresh JSON list.
-_LIST_SERIALIZED_FIELDS = frozenset({"opt_betas", "vector_lens", "num_centroids", "num_res_centroids", "exp_offsets"})
+_LIST_SERIALIZED_FIELDS = frozenset(
+    {"opt_betas", "vector_lens", "num_centroids", "num_res_centroids", "exp_offsets", "thresholds"}
+)
 # Quantization-time offload paths, placement policy and worker-lifecycle
 # controls describe the machine that produced a checkpoint. They are neither
 # needed nor safe to replay elsewhere, so EXL3 and GGUF drop them from `meta`.
@@ -7076,11 +7225,15 @@ _SERIALIZED_META_FIELD_NAMES = (
     *_QUANTEASE_SOLVER_FIELDS,
     *_SIGNROUND_META_KEYS,
     *_VQROUND_META_KEYS,
+    *_TESSERAQ_META_KEYS,
     *_TSGO_META_KEYS,
     # OSTQuant transformation schedule. These are calibration settings: the
     # exported tensors are already fused, so they never change inference.
     *_OST_META_KEYS,
     *_QESC_META_KEYS,
+    # EXL3 calibration settings.
+    "solver",
+    "scale_solver",
 )
 
 
@@ -7316,6 +7469,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.QUANTEASE,
         METHOD.SIGNROUND,
         METHOD.VQROUND,
+        METHOD.TESSERAQ,
         METHOD.OSTQUANT,
         METHOD.QESC,
         METHOD.TSGO,
@@ -7536,7 +7690,7 @@ def validate_smoother_support(qcfg: Any) -> None:
 #: method runs neither, so a non-default ``mse`` only adds a claim to the
 #: checkpoint (#5583, the #5302 class).
 _MSE_APPLIED_COMPONENTS: Dict[METHOD, frozenset] = {
-    METHOD.GPTQ: frozenset({"norm", "grid_budget"}),
+    METHOD.GPTQ: frozenset({"norm", "grid_budget", "input_weighted"}),
     METHOD.ADMMQ: frozenset({"norm", "grid_budget"}),
     METHOD.QUANTEASE: frozenset({"norm", "grid_budget"}),
     METHOD.VQROUND: frozenset({"norm", "grid_budget"}),
@@ -7547,7 +7701,7 @@ _MSE_APPLIED_COMPONENTS: Dict[METHOD, frozenset] = {
 }
 
 #: Every ``MSEConfig`` field, in the order a rejection names them.
-_MSE_COMPONENTS = ("norm", "grid_budget", "clip_grid_budget")
+_MSE_COMPONENTS = ("norm", "grid_budget", "clip_grid_budget", "input_weighted")
 
 
 def _mse_config(value: Any) -> Optional[MSEConfig]:
@@ -7571,6 +7725,8 @@ def _mse_non_default_components(mse: Any) -> Tuple[str, ...]:
         components.append("grid_budget")
     if mse.clip_grid_budget is not None:
         components.append("clip_grid_budget")
+    if not mse.input_weighted:
+        components.append("input_weighted")
     return tuple(components)
 
 
@@ -8391,7 +8547,9 @@ def _prune_mse_option(value: Any, ignored: Tuple[str, ...]) -> Any:
         pruned = replace(
             value, **{name: _MSE_COMPONENT_DEFAULTS[name] for name in ignored}
         )
-        return pruned if _mse_non_default_components(pruned) else None
+        # An explicit ``norm=0`` turns the automatic search off, so it is a
+        # setting even though it asks for no search.
+        return pruned if pruned != MSEConfig() else None
     if isinstance(value, Mapping):
         pruned = {name: item for name, item in value.items() if name not in ignored}
         return pruned or None
@@ -9076,11 +9234,21 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             raise ValueError("telemetry must be a TelemetryConfig or dictionary")
 
         self.mse = _normalize_mse(self.mse)
+        if self.mse.norm is None and not self._searches_by_input_energy():
+            # Nothing here can weight the search, so the automatic setting means
+            # "off". Record that instead of an undecided value.
+            self.mse = replace(self.mse, norm=0.0)
         # `sym: null` is written by some third-party configs; it means "use the
         # default" rather than an unknown tri-state. Normalize before the bool
         # field validation runs.
         if self.sym is None:
             self.sym = True
+
+    def _searches_by_input_energy(self) -> bool:
+        """Whether this config's solver can weight a scale search by input energy."""
+
+        method = _normalize_quant_method(self.method)
+        return "input_weighted" in _MSE_APPLIED_COMPONENTS.get(method, frozenset())
 
     def _validate_bool_fields(self) -> None:
         """Reject non-bool values for every bool-annotated field (#4668).
@@ -9186,6 +9354,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 METHOD.OSTQUANT,
                 METHOD.QESC,
                 METHOD.TSGO,
+                METHOD.TESSERAQ,
             )
             and format_family in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
             and planar_only_bits
@@ -9960,7 +10129,9 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             if not isinstance(self.runtime, RuntimeConfig):
                 raise TypeError("runtime must be a RuntimeConfig or None")
             if self.kernel is not None:
-                raise ValueError("runtime= and legacy kernel= cannot be supplied together")
+                from ..utils.backend_config import resolve_backend_config
+
+                resolve_backend_config(None, self.kernel, self.runtime)
 
 
 @dataclass
@@ -10100,7 +10271,7 @@ class GPTQConfig(PreProcessorConfig):
         if not (
             (0 < self.damp_percent < 1)
             or (
-                self.method in (METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND)
+                self.method in (METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND, METHOD.TESSERAQ)
                 and self.damp_percent == 0.0
             )
         ):
@@ -10505,7 +10676,7 @@ class GPTQConfig(PreProcessorConfig):
             self.moequant.to_dict() if self.moequant is not None else None
         )
 
-        meta_payload["mse"] = self.mse.norm
+        meta_payload["mse"] = self.mse.meta_value()
         meta_payload["mock_quantization"] = self.mock_quantization
         meta_payload["act_group_aware"] = self.act_group_aware
         # Calibration controls do not take part in inference, so they live in
@@ -11185,6 +11356,219 @@ class TSGOConfig(GPTQConfig):
             raise ValueError("TSGOConfig: GSQ is not supported.")
         if self.gsq_training is not None and self.gsq_training.enabled:
             raise ValueError("TSGOConfig: staged GSQ is not supported.")
+
+
+TESSERAQ_DEFAULT_THRESHOLDS: Tuple[float, ...] = (
+    0.8,
+    0.65,
+    0.5,
+    0.43,
+    0.38,
+    0.34,
+    0.3,
+    0.27,
+    0.24,
+    0.21,
+    0.18,
+    0.15,
+    0.12,
+    0.10,
+    0.08,
+    0.06,
+    0.04,
+    0.02,
+    0.01,
+    0.005,
+)
+
+
+@dataclass
+class TesseraQConfig(GPTQConfig):
+    """Configuration for TesseraQ block-level progressive adaptive rounding.
+
+    TesseraQ (arXiv:2410.19103v1) jointly reconstructs a decoder block while
+    learning per-weight rounding offsets and per-group dequantization scales
+    over an asymmetric affine GPTQ grid. The exported tensors use ordinary
+    GPTQ packing, so checkpoints publish ``quant_method: gptq`` while keeping
+    ``method: tesseraq`` and the calibration settings under ``meta``.
+    """
+
+    method: METHOD = field(default=METHOD.TESSERAQ)
+    format: FORMAT = field(default=FORMAT.GPTQ)
+    bits: int = field(default=4, metadata={"choices": [2, 3, 4]})
+    group_size: int = field(default=128)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    offload_to_disk: bool = field(default=False)
+    fallback: Optional[Fallback] = field(default=None)
+    damp_percent: Optional[float] = field(default=0.0)
+    damp_auto_increment: Optional[float] = field(default=0.0)
+
+    rounds: int = field(default=20)
+    thresholds: Tuple[float, ...] = field(default_factory=lambda: TESSERAQ_DEFAULT_THRESHOLDS)
+    iterations: int = field(default=250)
+    batch_size: int = field(default=4)
+    learning_rate: float = field(default=1e-3)
+    scale_learning_rate: float = field(default=1e-3)
+    scale_weight_decay: float = field(default=1e-4)
+    optimize_scale: bool = field(default=True)
+    seed: int = field(default=42)
+    rounding_activation: str = field(default="rectified")
+    harden_direction: str = field(default="high_score")
+    quant_out: bool = field(default=True)
+    scale_floor: float = field(default=1e-5)
+
+    _METHOD = METHOD.TESSERAQ
+    _EXPORT_FORMATS = TESSERAQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _META_FIELDS = _TESSERAQ_META_KEYS
+
+    def export_quant_method(self) -> METHOD:
+        return METHOD.GPTQ
+
+    def __post_init__(self):
+        super().__post_init__()
+        owner = "TesseraQConfig"
+
+        if self.sym is not False:
+            raise ValueError(f"{owner}: `sym=False` is required for asymmetric affine TesseraQ.")
+        if self.desc_act:
+            raise ValueError(f"{owner}: activation ordering (`desc_act=True`) is not supported.")
+        if self.static_groups:
+            raise ValueError(f"{owner}: `static_groups=True` is not supported.")
+        if self.act_group_aware:
+            raise ValueError(f"{owner}: `act_group_aware=True` is not supported.")
+        if self.mock_quantization:
+            raise ValueError(f"{owner}: `mock_quantization=True` is not supported.")
+        if self.activation is not None:
+            raise ValueError(f"{owner}: activation quantization is not supported.")
+        if self.preprocessors:
+            raise ValueError(f"{owner}: preprocessors and smoothers are not supported.")
+        if self.fallback is not None:
+            raise ValueError(f"{owner}: `fallback` is not supported.")
+        if self.offload_to_disk:
+            raise ValueError(f"{owner}: `offload_to_disk=True` is not supported.")
+        if self.lm_head:
+            raise ValueError(f"{owner}: `lm_head` quantization is not supported.")
+        if resolve_model_rotation(self) is not None:
+            raise ValueError(f"{owner}: model-wide `rotation` is not supported.")
+        if getattr(self, "adapter", None) is not None:
+            raise ValueError(f"{owner}: adapter/EoRA generation is not supported.")
+        if bool(self.mse):
+            raise ValueError(f"{owner}: MSE shrink-grid search is not supported.")
+        if float(self.damp_percent) != 0.0:
+            raise ValueError(f"{owner}: TesseraQ has no Hessian damping step; leave `damp_percent=0`.")
+        if float(self.damp_auto_increment) != 0.0:
+            raise ValueError(
+                f"{owner}: TesseraQ does not run damp recovery; leave `damp_auto_increment=0`."
+            )
+        for name in (
+            "gptaq",
+            "foem",
+            "g2ptq",
+            "jointq",
+            "moequant",
+            "qep",
+            "lpcd",
+            "rescomp",
+            "magr",
+            "qronos",
+        ):
+            if getattr(self, name, None) is not None:
+                raise ValueError(f"{owner}: `{name}` is not supported.")
+        if (self.gsq is not None and self.gsq.enabled) or (
+            self.gsq_training is not None and self.gsq_training.enabled
+        ):
+            raise ValueError(f"{owner}: GSQ and staged GSQ training are not supported.")
+
+        if isinstance(self.rounds, bool) or not isinstance(self.rounds, int) or self.rounds < 1:
+            raise ValueError(f"{owner}: `rounds` must be a positive integer, got {self.rounds!r}.")
+        if isinstance(self.thresholds, (list, tuple)):
+            thresholds = list(self.thresholds)
+        else:
+            raise ValueError(f"{owner}: `thresholds` must be a sequence of floats.")
+        if len(thresholds) != self.rounds:
+            raise ValueError(
+                f"{owner}: `thresholds` must contain exactly `rounds` entries "
+                f"(got {len(thresholds)} for rounds={self.rounds})."
+            )
+        previous = 1.0
+        normalized_thresholds = []
+        for index, threshold in enumerate(thresholds):
+            value = _validate_finite_float(owner, f"thresholds[{index}]", threshold)
+            if not 0.0 < value < 1.0:
+                raise ValueError(
+                    f"{owner}: `thresholds[{index}]` must be in (0, 1), got {threshold!r}."
+                )
+            if value > previous:
+                raise ValueError(
+                    f"{owner}: `thresholds` must be non-increasing; "
+                    f"index {index} has {value!r} after {previous!r}."
+                )
+            previous = value
+            normalized_thresholds.append(value)
+        self.thresholds = tuple(normalized_thresholds)
+
+        for name, minimum in (("iterations", 1), ("batch_size", 1)):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise ValueError(
+                    f"{owner}: `{name}` must be an integer >= {minimum}, got {value!r}."
+                )
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int) or not 0 <= self.seed < 2**64:
+            raise ValueError(f"{owner}: `seed` must be an unsigned 64-bit integer, got {self.seed!r}.")
+
+        self.learning_rate = _validate_finite_float(
+            owner, "learning_rate", self.learning_rate, minimum=0.0
+        )
+        self.scale_learning_rate = _validate_finite_float(
+            owner, "scale_learning_rate", self.scale_learning_rate, minimum=0.0
+        )
+        self.scale_weight_decay = _validate_finite_float(
+            owner, "scale_weight_decay", self.scale_weight_decay, minimum=0.0
+        )
+        self.scale_floor = _validate_finite_float(
+            owner, "scale_floor", self.scale_floor, minimum=0.0
+        )
+        if self.learning_rate <= 0.0:
+            raise ValueError(f"{owner}: `learning_rate` must be greater than 0.")
+        if self.scale_learning_rate <= 0.0:
+            raise ValueError(f"{owner}: `scale_learning_rate` must be greater than 0.")
+        if self.scale_floor <= 0.0:
+            raise ValueError(f"{owner}: `scale_floor` must be greater than 0.")
+
+        if self.rounding_activation not in ("rectified", "sigmoid"):
+            raise ValueError(
+                f"{owner}: `rounding_activation` must be 'rectified' or 'sigmoid', "
+                f"got {self.rounding_activation!r}."
+            )
+        if self.harden_direction not in ("high_score", "low_score"):
+            raise ValueError(
+                f"{owner}: `harden_direction` must be 'high_score' or 'low_score', "
+                f"got {self.harden_direction!r}."
+            )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"TesseraQConfig: dynamic overrides for layer {layer_name!r} may only set "
+                f"`bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
 
 
 @dataclass
@@ -14277,6 +14661,17 @@ class EXL3Config(PreProcessorConfig):
     lm_head: Optional[bool] = field(default=None)
     out_scales: Optional[str] = field(default="auto")
     codebook: str = field(default="mcg")
+    solver: Union[LDLQSolverConfig, BestOf, Dict[str, Any], None] = field(
+        default=None,
+        metadata={
+            "help": "Damping and seed of the EXL3 solve, or `BestOf` to choose them per module on "
+            "held-out calibration batches"
+        },
+    )
+    scale_solver: Union[GoldenSectionScaleSolverConfig, Dict[str, Any], None] = field(
+        default=None,
+        metadata={"help": "Range and tolerance of EXL3's global scale search"},
+    )
     tensor_storage: Optional[Dict[str, Any]] = field(default=None)
     calibration: Optional[Dict[str, int]] = field(default=None)
     module_include: Optional[List[str]] = field(
@@ -14366,6 +14761,11 @@ class EXL3Config(PreProcessorConfig):
                 layer_dict[key] = _normalize_exl3_bits(
                     value, codebook=codebook, field=f"dynamic['{layer_name}'].bits"
                 )
+            elif key == "solver" and value is not None:
+                # A partial dict inherits the run-level fields it does not name.
+                layer_dict[key] = normalize_exl3_solver(value, base=self.solver)
+            elif key == "scale_solver" and value is not None:
+                layer_dict[key] = normalize_exl3_scale_solver(value, base=self.scale_solver)
             elif key == "head_bits":
                 layer_dict[key] = (
                     None
@@ -14397,6 +14797,8 @@ class EXL3Config(PreProcessorConfig):
             )
 
         self.bits = _normalize_exl3_bits(self.bits, codebook=self.codebook, field="bits")
+        self.solver = normalize_exl3_solver(self.solver)
+        self.scale_solver = normalize_exl3_scale_solver(self.scale_solver)
 
         if self.method != METHOD.EXL3:
             raise ValueError("EXL3Config: `method` must be `exl3`.")
@@ -14529,6 +14931,17 @@ class EXL3Config(PreProcessorConfig):
         self.kernel = _normalize_kernel_config(self.kernel)
         self._normalize_runtime_config()
 
+    def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
+        super()._update_meta_payload(meta_payload)
+        # Calibration settings, so they belong in `meta`. The released defaults
+        # are not written: existing configs keep their exact bytes.
+        for name, default in (("solver", LDLQSolverConfig()), ("scale_solver", GoldenSectionScaleSolverConfig())):
+            value = getattr(self, name)
+            if value == default:
+                meta_payload.pop(name, None)
+            else:
+                meta_payload[name] = value.to_dict()
+
     def to_dict(self):
         """Serialize portable EXL3 checkpoint metadata (see `_EXECUTION_ONLY_META_KEYS`)."""
 
@@ -14603,6 +15016,10 @@ class RTNConfig(PreProcessorConfig):
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_rtn_kwargs)
+
+    def _searches_by_input_energy(self) -> bool:
+        # RTN shares GPTQ's method but runs no calibration, so it has no energy.
+        return False
 
     def __post_init__(self):
         super().__post_init__()
@@ -15262,6 +15679,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.SIGNROUND, None, SignRoundConfig),
     (METHOD.VQROUND, None, VQRoundConfig),
     (METHOD.TSGO, None, TSGOConfig),
+    (METHOD.TESSERAQ, None, TesseraQConfig),
     (METHOD.OSTQUANT, None, OstQuantConfig),
     (METHOD.QESC, None, QescConfig),
     (METHOD.AWQ, None, AWQConfig),
@@ -15356,7 +15774,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
+    GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
     TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,

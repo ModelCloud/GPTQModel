@@ -32,7 +32,7 @@ inference paths.
 ## QEP and residual LPCD
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel, LPCDConfig, QEPConfig
+from gptqmodel import GPTQConfig, LPCDConfig, QEPConfig, Quantize
 
 recipe = GPTQConfig(
     bits=4,
@@ -40,9 +40,7 @@ recipe = GPTQConfig(
     qep=QEPConfig(perccorr=0.5, percdamp=0.01),
     lpcd=LPCDConfig(),
 )
-model = GPTQModel.load("your-llama-checkpoint", quant=recipe)
-model.quantize(CalibrationConfig(dataset=calibration_rows))
-model.save("llama-gptq")
+Quantize(recipe, model="your-llama-checkpoint", data=calibration_rows).Run().save("llama-gptq")
 ```
 
 Use `qep` alone for GPTQ plus JointQ. Both options support `device` for
@@ -183,13 +181,11 @@ requires a run without EoRA adapters.
 ## MDBF
 
 ```python
-from gptqmodel import GPTQModel, MDBFConfig
+from gptqmodel import MDBFConfig, Quantize
 
 recipe = MDBFConfig(target_bits=1.25, envelope_rank=2, paths=1, device="cpu")
-model = GPTQModel.load("your-dense-checkpoint", quant=recipe)
-model.quantize()
-model.save("model-mdbf")
-reloaded = GPTQModel.load("model-mdbf", device="cpu")
+artifact = Quantize(recipe, model="your-dense-checkpoint").Run().save("model-mdbf")
+reloaded = artifact.load(device="cpu")
 ```
 
 Each path encodes a source matrix of shape `[N, K]` as `U @ V.T`.

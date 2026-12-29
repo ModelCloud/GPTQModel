@@ -54,7 +54,7 @@ A GQA `k_proj`/`v_proj` with 4 KV heads of 48 (`384 -> 192`) or DeepSeek-V2's
 `kv_a_proj_with_mqa` (`2048 -> 576`) has no `GEMV_FAST`/`LLM_AWQ`
 representation. Such a model now fails on the first offending module of layer 0,
 before calibration. Quantize it with `FORMAT.GEMM`, or exclude the modules,
-for example `dynamic={r"-:.*self_attn\.[kv]_proj": {}}`.
+for example `RecipeMix("awq:int4").override(T.attn().proj("k", "v"), KEEP)`.
 
 `tests/test_awq_gemv_fast_shape_fallback.py` covers both paths: the resolved
 kernel always supports the requested format, an unrepresentable module is

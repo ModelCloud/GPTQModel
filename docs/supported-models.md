@@ -136,6 +136,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LongLLaMA | `longllama` |
 | Mage-VL | `mage_vl` |
 | Mamba / Mamba 2 | `mamba`, `mamba2` |
+| FSMT translation | `fsmt` |
 | Marian OPUS-MT and standalone decoder | `marian` |
 | Marin | `marin` |
 | Mellum | `mellum` |
@@ -229,6 +230,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TrOCR line OCR](#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
+| [VibeVoice ASR](#vibevoice-asr) | `vibevoice_asr` |
 | [Voxtral Realtime](#voxtral-realtime) | `voxtral_realtime` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
@@ -241,10 +243,12 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
+| [Switch Transformers](#switch-transformers) | `switch_transformers` |
 | LongT5 Local and Transient-Global | `longt5` |
 | [LED long-document summarization](#led-long-document-summarization) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
 | M2M100 and dense NLLB | `m2m_100` |
+| [Kyutai Speech-to-Text](#kyutai-speech-to-text) | `kyutai_speech_to_text` |
 | [NVIDIA Nemotron ASR Streaming](#nvidia-nemotron-asr-streaming) | `nemotron_asr_streaming` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
@@ -315,19 +319,14 @@ python -m scripts.extract_audio_decoder ./musicgen-small ./musicgen-small-decode
 For MusicGen, prepare one tensor dictionary per calibration batch. Flatten the codebook and batch axes of the codec token IDs to form `[batch * codebooks, frames]`. Keep the encoder hidden states in `[batch, conditioning_length, decoder_width]`. The following example assumes `calibration_batches` yields pairs of codec IDs and conditioning states from representative recordings and prompts.
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel import Quantize
 
-decoder = GPTQModel.load(
-    src="./musicgen-small-decoder",
-    quant=GPTQConfig(bits=4, group_size=128),
-)
 samples = [
     {"input_ids": codebook_ids.flatten(0, 1), "encoder_hidden_states": conditioning_states}
     for codebook_ids, conditioning_states in calibration_batches
 ]
-decoder.quantize(CalibrationConfig(dataset=samples, batch_size=1))
-decoder.save("./musicgen-small-decoder-4bit")
+job = Quantize("gptq:int4", model="./musicgen-small-decoder", data=samples)
+job.Run().save("./musicgen-small-decoder-4bit")
 ```
 
 MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes conditioning as a prefix. Both produce audio codes for the release's audio codec to reconstruct. The codec and text encoder can be loaded separately for inference.
@@ -440,14 +439,9 @@ The head is `thinker.lm_head`; GPTQ defaults it to 8-bit, group size 32.
 To use a 4-bit head, configure an explicit dynamic override:
 
 ```python
-from gptqmodel import GPTQConfig
+from gptqmodel import GPTQConfig, RecipeMix
 
-quantize_config = GPTQConfig(
-    bits=4,
-    group_size=128,
-    lm_head=True,
-    dynamic={r"thinker\.lm_head$": {"bits": 4, "group_size": 32, "desc_act": False}},
-)
+mix = RecipeMix("gptq:int4", lm_head=GPTQConfig(bits=4, group_size=32))
 ```
 
 This option quantizes the thinker's text head; the talker and audio decoder
@@ -2173,6 +2167,35 @@ layouts outside the current converter's row-major support.
 For `csebuetnlp/mT5_multilingual_XLSum`, pass `convert_bin=True`
 on the first load to convert and cache its original weights.
 
+### Switch Transformers
+
+Load the published Switch-base-8 checkpoint with `convert_bin=True` for the
+first load. DataShoal converts its PyTorch ZIP weights to safetensors for
+reuse. Tokenicer prepares text inputs and decodes the output tokens.
+[Switch-base-8 checkpoint](https://huggingface.co/google/switch-base-8/tree/92fe2d22b024d9937146fe097ba3d3a7ba146e1b)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/switch-base-8", convert_bin=True)
+inputs = model.tokenizer("The train arrives at <extra_id_0> in the morning.", return_tensors="pt")
+tokens = model.generate(**inputs.to(model.model.device), max_new_tokens=16)
+print(model.tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+Use paired source and target tensors (`input_ids`, `attention_mask`, and
+`labels`) for calibration. Include a range of target tokens to cover the
+routed feed-forward experts. GPTQ and plain AWQ pack decoder self-attention,
+cross-attention, and selected feed-forward linears. The encoder, router,
+relative-position bias, and tied token embedding and output head remain
+dense.
+
+The router selects one expert per token. Within each sequence, it accepts
+assignments up to each expert's capacity in token order. An overflow token
+receives a zero feed-forward update and retains its residual. A cached
+continuation counts assignments among its new decoder positions. A full
+prefix replay counts all positions supplied in that call.
+
 ### UMT5
 
 UMT5 uses a learned relative attention bias table in each encoder and decoder
@@ -2206,7 +2229,35 @@ their safetensors. For `google/long-t5-tglobal-base`, set
 `convert_bin=True` on the first load to convert and cache its legacy
 ZIP weights.
 
-### Marian OPUS-MT
+### FSMT translation
+
+Use the native FSMT port with the published
+[WMT19 English-to-German checkpoint](https://huggingface.co/facebook/wmt19-en-de).
+Install `gptqmodel[moses]` to enable Tokenicer's FSMT provider, which reads
+the two vocabulary files and the shared BPE merges.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/wmt19-en-de")
+batch = model.tokenizer("The train leaves at nine.", return_tensors="pt").to(model.model.device)
+translation = model.tokenizer.decode(model.generate(**batch)[0], skip_special_tokens=True)
+```
+
+Use paired source and target texts for calibration and include
+`decoder_input_ids` when supplying already tokenized tensors. GPTQ and plain
+AWQ pack ten decoder projections per layer. The post-norm encoder, position
+tables and tied embedding and output weights stay dense.
+
+```mermaid
+flowchart LR
+    A["Tokenicer FSMT source encoding"] --> B["FSMTEncoder"]
+    B --> C["FSMTDecoder cross-attention"]
+    C --> D["Tied LM head and beam search"]
+    D --> E["Tokenicer FSMT target decoding"]
+```
+
+## Marian OPUS-MT
 
 Load the published safetensors for `Helsinki-NLP/opus-mt-fr-en` or
 `Helsinki-NLP/opus-mt-tc-big-en-fr` with `GPTQModel.load`. Pass source
@@ -2361,6 +2412,31 @@ shared embeddings stay in floating point. Use paired source and target
 calibration rows as for T5.
 
 
+### Kyutai Speech-to-Text
+
+The native port supports the released [Kyutai STT 2.6B English checkpoint](https://huggingface.co/kyutai/stt-2.6b-en-trfs/tree/005de8e7800698a4c9963a5ac000e185b410c2f5). It accepts 24 kHz mono audio and uses Tokenicer to decode transcript tokens.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("kyutai/stt-2.6b-en-trfs", device="cuda:0")
+batch = model.processor(waveform_24khz, sampling_rate=24000, return_tensors="pt").to(model.model.device)
+tokens = model.generate(**batch)
+transcript = model.processor.batch_decode(tokens[:, 1:].cpu(), skip_special_tokens=True)
+```
+
+The processor adds the release's initial silence and trailing delay. The Mimi codec encodes
+audio frames, and the temporal decoder sums each frame's codebook embeddings with its text
+token embedding. For single-recording streaming, pass complete, processor-padded
+waveform blocks with shape `[1, 1, samples]` to `model.model.generate_stream(blocks)`.
+Each block has a sample count divisible by 1,920. The decoder and Mimi encoder keep
+separate bounded attention caches, and convolution history belongs to the stream.
+
+GPTQ and plain AWQ pack the decoder's 288 attention and feed-forward projections.
+The Mimi codec, joint embedding and independently stored text head stay dense.
+Pass processor outputs as calibration rows to `CalibrationConfig`. For teacher-forced
+calibration, include one text ID per complete codec frame, starting with BOS.
+
 ### NVIDIA Nemotron ASR Streaming
 
 The [English 0.6B release](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)
@@ -2418,3 +2494,46 @@ samples. Each follow-up chunk takes `processor.num_samples_per_audio_chunk`
 the delayed transcript can finish. The iterator yields one greedy token per
 audio step and stops at EOS or when chunks run out. Decode accumulated token
 IDs through the processor.
+
+### VibeVoice ASR
+
+`vibevoice_asr` supports Microsoft's published VibeVoice ASR checkpoint for
+speaker-attributed transcription with segment timestamps. Pass mono 24 kHz
+waveforms to the processor. A batch can contain different clip lengths. The
+processor applies the released waveform normalization and uses the Tokenicer
+chat template to create the corresponding audio slots. An optional `prompt`
+adds transcription context such as names or vocabulary.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/VibeVoice-ASR-HF", device="cuda:0")
+batch = model.processor.apply_transcription_request(waveform, sampling_rate=24000)
+ids = model.generate(**batch, sample=False, max_new_tokens=256)
+segments = model.processor.decode(ids[:, batch.input_ids.shape[-1]:], return_format="parsed")
+```
+
+The acoustic and semantic encoders retain their causal convolution history
+between waveform chunks. Both encoders, their projectors, the embedding table
+and the separate transcript head use dense weights. GPTQ and plain AWQ pack
+the 196 attention and MLP projections of the Qwen2 decoder. Supply
+processor-prepared tensors as calibration rows. The `sample=False` option
+makes the acoustic latent deterministic.
+
+```mermaid
+flowchart LR
+    A[Mono waveform] --> B["VibeVoiceAsrProcessor"]
+    B --> C["Normalized samples and padding mask"]
+    B --> D["Tokenicer prompt with audio slots"]
+    C --> E["Causal acoustic and semantic encoders"]
+    E --> F["Sum the projected audio frames"]
+    F --> G["Fill audio slots"]
+    D --> G
+    G --> H["Qwen2 decoder with KV cache"]
+    H --> I["Tokenicer transcript and speaker segments"]
+    G -->|Counts differ by row| J[ValueError]
+    classDef error fill:#fce8e6,stroke:#b42318,color:#7a271a
+    class J error
+```
+
+[Published VibeVoice ASR checkpoint](https://huggingface.co/microsoft/VibeVoice-ASR-HF/tree/f22241c2062b3b25272bf117397e03d73381037a)

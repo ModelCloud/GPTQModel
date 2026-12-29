@@ -434,6 +434,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.longt5.configuration.LongT5Config": [
         "longt5"
     ],
+    "gptqmodel.models.ports.fsmt.configuration.FSMTConfig": [
+        "fsmt"
+    ],
     "gptqmodel.models.ports.m2m100.configuration.M2M100Config": [
         "m2m_100"
     ],
@@ -664,6 +667,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig": [
         "mllama_text_model"
     ],
+    "gptqmodel.models.ports.kyutai_speech_to_text.configuration.KyutaiSpeechToTextConfig": [
+        "kyutai_speech_to_text"
+    ],
     "gptqmodel.models.ports.native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig": [
         "nemotron_asr_streaming"
     ],
@@ -890,6 +896,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.step_robotics.configuration_step_robotics.StepRoboticsConfig": [
         "step_robotics"
     ],
+    "gptqmodel.models.ports.switch_transformers.configuration.SwitchTransformersConfig": [
+        "switch_transformers"
+    ],
     "gptqmodel.models.ports.t5.configuration.MT5Config": [
         "mt5"
     ],
@@ -926,6 +935,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
         "vipllava"
+    ],
+    "gptqmodel.models.ports.vibevoice_asr.configuration.VibeVoiceAsrConfig": [
+        "vibevoice_asr"
     ],
     "gptqmodel.models.ports.voxtral_realtime.configuration.VoxtralRealtimeConfig": [
         "voxtral_realtime"

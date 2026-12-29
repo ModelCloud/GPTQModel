@@ -36,6 +36,7 @@ from gptqmodel.quantization.config import (
     ReCastConfig,
     RTNConfig,
     TelemetryConfig,
+    TesseraQConfig,
     TSGOConfig,
     TTBlockfloatConfig,
     VPTQConfig,
@@ -63,6 +64,7 @@ CONFIG_CLASSES = (
     ReCastConfig,
     VQRoundConfig,
     QescConfig,
+    TesseraQConfig,
 )
 
 

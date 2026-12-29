@@ -369,6 +369,11 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
             "QESC does not support `checkpoint` resume because teacher capture "
             "runs over the whole model before the first layer is quantized."
         )
+    if config.method == METHOD.TESSERAQ:
+        raise NotImplementedError(
+            "TesseraQ does not support `checkpoint` resume because its "
+            "block reconstruction state is not resumable across layer boundaries."
+        )
     if (
         config.method not in set(METHOD)
         or not config.true_sequential

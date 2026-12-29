@@ -121,6 +121,7 @@ def test_block_error_propagation_respects_product_budget(device_type, method, mo
     config = config_type(
         bits=4, group_size=-1, sym=sym, desc_act=False, act_group_aware=False,
         damp_percent=damp, fallback=None, offload_to_disk=False,
+        mse=0,  # the FP64 oracle fits the full-range grid
     )
     layer = torch.nn.Linear(columns, rows, device=device_type, bias=False)
     with torch.no_grad():

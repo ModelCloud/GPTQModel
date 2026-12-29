@@ -3,11 +3,11 @@
 ## Usage
 
 ```python
-from gptqmodel import CalibrationConfig, CheckpointConfig, CheckpointStopped
+from gptqmodel import CheckpointConfig, CheckpointStopped, Quantize
 
+job = Quantize("gptq:int4", model=model_id, data=calibration)
 try:
-    model.quantize(
-        CalibrationConfig(dataset=calibration),
+    run = job.Run(
         checkpoint=CheckpointConfig(
             # Defaults to the quantization config's offload_to_disk_path.
             path="auto",
@@ -18,7 +18,7 @@ try:
         ),
     )
 except CheckpointStopped:
-    # Reload the original model and repeat with the same calibration/config/path.
+    # Run the same job again: it reloads the original model and resumes from the path.
     pass
 ```
 

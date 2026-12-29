@@ -14,6 +14,7 @@ reference inventories, not a promise that every combination works on every devic
 | [SignRound](signround.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [QuantEase](quantease.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [VQRound](vqround.md)      | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [TesseraQ](tesseraq.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [TSGO](tsgo.md)            | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
@@ -76,6 +77,12 @@ VQRound exports an ordinary GPTQ checkpoint with `quant_method: gptq` and
 consume it as GPTQ. See [VQRound weight quantization](vqround.md) for the
 supported 2–8 bit settings.
 
+TesseraQ also exports an ordinary GPTQ checkpoint with `quant_method: gptq`
+and `method: tesseraq`. Its progressive-rounding and scale-tuning settings are
+stored under `meta`. It supports 2, 3, and 4 bits, single-device calibration,
+and does not support checkpoint resume, activation quantization, or lm_head
+quantization. See [TesseraQ weight quantization](tesseraq.md).
+
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves
 `quant_method` unchanged. See [LeapQuant](leapquant.md).
@@ -103,7 +110,8 @@ See [runtime loading](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-I
 
 ## Mixed precision and fused modules
 
-Use [`dynamic` rules](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference#dynamic-per-layer-overrides)
+Use a [recipe mix](quantize-api.md#different-settings-for-different-parts), or
+[`dynamic` rules](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference#dynamic-per-layer-overrides),
 to override individual modules or exclude them from quantization. For vLLM and
 SGLang, a merged module and all its shards must have one compatible precision:
 routed experts merge into `experts`, gate/up projections into `gate_up_proj`,
@@ -114,10 +122,13 @@ that loads natively but fails in an external engine. Match the merged expert
 module and all its children instead:
 
 ```python
-dynamic = {
-    r"-:.*\.20\.mlp\.experts(\.|$)": {},
-    r"+:.*\.18\.mlp\.experts(\.|$)": {"bits": 4, "group_size": 32},
-}
+from gptqmodel import GPTQConfig, KEEP, RecipeMix
+
+mix = (
+    RecipeMix("gptq:int4")
+    .layers([18], experts=GPTQConfig(bits=4, group_size=32))
+    .layers([20], experts=KEEP)
+)
 ```
 
 For sibling projections, use an alternation such as
@@ -130,6 +141,7 @@ which can mix precisions inside a merged module.
 
 | Quant Method | Formats | Backends / Kernels |
 | --- | --- | --- |
+| [`METHOD.TESSERAQ`](tesseraq.md#supported-scope) | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | Use the GPTQ backends below that support the chosen bit width and asymmetric zero points. For 3-bit packing, both linear dimensions must be divisible by 32. |
 | `METHOD.GPTQ` CPU | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | `BACKEND.GPTQ_TORCH_CPU_AVX512` |
 | `METHOD.AWQ` CPU | `FORMAT.GEMM` | `BACKEND.AWQ_TORCH_CPU_AVX512` |
 | `METHOD.GPTQ` Tenstorrent | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | `BACKEND.GPTQ_TT_XLA`, `BACKEND.GPTQ_TTNN`, `BACKEND.GPTQ_TT_BF8` (opt-in `bf8_b` conversion) |

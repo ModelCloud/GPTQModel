@@ -1537,8 +1537,7 @@ def g_scale_gss(
         phi = (1 + math.sqrt(5)) / 2
         resphi = 2 - phi
 
-        a, b = 0.1, 1.9
-        tol = 0.01
+        a, b, tol = quant_args.get("scale_search", (0.1, 1.9, 0.01))
         delta1 = abs(b - a)
 
         x1 = a + resphi * (b - a)
@@ -2009,6 +2008,7 @@ def quantize_exl3(
          - K: bitrate
          - seed: integer seed for random sign flips etc.
          - sigma_reg: regularization factor
+         - scale_search: (low, high, tol) of the global scale search
 
     :param return_weight_q:
         Return quantized weight

@@ -2085,6 +2085,16 @@
       }
     }
   },
+  "kyutai_speech_to_text": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/kyutai_speech_to_text/config.json"},
+      "layers": {
+        "model.layers": [
+        {"layers": "0-47", "groups": []}
+        ]
+      }
+    }
+  },
   "laguna": {
     "default": {
       "layers": {
@@ -2292,6 +2302,16 @@
       "layers": {
         "model.language_model.layers": [
         {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "vibevoice_asr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vibevoice_asr/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-27", "groups": []}
         ]
       }
     }
@@ -3021,6 +3041,16 @@
       "layers": {
         "model.language_model.layers": [
           {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
+  "fsmt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/fsmt/config.json"},
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-5", "groups": []}
         ]
       }
     }
@@ -4188,6 +4218,16 @@
       "layers": {
         "model.layers": [
         {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
+  "switch_transformers": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/switch_transformers/config.json"},
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-11", "groups": []}
         ]
       }
     }

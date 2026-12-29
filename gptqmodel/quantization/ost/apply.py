@@ -14,7 +14,7 @@ from ...utils.tied_weights import (
     lm_head_is_tied,
     snapshot_materialized_tied_weights,
 )
-from ..config import METHOD
+from ..config import METHOD, mse_search_exponent
 from .common import extract_logits as _extract_logits
 from .state import build_ost_state, fuse_state
 from .train import _verification_batch, train_ost_transforms
@@ -156,7 +156,7 @@ def apply_ostquant(
             bits=config.bits,
             group_size=config.group_size,
             sym=config.sym,
-            mse=float(config.mse.norm),
+            mse=mse_search_exponent(config),
             grid_budget=config.mse.grid_budget,
             lm_head=bool(config.lm_head),
         )

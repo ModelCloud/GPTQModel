@@ -130,6 +130,7 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "kyutai_speech_to_text": "kyutai_speech_to_text.configuration.KyutaiSpeechToTextConfig",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig",
     "nemotron_asr_streaming_encoder": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingEncoderConfig",
     "minicpm_ocr": "minicpm_ocr.configuration.MiniCPMOcrConfig",
@@ -159,6 +160,7 @@ CONFIG = vendored.CONFIG | _entries({
     "hubert": "hubert.configuration.HubertConfig",
     "unispeech": "unispeech.configuration.UniSpeechConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
+    "vibevoice_asr": "vibevoice_asr.configuration.VibeVoiceAsrConfig",
     "voxtral_realtime": "voxtral_realtime.configuration.VoxtralRealtimeConfig",
     "voxtral_realtime_encoder": "voxtral_realtime.configuration.VoxtralRealtimeEncoderConfig",
     "voxtral_realtime_text": "voxtral_realtime.configuration.VoxtralRealtimeTextConfig",
@@ -174,6 +176,7 @@ CONFIG = vendored.CONFIG | _entries({
     "sew": "sew.configuration.SEWConfig",
     "sew-d": "sew_d.configuration.SEWDConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
+    "switch_transformers": "switch_transformers.configuration.SwitchTransformersConfig",
     "t5": "t5.configuration.T5Config",
     "udop": "udop.configuration.UdopConfig",
     "pix2struct": "pix2struct.configuration.Pix2StructConfig",
@@ -183,6 +186,7 @@ CONFIG = vendored.CONFIG | _entries({
     "longt5": "longt5.configuration.LongT5Config",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
+    "fsmt": "fsmt.configuration.FSMTConfig",
     "m2m_100": "m2m100.configuration.M2M100Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "video_llama_3": "video_llama_3.configuration.VideoLlama3Config",
@@ -414,8 +418,10 @@ _CONDITIONAL = _entries({
 })
 IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({
+    "kyutai_speech_to_text": "kyutai_speech_to_text.modeling.KyutaiSpeechToTextForConditionalGeneration",
     "canary": "canary.modeling.CanaryForConditionalGeneration",
     "omniasr": "omniasr.OmniASRForConditionalGeneration",
+    "vibevoice_asr": "vibevoice_asr.modeling.VibeVoiceAsrForConditionalGeneration",
     "voxtral_realtime": "voxtral_realtime.modeling.VoxtralRealtimeForConditionalGeneration",
     "fun_asr_nano": "fun_asr_nano.modeling.FunAsrNanoForConditionalGeneration",
     "speech_to_text": "speech_to_text.modeling.Speech2TextForConditionalGeneration",
@@ -426,7 +432,9 @@ SPEECH_SEQ2SEQ = _entries({
 MULTIMODAL_LM = vendored.MULTIMODAL_LM | _CONDITIONAL | SPEECH_SEQ2SEQ | {
     "moss_transcribe_diarize": CAUSAL_LM["moss_transcribe_diarize"],
 }
-PRETRAINING = vendored.PRETRAINING | {k: _CONDITIONAL[k] for k in ("inkling2", "inkling2_loop")} | SPEECH_SEQ2SEQ
+PRETRAINING = vendored.PRETRAINING | {k: _CONDITIONAL[k] for k in ("inkling2", "inkling2_loop")} | SPEECH_SEQ2SEQ | _entries({
+    "fsmt": "fsmt.modeling.FSMTForConditionalGeneration",
+})
 AUDIO_TOKENIZATION = {"wavtokenizer": MODEL["wavtokenizer"]}
 CTC = _entries({
     "omniasr_ctc": "omniasr.OmniASRForCTC",
@@ -453,9 +461,11 @@ TEXT_RECOGNITION = _entries({
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "kyutai_speech_to_text": "kyutai_speech_to_text.processing.KyutaiSpeechToTextProcessor",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
     "minicpmv4_7": "minicpmv4_7.processing.MiniCPMV4_7Processor",
+    "vibevoice_asr": "vibevoice_asr.processing.VibeVoiceAsrProcessor",
     "voxtral_realtime": "voxtral_realtime.processing.VoxtralRealtimeProcessor",
     "granite4_vision": "granite4_vision.processing.Granite4VisionProcessor",
     "canary": "canary.processing.CanaryProcessor",
@@ -529,12 +539,13 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "canary", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
-    "granite4_vision",
+    "granite4_vision", "kyutai_speech_to_text",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "pp_ocrv5_server_rec",
     "pp_ocrv6_small_rec", "pp_ocrv6_tiny_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "speecht5",
     "qianfan_ocr", "trocr_vision", "udop", "video_llava", "video_llama_3",
+    "vibevoice_asr",
     "voxtral_realtime",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
@@ -556,7 +567,10 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
     "phi3small": "phi3small.Phi3SmallTokenizer",
     "plamo3": "plamo3.Plamo3Tokenizer",
     "sdar": "qwen.tokenization_qwen2.Qwen2Tokenizer",
-}) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
+}) | {
+    "Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer"),
+    "fsmt": ("gptqmodel_torch.tokenization.legacy_fsmt", "FSMTTokenizer"),
+}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "janus": "janus.processing.JanusImageProcessor",

@@ -8,7 +8,7 @@ and run the native parity, auto-registry and definition-loading tests.
 ## Runtime Transformers dependency
 
 Transformers is not a runtime dependency. `requirements.txt` does not list it;
-`requirements/test.txt` installs `transformers[chat-template]>=5.26.0` for tests
+`requirements/test.txt` installs `transformers[chat-template]>=5.26.0,<5.27` for tests
 and parity checks, and `requirements/tenstorrent-py312.txt` pins
 `transformers==5.26.0` as the Tenstorrent validation-suite parity oracle.
 

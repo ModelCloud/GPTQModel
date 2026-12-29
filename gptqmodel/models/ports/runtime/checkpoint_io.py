@@ -17,7 +17,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 import pcre
 import torch
@@ -86,6 +86,15 @@ class LoadStateDictConfig:
     weight_mapping: list | None = None
     disable_mmap: bool | None = None
     checkpoint_sidecar: CheckpointSidecar | None = None
+    dense_dtypes: DtypeConfig | None = None
+    storage_dtypes: Mapping[str, torch.dtype] = field(default_factory=dict)
+
+    def resolve_storage_dtypes(self, model, tensors):
+        """Plan dense storage using the loader's canonical tensor names."""
+        from ....dtypes import DtypePlan
+
+        model.dtypes = DtypePlan.resolve(model, self.dense_dtypes, self.dtype, tensors)
+        return model.dtypes.parameters
 
     @property
     def is_quantized(self) -> bool:
@@ -997,6 +1006,7 @@ def load(
     fusion_config=None,
     disable_mmap=None,
     _checkpoint_sidecar: CheckpointSidecar | None = None,
+    _dense_dtypes: DtypeConfig | None = None,
     **kwargs,
 ):
     """Instantiate ``cls`` and load a local or hub checkpoint into it."""
@@ -1151,9 +1161,14 @@ def load(
         use_safetensors=use_safetensors,
         disable_mmap=disable_mmap,
         checkpoint_sidecar=_checkpoint_sidecar,
+        dense_dtypes=_dense_dtypes,
     )
     loading_info = model._load_checkpoint_weights(state_dict, checkpoint_files, load_config)
     loading_info = _finalize_model_loading(model, load_config, loading_info)
+    if _dense_dtypes is not None:
+        if not hasattr(model, "dtypes"):
+            raise ValueError(f"{cls.__name__} uses a custom checkpoint reader without dense dtype support")
+        model.dtypes.install(model)
     model.eval()
     model.use_kernels = False
 
@@ -1377,6 +1392,7 @@ def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None,
 
 
 if TYPE_CHECKING:
+    from ....dtypes import DtypeConfig
     from ....reshard import ShardConfig
 
 

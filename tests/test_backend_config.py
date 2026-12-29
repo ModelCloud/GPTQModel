@@ -12,7 +12,7 @@ import torch
 import gptqmodel.backend as configs
 from gptqmodel import GPTQModel, MarlinConfig
 from gptqmodel.backend import BACKEND, BackendConfig, RuntimeConfig, TorchConfig
-from gptqmodel.models._const import DEVICE
+from gptqmodel.models._const import DEVICE, PLATFORM
 from gptqmodel.models.base import resolve_pack_backend
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
@@ -29,7 +29,7 @@ from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_co
 
 CONFIG_CLASSES = [
     getattr(configs, name) for name in configs.__all__
-    if name not in {"BACKEND", "BackendConfig", "RuntimeConfig"}
+    if name != "BackendConfig" and issubclass(getattr(configs, name), BackendConfig)
 ]
 
 
@@ -104,15 +104,17 @@ def test_shared_runtime_and_backend_options_are_composed_without_global_mutation
 
 
 def test_conflicting_policies_fail_before_checkpoint_access():
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        GPTQModel.load("does-not-exist", backend=MarlinConfig(), kernel=KernelConfig())
+    with pytest.raises(ValueError, match="cpu_workers"):
+        GPTQModel.load("does-not-exist", runtime=RuntimeConfig(cpu_workers=2), kernel=KernelConfig(cpu_workers=3))
 
 
-def test_legacy_policy_and_shared_runtime_reject_ambiguity():
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        resolve_backend_config(BACKEND.AUTO, KernelConfig(), RuntimeConfig())
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        QuantizeConfig(runtime=RuntimeConfig(), kernel=KernelConfig())
+def test_legacy_policy_and_shared_runtime_compose():
+    runtime = RuntimeConfig(cpu_workers=2)
+    kernel = KernelConfig(cpu_bf16x3_matmul=False)
+    qcfg = QuantizeConfig(runtime=runtime, kernel=kernel)
+    policy = resolve_kernel_config(qcfg)
+    assert policy.cpu_workers == 2 and policy.cpu_bf16x3_matmul is False
+    assert kernel.cpu_workers is None
 
 
 def test_shared_runtime_is_not_checkpoint_metadata():
@@ -153,6 +155,7 @@ def test_an_inherited_inference_only_backend_is_not_the_pack_backend(monkeypatch
     # The assertion is about the backend-config decision (Marlin is a load
     # target that cannot pack), not about the CUDA runtime. Let validation
     # succeed so selection reaches the pack check on a CPU host too.
+    monkeypatch.setattr(MarlinLinear, "SUPPORTS_PLATFORM", [PLATFORM.ALL])
     monkeypatch.setattr(
         MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
     )
@@ -391,15 +394,11 @@ def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, devic
     assert seen["pack"] is True
 
 
-def test_quantization_rejects_a_caller_legacy_policy_even_after_a_typed_load():
-    qcfg = QuantizeConfig(kernel=KernelConfig())
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        resolve_quantize_backend(MarlinConfig(), qcfg, inherit=True)
-    qcfg.kernel = None
-    resolve_quantize_backend(MarlinConfig(), qcfg)
-    qcfg.kernel = KernelConfig()
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
+def test_quantization_retains_independent_kernel_options_after_a_typed_load():
+    qcfg = QuantizeConfig(kernel=KernelConfig(cpu_bf16x3_matmul=False))
+    resolve_quantize_backend(MarlinConfig(fp32=False), qcfg)
+    _, policy = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
+    assert policy.marlin_fp32 is False and policy.cpu_bf16x3_matmul is False
 
 
 @pytest.mark.parametrize("source", [False, True])

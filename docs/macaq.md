@@ -613,24 +613,21 @@ python scripts/benchmark_macaq_quantization.py \
 
 ```python
 import torch
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import MacaqConfig
+from gptqmodel import BACKEND, DtypeConfig, MacaqConfig, Quantize
 
-model = GPTQModel.load(
-    src="meta-llama/Llama-3.2-1B-Instruct",
-    quant=MacaqConfig(
+job = Quantize(
+    MacaqConfig(
         n_flip_iters=256,
         had_block=32,
         pre_alpha=0.75,
         activation_precision="w4a4",
     ),
+    model="meta-llama/Llama-3.2-1B-Instruct",
+    data=calibration_texts,
     device="cuda:0",
-    dtype=torch.bfloat16,
+    dtypes=DtypeConfig(compute=torch.bfloat16),
 )
-model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1), backend=BACKEND.AUTO)
-model.save(dst="./llama-3.2-1b-macaq")
-
-quantized = GPTQModel.load(src="./llama-3.2-1b-macaq", backend=BACKEND.MACAQ_TRITON)
+quantized = job.Run().save("./llama-3.2-1b-macaq").load(backend=BACKEND.MACAQ_TRITON)
 ```
 
 `activation_precision="w4a16"` keeps full-precision activations and stores only the

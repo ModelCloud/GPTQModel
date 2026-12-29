@@ -2364,6 +2364,10 @@
       "definition": "KlearQModel",
       "reason": "Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified."
     },
+    "kyutai_speech_to_text": {
+      "definition": "KyutaiSpeechToTextQModel",
+      "reason": "The audio-conditioned decoder uses split attention projections and a fused gate/up matrix. Whole-model fusion remains unqualified."
+    },
     "laguna": {
       "definition": "LagunaQModel",
       "loader": "AutoModelForCausalLM",
@@ -5522,6 +5526,10 @@
       "definition": "VoxtralGPTQ",
       "reason": "Installed native layout does not resolve the definition decoder prefix; needs separate layout validation."
     },
+    "vibevoice_asr": {
+      "definition": "VibeVoiceAsrQModel",
+      "reason": "Audio-conditioned decoder with two dense speech encoders. Fused projections have not been qualified."
+    },
     "voxtral_realtime": {
       "definition": "VoxtralRealtimeQModel",
       "reason": "Audio-conditioned language decoder with delay-gated normalization. Fused projections have not been qualified."
@@ -5958,6 +5966,10 @@
       "definition": "UdopQModel",
       "reason": "UDOP uses split T5 decoder attention projections with learned relative bias and document encoder memory."
     },
+    "switch_transformers": {
+      "definition": "SwitchTransformersQModel",
+      "reason": "Switch Transformers uses T5 relative-bias cross-attention and capacity-limited expert routing without a qualified fusion profile."
+    },
     "t5": {
       "definition": "T5QModel",
       "reason": "T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory."
@@ -5981,6 +5993,10 @@
     "longt5": {
       "definition": "LongT5QModel",
       "reason": "LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory."
+    },
+    "fsmt": {
+      "definition": "FSMTQModel",
+      "reason": "FSMT uses split post-norm decoder projections and has no fusion qualification."
     },
     "m2m_100": {
       "definition": "M2M100QModel",

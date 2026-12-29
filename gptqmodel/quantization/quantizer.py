@@ -17,7 +17,14 @@ import torch.nn as nn
 from gptqmodel_torch.scale_storage import scale_storage_floor
 
 from ..utils.logger import setup_logger
-from .config import BaseQuantizeConfig, MSEConfig, _normalize_quant_bits, resolve_quant_format
+from .config import (
+    BaseQuantizeConfig,
+    MSEConfig,
+    _normalize_quant_bits,
+    mse_search_exponent,
+    mse_uses_input_energy,
+    resolve_quant_format,
+)
 
 
 log = setup_logger()
@@ -238,6 +245,20 @@ def _replace_zero_scale(
     return safe_scale, safe_zero
 
 
+def _tensor_version(tensor: torch.Tensor) -> int | None:
+    """Return ``tensor``'s mutation counter, or ``None`` when it has none.
+
+    Tensors created under ``torch.inference_mode()`` do not track a version
+    counter and raise when it is read. Their mutations cannot be detected, so
+    callers must not cache state derived from them.
+    """
+
+    try:
+        return int(tensor._version)
+    except RuntimeError:
+        return None
+
+
 def _mse_normalizer(scales: torch.Tensor) -> torch.Tensor:
     """Return one power-of-two residual normalizer per row for the shrink grid.
 
@@ -319,15 +340,17 @@ def _value_limit_like(
         raise ValueError(
             f"value_limit with {lanes.numel()} entries cannot bound a scalar grid"
         )
-    # The lane axis is the one whose length matches the bound: trailing for the
-    # fitted grid and the candidate axis, leading for the ``[rows, n, 1]``
-    # shrink workspace. Ambiguity is impossible there because the trailing
-    # length of the workspace is one.
+    # Candidate grids carry lanes on the trailing axis or the leading axis
+    # of the ``[rows, n, 1]`` shrink workspace.
     for axis in (scale.dim() - 1, 0):
         if scale.shape[axis] == lanes.numel():
             shape = [1] * scale.dim()
             shape[axis] = lanes.numel()
             return lanes.reshape(shape)
+    # A reshaped fitted grid may carry its only lane axis in the middle,
+    # as in the ``[1, channels, 1, 1]`` layout used for 4-D activations.
+    if scale.numel() == lanes.numel() and lanes.numel() in scale.shape:
+        return lanes.reshape(scale.shape)
     raise ValueError(
         f"value_limit with {lanes.numel()} entries cannot bound a grid of "
         f"shape {tuple(scale.shape)}"
@@ -558,6 +581,7 @@ def _mse_shrink_grid(
     zero: torch.Tensor,
     value_limit: float | torch.Tensor | None = None,
     grid_budget: int | None = None,
+    column_weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Pick each channel's best ``(scale, zero)`` candidate by ``|deq(x)-x|^mse``.
 
@@ -581,6 +605,10 @@ def _mse_shrink_grid(
     reconstruction magnitudes the source dtype can hold, so a candidate grid
     is scored on the codes that will actually be narrowed and packed rather
     than on an endpoint that overflows on the way out.
+
+    ``column_weights`` (when given) holds one non-negative factor per column of
+    ``x`` and multiplies that column's term in the sum. It is shared by every
+    candidate, so ``None`` and an all-ones vector select the same grid.
     """
     dev = x.device
     rows, cols = x.shape
@@ -670,6 +698,8 @@ def _mse_shrink_grid(
         q.abs_()
         q.div_(normalizer)
         q.pow_(mse)
+        if column_weights is not None:
+            q.mul_(column_weights)
         err = (
             q_phys[:n].sum(dim=1)
             if col_major
@@ -823,6 +853,15 @@ class WeightGrid:
         return self.code_lo is not None and self.code_hi is not None
 
 
+@dataclass(slots=True)
+class _PreparedGrid:
+    scale: torch.Tensor
+    zero: torch.Tensor
+    scale_version: int
+    zero_version: int
+    sanitized: tuple[torch.Tensor, torch.Tensor] | None = None
+
+
 class Quantizer(nn.Module):
     def __init__(self, qcfg: BaseQuantizeConfig, shape=1, name: str=None):
         super(Quantizer, self).__init__()
@@ -842,11 +881,9 @@ class Quantizer(nn.Module):
         # the checkpoint: they mirror the fitted grid, they are not new state.
         self.register_buffer("code_lo", None, persistent=False)
         self.register_buffer("code_hi", None, persistent=False)
-        # Last ``value_limit`` passed to ``find_params``. A state-dict load
-        # re-derives ``code_lo``/``code_hi`` from the loaded grid with it.
+        # Bound from the most recent fit, used to refresh the grid's code range.
         self._value_limit = None
-        # ``(key, safe_scale, safe_zero)`` for :meth:`_prepared_grid`.
-        self._prepared_grid_cache = None
+        self._prepared_grid_cache: _PreparedGrid | None = None
 
         self.name=name
 
@@ -890,7 +927,12 @@ class Quantizer(nn.Module):
             self.maxq = torch.tensor(-1)
         self._maxq_value = int(self.maxq)
 
-    def fit_weight(self, x: torch.Tensor, limits: "FitLimits") -> "WeightGrid":
+    def fit_weight(
+        self,
+        x: torch.Tensor,
+        limits: "FitLimits",
+        energy: Optional[torch.Tensor] = None,
+    ) -> "WeightGrid":
         """Fit a weight grid inside ``limits``; the only weight-fit entry.
 
         A caller that cannot name the dtype its reconstruction narrows to
@@ -901,6 +943,12 @@ class Quantizer(nn.Module):
         ``scale_floor`` and ``max_abs_value`` are normalized to the fitted lane
         axis here, so a per-row smoothing factor cannot broadcast the floor
         against every row.
+
+        ``energy`` is the calibration input energy (the Hessian diagonal) of
+        each column of ``x``, in the same column order. A solver that has it
+        passes it so the scale search minimizes the error of the layer's
+        output instead of the error of the weight; see
+        ``MSEConfig.search_exponent``.
         """
 
         if not isinstance(limits, FitLimits):
@@ -914,6 +962,7 @@ class Quantizer(nn.Module):
             weight=True,
             scale_min=_lane_aligned(limits.scale_floor),
             value_limit=_lane_aligned(limits.max_abs_value),
+            energy=energy,
         )
         grid = WeightGrid(
             scale=self.scale,
@@ -926,13 +975,31 @@ class Quantizer(nn.Module):
         self._last_grid = grid
         return grid
 
-    def _mse_strength(self) -> float:
-        """The configured MSE shrink exponent, or ``0.0`` when it is off."""
+    def _mse_strength(self, has_energy: bool = False) -> float:
+        """The shrink-search exponent for this fit, or ``0.0`` when it is off."""
 
-        mse_cfg = getattr(self.qcfg, "mse", None)
-        return mse_cfg.norm if isinstance(mse_cfg, MSEConfig) else float(mse_cfg or 0.0)
+        return mse_search_exponent(self.qcfg, has_energy)
 
-    def _mlx_grid_fit_supported(self, x: torch.Tensor, weight: bool) -> bool:
+    def _search_column_weights(
+        self, energy: Optional[torch.Tensor], x: torch.Tensor
+    ) -> Optional[torch.Tensor]:
+        """Return ``energy`` as search weights, or ``None`` for a plain search.
+
+        Dividing by the group's largest value keeps the products inside the
+        range the objective was normalized to, whatever the calibration scale.
+        It is one constant for every candidate, so it cannot change the winner.
+        A group with no energy at all scores every candidate as zero and keeps
+        the first one, which is the full range.
+        """
+
+        if energy is None:
+            return None
+        energy = energy.to(device=x.device, dtype=torch.float32)
+        return energy / energy.amax().clamp_min(torch.finfo(torch.float32).tiny)
+
+    def _mlx_grid_fit_supported(
+        self, x: torch.Tensor, weight: bool, has_energy: bool = False
+    ) -> bool:
         """Whether the fused Metal grid fit reproduces the torch sequence.
 
         Only the weight path is fused: activation fits transpose the input and
@@ -945,7 +1012,7 @@ class Quantizer(nn.Module):
         # The kernel reproduces the plain grid; the MSE shrink is a separate
         # search over candidate scales that ``find_params`` would skip on the
         # early return below, silently ignoring an ``mse`` config.
-        if self._mse_strength() > 0.0:
+        if self._mse_strength(has_energy) > 0.0:
             return False
         if x.dim() != 2 or x.dtype is not torch.float32 or x.device.type != "mps":
             return False
@@ -980,6 +1047,7 @@ class Quantizer(nn.Module):
         *,
         scale_min: float | torch.Tensor = SCALE_STORAGE_FLOOR,
         value_limit: float | torch.Tensor | None = None,
+        energy: Optional[torch.Tensor] = None,
     ):
         """Fit ranges; ``scale_min`` is a weight bound in the input's domain.
 
@@ -992,11 +1060,19 @@ class Quantizer(nn.Module):
         fitted grid's codes so no reconstruction leaves the source dtype's
         finite range; leave it ``None`` for callers that keep the FP32
         reconstruction.
+
+        ``energy`` weights the shrink search by input column; see
+        :meth:`fit_weight`. A per-tensor grid flattens its columns away and an
+        activation has none, so only per-channel weight fits accept it.
         """
+        if energy is not None and not (weight and self.perchannel):
+            raise ValueError(
+                "Quantizer.find_params(): `energy` needs a per-channel weight fit."
+            )
         self._value_limit = value_limit
         # A refit rewrites ``scale``/``zero``, and the shrink paths do it in
-        # place, so drop the identity-keyed prepared grid here instead of
-        # relying on the buffer ids changing.
+        # place, so drop the prepared grid here instead of relying on the
+        # buffer ids or version counters changing.
         self._prepared_grid_cache = None
 
         dev = x.device
@@ -1018,7 +1094,15 @@ class Quantizer(nn.Module):
         else:
             x = x.flatten().unsqueeze(0)
 
-        if self._mlx_grid_fit_supported(x, weight):
+        if not mse_uses_input_energy(self.qcfg):
+            energy = None
+        if energy is not None and energy.shape != (x.shape[1],):
+            raise ValueError(
+                "Quantizer.find_params(): `energy` must hold one value per fitted "
+                f"column, got {tuple(energy.shape)} for {x.shape[1]} columns."
+            )
+
+        if self._mlx_grid_fit_supported(x, weight, energy is not None):
             self._fit_grid_mlx(x, scale_min, value_limit)
             shape = [-1] + [1] * (len(shape) - 1)
             self.scale = self.scale.reshape(shape)
@@ -1026,6 +1110,7 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.reshape(shape)
                 self.code_hi = self.code_hi.reshape(shape)
+            self._finish_grid_fit()
             return
 
         # ``aminmax`` returns both extremes from a single reduction pass; the
@@ -1083,10 +1168,11 @@ class Quantizer(nn.Module):
                 else:
                     self.zero = torch.round(-xmin / self.scale)
 
-        mse = self._mse_strength()
+        mse = self._mse_strength(energy is not None)
         if mse > 0.0:
             self._mse_shrink_grid(
                 x, xmin, xmax, mse,
+                column_weights=self._search_column_weights(energy, x),
                 scale_min=scale_min if weight and self._maxq_value >= 0 else None,
                 value_limit=value_limit,
             )
@@ -1115,6 +1201,7 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.reshape(shape)
                 self.code_hi = self.code_hi.reshape(shape)
+            self._finish_grid_fit()
             return
         if len(shape) == 4:
             self.scale = self.scale.reshape((1, -1, 1, 1))
@@ -1134,6 +1221,7 @@ class Quantizer(nn.Module):
             if self.code_lo is not None:
                 self.code_lo = self.code_lo.unsqueeze(0)
                 self.code_hi = self.code_hi.unsqueeze(0)
+        self._finish_grid_fit()
 
     def _mse_shrink_grid(
         self,
@@ -1144,6 +1232,7 @@ class Quantizer(nn.Module):
         *,
         scale_min: float | torch.Tensor | None,
         value_limit: float | torch.Tensor | None = None,
+        column_weights: torch.Tensor | None = None,
     ) -> None:
         """Evaluate every shrink-grid candidate's scale/zero and keep the winners.
 
@@ -1187,6 +1276,7 @@ class Quantizer(nn.Module):
             zero=self.zero,
             value_limit=value_limit,
             grid_budget=mse_cfg.grid_budget if isinstance(mse_cfg, MSEConfig) else None,
+            column_weights=column_weights,
         )
 
     def quantize(self, x):
@@ -1215,25 +1305,78 @@ class Quantizer(nn.Module):
         )
 
     def _prepared_grid(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the fitted ``(scale, zero)`` with zero scales replaced.
-
-        ``_replace_zero_scale`` is seven tiny ops.  The block loop quantizes one
-        column at a time and refits the grid once per group, so a
-        dispatch-bound device paid those ops once per column for the same two
-        tensors.  :meth:`find_params` clears the cache on entry -- including the
-        paths that shrink the grid in place -- and a device move replaces the
-        buffers; :meth:`_load_from_state_dict` clears it too, since a checkpoint
-        copy writes into the existing buffers.  A stale grid cannot be reused.
-        """
+        """Reuse the sanitized grid while both fitted buffers are current."""
 
         scale, zero = self.scale, self.zero
-        key = (id(scale), id(zero))
-        cached = getattr(self, "_prepared_grid_cache", None)
-        if cached is not None and cached[0] == key:
-            return cached[1], cached[2]
-        safe_scale, safe_zero = _replace_zero_scale(scale, zero)
-        self._prepared_grid_cache = (key, safe_scale, safe_zero)
-        return safe_scale, safe_zero
+        scale_version = _tensor_version(scale)
+        zero_version = _tensor_version(zero)
+        cached = self._prepared_grid_cache
+        if (
+            cached is not None
+            and cached.scale is scale
+            and cached.zero is zero
+            and cached.scale_version == scale_version
+            and cached.zero_version == zero_version
+        ):
+            if cached.sanitized is None:
+                cached.sanitized = _replace_zero_scale(scale, zero)
+            return cached.sanitized
+
+        sanitized = _replace_zero_scale(scale, zero)
+        # Finite code bounds are derived from the same grid. Keeping the old
+        # bounds after an edit can admit values that overflow the replay dtype.
+        if self._value_limit is not None:
+            self._refresh_code_bounds(*sanitized)
+        self._prepared_grid_cache = (
+            _PreparedGrid(scale, zero, scale_version, zero_version, sanitized)
+            if scale_version is not None and zero_version is not None
+            else None
+        )
+        return sanitized
+
+    def _finish_grid_fit(self) -> None:
+        """Keep the per-column cache usable for grids fitted in inference mode."""
+
+        if self._maxq_value < 0:
+            return
+        inference_scale = self.scale.is_inference()
+        inference_zero = self.zero.is_inference()
+        if inference_scale or inference_zero:
+            with torch.inference_mode(False):
+                if inference_scale:
+                    self.scale = self.scale.clone()
+                if inference_zero:
+                    self.zero = self.zero.clone()
+        self._remember_fitted_grid()
+
+    def _remember_fitted_grid(self) -> None:
+        # The fitted bounds already match these buffers. Delay sanitization
+        # until the eager path actually needs it.
+        if self._value_limit is not None:
+            scale_version = _tensor_version(self.scale)
+            zero_version = _tensor_version(self.zero)
+            if scale_version is not None and zero_version is not None:
+                self._prepared_grid_cache = _PreparedGrid(
+                    self.scale, self.zero, scale_version, zero_version
+                )
+
+    def _refresh_code_bounds(self, scale: torch.Tensor, zero: torch.Tensor) -> None:
+        self.code_lo, self.code_hi = _finite_code_bounds(
+            scale,
+            zero,
+            self._maxq_value,
+            self.requires_groupwise_processing(),
+            self._value_limit,
+        )
+        if getattr(self, "_last_grid", None) is not None:
+            self._last_grid = WeightGrid(self.scale, self.zero, self.code_lo, self.code_hi)
+
+    def __getstate__(self):
+        # A deep copy can reset the copied tensors' versions to those of a
+        # stale cache entry. Prepared grids are transient, including on copy.
+        state = super().__getstate__()
+        state["_prepared_grid_cache"] = None
+        return state
 
     def _load_from_state_dict(
         self,
@@ -1245,10 +1388,7 @@ class Quantizer(nn.Module):
         unexpected_keys,
         error_msgs,
     ):
-        # A checkpoint copy writes into the existing ``scale``/``zero`` buffers,
-        # so their ids do not change and the identity key would keep a stale
-        # grid. ``find_params`` also clears the cache, but a load need not be
-        # followed by a refit.
+        # Loading publishes a new grid, including its derived code range.
         self._prepared_grid_cache = None
         super()._load_from_state_dict(
             state_dict,
@@ -1262,13 +1402,12 @@ class Quantizer(nn.Module):
         # The bounds mirror the loaded grid; re-derive them instead of keeping
         # the destination's bounds from its previous weights.
         self._maxq_value = int(self.maxq)
-        self.code_lo, self.code_hi = _finite_code_bounds(
-            self.scale,
-            self.zero,
-            self._maxq_value,
-            self.requires_groupwise_processing(),
-            self._value_limit,
-        )
+        if self._value_limit is not None and self._maxq_value >= 0:
+            # Derive bounds from the same repaired lanes used for rounding.
+            # Keep assigned buffers intact, including versionless tensors.
+            self._prepared_grid()
+        else:
+            self._refresh_code_bounds(self.scale, self.zero)
 
     # def enabled(self):
     #     return self.maxq > 0

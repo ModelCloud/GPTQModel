@@ -471,6 +471,7 @@ _FACTORY_CONTRACT = {
     "QuantEaseConfig": (METHOD.QUANTEASE, None, (), None),
     "SignRoundConfig": (METHOD.SIGNROUND, None, (), None),
     "TSGOConfig": (METHOD.TSGO, None, (), None),
+    "TesseraQConfig": (METHOD.TESSERAQ, None, (), None),
     "VQRoundConfig": (METHOD.VQROUND, None, (), None),
     "QescConfig": (METHOD.QESC, None, (), None),
     "AWQConfig": (METHOD.AWQ, None, (), None),
@@ -545,6 +546,9 @@ _DECLARED_CONTRACT = {
     "QuantEaseConfig": (METHOD.QUANTEASE, _GPTQ_FORMATS, False, False, False),
     "SignRoundConfig": (METHOD.SIGNROUND, _GPTQ_FORMATS, False, False, False),
     "TSGOConfig": (METHOD.TSGO, _GPTQ_FORMATS, False, False, False),
+    "TesseraQConfig": (
+        METHOD.TESSERAQ, (FORMAT.GPTQ, FORMAT.GPTQ_V2), False, False, False,
+    ),
     "VQRoundConfig": (METHOD.VQROUND, _GPTQ_FORMATS, False, False, False),
     "OstQuantConfig": (METHOD.OSTQUANT, _GPTQ_FORMATS, False, False, False),
     "QescConfig": (METHOD.QESC, _GPTQ_FORMATS, False, False, False),
@@ -658,6 +662,7 @@ _RESOLUTION_ORDER = (
     ("signround", None, "SignRoundConfig"),
     ("tsgo", None, "TSGOConfig"),
     ("qesc", None, "QescConfig"),
+    ("tesseraq", None, "TesseraQConfig"),
     ("vqround", None, "VQRoundConfig"),
     ("awq", None, "AWQConfig"),
 )
@@ -680,6 +685,7 @@ _RESOLUTION_CASES = [
         ({"method": "signround", "format": "gptq"}, "SignRoundConfig"),
         ({"method": "tsgo", "format": "gemm"}, "TSGOConfig"),
         ({"method": "qesc", "format": "gptq"}, "QescConfig"),
+        ({"method": "tesseraq", "format": "gemm"}, "TesseraQConfig"),
         ({"method": "vqround", "format": "gemm"}, "VQRoundConfig"),
         ({"method": "awq", "format": "gptq"}, "AWQConfig"),
         ({"method": "gptq", "format": "gemv"}, "AWQConfig"),

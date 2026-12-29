@@ -30,7 +30,7 @@ plan = model.fuse(overrides={"model.layers.0.mlp": False})
 
 # Optional opt-in at loading or quantization finalization.
 model = GPTQModel.load(src="/path/to/quantized-llama", fuse=True)
-# source_model.quantize(CalibrationConfig(dataset=calibration), fuse=True)
+# model = Quantize("gptq:int4", model=source, data=calibration).Run(fuse=True).model
 # plan = model.fuse()                      # Reapply and receive the current plan
 ```
 
@@ -762,17 +762,14 @@ calibration fixture for comparing execution, not a model-quality claim:
 
 ```python
 import torch
-from gptqmodel import EagerAttn, CalibrationConfig, GPTQModel
-from gptqmodel.quantization import AWQConfig
-from gptqmodel.utils.backend import BACKEND
+from gptqmodel import AWQConfig, BACKEND, DtypeConfig, EagerAttn, Quantize
 
 qcfg = AWQConfig(bits=4, group_size=128, sym=True, desc_act=False,
                  offload_to_disk=False)
-model = GPTQModel.load(src="/path/to/Llama-3.2-1B-Instruct", quant=qcfg, device="cuda:0",
-                       dtype=torch.float16, fuse=False, attn=EagerAttn())
 text = ("The capital of France is Paris. Science and mathematics explain the "
         "natural world. Good software tests verify every important result. ")
-model.quantize(CalibrationConfig(dataset=[text * 12 for _ in range(16)], batch_size=1),
-               backend=BACKEND.AWQ_TORCH)
-model.save(dst="/path/to/symmetric-llama32-awq")
+job = Quantize(qcfg, model="/path/to/Llama-3.2-1B-Instruct", data=[text * 12 for _ in range(16)],
+               device="cuda:0", dtypes=DtypeConfig(compute=torch.float16),
+               fuse=False, attn=EagerAttn())
+job.Run(backend=BACKEND.AWQ_TORCH).save("/path/to/symmetric-llama32-awq")
 ```

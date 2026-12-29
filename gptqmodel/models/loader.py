@@ -754,6 +754,7 @@ def configure_native_floatx_source_quantization(
         METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.TSGO,
+        METHOD.TESSERAQ,
         METHOD.AWQ,
     ):
         return None
@@ -3348,6 +3349,7 @@ def ModelLoader(cls):
             runtime: Optional[RuntimeConfig] = None,
             *,
             convert_bin: bool = False,
+            _dense_dtypes=None,
             **model_init_kwargs,
     ):
         checkpoint_selection = model_init_kwargs.pop(
@@ -3561,6 +3563,8 @@ def ModelLoader(cls):
             # transformers' ``_load_source`` wraps model construction in
             # ``local_torch_dtype`` (a process-global default-dtype window).
             # The helper takes the global-state writer for that call.
+            if _dense_dtypes is not None:
+                hf_model_init_kwargs["_dense_dtypes"] = _dense_dtypes
             model = _load_dense_model(
                 cls.loader,
                 model_local_path,
@@ -3569,6 +3573,8 @@ def ModelLoader(cls):
                 config=config,
                 **hf_model_init_kwargs,
             )
+            if _dense_dtypes is not None and not hasattr(model, "dtypes"):
+                raise ValueError("This model loader cannot apply a dense dtype plan")
             model._model_init_kwargs = hf_model_init_kwargs
             _maybe_print_module_tree(model=model)
             _apply_requested_module_tree(

@@ -446,6 +446,7 @@ from .backend import (  # noqa: F401
     TorchConfig,
     TTBlockFloatConfig,
 )
+from .dtypes import DtypeConfig, DtypePlan  # noqa: F401
 from .load_config import HubConfig, RemoteCodeConfig  # noqa: F401
 from .looper.checkpoint import CheckpointStopped
 from .looper.checkpoint_store import CheckpointConfig
@@ -459,16 +460,19 @@ from .models import (
     get_best_device,
 )
 from .models.auto import ASCII_LOGO
+from .models.composer import ModelArtifact, QuantizationRun, Quantize
 from .models.ports.native.auto import NativeConfig as ModelConfig
 from .models.ports.native.auto import NativeProcessor as Processor
 from .models.ports.native.auto import NativeTokenizer as Tokenizer
 from .models.ports.runtime import ConfigBase, ModelBase, TokenizerBase
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
+    KEEP,
     ADMMQConfig,
     AutoDtypeCast,
     AWQConfig,
     BaseQuantizeConfig,
+    BestOf,
     BitsAndBytesConfig,
     CalibrationConfig,
     CDQuantConfig,
@@ -476,6 +480,7 @@ from .quantization import (
     CodeBookSearchConfig,
     CPTCConfig,
     CPTCodebookConfig,
+    DynamicModuleTargeting,
     EBSSConfig,
     EXL3Config,
     FITQConfig,
@@ -484,10 +489,13 @@ from .quantization import (
     FTQConfig,
     G2PTQConfig,
     GGUFConfig,
+    GoldenSectionScaleSolverConfig,
     GPTAQConfig,
     GPTQConfig,
+    HeldOut,
     JointQConfig,
     KronQConfig,
+    LDLQSolverConfig,
     LLVQConfig,
     LPCDConfig,
     MacaqConfig,
@@ -510,12 +518,15 @@ from .quantization import (
     QuantizeEmbed,
     QuantizeEmbedConfig,
     ReCastConfig,
+    RecipeMix,
     ResCompConfig,
     RTNConfig,
     SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
+    T,
     TelemetryConfig,
+    TesseraQConfig,
     TetraConfig,
     TSGOConfig,
     TTBlockfloatConfig,
@@ -527,6 +538,7 @@ from .quantization import (
 from .reshard import ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig
+from .utils.kernel import KernelConfig  # noqa: F401
 from .utils.leapquant import LeapQuantConfig
 from .utils.p2p import P2PConfig
 from .utils.sealkv import KVBitsConfig, SealKVConfig

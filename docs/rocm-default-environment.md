@@ -267,7 +267,7 @@ pin is skipped — either opt-in, or any opt-out spelling of
 qcfg = GPTQConfig(bits=4)
 
 # Faster, not reproducible across processes: the warning is intentional
-qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(rocm_quant_blas="hipblaslt"))
+qcfg = GPTQConfig(bits=4, kernel=KernelConfig(rocm_quant_blas="hipblaslt"))
 ```
 
 ## Failure and ambiguity paths
