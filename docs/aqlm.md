@@ -7,8 +7,12 @@ AQLM (Additive Quantization of Language Models) is a calibrated weight-only
 quantizer. Each output row is split into input groups; a group of weights is
 the sum of one vector from each shared codebook, multiplied by a per-output-row
 scale. GPT-QModel implements the method clean-room from
-[AQLM: Extreme Compression of Large Language Models via Additive Quantization](https://arxiv.org/abs/2401.06118v4)
-and reads the published Hugging Face AQLM container layout.
+[Extreme Compression of Large Language Models via Additive Quantization](https://arxiv.org/abs/2401.06118v4)
+by Vage Egiazarian, Andrei Panferov, Denis Kuznedelev,
+Elias Frantar, Artem Babenko, and Dan Alistarh. It reads the published
+Hugging Face AQLM container layout.
+
+[Reference implementation](https://github.com/Vahe1994/AQLM) · [Paper and BibTeX](citations.md) · [Credits](../CREDITS.md)
 
 ## Quantize and load
 
@@ -222,4 +226,3 @@ Not included in this version:
 
 - [Quantization guide](quantization-guide.md)
 - [Support matrix](support-matrix.md)
-- [Attributions and citations](citations.md)
