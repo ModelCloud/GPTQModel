@@ -2,11 +2,42 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone GPT-2 inference and Conv1D checkpoint orientation."""
 
+import math
+
+import torch
 from torch import nn
 from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
+
+
+def _backend_name(config):
+    implementation = config.get("_attn_implementation") or config.get("attn_implementation")
+    return "sdpa" if implementation is None else implementation
+
+
+def _eager_attend(q, k, v, mask, scale, dropout, training, upcast, divide_scale=False, is_causal=False):
+    if upcast:
+        scores = q.float() @ k.float().transpose(-1, -2)
+    else:
+        scores = q @ k.transpose(-1, -2)
+    if divide_scale:
+        scores = scores / math.sqrt(q.size(-1))
+    else:
+        scores = scores * scale
+    if mask is not None:
+        if mask.dtype == torch.bool:
+            scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
+        else:
+            scores = scores + mask
+    elif is_causal:
+        positions = torch.arange(k.size(-2), device=q.device)
+        allowed = positions[None, :] <= positions[-q.size(-2):, None]
+        scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
+    weights = scores.softmax(dim=-1).to(v.dtype)
+    weights = F.dropout(weights, p=dropout, training=training)
+    return weights @ v
 
 
 class _Attn(nn.Module):
@@ -19,6 +50,10 @@ class _Attn(nn.Module):
         if config.get("scale_attn_by_inverse_layer_idx", False):
             self.scale /= index + 1
         self.upcast = config.get("reorder_and_upcast_attn", False)
+        self.eager = _backend_name(config) == "eager"
+        self.divide_scale = config.get("_divide_attention_scale", False)
+        self.attn_dropout = config.get("attn_pdrop", 0.0)
+        self.resid_dropout = nn.Dropout(config.get("resid_pdrop", 0.0))
         self.fused_qkv = packed_linear(config, width, 3 * width, group, True)
         self.out = packed_linear(config, width, width, group, True)
 
@@ -27,14 +62,22 @@ class _Attn(nn.Module):
         q, k, v = (part.reshape(shape).transpose(1, 2) for part in self.fused_qkv(x).chunk(3, -1))
         if cache is not None:
             k, v = cache.update(k, v, self.index)
-        if self.upcast:
-            q, k, v = q.float(), k.float(), v.float()
-            if mask is not None and mask.is_floating_point():
-                mask = mask.float()
-        attn = F.scaled_dot_product_attention(
-            q, k, v, attn_mask=mask, is_causal=mask is None and x.shape[1] > 1, scale=self.scale
-        )
-        return self.out(attn.transpose(1, 2).reshape_as(x).to(x.dtype))
+        if self.eager:
+            attn = _eager_attend(
+                q, k, v, mask, self.scale, self.attn_dropout, self.training, self.upcast, self.divide_scale,
+                mask is None and x.shape[1] > 1,
+            )
+        else:
+            attn = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=mask,
+                is_causal=mask is None and x.shape[1] > 1,
+                scale=self.scale,
+                dropout_p=self.attn_dropout if self.training else 0.0,
+            )
+        return self.resid_dropout(self.out(attn.transpose(1, 2).reshape_as(x).to(x.dtype)))
 
 
 class _MLP(nn.Module):

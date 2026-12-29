@@ -95,3 +95,85 @@ def test_conv1d_conversion_transposes_every_packed_projection(monkeypatch, tmp_p
         target_owner = canonicalize_checkpoint_leaf(canonicalize_attn_key(canonicalize_container_key(owner)))
         for suffix, tensor in expected.items():
             torch.testing.assert_close(state[target_owner + "." + suffix], tensor, atol=0, rtol=0)
+
+
+def _gpt2_attention_pair(implementation, dtype, *, reorder=False, attn_pdrop=0.0, resid_pdrop=0.0):
+    from transformers import GPT2Config
+    from transformers.models.gpt2.modeling_gpt2 import GPT2Attention
+
+    from gptqmodel_torch.gpt2 import _Attn
+
+    torch.manual_seed(17)
+    width, heads, batch, length = 32, 4, 2, 7
+    config = GPT2Config(
+        n_embd=width,
+        n_head=heads,
+        n_layer=1,
+        n_positions=32,
+        vocab_size=41,
+        attn_pdrop=attn_pdrop,
+        resid_pdrop=resid_pdrop,
+        embd_pdrop=0.0,
+        reorder_and_upcast_attn=reorder,
+        attn_implementation=implementation,
+    )
+    reference = GPT2Attention(config, is_cross_attention=False, layer_idx=0)
+    local = _Attn(
+        {
+            "hidden_size": width,
+            "attention_heads": heads,
+            "scale_attn_weights": True,
+            "reorder_and_upcast_attn": reorder,
+            "attn_pdrop": attn_pdrop,
+            "resid_pdrop": resid_pdrop,
+            "attn_implementation": implementation,
+        },
+        0,
+        None,
+    )
+    with torch.no_grad():
+        local.fused_qkv.weight.copy_(reference.c_attn.weight.T)
+        local.fused_qkv.bias.copy_(reference.c_attn.bias)
+        local.out.weight.copy_(reference.c_proj.weight.T)
+        local.out.bias.copy_(reference.c_proj.bias)
+    mask = torch.zeros(batch, 1, length, length, dtype=torch.float32)
+    mask = mask.masked_fill(torch.ones(length, length, dtype=torch.bool).triu(1), torch.finfo(torch.float32).min)
+    hidden = torch.randn(batch, length, width)
+    return reference.to(dtype), local.to(dtype), hidden.to(dtype), mask.to(dtype)
+
+
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("reorder", [False, True])
+def test_standalone_gpt2_attention_matches_reference(implementation, dtype, reorder):
+    reference, local, hidden, mask = _gpt2_attention_pair(implementation, dtype, reorder=reorder)
+    reference.eval()
+    local.eval()
+    with torch.inference_mode():
+        expected = reference(hidden, attention_mask=mask, output_attentions=False)[0]
+        actual = local(hidden, mask, None)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+def test_standalone_gpt2_attention_dropout_matches_reference():
+    reference, local, hidden, mask = _gpt2_attention_pair(
+        "eager", torch.float16, attn_pdrop=0.5, resid_pdrop=0.5
+    )
+    reference.train()
+    local.train()
+    torch.manual_seed(99)
+    expected = reference(hidden, attention_mask=mask, output_attentions=False)[0]
+    torch.manual_seed(99)
+    actual = local(hidden, mask, None)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_standalone_gpt2_eager_causal_mask_without_padding_matches_reference(dtype):
+    reference, local, hidden, mask = _gpt2_attention_pair("eager", dtype)
+    reference.eval()
+    local.eval()
+    with torch.inference_mode():
+        expected = reference(hidden, attention_mask=mask, output_attentions=False)[0]
+        actual = local(hidden, None, None)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)

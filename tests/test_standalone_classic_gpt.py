@@ -380,3 +380,100 @@ def test_standalone_classic_attention_dropout_matches_reference(family):
         actual = local(hidden, mask, None)
     assert (weights == 0).sum().item() == 285
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def _openai_gpt_attention_pair(dtype, *, attn_pdrop=0.0, resid_pdrop=0.0):
+    from transformers import OpenAIGPTConfig
+    from transformers.models.openai.modeling_openai import Attention
+
+    from gptqmodel_torch.gpt2 import _Attn
+
+    torch.manual_seed(17)
+    width, heads, batch, length = 32, 4, 2, 7
+    config = OpenAIGPTConfig(
+        n_embd=width,
+        n_head=heads,
+        n_layer=1,
+        n_positions=32,
+        vocab_size=41,
+        attn_pdrop=attn_pdrop,
+        resid_pdrop=resid_pdrop,
+        embd_pdrop=0.0,
+    )
+    reference = Attention(width, 32, config, scale=True)
+    local = _Attn(
+        {
+            "hidden_size": width,
+            "attention_heads": heads,
+            "scale_attn_weights": True,
+            "attn_pdrop": attn_pdrop,
+            "resid_pdrop": resid_pdrop,
+            "attn_implementation": "eager",
+            "_divide_attention_scale": True,
+        },
+        0,
+        None,
+    )
+    with torch.no_grad():
+        local.fused_qkv.weight.copy_(reference.c_attn.weight.T)
+        local.fused_qkv.bias.copy_(reference.c_attn.bias)
+        local.out.weight.copy_(reference.c_proj.weight.T)
+        local.out.bias.copy_(reference.c_proj.bias)
+    mask = torch.zeros(batch, 1, length, length, dtype=torch.float32)
+    mask = mask.masked_fill(torch.ones(length, length, dtype=torch.bool).triu(1), torch.finfo(torch.float32).min)
+    hidden = torch.randn(batch, length, width)
+    return reference.to(dtype), local.to(dtype), hidden.to(dtype), mask.to(dtype)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_standalone_openai_gpt_attention_matches_reference(dtype):
+    reference, local, hidden, mask = _openai_gpt_attention_pair(dtype)
+    reference.eval()
+    local.eval()
+    with torch.inference_mode():
+        expected = reference(hidden, attention_mask=mask)[0]
+        actual = local(hidden, mask, None)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_standalone_openai_gpt_causal_attention_without_mask_matches_reference(dtype):
+    reference, local, hidden, _ = _openai_gpt_attention_pair(dtype)
+    reference.eval()
+    local.eval()
+    with torch.inference_mode():
+        expected = reference(hidden, attention_mask=None)[0]
+        actual = local(hidden, None, None)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+def test_standalone_openai_gpt_attention_dropout_matches_reference():
+    reference, local, hidden, mask = _openai_gpt_attention_pair(
+        torch.float16, attn_pdrop=0.5, resid_pdrop=0.5
+    )
+    reference.train()
+    local.train()
+    torch.manual_seed(99)
+    expected = reference(hidden, attention_mask=mask)[0]
+    torch.manual_seed(99)
+    actual = local(hidden, mask, None)
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+def test_standalone_openai_gpt_uses_reference_eager_attention():
+    from gptqmodel_torch.classic_gpt import StandaloneOpenAIGPT
+
+    model = StandaloneOpenAIGPT(
+        {
+            "model_type": "openai-gpt",
+            "architectures": ["OpenAIGPTLMHeadModel"],
+            "n_embd": 32,
+            "attention_heads": 4,
+            "layers_hidden": 1,
+            "n_positions": 32,
+            "vocab": 41,
+            "afn": "gelu",
+            "quantization_config": {"bits": 4, "group_size": -1, "quant_method": "awq"},
+        }
+    )
+    assert model.transformer.h[0].self_attn.eager
