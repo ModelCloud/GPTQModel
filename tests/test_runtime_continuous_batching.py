@@ -5,11 +5,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import queue
 import threading
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest.mock import MagicMock, call
 
 import pytest
 import torch
@@ -1570,7 +1572,12 @@ def test_continuous_mixin_lifecycle():
     ]
 
 
-def test_generate_batch_matches_framework():
+@pytest.mark.parametrize("progress_bar,level", [(False, logging.INFO), (True, logging.DEBUG), (True, logging.INFO)])
+def test_generate_batch_matches_framework(monkeypatch, progress_bar, level):
+    progress = MagicMock()
+    monkeypatch.setattr(continuous_api, "tqdm", progress)
+    monkeypatch.setattr(continuous_api, "logger", logging.Logger("batch-test", level))
+
     class _FakeResultManager:
         def __init__(self, results):
             self.results = list(results)
@@ -1653,9 +1660,15 @@ def test_generate_batch_matches_framework():
         [[1, 2], [3, 4]],
         max_new_tokens=3,
         record_timestamps=True,
-        progress_bar=False,
+        progress_bar=progress_bar,
         warmup=False,
     )
+    if progress_bar and level > logging.DEBUG:
+        progress.assert_called_once_with(total=2, desc="Solving 2 requests", unit="request")
+        assert progress.return_value.__enter__.return_value.update.call_args_list == [call(1), call(1)]
+        progress.return_value.__exit__.assert_called_once()
+    else:
+        progress.assert_not_called()
     framework_results = framework_harness.generate_batch(
         [[1, 2], [3, 4]],
         max_new_tokens=3,
