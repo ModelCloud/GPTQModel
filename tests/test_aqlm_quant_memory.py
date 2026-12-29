@@ -1,0 +1,340 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""AQLM quantization-time transient memory, parity and boundary regressions."""
+
+from __future__ import annotations
+
+import weakref
+
+import pytest
+import torch
+import torch.nn as nn
+from torch.utils._python_dispatch import TorchDispatchMode
+
+from gptqmodel.quantization import aqlm as aqlm_module
+from gptqmodel.quantization.aqlm import AQLM
+from gptqmodel.quantization.aqlm_codec import (
+    code_container_dtype,
+    decode_aqlm_weight,
+    pack_codebook_indices,
+    unpack_codebook_indices,
+)
+from gptqmodel.quantization.config import AQLMConfig
+
+
+MIB = 1024 * 1024
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+class _LiveBytesProbe(TorchDispatchMode):
+    """Peak live bytes of tensors produced by Torch ops during one call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [ptr for ptr, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _track(self, result):
+        if isinstance(result, torch.Tensor):
+            items = [result]
+        elif isinstance(result, (tuple, list)):
+            items = [item for item in result if isinstance(item, torch.Tensor)]
+        else:
+            items = []
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._refs or ptr in self._ignore:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, sum(size for _, size in self._refs.values()))
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+def _bit_equal(actual: torch.Tensor, expected: torch.Tensor) -> bool:
+    if actual.shape != expected.shape or actual.dtype != expected.dtype:
+        return False
+    if actual.numel() == 0:
+        return True
+    return torch.equal(
+        actual.detach().cpu().contiguous().reshape(-1).view(torch.uint8),
+        expected.detach().cpu().contiguous().reshape(-1).view(torch.uint8),
+    )
+
+
+def _config(**overrides):
+    kwargs = {
+        "num_codebooks": 1,
+        "nbits_per_codebook": 8,
+        "in_group_size": 8,
+        "epochs": 0,
+        "steps_per_epoch": 0,
+        "kmeans_iters": 2,
+        "kmeans_sample_limit": 256,
+        "kmeans_seed": 11,
+        "beam_size": 1,
+    }
+    kwargs.update(overrides)
+    return AQLMConfig(**kwargs)
+
+
+def _layer(rows, cols, device, seed=123):
+    layer = nn.Linear(cols, rows, bias=False, device=device)
+    generator = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        layer.weight.copy_(torch.randn((rows, cols), generator=generator).to(device))
+    return layer
+
+
+def _measure_peak(device: str, run, ignore=()) -> float:
+    if device == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        baseline = torch.cuda.memory_allocated()
+        result = run()
+        torch.cuda.synchronize()
+        peak = (torch.cuda.max_memory_allocated() - baseline) / MIB
+        del result
+        return peak
+    probe = _LiveBytesProbe(ignore)
+    with probe:
+        result = run()
+    del result
+    return probe.peak / MIB
+
+
+def _quantize_peak(rows: int, cols: int, device: str) -> float:
+    layer = _layer(rows, cols, device)
+    inputs = torch.randn(rows, cols, generator=torch.Generator().manual_seed(7)).to(device)
+    config = _config(epochs=0, steps_per_epoch=0)
+
+    def run():
+        task = AQLM(layer, config)
+        task.fallback = None
+        task.add_batch(inputs)
+        return task.quantize()
+
+    # Warm up lazy Torch kernels/workspaces before the measured call.
+    run()
+    return _measure_peak(
+        device,
+        run,
+        ignore=(layer.weight, inputs),
+    )
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_aqlm_quantize_peak_transient_memory_is_bounded(device):
+    rows = cols = 512 if device == "cpu" else 2048
+    peak = _quantize_peak(rows, cols, device)
+    # Unmodified base: 31.5 MiB CPU / 272.0 MiB CUDA at these shapes.
+    limit = 26.0 if device == "cpu" else 140.0
+    assert peak < limit, f"{device} AQLM quantize peak {peak:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("tile_rows", [64, None])
+def test_aqlm_decode_peak_scratch_is_bounded(device, tile_rows):
+    if device == "cpu":
+        rows, cols = (512, 1024) if tile_rows is not None else (2048, 2048)
+    else:
+        rows, cols = (2048, 2048)
+    generator = torch.Generator().manual_seed(17)
+    codebooks = torch.randn((2, 256, 1, 8), generator=generator).to(device)
+    codes = pack_codebook_indices(
+        torch.randint(0, 256, (rows, cols // 8, 2), generator=generator),
+        8,
+    ).to(device)
+    scales = (torch.rand((rows, 1, 1, 1), generator=generator) + 0.5).to(device)
+
+    def run():
+        return decode_aqlm_weight(
+            codebooks,
+            codes,
+            scales,
+            out_dtype=torch.float32,
+            device=device,
+            tile_rows=tile_rows,
+        )
+
+    run()  # warm allocator/workspaces
+    peak = _measure_peak(device, run, ignore=(codebooks, codes, scales))
+    # Unmodified base: tiled 5.25 CPU / 40.5 CUDA MiB, full 56.0 MiB.
+    if tile_rows is None:
+        limit = 40.0
+    else:
+        limit = 4.0 if device == "cpu" else 25.0
+    assert peak < limit, f"{device} AQLM decode tile={tile_rows} peak {peak:.2f} MiB"
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_symmetrize_hessian_inplace_matches_full_expression(device):
+    helper = getattr(aqlm_module, "_symmetrize_hessian_inplace", None)
+    if helper is None:
+        pytest.skip("in-place Hessian symmetrization is introduced by this change")
+    size = aqlm_module._HESSIAN_TILE_ROWS + 1
+    generator = torch.Generator().manual_seed(29)
+    raw = torch.randn((size, size), generator=generator, dtype=torch.float64).to(device)
+    raw[0, 0] = 0.0
+    raw[1, 1] = -0.0
+    expected = 0.5 * (raw + raw.t())
+    actual = raw.clone()
+    helper(actual)
+    assert _bit_equal(actual, expected)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_owned_hessian_path_preserves_bitwise_results_and_caller_contract(device):
+    generator = torch.Generator().manual_seed(31)
+    weight = torch.randn((8, 16), generator=generator).to(device)
+    inputs = torch.randn((32, 16), generator=generator).to(device)
+    hessian = inputs.to(torch.float64).t() @ inputs.to(torch.float64) / 32.0
+    # Non-symmetric input exercises the 0.5 * (H + H.T) normalization path.
+    asymmetric = (
+        hessian
+        + torch.triu(
+            torch.randn((16, 16), generator=generator, dtype=torch.float64).to(device),
+            diagonal=1,
+        )
+        * 1e-3
+    )
+    config = _config(epochs=1, steps_per_epoch=2, beam_size=2)
+
+    def task():
+        layer = nn.Linear(16, 8, bias=False, device=device)
+        layer.weight.data.copy_(weight)
+        solver = AQLM(layer, config)
+        solver.fallback = None
+        solver.nsamples = 16
+        return solver
+
+    caller_hessian = asymmetric.clone()
+    unowned, loss_a = task().quantize_weight(weight, caller_hessian, target_dtype=torch.float32)
+    assert _bit_equal(caller_hessian, asymmetric)
+
+    owned_hessian = asymmetric.clone()
+    owned, loss_b = task().quantize_weight(weight, owned_hessian, target_dtype=torch.float32, owns_hessian=True)
+    assert loss_a == loss_b
+    for name in ("codebooks", "codes", "scales", "quantized_weight"):
+        assert _bit_equal(getattr(unowned, name), getattr(owned, name)), name
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_incremental_hessian_materialization_matches_batched_reference(device):
+    layer = nn.Linear(8, 4, bias=False, device=device)
+    solver = AQLM(layer, _config())
+    batches = [
+        torch.randn((rows, 8), generator=torch.Generator().manual_seed(100 + rows)).to(device) for rows in (7, 5, 3)
+    ]
+    reference = torch.zeros((8, 8), dtype=torch.float64, device=device)
+    total = 0
+    for batch in batches:
+        solver.add_batch(batch)
+        flat = batch.to(torch.float64)
+        partial = torch.zeros_like(reference)
+        partial.addmm_(flat.t(), flat)
+        if total:
+            reference.mul_(float(total))
+        reference.add_(partial)
+        total += flat.shape[0]
+        reference.div_(float(total))
+        assert _bit_equal(solver.materialize_hessian(device), reference)
+        # Re-materializing without a new batch returns the same cached values.
+        assert _bit_equal(solver.materialize_hessian(device), reference)
+
+
+def _manual_decode(codebooks, codes, scales):
+    num_codebooks, _, _, in_group_size = codebooks.shape
+    out_features, num_groups, _ = codes.shape
+    unsigned = unpack_codebook_indices(codes, 8)
+    result = torch.zeros(
+        (out_features, num_groups * in_group_size),
+        dtype=torch.float64,
+        device=codes.device,
+    )
+    for out_index in range(out_features):
+        for group_index in range(num_groups):
+            vector = torch.zeros(in_group_size, dtype=torch.float64, device=codes.device)
+            for codebook_index in range(num_codebooks):
+                code = int(unsigned[out_index, group_index, codebook_index])
+                vector += codebooks[codebook_index, code].reshape(-1).to(torch.float64)
+            start = group_index * in_group_size
+            stop = start + in_group_size
+            result[out_index, start:stop] = vector * float(scales[out_index, 0, 0, 0])
+    return result
+
+
+def test_aqlm_quantize_loss_matches_independent_fp64_scalar_oracle():
+    generator = torch.Generator().manual_seed(37)
+    weight = torch.randn((4, 8), generator=generator)
+    inputs = torch.randn((32, 8), generator=generator)
+    hessian = inputs.to(torch.float64).t() @ inputs.to(torch.float64) / 32.0
+    layer = nn.Linear(8, 4, bias=False)
+    layer.weight.data.copy_(weight)
+    solver = AQLM(layer, _config(epochs=1, steps_per_epoch=2, beam_size=2))
+    solver.fallback = None
+    solver.nsamples = 16
+    result, loss = solver.quantize_weight(weight, hessian, target_dtype=torch.float32)
+
+    decoded = _manual_decode(result.codebooks, result.codes, result.scales)
+    error = decoded - weight.to(torch.float64)
+    oracle = float((error * (error @ hessian)).sum() / weight.shape[0])
+    assert loss == pytest.approx(oracle, rel=1e-6, abs=1e-8)
+    assert result.stats["loss"] == loss
+
+
+@pytest.mark.parametrize("bits", (8, 12, 16))
+def test_pack_unpack_boundaries_and_empty_shapes(bits):
+    size = 1 << bits
+    half = size >> 1
+    empty = torch.empty((0, 2), dtype=torch.int64)
+    packed_empty = pack_codebook_indices(empty, bits)
+    assert packed_empty.shape == (0, 2)
+    assert packed_empty.dtype == code_container_dtype(bits)
+    unpacked_empty = unpack_codebook_indices(packed_empty, bits)
+    assert unpacked_empty.shape == (0, 2)
+    assert unpacked_empty.dtype == torch.int64
+
+    indices = torch.tensor([[0, 1, half - 1, half, size - 2, size - 1]], dtype=torch.int64)
+    packed = pack_codebook_indices(indices, bits)
+    expected = torch.tensor([[0, 1, half - 1, -half, -2, -1]], dtype=code_container_dtype(bits))
+    assert torch.equal(packed, expected)
+    assert torch.equal(unpack_codebook_indices(packed, bits), indices)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_decode_single_row_and_empty_boundaries_match_scalar_oracle(device):
+    codebooks = torch.randn((1, 256, 1, 1), generator=torch.Generator().manual_seed(41), dtype=torch.float64).to(
+        device
+    )
+    codes = pack_codebook_indices(torch.tensor([[[255]]], dtype=torch.int64, device=device), 8)
+    scales = torch.tensor([[[[0.5]]]], dtype=torch.float64, device=device)
+    actual = decode_aqlm_weight(codebooks, codes, scales, out_dtype=torch.float64, device=device)
+    expected = codebooks[0, 255].reshape(1, 1) * 0.5
+    assert _bit_equal(actual, expected)
+
+    empty_codes = torch.empty((0, 1, 1), dtype=torch.int8, device=device)
+    empty_scales = torch.empty((0, 1, 1, 1), dtype=torch.float64, device=device)
+    empty = decode_aqlm_weight(
+        codebooks, empty_codes, empty_scales, out_dtype=torch.float64, device=device, tile_rows=1
+    )
+    assert tuple(empty.shape) == (0, 1)
+    assert empty.dtype == torch.float64

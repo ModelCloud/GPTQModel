@@ -41,6 +41,8 @@ log = setup_logger()
 _HESSIAN_DTYPE = torch.float64
 _WORK_DTYPE = torch.float32
 _ROW_CHUNK_BYTES = 64 * 1024 * 1024
+_TEMPORARY_CHUNK_BYTES = 32 * 1024 * 1024
+_HESSIAN_TILE_ROWS = 1024
 _ADAM_EPS = 1e-8
 
 
@@ -65,6 +67,59 @@ def _row_chunk_size(num_centers: int, vector_len: int, *, byte_budget: int = _RO
     # (int64) are the largest transient tensors in one assignment chunk.
     per_row_bytes = max(1, num_centers * (vector_len * 4 + 1 + 8))
     return max(1, min(1024, byte_budget // per_row_bytes))
+
+
+def _temporary_chunk_rows(columns: int, *, itemsize: int, stages: int = 1) -> int:
+    """Rows whose ``stages`` intermediate planes fit the transient budget."""
+    per_row_bytes = max(1, int(columns) * int(itemsize) * max(1, int(stages)))
+    return max(1, _TEMPORARY_CHUNK_BYTES // per_row_bytes)
+
+
+def _all_finite(tensor: torch.Tensor) -> bool:
+    """Check finiteness without materializing a full ``abs`` plane.
+
+    ``torch.isfinite`` is a composite that allocates an ``abs`` tensor the
+    shape and dtype of its input.  For a large 2-D weight or Hessian that is a
+    second full plane solely to answer a boolean.  Row chunks keep the check
+    bounded; scalar and small tensors keep the direct check.
+    """
+    if tensor.numel() == 0:
+        return True
+    if tensor.dim() != 2:
+        return not (bool(torch.isnan(tensor).any()) or bool(torch.isinf(tensor).any()))
+    rows, columns = tensor.shape
+    chunk_rows = _temporary_chunk_rows(columns, itemsize=1, stages=2)
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        chunk = tensor[start:stop]
+        if bool(torch.isnan(chunk).any()) or bool(torch.isinf(chunk).any()):
+            return False
+    return True
+
+
+def _symmetrize_hessian_inplace(hessian: torch.Tensor) -> None:
+    """Replace ``H`` by ``0.5 * (H + H.T)`` one bounded tile at a time.
+
+    The arithmetic is the same FP64 add-then-halve as the previous full-plane
+    expression.  Only one ``tile x tile`` temporary is live, so an owned
+    ``I x I`` Hessian can be normalized without a second full FP64 copy.
+    """
+    size = hessian.shape[0]
+    tile = _HESSIAN_TILE_ROWS
+    for row_start in range(0, size, tile):
+        row_stop = min(row_start + tile, size)
+        diagonal = hessian[row_start:row_stop, row_start:row_stop]
+        symmetric = diagonal + diagonal.t()
+        symmetric.mul_(0.5)
+        diagonal.copy_(symmetric)
+        for column_start in range(row_stop, size, tile):
+            column_stop = min(column_start + tile, size)
+            block = hessian[row_start:row_stop, column_start:column_stop]
+            transpose = hessian[column_start:column_stop, row_start:row_stop]
+            symmetric = block + transpose.t()
+            symmetric.mul_(0.5)
+            block.copy_(symmetric)
+            transpose.copy_(symmetric.t())
 
 
 def _assign_centers(
@@ -179,7 +234,7 @@ def _fit_kmeans(
 def _hessian_usable(hessian: torch.Tensor) -> bool:
     if hessian.ndim != 2 or hessian.shape[0] != hessian.shape[1]:
         return False
-    if not bool(torch.isfinite(hessian).all()):
+    if not _all_finite(hessian):
         return False
     diagonal = hessian.diagonal()
     if bool((diagonal < 0).any()):
@@ -343,6 +398,8 @@ class AQLM:
         if pending_samples == 0:
             if self.H2 is not None:
                 self.nsamples = self._materialized_samples
+                if self.H2.device == target and self.H2.dtype == _HESSIAN_DTYPE:
+                    return self.H2
                 return safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE, copy=True)
             self.H2 = torch.zeros((self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target)
             self._materialized_samples = 0
@@ -350,15 +407,33 @@ class AQLM:
             return self.H2
 
         if self._materialized_samples and self.H2 is not None:
-            merged = safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE, copy=True)
+            if self.H2.device == target and self.H2.dtype == _HESSIAN_DTYPE:
+                merged = self.H2
+            else:
+                merged = safe_move_to(self.H2, target, dtype=_HESSIAN_DTYPE, copy=True)
             merged.mul_(float(self._materialized_samples))
+            partial_devices = ordered_partial_devices(self._device_hessian_partials)
         else:
             self._materialized_samples = 0
-            merged = torch.zeros((self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target)
+            partial_devices = ordered_partial_devices(self._device_hessian_partials)
+            first = partial_devices[0] if partial_devices else None
+            first_partial = None if first is None else self._device_hessian_partials[first]
+            if first_partial is not None and first_partial.device == target and first_partial.dtype == _HESSIAN_DTYPE:
+                # Reuse the first partial as the accumulator. Adding it to a
+                # zero buffer would have produced exactly this tensor, so the
+                # remaining additions keep their deterministic device order.
+                merged = self._device_hessian_partials.pop(first)
+                merged.add_(0.0)
+                partial_devices = partial_devices[1:]
+            else:
+                merged = torch.zeros((self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target)
 
-        for device in ordered_partial_devices(self._device_hessian_partials):
+        for device in partial_devices:
             partial = self._device_hessian_partials.pop(device)
-            merged.add_(safe_move_to(partial, target, dtype=_HESSIAN_DTYPE))
+            if partial.device == target and partial.dtype == _HESSIAN_DTYPE:
+                merged.add_(partial)
+            else:
+                merged.add_(safe_move_to(partial, target, dtype=_HESSIAN_DTYPE))
             del partial
         merged.div_(float(total))
         self.H2 = merged
@@ -414,11 +489,22 @@ class AQLM:
             raise ValueError("AQLM Adam betas must be in [0, 1).")
         return beta1, beta2, amsgrad
 
-    def _initial_scales(self, weight64: torch.Tensor) -> torch.Tensor:
-        row_norms = torch.linalg.vector_norm(weight64, dim=1)
+    def _initial_scales(self, weight32: torch.Tensor) -> torch.Tensor:
+        out_features, in_features = weight32.shape
+        row_norms = torch.empty((out_features,), dtype=_WORK_DTYPE, device=weight32.device)
+        positive = torch.empty((out_features,), dtype=torch.bool, device=weight32.device)
+        chunk_rows = _temporary_chunk_rows(in_features, itemsize=8)
         max_finite = torch.finfo(_WORK_DTYPE).max
-        scales = row_norms.clamp(max=max_finite).to(dtype=_WORK_DTYPE)
-        positive = row_norms > 0
+        for start in range(0, out_features, chunk_rows):
+            stop = min(start + chunk_rows, out_features)
+            norms64 = torch.linalg.vector_norm(
+                weight32[start:stop].to(torch.float64),
+                dim=1,
+            )
+            positive[start:stop] = norms64 > 0
+            norms64.clamp_(max=max_finite)
+            row_norms[start:stop].copy_(norms64)
+        scales = row_norms
         scales = torch.where(positive & (scales == 0), torch.ones_like(scales), scales)
         # A zero row has a zero scale, so any codebook assignment reconstructs
         # exactly zero without depending on a nonzero center being present.
@@ -442,16 +528,23 @@ class AQLM:
         """Residual k-means initialization of codebooks and codes."""
         out_features, in_features = weight32.shape
         num_groups = in_features // in_group_size
-        weight64 = weight32.to(torch.float64)
-        scales64 = scales.to(torch.float64).unsqueeze(1)
-        safe_scales64 = torch.where(scales64 > 0, scales64, torch.ones_like(scales64))
-        normalized = torch.where(
-            scales64 > 0,
-            weight64 / safe_scales64,
-            torch.zeros_like(weight64),
-        ).to(_WORK_DTYPE)
-        if not bool(torch.isfinite(normalized).all()):
-            normalized = weight32.clone()
+        normalized = torch.empty_like(weight32)
+        chunk_rows = _temporary_chunk_rows(in_features, itemsize=8, stages=2)
+        for start in range(0, out_features, chunk_rows):
+            stop = min(start + chunk_rows, out_features)
+            chunk64 = weight32[start:stop].to(torch.float64)
+            scales64 = scales[start:stop].to(torch.float64).unsqueeze(1)
+            positive = scales64 > 0
+            safe_scales64 = torch.where(positive, scales64, torch.ones_like(scales64))
+            # Divide in FP64 and zero non-positive rows in place.  This is the
+            # same per-element arithmetic as the previous full ``where`` plane
+            # but never materializes an FP64 copy of the whole weight.
+            chunk64.div_(safe_scales64)
+            chunk64.masked_fill_(~positive, 0.0)
+            normalized[start:stop].copy_(chunk64)
+            del chunk64, scales64, positive, safe_scales64
+        if not _all_finite(normalized):
+            normalized.copy_(weight32)
             scales = torch.where(scales > 0, torch.ones_like(scales), scales)
         flat = normalized.reshape(out_features * num_groups, in_group_size)
 
@@ -465,7 +558,7 @@ class AQLM:
             dtype=torch.int64,
             device=weight32.device,
         )
-        residual = flat.clone()
+        residual = flat
         for codebook_index in range(num_codebooks):
             centers = _fit_kmeans(
                 residual,
@@ -477,7 +570,11 @@ class AQLM:
             assignment = _assign_centers(residual, centers)
             codebooks[codebook_index] = centers
             codes[:, :, codebook_index] = assignment.reshape(out_features, num_groups)
-            residual = residual - centers.index_select(0, assignment)
+            flat_assignment = assignment.reshape(-1)
+            chunk_rows = _temporary_chunk_rows(in_group_size, itemsize=4)
+            for start in range(0, residual.shape[0], chunk_rows):
+                stop = min(start + chunk_rows, residual.shape[0])
+                residual[start:stop].sub_(centers.index_select(0, flat_assignment[start:stop]))
         return codebooks, codes
 
     def _gradients(
@@ -607,23 +704,24 @@ class AQLM:
         magnitude = torch.maximum(weight32.abs().amax(dim=1), scales.abs())
         exponent = torch.frexp(magnitude).exponent
         factor = torch.ldexp(torch.ones_like(scales), (-exponent).clamp(-126, 126))
-        weight32 = weight32 * factor[:, None]
-        scales = scales * factor
+        scaled_scales = scales * factor
         if beam_size <= 1:
             return self._greedy_search(
                 weight32,
                 hessian32,
                 codebooks,
-                scales,
+                scaled_scales,
                 codes,
+                weight_factor=factor,
             )
         return self._beam_search_rows(
             weight32,
             hessian32,
             codebooks,
-            scales,
+            scaled_scales,
             codes,
             beam_size=beam_size,
+            weight_factor=factor,
         )
 
     def _greedy_search(
@@ -633,6 +731,8 @@ class AQLM:
         codebooks: torch.Tensor,
         scales: torch.Tensor,
         codes: torch.Tensor,
+        *,
+        weight_factor: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Vectorize the default beam-width-one code refinement across rows."""
         out_features, in_features = weight32.shape
@@ -640,20 +740,41 @@ class AQLM:
         num_groups = in_features // group_size
         identity_hessian = hessian32 is None
 
-        decoded = torch.zeros(
+        error = torch.zeros(
             (out_features, num_groups, group_size),
             dtype=_WORK_DTYPE,
             device=weight32.device,
         )
+        chunk_rows = _temporary_chunk_rows(in_features, itemsize=4)
         for codebook_index in range(num_codebooks):
-            selected = codebooks[codebook_index].index_select(0, codes[:, :, codebook_index].reshape(-1))
-            decoded.add_(selected.reshape(out_features, num_groups, group_size))
-        decoded = (decoded * scales[:, None, None]).reshape(out_features, in_features)
-        error = decoded - weight32
+            flat_codes = codes[:, :, codebook_index].reshape(-1)
+            for row_start in range(0, out_features, chunk_rows):
+                row_stop = min(row_start + chunk_rows, out_features)
+                selected = codebooks[codebook_index].index_select(
+                    0,
+                    flat_codes[row_start * num_groups : row_stop * num_groups],
+                )
+                error[row_start:row_stop].add_(selected.reshape(row_stop - row_start, num_groups, group_size))
+                del selected
+        error.mul_(scales[:, None, None])
+        error = error.reshape(out_features, in_features)
+        if weight_factor is None:
+            error.sub_(weight32)
+        else:
+            # The search rescales each row to keep its squared error in a safe
+            # FP32 range.  Scale only one bounded row chunk at a time instead
+            # of materializing a second full FP32 weight beside ``weight32``.
+            chunk_rows = _temporary_chunk_rows(in_features, itemsize=4, stages=2)
+            for row_start in range(0, out_features, chunk_rows):
+                row_stop = min(row_start + chunk_rows, out_features)
+                scaled = weight32[row_start:row_stop] * weight_factor[row_start:row_stop, None]
+                error[row_start:row_stop].sub_(scaled)
+                del scaled
         if identity_hessian:
             error_h = error
         else:
             error_h = error @ hessian32
+        del error
         refined = codes.clone()
 
         # Candidate scores are shaped [rows, codebook_size] in FP32, and the
@@ -697,8 +818,9 @@ class AQLM:
 
                     new_vectors = codebook.index_select(0, best)
                     delta = row_scales[:, None] * (new_vectors - old_vectors)
-                    error[row_start:row_stop, start:stop].add_(delta)
-                    if not identity_hessian:
+                    if identity_hessian:
+                        error_h[row_start:row_stop, start:stop].add_(delta)
+                    else:
                         error_h[row_start:row_stop].addmm_(delta, hessian_rows)
         return refined
 
@@ -711,6 +833,7 @@ class AQLM:
         codes: torch.Tensor,
         *,
         beam_size: int,
+        weight_factor: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Deterministically refine codes row-by-row with full Hessian scoring."""
         out_features, in_features = weight32.shape
@@ -723,13 +846,16 @@ class AQLM:
 
         for row in range(out_features):
             codes_row = codes[row].clone()
+            weight_row = weight32[row]
+            if weight_factor is not None:
+                weight_row = weight_row * weight_factor[row]
             unscaled = torch.zeros((num_groups, group_size), dtype=_WORK_DTYPE, device=weight32.device)
             for codebook_index in range(num_codebooks):
                 selected = codebooks[codebook_index].index_select(0, codes_row[:, codebook_index])
                 unscaled.add_(selected)
             scale_value = scales[row]
             decoded = (unscaled * scale_value).reshape(in_features)
-            error = decoded - weight32[row]
+            error = decoded - weight_row
             error_hessian = error if identity_hessian else error @ hessian32
             # Scores are relative to the best retained candidate at the
             # previous step. A large error shared by the whole beam cannot
@@ -800,7 +926,6 @@ class AQLM:
         out_features, in_features = weight.shape
         num_codebooks, _, in_group_size = codebooks.shape
         num_groups = in_features // in_group_size
-        weight64 = weight.to(torch.float64)
         codebooks64 = codebooks.to(torch.float64)
         scales64 = scales.to(torch.float64)
         total = torch.zeros((), dtype=torch.float64, device=weight.device)
@@ -817,7 +942,9 @@ class AQLM:
                 selected = codebooks64[codebook_index].index_select(0, codes_chunk[:, :, codebook_index].reshape(-1))
                 unscaled.add_(selected.reshape(rows, num_groups, in_group_size))
             decoded = (unscaled * scales64[start:stop, None, None]).reshape(rows, in_features)
-            error = decoded - weight64[start:stop]
+            # Convert only the current row block to FP64 instead of keeping a
+            # full FP64 copy of the source weight alive through scoring.
+            error = decoded - weight[start:stop].to(torch.float64)
             if hessian is None:
                 total = total + (error * error).sum()
             else:
@@ -833,8 +960,11 @@ class AQLM:
         hessian = self.materialize_hessian(self.dev)
         weight = self._layer_weight().to(device=self.dev, dtype=_WORK_DTYPE)
         nsamples = self.nsamples
-        result, loss = self.quantize_weight(weight, hessian, owns_hessian=True)
+        # Transfer Hessian ownership to the solver and drop this task's
+        # reference before it runs, so the solver can symmetrize the buffer in
+        # place instead of allocating a second full FP64 matrix.
         self.free()
+        result, loss = self.quantize_weight(weight, hessian, owns_hessian=True)
         duration = time.time() - start
         result.stats["nsamples"] = int(nsamples)
         result.stats["duration"] = duration
@@ -850,7 +980,14 @@ class AQLM:
         *,
         owns_hessian: bool = False,
     ) -> Tuple[AQLMQuantResult, float]:
-        """Quantize ``weight`` ``[O, I]`` against ``hessian`` ``[I, I]``."""
+        """Quantize ``weight`` ``[O, I]`` against ``hessian`` ``[I, I]``.
+
+        When ``owns_hessian`` is true the caller transfers a same-device FP64
+        buffer that is no longer needed after this call.  The solver may
+        symmetrize that buffer in place and release its temporary planes
+        without a second full FP64 copy.  With ``owns_hessian=False`` the
+        caller's tensor is never modified.
+        """
         if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
             raise ValueError("AQLM.quantize_weight expects a 2-D weight tensor.")
         # Search and Adam use FP32 working operands even when the caller
@@ -875,7 +1012,7 @@ class AQLM:
             )
         if in_features % self.in_group_size != 0:
             raise ValueError(f"AQLM in_features {in_features} must be divisible by {self.in_group_size}.")
-        if not bool(torch.isfinite(weight).all()):
+        if not _all_finite(weight):
             raise ValueError("AQLM.quantize_weight received non-finite weight values.")
 
         target_dtype = self._target_dtype() if target_dtype is None else target_dtype
@@ -895,35 +1032,57 @@ class AQLM:
                     f"AQLM Hessian must have shape ({in_features}, {in_features}), got {tuple(hessian.shape)}."
                 )
             candidate = hessian.to(device=weight.device, dtype=_HESSIAN_DTYPE)
-            candidate = 0.5 * (candidate + candidate.t())
-            if not _hessian_usable(candidate):
+            own_storage = candidate is not hessian or (
+                owns_hessian and candidate.is_contiguous() and getattr(candidate, "_base", None) is None
+            )
+            if own_storage:
+                _symmetrize_hessian_inplace(candidate)
+                symmetric = candidate
+            else:
+                symmetric = torch.empty_like(candidate)
+                torch.add(candidate, candidate.t(), out=symmetric)
+                symmetric.mul_(0.5)
+            if not _hessian_usable(symmetric):
                 self.fallback_used = True
                 hessian64 = None
                 hessian32 = None
             else:
                 self.fallback_used = False
-                hessian64 = candidate
+                hessian64 = symmetric
                 # Keep the original Gram for reporting. An extreme calibration
                 # scale can erase the entire metric or overflow FP32 scores.
                 # Leave ordinary gradients (including Adam epsilon) unchanged.
-                peak = float(candidate.diagonal().amax())
-                if peak < 2.0**-60 or peak > 2.0**60:
-                    candidate = candidate / peak
-                hessian32 = candidate.to(dtype=_WORK_DTYPE)
-                if not bool(torch.isfinite(hessian32).all()):
+                peak = float(symmetric.diagonal().amax())
+                rescale = peak < 2.0**-60 or peak > 2.0**60
+                hessian32 = torch.empty(
+                    (in_features, in_features),
+                    dtype=_WORK_DTYPE,
+                    device=weight.device,
+                )
+                chunk_rows = _temporary_chunk_rows(in_features, itemsize=8, stages=2)
+                for start in range(0, in_features, chunk_rows):
+                    stop = min(start + chunk_rows, in_features)
+                    chunk64 = symmetric[start:stop]
+                    if rescale:
+                        chunk64 = chunk64.clone()
+                        chunk64.div_(peak)
+                    hessian32[start:stop].copy_(chunk64)
+                    del chunk64
+                if not _all_finite(hessian32):
                     self.fallback_used = True
                     hessian64 = None
                     hessian32 = None
+            candidate = None
+            symmetric = None
 
-        if owns_hessian and hessian64 is not None:
-            # The caller handed ownership to this method; no aliasing survives.
-            hessian64 = hessian64.clone()
+        # Drop this function's reference to the input Hessian; the prepared
+        # ``hessian64``/``hessian32`` buffers remain owned below.
+        hessian = None
 
         weight32 = weight.to(device=weight.device, dtype=_WORK_DTYPE)
-        if not bool(torch.isfinite(weight32).all()):
+        if not _all_finite(weight32):
             raise ValueError("AQLM weight values cannot be represented as finite FP32 working values.")
-        weight64 = weight32.to(torch.float64)
-        scales = self._initial_scales(weight64)
+        scales = self._initial_scales(weight32)
 
         num_codebooks = self.num_codebooks
         codebook_size = 1 << self.nbits_per_codebook
@@ -999,6 +1158,8 @@ class AQLM:
         if not math.isfinite(loss):
             raise ValueError("AQLM rounded checkpoint parameters produced a non-finite loss.")
 
+        del hessian64, hessian32, weight32
+
         # Store codes in the official signed container and codebooks/scales in
         # the documented shapes.  These are detached host copies; no dense
         # decoded weight is retained by this result.
@@ -1007,6 +1168,7 @@ class AQLM:
         )
         codes_out = pack_codebook_indices(codes, self.nbits_per_codebook).to("cpu")
         scales_out = stored_scales.reshape(out_features, 1, 1, 1).to(device="cpu").contiguous()
+        del codebooks, scales, codes, stored_codebooks, stored_scales
 
         validate_aqlm_shapes(
             codebooks_out,
@@ -1024,7 +1186,7 @@ class AQLM:
             device=weight.device,
             tile_rows=None,
         )
-        if not bool(torch.isfinite(decoded).all()):
+        if not _all_finite(decoded):
             raise ValueError(f"AQLM rounded codebooks and scales decode to non-finite {target_dtype} values.")
 
         result = AQLMQuantResult(

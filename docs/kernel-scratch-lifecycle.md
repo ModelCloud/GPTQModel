@@ -4706,6 +4706,193 @@ PyTorch CUDA schedule property observed on this torch build, not a public
 contract; a future reduction schedule change would be caught by the bitwise
 test rather than assumed.
 
+## AQLM quantization scratch
+
+This section covers transient allocations made while fitting and decoding AQLM
+codebooks (`gptqmodel/quantization/aqlm.py` and `aqlm_codec.py`).  It does not
+change `AQLMLinear` inference dispatch or its forward-dtype contract.
+
+The solver previously kept full-layer FP64 and FP32 copies alive together:
+`quantize_weight` materialized a second full FP64 Hessian for symmetrization,
+cloned it again for `owns_hessian`, built a full FP64 weight and a full FP64
+normalized weight, cloned the normalized FP32 residual, and allocated full
+scaled-weight, error and error-Hessian planes for greedy search.  The objective
+built another full FP64 weight, `torch.isfinite` built a full `abs` plane for
+each large tensor it checked, and `materialize_hessian` allocated a zero
+accumulator beside the captured partial.  Packing and decoding likewise
+materialized full int64 planes and accumulated every decoded row tile before
+one final `torch.cat`.
+
+The replacement reuses the first captured Hessian partial as its accumulator,
+reads a previously materialized Hessian directly when the target matches,
+symmetrizes an owned Hessian in bounded tiles, converts FP64 work in row chunks,
+reuses one residual plane for k-means, and keeps greedy-search scaling bounded
+to one row chunk.  The search releases its residual before entering the group
+loop.  Codec packing performs sign extension in one private int64 copy, and
+decoding unpacks and writes one bounded tile at a time directly into the
+preallocated output.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD_SOLVER["Before: full-plane AQLM solver copies"]
+        direction TB
+        H0["captured FP64 Hessian partial"] --> M0["materialize allocates zero accumulator"]
+        M0 --> S0["full FP64 symmetrized Hessian"]
+        S0 --> C0["owned clone FP64 Hessian"]
+        S0 --> F0["full FP32 Hessian"]
+        W0["FP32 weight"] --> W64["full FP64 weight copy"]
+        W64 --> N0["full FP64 normalized weight"]
+        N0 --> R0["cloned FP32 residual"]
+        W0 --> G0["full scaled weight and decoded error"]
+        G0 --> G1["full error Hessian"]
+        W0 --> O0["full FP64 objective weight"]
+        I0["int64 codes"] --> P0["mask and subtraction planes"]
+    end
+    style W64 fill:#ffccc7,stroke:#cf1322
+    style N0 fill:#ffccc7,stroke:#cf1322
+    style G0 fill:#ffccc7,stroke:#cf1322
+    style O0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_SOLVER["After: reused and bounded AQLM solver scratch"]
+        direction TB
+        H1["captured FP64 Hessian partial"] --> M1["reuse partial as accumulator"]
+        M1 --> S1["owned Hessian symmetrized in tiles"]
+        S1 --> F1["FP32 Hessian cast in row chunks"]
+        W1["FP32 weight"] --> N1["normalize one row chunk into residual"]
+        N1 --> R1["residual updated in row chunks"]
+        W1 --> G1["greedy scales one row chunk in place"]
+        G1 --> H1E["one error Hessian plane then released"]
+        W1 --> O1["objective converts one row chunk to FP64"]
+        I1["int64 codes"] --> P1["in-place sign extension on one copy"]
+    end
+    style M1 fill:#d9f7be,stroke:#237804
+    style S1 fill:#d9f7be,stroke:#237804
+    style N1 fill:#d9f7be,stroke:#237804
+    style G1 fill:#d9f7be,stroke:#237804
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD_DECODE["Before: full-layer decode scratch"]
+        direction TB
+        C0["all codes"] --> U0["full int64 unsigned plane"]
+        U0 --> T0["decoded tile and selected tile"]
+        T0 --> L0["list of all target tiles"]
+        L0 --> CAT0["torch.cat full output copy"]
+    end
+    style U0 fill:#ffccc7,stroke:#cf1322
+    style L0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_DECODE["After: bounded tile decode"]
+        direction TB
+        C1["row tile codes"] --> U1["tile int64 indices"]
+        U1 --> T1["decode into output slice"]
+        T1 --> MORE{"more rows?"}
+        MORE -- yes --> C1
+        MORE -- no --> OUT1["preallocated output"]
+    end
+    style U1 fill:#d9f7be,stroke:#237804
+    style OUT1 fill:#d9f7be,stroke:#237804
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| Hessian materialization | Zero accumulator beside each captured FP64 partial | Reuse the first same-device partial as the accumulator; incremental materializations reuse `H2` in place |
+| Owned Hessian preparation | Full `H + H.T` temporary and another owned clone | Tile the symmetrization over `_HESSIAN_TILE_ROWS` on the owned buffer; no second full FP64 copy |
+| FP32 Hessian | Full FP64 division and cast plane | Row-chunked FP64 division/cast into one preallocated FP32 plane |
+| Initial scales | Full FP64 weight copy for row norms | Row-chunked FP64 norm, clamped and cast into a small FP32 vector |
+| Residual normalization | Full FP64 weight, FP64 normalized plane, FP32 plane and residual clone | Row-chunked FP64 normalization into one FP32 residual plane |
+| Residual update | Full `centers.index_select` output | Bounded residual row chunks |
+| Greedy search | Full scaled weight, decoded plane, error plane, error-Hessian plane | Row-chunked scaled weight; in-place error; error-Hessian plane released before the group loop |
+| Objective scoring | Full FP64 source-weight copy | Convert one row chunk at a time |
+| Finiteness checks | Full-size `torch.isfinite` composite `abs` plane | Row-chunked `isnan`/`isinf` checks |
+| Packing | Boolean mask, subtraction and `where` planes | One private int64 copy with in-place two's-complement conversion |
+| Decoding | Whole-layer int64 unpack, tile list and `torch.cat` | Per-tile unpack and direct write into preallocated output; internal tile cap is 1M values |
+
+The bounded work is not a weight cache.  The only retained state is the
+existing captured Hessian until `free()`; solver, search and decode scratch are
+released before the call returns.
+
+### Measured impact
+
+Measured on an RTX 4090 (`CUDA_VISIBLE_DEVICES=0`, Torch `2.15.0+cu132`) and
+on the shared host CPU against baseline `36277a140`; the AQLM code is unchanged
+at PR base `3dc6e7e25`.  GPU 0 was idle (`0%`, `4 MiB` used) during the runs;
+the CPU host was shared (`load average` about 60 on 320 threads), so CPU
+latencies were collected single-threaded (`torch.set_num_threads(1)`) across
+three interleaved rounds of seven timed calls.  GPU rounds used eight CPU
+threads, five interleaved rounds for quantization and three for decoding.
+Peak memory is the allocator delta around one call on CUDA and live storage
+bytes through a Torch dispatch probe on CPU, excluding prepared inputs.
+Latency is the median of repeated synchronized calls.
+
+| Case | Device | Before peak | After peak | Peak change | Before median | After median | Latency change |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quantize 1x8 `2048 x 2048`, zero epochs | RTX 4090 | 272.04 MiB | **90.02 MiB** | -182.02 MiB (-66.9%) | 65.54 ms | 61.44 ms | -6.3% |
+| Quantize 1x8 `4096 x 4096`, zero epochs | RTX 4090 | 1088.08 MiB | **336.02 MiB** | -752.06 MiB (-69.1%) | 359.24 ms | 354.06 ms | -1.4% |
+| Quantize 1x8 `1024 x 1024`, one epoch | RTX 4090 | 72.04 MiB | **36.02 MiB** | -36.02 MiB (-50.0%) | 36.46 ms | 37.04 ms | +1.6% |
+| Decode `2048 x 2048`, `tile_rows=64` | RTX 4090 | 40.50 MiB | **17.25 MiB** | -23.25 MiB (-57.4%) | 1.16 ms | 1.42 ms | +0.26 ms |
+| Decode `2048 x 2048`, default tile | RTX 4090 | 56.00 MiB | **26.00 MiB** | -30.00 MiB (-53.6%) | 0.10 ms | 0.19 ms | +0.09 ms |
+| Quantize 1x8 `512 x 512`, zero epochs | CPU, 1 thread | 31.53 MiB | **22.52 MiB** | -9.01 MiB (-28.6%) | 161.49 ms | 156.73 ms | -2.9% |
+| Quantize 1x8 `512 x 512`, one epoch | CPU, 1 thread | 31.53 MiB | **22.52 MiB** | -9.01 MiB (-28.6%) | 216.06 ms | 216.48 ms | +0.2% |
+| Decode `512 x 1024`, `tile_rows=64` | CPU, 1 thread | 5.25 MiB | **2.63 MiB** | -2.63 MiB (-50.0%) | 1.24 ms | 1.19 ms | -4.0% |
+| Decode `2048 x 2048`, default tile | CPU, 1 thread | 56.00 MiB | **26.00 MiB** | -30.00 MiB (-53.6%) | 30.87 ms | 9.02 ms | -70.8% |
+
+The bounded decode tiles trade 0.09–0.26 ms of extra tile/copy launches on
+CUDA for removing the full-layer index and concatenation planes; the explicit
+full-layer CPU decode is faster because it no longer builds and copies a tile
+list.  `AQLMLinear.forward` already slices its own output-row tile before
+calling the decoder, so its tile remains one bounded call; a separate
+`2048 x 2048` FP32 forward check with batch 8 measured 0.235–0.244 ms before
+and 0.240–0.264 ms after, with 12.19 MiB peak on both sides (host noise range).
+
+```bash
+# Peak memory and latency (same command against base and branch trees):
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD /root/venv/bin/python \
+  tests/benchmark/bench_aqlm_quant_memory.py \
+  --device cuda --rows 2048 --cols 2048 --scenario quantize_zero --runs 5
+
+# CPU peak and latency:
+PYTHONPATH=$PWD /root/venv/bin/python \
+  tests/benchmark/bench_aqlm_quant_memory.py \
+  --device cpu --rows 512 --cols 512 --scenario quantize_zero \
+  --threads 1 --runs 7
+```
+
+The regression suite is
+[tests/test_aqlm_quant_memory.py](../tests/test_aqlm_quant_memory.py).  On
+unmodified base `3dc6e7e25`, six peak assertions fail: CPU quantize 31.53 MiB
+against 26 MiB, CUDA quantize 272.04 MiB against 140 MiB, tiled decode 5.25
+CPU / 40.50 CUDA MiB against 4 / 25 MiB, and default decode 56.00 CPU / CUDA
+MiB against 40 MiB.  All 18 nodes pass after the change.  A separate
+CPU/CUDA comparison of 26 CPU and 31 CUDA solver, search, extreme-Hessian,
+fallback, materialization and decode outputs, including FP16 and FP64 decode
+casts and tiled/full decode, found zero bitwise mismatches against the base
+tree.
+
+### Kernel and scratch contract
+
+| Field | Value |
+| --- | --- |
+| Operation | AQLM additive-codebook fitting, FP64 objective scoring, signed code packing and additive codebook decoding |
+| Regimes | Quantization-time solver for any positive output/input shape divisible by `in_group_size`; explicit decode and `AQLMLinear` bounded output-row forward |
+| Dispatch domain | Unchanged: `AQLMLinear` / `BACKEND.AQLM_TORCH`; no kernel or backend selection change |
+| Layouts | Unchanged `[M, K, 1, g]` codebooks, `[O, J, M]` signed container codes and `[O, 1, 1, 1]` scales |
+| Numerics | Bitwise identical solver and codec outputs across the exercised CPU/CUDA matrix; independent FP64 scalar decode and projection-oracle tests retained; inference keeps `AQLMLinear` forward dtype and output rounding |
+| Determinism | Stable sorting, `deterministic_topk` and fixed device partial order unchanged; row chunks are elementwise or row-independent, with no atomics |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 4090 (sm_89) run; ROCm and other CUDA architectures were not rerun here |
+| Resources | 32 MiB row-chunk budget, 1024-row FP64 Hessian tile, 1M-value decode tile; no persistent dense or dequantized cache |
+| Runtime contract | Quantization-time solver and eager `AQLMLinear`; no graph-capture or compile claim changes |
+| Selectability | No new environment switch, backend, config field or public API; existing `owns_hessian` ownership contract documented |
+
 ## Rotation and Hadamard scratch
 
 The rotation helpers (`gptqmodel/quantization/rotation/rotation.py`) and the
@@ -5099,6 +5286,13 @@ width; the PairSwap peak is bounded by chunking. The
   the uint8 destination code plane with a bounded reused INT64 index buffer and
   no full FP32 level gather, and A-SINQ releases its replay plane before the
   candidate projection.  No expanded quantization scratch survives the call.
+- AQLM quantization reuses the first captured FP64 Hessian partial as its
+  accumulator, symmetrizes an owned Hessian in bounded tiles, converts FP64
+  weight and objective operands in row chunks, keeps one FP32 residual plane,
+  and releases the greedy-search error plane before the group loop.  Packing
+  signs one private int64 copy, and decoding writes bounded 1M-value row tiles
+  into one preallocated output.  No decoded weight or solver scratch survives
+  the call, and `AQLMLinear` retains only packed codebooks, codes and scales.
 - Rotation and Hadamard helpers retain no dense weight or activation cache.
   Their only persistent state is the read-only constant Hadamard factor cache
   (at most 172 x 172 FP32 values per factor).

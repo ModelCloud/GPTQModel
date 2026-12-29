@@ -182,6 +182,22 @@ The first version provides only the portable Torch decoder `AQLMLinear`
 | Dtype | Supports FP16, BF16, and FP32. The [forward dtype contract](forward-dtype-lock.md) applies: the first forward fixes the activation dtype, outputs use the input dtype, and stored buffer dtypes are frozen after the first forward. |
 | Runtime | Eager Torch only. Graph capture, `torch.compile`, and training are not supported. Empty batches bypass decoding. |
 
+## Quantization and decode scratch
+
+The solver reuses captured FP64 Hessian partials, symmetrizes an owned Hessian
+in bounded tiles, converts FP64 weight, normalization and objective operands in
+row chunks, and keeps one FP32 residual plane for k-means initialization.  Its
+default greedy search scales only one weight row chunk at a time and releases
+the initial error plane before the group loop.  `torch.isfinite` checks run on
+row chunks so they do not allocate a full `abs` plane, code packing signs one
+private int64 copy, and `decode_aqlm_weight` unpacks and writes bounded 1M-value
+row tiles directly into a preallocated output instead of accumulating a tile
+list and concatenating it.  `AQLMLinear` still decodes bounded output-row tiles
+and retains only packed codebooks, codes, scales and optional bias.
+
+Peak memory and latency measurements, the before/after lifecycle, and the
+scratch contract are documented in [AQLM quantization scratch](kernel-scratch-lifecycle.md#aqlm-quantization-scratch).
+
 ## Quantization and inference flow
 
 ```mermaid
