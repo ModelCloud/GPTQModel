@@ -443,6 +443,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.rt_detr_v2.configuration.RTDetrV2Config": [
         "rt_detr_v2"
     ],
+    "gptqmodel.models.ports.yolos.configuration.YolosConfig": [
+        "yolos"
+    ],
     "gptqmodel.models.ports.d_fine.configuration.DFineConfig": [
         "d_fine"
     ],
