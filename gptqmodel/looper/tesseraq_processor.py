@@ -298,7 +298,11 @@ class TesseraQProcessor(GPTQProcessor):
         clean_inputs = layer_inputs
         if clean_selection is not None and clean_selection[0] == layer_index:
             clean_inputs = clean_selection[1]
-        with torch.inference_mode(False), torch.enable_grad():
+        with (
+            torch.inference_mode(False),
+            torch.enable_grad(),
+            native_correction_precision(_module_device(pristine)),
+        ):
             self._optimize_layer(
                 layer_index=layer_index,
                 pristine=pristine,
@@ -464,14 +468,6 @@ class TesseraQProcessor(GPTQProcessor):
         return residual.square().sum(dim=-1).mean()
 
     def _optimize_layer(
-        self,
-        **kwargs,
-    ) -> None:
-        device = _module_device(kwargs["pristine"])
-        with native_correction_precision(device):
-            self._optimize_layer_impl(**kwargs)
-
-    def _optimize_layer_impl(
         self,
         *,
         layer_index: int,

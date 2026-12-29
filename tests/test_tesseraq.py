@@ -358,10 +358,19 @@ def test_tesseraq_train_skips_optimizer_step_for_unrouted_batch():
     assert result.codes.shape == block.proj.weight.shape
 
 
-DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+AUTOCAST_DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+            reason="accelerator BF16 autocast is unavailable",
+        ),
+    ),
+]
 
 
-@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
 def test_tesseraq_linear_forward_ignores_ambient_autocast(device):
     torch.manual_seed(11)
     linear = torch.nn.Linear(8, 4, device=device, dtype=torch.float32)
@@ -384,7 +393,7 @@ def test_tesseraq_linear_forward_ignores_ambient_autocast(device):
     torch.testing.assert_close(actual, reference, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
 def test_tesseraq_block_training_ignores_ambient_autocast(device):
     class Block(torch.nn.Module):
         def __init__(self):

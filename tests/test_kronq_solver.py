@@ -301,10 +301,19 @@ def test_biip_working_stats_ignore_gradient_after_transform():
     assert r1.codes.shape == r2.codes.shape
 
 
-DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+AUTOCAST_DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+            reason="accelerator BF16 autocast is unavailable",
+        ),
+    ),
+]
 
 
-@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
 def test_solve_kronq_weight_ignores_ambient_autocast(device):
     w, h, c, g = (
         tensor.to(device) for tensor in _fixture(m=4, n=12, seed=17)

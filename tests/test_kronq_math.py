@@ -870,7 +870,19 @@ def test_working_solver_preserves_finite_loss_across_columns(device):
     assert result.loss_sum == pytest.approx(squared_error.sum().item() / 2, rel=1e-6)
 
 
-@pytest.mark.parametrize("device", DEVICES)
+AUTOCAST_DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+            reason="accelerator BF16 autocast is unavailable",
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
 def test_biip_preprocess_ignores_ambient_autocast(device):
     torch.manual_seed(7)
     w = torch.randn(16, 52, device=device, dtype=torch.float32)
@@ -906,7 +918,7 @@ def test_biip_preprocess_ignores_ambient_autocast(device):
         torch.testing.assert_close(observed, expected, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
 def test_kronq_working_solver_ignores_ambient_autocast(device):
     torch.manual_seed(13)
     w = torch.randn(4, 8, device=device, dtype=torch.float32) * 0.4
@@ -936,3 +948,43 @@ def test_kronq_working_solver_ignores_ambient_autocast(device):
         else:
             torch.testing.assert_close(observed, expected, rtol=0, atol=0)
     assert actual.loss_sum == reference.loss_sum
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+def test_kronq_effective_weight_uses_weight_device_for_autocast(device):
+    rows, columns = 4, 52
+    weight = torch.arange(rows * columns, dtype=torch.float32).sin().reshape(rows, columns).to(device)
+    input_mul = torch.linspace(0.3, 1.5, columns)
+    output_mul = torch.tensor([-1.5, 1.0, -2.0, 0.1])
+    expected = _hadamard_matrix(rows) @ weight.cpu().double() @ _hadamard_matrix(columns).T
+    expected = expected * output_mul[:, None] * input_mul[None, :]
+    reference = kronq_effective_weight(weight, input_mul, output_mul)
+    torch.testing.assert_close(reference.cpu().double(), expected, rtol=1e-6, atol=1e-6)
+
+    with torch.autocast(device_type=device, dtype=torch.bfloat16):
+        assert torch.is_autocast_enabled(device)
+        actual = kronq_effective_weight(
+            input_mul=input_mul, output_mul=output_mul, working_weight=weight
+        )
+        assert torch.is_autocast_enabled(device)
+
+    torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+def test_kronq_grid_fit_preserves_bfloat16_scoring_under_autocast(device):
+    values = torch.tensor([[-28, 4, 5]], device=device, dtype=torch.bfloat16) / 7
+    expected_scale = values.new_tensor([0.310546875])
+    expected_zero = values.new_tensor([13])
+
+    scale, zero = fit_kronq_grid(values, 4)
+    torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
+    torch.testing.assert_close(zero, expected_zero, rtol=0, atol=0)
+
+    with torch.autocast(device_type=device, dtype=torch.bfloat16):
+        assert torch.is_autocast_enabled(device)
+        scale, zero = fit_kronq_grid(values, 4)
+        assert torch.is_autocast_enabled(device)
+
+    torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
+    torch.testing.assert_close(zero, expected_zero, rtol=0, atol=0)
