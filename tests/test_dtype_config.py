@@ -121,3 +121,20 @@ def test_storage_is_not_rounded_through_compute(tmp_path):
     with pytest.warns(DeprecationWarning, match="DtypeConfig"):
         legacy = GPTQModel.load(source, device="cpu", dtype=torch.bfloat16)
     assert legacy.model.lm_head.weight.dtype == torch.bfloat16
+
+
+@pytest.mark.parametrize("stored", ["embed.weight", "head.weight"])
+def test_tied_checkpoint_infers_shared_storage(stored):
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Module()
+    model.embed = torch.nn.Embedding(8, 4)
+    model.head = torch.nn.Linear(4, 8, bias=False)
+    model.head.weight = model.embed.weight
+    model.all_tied_weights_keys = {"head.weight": "embed.weight"}
+    state = {stored: model.embed.weight.half()}
+    plan = DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+    assert plan.for_module("embed") == plan.for_module("head") == torch.float16
+    state["head.weight" if stored == "embed.weight" else "embed.weight"] = model.embed.weight
+    with pytest.raises(ValueError, match="tied"):
+        DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)

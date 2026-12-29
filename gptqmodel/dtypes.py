@@ -86,6 +86,13 @@ class DtypePlan:
         rules = config.dynamic or {}
         unused = set(rules)
         targets = {}
+        ties = getattr(model, "all_tied_weights_keys", None) or {}
+        # Checkpoints may serialize only one name for a shared parameter.
+        stored = {}
+        if state_dict is not None:
+            for dst, src in ties.items():
+                if dst in state_dict:
+                    stored.setdefault(src, dst)
         for name, module in model.named_modules():
             linear = type(module) is nn.Linear
             embedding = type(module) is nn.Embedding
@@ -106,7 +113,11 @@ class DtypePlan:
                 # A global weight conversion never narrows normalization parameters.
                 target = None
             if target is None and state_dict is not None:
-                value = state_dict.get(key)
+                lookup = key
+                if key not in state_dict:
+                    source = ties.get(key, key)
+                    lookup = source if source in state_dict else stored.get(source, key)
+                value = state_dict.get(lookup)
                 if hasattr(value, "get_dtype"):
                     target = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16}.get(value.get_dtype())
                 else:
@@ -120,7 +131,7 @@ class DtypePlan:
                 targets[f"{name}.bias"] = target
         if unused:
             raise ValueError(f"DtypeConfig.dynamic matched no eligible dense module: {sorted(unused)}")
-        for dst, src in (getattr(model, "all_tied_weights_keys", None) or {}).items():
+        for dst, src in ties.items():
             if targets.get(dst, compute) != targets.get(src, compute):
                 raise ValueError(f"Conflicting storage dtypes for tied parameters {dst} and {src}")
         return cls(compute, targets)

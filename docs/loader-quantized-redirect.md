@@ -180,6 +180,17 @@ flowchart TD
     G --> H
 ```
 
+When a checkpoint saves only one copy of a tied embedding and output head,
+both names inherit its storage dtype. Explicitly conflicting dtypes still fail.
+
+```mermaid
+flowchart LR
+    A[Missing tied weight] -->|Before| B[Assume compute dtype]
+    A -->|Now| C{Shared copy saved?}
+    C -->|Yes| D[Infer storage from saved copy]
+    C -->|No| B
+```
+
 ### Selecting attention
 
 Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string
