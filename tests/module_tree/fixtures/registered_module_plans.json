@@ -68,6 +68,7 @@
     "umt5": "UMT5QModel",
     "longt5": "LongT5QModel",
     "led": "LEDQModel",
+    "d_fine": "DFineQModel",
     "fsmt": "FSMTQModel",
     "vits": "VitsQModel",
     "m2m_100": "M2M100QModel",
@@ -1156,6 +1157,18 @@
         ["mixer:!"],
         ["mixer.in_proj", "mixer.conv1d:!", "mixer.norm:!"],
         ["mixer.out_proj"]
+      ]
+    },
+    "DFineQModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "FSMTQModel/gptq": {

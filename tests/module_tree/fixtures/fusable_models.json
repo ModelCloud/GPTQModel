@@ -3509,6 +3509,10 @@
       "definition": "UniSpeechSatCTCQModel",
       "reason": "UniSpeech-SAT CTC keeps split projections in its acoustic encoder."
     },
+    "d_fine": {
+      "definition": "DFineQModel",
+      "reason": "D-FINE gives Q and K image position embeddings while V reads image features directly. Its hybrid encoder has no qualified fusion profile."
+    },
     "data2vec-audio": {
       "definition": "Data2VecAudioCTCQModel",
       "reason": "Data2Vec Audio CTC keeps split projections in its acoustic encoder."
