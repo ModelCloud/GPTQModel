@@ -110,6 +110,56 @@ if TRITON_AVAILABLE:
         tl.store(output + offsets, high, mask=mask)
         tl.store(output + total + offsets, low, mask=mask)
 
+    @triton_jit(do_not_specialize=["total", "columns", "rank"])
+    def _mdbf_split_or_accumulate_kernel(
+        projection, signs, row_env, rank_env, max_abs, pair, output,
+        projection_size, total, columns, rank, wide_programs,
+        ENVELOPES: tl.constexpr, SPLIT_BLOCK: tl.constexpr,
+        OUTPUTS: tl.constexpr, RANK_BLOCK: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        use_split = tl.load(max_abs) <= 65504.0
+        start = pid * SPLIT_BLOCK
+        if start < projection_size:
+            offsets = start + tl.arange(0, SPLIT_BLOCK)
+            mask = offsets < projection_size
+            value = tl.full((SPLIT_BLOCK,), 0.0, tl.float32)
+            if use_split:
+                value = tl.load(projection + offsets, mask=mask, other=0.0)
+            high = value.to(tl.float16)
+            low = (value - high.to(tl.float32)).to(tl.float16)
+            tl.store(pair + offsets, high, mask=mask)
+            tl.store(pair + projection_size + offsets, low, mask=mask)
+
+        if not use_split and pid < wide_programs:
+            rank_offsets = tl.arange(0, RANK_BLOCK)
+            for base in range(pid * OUTPUTS, total, wide_programs * OUTPUTS):
+                offsets = base + tl.arange(0, OUTPUTS)
+                rows = offsets // columns
+                channels = offsets % columns
+                products = tl.zeros((OUTPUTS, RANK_BLOCK), tl.float32)
+                for start in range(0, rank, RANK_BLOCK):
+                    indices = start + rank_offsets
+                    valid = (offsets[:, None] < total) & (indices[None, :] < rank)
+                    proj = tl.load(
+                        projection + rows[:, None] * rank + indices[None, :],
+                        mask=valid, other=0.0,
+                    )
+                    amplitude = tl.zeros((OUTPUTS, RANK_BLOCK), tl.float32)
+                    for e in tl.static_range(ENVELOPES):
+                        u_row = tl.load(row_env + channels * ENVELOPES + e).to(tl.float32)
+                        u_rank = tl.load(
+                            rank_env + indices * ENVELOPES + e,
+                            mask=indices < rank, other=0.0,
+                        ).to(tl.float32)
+                        amplitude = tl.fma(u_row[:, None], u_rank[None, :], amplitude)
+                    factor = channels[:, None] * rank + indices[None, :]
+                    packed = tl.load(signs + (factor >> 3), mask=valid, other=0).to(tl.int32)
+                    weight = tl.where(((packed >> (factor & 7)) & 1) == 0, amplitude, -amplitude)
+                    products = tl.fma(proj, weight, products)
+                prior = tl.load(output + offsets, mask=offsets < total, other=0.0)
+                tl.store(output + offsets, prior + tl.sum(products, 1), mask=offsets < total)
+
 
 def _validate_factor(
     signs: torch.Tensor,
@@ -216,8 +266,48 @@ def mdbf_triton_decode_pair(
     return output
 
 
+def mdbf_triton_split_or_accumulate(
+    projection: torch.Tensor,
+    output: torch.Tensor,
+    signs: torch.Tensor,
+    row_envelopes: torch.Tensor,
+    rank_envelopes: torch.Tensor,
+) -> torch.Tensor:
+    """Split a contiguous FP32 projection, or accumulate its wide product and emit zeros."""
+
+    columns, rank, _ = _validate_factor(signs, row_envelopes, rank_envelopes)
+    if projection.ndim != 2 or projection.shape[1] != rank or output.shape != (projection.shape[0], columns):
+        raise ValueError("MDBF expected projection [M, rank] and output [M, columns].")
+    if not projection.is_cuda or projection.device != signs.device or output.device != signs.device:
+        raise ValueError("MDBF projection, output and factors must share a GPU.")
+    if projection.dtype != torch.float32 or output.dtype != torch.float32:
+        raise ValueError("MDBF projection and output must be FP32.")
+    if signs.dtype != torch.uint8 or row_envelopes.dtype != torch.float16 or rank_envelopes.dtype != torch.float16:
+        raise ValueError("MDBF expected uint8 signs and FP16 envelopes.")
+    if not all(t.is_contiguous() for t in (projection, output, signs, row_envelopes, rank_envelopes)):
+        raise ValueError("MDBF split and accumulation require contiguous tensors.")
+
+    total = projection.numel()
+    if total == 0:
+        return torch.empty((2, *projection.shape), dtype=torch.float16, device=projection.device)
+
+    max_abs = projection.abs().amax()
+    pair = torch.empty((2, *projection.shape), dtype=torch.float16, device=projection.device)
+    outputs = 4
+    wide_programs = min(triton.cdiv(output.numel(), outputs), 128)
+    programs = max(triton.cdiv(total, _DEFAULT_BLOCK), wide_programs)
+    _mdbf_split_or_accumulate_kernel[(programs,)](
+        projection, signs, row_envelopes, rank_envelopes, max_abs, pair, output,
+        total, output.numel(), output.shape[1], projection.shape[1], wide_programs,
+        ENVELOPES=row_envelopes.shape[1], SPLIT_BLOCK=_DEFAULT_BLOCK,
+        OUTPUTS=outputs, RANK_BLOCK=32, num_warps=4,
+    )
+    return pair
+
+
 __all__ = [
     "TRITON_AVAILABLE",
     "mdbf_triton_decode",
     "mdbf_triton_decode_pair",
+    "mdbf_triton_split_or_accumulate",
 ]

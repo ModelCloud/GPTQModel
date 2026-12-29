@@ -79,4 +79,38 @@ def assert_mdbf_close(
         )
 
 
-__all__ = ["assert_mdbf_close"]
+def mixed_range_projection(module_type, tokens, paths):
+    """Two orthogonal ranks, one overflowing FP16 and one needing a subnormal."""
+    module = module_type(
+        1, 64, 64, bias=True, target_bits=2.5, envelope_rank=2,
+        paths=paths, admm_steps=0, register_buffers=True,
+    ).cuda().eval()
+    with torch.no_grad():
+        for _, tensor in module.named_buffers():
+            tensor.zero_()
+        # Path 0 has projections 65504 * 32768 and 4 * 2**-24.
+        # U ignores the large rank and multiplies the small rank by 32768.
+        module.mdbf_v_row[0, 0, 0] = 32768
+        module.mdbf_v_row[0, 1, 1] = 2 ** -24
+        module.mdbf_v_rank[0, 0, 0] = 1
+        module.mdbf_v_rank[0, 1, 1] = 1
+        module.mdbf_u_row[0, :, 1] = 32768
+        module.mdbf_u_rank[0, 1, 1] = 1
+        if paths == 2:
+            # The next path fits FP16. Verify accumulation across both paths.
+            module.mdbf_v_row[1, 1, 0] = 1
+            module.mdbf_v_rank[1, 0, 0] = 1
+            module.mdbf_u_row[1, :, 0] = 2 ** -10
+            module.mdbf_u_rank[1, 0, 0] = 1
+        module.bias.fill_(2 ** -9)
+
+    inputs = torch.zeros((tokens, 64), dtype=torch.float16, device="cuda")
+    inputs[0, 0] = 65504
+    inputs[:, 1] = 4
+    # Evaluate the decoded coefficients analytically in output coordinates.
+    value = 2 ** -7 + (paths - 1) * 2 ** -8 + 2 ** -9
+    expected = torch.full_like(inputs, value)
+    return module, inputs, expected
+
+
+__all__ = ["assert_mdbf_close", "mixed_range_projection"]

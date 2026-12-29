@@ -21,6 +21,7 @@ from ...quantization.mdbf_triton_kernel import (
     TRITON_AVAILABLE,
     mdbf_triton_decode,
     mdbf_triton_decode_pair,
+    mdbf_triton_split_or_accumulate,
 )
 from ...utils.backend import BACKEND
 from . import empty_linear_output
@@ -141,17 +142,17 @@ class MDBFTritonLinear(MDBFLinear):
                     )
                     del right
 
-                    projected_hi = projected.to(torch.float16)
-                    projected_lo = (projected - projected_hi.float()).to(torch.float16)
-                    del projected
-
-                    left = mdbf_triton_decode_pair(
+                    left_args = (
                         self.mdbf_u_signs[path],
                         self.mdbf_u_row[path],
                         self.mdbf_u_rank[path],
                     )
-                    # Three terms recover the second product to roughly FP32
-                    # precision; the omitted low*low term is below 1e-7.
+                    projected_hi, projected_lo = mdbf_triton_split_or_accumulate(
+                        projected, output, *left_args
+                    ).unbind(0)
+                    del projected
+
+                    left = mdbf_triton_decode_pair(*left_args)
                     torch.addmm(
                         output,
                         projected_hi,
@@ -161,6 +162,8 @@ class MDBFTritonLinear(MDBFLinear):
                         out=output,
                         out_dtype=torch.float32,
                     )
+                    # Three terms recover the second product to roughly FP32
+                    # precision; the omitted low*low term is below 1e-7.
                     torch.addmm(
                         output,
                         projected_lo,

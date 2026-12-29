@@ -21,7 +21,7 @@ per-call scratch released before the operator returns.
 | Regimes | Decode batches `M = 1..16` and prefill batches `M = 512..2048`, with no padding or dimension divisibility requirement. Measured on `N = K = 4096`, inner rank `3016`, target `1.5` BPW. |
 | Dispatch domain | `METHOD.MDBF`, `FORMAT.MDBF`, `BACKEND.MDBF_NATIVE`, FP16/BF16/FP32 activation. Supported targets are NVIDIA SM89 and SM120 under CUDA, and AMD gfx1201 under ROCm. `BACKEND.AUTO` selects native when the target architecture matches and the JIT toolchain or prebuilt extension is available. |
 | Layouts | Unchanged `mdbf_v1` sign masks, FP16 envelopes, optional FP32 bias, and output shape/dtype. |
-| Numerics | SM89 and SM120 use fused decode/GEMV for small batches where validated, handwritten FP32 decode plus cuBLAS FP32 GEMMs for BF16/FP32 and fallback paths, and high/low FP16 factor decomposition with FP32 accumulation for range-safe FP16 prefill. gfx1201 uses handwritten FP32 decode plus ATen/rocBLAS FP32 GEMMs for BF16/FP32 and high/low FP16 decomposition for FP16. All paths add bias in FP32 and cast once. |
+| Numerics | SM89 and SM120 use fused decode/GEMV for small batches where validated, handwritten FP32 decode plus cuBLAS FP32 GEMMs for BF16/FP32 and fallback paths, and high/low FP16 factor decomposition with FP32 accumulation for range-safe FP16 prefill. gfx1201 uses handwritten FP32 decode plus ATen/rocBLAS FP32 GEMMs for BF16/FP32 and high/low FP16 decomposition for FP16. When the FP32 projection exceeds the finite FP16 range, the split emits zeros and a shared native kernel multiplies the original projection by the left factor decoded from its packed signs and envelopes in FP32. All paths add bias in FP32 and cast once. |
 | Determinism | No persistent decoded-factor cache or cross-call factor buffers. The only memoized value is a scalar FP16 range verdict for unchanged checkpoint buffers. Repeated forwards are bitwise identical for fixed inputs. |
 | Architecture coverage | Exact gates only: CUDA capability `(8, 9)` or `(12, 0)`, and ROCm `gfx1201`. No other GPU architecture is claimed. |
 | Resources | Per-call decoded factors and intermediates are released as soon as their consuming stage finishes, before the next factor is allocated. On a `4096 x 4096`, 1.5 BPW projection with rank `3016`, an FP16 high/low factor pair is about 49 MiB. On SM120 an FP32 output is accumulated in place, and the epilogue reads and writes each element in the same thread. All transient scratch is released before the call returns. |
@@ -33,6 +33,11 @@ fuse the matrix-vector reduction. Dense prefill matrix products dispatch to
 cuBLAS or ATen/rocBLAS so that their accumulation order matches the existing
 Torch oracle. GPT-QModel keeps `ROCBLAS_USE_HIPBLASLT=0` for deterministic
 quantization, which limits R9700 BF16/FP32 prefill performance.
+
+The [FP16 projection range table](mdbf-triton-kernel.md#fp16-projection-range)
+also applies to the native high/low paths. One native kernel chooses between
+the FP16 split and the wide product, and initializes the accumulator on the
+first path. The projection is released before decoding the left factor.
 
 ## Accuracy contract
 
@@ -54,6 +59,9 @@ The native tests cover:
 - Multiple paths, no bias, leading dimensions, non-contiguous inputs, range
   fallback, dtype locks, differentiable fallback, repeated determinism, and
   absence of retained factor scratch.
+- A synthetic projection whose decoded factors fit FP16 but whose activation
+  product exceeds the FP16 range, for small and large batches and multiple
+  paths, including small and large projections in the same row and batch.
 - Profiler checks that the handwritten kernels execute without Triton decode
   kernels.
 - End-to-end `GPTQModel.save` and `GPTQModel.load` through `BACKEND.AUTO`
