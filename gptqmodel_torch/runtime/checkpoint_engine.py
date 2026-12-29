@@ -666,14 +666,24 @@ def _add_unmatched_checkpoint_key(key: str, model, loading_info) -> None:
 def _changes_common_prefix(renamed_sources):
     """A uniform prefix of complete dotted components preserves natural order."""
     original, renamed = next(iter(renamed_sources.items()))
-    if len(original) > len(renamed):
-        prefix = original.removesuffix(renamed)
-        return prefix.endswith(".") and all(
-            key == prefix + source for key, source in renamed_sources.items()
-        )
-    prefix = renamed.removesuffix(original)
-    return prefix.endswith(".") and all(
-        prefix + key == source for key, source in renamed_sources.items()
+    # Infer the candidate prefixes from the first pair, then verify every
+    # suffix. Matching whole components keeps numeric sort boundaries intact.
+    old, new = original.split("."), renamed.split(".")
+    if old[-1] != new[-1]:
+        return False
+    while old and new and old[-1] == new[-1]:
+        old.pop()
+        new.pop()
+    if not old:
+        prefix = ".".join(new) + "."
+        return all(prefix + key == source for key, source in renamed_sources.items())
+    if not new:
+        prefix = ".".join(old) + "."
+        return all(key == prefix + source for key, source in renamed_sources.items())
+    before, after = ".".join(old) + ".", ".".join(new) + "."
+    return all(
+        key.startswith(before) and after + key[len(before):] == source
+        for key, source in renamed_sources.items()
     )
 
 
