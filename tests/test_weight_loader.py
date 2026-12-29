@@ -2071,7 +2071,7 @@ def test_checkpoint_session_header_index_rejects_ambiguous_inventory(tmp_path, d
     index = tmp_path / "model.safetensors.index.json"
     index.write_text(json.dumps({"weight_map": {"weight": a.name, "other": b.name}}), encoding="utf-8")
 
-    error = "occurs in both" if duplicate else "declare different tensor names"
+    error = "appears in both" if duplicate else "declare different tensor names"
     with pytest.raises(ValueError, match=error):
         CheckpointSession(src=index, index_from_shard_headers=True)
 
