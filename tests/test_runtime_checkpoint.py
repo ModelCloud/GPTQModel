@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 import transformers.conversion_mapping as framework_conversion
 import transformers.core_model_loading as framework_core
@@ -934,12 +935,15 @@ def test_ordered_converter_preserves_entries_with_colliding_renames():
     ]
 
 
-def test_ordered_converter_skips_sort_for_uniform_added_path(monkeypatch):
+@pytest.mark.parametrize("remove", [False, True], ids=["add", "remove"])
+def test_ordered_converter_skips_sort_for_uniform_prefix(monkeypatch, remove):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    prefix = "model.layers.2."
 
     class Prefix:
         def rename_source_key(self, key):
-            return "model.layers.2." + key, None
+            return (key.removeprefix(prefix) if remove else prefix + key), None
 
     class Converter:
         def rename_source_key(self, key):
@@ -954,16 +958,21 @@ def test_ordered_converter_skips_sort_for_uniform_added_path(monkeypatch):
 
     monkeypatch.setattr(engine, "dot_natural_key", track)
     state = {"expert.10": 10, "expert.2": 2, "expert.3": 3}
+    if remove:
+        state = {prefix + key: value for key, value in state.items()}
     entries = engine._checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
     assert [row[-1] for row in entries] == [2, 3, 10]
     assert len(calls) == len(state)
 
 
-def test_ordered_converter_sorts_different_added_paths():
+@pytest.mark.parametrize("remove", [False, True], ids=["add", "remove"])
+def test_ordered_converter_sorts_different_prefixes(remove):
     from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
 
     class Prefix:
         def rename_source_key(self, key):
+            if remove:
+                return key.partition(".")[2], None
             return ("z." if key == "expert.2" else "a.") + key, None
 
     class Converter:
@@ -971,5 +980,8 @@ def test_ordered_converter_sorts_different_added_paths():
             return "packed", "expert"
 
     state = {"expert.10": 10, "expert.2": 2, "expert.3": 3}
+    if remove:
+        state = {"a.expert.10": 10, "z.expert.2": 2, "z.expert.3": 3}
     entries = _checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
-    assert [row[-1] for row in entries] == [3, 10, 2]
+    expected = [2, 3, 10] if remove else [3, 10, 2]
+    assert [row[-1] for row in entries] == expected
