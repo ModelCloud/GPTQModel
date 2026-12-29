@@ -786,9 +786,10 @@ class Lora(Adapter):
 
         # HF/PEFT safetensors keys are case-sensitive: MPT's `Wqkv` and
         # Baichuan's `W_pack` must match the module name exactly. A native
-        # decoder registers the canonical `q`/`v` slot while the PEFT export
-        # stores `q_proj`/`v_proj`, so try every spelling of this module before
-        # giving up (#7845).
+        # decoder registers the canonical `q`/`v` slot. GPT-QModel's own EoRA
+        # export uses those run-time names, but an adapter trained against a
+        # Transformers-named model stores `q_proj`/`v_proj`, so try every
+        # spelling of this module before giving up (#7845).
         lookup_keys = []
         for name in module_name_candidates(weight_key):
             for key in (name, name.lower()):
