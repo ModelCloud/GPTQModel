@@ -84,12 +84,8 @@ def _dense_trust_region_beta(weight, gradient, fake_quantized, factor, alpha):
     error = fake_quantized - weight
     loss = ((error * ghinv + 0.5 * error.square()) / safe).abs()
     loss = torch.where(diag.abs() > tiny, loss, torch.zeros_like(loss))
-    curvature = (gradient * ghinv).sum(dim=-1, keepdim=True) - (
-        ghinv.square() / safe
-    )
-    curvature = torch.where(
-        diag.abs() > tiny, curvature, torch.zeros_like(curvature)
-    )
+    curvature = (gradient * ghinv).sum(dim=-1, keepdim=True) - (ghinv.square() / safe)
+    curvature = torch.where(diag.abs() > tiny, curvature, torch.zeros_like(curvature))
     budget = 2.0 * alpha * loss
     denominator = curvature.clamp_min(budget).clamp_min(tiny)
     fraction = budget / denominator
@@ -116,9 +112,7 @@ def _brute_force_columns(weight, hessian, gradient, beta, levels=15):
         row = sub[:, 0, :].unsqueeze(1)
         f = torch.bmm(gradient[:, :, column:], sub)
         delta = ((quantized - w) / diagonal).unsqueeze(-1) * row
-        delta = delta + beta * (
-            f[:, :, 0:1] / diagonal.unsqueeze(-1) * row - f
-        )
+        delta = delta + beta * (f[:, :, 0:1] / diagonal.unsqueeze(-1) * row - f)
         work[:, :, column:] += delta
     return q, work
 
@@ -131,9 +125,7 @@ def test_trust_region_beta_scratch_bound_and_oracle(device):
     gradient = torch.randn((groups, rows, columns), device=device) * 1e-3
     fake = weight.clone()
     factor = torch.randn((groups, columns, columns), device=device) * 1e-2
-    factor += (
-        torch.eye(columns, device=device).expand(groups, -1, -1) * 0.1
-    )
+    factor += torch.eye(columns, device=device).expand(groups, -1, -1) * 0.1
 
     _, peak = _measure(
         lambda: trust_region_beta(
@@ -155,17 +147,13 @@ def test_trust_region_beta_scratch_bound_and_oracle(device):
         dtype=torch.float64,
         device=device,
     )
-    small_factor = torch.triu(
-        base * 0.05 + torch.eye(small_columns, dtype=torch.float64, device=device)
-    )
+    small_factor = torch.triu(base * 0.05 + torch.eye(small_columns, dtype=torch.float64, device=device))
     small_weight = torch.randn(
         (small_groups, small_rows, small_columns),
         dtype=torch.float64,
         device=device,
     )
-    small_gradient = (
-        torch.randn_like(small_weight) * 1e-3
-    )
+    small_gradient = torch.randn_like(small_weight) * 1e-3
     small_fake = small_weight + torch.randn_like(small_weight) * 0.1
     expected = _dense_trust_region_beta(
         small_weight.cpu(),
@@ -181,9 +169,7 @@ def test_trust_region_beta_scratch_bound_and_oracle(device):
         alpha=0.3,
         factor=small_factor,
     )
-    torch.testing.assert_close(
-        actual.cpu(), expected, rtol=1e-10, atol=1e-10
-    )
+    torch.testing.assert_close(actual.cpu(), expected, rtol=1e-10, atol=1e-10)
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -194,9 +180,7 @@ def test_g2ptq_compensate_scratch_bound_and_oracle(device):
     gradient = torch.randn((groups, rows, columns), device=device) * 1e-3
     beta = torch.rand((groups, rows, 1), device=device)
     factor = torch.randn((groups, columns, columns), device=device) * 1e-2
-    factor += (
-        torch.eye(columns, device=device).expand(groups, -1, -1) * 0.1
-    )
+    factor += torch.eye(columns, device=device).expand(groups, -1, -1) * 0.1
 
     _, peak = _measure(
         lambda: g2ptq_compensate(
@@ -229,9 +213,7 @@ def test_g2ptq_compensate_scratch_bound_and_oracle(device):
     )
     inverse = torch.linalg.inv(hessian)
     small_factor = torch.linalg.cholesky(inverse, upper=True)
-    small_gradient = (
-        torch.randn_like(small_weight) * 1e-2
-    )
+    small_gradient = torch.randn_like(small_weight) * 1e-2
     small_beta = torch.rand(
         (small_groups, small_rows, 1),
         dtype=torch.float64,
@@ -239,9 +221,7 @@ def test_g2ptq_compensate_scratch_bound_and_oracle(device):
     )
     small_beta[0, 0, 0] = 0.0
 
-    expected_q, _ = _brute_force_columns(
-        small_weight, hessian, small_gradient, small_beta
-    )
+    expected_q, _ = _brute_force_columns(small_weight, hessian, small_gradient, small_beta)
     work = small_weight.clone()
 
     def quantize_column(column):
@@ -326,16 +306,9 @@ def _build_solver(device, ordering):
     )
     task = G2PTQ(module, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
-    basis = torch.randn(
-        (groups, columns, columns), device=device
-    ) / columns**0.5
-    hessian = (
-        basis @ basis.transpose(1, 2)
-        + 0.5 * torch.eye(columns, device=device)
-    ).float()
-    gradient = torch.randn(
-        (groups * rows_per_group, columns), device=device
-    ) * 1e-3
+    basis = torch.randn((groups, columns, columns), device=device) / columns**0.5
+    hessian = (basis @ basis.transpose(1, 2) + 0.5 * torch.eye(columns, device=device)).float()
+    gradient = torch.randn((groups * rows_per_group, columns), device=device) * 1e-3
     activations = torch.randn((64, columns), device=device)
     task.add_batch(activations, None)
     task.set_block_statistics(
@@ -348,9 +321,7 @@ def _build_solver(device, ordering):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize(
-    "ordering", ["natural", "desc_act", "act_group_aware"]
-)
+@pytest.mark.parametrize("ordering", ["natural", "desc_act", "act_group_aware"])
 def test_g2ptq_solver_bounded_scratch_and_determinism(device, ordering):
     task = _build_solver(device, ordering)
     if device == "cuda":
@@ -371,9 +342,7 @@ def test_g2ptq_solver_bounded_scratch_and_determinism(device, ordering):
             )
             if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
         }
-        first, peak = _measure(
-            lambda: task.quantize(blocksize=32), ignore_ptrs=ignore_ptrs
-        )
+        first, peak = _measure(lambda: task.quantize(blocksize=32), ignore_ptrs=ignore_ptrs)
     assert peak <= 12 * _MIB
 
     second_task = _build_solver(device, ordering)

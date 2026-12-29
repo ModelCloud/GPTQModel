@@ -48,13 +48,8 @@ def _solver_inputs(device: torch.device, groups: int, rows_per_group: int, colum
     task = G2PTQ(module, qcfg=qcfg)
     task.quantizer.configure(perchannel=True)
     basis = torch.randn((groups, columns, columns), device=device) / columns**0.5
-    hessian = (
-        basis @ basis.transpose(1, 2)
-        + 0.5 * torch.eye(columns, device=device)
-    ).float()
-    gradient = (
-        torch.randn((groups * rows_per_group, columns), device=device) * 1e-3
-    )
+    hessian = (basis @ basis.transpose(1, 2) + 0.5 * torch.eye(columns, device=device)).float()
+    gradient = torch.randn((groups * rows_per_group, columns), device=device) * 1e-3
     activations = torch.randn((64, columns), device=device)
     task.add_batch(activations, None)
     task.set_block_statistics(
@@ -91,9 +86,7 @@ def _trust_region_case(device):
     gradient = torch.randn((groups, rows, columns), device=device) * 1e-3
     fake = weight.clone()
     factor = torch.randn((groups, columns, columns), device=device) * 1e-2
-    factor += (
-        torch.eye(columns, device=device).expand(groups, -1, -1) * 0.1
-    )
+    factor += torch.eye(columns, device=device).expand(groups, -1, -1) * 0.1
 
     def run():
         return trust_region_beta(
@@ -121,9 +114,7 @@ def _compensate_case(device):
     gradient = torch.randn((groups, rows, columns), device=device) * 1e-3
     beta = torch.rand((groups, rows, 1), device=device)
     factor = torch.randn((groups, columns, columns), device=device) * 1e-2
-    factor += (
-        torch.eye(columns, device=device).expand(groups, -1, -1) * 0.1
-    )
+    factor += torch.eye(columns, device=device).expand(groups, -1, -1) * 0.1
 
     def run():
         return g2ptq_compensate(
@@ -165,17 +156,13 @@ def _measure_peak(device, prepare, fn):
         return torch.cuda.max_memory_allocated() - baseline
     with profile(profile_memory=True, record_shapes=False) as profiler:
         fn(context)
-    trace_path = tempfile.mktemp(suffix=".json")
-    try:
+    with tempfile.TemporaryDirectory() as trace_dir:
+        trace_path = os.path.join(trace_dir, "trace.json")
         profiler.export_chrome_trace(trace_path)
         with open(trace_path, encoding="utf-8") as handle:
             trace = json.load(handle)
-    finally:
-        os.unlink(trace_path)
     totals = [
-        event["args"].get("Total Allocated", 0)
-        for event in trace["traceEvents"]
-        if event.get("name") == "[memory]"
+        event["args"].get("Total Allocated", 0) for event in trace["traceEvents"] if event.get("name") == "[memory]"
     ]
     return max(totals, default=0)
 
