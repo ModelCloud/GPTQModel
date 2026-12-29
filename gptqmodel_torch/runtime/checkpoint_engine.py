@@ -667,6 +667,7 @@ def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
 ):
     ordered_entries = []
+    needs_resort = False
     for original_key in sorted(state_dict, key=partial(dot_natural_key, cache={})):
         # Stateful renamings still see the checkpoint's original key order.
         source_key = apply_renamings(original_key, renamings)
@@ -680,12 +681,18 @@ def _checkpoint_load_entries(
 
         entry = original_key, target_key, source_pattern, state_dict[original_key]
         if source_pattern in ordered_source_patterns:
+            needs_resort = needs_resort or source_key != original_key
             ordered_entries.append((source_key, entry))
         else:
             yield entry
 
     # The collection order determines both the stacked row and its shard.
-    for _, entry in sorted(ordered_entries, key=lambda item: dot_natural_key(item[0])):
+    # Unchanged source names already form a sorted subsequence.
+    if needs_resort:
+        cache = {}
+        ordered_entries.sort(key=lambda item: dot_natural_key(item[0], cache=cache))
+        del cache
+    for _, entry in ordered_entries:
         yield entry
 
 
