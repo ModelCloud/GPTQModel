@@ -127,3 +127,63 @@ def test_attention_uses_opposite_view_and_masks_padding():
             dots = layer.q(data[side])[:, span] @ layer.k(source)[:, span].T
             heads.append((dots / 8).softmax(-1) @ layer.v(source)[:, span])
         torch.testing.assert_close(actual[side], layer.out(torch.cat(heads, dim=-1)))
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_attention_matches_reference(backend, dtype):
+    pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.lightglue.configuration_lightglue import LightGlueConfig as RefConfig
+    from transformers.models.lightglue.modeling_lightglue import LightGlueAttention
+
+    from gptqmodel.models.ports.lightglue.modeling import LightGlueAttn
+
+    with torch.random.fork_rng():
+        torch.manual_seed(11)
+        reference_config = RefConfig(num_hidden_layers=1, attn_implementation=backend)
+        local_config = LightGlueConfig(num_hidden_layers=1, attn_implementation=backend)
+        reference = LightGlueAttention(reference_config, 0).eval()
+        local = LightGlueAttn(local_config).eval()
+        x = torch.randn(2, 5, 256)
+        phase = torch.randn(2, 5, 64)
+
+    mapping = {
+        "q.weight": "q_proj.weight",
+        "q.bias": "q_proj.bias",
+        "k.weight": "k_proj.weight",
+        "k.bias": "k_proj.bias",
+        "v.weight": "v_proj.weight",
+        "v.bias": "v_proj.bias",
+        "out.weight": "o_proj.weight",
+        "out.bias": "o_proj.bias",
+    }
+    reference_state = dict(reference.named_parameters())
+    with torch.no_grad():
+        for name, parameter in local.named_parameters():
+            parameter.copy_(reference_state[mapping[name]])
+
+    reference = reference.to(dtype)
+    local = local.to(dtype)
+    x = x.to(dtype)
+    phase = phase.to(dtype)
+    valid = torch.tensor([[True, True, False, True, True], [False, True, True, True, False]])
+    additive = torch.zeros(2, 1, 1, 5, dtype=dtype)
+    additive.masked_fill_(~valid[:, None, None, :], torch.finfo(dtype).min)
+
+    cosine, sine = phase.cos(), phase.sin()
+    expected, _ = reference(x, position_embeddings=(cosine, sine), attention_mask=additive)
+    actual = local(x, valid, phase[:, None])
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    flipped_x = x.unflatten(0, (-1, 2)).flip(1).flatten(0, 1)
+    flipped_mask = additive.unflatten(0, (-1, 2)).flip(1).flatten(0, 1)
+    expected, _ = reference(x, encoder_hidden_states=flipped_x, encoder_attention_mask=flipped_mask)
+    actual = local(x, valid)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+def test_model_accepts_sdpa_backend():
+    config = LightGlueConfig(num_hidden_layers=1, attn_implementation="sdpa")
+    model = LightGlueForKeypointMatching(config)
+    assert model.config._attn_implementation == "sdpa"
