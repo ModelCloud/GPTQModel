@@ -34,6 +34,11 @@
 
 **8.0.0 (Unreleased)**
 
+[Upgrade from 7.15](docs/upgrading-to-8.md) · [8.0 changelog](docs/changelog/recent.md#80-development) · [Published 7.15 examples](https://github.com/ModelCloud/GPTQModel/blob/v7.15.0/README.md)
+
+- **Preview a quantization recipe.** [Quantize](docs/quantize-api.md) accepts a recipe string or a method config. Use `RecipeMix` to give experts a different precision, keep routers unchanged and inspect the rules with `.explain()` before loading weights.
+- **Calibration and replay.** GPTQ and related solvers isolate sensitive math from ambient autocast. [Calibration masks](docs/attention-mask-keep-classification.md) preserve padding across rows, and Gemma 4 replay uses the same per-layer visibility rules as native inference. MACaQ and Paro use CPU float64 for two operations unsupported on Apple MPS.
+
 - **Breaking API change.** Use `src=` for loading and `dst=` for saving. These replace the old path keywords in `GPTQModel.load`, `model.save`, `QuantizeConfig.load` and `config.save`. Positional calls keep their argument order. See the [migration guide](docs/loader-quantized-redirect.md) for `hub=`, `remote=`, disk placement, `attn=SDPAttn()`, `quant=`, `dtypes=DtypeConfig(...)`, `auth=`, sharding and `ModelConfig.build()`.
 - **Standalone PyTorch.** GPT-QModel now installs and runs without Transformers. The [native runtime](docs/standalone-transformers-coverage.md) handles generation, continuous batching, paged KV caches, processors and GGUF conversion for supported architectures. [Tokenicer](docs/standalone-transformers-coverage.md#tokenicer-integration) handles tokenization, chat templates and vocabulary conversion.
 - **External integrations.** Install Optimum and PEFT directly for LoRA interoperability and Evalution directly for task benchmarks. This replaces the `hf` and `eval` installation extras. [PEFT setup](docs/peft.md) · [Evaluation guide](docs/measurement.md)
@@ -624,12 +629,19 @@ calibration workflow. Check the
 
 ## Install 💾
 
-Use a Python environment with a compatible PyTorch build for your hardware:
+The examples below target **8.0 development**. Start with Python 3.11+ and
+a compatible PyTorch build for your hardware, then install from source in a fresh environment.
 
 ```bash
-pip install gptqmodel
-# Or: uv pip install gptqmodel
+git clone https://github.com/ModelCloud/GPTQModel.git
+cd GPTQModel
+python -m pip install .
+gptqmodel doctor
 ```
+
+For **7.15.0**, run `python -m pip install gptqmodel==7.15.0` and follow the
+[7.15 quickstart](https://github.com/ModelCloud/GPTQModel/blob/v7.15.0/README.md).
+The [upgrade guide](docs/upgrading-to-8.md) maps existing scripts to the new API.
 
 For image calibration or HTTP(S) image, audio, and video downloads, install
 `pip install 'gptqmodel[media]'`. Use a torchvision build compatible with
