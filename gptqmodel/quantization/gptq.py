@@ -3915,6 +3915,35 @@ class GPTQ:
 
         return scale, zero, loss_total
 
+    @staticmethod
+    def _loss_accumulator(device: torch.device) -> torch.Tensor:
+        # The block sum can exceed FP32 before token normalization. Keep the
+        # scratch buffer in FP32 and widen the accumulator on CPU and CUDA/ROCm.
+        dtype = torch.float64 if device.type in ("cpu", "cuda") else torch.float32
+        return torch.zeros((), dtype=dtype, device=device)
+
+    @staticmethod
+    def _accumulate_block_loss(loss_total: torch.Tensor, losses: torch.Tensor) -> None:
+        if loss_total.dtype != torch.float64:
+            losses.div_(2)
+            loss_total.add_(losses.sum())
+            return
+
+        count = losses.numel()
+        if count == 0:
+            return
+
+        # sum(dtype=float64) allocates a wide copy of the entire block. Scale
+        # the nonnegative scratch in place only if its FP32 sum could overflow.
+        # A power of two preserves ordinary small losses and bounds the scaled
+        # sum to half the FP32 range. Widen and unscale only the block scalar.
+        max_divisor = 2 << (count - 1).bit_length()
+        limit = torch.finfo(losses.dtype).max / max_divisor
+        divisor = losses.amax().gt_(limit).mul_(max_divisor - 1).add_(1)
+        losses.div_(divisor)
+        block_loss = losses.sum().to(dtype=loss_total.dtype).mul_(divisor)
+        loss_total.add_(block_loss, alpha=0.5)
+
     def _normalize_avg_loss(self, loss_sum: float) -> float:
         """Convert the block loss sum to GPTQ's token-normalized average."""
 
@@ -4060,7 +4089,7 @@ class GPTQ:
 
         # H = self.H.to(device=self.H.device)
 
-        # Capture the NaN-retry diagonal before any activation ordering. The
+        # Capture the retry diagonal before any activation ordering. The mock
         # retry clones ``W`` in natural column order, so a diagonal captured
         # after desc_act/act_group_aware permutation would make ``argsort`` the
         # identity and silently drop act-order from the retried ``g_idx``.
@@ -4247,8 +4276,8 @@ class GPTQ:
             Hinv, damp = None, 0.0
 
         # Qronos needs only the first Hessian diagonal for its first code.
-        # The NaN -> mock-quantization retry rebuilds a diagonal matrix from the
-        # natural-order snapshot captured above, then re-runs neutralization and
+        # The mock-quantization retry rebuilds a diagonal matrix from the
+        # natural-order snapshot, then re-runs neutralization and
         # activation ordering so it reproduces the primary column order.
         if Hinv is not None:
             if qronos_correction is not None:
@@ -4316,7 +4345,7 @@ class GPTQ:
                         dtype=torch.float32,
                         device=W.device,
                     )
-                    loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+                    loss_total = self._loss_accumulator(W.device)
                 Q = torch.zeros_like(W)
 
                 fused_block_update = None
@@ -4611,8 +4640,7 @@ class GPTQ:
                                     W1[:, i:] -= delta.unsqueeze(1) * Hinv1[i, i:]
 
                         if Hinv is not None:
-                            Losses1.div_(2)
-                            loss_total.add_(Losses1.sum())
+                            self._accumulate_block_loss(loss_total, Losses1)
                             _propagate_block_error(W[:, i2:], Err1, Hinv[i1:i2, i2:])
 
                         del W1, Q1, Err1, Losses1
@@ -4637,17 +4665,17 @@ class GPTQ:
             if self.nsamples != 0:
                 avg_loss = self._normalize_avg_loss(loss_total.item())
 
-                if math.isnan(avg_loss):
+                if not math.isfinite(avg_loss):
                     print("Losses sum item:", loss_total.item())
                     if fallback_configured:
-                        log.info(f"Quantization: Failed due to `NaN` loss for `{self.name}`, use mock quantization retry for `{self.name}`")
+                        log.info(f"Quantization: Failed due to non-finite loss for `{self.name}`, use mock quantization retry for `{self.name}`")
                         del loss_total, loss_scratch, Q, W
                         if retry_hessian_diag is not None:
                             self.H = torch.diag(retry_hessian_diag)
                         self.qcfg.mock_quantization = True
                         return self.quantize(blocksize=blocksize)
                     else:
-                        raise ValueError(f"Quantization: Failed due to `NaN` loss for `{self.name}`, please try increasing calibration data samples or enable fallback=True")
+                        raise ValueError(f"Quantization: Failed due to non-finite loss for `{self.name}`, please try increasing calibration data samples or enable fallback=True")
             else:
                 if fallback_configured:
                     log.warn(f"Quantization: Module `{self.name}` -> using fail safe mode. Please check if calibration data is sufficient.")

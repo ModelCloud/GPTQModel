@@ -595,7 +595,7 @@ class GPTAQ(NativeHessianGPTQ):
             dtype=torch.float32,
             device=W.device,
         )
-        loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+        loss_total = self._loss_accumulator(W.device)
         Q = torch.zeros_like(W)
 
         def _inverse_and_delta():
@@ -637,7 +637,7 @@ class GPTAQ(NativeHessianGPTQ):
                 dtype=torch.float32,
                 device=cdu_device,
             )
-            loss_total = torch.zeros((), dtype=torch.float32, device=cdu_device)
+            loss_total = self._loss_accumulator(loss_scratch.device)
             if self._use_native_delta:
                 self.dXXT = self.dXXT.to(device=cdu_device)
             if self.qcfg.desc_act:
@@ -767,8 +767,7 @@ class GPTAQ(NativeHessianGPTQ):
                 Err1[:, i] = err1
 
             Q[:, i1:i2] = Q1
-            Losses1.div_(2)
-            loss_total.add_(Losses1.sum())
+            self._accumulate_block_loss(loss_total, Losses1)
 
             if P1 is None and P2 is None:
                 W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:])
@@ -798,9 +797,9 @@ class GPTAQ(NativeHessianGPTQ):
             self.nsamples,
         )
 
-        if math.isnan(avg_loss):
+        if not math.isfinite(avg_loss):
             print("Losses sum item:", loss_total.item())
-            raise ValueError(f"Quantization: Failed due to `NaN` loss for `{self.name}`")
+            raise ValueError(f"Quantization: Failed due to non-finite loss for `{self.name}`")
 
         group_size = self.qcfg.group_size if self.qcfg.group_size != -1 else self.columns
 
