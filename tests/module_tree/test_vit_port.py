@@ -9,6 +9,7 @@ import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.beit import BeitQModel
+from gptqmodel.models.definitions.data2vec_vision import Data2VecVisionQModel
 from gptqmodel.models.definitions.deit import DeiTQModel
 from gptqmodel.models.definitions.vit import ViTQModel
 from gptqmodel.models.definitions.vit_msn import ViTMSNQModel
@@ -16,6 +17,9 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.beit.checkpoint import checkpoint_key as beit_key
 from gptqmodel.models.ports.beit.configuration import BeitConfig
 from gptqmodel.models.ports.beit.modeling import BeitForImageClassification
+from gptqmodel.models.ports.data2vec_vision.checkpoint import checkpoint_key as data2vec_vision_key
+from gptqmodel.models.ports.data2vec_vision.configuration import Data2VecVisionConfig
+from gptqmodel.models.ports.data2vec_vision.modeling import Data2VecVisionForImageClassification
 from gptqmodel.models.ports.deit.checkpoint import checkpoint_key as deit_key
 from gptqmodel.models.ports.deit.configuration import DeiTConfig
 from gptqmodel.models.ports.deit.modeling import DeiTForImageClassificationWithTeacher
@@ -44,28 +48,38 @@ _VARIANTS = pytest.mark.parametrize(
     "config_cls,model_cls,key_fn,prefix,field",
     [
         (BeitConfig, BeitForImageClassification, beit_key, "beit.", "logits"),
+        (Data2VecVisionConfig, Data2VecVisionForImageClassification, data2vec_vision_key, "data2vec_vision.", "logits"),
         (ViTConfig, ViTForImageClassification, checkpoint_key, "vit.", "logits"),
         (DeiTConfig, DeiTForImageClassificationWithTeacher, deit_key, "deit.", "logits"),
         (ViTMSNConfig, ViTMSNModel, msn_key, "", "last_hidden_state"),
     ],
-    ids=["beit", "vit", "deit", "vit_msn"],
+    ids=["beit", "data2vec_vision", "vit", "deit", "vit_msn"],
 )
 
 
-def test_beit_released_projection_plan():
-    config = BeitConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "beit")
+@pytest.mark.parametrize(
+    "config_cls,model_cls,definition,fixture",
+    [
+        (BeitConfig, BeitForImageClassification, BeitQModel, "beit"),
+        (Data2VecVisionConfig, Data2VecVisionForImageClassification, Data2VecVisionQModel, "data2vec_vision"),
+    ],
+)
+def test_beit_released_projection_plan(config_cls, model_cls, definition, fixture):
+    config = config_cls.load(Path(__file__).parents[1] / "fixtures" / "ports" / fixture)
     with torch.device("meta"):
-        model = BeitForImageClassification(config)
+        model = model_cls(config)
     assert len(model.state_dict()) == 235
     assert model.classifier.weight.shape == (1000, 768)
-    plan = ModulePlan.from_tree(BeitQModel.module_tree)
-    for layer in model.beit.encoder.layers:
+    plan = ModulePlan.from_tree(definition.module_tree)
+    for layer in model.base_model.encoder.layers:
         owners = {key.removesuffix(".weight") for key in layer.state_dict() if key.endswith(".weight")}
         assert {name for name in owners if (entry := plan.find(name)) and entry.quantize} == _PROJECTIONS
         assert layer.self_attn.k.bias is None
         assert layer.self_attn.relative_position_bias.shape == (732, 12)
     with pytest.raises(ValueError, match="per-layer"):
-        BeitConfig(use_shared_relative_position_bias=True)
+        config_cls(use_shared_relative_position_bias=True)
+    with pytest.raises(ValueError, match="classification"):
+        config_cls(architectures=["Data2VecVisionForSemanticSegmentation"])
 
 
 def test_beit_relative_positions():
@@ -123,17 +137,17 @@ def test_vit_released_projection_plan():
 def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     opts = dict(**_TINY, attn_implementation="eager")
-    if prefix == "beit.":
+    if prefix in {"beit.", "data2vec_vision."}:
         opts["use_relative_position_bias"] = True
     reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts)).eval()
     native = model_cls(config_cls(**opts)).eval()
     assert prefix + "embeddings.cls_token" in reference.state_dict()
     weights = {key_fn(key): value for key, value in reference.state_dict().items()}
-    if prefix == "beit.":
+    if prefix in {"beit.", "data2vec_vision."}:
         # Newer checkpoints omit the deterministic patch-offset indices.
         weights.update({k: v for k, v in native.state_dict().items() if k.endswith(".relative_position_index")})
     native.load_state_dict(weights, strict=True)
-    for width in ((16,) if prefix == "beit." else (16, 24)):
+    for width in ((16,) if prefix in {"beit.", "data2vec_vision."} else (16, 24)):
         inputs = {
             "pixel_values": torch.linspace(-1, 1, 96 * width).reshape(2, 3, 16, width),
             "interpolate_pos_encoding": width != 16,
@@ -160,14 +174,14 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, m
     )
     if prefix == "deit.":
         state["deit.embeddings.distillation_token"] = state.pop("deit.embedder.distillation_embedding")
-    if prefix == "beit.":
+    if prefix in {"beit.", "data2vec_vision."}:
         for old, new in (
             ("lambda_1", "attention_scale.weight"),
             ("lambda_2", "mlp_scale.weight"),
             ("attention.attention.relative_position_bias.relative_position_bias_table", "self_attn.relative_position_bias"),
             ("attention.attention.relative_position_bias.relative_position_index", "self_attn.relative_position_index"),
         ):
-            state[f"beit.encoder.layer.0.{old}"] = state.pop(f"beit.encoder.layers.0.{new}")
+            state[f"{prefix}encoder.layer.0.{old}"] = state.pop(f"{prefix}encoder.layers.0.{new}")
     assert set(map(key_fn, state)) == set(dense.state_dict())
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")

@@ -12,6 +12,7 @@
     "mobilevit": "MobileViTQModel",
     "swin": "SwinQModel",
     "beit": "BeitQModel",
+    "data2vec-vision": "Data2VecVisionQModel",
     "deit": "DeiTQModel",
     "videomae": "VideoMAEQModel",
     "vivit": "VivitQModel",
@@ -1416,6 +1417,17 @@
     },
     "BeitQModel/gptq": {
       "layers": ["beit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Data2VecVisionQModel/gptq": {
+      "layers": ["data2vec_vision.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

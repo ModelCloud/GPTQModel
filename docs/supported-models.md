@@ -192,6 +192,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [BEiT Base](#beit-base) | `beit` |
+| [Data2Vec Vision Base](#data2vec-vision-base) | `data2vec-vision` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification) | `videomae` |
 | [ViViT B/16x2](#vivit-video-classification) | `vivit` |
@@ -1088,6 +1089,21 @@ For calibration, supply a list of processor output dictionaries. GPTQ and plain
 AWQ pack the 12 attention and MLP projections in the two final-stage blocks.
 The patch embedding, earlier stages, relative position tables, norms and
 classification head use dense weights. CPU validation used 4 bits and group size 64.
+
+### Data2Vec Vision Base
+
+[Data2Vec Vision Base FT1K](https://huggingface.co/facebook/data2vec-vision-base-ft1k/tree/9c7678bab4dcde1342510d62f201db7f8e98e6ff)
+classifies 224 × 224 RGB images into 1,000 ImageNet classes. The release
+provides legacy PyTorch ZIP weights. Use
+`GPTQModel.load("facebook/data2vec-vision-base-ft1k", device="cpu", convert_bin=True)`
+to opt into DataShoal conversion. Later loads reuse the local safetensors.
+
+Call `inputs = model.processor(image, return_tensors="pt")` and
+`model(**inputs).logits.argmax(-1)` for class IDs. Use dictionaries of
+`pixel_values` for calibration. GPTQ and AWQ pack 72 attention and MLP
+projections in 12 encoder blocks. Patch embeddings, relative position biases,
+residual scales, normalization and the classifier stay dense. This port covers
+image classification only.
 
 ### BEiT Base
 

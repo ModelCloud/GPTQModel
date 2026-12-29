@@ -117,6 +117,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "mobilevit": {"default": _released("mobilevit/config.json")},
     "swin": {"default": _released("swin/config.json")},
     "beit": {"default": _released("beit/config.json")},
+    "data2vec-vision": {"default": _released("data2vec_vision/config.json")},
     "deit": {"default": _released("deit/config.json")},
     "videomae": {"default": _released("videomae/config.json")},
     "vivit": {"default": _released("vivit/config.json")},

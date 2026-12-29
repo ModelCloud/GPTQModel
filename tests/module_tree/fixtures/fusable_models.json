@@ -148,6 +148,10 @@
       "definition": "BeitQModel",
       "reason": "Beit uses bidirectional attention. Projection fusion remains unqualified."
     },
+    "data2vec-vision": {
+      "definition": "Data2VecVisionQModel",
+      "reason": "Data2VecVision uses bidirectional attention. Projection fusion remains unqualified."
+    },
     "deit": {
       "definition": "DeiTQModel",
       "reason": "DeiT uses bidirectional attention. Projection fusion remains unqualified."
