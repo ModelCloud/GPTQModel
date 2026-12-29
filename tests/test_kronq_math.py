@@ -9,6 +9,7 @@ import torch
 from gptqmodel.quantization.kronq import (
     KronQConfigError,
     biip_preprocess,
+    fit_kronq_grid,
     kronq_effective_weight,
     kronq_quantize_working,
 )
@@ -17,6 +18,9 @@ from gptqmodel.quantization.rotation.hadamard_utils import (
     matmul_hadU,
     matmul_hadUt,
 )
+
+
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
 def _walsh(n):
@@ -466,3 +470,75 @@ def test_damping_accepts_a_factor_recovered_with_a_diagonal_floor():
     )
     assert torch.equal(result.codes, expected.codes)
     torch.testing.assert_close(result.scale, expected.scale)
+
+
+def _grid_error(values, scale, zero, bits=4):
+    maxq = (1 << bits) - 1
+    v = values.to(torch.float64)
+    s = scale.to(torch.float64).unsqueeze(1)
+    z = zero.to(torch.float64).unsqueeze(1)
+    codes = torch.clamp(torch.round(v / s) + z, 0, maxq)
+    decoded = s * (codes - z)
+    return (decoded - v).abs().pow(2.4).sum(dim=1)
+
+
+def _assert_grid_error_matches(
+    values, scale, zero, expected_scale, expected_zero, bits=4
+):
+    expected = _grid_error(values, expected_scale, expected_zero, bits)
+    actual = _grid_error(values, scale, zero, bits)
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_overflow_rows_match_fp64_oracle(device):
+    values = torch.tensor(
+        [[1e20, -1e20, 1e20 / 3]], dtype=torch.float32, device=device
+    )
+    expected_scale, expected_zero = _oracle_fit(values.to(torch.float64), 4)
+    scale, zero = fit_kronq_grid(values, 4)
+    assert scale.dtype == values.dtype and zero.dtype == values.dtype
+    assert bool(torch.isfinite(scale).all())
+    assert bool((scale > 0).all())
+    assert bool(torch.isfinite(zero).all())
+    torch.testing.assert_close(
+        scale, expected_scale.to(scale.dtype), rtol=1e-5, atol=0
+    )
+    _assert_grid_error_matches(values, scale, zero, expected_scale, expected_zero)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_mixed_rows_isolate_overflow(device):
+    values = torch.tensor(
+        [[0.5, -1.0, 2.0], [1e20, -1e20, 1e20 / 3]],
+        dtype=torch.float32,
+        device=device,
+    )
+    expected_scale, expected_zero = _oracle_fit(values.to(torch.float64), 4)
+    scale, zero = fit_kronq_grid(values, 4)
+    torch.testing.assert_close(
+        scale, expected_scale.to(scale.dtype), rtol=1e-5, atol=0
+    )
+    _assert_grid_error_matches(values, scale, zero, expected_scale, expected_zero)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_rejects_span_overflow(device):
+    values = torch.tensor([[-3e38, 3e38]], dtype=torch.float32, device=device)
+    with pytest.raises(KronQConfigError, match="span"):
+        fit_kronq_grid(values, 4)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_grid_fit_ignores_previous_buffer_contents(device):
+    values = torch.tensor(
+        [[1e20, -1e20, 1e20 / 3]], dtype=torch.float32, device=device
+    )
+    finite = [torch.full((128,), 1.0, device=device) for _ in range(64)]
+    del finite
+    first_scale, first_zero = fit_kronq_grid(values, 4)
+    invalid = [torch.full((128,), float("nan"), device=device) for _ in range(64)]
+    del invalid
+    second_scale, second_zero = fit_kronq_grid(values, 4)
+    assert torch.equal(first_scale, second_scale)
+    assert torch.equal(first_zero, second_zero)

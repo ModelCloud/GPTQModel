@@ -400,9 +400,11 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
         xmax[all_zero] = 1
 
     span = xmax - xmin
+    if not bool(torch.isfinite(span).all()) or not bool((span > 0).all()):
+        raise KronQConfigError("KronQ grid fit span is non-finite or non-positive.")
     best = torch.full((rows,), float("inf"), dtype=dtype, device=values.device)
-    best_scale = torch.empty((rows,), dtype=dtype, device=values.device)
-    best_zero = torch.empty((rows,), dtype=dtype, device=values.device)
+    best_scale = torch.zeros((rows,), dtype=dtype, device=values.device)
+    best_zero = torch.zeros((rows,), dtype=dtype, device=values.device)
     for index in range(_GRID_STEPS):
         p = 1.0 - index / _GRID_DENOM
         scale = p * span / maxq
@@ -411,12 +413,17 @@ def fit_kronq_grid(values: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch
             torch.round(values / scale[:, None]) + zero[:, None], 0, maxq
         )
         decoded = scale[:, None] * (codes - zero[:, None])
-        error = (decoded - values).abs().pow(_GRID_NORM).sum(dim=1)
-        better = error < best
+        residual = (decoded - values) / span[:, None]
+        error = residual.abs().pow(_GRID_NORM).sum(dim=1)
+        better = torch.isfinite(error) & (error < best)
         if bool(better.any()):
             best = torch.where(better, error, best)
             best_scale = torch.where(better, scale, best_scale)
             best_zero = torch.where(better, zero, best_zero)
+    if not bool(torch.isfinite(best).all()):
+        raise KronQConfigError(
+            "KronQ grid fit found no finite candidate for every row."
+        )
     if not bool(torch.isfinite(best_scale).all()) or not bool((best_scale > 0).all()):
         raise KronQConfigError("KronQ grid fit produced invalid scales.")
     if not bool(torch.isfinite(best_zero).all()):
