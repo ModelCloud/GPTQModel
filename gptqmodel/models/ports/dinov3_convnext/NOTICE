@@ -1,0 +1,3 @@
+Native DINOv3 ConvNeXt Tiny feature extraction.
+Architecture and license: https://huggingface.co/facebook/dinov3-convnext-tiny-pretrain-lvd1689m
+Validated checkpoint: https://huggingface.co/dflorea/dinov3-convnext-tiny-pretrain-lvd1689m-andina/tree/4eaeaffcdd7e21c1f51b8d5136f21dcab1561dd5

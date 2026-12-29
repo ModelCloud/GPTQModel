@@ -136,6 +136,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "dinov2": {"default": _released("dinov2/config.json")},
     "dinov2_with_registers": {"default": _released("dinov2_with_registers/config.json")},
     "dinov3_vit": {"default": _released("dinov3_vit/config.json")},
+    "dinov3_convnext": {"default": _released("dinov3_convnext/config.json")},
     "pp_ocrv5_server_rec": {"default": _released("pp_ocrv5_server_rec/config.json")},
     "qianfan_ocr": {"default": _released("qianfan_ocr/config.json")},
     "blip-2": {"flan-t5-xl": _released("blip2/flan_t5_xl_config.json")},

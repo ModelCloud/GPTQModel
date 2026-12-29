@@ -191,6 +191,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [DINOv2 Small](#dinov2-small) | `dinov2` |
 | [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
 | [DINOv3 ViT Small](#dinov3-vit-small) | `dinov3_vit` |
+| [DINOv3 ConvNeXt Tiny](#dinov3-convnext-tiny) | `dinov3_convnext` |
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [BEiT Base](#beit-base) | `beit` |
 | [ConvNeXt Tiny](#convnext-tiny) | `convnext` |
@@ -1011,6 +1012,23 @@ spacing. Build calibration rows from processor `pixel_values` and Tokenicer
 `labels` or `decoder_input_ids`. GPTQ and plain AWQ pack ten attention and
 feed-forward projections per decoder layer. The image encoder, token
 embedding and language-model head use dense weights.
+
+### DINOv3 ConvNeXt Tiny
+
+[DINOv3 ConvNeXt Tiny](https://huggingface.co/facebook/dinov3-convnext-tiny-pretrain-lvd1689m)
+extracts image features with four convolutional stages. The official checkpoint
+requires access approval. Validation used a [public snapshot](https://huggingface.co/dflorea/dinov3-convnext-tiny-pretrain-lvd1689m-andina/tree/4eaeaffcdd7e21c1f51b8d5136f21dcab1561dd5)
+with the same safetensors SHA-256. The DINOv3 license applies to the weights.
+
+Load a local snapshot with `model = GPTQModel.load(path)` and run
+`features = model(**model.processor(images=image))`. For a 224 × 224 RGB
+image, `features.last_hidden_state` contains 50 vectors of width 768. The
+first is `features.pooler_output`, computed by averaging the final spatial
+grid before normalization. The remaining 49 vectors represent a 7 × 7 grid
+in row-major order.
+
+GPTQ and plain AWQ pack the two pointwise MLP projections in each of the
+18 blocks. Convolutions, layer scales and normalization stay dense.
 
 ### DINOv3 ViT Small
 

@@ -140,6 +140,10 @@
       "definition": "ConvNextQModel",
       "reason": "ConvNeXt has no attention projections."
     },
+    "dinov3_convnext": {
+      "definition": "DINOv3ConvNextQModel",
+      "reason": "DINOv3 ConvNeXt has no attention projections."
+    },
     "convnextv2": {
       "definition": "ConvNextV2QModel",
       "reason": "ConvNeXt V2 has no attention projections."
