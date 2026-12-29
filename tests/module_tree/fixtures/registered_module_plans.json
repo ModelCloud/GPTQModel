@@ -8,6 +8,7 @@
     "fast_vlm": "FastVlmQModel",
     "pp_formulanet": "PPFormulaNetQModel",
     "pp_ocrv5_mobile_rec": "PPOCRV5MobileRecQModel",
+    "pp_ocrv5_server_rec": "PPOCRV5ServerRecQModel",
     "blip-2": "Blip2QModel",
     "instructblip": "InstructBlipQModel",
     "instructblipvideo": "InstructBlipVideoQModel",
@@ -1234,6 +1235,17 @@
       ]
     },
     "PPOCRV5MobileRecQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "PPOCRV5ServerRecQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

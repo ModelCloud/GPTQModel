@@ -1,0 +1,8 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+GPT-QModel independently implements HGNetV2 for PP-OCRv5 server recognition and
+reuses its native PP-OCRv5 SVTR and text line processor. The PaddlePaddle release
+PaddlePaddle/PP-OCRv5_server_rec_safetensors at
+542979d7cc3791732bb12af35313a6840952d79f specifies weights and preprocessing.
+Transformers 5.26.0 pp_ocrv5_server_rec and hgnet_v2 are separate test oracles.

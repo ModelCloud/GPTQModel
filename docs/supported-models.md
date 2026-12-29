@@ -186,6 +186,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
+| [PP-OCRv5 server recognition](#pp-ocrv5-server-recognition) | `pp_ocrv5_server_rec` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
 | [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
 | [Donut CORD and DocVQA](#donut), [Nougat Small and Base](#nougat) | `donut` |
@@ -952,6 +953,28 @@ Pass processor `pixel_values` as calibration rows. Four-bit GPTQ and plain
 AWQ with the Torch backend and `group_size=-1` pack the four attention and
 feed-forward projections in each SVTR layer. The PP-LCNetV3 feature extractor,
 bridge convolutions and character classifier retain dense weights.
+
+### PP-OCRv5 server recognition
+
+Load PaddlePaddle's server recognition model to read cropped text lines. It
+uses HGNetV2 visual features and the same SVTR neck and Tokenicer CTC character
+decoder as the mobile variant.
+[PP-OCRv5 server recognition checkpoint](https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec_safetensors/tree/542979d7cc3791732bb12af35313a6840952d79f)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-OCRv5_server_rec_safetensors", device="cpu")
+with Image.open("text-line.png") as image:
+    batch = model.processor(images=image, return_tensors="pt")
+result = model.processor.post_process_text_recognition(model(**batch))
+```
+
+Use processor `pixel_values` for calibration. Four-bit GPTQ and plain AWQ with
+the Torch backend and `group_size=-1` pack four projections per SVTR layer. The
+HGNetV2 backbone, bridge convolutions and CTC character classifier stay dense.
+Saved models include the processor's character dictionary for offline reload.
 
 ### TrOCR line OCR
 

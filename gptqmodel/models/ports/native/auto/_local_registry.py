@@ -234,6 +234,8 @@ CONFIG = vendored.CONFIG | _entries({
     "camembert": "bert_decoders.modeling.CamembertConfig",
     "bert-generation": "bert_decoders.modeling.BertGenerationConfig",
     "bert": "bert_decoders.modeling.BertConfig",
+    "pp_ocrv5_server_rec": "pp_ocrv5_server_rec.configuration.PPOCRV5ServerRecConfig",
+    "hgnet_v2": "pp_ocrv5_server_rec.configuration.HGNetV2Config",
     **{key: path + "Config" for key, path in _FAMILIES.items()},
     **{key: "language_variants." + name + "Config" for key, (name, _) in _VARIANTS.items()},
     **{key: "apertus.configuration_apertus1p5." + name + "Config" for key, name in _APERTUS.items()},
@@ -429,6 +431,7 @@ CTC = _entries({
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
 TEXT_RECOGNITION = _entries({
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.modeling.PPOCRV5MobileRecForTextRecognition",
+    "pp_ocrv5_server_rec": "pp_ocrv5_server_rec.modeling.PPOCRV5ServerRecForTextRecognition",
 })
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
@@ -448,6 +451,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecProcessor",
+    "pp_ocrv5_server_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecProcessor",
     "blip-2": "blip2.processing.Blip2Processor",
     "instructblip": "instructblip.processing.InstructBlipProcessor",
     "instructblipvideo": "instructblip.processing.InstructBlipVideoProcessor",
@@ -506,7 +510,8 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "granite4_vision",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
-    "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "speecht5",
+    "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "pp_ocrv5_server_rec", "seamless_m4t",
+    "seamless_m4t_v2", "speech_to_text", "speecht5",
     "qianfan_ocr", "trocr_vision", "udop", "video_llava", "video_llama_3",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
@@ -545,6 +550,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridImageProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
+    "pp_ocrv5_server_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "blip-2": "blip2.processing.Blip2ImageProcessor",
     "instructblip": "blip2.processing.Blip2ImageProcessor",
     "instructblipvideo": "blip2.processing.Blip2ImageProcessor",
