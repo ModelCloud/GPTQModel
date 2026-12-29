@@ -1502,3 +1502,18 @@ def test_drq_sampling_ignores_default_device(default_device):
         actual = sample()
     for result, reference in zip(actual, expected, strict=True):
         torch.testing.assert_close(result, reference, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("copies", [(32,), (3, 1, 5), (1, 1, 1)])
+def test_cpu_repeated_rows_preserve_top_right_singular_pair(dtype, copies):
+    # A nonuniform run changes the answer if its multiplicity is discarded.
+    rows = torch.tensor([[0., -3., 1., 2.], [2., 0., 1., 0.], [1., 4., -2., 1.]], dtype=dtype)
+    matrix = rows[:len(copies)].repeat_interleave(torch.tensor(copies), dim=0)
+    sigma2, right = drq._max_singular(matrix)
+    gram = matrix.double().T @ matrix.double()
+    values, vectors = torch.linalg.eigh(gram)
+    expected = vectors[:, -1]
+    expected = expected * expected[expected.abs() > 1e-3][0].sign()
+    torch.testing.assert_close(sigma2.double(), values[-1], atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(right.double(), expected, atol=1e-6, rtol=1e-6)
