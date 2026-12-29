@@ -106,17 +106,18 @@ class XGLMAttention(BartAttention):
 
 
 class XGLMDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, idx, *, ffn_dim=None, cross_attention=None, bias=True):
+    def __init__(self, config, idx, *, ffn_dim=None, cross_attention=None, bias=True, attention_cls=None):
         super().__init__()
+        attention_cls = XGLMAttention if attention_cls is None else attention_cls
         width = config.d_model
         options = {"embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
                        "is_decoder": True, "bias": bias, "config": config, "layer_idx": idx}
-        self.self_attn = XGLMAttention(**options, is_causal=True)
+        self.self_attn = attention_cls(**options, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         if cross_attention is None:
             cross_attention = config.add_cross_attention
         if cross_attention:
-            self.cross_attn = XGLMAttention(**options)
+            self.cross_attn = attention_cls(**options)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         ffn_dim = config.ffn_dim if ffn_dim is None else ffn_dim
         self.up = nn.Linear(width, ffn_dim)
