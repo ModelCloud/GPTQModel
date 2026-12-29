@@ -116,7 +116,7 @@ that scale.
 GPTQ with both techniques:
 
 ```python
-from gptqmodel import EBSSConfig, GPTQModel, MoEQuantConfig, GPTQConfig
+from gptqmodel import EBSSConfig, GPTQConfig, MoEQuantConfig, Quantize
 
 qcfg = GPTQConfig(
     bits=4,
@@ -129,8 +129,7 @@ qcfg = GPTQConfig(
         ebss=EBSSConfig(num_sentences=128, seq_len=512, width=4, temperature=1.2),
     ),
 )
-model = GPTQModel.load(src="Qwen/Qwen3-30B-A3B", quant=qcfg)
-model.quantize()  # EBSS generates the calibration data
+run = Quantize(qcfg, model="Qwen/Qwen3-30B-A3B").Run()  # EBSS generates the calibration data
 ```
 
 AWQ with EBSS:

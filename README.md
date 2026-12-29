@@ -313,6 +313,11 @@ Start with the [quantization guide](https://github.com/ModelCloud/GPTQModel/blob
 External runtimes support only specific method/format combinations; check the
 [integration and backend tables](https://github.com/ModelCloud/GPTQModel/blob/main/docs/support-matrix.md) before exporting.
 
+For proposed API changes, see the **[component quantization design](docs/component-quantization-design.md)**,
+**[typed configuration proposal](docs/quantization-config-design.md)** and
+**[recipe mixes](docs/quantization-recipe-mixes.md)**. These are design documents.
+Only the [solver settings](docs/quantization-solver-control.md#7-what-exists-today) listed there are implemented.
+
 ## Platform and HW Support 🖥️
 
 | Platform | Hardware | Runtime overview |
@@ -695,15 +700,34 @@ the checkpoint stores, whatever model dtype you request; see
 
 ### Quantization 🗜️
 
-Import the config for your method directly from `gptqmodel`, such as `GPTQConfig`, `AWQConfig`, or `LLVQConfig`. [All quantizer configs](docs/config-serialization.md)
+Name a recipe, a model and some representative text. Defaults cover the rest:
 
-This example creates a 4-bit GPTQ checkpoint using 256 streamed C4 samples.
-Use calibration text representative of your workload; the dataset and precision
-settings affect the quality of the resulting model.
+```python
+from gptqmodel import Quantize
+
+Quantize("gptq:int4", model="Qwen/Qwen3-0.6B", data=texts).Run().save("Qwen3-0.6B-GPTQ-4bit")
+```
+
+Write out only what you want to change:
+
+| You want | You write |
+| --- | --- |
+| Another method or bit width | `"awq:int4"`, `"gptq:int8"`, `"exl3:mcg@4"`, `"gguf:q4_k"` |
+| No calibration data | `"rtn:int4"` and no `data=` |
+| Other method settings | A config instead of the string: `GPTQConfig(bits=4, group_size=32)` |
+| Different settings for parts of the model | `RecipeMix("gptq:int4", experts="gptq:int3", router=KEEP)` |
+
+[The `Quantize` API](docs/quantize-api.md) explains all of these. Every
+[method config](docs/config-serialization.md) works as a recipe, and
+`GPTQModel.load(quant=...)` followed by `model.quantize(...)` keeps working.
+
+This complete example uses 256 streamed C4 samples as calibration text. Use text
+representative of your workload; the dataset and precision settings affect the
+quality of the resulting model.
 
 ```python
 from datashoal.hf_compat import load_dataset
-from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import Quantize
 
 dataset = load_dataset(
     "allenai/c4",
@@ -712,16 +736,13 @@ dataset = load_dataset(
     split="train",
     streaming=True,
 )
-calibration = [row["text"] for row in dataset.take(256)]
+texts = [row["text"] for row in dataset.take(256)]
 
-model = GPTQModel.load(
-    src="Qwen/Qwen3-0.6B", quant=GPTQConfig(bits=4, group_size=128),
-)
-model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
-model.save(dst="Qwen3-0.6B-GPTQ-4bit")
+run = Quantize("gptq:int4", model="Qwen/Qwen3-0.6B", data=texts).Run()
+run.save("Qwen3-0.6B-GPTQ-4bit")
 ```
 
-`quantize()` takes every calibration choice in one `CalibrationConfig`: `dataset`,
+To change how the text is prepared, pass a `CalibrationConfig` as `data`. It holds `dataset`,
 `concat_size`, `sort` (`"desc"`), `batch_size` (`1`), `min_length` (`10`),
 `concat_separator`, `attention_sink` (`[SinkTokenPolicy()]`: per-model default, on for Llama 3 GPTQ and QQQ; or `[SinkTokenPolicy(weight=...)]` to weight the sink rows in GPTQ), the EoRA
 `adapter_dataset` and `spill_path`, which streams layer inputs to disk for every method. See
@@ -736,6 +757,9 @@ For Apple silicon, use the [native MLX workflow](https://github.com/ModelCloud/G
 - **Quality versus size:** Start from a supported recipe, then compare bit widths
   and group sizes. Use mixed precision or exclusions for sensitive layers rather
   than assuming one configuration suits the whole model.
+- **Scales:** GPTQ, GPTAQ and FOEM choose scales with an
+  [input-weighted search](docs/input-weighted-scale-search.md) by default at up to 4 bits.
+  Set `mse=0` for faster quantization. EXL3 has its own [solver settings](docs/exl3-solver-settings.md).
 - **Calibration:** Choose representative text and enough examples to cover your
   use case. MoE and multimodal models may need specialized data preparation.
 - **Memory and recovery:** Configure multi-GPU placement and offload before a

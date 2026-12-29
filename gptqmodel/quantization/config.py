@@ -41,6 +41,13 @@ from ..utils.p2p import P2PConfig
 from ..utils.vptq import vptq_index_bits
 from .cdquant_codec import CDQUANT_BITS, CDQUANT_LAYOUT_VERSION
 from .cptc import CPTC_CODEBOOK_BF16, CPTC_CODEBOOK_E2M5, CPTCSpec, validate_codebook_format
+from .exl3_solver import (
+    BestOf,
+    GoldenSectionScaleSolverConfig,
+    LDLQSolverConfig,
+    normalize_exl3_scale_solver,
+    normalize_exl3_solver,
+)
 from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
 from .nvfp4 import _validate_half_window
@@ -2519,12 +2526,32 @@ def _normalize_budget_bytes(value: Union[int, str, None], field_name: str) -> Op
     raise ValueError(f"MSEConfig: `{field_name}` must be bytes (int) or a '256M'/'1G' string.")
 
 
+#: Exponent of the automatic, input-weighted search. With the input energy as
+#: the weight, 2 is the diagonal of the ``dW H dW^T`` objective GPTQ minimizes.
+_AUTO_MSE_NORM = 2.0
+
+#: Widest codes the automatic search runs for. Clipping pays when codes are
+#: coarse; see docs/input-weighted-scale-search.md for the measurements.
+_AUTO_MSE_MAX_BITS = 4
+
+
 @dataclass
 class MSEConfig:
     """MSE shrink-grid search controls used at calibration.
 
     ``norm`` is the exponent of the ``|deq(x)-x|^norm`` objective; ``0``
-    disables the search. The GPTQ/QQQ MSE shrink grid and the AWQ clip grid
+    disables the search. ``None`` (the default) lets the solver decide: the
+    search runs with exponent ``2`` when the solver can weight it by input
+    energy and the codes are narrow enough to gain from it
+    (``_AUTO_MSE_MAX_BITS``), and stays off otherwise.
+
+    ``input_weighted`` multiplies each column's error by the energy of the
+    input that column receives (the calibration Hessian's diagonal), so the
+    search minimizes the error of the layer's output rather than of the weight.
+    It applies to an explicit ``norm`` too. A module without calibration
+    statistics has no energy and is searched unweighted.
+
+    The GPTQ/QQQ MSE shrink grid and the AWQ clip grid
     evaluate candidates in batched chunks; the budget fields bound each
     chunk's workspace in bytes (ints) or postfixed strings (``"256M"``,
     ``"1G"``). They are chunk-sizing targets, not limits on total process
@@ -2540,9 +2567,12 @@ class MSEConfig:
     the stored quantized weights.
     """
 
-    norm: float = field(
-        default=0.0,
-        metadata={"help": "Exponent of the MSE objective; 0 disables the shrink-grid search"},
+    norm: Optional[float] = field(
+        default=None,
+        metadata={
+            "help": "Exponent of the MSE objective; 0 disables the shrink-grid search, "
+            "None enables it for codes of up to 4 bits where it can be weighted by input energy"
+        },
     )
     grid_budget: Optional[Union[int, str]] = field(
         default=None,
@@ -2552,16 +2582,37 @@ class MSEConfig:
         default=None,
         metadata={"help": "Workspace budget per scratch buffer for the AWQ clip grid (bytes, or '256M'/'1G')"},
     )
+    input_weighted: bool = field(
+        default=True,
+        metadata={"help": "Weight the GPTQ shrink-grid search by calibration input energy when it is available"},
+    )
 
     def __post_init__(self):
-        self.norm = _validate_finite_float(
-            "MSEConfig", "norm", self.norm, minimum=0.0
-        )
+        if self.norm is not None:
+            self.norm = _validate_finite_float(
+                "MSEConfig", "norm", self.norm, minimum=0.0
+            )
+        if not isinstance(self.input_weighted, bool):
+            raise ValueError("MSEConfig: `input_weighted` must be a bool.")
         self.grid_budget = _normalize_budget_bytes(self.grid_budget, "grid_budget")
         self.clip_grid_budget = _normalize_budget_bytes(self.clip_grid_budget, "clip_grid_budget")
 
     def __bool__(self):
-        return self.norm > 0.0
+        return bool(self.norm)
+
+    def search_exponent(self, has_energy: bool = False, bits: Optional[int] = None) -> float:
+        """Return the exponent a fit of ``bits``-wide codes uses, or ``0.0`` for no search."""
+        if self.norm is not None:
+            return self.norm
+        if not has_energy or not self.input_weighted:
+            return 0.0
+        return _AUTO_MSE_NORM if bits is None or bits <= _AUTO_MSE_MAX_BITS else 0.0
+
+    def meta_value(self) -> Union[None, float, Dict[str, Any]]:
+        """Return the checkpoint form: the bare exponent unless weighting is off."""
+        if self.input_weighted:
+            return self.norm
+        return {"norm": self.norm, "input_weighted": False}
 
     @staticmethod
     def resolve_budget_bytes(budget: Optional[int], device: torch.device) -> int:
@@ -4846,6 +4897,8 @@ def _serialize_dynamic_override_value(value: Any) -> Any:
         return str(value)
     if isinstance(value, Enum):
         return value.value
+    if isinstance(value, (LDLQSolverConfig, BestOf, GoldenSectionScaleSolverConfig)):
+        return value.to_dict()
     if isinstance(value, (GPTAQConfig, FOEMConfig)):
         payload = asdict(value)
         # Typed dynamic defaults inherit staging; an explicit dict "auto" overrides it.
@@ -5712,6 +5765,31 @@ def _normalize_hessian(hessian: Optional[Union[HessianConfig, Dict[str, Any]]]) 
     if not isinstance(hessian, HessianConfig):
         raise ValueError("QuantizeConfig: `hessian` must be a HessianConfig, dict, or None.")
     return hessian
+
+
+def mse_search_exponent(qcfg: Any, has_energy: bool = False) -> float:
+    """Return the shrink-search exponent ``qcfg`` asks for, ``0.0`` when off."""
+
+    mse = getattr(qcfg, "mse", None)
+    if isinstance(mse, MSEConfig):
+        bits = getattr(qcfg, "bits", None)
+        return mse.search_exponent(has_energy, bits if isinstance(bits, int) else None)
+    return float(mse or 0.0)
+
+
+def mse_uses_input_energy(qcfg: Any) -> bool:
+    """Whether ``qcfg`` weights its shrink search by input energy.
+
+    The method must be listed as reading ``mse.input_weighted``: ADMM-Q, OSTQuant
+    and QQQ fit their grids through the same quantizer but pair the search with
+    a transform or solver that was built for the unweighted objective.
+    """
+
+    mse = getattr(qcfg, "mse", None)
+    if not isinstance(mse, MSEConfig) or not mse.input_weighted:
+        return False
+    method = getattr(qcfg, "method", None)
+    return "input_weighted" in _MSE_APPLIED_COMPONENTS.get(method, frozenset())
 
 
 def _normalize_mse(
@@ -7060,6 +7138,9 @@ _SERIALIZED_META_FIELD_NAMES = (
     # OSTQuant transformation schedule. These are calibration settings: the
     # exported tensors are already fused, so they never change inference.
     *_OST_META_KEYS,
+    # EXL3 calibration settings.
+    "solver",
+    "scale_solver",
 )
 
 
@@ -7513,7 +7594,7 @@ def validate_smoother_support(qcfg: Any) -> None:
 #: method runs neither, so a non-default ``mse`` only adds a claim to the
 #: checkpoint (#5583, the #5302 class).
 _MSE_APPLIED_COMPONENTS: Dict[METHOD, frozenset] = {
-    METHOD.GPTQ: frozenset({"norm", "grid_budget"}),
+    METHOD.GPTQ: frozenset({"norm", "grid_budget", "input_weighted"}),
     METHOD.ADMMQ: frozenset({"norm", "grid_budget"}),
     METHOD.QUANTEASE: frozenset({"norm", "grid_budget"}),
     METHOD.VQROUND: frozenset({"norm", "grid_budget"}),
@@ -7523,7 +7604,7 @@ _MSE_APPLIED_COMPONENTS: Dict[METHOD, frozenset] = {
 }
 
 #: Every ``MSEConfig`` field, in the order a rejection names them.
-_MSE_COMPONENTS = ("norm", "grid_budget", "clip_grid_budget")
+_MSE_COMPONENTS = ("norm", "grid_budget", "clip_grid_budget", "input_weighted")
 
 
 def _mse_config(value: Any) -> Optional[MSEConfig]:
@@ -7547,6 +7628,8 @@ def _mse_non_default_components(mse: Any) -> Tuple[str, ...]:
         components.append("grid_budget")
     if mse.clip_grid_budget is not None:
         components.append("clip_grid_budget")
+    if not mse.input_weighted:
+        components.append("input_weighted")
     return tuple(components)
 
 
@@ -8301,7 +8384,9 @@ def _prune_mse_option(value: Any, ignored: Tuple[str, ...]) -> Any:
         pruned = replace(
             value, **{name: _MSE_COMPONENT_DEFAULTS[name] for name in ignored}
         )
-        return pruned if _mse_non_default_components(pruned) else None
+        # An explicit ``norm=0`` turns the automatic search off, so it is a
+        # setting even though it asks for no search.
+        return pruned if pruned != MSEConfig() else None
     if isinstance(value, Mapping):
         pruned = {name: item for name, item in value.items() if name not in ignored}
         return pruned or None
@@ -8986,11 +9071,21 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             raise ValueError("telemetry must be a TelemetryConfig or dictionary")
 
         self.mse = _normalize_mse(self.mse)
+        if self.mse.norm is None and not self._searches_by_input_energy():
+            # Nothing here can weight the search, so the automatic setting means
+            # "off". Record that instead of an undecided value.
+            self.mse = replace(self.mse, norm=0.0)
         # `sym: null` is written by some third-party configs; it means "use the
         # default" rather than an unknown tri-state. Normalize before the bool
         # field validation runs.
         if self.sym is None:
             self.sym = True
+
+    def _searches_by_input_energy(self) -> bool:
+        """Whether this config's solver can weight a scale search by input energy."""
+
+        method = _normalize_quant_method(self.method)
+        return "input_weighted" in _MSE_APPLIED_COMPONENTS.get(method, frozenset())
 
     def _validate_bool_fields(self) -> None:
         """Reject non-bool values for every bool-annotated field (#4668).
@@ -10416,7 +10511,7 @@ class GPTQConfig(PreProcessorConfig):
             self.moequant.to_dict() if self.moequant is not None else None
         )
 
-        meta_payload["mse"] = self.mse.norm
+        meta_payload["mse"] = self.mse.meta_value()
         meta_payload["mock_quantization"] = self.mock_quantization
         meta_payload["act_group_aware"] = self.act_group_aware
         # Calibration controls do not take part in inference, so they live in
@@ -14056,6 +14151,17 @@ class EXL3Config(PreProcessorConfig):
     lm_head: Optional[bool] = field(default=None)
     out_scales: Optional[str] = field(default="auto")
     codebook: str = field(default="mcg")
+    solver: Union[LDLQSolverConfig, BestOf, Dict[str, Any], None] = field(
+        default=None,
+        metadata={
+            "help": "Damping and seed of the EXL3 solve, or `BestOf` to choose them per module on "
+            "held-out calibration batches"
+        },
+    )
+    scale_solver: Union[GoldenSectionScaleSolverConfig, Dict[str, Any], None] = field(
+        default=None,
+        metadata={"help": "Range and tolerance of EXL3's global scale search"},
+    )
     tensor_storage: Optional[Dict[str, Any]] = field(default=None)
     calibration: Optional[Dict[str, int]] = field(default=None)
     module_include: Optional[List[str]] = field(
@@ -14145,6 +14251,11 @@ class EXL3Config(PreProcessorConfig):
                 layer_dict[key] = _normalize_exl3_bits(
                     value, codebook=codebook, field=f"dynamic['{layer_name}'].bits"
                 )
+            elif key == "solver" and value is not None:
+                # A partial dict inherits the run-level fields it does not name.
+                layer_dict[key] = normalize_exl3_solver(value, base=self.solver)
+            elif key == "scale_solver" and value is not None:
+                layer_dict[key] = normalize_exl3_scale_solver(value, base=self.scale_solver)
             elif key == "head_bits":
                 layer_dict[key] = (
                     None
@@ -14176,6 +14287,8 @@ class EXL3Config(PreProcessorConfig):
             )
 
         self.bits = _normalize_exl3_bits(self.bits, codebook=self.codebook, field="bits")
+        self.solver = normalize_exl3_solver(self.solver)
+        self.scale_solver = normalize_exl3_scale_solver(self.scale_solver)
 
         if self.method != METHOD.EXL3:
             raise ValueError("EXL3Config: `method` must be `exl3`.")
@@ -14308,6 +14421,17 @@ class EXL3Config(PreProcessorConfig):
         self.kernel = _normalize_kernel_config(self.kernel)
         self._normalize_runtime_config()
 
+    def _update_meta_payload(self, meta_payload: Dict[str, Any]) -> None:
+        super()._update_meta_payload(meta_payload)
+        # Calibration settings, so they belong in `meta`. The released defaults
+        # are not written: existing configs keep their exact bytes.
+        for name, default in (("solver", LDLQSolverConfig()), ("scale_solver", GoldenSectionScaleSolverConfig())):
+            value = getattr(self, name)
+            if value == default:
+                meta_payload.pop(name, None)
+            else:
+                meta_payload[name] = value.to_dict()
+
     def to_dict(self):
         """Serialize portable EXL3 checkpoint metadata (see `_EXECUTION_ONLY_META_KEYS`)."""
 
@@ -14382,6 +14506,10 @@ class RTNConfig(PreProcessorConfig):
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
     _FACTORY_KWARGS_NORMALIZER = staticmethod(_normalize_rtn_kwargs)
+
+    def _searches_by_input_energy(self) -> bool:
+        # RTN shares GPTQ's method but runs no calibration, so it has no energy.
+        return False
 
     def __post_init__(self):
         super().__post_init__()

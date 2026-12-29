@@ -27,7 +27,12 @@ from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows
 from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
 from ..quantization import QuantizeConfig
-from ..quantization.config import FallbackStrategy, MSEConfig, SmoothMSE
+from ..quantization.config import (
+    FallbackStrategy,
+    SmoothMSE,
+    mse_search_exponent,
+    mse_uses_input_energy,
+)
 from ..utils.device import get_device
 from ..utils.env import env_flag
 from ..utils.kernel import resolve_kernel_config
@@ -147,6 +152,22 @@ def _finite_value_limit(weight_dtype: torch.dtype) -> Optional[float]:
     """
 
     return FitLimits.for_dtype(weight_dtype).max_abs_value
+
+
+def _column_span(
+    energy: Optional[torch.Tensor], start: int, stop: int
+) -> Optional[torch.Tensor]:
+    """Slice a per-column vector like ``W[:, start:stop]``; ``None`` stays ``None``."""
+
+    return None if energy is None else energy[start:stop]
+
+
+def _gather_columns(
+    energy: Optional[torch.Tensor], order: torch.Tensor
+) -> Optional[torch.Tensor]:
+    """Reorder a per-column vector like ``W[:, order]``; ``None`` stays ``None``."""
+
+    return None if energy is None else energy[order.to(energy.device)]
 
 
 def _fused_code_bounds(
@@ -1548,6 +1569,7 @@ class GPTQ:
         correction: Optional[torch.Tensor] = None,
         *,
         fit_whole_row: bool = True,
+        energy: Optional[torch.Tensor] = None,
     ) -> Optional[torch.Tensor]:
         """Neutralize dead columns, then fit the grid the block pass reads.
 
@@ -1577,7 +1599,7 @@ class GPTQ:
                 *(() if correction is None else (correction,)),
             )
         if fit_whole_row:
-            self._fit_weight_params(weight)
+            self._fit_weight_params(weight, energy=energy)
         return dead_columns
 
     def _fit_weight_params(
@@ -1585,6 +1607,8 @@ class GPTQ:
         weight: torch.Tensor,
         quantizer: Optional[Quantizer] = None,
         limits: Optional[FitLimits] = None,
+        *,
+        energy: Optional[torch.Tensor] = None,
     ) -> WeightGrid:
         """Fit a weight grid bounded by the dtype the reconstruction narrows to.
 
@@ -1594,10 +1618,35 @@ class GPTQ:
         endpoint outside the dtype's finite range would store ``-inf`` and
         corrupt both replay and packing (#6001, #6012, #6020). Activations are
         never narrowed, so they keep the unconstrained grid.
+
+        ``energy`` is the input energy of exactly the columns in ``weight``, in
+        their current order (see ``_search_energy``). A caller that does not
+        pass it gets an unweighted fit, so a solver that reorders columns
+        cannot silently weight the wrong ones.
         """
 
         target = self.quantizer if quantizer is None else quantizer
-        return target.fit_weight(weight, limits or FitLimits.for_module(self.module))
+        limits = limits or FitLimits.for_module(self.module)
+        if energy is None or not target.perchannel:
+            return target.fit_weight(weight, limits)
+        return target.fit_weight(weight, limits, energy)
+
+    def _search_energy(self, hessian: Optional[torch.Tensor]) -> Optional[torch.Tensor]:
+        """Return each column's input energy for the scale search, or ``None``.
+
+        Read it before dead columns are neutralized: neutralizing writes a
+        placeholder on their diagonal that must not count as input energy.
+        ``None`` keeps the fit unweighted (no calibration Hessian, or a config
+        whose search does not use it).
+        """
+
+        if (
+            hessian is None
+            or not mse_uses_input_energy(self.qcfg)
+            or mse_search_exponent(self.qcfg, True) <= 0.0
+        ):
+            return None
+        return hessian_column_weights(hessian, self.columns)
 
     def shape(self):
         if hasattr(self, "module"):
@@ -3729,7 +3778,7 @@ class GPTQ:
 
         return block_update_available()
 
-    def _mlx_block_fit_spec(self, blocksize):
+    def _mlx_block_fit_spec(self, blocksize, has_energy=False):
         """The grid a block may fit for itself, or ``None`` to keep the caller's fit.
 
         The fit is the only part of the column loop the Metal kernel did not
@@ -3756,9 +3805,7 @@ class GPTQ:
             return None
         if quantizer._maxq_value <= 0:
             return None
-        mse_cfg = getattr(self.qcfg, "mse", None)
-        mse = mse_cfg.norm if isinstance(mse_cfg, MSEConfig) else float(mse_cfg or 0.0)
-        if mse > 0.0:
+        if mse_search_exponent(self.qcfg, has_energy) > 0.0:
             return None
 
         from .mlx_gptq_block import BlockFit
@@ -3792,7 +3839,7 @@ class GPTQ:
             state["zero"].append(target.zero)
             state["now_idx"] += 1
 
-    def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize, correction=None):
+    def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize, correction=None, energy=None):
         """Run the GPTQ block pass with the row-parallel Metal kernel.
 
         Mirrors the eager loop's ordering exactly: processing blocks stop at
@@ -3815,7 +3862,7 @@ class GPTQ:
         group_size = self.qcfg.group_size
         current_group = None
         maxq = self.quantizer._maxq_value
-        fit_spec = self._mlx_block_fit_spec(blocksize)
+        fit_spec = self._mlx_block_fit_spec(blocksize, has_energy=energy is not None)
         grid_state = {"scale": scale, "zero": zero, "now_idx": 1}
         # ``scales``/``zeros`` are unread once the kernel fits the grid itself.
         no_grid = W.new_zeros(W.shape[0]) if fit_spec is not None else None
@@ -3871,7 +3918,10 @@ class GPTQ:
                     current_group = group
                 else:
                     if group != current_group:
-                        self._fit_weight_params(W[:, position : position + group_size])
+                        self._fit_weight_params(
+                            W[:, position : position + group_size],
+                            energy=_column_span(energy, position, position + group_size),
+                        )
                         if group - grid_state["now_idx"] == -1:
                             scale.append(self.quantizer.scale)
                             zero.append(self.quantizer.zero)
@@ -4099,6 +4149,12 @@ class GPTQ:
             else None
         )
 
+        # ``energy`` follows the natural column order and ``ordered_energy`` the
+        # order the block pass sees, so each fit names the one that matches the
+        # weight it is given.
+        energy = self._search_energy(self.H if use_hessian else None)
+        ordered_energy = energy
+
         # One owner neutralizes calibration-dead columns and then fits the grid
         # this pass reads. Only the ungrouped solve reads the whole-row grid:
         # static groups fit every group on a deep-copied quantizer and dynamic
@@ -4109,6 +4165,7 @@ class GPTQ:
             hessian=self.H if use_hessian else None,
             correction=qronos_correction,
             fit_whole_row=self.qcfg.group_size == -1,
+            energy=energy,
         )
 
         # g_idx = []
@@ -4122,7 +4179,11 @@ class GPTQ:
             groups = []
             for i in range(0, self.columns, self.qcfg.group_size):
                 quantizer = copy.deepcopy(self.quantizer)
-                self._fit_weight_params(W[:, i: (i + self.qcfg.group_size)], quantizer)
+                self._fit_weight_params(
+                    W[:, i: (i + self.qcfg.group_size)],
+                    quantizer,
+                    energy=_column_span(energy, i, i + self.qcfg.group_size),
+                )
 
                 scale.append(quantizer.scale)
                 zero.append(quantizer.zero)
@@ -4130,6 +4191,7 @@ class GPTQ:
 
         if self.qcfg.desc_act and use_hessian:
             perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
+            ordered_energy = _gather_columns(energy, perm)
             try:
                 # Allocate the ordered statistics and bounded scratch before
                 # mutating W so the CPU retry starts with natural-order inputs.
@@ -4155,7 +4217,7 @@ class GPTQ:
                     qronos_correction = gather_symmetric_permutation(
                         qronos_correction.to(device=cpu_device), perm
                     )
-                self._fit_weight_params(W)
+                self._fit_weight_params(W, energy=ordered_energy)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
@@ -4183,6 +4245,7 @@ class GPTQ:
             del local_values
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
+            ordered_energy = _gather_columns(energy, final_perm)
             try:
                 # Keep natural-order inputs available until every gather succeeds.
                 H_permuted = gather_symmetric_permutation(self.H, final_perm)
@@ -4207,7 +4270,7 @@ class GPTQ:
                     qronos_correction = gather_symmetric_permutation(
                         qronos_correction.to(device=cpu_device), final_perm
                     )
-                self._fit_weight_params(W)
+                self._fit_weight_params(W, energy=ordered_energy)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
@@ -4267,7 +4330,7 @@ class GPTQ:
                 W = W.to(device=cpu_device)
                 if qronos_correction is not None:
                     qronos_correction = qronos_correction.to(device=cpu_device)
-                self._fit_weight_params(W)
+                self._fit_weight_params(W, energy=ordered_energy)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
                 self._disable_shared_hessian_cache()
@@ -4309,14 +4372,14 @@ class GPTQ:
                     if dead_columns is not None:
                         W.masked_fill_(dead_columns.to(device=cpu_device).unsqueeze(0), 0.0)
                     if not self.qcfg.static_groups:
-                        self._fit_weight_params(W)
+                        self._fit_weight_params(W, energy=energy)
                     if block_column_perm is not None:
                         W = W[:, block_column_perm.to(device=cpu_device)]
                 else:
                     W = block_input_host
                     block_input_host = None
                     if not self.qcfg.static_groups:
-                        self._fit_weight_params(W)
+                        self._fit_weight_params(W, energy=ordered_energy)
                 if Hinv is not None:
                     Hinv = Hinv.to(device=cpu_device)
                 if qronos_h00 is not None:
@@ -4374,7 +4437,7 @@ class GPTQ:
                     and self._mlx_block_update_supported(W, Hinv, blocksize)
                 ):
                     scale, zero, loss_total = self._quantize_blocks_mlx(
-                        W, Q, Hinv, blocksize
+                        W, Q, Hinv, blocksize, energy=ordered_energy
                     )
                     break
 
@@ -4404,6 +4467,7 @@ class GPTQ:
                                     )
                                     self._fit_weight_params(
                                         W[:, group_start:group_end],
+                                        energy=_column_span(ordered_energy, group_start, group_end),
                                     )
                                     scale.append(self.quantizer.scale)
                                     zero.append(self.quantizer.zero)
@@ -4498,7 +4562,10 @@ class GPTQ:
                                 if block_group_size != -1:
                                     if not self.qcfg.static_groups:
                                         if i1 % block_group_size == 0:
-                                            self._fit_weight_params(W[:, i1 : i1 + block_group_size])
+                                            self._fit_weight_params(
+                                                W[:, i1 : i1 + block_group_size],
+                                                energy=_column_span(ordered_energy, i1, i1 + block_group_size),
+                                            )
                                         if (i1 // block_group_size) - now_idx == -1:
                                             scale.append(self.quantizer.scale)
                                             zero.append(self.quantizer.zero)
@@ -4533,7 +4600,12 @@ class GPTQ:
                                     if self.qcfg.group_size != -1:
                                         if not self.qcfg.static_groups:
                                             if column % self.qcfg.group_size == 0:
-                                                self._fit_weight_params(W[:, column : column + self.qcfg.group_size])
+                                                self._fit_weight_params(
+                                                    W[:, column : column + self.qcfg.group_size],
+                                                    energy=_column_span(
+                                                        ordered_energy, column, column + self.qcfg.group_size
+                                                    ),
+                                                )
                                             if (column // self.qcfg.group_size) - now_idx == -1:
                                                 scale.append(self.quantizer.scale)
                                                 zero.append(self.quantizer.zero)
@@ -4591,7 +4663,12 @@ class GPTQ:
                                 if self.qcfg.group_size != -1:
                                     if not self.qcfg.static_groups:
                                         if (i1 + i) % self.qcfg.group_size == 0:
-                                            self._fit_weight_params(W[:, (i1 + i) : (i1 + i + self.qcfg.group_size)])
+                                            self._fit_weight_params(
+                                                W[:, (i1 + i) : (i1 + i + self.qcfg.group_size)],
+                                                energy=_column_span(
+                                                    ordered_energy, i1 + i, i1 + i + self.qcfg.group_size
+                                                ),
+                                            )
 
                                         if ((i1 + i) // self.qcfg.group_size) - now_idx == -1:
                                             scale.append(self.quantizer.scale)

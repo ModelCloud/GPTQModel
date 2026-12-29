@@ -6,7 +6,7 @@ with custom settings. See [Backend selection and configuration](backend-selectio
 for the complete API, available types, resolution diagrams and compatibility rules.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, Quantize
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
 from gptqmodel.quantization import GPTQConfig
 
@@ -16,7 +16,7 @@ qcfg = GPTQConfig(
     runtime=RuntimeConfig(cpu_pack_workers=2),
 )
 model = GPTQModel.load(src="org/model", backend=BACKEND.MARLIN)  # Default settings
-model = GPTQModel.load(src="org/unquantized-model", quant=qcfg, backend=MarlinConfig(fp32=False))
+job = Quantize(qcfg, model="org/unquantized-model", data=calibration, backend=MarlinConfig(fp32=False))
 ```
 
 `BackendConfig` is the abstract base for the concrete, immutable backend

@@ -6,11 +6,12 @@
 The looper processors consume the same class; there is no second definition.
 
 ```python
-from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel, SinkTokenPolicy
+from gptqmodel import CalibrationConfig, Quantize, SinkTokenPolicy
 
-model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quant=GPTQConfig(bits=4, group_size=128))
-model.quantize(
-    CalibrationConfig(
+job = Quantize(
+    "gptq:int4",
+    model="Qwen/Qwen3-0.6B",
+    data=CalibrationConfig(
         dataset=calibration_texts,  # strings, token ids, input_ids rows, HF datasets, ...
         concat_size=2048,           # optional fixed-length packing
         sort="desc",                # "asc", "desc", "shuffle", or None (input order)
@@ -26,8 +27,8 @@ model.quantize(
         #     SinkTokenPolicy(token_id=128000, weight=16.0),
         # ],
     ),
-    backend=BACKEND.AUTO,
 )
+run = job.Run()
 ```
 
 | field | default | validation (`__post_init__`) |

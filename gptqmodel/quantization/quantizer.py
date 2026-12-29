@@ -17,7 +17,14 @@ import torch.nn as nn
 from gptqmodel_torch.scale_storage import scale_storage_floor
 
 from ..utils.logger import setup_logger
-from .config import BaseQuantizeConfig, MSEConfig, _normalize_quant_bits, resolve_quant_format
+from .config import (
+    BaseQuantizeConfig,
+    MSEConfig,
+    _normalize_quant_bits,
+    mse_search_exponent,
+    mse_uses_input_energy,
+    resolve_quant_format,
+)
 
 
 log = setup_logger()
@@ -574,6 +581,7 @@ def _mse_shrink_grid(
     zero: torch.Tensor,
     value_limit: float | torch.Tensor | None = None,
     grid_budget: int | None = None,
+    column_weights: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Pick each channel's best ``(scale, zero)`` candidate by ``|deq(x)-x|^mse``.
 
@@ -597,6 +605,10 @@ def _mse_shrink_grid(
     reconstruction magnitudes the source dtype can hold, so a candidate grid
     is scored on the codes that will actually be narrowed and packed rather
     than on an endpoint that overflows on the way out.
+
+    ``column_weights`` (when given) holds one non-negative factor per column of
+    ``x`` and multiplies that column's term in the sum. It is shared by every
+    candidate, so ``None`` and an all-ones vector select the same grid.
     """
     dev = x.device
     rows, cols = x.shape
@@ -686,6 +698,8 @@ def _mse_shrink_grid(
         q.abs_()
         q.div_(normalizer)
         q.pow_(mse)
+        if column_weights is not None:
+            q.mul_(column_weights)
         err = (
             q_phys[:n].sum(dim=1)
             if col_major
@@ -913,7 +927,12 @@ class Quantizer(nn.Module):
             self.maxq = torch.tensor(-1)
         self._maxq_value = int(self.maxq)
 
-    def fit_weight(self, x: torch.Tensor, limits: "FitLimits") -> "WeightGrid":
+    def fit_weight(
+        self,
+        x: torch.Tensor,
+        limits: "FitLimits",
+        energy: Optional[torch.Tensor] = None,
+    ) -> "WeightGrid":
         """Fit a weight grid inside ``limits``; the only weight-fit entry.
 
         A caller that cannot name the dtype its reconstruction narrows to
@@ -924,6 +943,12 @@ class Quantizer(nn.Module):
         ``scale_floor`` and ``max_abs_value`` are normalized to the fitted lane
         axis here, so a per-row smoothing factor cannot broadcast the floor
         against every row.
+
+        ``energy`` is the calibration input energy (the Hessian diagonal) of
+        each column of ``x``, in the same column order. A solver that has it
+        passes it so the scale search minimizes the error of the layer's
+        output instead of the error of the weight; see
+        ``MSEConfig.search_exponent``.
         """
 
         if not isinstance(limits, FitLimits):
@@ -937,6 +962,7 @@ class Quantizer(nn.Module):
             weight=True,
             scale_min=_lane_aligned(limits.scale_floor),
             value_limit=_lane_aligned(limits.max_abs_value),
+            energy=energy,
         )
         grid = WeightGrid(
             scale=self.scale,
@@ -949,13 +975,31 @@ class Quantizer(nn.Module):
         self._last_grid = grid
         return grid
 
-    def _mse_strength(self) -> float:
-        """The configured MSE shrink exponent, or ``0.0`` when it is off."""
+    def _mse_strength(self, has_energy: bool = False) -> float:
+        """The shrink-search exponent for this fit, or ``0.0`` when it is off."""
 
-        mse_cfg = getattr(self.qcfg, "mse", None)
-        return mse_cfg.norm if isinstance(mse_cfg, MSEConfig) else float(mse_cfg or 0.0)
+        return mse_search_exponent(self.qcfg, has_energy)
 
-    def _mlx_grid_fit_supported(self, x: torch.Tensor, weight: bool) -> bool:
+    def _search_column_weights(
+        self, energy: Optional[torch.Tensor], x: torch.Tensor
+    ) -> Optional[torch.Tensor]:
+        """Return ``energy`` as search weights, or ``None`` for a plain search.
+
+        Dividing by the group's largest value keeps the products inside the
+        range the objective was normalized to, whatever the calibration scale.
+        It is one constant for every candidate, so it cannot change the winner.
+        A group with no energy at all scores every candidate as zero and keeps
+        the first one, which is the full range.
+        """
+
+        if energy is None:
+            return None
+        energy = energy.to(device=x.device, dtype=torch.float32)
+        return energy / energy.amax().clamp_min(torch.finfo(torch.float32).tiny)
+
+    def _mlx_grid_fit_supported(
+        self, x: torch.Tensor, weight: bool, has_energy: bool = False
+    ) -> bool:
         """Whether the fused Metal grid fit reproduces the torch sequence.
 
         Only the weight path is fused: activation fits transpose the input and
@@ -968,7 +1012,7 @@ class Quantizer(nn.Module):
         # The kernel reproduces the plain grid; the MSE shrink is a separate
         # search over candidate scales that ``find_params`` would skip on the
         # early return below, silently ignoring an ``mse`` config.
-        if self._mse_strength() > 0.0:
+        if self._mse_strength(has_energy) > 0.0:
             return False
         if x.dim() != 2 or x.dtype is not torch.float32 or x.device.type != "mps":
             return False
@@ -1003,6 +1047,7 @@ class Quantizer(nn.Module):
         *,
         scale_min: float | torch.Tensor = SCALE_STORAGE_FLOOR,
         value_limit: float | torch.Tensor | None = None,
+        energy: Optional[torch.Tensor] = None,
     ):
         """Fit ranges; ``scale_min`` is a weight bound in the input's domain.
 
@@ -1015,7 +1060,15 @@ class Quantizer(nn.Module):
         fitted grid's codes so no reconstruction leaves the source dtype's
         finite range; leave it ``None`` for callers that keep the FP32
         reconstruction.
+
+        ``energy`` weights the shrink search by input column; see
+        :meth:`fit_weight`. A per-tensor grid flattens its columns away and an
+        activation has none, so only per-channel weight fits accept it.
         """
+        if energy is not None and not (weight and self.perchannel):
+            raise ValueError(
+                "Quantizer.find_params(): `energy` needs a per-channel weight fit."
+            )
         self._value_limit = value_limit
         # A refit rewrites ``scale``/``zero``, and the shrink paths do it in
         # place, so drop the prepared grid here instead of relying on the
@@ -1041,7 +1094,15 @@ class Quantizer(nn.Module):
         else:
             x = x.flatten().unsqueeze(0)
 
-        if self._mlx_grid_fit_supported(x, weight):
+        if not mse_uses_input_energy(self.qcfg):
+            energy = None
+        if energy is not None and energy.shape != (x.shape[1],):
+            raise ValueError(
+                "Quantizer.find_params(): `energy` must hold one value per fitted "
+                f"column, got {tuple(energy.shape)} for {x.shape[1]} columns."
+            )
+
+        if self._mlx_grid_fit_supported(x, weight, energy is not None):
             self._fit_grid_mlx(x, scale_min, value_limit)
             shape = [-1] + [1] * (len(shape) - 1)
             self.scale = self.scale.reshape(shape)
@@ -1107,10 +1168,11 @@ class Quantizer(nn.Module):
                 else:
                     self.zero = torch.round(-xmin / self.scale)
 
-        mse = self._mse_strength()
+        mse = self._mse_strength(energy is not None)
         if mse > 0.0:
             self._mse_shrink_grid(
                 x, xmin, xmax, mse,
+                column_weights=self._search_column_weights(energy, x),
                 scale_min=scale_min if weight and self._maxq_value >= 0 else None,
                 value_limit=value_limit,
             )
@@ -1170,6 +1232,7 @@ class Quantizer(nn.Module):
         *,
         scale_min: float | torch.Tensor | None,
         value_limit: float | torch.Tensor | None = None,
+        column_weights: torch.Tensor | None = None,
     ) -> None:
         """Evaluate every shrink-grid candidate's scale/zero and keep the winners.
 
@@ -1213,6 +1276,7 @@ class Quantizer(nn.Module):
             zero=self.zero,
             value_limit=value_limit,
             grid_budget=mse_cfg.grid_budget if isinstance(mse_cfg, MSEConfig) else None,
+            column_weights=column_weights,
         )
 
     def quantize(self, x):

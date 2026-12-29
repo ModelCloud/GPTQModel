@@ -272,12 +272,12 @@ flowchart TD
 Unregistered model with concurrent text and vision stacks:
 
 ```python
-from gptqmodel import BACKEND, GPTQModel, GPTQConfig
+from gptqmodel import GPTQConfig, Quantize
 
-model = GPTQModel.load(
-    src="path-or-repo",
-    quant=GPTQConfig(bits=4, group_size=128, device="cuda:0"),
-    backend=BACKEND.AUTO,
+job = Quantize(
+    GPTQConfig(bits=4, group_size=128, device="cuda:0"),
+    model="path-or-repo",
+    data=calibration,
     module_tree="auto",
 )
 ```
@@ -297,7 +297,7 @@ module_tree = [
                                      "mlp": ("fc1:0", "fc2:1")}],
 ]
 
-model = GPTQModel.load(src="path-or-repo", quant=..., module_tree=module_tree)
+job = Quantize("gptq:int4", model="path-or-repo", data=calibration, module_tree=module_tree)
 ```
 
 The same tree can be attached directly to a loaded model before the wrapper is

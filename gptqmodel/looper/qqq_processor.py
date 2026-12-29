@@ -197,7 +197,7 @@ class QQQProcessor(SharedInputCaptureProcessor):
         )
         tmp.expected_nsamples = getattr(self, "total_calibration_tokens", None)
 
-        if qcfg_clone.mse.norm > 0.0:
+        if qcfg_clone.mse:
             mse = True
             norm = qcfg_clone.mse.norm
         else:

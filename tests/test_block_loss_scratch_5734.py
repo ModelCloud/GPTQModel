@@ -133,7 +133,11 @@ def _expected_loss_total(task, factor):
     total = torch.zeros((), dtype=torch.float32)
     for start in range(0, COLUMNS, GROUP):
         stop = min(start + GROUP, COLUMNS)
-        quantizer.find_params(weight[:, start:stop], weight=True)
+        # The solver weights its scale search by the Hessian diagonal, which
+        # is uniform here.
+        quantizer.find_params(
+            weight[:, start:stop], weight=True, energy=torch.ones(stop - start)
+        )
         for column in range(start, stop):
             q = quantizer.quantize(weight[:, column].unsqueeze(1)).flatten()
             d = factor[column, column]

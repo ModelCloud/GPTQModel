@@ -98,6 +98,12 @@ from .config import (
 from .config import (
                      GSQConfig as GSQConfig,
 )
+from .exl3_solver import (
+                     BestOf,
+                     GoldenSectionScaleSolverConfig,
+                     HeldOut,
+                     LDLQSolverConfig,
+)
 from .admmq import ADMMQ
 from .quantease import QuantEase
 from .signround import SignRound
@@ -139,6 +145,7 @@ from .protocol import (
                      smoothquant,
 )
 from .quantizer import Quantizer, quantize
+from .recipe import KEEP, DynamicModuleTargeting, RecipeMix, T
 from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant

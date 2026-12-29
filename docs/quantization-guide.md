@@ -81,8 +81,7 @@ import gc
 
 import torch
 from datashoal.hf_compat import load_dataset
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-from gptqmodel.quantization import GPTQConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQConfig, Quantize
 
 model_id = "Qwen/Qwen3-0.6B"
 quant_path = "Qwen3-0.6B-GPTQ-W4A16"
@@ -92,7 +91,7 @@ backend = BACKEND.TORCH
 
 # Calibration-based recipes need representative text. Streaming avoids
 # downloading the entire C4 shard. Weight-only recipes skip this step.
-calibration = None  # weight-only recipes call `model.quantize()` without one
+texts = None
 if qcfg.requires_calibration_dataset():
     dataset = load_dataset(
         "allenai/c4",
@@ -101,23 +100,17 @@ if qcfg.requires_calibration_dataset():
         split="train",
         streaming=True,
     )
-    calibration = CalibrationConfig(
-        dataset=[row["text"] for row in dataset.take(256)],
-        batch_size=1,
-    )
+    texts = [row["text"] for row in dataset.take(256)]
 
-model = GPTQModel.load(src=model_id, quant=qcfg, device="cuda:0", dtype=torch.float16)
-model.quantize(calibration, backend=backend)
-model.save(dst=quant_path)
+job = Quantize(qcfg, model=model_id, data=texts, device="cuda:0",
+               dtypes=DtypeConfig(compute=torch.float16))
+artifact = job.Run(backend=backend).save(quant_path)
 
 # Release the first model before loading the saved checkpoint.
-del model
 gc.collect()
 torch.cuda.empty_cache()
 
-loaded = GPTQModel.load(
-    src=quant_path, device="cuda:0", dtype=load_dtype, backend=backend,
-)
+loaded = artifact.load(device="cuda:0", dtypes=DtypeConfig(compute=load_dtype), backend=backend)
 tokens = loaded.generate(
     "The capital of France is", max_new_tokens=16, do_sample=False,
 )[0]
@@ -264,9 +257,8 @@ leading one and each document-boundary BOS of concatenated calibration) from
 every calibration method's statistics (GPTQ, GPTAQ, FOEM, QQQ, MACaQ, EXL3, AWQ) while still running it through the forward:
 
 ```python
-model.quantize(
-    CalibrationConfig(dataset=texts, attention_sink=[SinkTokenPolicy(exclude=True)])
-)
+data = CalibrationConfig(dataset=texts, attention_sink=[SinkTokenPolicy(exclude=True)])
+run = Quantize("gptq:int4", model="Qwen/Qwen3-0.6B", data=data).Run()
 ```
 
 The default policy (`SinkTokenPolicy()`) is per model: Llama 3 checkpoints quantized with GPTQ
@@ -488,6 +480,9 @@ backend = BACKEND.EXL3_EXLLAMA_V3
 Set `codebook="q4nx"` with `bits=2.5`, `3.0`, or `3.5` to use EXL3's Q4NX
 codebook on NVIDIA CUDA. [Q4NX checkpoint layout and per-projection recipe](exl3-native-decode.md#q4nx)
 
+Damping, seed and the scale-search range can be set for the model or for matching
+modules, or chosen per module: see [EXL3 solver settings](exl3-solver-settings.md).
+
 `bits` is a target average bitrate, not a uniform integer field width.
 Quantization requires CUDA/HIP and the ExLlama V3 integration and its build
 dependencies, including the Python package `pydantic`. After saving,
@@ -568,7 +563,7 @@ and keep an engine's pinned dependencies in a separate environment.
 | --- | --- |
 | Use several GPUs or control calibration memory | [Multi-GPU quantization](multi_gpu_quantization.md) |
 | Resume an interrupted job | [Quantization checkpoints](../checkpoint.md) |
-| Mix weight precisions or exclude modules | [`dynamic` rules and fused-module constraints](support-matrix.md#mixed-precision-and-fused-modules) |
+| Mix weight precisions or exclude modules | [Recipe mixes](quantize-api.md#different-settings-for-different-parts) and [fused-module constraints](support-matrix.md#mixed-precision-and-fused-modules) |
 | Describe quantization as staged rules | [Quantization protocol](quantization_protocol.md) |
 | Requantize FP8/FP4 source modules or smooth weights | [Preprocessors](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#preprocessor-pipeline) |
 | Improve GPTQ error compensation | [GPTAQ](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction), [FOEM](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction), [ResComp](rescomp.md), [JointQ](jointq.md), [Qronos](qronos.md) and [MagR](magr.md) for changes to the solve or its input weights |

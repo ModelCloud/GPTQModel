@@ -22,6 +22,7 @@ def test_gptq_mock_mode_uses_each_columns_own_group():
         static_groups=False,
         act_group_aware=False,
         mock_quantization=True,
+        mse=0,  # the expected values are the full-range grid
         fallback=None,
     )
     task = GPTQ(layer, config)
@@ -57,6 +58,7 @@ def test_gptq_mock_mode_handles_groups_crossing_requested_blocks():
         static_groups=False,
         act_group_aware=False,
         mock_quantization=True,
+        mse=0,  # the expected values are the full-range grid
         fallback=None,
     )
     task = GPTQ(layer, config)
@@ -93,6 +95,7 @@ def test_gptq_mock_mode_static_groups_follow_group_aware_permutation():
         static_groups=True,
         act_group_aware=True,
         mock_quantization=True,
+        mse=0,  # the expected values are the full-range grid
         fallback=None,
     )
     task = GPTQ(layer, config)

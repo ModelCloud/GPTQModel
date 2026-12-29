@@ -103,7 +103,8 @@ See [runtime loading](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-I
 
 ## Mixed precision and fused modules
 
-Use [`dynamic` rules](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference#dynamic-per-layer-overrides)
+Use a [recipe mix](quantize-api.md#different-settings-for-different-parts), or
+[`dynamic` rules](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference#dynamic-per-layer-overrides),
 to override individual modules or exclude them from quantization. For vLLM and
 SGLang, a merged module and all its shards must have one compatible precision:
 routed experts merge into `experts`, gate/up projections into `gate_up_proj`,
@@ -114,10 +115,13 @@ that loads natively but fails in an external engine. Match the merged expert
 module and all its children instead:
 
 ```python
-dynamic = {
-    r"-:.*\.20\.mlp\.experts(\.|$)": {},
-    r"+:.*\.18\.mlp\.experts(\.|$)": {"bits": 4, "group_size": 32},
-}
+from gptqmodel import GPTQConfig, KEEP, RecipeMix
+
+mix = (
+    RecipeMix("gptq:int4")
+    .layers([18], experts=GPTQConfig(bits=4, group_size=32))
+    .layers([20], experts=KEEP)
+)
 ```
 
 For sibling projections, use an alternation such as
