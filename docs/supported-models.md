@@ -141,6 +141,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mellum | `mellum` |
 | MiMo / MiMo V2 / MiMo V2 Flash | `mimo`, `mimo_v2`, `mimo_v2_flash` |
 | MiniCPM / MiniCPM3 / MiniCPM-O / MiniCPM-V | `minicpm`, `minicpm3`, `minicpmo`, `minicpmv`, `minicpmv4_6` |
+| [MiniCPM-V 4.7 1B](#minicpm-v-47-1b) | `minicpmv4_7` |
 | [MiniCPM-OCR 1.0](#minicpm-ocr-10) | `minicpm_ocr` |
 | MiniCPM5 MoE | `minicpm5_moe` |
 | MiniCPM-SALA | `minicpm_sala` |
@@ -830,6 +831,54 @@ processor emits 256 image placeholders for each 1024×1024 image. Set
 pack the 168 Qwen2 decoder projections. Calibration accepts processor rows with
 `input_ids`, `attention_mask` and `pixel_values`. The vision tower, projector,
 and tied embedding and output weight stay dense.
+
+### MiniCPM-V 4.7 1B
+
+The `minicpmv4_7` port covers text, image, and video understanding with the
+[dense OpenBMB 1B checkpoint](https://huggingface.co/openbmb/MiniCPM-V-4.7-1B/tree/ad9bf379feb71204c888b22923d63322452407f9).
+The processor uses Tokenicer for chat templates, tokenization, and decoding.
+Image thumbnails, detail slices, and video frames receive spatial canvas
+positions for the Qwen3.5 decoder. For 4× merging, pass `downsample_mode="4x"`
+to both the processor and generation. The release defaults to 16× merging.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load("openbmb/MiniCPM-V-4.7-1B", device="cuda:0", attn=SDPAttn())
+with Image.open("photo.png") as image:
+    prompt = [{"role": "user", "content": [
+        {"type": "image", "image": image},
+        {"type": "text", "text": "Describe the image in one sentence."},
+    ]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+        return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), do_sample=False, max_new_tokens=64)
+text = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+GPTQ and plain AWQ pack the 150 eligible decoder projections. Calibration
+accepts conversations or processor rows with token ids, modality labels, and
+packed visual tensors. The vision tower, spatial mergers, separate input and
+output weights, and DeltaNet recurrence controls stay dense. The 35B MoE
+checkpoint requires a separate model plan.
+
+```mermaid
+flowchart LR
+    A["MiniCPMV4_7Processor"] --> B["Token ids, modality labels and patch grids"]
+    A --> C["Packed pixels"]
+    B --> D["get_rope_index places thumbnails, slices and frames"]
+    D --> E["Qwen3.5 decoder prefill"]
+    D -->|"Grid and token count disagree"| G["ValueError"]
+    C --> F["MiniCPM-V vision tower and merger"]
+    F --> E
+    E --> H["Cache holds each row's rotary offset"]
+    H --> I["Subsequent text tokens"]
+    classDef error fill:#fce8e6,stroke:#b42318,color:#7a271a
+    class G error
+```
 
 ### MiniCPM-OCR 1.0
 

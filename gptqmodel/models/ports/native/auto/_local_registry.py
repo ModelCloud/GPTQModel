@@ -132,6 +132,8 @@ _DECODERS = {
 CONFIG = vendored.CONFIG | _entries({
     "minicpm_ocr": "minicpm_ocr.configuration.MiniCPMOcrConfig",
     "minicpm_ocr_vision": "minicpm_ocr.configuration.MiniCPMOcrVisionConfig",
+    "minicpmv4_7": "minicpmv4_7.configuration.MiniCPMV4_7Config",
+    "minicpmv4_7_vision": "minicpmv4_7.configuration.MiniCPMV4_7VisionConfig",
     "granite4_vision": "granite4_vision.configuration.Granite4VisionConfig",
     "canary": "canary.configuration.CanaryConfig",
     "canary_decoder": "canary.configuration.CanaryDecoderConfig",
@@ -257,6 +259,7 @@ CONFIG = vendored.CONFIG | _entries({
 })
 MODEL = vendored.MODEL | _entries({
     "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrModel",
+    "minicpmv4_7": "minicpmv4_7.modeling.MiniCPMV4_7Model",
     "janus": "janus.modeling.JanusModel",
     "janus_vision_model": "janus.modeling.JanusVisionModel",
     "pp_chart2table": "pp_chart2table.modeling.PPChart2TableModel",
@@ -367,6 +370,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
     "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrForConditionalGeneration",
+    "minicpmv4_7": "minicpmv4_7.modeling.MiniCPMV4_7ForConditionalGeneration",
     "granite4_vision": "granite4_vision.modeling.Granite4VisionForConditionalGeneration",
     "trocr_vision": "trocr_vision.modeling.TrOCRForConditionalGeneration",
     "blip": "blip.modeling.BlipForConditionalGeneration",
@@ -442,6 +446,7 @@ TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
+    "minicpmv4_7": "minicpmv4_7.processing.MiniCPMV4_7Processor",
     "granite4_vision": "granite4_vision.processing.Granite4VisionProcessor",
     "canary": "canary.processing.CanaryProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRProcessor",
@@ -523,6 +528,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrVideoProcessor",
+    "minicpmv4_7": "native.minicpmv4_6.video_processing_minicpmv4_6.MiniCPMV4_6VideoProcessor",
     "instructblip": "instructblip.processing.InstructBlipVideoVideoProcessor",
     "instructblipvideo": "instructblip.processing.InstructBlipVideoVideoProcessor",
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -546,6 +552,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "video_llama_3": "video_llama_3.processing.VideoLlama3ImageProcessor",
     "video_llama_3_vision": "video_llama_3.processing.VideoLlama3ImageProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrImageProcessor",
+    "minicpmv4_7": "native.minicpmv4_6.image_processing_minicpmv4_6.MiniCPMV4_6ImageProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRImageProcessor",
     "kosmos-2": "native.clip.image_processing_clip.CLIPImageProcessor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",

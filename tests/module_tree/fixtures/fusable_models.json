@@ -2990,6 +2990,10 @@
         }
       ]
     },
+    "minicpmv4_7": {
+      "definition": "MiniCPMV4_7QModel",
+      "reason": "Native canvas M-RoPE and hybrid Qwen3.5 decoder with plain GPTQ and AWQ execution paths."
+    },
     "minimax": {
       "definition": "MiniMaxQModel",
       "reason": "Package-owned original MiniMax-Text-01 partial-RoPE/hybrid-cache adapter; fusion executor has not been qualified."
