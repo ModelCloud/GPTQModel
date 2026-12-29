@@ -112,6 +112,10 @@
       "definition": "Florence2QModel",
       "reason": "Florence-2 decoder fusion with image-conditioned BART encoder states remains unqualified."
     },
+    "janus": {
+      "definition": "JanusQModel",
+      "reason": "Janus projection fusion with aligned image-token context remains unqualified."
+    },
     "fast_vlm": {
       "definition": "FastVlmQModel",
       "reason": "FastVLM projection fusion with FastViT-conditioned context remains unqualified."

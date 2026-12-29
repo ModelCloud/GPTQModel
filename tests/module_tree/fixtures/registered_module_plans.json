@@ -140,6 +140,7 @@
     "deepseek_v41": "DeepSeekV41FlashQModel",
     "deepseek_vl": "DeepSeekVLQModel",
     "deepseek_vl_hybrid": "DeepSeekVLHybridQModel",
+    "janus": "JanusQModel",
     "deepseek_vl_v2": "DeepSeekVLV2QModel",
     "diffusion_gemma": "DiffusionGemmaQModel",
     "dots_ocr": "DotsOCRQModel",
@@ -4230,6 +4231,17 @@
       ]
     },
     "DeepSeekVLHybridQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "JanusQModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],

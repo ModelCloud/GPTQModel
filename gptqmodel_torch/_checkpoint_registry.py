@@ -324,6 +324,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.jais2.Jais2Config": [
         "jais2"
     ],
+    "gptqmodel.models.ports.janus.configuration.JanusConfig": [
+        "janus"
+    ],
     "gptqmodel.models.ports.jet_nemotron.JetNemotronConfig": [
         "jet_nemotron"
     ],
