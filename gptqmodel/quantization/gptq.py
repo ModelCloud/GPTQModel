@@ -41,7 +41,7 @@ from ..utils.p2p import p2p_all_enabled, safe_move_to
 from ..utils.rocm import quant_blas_backend
 from ..utils.torch_linalg import cholesky_upper
 from .conv_padding import conv_padding_pairs, pad_mode
-from .device_order import device_reduction_key as _device_reduction_key
+from .device_order import ordered_partial_devices as _ordered_partial_devices
 from .fallback_smooth import (
     affine_fallback_quantize,
     element_saliency_weights,
@@ -2683,11 +2683,11 @@ class GPTQ:
                 return torch.device(hint)
 
             if self._device_hessian_partials:
-                partial_device = next(iter(self._device_hessian_partials.keys()))
+                partial_device = _ordered_partial_devices(self._device_hessian_partials)[0]
                 return torch.device(partial_device)
 
             if self._device_embedding_counts:
-                partial_device = next(iter(self._device_embedding_counts.keys()))
+                partial_device = _ordered_partial_devices(self._device_embedding_counts)[0]
                 return torch.device(partial_device)
 
             return torch.device("cpu")
@@ -2730,9 +2730,7 @@ class GPTQ:
                     alpha=float(previous_samples) / float(total_samples),
                 )
 
-            for partial_device in sorted(
-                self._device_hessian_partials, key=_device_reduction_key
-            ):
+            for partial_device in _ordered_partial_devices(self._device_hessian_partials):
                 partial = self._device_hessian_partials[partial_device]
                 event = self._device_hessian_partial_ready.get(
                     torch.device(partial_device)
@@ -2790,7 +2788,7 @@ class GPTQ:
                         diag.mul_(float(previous_samples) / float(total_samples))
                     else:
                         diag.zero_()
-                    for partial_device in sorted(self._device_embedding_counts, key=_device_reduction_key):
+                    for partial_device in _ordered_partial_devices(self._device_embedding_counts):
                         counts = self._device_embedding_counts[partial_device]
                         partial_event = self._device_hessian_partial_ready.get(torch.device(partial_device))
                         if partial_event is not None:
@@ -2935,7 +2933,7 @@ class GPTQ:
                             reduction_staging = torch.empty_like(result_accum)
                 except Exception:
                     reduction_staging = None
-            for partial_device in sorted(self._device_hessian_partials, key=_device_reduction_key):
+            for partial_device in _ordered_partial_devices(self._device_hessian_partials):
                 partial = self._device_hessian_partials[partial_device]
                 partial_device = torch.device(partial_device)
                 partial_event = self._device_hessian_partial_ready.get(partial_device)
@@ -3173,9 +3171,7 @@ class GPTQ:
                     if previous is not source_diag:
                         sources.append(source_diag)
 
-                for partial_device in sorted(
-                    self._device_embedding_counts, key=_device_reduction_key
-                ):
+                for partial_device in _ordered_partial_devices(self._device_embedding_counts):
                     counts = self._device_embedding_counts[partial_device]
                     partial_event = self._device_hessian_partial_ready.get(
                         torch.device(partial_device)
@@ -3232,7 +3228,7 @@ class GPTQ:
                 )
                 if previous is not source_hessian:
                     sources.insert(0, source_hessian)
-            for partial_device in sorted(self._device_hessian_partials, key=_device_reduction_key):
+            for partial_device in _ordered_partial_devices(self._device_hessian_partials):
                 partial = self._device_hessian_partials[partial_device]
                 event = self._device_hessian_partial_ready.get(torch.device(partial_device))
                 if event is not None:
