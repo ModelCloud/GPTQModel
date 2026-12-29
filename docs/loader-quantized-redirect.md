@@ -180,6 +180,20 @@ flowchart TD
     G --> H
 ```
 
+#### Base model prefix without conversion rules
+
+When a checkpoint only needs prefix resolution, the loader prepares the dotted prefix
+once. It preserves natural source order and checks for a stripped destination before
+trying a prefixed one. Unknown keys retain their original names.
+
+```mermaid
+flowchart LR
+    A[Checkpoint keys] -->|Before| B[Sort and dispatch empty rule lists]
+    B --> D[Resolve prefix]
+    A -->|Now| C[Reuse direct key ordering]
+    C --> D
+```
+
 #### Renaming repeated key segments
 
 Each rename rule uses the named branch and span returned by the matcher.
