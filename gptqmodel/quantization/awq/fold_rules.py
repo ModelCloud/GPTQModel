@@ -17,7 +17,8 @@ from typing import List, NamedTuple, Optional, Tuple
 import torch
 from torch import nn
 
-from ...models.ports.runtime import Conv1D
+from gptqmodel_torch.layout import is_transformers_conv1d
+
 from .quantize.scale import is_foldable_source
 from .utils.module import get_op_by_name, get_op_name
 
@@ -173,7 +174,7 @@ def declared_fold(layer, plan, fold, index: int, claimed) -> Verdict:
         previous = owners.get(path)
         if spec is None or not spec.quantize:
             reason = "target is not a quantized module in the module tree"
-        elif isinstance(target, Conv1D) or getattr(getattr(target, "weight", None), "ndim", 0) != 2:
+        elif is_transformers_conv1d(target) or getattr(getattr(target, "weight", None), "ndim", 0) != 2:
             # A quantized router (Qwen3-Next's AWQ tree) applies its 2-D weight as a Linear does.
             reason = f"target {type(target).__name__} has no [out, in] weight"
         elif path == source_path:
@@ -206,7 +207,7 @@ def declared_fold(layer, plan, fold, index: int, claimed) -> Verdict:
             reason = "consumer is the fold source"
         elif previous is not None:
             reason = f"consumer is already claimed by source `{previous}`"
-        elif not isinstance(weight, torch.Tensor) or weight.ndim != 2:
+        elif is_transformers_conv1d(consumer) or not isinstance(weight, torch.Tensor) or weight.ndim != 2:
             reason = "consumer has no 2-D weight to compensate"
         elif int(weight.shape[1]) != width:
             reason = f"consumer input width {int(weight.shape[1])} does not match source width {width}"

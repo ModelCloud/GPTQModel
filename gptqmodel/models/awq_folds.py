@@ -44,11 +44,12 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import torch
 from torch import nn
 
+from gptqmodel_torch.layout import is_transformers_conv1d
+
 from ..quantization.awq.fold_rules import gain_width
 from ..quantization.awq.quantize.scale import is_foldable_source
 from ..quantization.norm_tuning import norm_type_of
 from .module_plan import ModulePlan, ModuleSpec
-from .ports.runtime import Conv1D
 
 
 # The AWQ folds of a concrete layer variant: the role-derived default plus
@@ -148,7 +149,7 @@ def _parent(path: str) -> str:
 
 def _weight_2d(module: Optional[nn.Module]) -> Optional[torch.Tensor]:
     weight = getattr(module, "weight", None)
-    if isinstance(weight, torch.Tensor) and weight.ndim == 2 and not isinstance(module, Conv1D):
+    if isinstance(weight, torch.Tensor) and weight.ndim == 2 and not is_transformers_conv1d(module):
         return weight
     return None
 

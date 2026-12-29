@@ -35,6 +35,7 @@ from gptqmodel_torch.awq_search import (
     weight_mean,
     wide_float64,
 )
+from gptqmodel_torch.layout import is_transformers_conv1d
 from gptqmodel_torch.scale_storage import scale_storage_floor
 
 from .._alloc_conf import clamp_budget_below_allocator_split
@@ -7111,9 +7112,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             # pads and groups along the input-channel axis, so pseudo-quantize
             # in the Linear [out, in] layout, exactly like the GPTQ packer
             # (#4887).
-            from gptqmodel.models.ports.runtime import Conv1D
-
-            is_conv1d = isinstance(linear_layer, Conv1D)
+            is_conv1d = is_transformers_conv1d(linear_layer)
             weight_for_quant = source_weight_out_in(linear_layer)
 
             tp_info = named_module.state.get("tp_pad_info")
