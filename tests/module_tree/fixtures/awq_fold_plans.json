@@ -758,6 +758,16 @@
       }
     }
   },
+  "videomae": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/videomae/config.json"},
+      "layers": {
+        "videomae.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "vit": {
     "default": {
       "spec": {"fixture": "fixtures/ports/vit/config.json"},

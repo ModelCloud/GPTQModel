@@ -11,6 +11,7 @@
     "swinv2": "Swinv2QModel",
     "swin": "SwinQModel",
     "deit": "DeiTQModel",
+    "videomae": "VideoMAEQModel",
     "vit": "ViTQModel",
     "vit_msn": "ViTMSNQModel",
     "depth_anything": "DepthAnythingQModel",
@@ -1384,6 +1385,17 @@
     },
     "ViTMSNQModel/gptq": {
       "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "VideoMAEQModel/gptq": {
+      "layers": ["videomae.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
