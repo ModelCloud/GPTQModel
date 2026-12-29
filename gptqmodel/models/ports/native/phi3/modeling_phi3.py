@@ -4,9 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
@@ -15,15 +12,19 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
+from ...residual_paths import lpcd_gqa, lpcd_residual_paths, sequential_residual_paths
 from ...rotary import RotaryEmbedding
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
@@ -52,6 +53,7 @@ class Phi3Attention(nn.Module):
         self.out = nn.Linear(q_width, width, bias=False)
         self.fused_qkv = nn.Linear(width, q_width + 2 * kv_width, bias=False)
 
+    @lpcd_gqa(fused_qkv="fused_qkv", window=lambda module: module.config.sliding_window)
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
         qkv = self.fused_qkv(hidden_states).reshape(batch, length, -1, self.head_dim).transpose(1, 2)
@@ -78,6 +80,9 @@ class Phi3Attention(nn.Module):
 
 
 class Phi3MLP(nn.Module):
+    # GPT-QModel defuses this MLP into separate affine gate and up projections.
+    lpcd_split_gate_up = True
+
     def __init__(self, config):
         super().__init__()
         self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.intermediate_size, bias=False)
@@ -104,6 +109,7 @@ class Phi3DecoderLayer(GradientCheckpointingLayer):
         self.resid_attn_dropout = nn.Dropout(config.resid_pdrop)
         self.resid_mlp_dropout = nn.Dropout(config.resid_pdrop)
 
+    @lpcd_residual_paths(sequential_residual_paths)
     def forward(
         self,
         hidden_states,
@@ -147,7 +153,6 @@ class Phi3Model(Phi3ModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

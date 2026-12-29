@@ -16,7 +16,7 @@ from gptqmodel.models.definitions.solar_open2 import SolarOpen2QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.solar_open2 import SolarOpen2Config, SolarOpen2ForCausalLM
 from gptqmodel.quantization.config import VramStrategy
-from gptqmodel.utils.hf import build_shell_model
+from gptqmodel.utils.loading import build_shell_model
 from gptqmodel.weight_loader.session import CheckpointSession
 from gptqmodel.weight_loader.source import CheckpointSource
 
@@ -71,7 +71,7 @@ def test_solar_open2_replay_rebuilds_full_and_linear_attention_masks():
         "config": model.config,
         "inputs_embeds": hidden_states,
         "attention_mask": padding_mask,
-        "past_key_values": None,
+        "cache": None,
         "position_ids": None,
     }
     captured_full_mask = create_causal_mask(
@@ -89,7 +89,7 @@ def test_solar_open2_replay_rebuilds_full_and_linear_attention_masks():
     wrapper.end_input_capture_example()
     base_inputs = {
         "attention_mask": captured_full_mask,
-        "past_key_values": None,
+        "cache": None,
         **captured_kwargs,
     }
 
@@ -118,7 +118,7 @@ def test_solar_open2_lazy_turtle_materializes_released_expert_weights(tmp_path):
     expected_gate = source_expert.gate.weight.detach().clone()
     expected_up = source_expert.up.weight.detach().clone()
     expected_down = source_expert.down.weight.detach().clone()
-    source.save(tmp_path, safe_serialization=True)
+    source.save(tmp_path)
 
     shell = build_shell_model(
         SolarOpen2QModel.loader,
@@ -131,9 +131,8 @@ def test_solar_open2_lazy_turtle_materializes_released_expert_weights(tmp_path):
     turtle = CheckpointSource(
         session=CheckpointSession(str(tmp_path)),
         config=shell.config,
-        model_init_kwargs={},
         module_tree=SolarOpen2QModel.module_tree,
-        hf_conversion_map_reversed=SolarOpen2QModel.resolve_hf_conversion_map_reversed(shell),
+        checkpoint_map=SolarOpen2QModel.resolve_checkpoint_map(shell),
         target_model=shell,
     )
 

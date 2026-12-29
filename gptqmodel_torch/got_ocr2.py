@@ -7,10 +7,10 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
-from .attention import _ATTENTION_SCORE_ELEMENTS
 from .llama import StandaloneQwen2, _positive_int, _UnpaddedCausalMask
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
 from .ocr_config import ocr_sam_config
+from .vision_windows import grid_attention, partition_vision_windows, restore_vision_windows
 
 
 class _GridAttention(nn.Module):
@@ -19,43 +19,17 @@ class _GridAttention(nn.Module):
         width = config["hidden_size"]
         self.heads = config["attention_heads"]
         self.head_dim = width // self.heads
-        self.scale = self.head_dim ** -0.5
         self.fused_qkv = nn.Linear(width, 3 * width, bias=config["qkv_bias"])
         self.proj = nn.Linear(width, width)
         shape = (2 * side - 1, self.head_dim)
         self.rel_pos_h = nn.Parameter(torch.zeros(shape)) if config["use_rel_pos"] else None
         self.rel_pos_w = nn.Parameter(torch.zeros(shape)) if config["use_rel_pos"] else None
 
-    @staticmethod
-    def relative_positions(table, size):
-        length = 2 * size - 1
-        if table.size(0) != length:
-            table = F.interpolate(table.T[None], size=length, mode="linear", align_corners=False)[0].T
-        index = torch.arange(size, device=table.device)
-        return table[index[:, None] - index + size - 1]
-
     def forward(self, grid):
-        batch, height, width, channels = grid.shape
-        count = height * width
-        projections = self.fused_qkv(grid).reshape(batch, count, 3, self.heads, self.head_dim)
-        query, key, value = projections.permute(2, 0, 3, 1, 4).unbind()
-        keys = key.transpose(-1, -2)
-        rows = max(1, _ATTENTION_SCORE_ELEMENTS // (batch * self.heads * count))
-        result = torch.empty_like(query)
-        if self.rel_pos_h is not None:
-            vertical = self.relative_positions(self.rel_pos_h, height)
-            horizontal = self.relative_positions(self.rel_pos_w, width)
-        for start in range(0, count, rows):
-            stop = min(count, start + rows)
-            tile = query[:, :, start:stop]
-            scores = (tile * self.scale) @ keys
-            if self.rel_pos_h is not None:
-                indices = torch.arange(start, stop, device=grid.device)
-                offset_y = torch.einsum("bhtd,tyd->bhty", tile, vertical[indices // width])
-                offset_x = torch.einsum("bhtd,txd->bhtx", tile, horizontal[indices % width])
-                scores.add_((offset_y.unsqueeze(-1) + offset_x.unsqueeze(-2)).flatten(-2))
-            result[:, :, start:stop] = scores.softmax(-1) @ value
-        return self.proj(result.transpose(1, 2).reshape(batch, height, width, channels))
+        context, _ = grid_attention(
+            self.fused_qkv(grid), self.heads, self.rel_pos_h, self.rel_pos_w,
+        )
+        return self.proj(context)
 
 
 class _GridBlock(nn.Module):
@@ -75,15 +49,8 @@ class _GridBlock(nn.Module):
         window = self.local_window
         if not window:
             return self.self_attn(grid)
-        batch, height, width, channels = grid.shape
-        pad_height, pad_width = -height % window, -width % window
-        tile_rows, tile_cols = (height + pad_height) // window, (width + pad_width) // window
-        grid = F.pad(grid, (0, 0, 0, pad_width, 0, pad_height))
-        tiles = grid.reshape(batch, tile_rows, window, tile_cols, window, channels).transpose(2, 3)
-        attended = self.self_attn(tiles.reshape(-1, window, window, channels))
-        grid = attended.reshape(batch, tile_rows, tile_cols, window, window, channels).transpose(2, 3)
-        grid = grid.reshape(batch, height + pad_height, width + pad_width, channels)
-        return grid[:, :height, :width]
+        tiles, padded = partition_vision_windows(grid, window)
+        return restore_vision_windows(self.self_attn(tiles), window, padded, grid.shape[1:3])
 
     def forward(self, grid):
         grid = grid + self._attend(self.input_layernorm(grid))

@@ -7,6 +7,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.piece_model_fixture import write_test_piece_model
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
@@ -38,7 +39,7 @@ def packed(request, tmp_path_factory):
             # the initial table is generated independently in float32.
             for layer in model.model.layers:
                 layer.self_attn.rotary_emb.inv_freq.mul_(1.25)
-        model.save(dense, max_shard_size="40KB")
+        model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="40KB"))
     if kind == "rope" and not normalize:
         config_path = dense / "config.json"
         raw = json.loads(config_path.read_text())
@@ -62,12 +63,12 @@ def test_four_packed_layouts(packed, device, tmp_path):
 
 @torch.inference_mode()
 def test_document_ids_and_custom_positions(packed):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     model = load_checkpoint(packed, device="cpu", dtype=torch.float16)
     reference = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[1, 9, 6, 8, 7], [0, 3, 4, 1, 7]])
     docs = torch.tensor([[1, 1, 1, 2, 2], [0, 1, 1, 1, 1]])

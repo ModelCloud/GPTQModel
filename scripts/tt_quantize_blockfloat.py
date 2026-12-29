@@ -248,7 +248,7 @@ def main(argv: list) -> int:
         embed_bits=args.embed_bits,
         tokenizer=tokenizer,
         block_axis=args.block_axis,
-        metadata={
+        config_meta={
             "source_model": args.model,
             "tokenizer_has_chat_template": bool(
                 getattr(tokenizer, "chat_template", None)
@@ -279,7 +279,7 @@ def main(argv: list) -> int:
     # bespoke path. Reload at the saved precision so the bit-exact check compares
     # like with like.
     reloaded_model, restored, _info = build_blockfloat_model(
-        args.out, dtype=dtype
+        src=args.out, dtype=dtype
     )
     with torch.no_grad():
         reloaded = reloaded_model(ids).logits[0, -1].float()

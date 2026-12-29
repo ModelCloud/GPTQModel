@@ -507,7 +507,7 @@ def test_loss_matches_shifted_cross_entropy():
 
 @pytest.mark.parametrize("attention_backend", ["eager", "sdpa"])
 def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, AttnConfig, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
@@ -544,11 +544,10 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
     )
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation=attention_backend,
-        offload_dir=str(work_dir / "offload"),
+        attn=AttnConfig(attention_backend),
     )
     ids = torch.arange(2, 18).reshape(2, 8)
     padding_mask = torch.ones_like(ids)
@@ -624,8 +623,7 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
         backend=BACKEND.AWQ_TORCH,
         device="cpu",
         dtype=torch.float16,
-        attn_implementation=attention_backend,
-        offload_dir=str(work_dir / "offload"),
+        attn=AttnConfig(attention_backend),
     )
     with torch.inference_mode():
         actual = reloaded.model(ids, use_cache=False).logits

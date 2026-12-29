@@ -474,7 +474,14 @@ class AwqGEMVFastTorchLinear(AwqGEMVFastLinear):
         with fp32_epilogue_context(inputs.device.type):
             output = torch.matmul(inputs.to(torch.float32), weight.t())
             if self.bias is not None:
-                output = output + fp32_bias_operand(self.bias, output.device)
+                bias = fp32_bias_operand(self.bias, output.device)
+                if bias.dtype == torch.float64 and output.dtype != torch.float64:
+                    # Keep the FP64 accumulation when the stored bias is wider
+                    # than the FP32 product.  All narrower biases add in place
+                    # without a second full-size output plane.
+                    output = output + bias
+                else:
+                    output.add_(bias)
             output = output.to(dtype=input_dtype)
 
         if self.adapter:

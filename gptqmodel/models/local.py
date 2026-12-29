@@ -48,7 +48,7 @@ def _checkpoint_keys(src, subfolder=None) -> list[str]:
     candidates = sorted((*path.glob("*.safetensors"), *path.glob("*.safetensors.index.json")))
     for file in candidates:
         assert_source_read_allowed(str(path), str(file), kind="safetensors checkpoint")
-        session = CheckpointSession(str(path), checkpoint_file=str(file))
+        session = CheckpointSession(src=file)
         keys.update(session.weight_map)
     return list(keys)
 
@@ -79,6 +79,8 @@ class LocalModelLoader:
     remote_tokenizer_model_types: tuple[str, ...] = ()
     # Family-specific eager aliases take precedence if the runtime slot exists.
     checkpoint_key_for_load: Callable[[str], str] | None = None
+    # Recover misplaced tensor names from the selected, validated shard headers.
+    checkpoint_index_from_shard_headers: bool = False
 
     def __post_init__(self):
         if not isinstance(self.tokenicer_options, tuple) or any(
@@ -196,7 +198,9 @@ class LocalModelLoader:
         kwargs.pop("code_revision", None)
         return _local_class(self.processor_class).load(src, **kwargs)
 
-    def load_tokenizer(self, src, **kwargs):
+    def load_tokenizer(self, src, *, auth: str | None = None, **kwargs):
+        from gptqmodel.models.ports.native.auto import NativeTokenizer, _hub_options
+        from gptqmodel.utils.checkpoint_paths import native_load_options
         from gptqmodel_torch.tokenization import Tokenicer
         from gptqmodel_torch.tokenization.owned_bytelevel import enable_owned_bytelevel_decode
 
@@ -204,9 +208,12 @@ class LocalModelLoader:
             raise ValueError("This local model loader does not declare a tokenizer class")
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        options = dict(kwargs)
-        kwargs = Tokenicer.prepare_load_kwargs(src, **kwargs)
-        tokenizer = Tokenicer.load_provider(_local_class(self.tokenizer_class), src, **kwargs)
+        options = _hub_options(auth, kwargs)
+        provider = _local_class(self.tokenizer_class)
+        kwargs = Tokenicer.prepare_load_kwargs(src, **options)
+        if issubclass(provider, NativeTokenizer):
+            kwargs = native_load_options(kwargs)
+        tokenizer = Tokenicer.load_provider(provider, src, **kwargs)
         return enable_owned_bytelevel_decode(tokenizer, options)
 
 
@@ -233,6 +240,20 @@ def is_legacy_lighton_ocr(payload):
     )
 
 
+def is_donut_vision_checkpoint(payload):
+    encoder, decoder = payload.get("encoder"), payload.get("decoder")
+    return (payload.get("model_type") == "vision-encoder-decoder" and isinstance(encoder, dict)
+            and encoder.get("model_type") == "donut-swin" and isinstance(decoder, dict)
+            and decoder.get("model_type") == "mbart")
+
+
+def is_trocr_vision_checkpoint(payload):
+    encoder, decoder = payload.get("encoder"), payload.get("decoder")
+    return (payload.get("model_type") == "vision-encoder-decoder" and isinstance(encoder, dict)
+            and encoder.get("model_type") == "vit" and isinstance(decoder, dict)
+            and decoder.get("model_type") == "trocr")
+
+
 def local_model_loader_for_config(payload):
     """Select trusted package metadata without executing checkpoint code.
 
@@ -241,6 +262,14 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if payload.get("model_type") == "mbart":
+        from .definitions.mbart import mbart_definition
+
+        return mbart_definition(payload.get("architectures"), payload.get("is_encoder_decoder", True)).loader
+    if payload.get("model_type") == "marian":
+        from .definitions.marian import marian_definition
+
+        return marian_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "whisper":
         from .definitions.seq_decoders import whisper_definition
 
@@ -249,6 +278,10 @@ def local_model_loader_for_config(payload):
         return local_model_loader("ministral")
     if is_legacy_lighton_ocr(payload):
         return local_model_loader("lighton_ocr")
+    if is_donut_vision_checkpoint(payload):
+        return local_model_loader("donut")
+    if is_trocr_vision_checkpoint(payload):
+        return local_model_loader("trocr_vision")
     if "model_type" in payload:
         return local_model_loader(payload["model_type"])
     architectures = payload.get("architectures")

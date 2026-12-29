@@ -4,23 +4,23 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
+from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths
 from ...rotary import INTERLEAVED, RotaryEmbedding
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
@@ -69,6 +69,7 @@ class CohereAttention(DenseGqaAttention):
             self.q_norm = CohereLayerNorm((config.attention_heads, self.head_dim), config.layer_norm_eps)
             self.k_norm = CohereLayerNorm((config.key_value_heads, self.head_dim), config.layer_norm_eps)
 
+    @lpcd_gqa(interleaved=True)
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         shape = (*hidden_states.shape[:-1], -1, self.head_dim)
         query = self.q(hidden_states).reshape(shape)
@@ -108,6 +109,7 @@ class CohereDecoderLayer(GradientCheckpointingLayer):
         self.mlp = CohereMLP(config)
         self.input_layernorm = CohereLayerNorm(config.hidden_size, config.layer_norm_eps)
 
+    @lpcd_residual_paths(parallel_residual_paths)
     def forward(
         self,
         hidden_states,
@@ -164,7 +166,6 @@ class CohereModel(CohereModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -215,7 +216,6 @@ class CohereForCausalLM(CohereModelBase, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,

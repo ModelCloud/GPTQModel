@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The package-owned processor kwargs and validators match the framework behavior."""
+"""Native processor controls and shared modality validators."""
 
 import ast
 from pathlib import Path
@@ -30,9 +30,8 @@ from gptqmodel.models.ports.runtime import type_validators as ours_validators
 from gptqmodel.models.ports.runtime.chat_templates import _CONTROL_TOKEN_END, _CONTROL_TOKEN_START
 
 
-def test_processor_kwargs_annotations_match_the_framework():
+def test_processor_and_modality_keyword_schemas():
     pairs = (
-        (TextKwargs, framework.TextKwargs),
         (ImagesKwargs, framework.ImagesKwargs),
         (VideosKwargs, framework.VideosKwargs),
         (AudioKwargs, framework.AudioKwargs),
@@ -43,6 +42,10 @@ def test_processor_kwargs_annotations_match_the_framework():
         assert list(ours.__annotations__) == list(theirs.__annotations__)
         assert set(ours.__required_keys__) == set(theirs.__required_keys__)
         assert set(ours.__optional_keys__) == set(theirs.__optional_keys__)
+    processor_flags = {"return_mm_token_type_ids", "return_text_replacement_offsets"}
+    assert processor_flags <= ProcessingKwargs.__optional_keys__
+    assert TextKwargs.__optional_keys__ == framework.TextKwargs.__optional_keys__ - processor_flags
+    assert TextKwargs.__required_keys__ == framework.TextKwargs.__required_keys__
     assert ProcessingKwargs._defaults == framework.ProcessingKwargs._defaults == {}
     assert _UNMARKED == framework._UNMARKED
 
@@ -149,7 +152,7 @@ def test_processor_mixin_save_load_round_trip(tmp_path):
     assert restored.to_dict()["processor_class"] == "TinyProcessor"
 
 
-def test_processor_save_pretrained_rejects_template_path_traversal(tmp_path):
+def test_processor_save_rejects_template_path_traversal(tmp_path):
     class TinyProcessor(ProcessorMixin):
         def __init__(self, image_processor=None, chat_template=None):
             super().__init__(image_processor, chat_template=chat_template)
@@ -294,9 +297,34 @@ def test_merge_kwargs_matches_the_framework():
         "text_kwargs": {"truncation": True},
         "images_kwargs": {"do_resize": False},
         "common_kwargs": {"return_tensors": "np"},
-        "return_mm_token_type_ids": True,
     }
     assert ours._merge_kwargs(**kwargs) == theirs._merge_kwargs(**kwargs)
+    merged = ours._merge_kwargs(**kwargs, return_mm_token_type_ids=True, return_text_replacement_offsets=True)
+    assert merged["return_mm_token_type_ids"] is True
+    assert merged["return_text_replacement_offsets"] is True
+    assert merged["text_kwargs"] == {"padding": "do_not_pad", "truncation": True, "return_tensors": "np"}
+
+
+def test_omni_audio_window_controls_token_count():
+    from gptqmodel.models.ports.native.qwen3_omni_moe.processing_qwen3_omni_moe import Qwen3OmniMoeProcessor
+
+    class Extractor:
+        hop_length = 160
+
+        def __call__(self, audio, **kwargs):
+            assert "n_window" not in kwargs
+            return {"attention_mask": np.ones((len(audio), 20), dtype=np.int64)}
+
+    processor = _uninitialized(Qwen3OmniMoeProcessor)
+    processor.feature_extractor = Extractor()
+    processor.audio_token = "<audio>"
+    for window, count in ((5, 26), (50, 3)):
+        result = processor._get_num_multimodal_tokens(audio_lengths=[3200], n_window=window)
+        assert result.num_audio_tokens == [count]
+        merged = processor._merge_kwargs(n_window=window)
+        encoded, replacements = processor._process_audio([np.zeros(3200)], **merged["audio_kwargs"])
+        assert encoded["num_audio_tokens"].tolist() == [count]
+        assert replacements == ["<audio>" * count]
 
 
 def test_processor_call_handles_multimodal_inputs():
@@ -343,7 +371,7 @@ def test_processor_call_handles_multimodal_inputs():
     assert result["attention_mask"] == [[1] * len(result["input_ids"][0])]
 
 
-def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeypatch):
+def test_processor_load_forwards_config_and_backend(tmp_path, monkeypatch):
     from gptqmodel.models.ports.native.auto import NativeProcessor
 
     class TinyImageProcessor(ImageProcessingMixin):
@@ -375,7 +403,7 @@ def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeyp
         return TinyImageProcessor
 
     monkeypatch.setattr(NativeProcessor, "sub_processor_class", classmethod(fake_sub_processor_class))
-    processor = TinyProcessor.load(src=tmp_path, config=config, backend="pil", model_type="tiny")
+    processor = TinyProcessor.load(src=tmp_path, config=config, backend="pil", model_type="tiny", auth="fixture-credential")
 
     assert isinstance(processor.image_processor, TinyImageProcessor)
     assert captured["processor_cls"] is TinyProcessor
@@ -383,4 +411,64 @@ def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeyp
     assert captured["model_type"] == "tiny"
     assert captured["config"] is config
     assert captured["backend"] == "pil"
+    assert captured["kwargs"]["token"] == "fixture-credential"
+    assert "fixture-credential" not in processor.to_json_string()
     assert not {"config", "backend", "model_type"}.intersection(captured["kwargs"])
+
+
+@pytest.mark.parametrize("auth", [True, False, " "])
+def test_processor_rejects_invalid_auth_before_resolution(tmp_path, auth):
+    error = TypeError if isinstance(auth, bool) else ValueError
+    with pytest.raises(error, match="auth must be"):
+        ProcessorMixin.load(src=tmp_path, auth=auth)
+
+
+def test_processor_forwards_auth_to_nested_tokenizer(tmp_path, monkeypatch):
+    from gptqmodel.models.ports.native.auto import NativeTokenizer
+
+    calls = []
+
+    def load(src, *, auth, subfolder, revision):
+        calls.append((src, auth, subfolder, revision))
+        return object()
+
+    monkeypatch.setattr(NativeTokenizer, "load", staticmethod(load))
+    ProcessorMixin._load_tokenizer(
+        "tokenizer", tmp_path, token="fixture-credential", subfolder="speech", revision="fixture-revision"
+    )
+    assert calls == [(tmp_path, "fixture-credential", "speech", "fixture-revision")]
+
+
+@pytest.mark.parametrize("kind", ["image", "video", "audio"])
+def test_media_load_forwards_credentials_only_to_hub(tmp_path, monkeypatch, kind):
+    from gptqmodel.models.ports.runtime import (
+        BaseImageProcessor,
+        BaseVideoProcessor,
+        feature_extraction,
+        image_processing_base,
+        video_processing_utils,
+    )
+
+    loader, module = {
+        "image": (BaseImageProcessor, image_processing_base),
+        "video": (BaseVideoProcessor, video_processing_utils),
+        "audio": (FeatureExtractionMixin, feature_extraction),
+    }[kind]
+    folder = tmp_path / "assets"
+    folder.mkdir()
+    loader().save(dst=folder)
+    requests = []
+    cached_file = module.cached_file
+
+    def resolve(src, filename, **kwargs):
+        requests.append((kwargs["token"], kwargs["revision"], kwargs["subfolder"]))
+        return cached_file(src, filename, **kwargs)
+
+    monkeypatch.setattr(module, "cached_file", resolve)
+    for invalid in (True, False):
+        with pytest.raises(TypeError, match="auth must be"):
+            loader.load(src=tmp_path, auth=invalid)
+    assert not requests
+    loaded = loader.load(src=tmp_path, auth="fixture-credential", revision="fixture-rev", subfolder="assets")
+    assert set(requests) == {("fixture-credential", "fixture-rev", "assets")}
+    assert "fixture-credential" not in loaded.to_json_string()

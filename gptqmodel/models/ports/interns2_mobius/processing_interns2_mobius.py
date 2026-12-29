@@ -122,7 +122,7 @@ class InternS2MobiusProcessor(Qwen3VLProcessor):
         if config is None:
             try:
                 config = InternS2MobiusConfig.load(
-                    src, **selection_kwargs
+                    src, **cls._component_options(selection_kwargs)
                 )
             except OSError:
                 config = None

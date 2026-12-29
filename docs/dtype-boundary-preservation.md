@@ -10,20 +10,20 @@ string dtype requests, and FP8 block-scale semantics.
 
 ## Loaded quantized checkpoint resave
 
-`save_quantized` rebuilds a loaded quantized shell through
-`get_model_with_quantize`. `get_hf_config_dtype` now supplies one dtype to both
-`loader.from_config` and `load_checkpoint_in_model_then_tie_weights`, so
+`_save_quantized` rebuilds a loaded quantized shell through
+`get_model_with_quantize`. `get_config_dtype` now supplies one dtype to both
+`loader.build` and `load_weights`, so
 non-quantized embeddings, norms, biases, and output heads retain the checkpoint
 dtype.
 
 ```mermaid
 flowchart TD
-    A["save_quantized with load_quantized_model=true"] --> B["get_model_with_quantize"]
-    B --> C["AutoConfig.from_pretrained"]
-    C --> D["get_hf_config_dtype(config)"]
-    D --> E["loader.from_config(dtype=model_dtype)"]
+    A["_save_quantized with load_quantized_model=true"] --> B["get_model_with_quantize"]
+    B --> C["ModelConfig.load"]
+    C --> D["get_config_dtype(config)"]
+    D --> E["loader.build(dtype=model_dtype)"]
     E --> F["make_quant(pack=True)"]
-    F --> G["load_checkpoint_in_model_then_tie_weights(dtype=model_dtype)"]
+    F --> G["load_weights(dtype=model_dtype)"]
     G --> H["safetensors checkpoint"]
     X["Old path forced torch.float16"] --> Y["BF16 70144 became inf"]
     style X fill:#fee,stroke:#c00
@@ -75,7 +75,7 @@ infinity.
 
 ```mermaid
 flowchart TD
-    A["normalize_torch_dtype_kwarg"] --> B{"dtype or torch_dtype value"}
+    A["normalize_dtype"] --> B{"dtype value"}
     B -- torch.dtype --> C["return unchanged"]
     B -- auto or None --> D["keep auto-selection"]
     B -- string --> E["strip optional torch. prefix"]
@@ -116,7 +116,7 @@ GPT-QModel inverse scales.
 
 | Old mechanism at `origin/main` (`d18e2ba1`) | Old location | New mechanism | Failure removed |
 | --- | --- | --- | --- |
-| Loaded shell forced to FP16 | `gptqmodel/models/writer.py:2156-2168` and `:2218-2225` | `get_hf_config_dtype` at `gptqmodel/models/writer.py:2641`, with loads at `:2644` and `:2714` | BF16 norm infinity and config rewrite |
+| Loaded shell forced to FP16 | `gptqmodel/models/writer.py:2156-2168` and `:2218-2225` | `get_config_dtype` at `gptqmodel/models/writer.py:2641`, with loads at `:2644` and `:2714` | BF16 norm infinity and config rewrite |
 | BF16 byte values converted to uint16 | `gptqmodel/nn_modules/qlinear/gguf.py:1037-1039`, `gptqmodel/utils/internal_gguf.py:386-388` | `_decode_gguf_bf16` at `gptqmodel/nn_modules/qlinear/gguf.py:1066-1087` | Garbage BF16 and doubled width |
 | Bias forced to FP16 | `gptqmodel/nn_modules/qlinear/__init__.py:1492`, `:1727`, `:1884` | Source dtype at `:1492`, `:1727`, and `:1889` | Large bias infinity |
 | Re-save bias placeholder forced to FP16 | `gptqmodel/nn_modules/qlinear/__init__.py:316` and `:1201`; `gptqmodel/models/writer.py:2216` called `make_quant` without a dtype | `bias_dtype` threaded from `writer.py:2726` to the registered buffer (`qlinear/__init__.py:283`, `:1188`) | BF16 bias `99840` became `inf` on re-save |
@@ -145,5 +145,5 @@ GPT-QModel inverse scales.
 | `tests/test_save_loaded_quantized_model_dtype.py::test_loaded_quantized_resave_preserves_bf16_non_quantized_bits` | All 7 quantized-module BF16 biases keep their exact bit pattern on re-save |
 | `tests/test_internal_gguf.py::test_internal_gguf_bf16_reader_reinterprets_byte_pairs` | Reader and both decoders match a NumPy BF16 byte oracle |
 | `tests/test_quant_scale_overflow.py::test_packers_preserve_source_bfloat16_bias_bits` | All three GPTQ packers preserve BF16 bias |
-| `tests/test_hf_config_compat.py::test_normalize_torch_dtype_kwarg_resolves_dtype_strings` | String dtypes resolve and invalid strings fail |
+| `tests/test_hf_config_compat.py::test_normalize_dtype_resolves_dtype_strings` | String dtypes resolve and invalid strings fail |
 | `tests/test_model_dequant_fp8.py::test_fp8_weight_scale_inv_defaults_to_multiplier` | Default multiplication and explicit inverse both match FP64 oracles |

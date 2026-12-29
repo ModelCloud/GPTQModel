@@ -3,11 +3,11 @@
 ## Usage
 
 ```python
-from gptqmodel import CalibrationConfig, CheckpointConfig, CheckpointStopped
+from gptqmodel import CheckpointConfig, CheckpointStopped, Quantize
 
+job = Quantize("gptq:int4", model=model_id, data=calibration)
 try:
-    model.quantize(
-        CalibrationConfig(dataset=calibration),
+    run = job.Run(
         checkpoint=CheckpointConfig(
             # Defaults to the quantization config's offload_to_disk_path.
             path="auto",
@@ -18,7 +18,7 @@ try:
         ),
     )
 except CheckpointStopped:
-    # Reload the original model and repeat with the same calibration/config/path.
+    # Run the same job again: it reloads the original model and resumes from the path.
     pass
 ```
 
@@ -348,6 +348,14 @@ references; the next layer receives the saved continuation.
 
 SIGINT/SIGTERM handlers only set a stop request. The next boundary checkpoints
 and raises CheckpointStopped; workers drain before the lease is released.
+
+On ROCm, checkpoint entry waits for the load-time accelerator prewarms and
+in-flight device pool work before installing SIGINT/SIGTERM handlers. When HIP
+first loads a kernel, COMGR can save and restore the process signal
+dispositions. Completing that work first keeps it from restoring a disposition
+saved before checkpoint entry. The caller owns both signals during the wait
+and regains them when the checkpoint session exits.
+
 SIGKILL requires no handler and loses work after the last committed cursor.
 
 Partial Hessians and unfinished subsets are deliberately not committed. On a

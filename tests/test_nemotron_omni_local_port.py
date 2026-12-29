@@ -14,7 +14,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import NemotronHConfig, NemotronHForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.nemotron_omni import NemotronOmniQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.nemotron_h.modeling_nemotron_h import (
@@ -26,7 +26,7 @@ from gptqmodel.models.ports.nemotron_omni.processing import NemotronOmniProcesso
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.port_assets import read_port_json
 
 
@@ -184,7 +184,7 @@ def test_image_cache_generation_and_safetensors_roundtrip(tmp_path, dtype, imple
     with torch.inference_mode():
         full = model(**inputs)
         assert torch.isfinite(full.logits).all()
-        continuation = model(torch.tensor([[7]]), past_key_values=full.past_key_values,
+        continuation = model(torch.tensor([[7]]), cache=full.cache,
                              attention_mask=torch.ones(1, 7, dtype=torch.long))
         joined = {**inputs, "input_ids": torch.cat((inputs["input_ids"], torch.tensor([[7]])), dim=1)}
         direct = model(**joined, use_cache=False)
@@ -212,8 +212,8 @@ def test_public_model_tokenizer_processor_ignores_hostile_maps(tmp_path, monkeyp
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                           attn_implementation="eager")
+    actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+                           attn=EagerAttn())
     assert type(actual) is NemotronOmniQModel
     assert type(actual.model) is NemotronH_Omni_Reasoning_V3
     assert type(actual.processor) is NemotronOmniProcessor
@@ -232,10 +232,10 @@ def test_public_malformed_media_asset_is_fail_closed_then_repairs_on_retry(tmp_p
     original = filename.read_bytes()
     filename.write_text("{broken JSON")
     with pytest.raises(Exception, match="JSON|line"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
     filename.write_bytes(original)
-    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert type(repaired.processor) is NemotronOmniProcessor
     with torch.inference_mode():
         assert torch.isfinite(repaired.model(**image_inputs()).logits).all()
@@ -303,7 +303,7 @@ def test_audio_ragged_clips_and_mixed_image_forward_cache_generation(tmp_path, d
         inputs = {**image, "input_ids": ids, "input_features": features, "input_features_mask": mask}
         full = model(**inputs)
         assert torch.isfinite(full.logits).all()
-        continuation = model(torch.tensor([[7]]), past_key_values=full.past_key_values)
+        continuation = model(torch.tensor([[7]]), cache=full.cache)
         joined = model(**{**inputs, "input_ids": torch.cat((ids, torch.tensor([[7]])), dim=1)}, use_cache=False)
         torch.testing.assert_close(continuation.logits[:, -1], joined.logits[:, -1], atol=.015, rtol=.015)
         assert model.generate(**inputs, max_new_tokens=3, eos_token_id=None).shape[1] == ids.shape[1] + 3
@@ -424,7 +424,7 @@ def test_public_awq_image_calibration_all_owners_and_two_reloads(tmp_path, legac
     expected, marker = legacy_checkpoint(source)[:2] if legacy else checkpoint(source)
     cfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
                     offload_to_disk_path=str(tmp_path / "offload"))
-    model = GPTQModel.load(str(source), quantize_config=cfg, dtype=torch.float16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(source), quant=cfg, dtype=torch.float16, backend=BACKEND.TORCH)
     baseline = GPTQModel.load(str(source), dtype=torch.float16, device="cpu")
     _convert_model_with_defuser(NemotronOmniQModel, baseline.model, cleanup_original=False)
     dense = {k: v.clone() for k, v in baseline.model.state_dict().items()

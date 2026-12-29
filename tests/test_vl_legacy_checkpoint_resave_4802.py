@@ -116,13 +116,13 @@ def _qwen2_vl_config():
 VL_CASES = {
     "gemma3": (
         _gemma3_config,
-        "model.language_model.layers.0.mlp.down_proj",
-        "language_model.model.layers.0.mlp.down_proj",
+        "model.language_model.layers.0.mlp.down",
+        "language_model.model.layers.0.mlp.down",
     ),
     "internvl": (
         _internvl_config,
-        "model.language_model.layers.0.mlp.down_proj",
-        "language_model.model.layers.0.mlp.down_proj",
+        "model.language_model.layers.0.mlp.down",
+        "language_model.model.layers.0.mlp.down",
     ),
     "qwen2_vl": (
         _qwen2_vl_config,
@@ -172,7 +172,7 @@ def _quantize_and_save(tmp_path, model_type, monkeypatch):
     )
     wrapped = GPTQModel.load(
         str(dense_dir),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         backend=BACKEND.GPTQ_TORCH,
     )
     wrapped.quantize(
@@ -250,7 +250,7 @@ def _nested_shell(runtime_keys, config):
             parent = child
         if not hasattr(parent, parts[-1]):
             parent.register_buffer(parts[-1], torch.zeros(1))
-    # ``load_checkpoint_in_model_then_tie_weights`` calls this after loading.
+    # ``load_weights`` calls this after loading.
     shell.tie_weights = lambda **kwargs: None
     return shell
 

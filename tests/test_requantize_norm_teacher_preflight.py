@@ -34,7 +34,7 @@ def _packed_student(tmp_path):
     calibration = CalibrationConfig(
         dataset=[{"input_ids": [4, 7, 9, 12, 25, 6, 31, 11], "attention_mask": [1] * 8}], min_length=1,
     )
-    qmodel = GPTQModel.load(str(source), quantize_config=QuantizeConfig(
+    qmodel = GPTQModel.load(str(source), quant=QuantizeConfig(
         bits=4, group_size=16, desc_act=False, device="cpu", format=FORMAT.GPTQ_V2,
         offload_to_disk=False, pack_impl="original",
     ), backend=BACKEND.TORCH, dtype=torch.float16)
@@ -50,11 +50,11 @@ def test_teacher_weight_failure_preserves_embedding_requantize_retry(tmp_path):
     original = student.get_input_embeddings()
     before = original.weight.detach().clone()
     original_replacements = set(getattr(student, "_module_replacement_prefixes", ()))
-    config.save_pretrained(teacher)
+    config.save(dst=teacher)
 
     def requantize():
         return student.requantize(
-            calibration, embed_quant_mode=QuantizeEmbed.INPUT,
+            calibration, embed=QuantizeEmbed.INPUT,
             norm=NormConfig(teacher=str(teacher), steps=1), backend=BACKEND.TORCH,
         )
 
@@ -86,7 +86,7 @@ def test_incompatible_teacher_vocab_preserves_output_head_for_retry(tmp_path, te
 
     def requantize(reference):
         return student.requantize(
-            calibration, embed_quant_mode=QuantizeEmbed.OUTPUT,
+            calibration, embed=QuantizeEmbed.OUTPUT,
             norm=NormConfig(teacher=reference, steps=1), backend=BACKEND.TORCH,
         )
 

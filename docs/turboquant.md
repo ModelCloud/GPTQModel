@@ -85,7 +85,7 @@ flowchart LR
 from gptqmodel import GPTQModel, TurboQuantConfig
 
 model = GPTQModel.load(
-    "meta-llama/Llama-3.1-8B-Instruct",
+    src="meta-llama/Llama-3.1-8B-Instruct",
     kv=TurboQuantConfig(key_bits=4, value_bits=3),
 )
 out = model.generate("...", max_new_tokens=128)
@@ -151,7 +151,7 @@ flowchart TD
     K -->|false| C
     K -->|enabled| D{"supported generation options"}
     D -->|no| E["raise ValueError"]
-    D -->|yes| F{"past_key_values supplied"}
+    D -->|yes| F{"cache supplied"}
     F -->|no| G["build TurboQuantDynamicCache"]
     F -->|yes| H{"TurboQuantDynamicCache with matching policy"}
     H -->|no| E
@@ -243,7 +243,7 @@ The implementation fails closed instead of silently degrading:
   leave compilation off.
 - Assistant decoding, prompt lookup, early-exit decoding, multi-token
   prediction and custom generation callbacks are rejected.
-- A caller-provided `past_key_values` must be a `TurboQuantDynamicCache`.
+- A caller-provided `cache` must be a `TurboQuantDynamicCache`.
   `cache_implementation="dynamic"` selects the TurboQuant cache when enabled.
 - `crop`/rollback, offloading and starting from prepopulated dense cache
   data are rejected. Beam reorder, batch selection and explicit batch repeats
@@ -358,7 +358,7 @@ bits per coordinate. Existing checkpoints require no conversion.
 ```python
 from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig
 
-model = GPTQModel.load(model_path, kv=SealKVConfig(bits=KVBitsConfig(4, 2)))
+model = GPTQModel.load(src=model_path, kv=SealKVConfig(bits=KVBitsConfig(4, 2)))
 output = model.generate("Describe the scene.", max_new_tokens=32)
 ```
 
@@ -470,6 +470,78 @@ flowchart LR
     Divide --> Groups["Group up to 32 CUDA blocks"]
     Groups --> Seal["_seal emits independent block payloads"]
     Seal --> Append["Append records in token order and copy dense tail"]
+```
+
+### SealKV encode scratch and chunked staging
+
+The CUDA trellis encoder needs one FP32 normalized plane and one `uint8`
+backtrace plane per launch. Previously, every distinct trace width and pairing
+kept its own buffers: a K4V2 prefill held a 16 MiB key backtrace, a 16 MiB
+value backtrace, and separate normalized planes at the same time, for 35 MiB
+retained. The rotation pointer cache also kept strong references to the key
+and value operands passed to `rotate_pair_for_sealing_stacked`, so grouped
+prefill pinned a contiguous copy per layer until the next seal. A chunked
+prefill additionally concatenated the full dense tail with all incoming rows
+before sealing any block.
+
+The encoder now keeps one flat normalized plane and one flat backtrace plane
+per `(device, stream, head width, dtype)`. Key and value calls, and 2-, 3- and
+4-bit trace shapes, take non-overlapping views of those planes in launch
+order. Growing a plane clears its cached views and invalidates the layer's
+encode pointer cache. The rotation pointer cache keeps the current staging
+call's operands only while `_stage` runs and clears that slot before
+returning; steady decode only reuses the layer-owned dense tail storage.
+Chunked staging reads complete blocks directly from the dense tail and
+incoming rows, assembles only the one block that crosses the tail boundary,
+and copies the bounded new tail.
+
+| Qwen3-8B layer, batch 1, 8 KV heads, dim 128, K4V2 | Before | After |
+| --- | ---: | ---: |
+| Retained encode scratch | 35.00 MiB | 18.00 MiB |
+| Initial 8,192-token prefill peak | 54.95 MiB | 38.51 MiB |
+| Initial 8,192-token prefill retained | 43.82 MiB | 24.89 MiB |
+| 8,192-token chunk after 384-token prefix, `_stage` peak | 54.92 MiB | 21.29 MiB |
+| Eight layers after 1,024-token prefill, inputs released | 69.66 MiB | 33.22 MiB |
+| Steady decode seal median, K2V2 | 0.1268 ms | 0.1271 ms |
+| Decode attention at 8,192 context, K4V2 | 0.0531 ms | 0.0523 ms |
+
+Measured on an RTX 4090 (SM89, torch 2.15.0+cu132, Triton 3.9.0) over four
+alternating rounds. Reproduce with
+`python scripts/benchmark_sealkv_memory.py --tokens 8192 --kb 4 --vb 2 --layers 8 --repeats 21`,
+`python scripts/benchmark_sealkv_attention.py --seal-latency --batch 1 --bits 2 --repeats 41`,
+and `python scripts/benchmark_sealkv_attention.py --decode-step --batch 1 --context 8192 --bits 4 2`.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: one scratch entry per trace shape"]
+        K1["_seal key K4"] --> C1["key scratch<br/>16 MiB backtrace plus 2 MiB normalized"]
+        V1["_seal value V2"] --> C2["value scratch<br/>16 MiB backtrace plus 1 MiB normalized"]
+        R1["rotate_pair_for_sealing_stacked"] --> P1["_encode_ptrs slot 4<br/>pins key and value operands"]
+    end
+    subgraph NEW["After: one flat pair per device, stream and width"]
+        K2["_seal key K4"] --> C3["_encode_scratch<br/>one normalized plane and one backtrace plane"]
+        V2["_seal value V2"] --> C3
+        C3 --> V3["cached views per rows and trace shape"]
+        R2["rotate_pair_for_sealing_stacked"] --> P2["pointer cache cleared<br/>when _stage returns"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph OLD2["Before: full cache concatenation"]
+        A1["_stage pops dense tail"] --> B1["torch.cat of tail and incoming rows"]
+        B1 --> C1["slice 16-token block groups"]
+        C1 --> D1["_seal copies each group to contiguous"]
+    end
+    subgraph NEW2["After: direct segmented sealing"]
+        A2["_stage pops dense tail"] --> B2["_stage_seal_split"]
+        B2 --> C2["seal complete tail-only blocks"]
+        B2 --> D2["assemble only the boundary block"]
+        B2 --> E2["seal incoming-only blocks"]
+        C2 --> F2["bounded new tail"]
+        D2 --> F2
+        E2 --> F2
+    end
 ```
 
 The default CPTC codebook uses the published 10-bit-window coefficients and

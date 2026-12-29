@@ -83,7 +83,7 @@ def _reference(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> torch.Tens
         return (x.float() @ weight).to(x.dtype)
 
 
-def _capture(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> torch.Tensor:
+def _capture(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> tuple[torch.Tensor, torch.cuda.CUDAGraph]:
     """Capture the *first* ``forward`` call, warming only the allocator.
 
     The warmup deliberately avoids ``forward`` so the capability caches stay
@@ -94,7 +94,7 @@ def _capture(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> torch.Tensor
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream), torch.inference_mode():
-        weight = kernel.weight.to(torch.float16)
+        weight = kernel.weight.to(x.dtype)
         for _ in range(3):
             torch.mm(x, weight.t(), out_dtype=torch.float32)
     torch.cuda.current_stream().wait_stream(stream)
@@ -105,7 +105,7 @@ def _capture(kernel: fp8_module.TorchFP8Linear, x: torch.Tensor) -> torch.Tensor
             out = kernel(x)
     graph.replay()
     torch.cuda.synchronize()
-    return out
+    return out, graph
 
 
 # ---------------------------------------------------------------------------
@@ -221,16 +221,21 @@ def test_post_init_warms_the_range_bound_without_a_forward():
 # Cold-capture / cold-compile contract (GPU)
 # ---------------------------------------------------------------------------
 
+_NATIVE_ACTIVATION_DTYPE = torch.bfloat16 if fp8_module.IS_ROCM else torch.float16
+
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not CUDA, reason="GPU required")
 def test_cold_first_forward_in_capture_keeps_the_fast_path():
     kernel = _kernel().to("cuda")
-    x = torch.randn(8, 64, device="cuda", dtype=torch.float16)
+    x = torch.randn(8, 64, device="cuda", dtype=_NATIVE_ACTIVATION_DTYPE)
     _clear_capability_caches(kernel)
 
-    out = _capture(kernel, x)
+    out, graph = _capture(kernel, x)
 
+    torch.testing.assert_close(out, _reference(kernel, x), rtol=5e-2, atol=5e-2)
+    x.neg_()
+    graph.replay()
     torch.testing.assert_close(out, _reference(kernel, x), rtol=5e-2, atol=5e-2)
     # The capture could not measure the contract; it must not have cached a
     # "no", and the module must not have disabled the native path.
@@ -249,7 +254,7 @@ def test_cold_first_forward_in_capture_keeps_the_fast_path():
 @pytest.mark.skipif(not CUDA, reason="GPU required")
 def test_cold_first_forward_under_fullgraph_compile():
     kernel = _kernel().to("cuda")
-    x = torch.randn(8, 64, device="cuda", dtype=torch.float16)
+    x = torch.randn(8, 64, device="cuda", dtype=_NATIVE_ACTIVATION_DTYPE)
     _clear_capability_caches(kernel)
 
     compiled = torch.compile(kernel, fullgraph=True, backend="eager")
@@ -271,7 +276,7 @@ def test_cold_first_forward_under_fullgraph_compile():
 @pytest.mark.skipif(not CUDA, reason="GPU required")
 def test_warm_fullgraph_compile_preserves_per_token_quantization():
     kernel = _kernel().to("cuda")
-    x = torch.randn(8, 64, device="cuda", dtype=torch.float16)
+    x = torch.randn(8, 64, device="cuda", dtype=_NATIVE_ACTIVATION_DTYPE)
     if not kernel._can_use_scaled_mm(x):
         pytest.skip("rowwise _scaled_mm contract is not supported on this device")
 
@@ -295,7 +300,7 @@ def test_opt_in_measures_the_contract_eagerly():
     assert fp8_module._SCALED_MM_ROW_SCALE_SUPPORT, (
         "set_activation_quant_method('per_token') must resolve the contract"
     )
-    x = torch.randn(8, 64, device="cuda", dtype=torch.float16)
+    x = torch.randn(8, 64, device="cuda", dtype=_NATIVE_ACTIVATION_DTYPE)
     assert kernel._can_use_scaled_mm(x) is fp8_module._scaled_mm_row_scale_supported(
         x.device, kernel._scaled_mm_out_dtype(x)
     )
@@ -305,7 +310,7 @@ def test_opt_in_measures_the_contract_eagerly():
 @pytest.mark.skipif(not CUDA, reason="GPU required")
 def test_unsupported_contract_falls_back_and_caches(monkeypatch):
     kernel = _kernel().to("cuda")
-    x = torch.randn(8, 64, device="cuda", dtype=torch.float16)
+    x = torch.randn(8, 64, device="cuda", dtype=_NATIVE_ACTIVATION_DTYPE)
     _clear_capability_caches(kernel)
     real = torch._scaled_mm
 
@@ -333,7 +338,7 @@ def test_unsupported_contract_falls_back_and_caches(monkeypatch):
 @pytest.mark.skipif(not CUDA, reason="GPU required")
 def test_warm_forward_still_takes_the_native_path(monkeypatch):
     kernel = _kernel().to("cuda")
-    x = torch.randn(8, 64, device="cuda", dtype=torch.float16)
+    x = torch.randn(8, 64, device="cuda", dtype=_NATIVE_ACTIVATION_DTYPE)
     if not kernel._can_use_scaled_mm(x):
         pytest.skip("rowwise _scaled_mm contract is not supported on this device")
 

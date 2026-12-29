@@ -13,21 +13,21 @@ from transformers import (
     AutoConfig,
     AutoProcessor,
     AutoTokenizer,
-    GotOcr2ImageProcessor,
     Qwen3Config,
     Qwen3MoeConfig,
 )
 from transformers.models.qwen3.modeling_qwen3 import Qwen3Model
 from transformers.models.qwen3_moe.modeling_qwen3_moe import Qwen3MoeModel
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.interns1 import InternS1QModel
 from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
 from gptqmodel.models.ports.interns1.modeling_interns1 import InternS1ForConditionalGeneration
 from gptqmodel.models.ports.interns1.processing_interns1 import InternS1Processor
 from gptqmodel.models.ports.interns1.tokenization_interns1 import InternS1Tokenizer, bytes_to_unicode
 from gptqmodel.models.ports.interns1.video_processing_interns1 import InternS1VideoProcessor
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
+from gptqmodel.models.ports.native.got_ocr2.image_processing_got_ocr2 import GotOcr2ImageProcessor
+from gptqmodel.utils.loading import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -60,7 +60,7 @@ def hostile_metadata(path, config):
 @pytest.mark.parametrize("trust,bypass,moe", [(False, False, False), (True, True, True), (True, False, True)])
 def test_selected_configuration_never_executes_checkpoint_code(tmp_path, monkeypatch, trust, bypass, moe):
     original = InternS1ForConditionalGeneration(tiny_config(moe)).eval()
-    original.save(tmp_path, safe_serialization=True)
+    original.save(tmp_path)
     hostile_metadata(tmp_path, tiny_config(moe))
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")  # Existing security bypass, not a new behavior switch.
@@ -84,7 +84,7 @@ def test_partially_missing_modules_keep_loaded_tensors_and_attention_is_settable
     from safetensors.torch import load_file, save_file
 
     original = InternS1ForConditionalGeneration(tiny_config()).eval()
-    original.save(tmp_path, safe_serialization=True)
+    original.save(tmp_path)
     missing = ["model.multi_modal_projector.linear_1.bias", "model.vision_tower.encoder.layer.0.mlp.up.bias"]
     state = load_file(tmp_path / "model.safetensors")
     save_file({k: v for k, v in state.items() if k not in missing}, tmp_path / "model.safetensors", {"format": "pt"})
@@ -185,25 +185,25 @@ def test_native_text_logits_cache_generation_and_safetensors(tmp_path, moe, dtyp
                 hasattr(layer.mlp, "experts") for layer in model.model.language_model.layers
             )
         cached = model(ids[:, -1:], attention_mask=torch.cat((mask, torch.ones(2, 1, dtype=mask.dtype)), 1),
-                       past_key_values=output.past_key_values, use_cache=True)
+                       cache=output.cache, use_cache=True)
         whole = model(torch.cat((ids, ids[:, -1:]), 1),
                       attention_mask=torch.cat((mask, torch.ones(2, 1, dtype=mask.dtype)), 1), use_cache=False)
         torch.testing.assert_close(cached.logits[:, -1], whole.logits[:, -1], atol=tolerance, rtol=tolerance)
-        assert cached.past_key_values.get_seq_length() == 6
+        assert cached.cache.get_seq_length() == 6
         generated = model.generate(ids[1:], max_new_tokens=3, do_sample=False)
         uncached = model.generate(ids[1:], max_new_tokens=3, do_sample=False, use_cache=False)
         torch.testing.assert_close(generated, uncached)
         static = model.generate(ids[1:], max_new_tokens=3, do_sample=False,
                                 cache_implementation="static", disable_compile=True)
         torch.testing.assert_close(generated, static)
-        model.save(tmp_path, safe_serialization=True)
+        model.save(tmp_path)
         assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
         restored = InternS1QModel.loader.load(tmp_path, dtype=dtype).eval()
         assert restored.state_dict().keys() == model.state_dict().keys()
         for key, value in model.state_dict().items():
             torch.testing.assert_close(restored.state_dict()[key], value, rtol=0, atol=0)
         torch.testing.assert_close(restored(ids, attention_mask=mask).logits, output.logits, rtol=1e-5, atol=1e-6)
-        restored.save(tmp_path / "again", safe_serialization=True)
+        restored.save(tmp_path / "again")
         again = InternS1QModel.loader.load(tmp_path / "again", dtype=dtype).eval()
         torch.testing.assert_close(again(ids, attention_mask=mask).logits, output.logits, rtol=1e-5, atol=1e-6)
 
@@ -302,7 +302,7 @@ def tokenizer_assets(tmp_path):
                                                         "video_token": "<video>"})
     tokenizer.save(tmp_path)
     GotOcr2ImageProcessor(size={"height": 8, "width": 8}, crop_to_patches=True, min_patches=1,
-                         max_patches=2, image_mean=[.485, .456, .406], image_std=[.229, .224, .225]).save_pretrained(tmp_path)
+                         max_patches=2, image_mean=[.485, .456, .406], image_std=[.229, .224, .225]).save(tmp_path)
     InternS1VideoProcessor(size={"height": 8, "width": 8}, do_sample_frames=False).save(tmp_path)
     config = tiny_config()
     config.image_token_id = tokenizer.context_image_token_id
@@ -364,7 +364,7 @@ def test_public_load_owned_scientific_tokenizer_processor_and_media(tokenizer_as
     config = tiny_config(moe)
     config.image_token_id = original_tokenizer.context_image_token_id
     original = InternS1ForConditionalGeneration.build(config).eval()
-    original.save(tokenizer_assets, safe_serialization=True)
+    original.save(tokenizer_assets)
     hostile_metadata(tokenizer_assets, config)
     for filename in ("tokenizer_config.json", "processor_config.json", "preprocessor_config.json", "video_preprocessor_config.json"):
         path = tokenizer_assets / filename
@@ -377,7 +377,7 @@ def test_public_load_owned_scientific_tokenizer_processor_and_media(tokenizer_as
         monkeypatch.delenv(BYPASS_ENV, raising=False)
     for auto in (AutoConfig, AutoTokenizer, AutoProcessor):
         monkeypatch.setattr(auto, "from_pretrained", reject_checkpoint_discovery)
-    loaded = GPTQModel.load(str(tokenizer_assets), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tokenizer_assets), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded.model) is InternS1ForConditionalGeneration
     assert type(loaded.tokenizer.tokenizer) is InternS1Tokenizer
     assert type(loaded.processor) is InternS1Processor
@@ -405,9 +405,9 @@ def test_owned_tokenizer_missing_science_asset_fails_then_same_path_retries(toke
     content = path.read_bytes()
     path.unlink()
     with pytest.raises(RuntimeError, match=asset):
-        load_hf_tokenizer(str(tokenizer_assets), model_config=config)
+        load_tokenizer(str(tokenizer_assets), model_config=config)
     path.write_bytes(content)
-    tokenizer = load_hf_tokenizer(str(tokenizer_assets), model_config=config)
+    tokenizer = load_tokenizer(str(tokenizer_assets), model_config=config)
     assert tokenizer.decode(tokenizer("<IUPAC>carbon acid</IUPAC>")["input_ids"]) == "<IUPAC>carbon acid</IUPAC>"
 
 

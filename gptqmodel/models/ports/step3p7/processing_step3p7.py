@@ -10,8 +10,8 @@ from pathlib import Path
 
 from gptqmodel_torch.checkpoint_paths import get_config_selection_kwargs
 
-from ....utils.hf import load_hf_tokenizer
 from ....utils.hub import cached_file
+from ....utils.loading import load_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from ..runtime.io import safe_load_json_file
 from .configuration_step3p7 import Step3p7Config
@@ -58,10 +58,10 @@ class Step3p7Processor(ProcessorMixin):
         selection = get_config_selection_kwargs(kwargs)
         if config is None:
             config = Step3p7Config.load(
-                src, **selection
+                src, **cls._component_options(selection)
             )
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 str(src),
                 model_config=config,
                 trust_remote_code=False,

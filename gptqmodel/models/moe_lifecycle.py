@@ -10,6 +10,7 @@ This module provides a base class for model-specific MoE lifecycle hooks that al
 customization of MoE forward passes and routing logic during quantization.
 """
 
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import torch
@@ -22,6 +23,14 @@ from ..utils.model import move_to
 
 
 log = setup_logger()
+
+
+_ALL_TOKEN_EXPERT_INPUTS = ContextVar("all_token_expert_inputs", default=False)
+
+
+def is_all_token_expert_replay() -> bool:
+    """Whether the current expert was explicitly given every token in batch order."""
+    return _ALL_TOKEN_EXPERT_INPUTS.get()
 
 
 if TYPE_CHECKING:
@@ -551,7 +560,11 @@ class ExpertProjectionMoELifecycleHooks(MoELifecycleHooks):
             if group_name == "shared":
                 run_shared_experts()
             elif group_name == "experts":
-                run_routed_experts()
+                replay = _ALL_TOKEN_EXPERT_INPUTS.set(True)
+                try:
+                    run_routed_experts()
+                finally:
+                    _ALL_TOKEN_EXPERT_INPUTS.reset(replay)
 
         if stop_forward_raised:
             # Re-raise StopForward if it was caught

@@ -1,0 +1,3 @@
+MiniCPM-V 4.7 canvas positions and processor integration are implemented by ModelCloud.ai.
+The implementation uses the existing GPT-QModel MiniCPM-V vision stack and Qwen3.5 decoder.
+The public OpenBMB checkpoint and Apache-2.0 Transformers 5.26.0 implementation provide interoperability references.

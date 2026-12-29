@@ -472,7 +472,7 @@ def test_projection_gptq_selection_and_failure_preservation(tmp_path, monkeypatc
         offload_to_disk=False,
     )
     wrapper = GPTQModel.load(
-        str(FIXTURES / "2"), quantize_config=config, device="cpu", backend="torch"
+        str(FIXTURES / "2"), quant=config, device="cpu", backend="torch"
     )
     for path in (
         "layers.0.self_attn.gate",
@@ -519,7 +519,7 @@ def test_awq_rejection():
     )
     with pytest.raises(ValueError):
         GPTQModel.load(
-            str(FIXTURES / "2"), quantize_config=awq, device="cpu", backend="torch"
+            str(FIXTURES / "2"), quant=awq, device="cpu", backend="torch"
         )
 
 
@@ -617,16 +617,25 @@ def test_checkpoint_ingress_rejections(tmp_path):
         )
 
 
-def test_save_quantized_requires_quantization(tmp_path, loaded_model):
-    wrapper = GPTQModel.load(str(FIXTURES / "2"), device="cpu", backend="torch")
-    with pytest.raises(ValueError):
-        wrapper.save(str(tmp_path / "quantized"))
+def test_saved_checkpoint_resumes_cached_decoding(tmp_path):
+    source = GPTQModel.load(src=FIXTURES / "2", device="cpu", backend="torch")
+    prompt = torch.tensor([[4, 7, 8, 9, 11, 12]])
+    expected = source.model(input_ids=prompt, use_cache=False).logits[:, -1:]
+    dst = tmp_path / "saved"
+    source.save(dst=dst)
+    restored = GPTQModel.load(src=dst, device="cpu", backend="torch")
+    prefix = restored.model(input_ids=prompt[:, :-1], use_cache=True)
+    assert prefix.cache is not None
+    resumed = restored.model(input_ids=prompt[:, -1:], cache=prefix.cache, use_cache=True)
+    torch.testing.assert_close(resumed.logits, expected)
 
+
+def test_save_rejects_occupied_destination(tmp_path, loaded_model):
     destination = tmp_path / "occupied"
     destination.mkdir()
     (destination / "existing.txt").write_text("occupied", encoding="utf-8")
     with pytest.raises(ValueError):
-        loaded_model.save(str(destination))
+        loaded_model.save(dst=destination)
 
 
 def test_forward_masks_suffix_and_embeddings(loaded_model):
@@ -884,7 +893,7 @@ def test_definition_rejections():
             str(FIXTURES / "1"),
             device="cpu",
             backend="torch",
-            allow_remote_adapter=True,
+            adapter={"name": "lora", "rank": 2, "path": "adapter"},
         )
     with pytest.raises(ValueError, match="default load profile"):
         Ernie5_5QModel._load_source(
@@ -908,7 +917,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     wrapper = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(),
+        quant=config(),
         device="cpu",
         backend="torch",
     )
@@ -953,7 +962,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     duplicate = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(),
+        quant=config(),
         device="cpu",
         backend="torch",
     )
@@ -965,7 +974,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     excluded = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(
+        quant=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
         device="cpu",
@@ -981,7 +990,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     all_excluded = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(
+        quant=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
         device="cpu",
@@ -996,7 +1005,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     unexercised = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(),
+        quant=config(),
         device="cpu",
         backend="torch",
     )

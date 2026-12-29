@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.quantization.config import METHOD, OstQuantConfig, QuantizeConfig
 
 
@@ -99,7 +99,7 @@ def _perplexity(model, tokens: torch.Tensor, seq_len: int) -> float:
 def _quantized_perplexity(model_id, load_kwargs, qcfg, calibration, eval_tokens, seq_len):
     model = GPTQModel.load(
         model_id,
-        qcfg,
+        quant=qcfg,
         device="cuda",
         dtype=torch.bfloat16,
         **load_kwargs,
@@ -126,14 +126,14 @@ def test_ostquant_perplexity_beats_gptq_on_real_model():
     """
 
     model_id = _resolve_model()
-    load_kwargs = {"local_files_only": True} if model_id == HF_MODEL_ID else {}
+    load_kwargs = {"hub": HubConfig(offline=True)} if model_id == HF_MODEL_ID else {}
     calibration_rows = 64
     eval_rows = 16
     seq_len = 2048
 
-    from transformers import AutoTokenizer
+    from gptqmodel import Tokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id, **load_kwargs)
+    tokenizer = Tokenizer.load(src=model_id, **load_kwargs)
     calibration_ids = _wikitext_windows(tokenizer, "train", calibration_rows, seq_len)
     calibration = [
         tokenizer.decode(row.tolist()) for row in calibration_ids.reshape(-1, seq_len)

@@ -1,0 +1,187 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Dtype requests and their per-model resolution for native dense weights."""
+
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
+from typing import Mapping
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+
+_DENSE = (torch.float16, torch.bfloat16, torch.float32)
+
+
+def _checkpoint_dtype(value):
+    if hasattr(value, "get_dtype"):
+        return {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16}.get(value.get_dtype())
+    return getattr(value, "dtype", None)
+
+
+@dataclass(frozen=True, kw_only=True)
+class DtypeConfig:
+    """Select compute and dense storage independently. Dynamic globs match module paths."""
+
+    compute: torch.dtype | None = None
+    weights: torch.dtype | None = None
+    dynamic: Mapping[str, torch.dtype] | None = None
+
+    def __post_init__(self):
+        if self.dynamic is not None and not isinstance(self.dynamic, Mapping):
+            raise TypeError("DtypeConfig.dynamic must map module paths to torch dtypes")
+        for key, value in (self.dynamic or {}).items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("DtypeConfig.dynamic needs nonempty module paths")
+            self._validate(key, value)
+        for key in ("weights", "compute"):
+            if (value := getattr(self, key)) is not None:
+                self._validate(key, value)
+        if self.dynamic is not None:
+            object.__setattr__(self, "dynamic", dict(self.dynamic))
+
+    @staticmethod
+    def _validate(key, value):
+        if not isinstance(value, torch.dtype) or value not in _DENSE:
+            raise TypeError(f"DtypeConfig.{key} requires torch.float16, torch.bfloat16 or torch.float32")
+
+
+class _ComputeLinear(nn.Linear):
+    """Keep the parameter in storage precision and cast only for this operation."""
+
+    def forward(self, input):
+        bias = self.bias.to(input.dtype) if self.bias is not None else None
+        return F.linear(input, self.weight.to(input.dtype), bias)
+
+
+class _ComputeLayerNorm(nn.LayerNorm):
+    """Cast low-precision affine parameters for the current input only."""
+
+    def forward(self, input):
+        bias = self.bias.to(input.dtype) if self.bias is not None else None
+        return F.layer_norm(input, self.normalized_shape, self.weight.to(input.dtype), bias, self.eps)
+
+
+def _cast_output(module, args, output):
+    return output.to(module._output_dtype)
+
+
+@dataclass(frozen=True)
+class DtypePlan:
+    """Resolved compute dtype and storage exceptions keyed by canonical parameter name."""
+
+    compute: torch.dtype
+    parameters: Mapping[str, torch.dtype]
+    buffers: Mapping[str, torch.dtype] | None = None
+
+    def for_tensor(self, name: str) -> torch.dtype:
+        """Return the storage dtype of a parameter or buffer, defaulting to compute."""
+        return self.parameters.get(name, (self.buffers or {}).get(name, self.compute))
+
+    def for_module(self, name: str) -> torch.dtype:
+        return self.for_tensor(f"{name}.weight")
+
+    @classmethod
+    def from_model(cls, model, compute):
+        """Describe existing storage without touching tensors owned by a specialized loader."""
+        return cls(
+            compute,
+            {name: tensor.dtype for name, tensor in model.named_parameters(remove_duplicate=False) if tensor.dtype != compute},
+            {name: tensor.dtype for name, tensor in model.named_buffers(remove_duplicate=False) if tensor.dtype != compute},
+        )
+
+    @classmethod
+    def resolve(cls, model, config, compute, state_dict=None):
+        from .utils.loading import _checkpoint_exact_dtype_parameter_names, _compile_keep_in_fp32_matcher
+
+        protected = _checkpoint_exact_dtype_parameter_names(model)
+        keep = _compile_keep_in_fp32_matcher(model)
+        rules = config.dynamic or {}
+        unused = set(rules)
+        targets = {}
+        ties = getattr(model, "all_tied_weights_keys", None) or {}
+        # Checkpoints may serialize only one name for a shared parameter.
+        stored = {}
+        if state_dict is not None:
+            for dst, src in ties.items():
+                if dst in state_dict:
+                    stored.setdefault(src, dst)
+        for name, module in model.named_modules():
+            linear = type(module) is nn.Linear
+            embedding = type(module) is nn.Embedding
+            norm = isinstance(module, nn.LayerNorm) or type(module).__name__.endswith("RMSNorm")
+            if not (linear or embedding or norm):
+                continue
+            key = f"{name}.weight"
+            weight = getattr(module, "weight", None)
+            if weight is None or weight.dtype not in _DENSE or key in protected or (keep and keep(key)):
+                continue
+            # A model may have deliberately constructed this slot in a wider dtype.
+            if weight.dtype != compute:
+                continue
+            matches = [pattern for pattern in rules if fnmatchcase(name, pattern)]
+            unused.difference_update(matches)
+            target = rules[matches[0]] if matches else config.weights
+            if norm and not matches:
+                # A global weight conversion never narrows normalization parameters.
+                target = None
+            infer = target is None and state_dict is not None
+            if infer:
+                lookup = key
+                if key not in state_dict:
+                    source = ties.get(key, key)
+                    lookup = source if source in state_dict else stored.get(source, key)
+                target = _checkpoint_dtype(state_dict.get(lookup))
+            custom_layer_norm = isinstance(module, nn.LayerNorm) and type(module) is not nn.LayerNorm
+            if custom_layer_norm and target not in (None, compute, torch.float32):
+                raise ValueError(f"{name} requires the compute dtype or FP32 for layer normalization")
+            if target in _DENSE and target != compute:
+                targets[key] = target
+            bias_key = f"{name}.bias"
+            bias = getattr(module, "bias", None)
+            if bias is None or bias.dtype != compute or bias_key in protected or (keep and keep(bias_key)):
+                continue
+            bias_target = target
+            if infer and type(module) in (nn.Linear, nn.LayerNorm) and bias_key in state_dict:
+                bias_target = _checkpoint_dtype(state_dict[bias_key])
+            if bias_target in _DENSE and bias_target != compute:
+                targets[bias_key] = bias_target
+        if unused:
+            raise ValueError(f"DtypeConfig.dynamic matched no eligible dense module: {sorted(unused)}")
+        for dst, src in ties.items():
+            if targets.get(dst, compute) != targets.get(src, compute):
+                raise ValueError(f"Conflicting storage dtypes for tied parameters {dst} and {src}")
+        return cls(compute, targets)
+
+    def install(self, model):
+        """Adapt ordinary projections and normalization layers before placement installs offload hooks."""
+        paths = {}
+        for name, dtype in self.parameters.items():
+            path, _, slot = name.rpartition(".")
+            if path not in paths:
+                paths[path] = model.get_submodule(path)
+            module = paths[path]
+            actual = getattr(module, slot).dtype
+            if actual != dtype:
+                raise ValueError(f"{name} was loaded as {actual}, expected {dtype}")
+        for path, module in paths.items():
+            dtype = module.weight.dtype
+            if type(module) is nn.Linear:
+                replacement = _ComputeLinear(module.in_features, module.out_features, module.bias is not None,
+                                             device="meta", dtype=dtype)
+            elif type(module) is nn.LayerNorm and (
+                dtype != torch.float32 or (module.bias is not None and module.bias.dtype != dtype)
+            ):
+                replacement = _ComputeLayerNorm(module.normalized_shape, eps=module.eps, bias=module.bias is not None,
+                                                device="meta", dtype=dtype)
+            else:
+                module._output_dtype = self.compute
+                module.register_forward_hook(_cast_output)
+                continue
+            replacement.weight = module.weight
+            replacement.bias = module.bias
+            replacement.train(module.training)
+            model.set_submodule(path, replacement)
+        model._planned_storage_dtypes = self.parameters
+        model.dtypes = self.from_model(model, self.compute)

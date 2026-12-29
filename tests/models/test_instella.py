@@ -6,7 +6,7 @@
 import torch
 from model_test import ModelTest
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, RemoteCodeConfig
 
 
 class TestInstella(ModelTest):
@@ -27,8 +27,8 @@ class TestInstella(ModelTest):
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=None,
-            trust_remote_code=False,
+            quant=None,
+            remote=RemoteCodeConfig(model=False, tokenizer=False),
             device="cuda:0",
             dtype=torch.bfloat16,
         )

@@ -4,7 +4,7 @@
 
 ``from_quantized`` consumed its known options and let every other keyword reach
 ``QuantizeConfig.load``, which ignored it. A typo of a real option
-(``dtpye=``, ``attn_implmentation=``) or an option that does not apply
+(``dtpye=``, ``atnn=``) or an option that does not apply
 (``bits=``) therefore "succeeded" and changed nothing, while the unquantized
 path raises from the HF constructor. A passed ``quantize_config`` was dropped
 the same way, so the checkpoint's own config won without a word (#4945).
@@ -18,9 +18,8 @@ import shutil
 import pytest
 import torch
 from huggingface_hub import snapshot_download
-from transformers import AutoTokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, DtypeConfig, EagerAttn, GPTQModel, HubConfig, SDPAttn, Tokenizer
 from gptqmodel.models import loader as loader_module
 from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig
 
@@ -54,14 +53,14 @@ def source_model_path():
 @pytest.fixture(scope="module")
 def quantized_checkpoint(tmp_path_factory, source_model_path):
     destination = tmp_path_factory.mktemp("load-strict-4945") / "gptq-4bit-g128"
-    tokenizer = AutoTokenizer.from_pretrained(source_model_path)
+    tokenizer = Tokenizer.load(src=source_model_path)
     calibration = [
         dict(tokenizer(text, return_tensors="pt")) for text in _CALIBRATION_TEXTS
     ]
 
     model = GPTQModel.load(
         source_model_path,
-        quantize_config=GPTQConfig(
+        quant=GPTQConfig(
             bits=4,
             group_size=128,
             device="cpu",
@@ -69,8 +68,9 @@ def quantized_checkpoint(tmp_path_factory, source_model_path):
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
+    assert model.model.config._attn_implementation == "eager"
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -113,11 +113,11 @@ def test_quantized_load_rejects_attn_implementation_typo_with_a_suggestion(
     quantized_checkpoint,
 ):
     with pytest.raises(TypeError, match="unexpected keyword argument") as excinfo:
-        GPTQModel.load(quantized_checkpoint, device="cpu", attn_implmentation="eager")
+        GPTQModel.load(quantized_checkpoint, device="cpu", atnn="eager")
 
     message = str(excinfo.value)
-    assert "`attn_implmentation`" in message
-    assert "did you mean `attn_implementation`" in message
+    assert "`atnn`" in message
+    assert "did you mean `attn`" in message
 
 
 def test_quantized_load_rejects_an_option_that_does_not_apply(quantized_checkpoint):
@@ -129,13 +129,13 @@ def test_quantized_load_rejects_an_option_that_does_not_apply(quantized_checkpoi
     assert "`bits`" in str(excinfo.value)
 
 
-def test_quantized_load_rejects_a_passed_quantize_config(quantized_checkpoint):
+def test_quantized_load_rejects_an_explicit_quant_recipe(quantized_checkpoint):
     """The checkpoint's own config is used; a different one must not be ignored."""
 
-    with pytest.raises(ValueError, match="quantize_config.*quantized checkpoint") as excinfo:
+    with pytest.raises(ValueError, match="quant.*quantized checkpoint") as excinfo:
         GPTQModel.load(
             quantized_checkpoint,
-            AWQConfig(bits=8, group_size=32),
+            quant=AWQConfig(bits=8, group_size=32),
             device="cpu",
         )
 
@@ -148,12 +148,14 @@ def test_quantized_load_accepts_its_documented_keywords(checkpoint_without_forma
     model = GPTQModel.load(
         checkpoint_without_format,
         device="cpu",
-        dtype=torch.float16,
-        attn_implementation="eager",
+        dtypes=DtypeConfig(compute=torch.float16),
+        attn=SDPAttn(),
         backend=BACKEND.TORCH,
         format=FORMAT.GPTQ,
     )
 
+    assert model.model.config._attn_implementation == "sdpa"
+    assert model.dtypes.compute == torch.float16
     assert model.model.dtype == torch.float16
     assert model.quantize_config.bits == 4
     assert model.quantize_config.group_size == 128
@@ -163,7 +165,7 @@ def test_unquantized_load_still_raises_for_a_dtype_typo(source_model_path):
     with pytest.raises(TypeError, match="dtpye"):
         GPTQModel.load(
             source_model_path,
-            GPTQConfig(bits=4, group_size=128),
+            quant=GPTQConfig(bits=4, group_size=128),
             device="cpu",
             dtpye=torch.float16,
         )
@@ -188,19 +190,19 @@ def test_new_load_options_are_accepted_from_the_signature_and_pops():
 @pytest.mark.parametrize(
     "option",
     [
-        {"token": None},
-        {"max_workers": 4},
-        {"etag_timeout": 10},
-        {"repo_type": "model"},
+        {"auth": "fixture-credential"},
+        {"hub": HubConfig(max_workers=4)},
+        {"hub": HubConfig(etag_timeout=10)},
+        {"hub": HubConfig(repo_type="model")},
     ],
 )
 def test_quantized_load_accepts_the_hub_staging_options(checkpoint_without_format, option):
     """`snapshot_download` options are forwarded, so they must not be rejected.
 
     #4972 compared the leftover keywords against a set that already listed the
-    Hub options, so `token=`/`max_workers=` were forwarded to
+    Hub options, so `auth=`/`max_workers=` were forwarded to
     `snapshot_download` and then rejected with a self-contradicting message
-    ("unexpected keyword `token` (did you mean `token`?)") (#5007).
+    ("unexpected keyword `auth` (did you mean `auth`?)") (#5007).
     """
 
     model = GPTQModel.load(
@@ -218,23 +220,23 @@ def test_quantized_load_still_rejects_a_hub_option_typo(checkpoint_without_forma
     """Accepting the Hub options must not accept a misspelling of one."""
 
     with pytest.raises(TypeError, match="unexpected keyword argument") as excinfo:
-        GPTQModel.load(checkpoint_without_format, device="cpu", tokn="hf_123")
+        GPTQModel.load(checkpoint_without_format, device="cpu", authh="hf_123")
 
     message = str(excinfo.value)
-    assert "`tokn`" in message
-    assert "did you mean `token`" in message
+    assert "`authh`" in message
+    assert "did you mean `auth`" in message
 
 
 def test_config_selection_forwards_the_hub_token():
     """Model-type detection reads the config with the caller's credential.
 
     `GPTQModel.load` resolves the model type before the loader stages the
-    checkpoint. Without `token` in the selection set, a private or gated
+    checkpoint. Without `auth` in the selection set, a private or gated
     repository failed there even though the weights download could use it
     (#5007).
     """
 
-    from gptqmodel.utils.hf import get_config_selection_kwargs
+    from gptqmodel.utils.loading import get_config_selection_kwargs
 
     assert get_config_selection_kwargs({"token": "hf_private"}) == {"token": "hf_private"}
     # An unset option must not be forced into the HF call.

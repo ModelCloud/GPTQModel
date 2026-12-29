@@ -9,7 +9,7 @@ from tokenizers import decoders
 from gptqmodel.models.ports.native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as VendoredQwen2Tokenizer
 from gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6 import Ovis2_6_Next_Config
 from gptqmodel.models.ports.qwen import tokenization_qwen2
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from tests.test_internvl_chat_local_port import tiny_config as internvl_chat_config
 from tests.test_ovis2_5_local_port import _config as ovis2_5_config
 from tests.test_ovis2_6_moe_local_port import tiny_config as ovis2_6_config
@@ -40,7 +40,7 @@ def test_vendored_internvl_ovis_provider_uses_owned_decode(tmp_path, monkeypatch
             return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: NativeDecoder)
-    tokenizer = load_hf_tokenizer(path, model_config=config)
+    tokenizer = load_tokenizer(path, model_config=config)
     reference = VendoredQwen2Tokenizer.load(path)
     assert type(tokenizer) is tokenization_qwen2.Qwen2Tokenizer
     kwargs = {"return_offsets_mapping": True, "return_special_tokens_mask": True}
@@ -59,12 +59,12 @@ def test_vendored_internvl_ovis_provider_uses_owned_decode(tmp_path, monkeypatch
     assert tokenizer._owned_decode is None
     assert tokenizer.decode(ids) == backend.decode(ids, skip_special_tokens=False)
 
-    explicit = load_hf_tokenizer(path, model_config=config, tokenizer_file=checkpoint / "tokenizer.json")
+    explicit = load_tokenizer(path, model_config=config, tokenizer_file=checkpoint / "tokenizer.json")
     assert type(explicit) is VendoredQwen2Tokenizer
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: None)
     # Without either capability the vendored provider keeps the path.
     monkeypatch.setattr(tokenization_qwen2, "saved_graph_supported", lambda: False)
-    fallback = load_hf_tokenizer(path, model_config=config)
+    fallback = load_tokenizer(path, model_config=config)
     assert type(fallback) is VendoredQwen2Tokenizer
     assert fallback.decode(ids) == reference.decode(ids)
 
@@ -80,7 +80,7 @@ def test_ovis2_5_retains_authoritative_serialized_graph(tmp_path, monkeypatch):
         pytest.fail("the serialized provider must own decoding")
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: reject_vendored_decoder)
-    tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
+    tokenizer = load_tokenizer(path, model_config=load_model_config(path))
     reference = TokenizersBackend.load(path)
     assert type(tokenizer) is TokenizersBackend
     assert tokenizer("a", return_offsets_mapping=True).data == reference("a", return_offsets_mapping=True).data

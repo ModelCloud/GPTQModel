@@ -364,7 +364,7 @@ flowchart LR
 ### 5. Inference dispatch
 
 `SinqLinear.forward` routes the 1D uniform affine path through the shared
-`TorchLinear._forward` dispatch. `TorchLinear._input_channel_scale()` returns
+`TorchLinear._forward_dispatch` path. The SINQ `_input_channel_scale()` returns
 `sinq_scale` for that path, so the fused GPTQ GEMV, the small-M GEMM, the
 streaming tile decoder and the dense fallback each apply the column factor
 exactly once. With `tiling_mode="2d"`, `sinq_scale` has one row per
@@ -384,15 +384,13 @@ flowchart TD
     C -- "nf4/nf3" --> D["_forward_tiled: bounded output-column tiles"]
     C -- "2d" --> D
     D --> W["per tile: FP32 decode, block column scale, wide reduce; bias once, one round"]
-    C -- "uniform 1D" --> F["TorchLinear._forward, identity rotation skipped"]
-    F --> G{"streaming enabled and gate passes?"}
+    C -- "uniform 1D" --> F["TorchLinear._forward_dispatch"]
+    F --> I{"Fused projection eligible and within workspace limit?"}
+    I -- "GEMV" --> K["gptq_gemv folds sinq_scale into the FP32 weight"]
+    I -- "GEMM" --> M["gptq_gemm folds sinq_scale into the FP32 weight"]
+    I -- "declined" --> G{"Streaming available?"}
     G -- "yes" --> H["_forward_streaming: fold sinq_scale into each FP32 tile before the cast"]
-    G -- "no" --> I["_forward_eager"]
-    I --> J{"fused GEMV gate"}
-    J -- "yes" --> K["gptq_gemv folds sinq_scale into the FP32 weight"]
-    J -- "no" --> L{"fused small-M GEMM gate"}
-    L -- "yes" --> M["gptq_gemm folds sinq_scale into the FP32 weight"]
-    L -- "no" --> N{"scaled weight fits the activation dtype?"}
+    G -- "no" --> N{"scaled weight fits the activation dtype?"}
     N -- "yes" --> N1["FP32 dense decode and fold, then cast the folded weight"]
     N -- "no" --> N2["FP32 or FP64 dense decode and fold, linear_wide_bias"]
     K --> O["fused bias epilogue, one output round"]
@@ -452,8 +450,8 @@ instead of `in_features * out_features`.
 | --- | --- | --- |
 | Weight materialization | One full `[in, out]` FP32 decode per forward | One `[in, tile]` FP32 decode per tile, released after its reduction |
 | Column scale | Folded into the full weight by `effective_weight` | Folded into each tile; a 2D tile crossing a row block applies each block's row |
-| Reduction | `linear_wide_bias` over the full weight | `torch.mm` per tile, products concatenated |
-| Bias and rounding | Bias added in FP32, one cast to the activation dtype | Unchanged: bias added once to the completed reduction, one cast |
+| Reduction | `linear_wide_bias` over the full weight | `torch.mm` per tile; the inference path writes each tile into the visible output |
+| Bias and rounding | Bias added in FP32, one cast to the activation dtype | Bias and rounding stay in the compute dtype per tile on the inference path; autograd concatenates first and adds the bias once |
 
 Old flow:
 
@@ -473,12 +471,16 @@ flowchart LR
     A["SinqLinear.forward, 2d or codebook"] --> B["_decode_tile_cols: DECODE_TILE_VALUES / in_features"]
     B --> C{"more output columns?"}
     C -- "yes" --> D["_decode_weight_tile: unpack only start to stop"]
-    D --> E["apply scales, zeros and codebook levels"]
+    D --> E["fold zeros, scales and codebook levels in place"]
     E --> F["_apply_column_scale: 1D or per row block"]
     F --> G["torch.mm; release the tile"]
-    G --> C
-    C -- "no" --> H["add stored bias once in FP32 or FP64"]
-    H --> I["round once to the activation dtype"]
+    G --> H{"autograd tracked?"}
+    H -- "yes" --> I["append the wide product"]
+    H -- "no" --> J["add bias slice; copy to visible output"]
+    I --> C
+    J --> C
+    C -- "no" --> K["grad path: concat products, add bias once, round once"]
+    K --> L["return the activation-dtype output"]
 ```
 
 #### Apple Silicon MLX/Metal
@@ -813,7 +815,7 @@ flowchart TD
 ## Example
 
 ```python
-from gptqmodel import GPTQModel, SINQConfig
+from gptqmodel import Quantize, SINQConfig
 
 quantize_config = SINQConfig(
     bits=3,
@@ -824,9 +826,7 @@ quantize_config = SINQConfig(
     gate_scope="group",  # or "module" for layer-level gating
 )
 
-model = GPTQModel.load("Qwen/Qwen3-0.6B", quantize_config)
-model.quantize()
-model.save("Qwen3-0.6B-sinq")
+Quantize(quantize_config, model="Qwen/Qwen3-0.6B").Run().save("Qwen3-0.6B-sinq")
 ```
 
 Use `codebook="uniform"` (the default) for the affine grid, `codebook="nf4"`
@@ -835,7 +835,7 @@ at 4 bits, or `codebook="nf3"` at 3 bits.
 A-SINQ uses the same config plus calibration rows:
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel, SINQConfig
+from gptqmodel import Quantize, SINQConfig
 
 quantize_config = SINQConfig(
     bits=4,
@@ -847,9 +847,8 @@ quantize_config = SINQConfig(
     awq_topk=4,
 )
 
-model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct", quantize_config)
-model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1))
-model.save("Qwen2.5-0.5B-asinq")
+job = Quantize(quantize_config, model="Qwen/Qwen2.5-0.5B-Instruct", data=calibration_texts)
+job.Run().save("Qwen2.5-0.5B-asinq")
 ```
 
 ## Support

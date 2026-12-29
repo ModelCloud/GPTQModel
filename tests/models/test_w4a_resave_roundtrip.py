@@ -105,7 +105,7 @@ def _round_trip(tmp_path, source_format, target_format):
         bits=4, group_size=GROUP_SIZE, sym=True, desc_act=False,
         activation={"mode": "w4afp8"}, format=source_format, offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1), backend=BACKEND.GPTQ_W4AFP8)
     first = tmp_path / "first"
     model.save(str(first))

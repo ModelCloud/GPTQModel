@@ -237,7 +237,7 @@ def test_asymmetric_marlin_converts_v1_zero_points_before_packing():
         layer.qzeros.copy_(_pack_n(zeros - 1, bits).to(DEVICE))
         layer.scales.copy_(scales.to(DEVICE))
         assert layer.qzero_format() == 1
-        convert_gptq_v1_to_v2_format_module(layer, bits, torch.int32)
+        convert_gptq_v1_to_v2_format_module(layer)
         assert layer.qzero_format() == 2
         layer.post_init()
         actual = layer(x.to(DEVICE))

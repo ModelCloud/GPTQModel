@@ -10,6 +10,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
 from tests.test_standalone_llama import _PROMPTS, convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -18,7 +19,7 @@ from tests.test_standalone_mixtral import check_packed_moe
 @pytest.fixture(scope="module")
 def packed_models(tmp_path_factory):
     from gptqmodel.models.ports.native.afmoe.modeling_afmoe import AfmoeForCausalLM
-    from tests.test_afmoe_local_port import split_expert_checkpoint, tiny_config
+    from tests.test_afmoe_local_port import VendoredAfmoeConfig, split_expert_checkpoint, tiny_config
     from tests.test_llama_local_port import save_tokenizer
 
     config = tiny_config(
@@ -28,7 +29,7 @@ def packed_models(tmp_path_factory):
     )
     with torch.random.fork_rng(devices=[]), torch.no_grad():
         torch.manual_seed(1723)
-        model = AfmoeForCausalLM(config).eval().half()
+        model = AfmoeForCausalLM(VendoredAfmoeConfig.from_dict(config.to_dict())).eval().half()
         for layer in model.model.layers:
             layer.self_attn.q_norm.weight.uniform_(0.7, 1.4)
             layer.self_attn.k_norm.weight.uniform_(0.6, 1.3)
@@ -42,7 +43,7 @@ def packed_models(tmp_path_factory):
         root = tmp_path_factory.mktemp(f"afmoe-{mode}")
         source = root / "dense"
         weights = split_expert_checkpoint(model) if mode == "convert" else model.state_dict()
-        model.save(source, state_dict=weights, max_shard_size="24KB", save_original_format=False)
+        model.save(source, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="24KB"), save_original_format=False)
         save_tokenizer(source)
         config_path = source / "config.json"
         payload = json.loads(config_path.read_text())

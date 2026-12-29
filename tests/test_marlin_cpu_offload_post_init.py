@@ -86,7 +86,7 @@ def test_marlin_cpu_offload_refreshes_packed_weights(
     hook = layer._hf_hook.hooks[0] if sequential_hook else layer._hf_hook
     original_keys = set(hook.weights_map.dataset)
 
-    gptqmodel_post_init(model, use_act_order=desc_act)
+    gptqmodel_post_init(model)
     assert layer.qweight.is_meta
     assert layer.g_idx.shape == expected["g_idx"].shape
 
@@ -124,6 +124,6 @@ def test_marlin_disk_offload_is_rejected_before_repacking(monkeypatch, tmp_path)
     ).place(model)
     assert model[0].qweight.is_meta
     with pytest.raises(RuntimeError, match="writable in-memory weights map"):
-        gptqmodel_post_init(model, use_act_order=False)
+        gptqmodel_post_init(model)
     assert model[0].qweight.is_meta
     assert model[0].g_idx.shape == (256,)

@@ -34,12 +34,12 @@ class TestMiniCpmDpo(ModelTest):
     USE_FLASH_ATTN = False
 
     def test_minicpm_dpo_native_generate(self):
-        from gptqmodel import GPTQModel
+        from gptqmodel import GPTQModel, RemoteCodeConfig
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=None,
-            trust_remote_code=False,
+            quant=None,
+            remote=RemoteCodeConfig(model=False, tokenizer=False),
             device="cuda:0",
         )
         try:

@@ -10,13 +10,13 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.grinmoe import GrinMoeQModel
 from gptqmodel.models.ports.grinmoe.configuration_grinmoe import GRINMoEConfig
 from gptqmodel.models.ports.grinmoe.modeling_grinmoe import GRINMoEForCausalLM, sparsemixer
 from gptqmodel.models.ports.runtime.cache import DynamicCache, StaticCache
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -97,7 +97,7 @@ def test_public_dense_load_and_generation(tmp_path, monkeypatch, trust, bypass):
         monkeypatch.setenv(BYPASS_ENV, "1")
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper) is GrinMoeQModel
     assert type(wrapper.model) is GRINMoEForCausalLM
     assert wrapper.module_plan().find("mlp.experts.2.gate").quantize
@@ -242,10 +242,10 @@ def test_prefill_cache_continuation_generation_and_causality(implementation, dty
     positions = (mask.cumsum(-1) - 1).clamp_min(0)
     full = model(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits
     prefill = model(ids[:, :4], attention_mask=mask[:, :4], position_ids=positions[:, :4])
-    assert isinstance(prefill.past_key_values, DynamicCache)
-    cache = prefill.past_key_values
-    continuation = model(ids[:, 4:], attention_mask=mask, position_ids=positions[:, 4:], past_key_values=cache)
-    assert continuation.past_key_values is cache
+    assert isinstance(prefill.cache, DynamicCache)
+    cache = prefill.cache
+    continuation = model(ids[:, 4:], attention_mask=mask, position_ids=positions[:, 4:], cache=cache)
+    assert continuation.cache is cache
     assert cache.get_seq_length() == 6
     torch.testing.assert_close(continuation.logits, full[:, 4:], atol=2e-3 if dtype == torch.bfloat16 else 1e-7,
                                rtol=2e-2 if dtype == torch.bfloat16 else 1e-5)
@@ -302,14 +302,14 @@ def test_explicit_additive_attention_mask_and_inputs_embeds_match_padding_mask()
 def test_failed_mask_validation_preserves_cache_and_retry_matches_fresh():
     model = tiny_model()
     ids = torch.tensor([[1, 4, 8, 3, 7]])
-    cache = model(ids[:, :3]).past_key_values
+    cache = model(ids[:, :3]).cache
     before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
     with pytest.raises(ValueError, match="complete KV length"):
-        model(ids[:, 3:], attention_mask=torch.ones(1, 2), past_key_values=cache)
+        model(ids[:, 3:], attention_mask=torch.ones(1, 2), cache=cache)
     assert cache.get_seq_length() == 3
     for layer, (key, value) in zip(cache.layers, before):
         assert torch.equal(layer.keys, key) and torch.equal(layer.values, value)
-    retried = model(ids[:, 3:], attention_mask=torch.ones(1, 5), past_key_values=cache).logits
+    retried = model(ids[:, 3:], attention_mask=torch.ones(1, 5), cache=cache).logits
     torch.testing.assert_close(retried, model(ids, use_cache=False).logits[:, 3:], atol=1e-7, rtol=1e-5)
 
 
@@ -355,7 +355,7 @@ def test_invalid_architecture_and_unsupported_cache_fail_explicitly():
     with pytest.raises(ValueError, match="exactly one"):
         model(torch.ones(1, 2, dtype=torch.long), inputs_embeds=torch.ones(1, 2, 16))
     with pytest.raises(ValueError, match="DynamicCache"):
-        model(torch.ones(1, 2, dtype=torch.long), past_key_values=StaticCache(model.config, max_cache_len=8))
+        model(torch.ones(1, 2, dtype=torch.long), cache=StaticCache(model.config, max_cache_len=8))
 
 
 def test_no_exact_native_grinmoe_or_global_registration():
@@ -374,8 +374,8 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
 
     poisoned_checkpoint(tmp_path, hidden_size=32, intermediate_size=64, num_hidden_layers=1)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH,
-                             dtype=torch.float16, trust_remote_code=False)
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH,
+                             dtype=torch.float16, remote=RemoteCodeConfig(model=False, tokenizer=False))
     norm = wrapper.model.model.layers[0].post_attention_layernorm
     norm_weight, norm_bias = norm.weight.detach().float().clone(), norm.bias.detach().float().clone()
     attn_norm_weight = wrapper.model.model.layers[0].input_layernorm.weight.detach().clone()
@@ -417,7 +417,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
     assert any(".block_sparse_moe.experts.0.w1." in key for key in saved_keys)
     assert not any(".block_sparse_moe.experts.0.gate." in key for key in saved_keys)
     reloaded = GPTQModel.load(str(saved), device="cpu", backend=BACKEND.TORCH,
-                             dtype=torch.float16, trust_remote_code=False)
+                             dtype=torch.float16, remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert isinstance(reloaded.model, GRINMoEForCausalLM)
     with torch.inference_mode():
         torch.testing.assert_close(reloaded.model(**calibration[0], use_cache=False).logits, logits, atol=0, rtol=0)

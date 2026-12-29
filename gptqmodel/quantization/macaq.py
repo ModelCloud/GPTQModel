@@ -91,6 +91,44 @@ E2M1_SIGN_BIT = torch.tensor([1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0], dtyp
 E2M1_MAGNITUDES = torch.tensor(E2M1_MAGNITUDE_VALUES, dtype=torch.float32, device="cpu")
 
 
+def _build_e2m1_pair_table() -> torch.Tensor:
+    """Signed E2M1 values for both nibbles of every packed byte.
+
+    Row ``byte`` is ``[low_nibble, high_nibble]`` in FP32, matching the
+    ``sign * magnitude`` products of the old int64 unpack.  The negative zero
+    entry is kept so decoding preserves the sign bit of a zero code.
+    """
+
+    nibble_values = []
+    for nibble in range(16):
+        sign = -1.0 if nibble & 8 else 1.0
+        magnitude = E2M1_MAGNITUDE_VALUES[nibble & 7]
+        nibble_values.append(sign * magnitude)
+    rows = [
+        (nibble_values[byte & 0x0F], nibble_values[byte >> 4])
+        for byte in range(256)
+    ]
+    return torch.tensor(rows, dtype=torch.float32, device="cpu")
+
+
+#: Decode a packed MXFP4 byte through one table lookup instead of materializing
+#: separate int64 low/high codes, a magnitude gather, and a sign plane.
+E2M1_PAIR_TABLE = _build_e2m1_pair_table()
+
+#: Element budgets for row-tiled activation transforms and weight decodes.  A
+#: 4096-wide layer previously materialized several full FP32 planes at once;
+#: processing bounded row tiles keeps the transient small without changing any
+#: elementwise value or a matmul reduction.
+_MACAQ_TILE_ELEMENTS = 1 << 22
+
+#: Nibble code for every signed-grid index: ``(sign << 3) | magnitude``.
+E2M1_NIBBLE_TABLE = torch.tensor(
+    [15, 14, 13, 12, 11, 10, 9, 0, 1, 2, 3, 4, 5, 6, 7, 0],
+    dtype=torch.uint8,
+    device="cpu",
+)
+
+
 def _device_const(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
     return tensor if tensor.device == device else tensor.to(device)
 
@@ -254,7 +292,8 @@ def mxfp4_rtn_signed_index(
     *,
     tie_high: bool = False,
     rounding: str = "reference",
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return_scale_element: bool = True,
+) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
     """RTN a ``[out, in]`` matrix to OCP MXFP4 signed-grid indices.
 
     Returns ``(signed_index, log2_scale, scale_element)`` where
@@ -264,6 +303,8 @@ def mxfp4_rtn_signed_index(
     ``floor(log2(amax)) - 2 + exp_offset`` (``-2`` is the exponent of the
     largest E2M1 magnitude, ``6 = 1.5 * 2^2``). ``rounding`` selects the
     MACaQ reference tie behavior (default) or OCP round-to-nearest-even.
+    Callers that only pack the result can pass ``return_scale_element=False``
+    to skip materializing the full ``[out, in]`` FP32 scale plane.
     """
 
     out_features, in_features = weight.shape
@@ -301,8 +342,10 @@ def mxfp4_rtn_signed_index(
     # the bottom of the range.
     scale = torch.pow(2.0, log2_scale)
 
-    abs_scaled = (grouped / scale).abs()
+    abs_scaled = grouped / scale
+    abs_scaled.abs_()
     code = _e2m1_code_from_scaled(abs_scaled, tie_high=tie_high, rounding=rounding)
+    del abs_scaled
     negative = grouped < 0
     # Build the signed grid in uint8 (values 0..14) and widen once.  int32 is
     # the narrowest dtype PyTorch accepts as a gather index; int64 doubled
@@ -313,8 +356,17 @@ def mxfp4_rtn_signed_index(
         torch.full_like(code, 7),
         torch.where(negative, 7 - code, 7 + code),
     )
+    del code
+    del negative
     signed_index = signed.to(torch.int32).view(out_features, in_features)
-    scale_element = scale.expand(out_features, groups, block_size).reshape(out_features, in_features).contiguous()
+    del signed
+    scale_element = (
+        scale.expand(out_features, groups, block_size)
+        .reshape(out_features, in_features)
+        .contiguous()
+        if return_scale_element
+        else None
+    )
     return signed_index, log2_scale.squeeze(-1), scale_element
 
 
@@ -442,9 +494,7 @@ def pack_mxfp4_from_signed_index(
     out_features, in_features = signed_index.shape
     groups = in_features // block_size
     device = signed_index.device
-    magnitude = _device_const(E2M1_MAGNITUDE_INDEX, device)[signed_index]
-    sign = _device_const(E2M1_SIGN_BIT, device)[signed_index]
-    nibbles = (sign.to(torch.uint8) << 3) | magnitude.to(torch.uint8)
+    nibbles = _device_const(E2M1_NIBBLE_TABLE, device)[signed_index]
     packed = (nibbles[:, 1::2] << 4) | nibbles[:, 0::2]
     biased = (log2_scale + 127).clamp(0, 254)
     # A block holding a NaN/Inf value has no finite E8M0 exponent. Casting the
@@ -505,19 +555,81 @@ def dequantize_mxfp4(
     if packed.shape[1] * 2 < in_features:
         raise ValueError("MACaQ: `packed` holds fewer than `in_features` values.")
     scale = decode_mxfp4_scales(scales, out_features, groups)
-    lo = (packed & 0x0F).to(torch.int64)
-    hi = ((packed >> 4) & 0x0F).to(torch.int64)
-    code = torch.stack([lo, hi], dim=-1).reshape(out_features, packed.shape[1] * 2)[:, :in_features]
-    magnitude = _device_const(E2M1_MAGNITUDES, packed.device)[code & 7]
-    sign = torch.where((code >> 3) & 1 == 1, -1.0, 1.0)
-    values = sign * magnitude
-    values = values.view(out_features, groups, MXFP4_BLOCK)
-    # The FP64 exporter folds the activation transform after decoding. A
-    # large code times its E8M0 scale may overflow FP32 before that fold.
-    if dtype == torch.float64:
-        values = values.to(dtype)
-    values = values * scale.unsqueeze(-1)
-    return values.reshape(out_features, in_features).to(dtype)
+    result = torch.empty(
+        (out_features, in_features), dtype=dtype, device=packed.device
+    )
+    if out_features == 0 or in_features == 0:
+        return result
+    table = _device_const(E2M1_PAIR_TABLE, packed.device)
+    # Bound the int32 code plane and FP32 products while keeping the output
+    # allocation itself. Each row tile is independent and retains the exact
+    # per-element arithmetic and final dtype cast.
+    tile_rows = max(1, _MACAQ_TILE_ELEMENTS // in_features)
+    for start in range(0, out_features, tile_rows):
+        stop = min(out_features, start + tile_rows)
+        rows = stop - start
+        # One int32 lookup per packed byte replaces the int64 low/high planes,
+        # the int64 code plane, the magnitude gather and the sign plane.
+        codes = packed[start:stop].to(torch.int32)
+        values = table[codes].reshape(rows, packed.shape[1] * 2)
+        del codes
+        if values.shape[1] != in_features:
+            values = values[:, :in_features]
+        values = values.reshape(rows, groups, MXFP4_BLOCK)
+        # The FP64 exporter folds the activation transform after decoding. A
+        # large code times its E8M0 scale may overflow FP32 before that fold.
+        if dtype == torch.float64:
+            values = values.to(dtype)
+        values.mul_(scale[start:stop].unsqueeze(-1))
+        values = values.reshape(rows, in_features)
+        # `copy_` narrows directly into the destination dtype, avoiding a
+        # second full-tile cast allocation beside the FP32 product.
+        result[start:stop].copy_(values)
+        del values
+    return result
+
+
+def _quantize_activation_tile(
+    x: torch.Tensor,
+    pre_scale: Optional[torch.Tensor],
+    bh: Optional[torch.Tensor],
+    block_size: int,
+    rounding: str,
+) -> torch.Tensor:
+    """Quantize one owned row tile and return the dequantized activation."""
+
+    k = x.shape[-1]
+    if pre_scale is None:
+        work = x.float()
+    elif x.dtype == torch.float32:
+        work = x * pre_scale
+    else:
+        work = x.float()
+        work.mul_(pre_scale)
+    # The Triton kernel stores the scaled activation as bfloat16 before the
+    # block rotation and rounds the rotated value back through bfloat16.
+    # Split the round-trips so the previous plane is released before the next
+    # one is allocated.
+    work = work.to(torch.bfloat16)
+    work = work.float()
+    if bh is not None:
+        rotated = rotate_blocks(work, bh)
+        del work
+        work = rotated.to(torch.bfloat16)
+        del rotated
+        work = work.float()
+    signed_index, log2_scale, _ = mxfp4_rtn_signed_index(
+        work,
+        block_size,
+        tie_high=(rounding == "reference"),
+        rounding=rounding,
+        return_scale_element=False,
+    )
+    del work
+    packed, scales = pack_mxfp4_from_signed_index(signed_index, log2_scale, block_size)
+    del signed_index
+    del log2_scale
+    return dequantize_mxfp4(packed, scales, k, dtype=x.dtype)
 
 
 # ---------------------------------------------------------------------------
@@ -896,25 +1008,28 @@ def macaq_quantize_activations(
     activation tie rule (default) or OCP round-to-nearest-even.
     """
 
+    if rounding not in MACAQ_ROUNDING_MODES:
+        raise ValueError(
+            f"MACaQ: `rounding` must be one of {MACAQ_ROUNDING_MODES}, got {rounding!r}."
+        )
     lead = x.shape[:-1]
     k = x.shape[-1]
-    work = x.reshape(-1, k).float()
-    if pre_scale is not None:
-        work = work * pre_scale.float()
-    # The Triton kernel stores the scaled activation as bfloat16 before the
-    # block rotation and rounds the rotated value back through bfloat16.
-    work = work.to(torch.bfloat16).float()
-    if bh is not None:
-        rotated = rotate_blocks(work.to(torch.bfloat16).float(), bh.float())
-        work = rotated.to(torch.bfloat16).float()
-    signed_index, log2_scale, _ = mxfp4_rtn_signed_index(
-        work,
-        block_size,
-        tie_high=(rounding == "reference"),
-        rounding=rounding,
-    )
-    packed, scales = pack_mxfp4_from_signed_index(signed_index, log2_scale, block_size)
-    return dequantize_mxfp4(packed, scales, k, dtype=x.dtype).reshape(*lead, k)
+    flat = x.reshape(-1, k)
+    rows = flat.shape[0]
+    result = torch.empty((rows, k), dtype=x.dtype, device=x.device)
+    if rows == 0 or k == 0:
+        return result.reshape(*lead, k)
+    scale = None if pre_scale is None else pre_scale.float()
+    rotation = None if bh is None else bh.float()
+    # The quantizer is row-independent, so a bounded row tile caps the FP32
+    # work planes and int32 index plane while preserving every element value.
+    tile_rows = max(1, _MACAQ_TILE_ELEMENTS // k)
+    for start in range(0, rows, tile_rows):
+        stop = min(rows, start + tile_rows)
+        result[start:stop] = _quantize_activation_tile(
+            flat[start:stop], scale, rotation, block_size, rounding
+        )
+    return result.reshape(*lead, k)
 
 
 class Macaq:

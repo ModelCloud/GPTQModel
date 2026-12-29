@@ -13,6 +13,7 @@ from ...runtime import (
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
+    initialization as init,
     merge_with_config_defaults,
 )
 from ..deepseek_v3.modeling_deepseek_v3 import (
@@ -76,8 +77,11 @@ def _eager_attention(module, q, k, v, attention_mask, scaling, dropout, **kwargs
     if module.sinks is not None:
         sink = module.sinks[None, :, None, None].expand(*score.shape[:-1], 1)
         score = torch.cat((score, sink), -1)
-    weights = score.softmax(-1, dtype=torch.float32).to(q.dtype)[..., : k.size(2)]
-    weights = nn.functional.dropout(weights, dropout, module.training)
+    score = score - score.max(dim=-1, keepdim=True).values
+    weights = score.softmax(-1, dtype=score.dtype)
+    if module.sinks is not None:
+        weights = weights[..., :-1]
+    weights = nn.functional.dropout(weights, dropout, module.training).to(v.dtype)
     return (weights @ repeat_kv(v, module.num_key_value_groups)).transpose(1, 2), weights
 
 
@@ -95,11 +99,11 @@ class MiMoV2FlashAttention(nn.Module):
         self.is_causal = True
         self.head_dim = config.head_dim
         self.v_head_dim = config.v_head_dim
-        self.sinks = nn.Parameter(torch.zeros(heads)) if sliding else None
+        self.sinks = nn.Parameter(torch.empty(heads)) if sliding else None
         self.q = nn.Linear(config.hidden_size, heads * self.head_dim, bias=config.attention_bias)
         self.k = nn.Linear(config.hidden_size, kv * self.head_dim, bias=config.attention_bias)
         self.v = nn.Linear(config.hidden_size, kv * self.v_head_dim, bias=config.attention_bias)
-        self.out = nn.Linear(heads * self.v_head_dim, config.hidden_size, bias=config.attention_bias)
+        self.out = nn.Linear(heads * self.v_head_dim, config.hidden_size, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         def heads(x, dim):
@@ -153,7 +157,9 @@ class MiMoV2FlashModelBase(DeepseekV3ModelBase):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, MiMoV2FlashRotaryEmbedding):
+        if isinstance(module, MiMoV2FlashAttention) and module.sinks is not None:
+            init.normal_(module.sinks, mean=0.0, std=self.config.initializer_range)
+        elif isinstance(module, MiMoV2FlashRotaryEmbedding):
             module.reset_frequencies()
 
 

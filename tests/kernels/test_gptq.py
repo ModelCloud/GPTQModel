@@ -13,7 +13,7 @@ import torch
 from logbar import LogBar
 from parameterized import parameterized
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, RemoteAdapter
 from gptqmodel.adapter.adapter import Adapter, AdapterCache, Lora
 from gptqmodel.adapter.remote import configure_explicit_remote_adapter
 from gptqmodel.models._const import DEVICE as DEVICE_FAMILY
@@ -308,22 +308,12 @@ class TestKernelOutput(unittest.TestCase):
             torch.cuda.synchronize(device)
 
     def forward(self, backend: BACKEND, dtype: torch.dtype, adapter: Adapter = None) -> ForwardResult:
-        load_kwargs = {}
-        if adapter is not None:
-            # `GPTQModel.load` re-validates the explicit adapter, so the pin has
-            # to travel with the call instead of only living on the instance.
-            load_kwargs = {
-                "allow_remote_adapter": True,
-                "adapter_revision": LORA_REVISION,
-                "adapter_sha256": LORA_SHA256,
-            }
         model = GPTQModel.load(
             self.model_path,
             backend=backend,
-            adapter=adapter,
+            adapter=RemoteAdapter(adapter, revision=LORA_REVISION, sha256=LORA_SHA256) if adapter is not None else None,
             dtype=dtype,
             device=DEVICE,
-            **load_kwargs,
         )
 
         target_qlinear_cls = self.target_qliner_map[backend]

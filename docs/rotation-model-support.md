@@ -99,7 +99,7 @@ one-layer fp32 Llama, `hidden_size=32`, `intermediate_size=64`,
 
 `rotation` is a base-class field, so every config accepted it, but only the
 GPTQ layouts have a kernel that applies the online Hadamard the rotated weights
-need. `from_quantized` already refused a rotated checkpoint whose format is not
+need. `_load_quantized` already refused a rotated checkpoint whose format is not
 GPTQ/GPTQ_V2, so a non-GPTQ run quantized a rotated model with kernels that
 ignored the transform (FP8 nll 21.05 -> 30.20, AWQ 21.59 -> 30.68) and saved a
 checkpoint that could not be loaded.
@@ -208,6 +208,32 @@ Regression coverage is `tests/test_rotation_opt_in.py`:
 `test_rotation_raises_for_definition_that_did_not_opt_in`,
 `test_rotation_opt_in_is_not_inherited_by_a_subclass`, and
 `test_supported_model_types_constant_matches_the_declarations`.
+
+## Dense export
+
+An exported dense down projection absorbs the online Hadamard. If runtime
+computes `(x @ T) @ W` for packed weight `W` in input-by-output layout,
+export materializes `T @ W`. This applies `T.T` on the right of the
+transposed weight, including for nonsymmetric mixed-width factors.
+
+```mermaid
+flowchart TD
+    A["Disk dequantize_model"] --> B{"GPTQ with model-wide rotation?"}
+    B -->|No| C["Selected format decoder"]
+    B -->|Yes| D["_resolve_dense_export_rotation"]
+    D -->|Definition unavailable| E["ValueError before creating output"]
+    D -->|Down role resolved| F["convert_gptq_file decodes packed weights"]
+    F -->|Down projection| H["fold_online_hadamard_weight"]
+    F -->|Other projection| I["Cast and save or install dense weight"]
+    G["In-memory TorchLinear.effective_weight"] -->|Online rotation active| H
+    H --> I
+```
+
+| Operation | Before folding | With folding |
+| --- | --- | --- |
+| Export a rotated GPTQ down projection | Publish the decoded packed weight | Apply the transpose to the decoded weight, then cast to the export dtype |
+| Resume a rotated export from an earlier version | Reuse its completed shards | Rebuild using the rotation-fold version in the resume identity |
+| Export a MACaQ checkpoint with a local rotation field | Use the MACaQ decoder | Use the MACaQ decoder, which folds its stored transform |
 
 ## Not in scope
 

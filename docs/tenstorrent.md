@@ -138,7 +138,12 @@ packed linear, so output-axis checkpoints saved with widths such as K=49
 can reload without padding their input.
 
 
-`save_blockfloat_model()` writes a self-contained HF directory: packed
+`save_blockfloat_model(model, dst=path, shard=ShardConfig(layout="flat", max_shard_size="4GB"))`
+uses the same shard layouts as `model.save()`. Omitting `shard` on the direct
+exporter keeps its 500 MiB flat default. Use `meta` for safetensors headers
+and `config_meta` for values stored in `quantization_config.meta`.
+
+The exporter writes a self-contained HF directory with packed
 `codes`/`exponents`/`code_shape` tensors, the dense remainder, and a
 `modeling_tt_blockfloat.py` that `config.json`'s `auto_map` points at. The
 modeling file subclasses the checkpoint's own causal-LM class; a fixed Llama
@@ -257,11 +262,11 @@ flowchart LR
 
 ## Native block-float checkpoint payload (`save_blockfloat_checkpoint`)
 
-`save_blockfloat_checkpoint()` writes the decoder blocks of a model into a
+`save_blockfloat_checkpoint(model, dst=path, meta=manifest_fields)` writes the decoder blocks of a model into a
 single payload (`blockfloat.safetensors`) plus a sidecar manifest
 (`blockfloat.json`). It is the checkpoint format read by
-`read_blockfloat_checkpoint()`, `expand_native_layer()`,
-`load_native_checkpoint_into_dense_model()` and `load_blockfloat_into_model()`.
+`read_blockfloat_checkpoint(src=path)`, `expand_native_layer()`, and
+`load_blockfloat_into_model(model, src=path)`.
 It is not the HF-style directory written by `save_blockfloat_model()`, which
 publishes every tensor as sharded safetensors and has no sidecar manifest.
 
@@ -272,7 +277,7 @@ module's own dtype, so an off-grid layer is preserved rather than narrowed.
 
 The manifest used to list only the encoded layers. A dense fallback therefore
 had no entry: `read_blockfloat_checkpoint()` never returned it and
-`load_native_checkpoint_into_dense_model()` treated the missing entry as "no
+`load_blockfloat_into_model()` treated the missing entry as "no
 work to do". The load succeeded and left exactly those fallback layers at their
 initial values -- the weights the save path had just written.
 
@@ -303,7 +308,7 @@ flowchart TD
     O -- dense --> Q["entry weight/dtype"]
     P --> R["expand_native_layer: recompose"]
     Q --> S["expand_native_layer: return weight"]
-    R --> T["load_native_checkpoint_into_dense_model:<br/>copy weight + bias"]
+    R --> T["load_blockfloat_into_model:<br/>copy weight + bias"]
     S --> T
     T --> U{"every manifest layer matched?"}
     U -- no --> V["ValueError: no target module"]:::fail
@@ -596,7 +601,7 @@ burning about 80 W, which is why the cooldown alone measured as nearly useless.
 
 Both hooks are wired into the runtime: `open_mesh`/`close_mesh` in
 `gptqmodel/utils/ttnn_runtime.py` cover the native TTNN path, and
-`from_quantized` covers the Torch/XLA path, which never opens a TTNN mesh. The
+`_load_quantized` covers the Torch/XLA path, which never opens a TTNN mesh. The
 cooldown is a rate limit, not a per-hook sleep, so a load that passes through
 both gates pays one idle window rather than two.
 

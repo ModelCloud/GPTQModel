@@ -277,7 +277,7 @@ def _capture_and_replay(
         additional_inputs = {
             key: value
             for (key, value) in captured["kwargs"].items()
-            if key not in ("past_key_values", "past_key_value")
+            if key != "cache"
         }
         additional_inputs["attention_mask"] = (
             None if drop_captured_mask else captured["attention_mask"]
@@ -531,7 +531,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
     def quantize(offload_to_disk):
         model = GPTQModel.load(
             str(tmp_path),
-            QuantizeConfig(
+            quant=QuantizeConfig(
                 device=device, bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
             ),
             backend=BACKEND.TORCH,

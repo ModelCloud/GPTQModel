@@ -1,0 +1,11 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+Independent implementation of LASR CTC for GPT-QModel.
+Architecture and compatibility reference: Transformers 5.26.0 LASR config,
+feature extraction, and model APIs. The release inventory and numerics were
+compared with the MedASR Ghana and MedASR Ghana v2 releases under samwell.
+
+Checkpoint revisions:
+https://huggingface.co/samwell/medasr-ghana/tree/94d86ad384152ea073e9a9b4d07672cdfeec26d9
+https://huggingface.co/samwell/medasr-ghana-v2/tree/8e7425fae536c9a52b46702d6fb775eb2d29bde4

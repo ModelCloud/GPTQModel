@@ -10,6 +10,9 @@ import time
 from typing import Optional
 
 import torch
+from torch import nn
+
+from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.loop_processor import (
     CheckpointSupport,
@@ -37,6 +40,7 @@ from ..quantization.config import (
     CPTCConfig,
     FTQConfig,
     GGUFConfig,
+    MDBFConfig,
     NF12Config,
     RTNConfig,
     SINQConfig,
@@ -44,6 +48,7 @@ from ..quantization.config import (
     resolve_quant_format,
     resolved_module_config_for_clone,
 )
+from ..quantization.mdbf import MDBFBudgetError, mdbf_rank
 from ..quantization.rtn import RTN
 from ..quantization.sinq import SINQ
 from ..utils.backend import BACKEND
@@ -52,12 +57,13 @@ from ..utils.logger import log_time_block, setup_logger
 from ..utils.looper_helpers import normalize_device_like
 from ..utils.model import pack_module
 from ..utils.module_locks import parent_module_lock
+from .module_coverage import record_runtime_dynamic_exclusion
 
 
 log = setup_logger()
 
 WeightOnlyProcessorConfig = (
-    RTNConfig | SINQConfig | GGUFConfig | BitsAndBytesConfig | NF12Config | CPTCConfig | FTQConfig
+    RTNConfig | SINQConfig | GGUFConfig | BitsAndBytesConfig | NF12Config | CPTCConfig | FTQConfig | MDBFConfig
 )
 
 
@@ -120,9 +126,28 @@ class WeightOnlyProcessor(LoopProcessor):
         self.sinq_awq_scales = sinq_awq_scales or {}
 
     def is_skipped(self, module: NamedModule) -> bool:
-        """Report whether dynamic configuration excludes this module."""
+        """Skip explicit exclusions and projections outside MDBF's contract."""
+        if self.qcfg.dynamic_get(layer_name=module.full_name) is False:
+            return True
+        if not isinstance(self.qcfg, MDBFConfig):
+            return False
 
-        return self.qcfg.dynamic_get(layer_name=module.full_name) is False
+        if isinstance(module.module, (nn.Linear, Conv1D)):
+            try:
+                mdbf_rank(
+                    module.state["out_features"], module.state["in_features"],
+                    self.qcfg.target_bits, self.qcfg.envelope_rank, self.qcfg.paths,
+                )
+            except MDBFBudgetError as error:
+                reason = str(error)
+            else:
+                return False
+        else:
+            reason = f"{type(module.module).__name__} is outside the affine projection format."
+
+        record_runtime_dynamic_exclusion(self.qcfg, module.full_name, exact=True)
+        log.info("MDBF retains %s at its source dtype. %s", module.full_name, reason)
+        return True
 
     @staticmethod
     def _uses_direct_pack(
@@ -130,7 +155,7 @@ class WeightOnlyProcessor(LoopProcessor):
     ) -> bool:
         """Returns whether the method packs directly from the original dense weights."""
 
-        return qcfg.method in {METHOD.GGUF, METHOD.BITSANDBYTES, METHOD.NF12, METHOD.CPTC, METHOD.FTQ}
+        return qcfg.method in {METHOD.GGUF, METHOD.BITSANDBYTES, METHOD.NF12, METHOD.CPTC, METHOD.FTQ, METHOD.MDBF}
 
     def _update_logged_stat(self, module: NamedModule, **fields: str) -> None:
         """Backfills fields the direct packer measures after the row is logged."""
@@ -417,13 +442,12 @@ class WeightOnlyProcessor(LoopProcessor):
             if sinq_scale is not None:
                 assert sinq_scale.device == CPU
 
-        layers = {module.full_name: model.model.get_submodule(module.full_name)}
+        original_layer = model.model.get_submodule(module.full_name)
         # Exact FP32 reconstruction kept by the quantizer when the replay copy
         # cannot round-trip the packing codes (#5721).
         pack_wq = module.state.pop("pack_wq", None)
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
         parent_key = getattr(module, "full_name", getattr(module, "name", None))
-        original_layer = layers.get(module.full_name)
         timer = getattr(model, "quant_region_timer", None)
 
         # Build and pack the kernel off-model and publish it only once packing
@@ -447,19 +471,15 @@ class WeightOnlyProcessor(LoopProcessor):
             # The resolved config excluded this module from quantization.
             return
 
-        qmodules = (
-            {module.full_name: qmodule}
-            if isinstance(qmodule, (linear_cls, TorchQuantEmbeddings))
-            else {}
-        )
+        if not isinstance(qmodule, (linear_cls, TorchQuantEmbeddings)):
+            raise TypeError(f"Unexpected packing kernel for `{module.full_name}`: {type(qmodule).__name__}")
 
         if self._uses_direct_pack(active_qcfg):
             if self.measure_weight_error:
-                target_qmodule = qmodules[module.full_name]
-                supports_adapter = getattr(target_qmodule, "supports_model_frame_weight", None)
+                supports_adapter = getattr(qmodule, "supports_model_frame_weight", None)
                 if not callable(supports_adapter) or not supports_adapter():
                     raise NotImplementedError(
-                        f"{type(target_qmodule).__name__} does not declare a model_frame_weight() contract."
+                        f"{type(qmodule).__name__} does not declare a model_frame_weight() contract."
                     )
             if pack_result is not None:
                 # The encode already ran in a worker process; only the buffer
@@ -467,19 +487,17 @@ class WeightOnlyProcessor(LoopProcessor):
                 pack_start = time.perf_counter()
                 with log_time_block("module.install_pack_tensors", logger=log, module_name=module_label):
                     with parent_module_lock(parent_key):
-                        qmodule = qmodules[module.full_name]
                         qmodule.install_pack_tensors(pack_result, original_layer)
                 pack_elapsed = float(pack_elapsed or 0.0) + (time.perf_counter() - pack_start)
             else:
                 pack_start = time.perf_counter()
                 # Finalization keeps the checkpoint on CPU while CPTC encodes on
                 # the concrete device assigned to this module.
-                pack_kwargs = {"device": active_qcfg.device} if active_qcfg.method in (METHOD.CPTC, METHOD.FTQ) else {}
+                pack_kwargs = {"device": active_qcfg.device} if active_qcfg.method in (METHOD.CPTC, METHOD.FTQ, METHOD.MDBF) else {}
                 if self.cptc_hessian_sketches is not None:
                     pack_kwargs["sketch"] = self.cptc_hessian_sketches[module.full_name]
                 with log_time_block("module.pack_original", logger=log, module_name=module_label):
                     with parent_module_lock(parent_key):
-                        qmodule = qmodules[module.full_name]
                         qmodule.pack_original(
                             linear=original_layer,
                             scales=None,
@@ -530,20 +548,18 @@ class WeightOnlyProcessor(LoopProcessor):
                 if pack_wq is not None:
                     # Pack from the exact reconstruction, not the narrowed
                     # replay copy, so the stored codes match the quantizer's.
-                    layers[module.full_name].weight.data = pack_wq
+                    original_layer.weight.data = pack_wq
                 packer_label = pack_module(
+                    module=qmodule,
+                    layer=original_layer,
                     name=module.full_name,
-                    qModules=qmodules,
-                    q_scales=q_scales,
-                    q_zeros=q_zeros,
-                    q_g_idx=q_g_idx,
-                    layers=layers,
-                    quant_linear_cls=linear_cls,
-                    lock=self.lock,
-                    quantize_config=active_qcfg,
+                    scales=q_scales,
+                    zeros=q_zeros,
+                    g_idx=q_g_idx,
+                    quant=active_qcfg,
                     device=module.state.get("quant_device"),
-                    q_scales_extra=sinq_scale,
-                    q_codes=sinq_codes,
+                    extra_scales=sinq_scale,
+                    codes=sinq_codes,
                 )
         if timer is not None and pack_start is not None:
             timer.record(
@@ -576,6 +592,8 @@ class WeightOnlyProcessor(LoopProcessor):
             return "weight_only_cptc"
         if self.qcfg.method == METHOD.FTQ:
             return "weight_only_ftq"
+        if self.qcfg.method == METHOD.MDBF:
+            return "weight_only_mdbf"
         if self.qcfg.method == METHOD.SINQ:
             return "weight_only_sinq"
         return "weight_only_rtn"

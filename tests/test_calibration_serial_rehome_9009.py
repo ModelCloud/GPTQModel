@@ -28,7 +28,7 @@ def test_serial_replay_places_each_layer_once_per_pass(tmp_path, monkeypatch, de
     config = QuantizeConfig(
         bits=4, group_size=32, device=device, offload_to_disk=False, auto_forward_data_parallel=False,
     )
-    model = GPTQModel.load(str(native), config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     assert model.quantized
     # Each of the two layers runs four subset passes. Layer 0 also replays

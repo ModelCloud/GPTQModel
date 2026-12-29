@@ -1,11 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Wheel metadata must not require Transformers at runtime.
+"""Keep the Transformers oracle and external integrations out of wheel metadata.
 
-Transformers is the test/parity oracle (``requirements/test.txt``), not a
-runtime dependency. The published metadata of both the main ``GPTQModel``
-wheel and the standalone ``gptqmodel-torch`` wheel must therefore contain no
-``Requires-Dist`` entry for it.
+The test/parity oracle is installed from ``requirements/test.txt``. Optimum
+and Evalution also install Transformers and are installed separately for
+interoperability and benchmarks.
 """
 
 import tomllib
@@ -13,6 +12,7 @@ from pathlib import Path
 
 from packaging.markers import Marker
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 
@@ -22,6 +22,7 @@ STANDALONE_CONFIG = REPO / "scripts" / "standalone-wheel.toml"
 MAIN_REQUIREMENTS = REPO / "requirements.txt"
 TEST_REQUIREMENTS = REPO / "requirements" / "test.txt"
 UNIT_TEST_WORKFLOW = REPO / ".github" / "workflows" / "unit_tests_reusable.yml"
+EXTERNAL_TRANSFORMERS_TOOLS = {"transformers", "accelerate", "optimum", "peft", "evalution"}
 
 
 def _requirements_from_file(path: Path) -> list[str]:
@@ -55,13 +56,16 @@ def _requires_dist(config_path: Path) -> list[str]:
     return entries
 
 
-def test_wheel_metadata_does_not_require_transformers():
+def test_wheel_metadata_excludes_transformers_and_external_tools():
     for config_path in (MAIN_CONFIG, STANDALONE_CONFIG):
         entries = _requires_dist(config_path)
         assert entries, f"{config_path.relative_to(REPO)} declares no requirements"
-        offenders = [entry for entry in entries if "transformers" in entry.lower()]
+        offenders = [
+            entry for entry in entries
+            if canonicalize_name(Requirement(entry).name) in EXTERNAL_TRANSFORMERS_TOOLS
+        ]
         assert not offenders, (
-            f"{config_path.relative_to(REPO)} Requires-Dist mentions transformers: {offenders}"
+            f"{config_path.relative_to(REPO)} Requires-Dist contains external tools: {offenders}"
         )
 
 
@@ -79,7 +83,8 @@ def test_transformers_is_test_only_and_wired_into_unit_tests():
         if canonicalize_name(requirement.name) == "transformers"
     ]
     assert len(transformers) == 1, transformers
-    assert str(transformers[0].specifier) == ">=5.26.0", transformers[0]
+    # Parity tests compare with the vendored 5.26 sources, so no later minor.
+    assert transformers[0].specifier == SpecifierSet(">=5.26.0,<5.27"), transformers[0]
     assert transformers[0].marker is None
 
     workflow = UNIT_TEST_WORKFLOW.read_text(encoding="utf-8")

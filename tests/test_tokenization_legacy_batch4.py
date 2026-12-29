@@ -102,7 +102,7 @@ def test_legacy_tokenizer_class_resolution_prefers_package(name):
 
     expected = legacy_tokenizer_class(name)
     assert expected is not None
-    assert expected.__module__.startswith("gptqmodel_torch.tokenization.legacy_")
+    assert expected.__module__.startswith("tokenicer.compat.tokenization.legacy_")
     assert package_tokenizer_class_from_name(name) is expected
     assert _tokenizer_by_name(name) is expected
     assert tokenizer_class_from_name(name) is expected
@@ -237,7 +237,7 @@ def test_legacy_tokenizer_matches_framework(
     package = legacy.load_legacy_tokenizer(str(path))
 
     assert type(package).__module__.startswith(
-        "gptqmodel_torch.tokenization.legacy_"
+        "tokenicer.compat.tokenization.legacy_"
     )
     _assert_tokenizers_match(package, framework, text)
 
@@ -265,7 +265,7 @@ def test_serialized_legacy_tokenizer_keeps_package_class(
     framework = framework_class.from_pretrained(str(path))
 
     assert type(package).__module__.startswith(
-        "gptqmodel_torch.tokenization.legacy_"
+        "tokenicer.compat.tokenization.legacy_"
     )
     _assert_tokenizers_match(package, framework, text)
 
@@ -306,7 +306,7 @@ def test_batch4_tokenizers_load_without_transformers(tmp_path):
         sys.meta_path.insert(0, BlockTransformers())
 
         from gptqmodel.models.ports.native.auto import NativeTokenizer
-        from gptqmodel.utils.hf import load_hf_tokenizer
+        from gptqmodel.utils.loading import load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
         from gptqmodel_torch.tokenization.legacy import legacy_tokenizer_class
 
@@ -323,7 +323,7 @@ def test_batch4_tokenizers_load_without_transformers(tmp_path):
         for path, expected in zip(sys.argv[1::2], sys.argv[2::2]):
             for tokenizer in (
                 NativeTokenizer.load(path),
-                load_hf_tokenizer(path, local_files_only=True),
+                load_tokenizer(path, local_files_only=True),
             ):
                 assert type(tokenizer).__name__ == expected, (type(tokenizer), expected)
                 assert tokenizer("hello world")["input_ids"]

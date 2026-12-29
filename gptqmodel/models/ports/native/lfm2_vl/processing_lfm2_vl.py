@@ -15,29 +15,19 @@
 # limitations under the License.
 import math
 
-from ...runtime import ImageInput, make_flat_list_of_images, make_nested_list_of_images
-from ...runtime import BatchFeature, ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs, TextKwargs
-from ...runtime import Unpack
-from ...runtime import PreTokenizedInput, TextInput
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-
-
-logger = logging.get_logger(__name__)
-
-
-class DeprecatedLfm2VlTextKwargs(TextKwargs, total=False):
-    """
-    use_image_special_tokens (`bool`, *optional*, defaults to `True`):
-        Deprecated, use [`Lfm2VlProcessorKwargs.use_image_special_tokens`] instead.
-        Whether to use special image tokens (`<|image_start|>` and `<|image_end|>`) to delimit image sequences
-        in the text. When enabled, images are wrapped with these tokens to clearly mark image boundaries.
-        When disabled, only the image token itself is used without delimiters.
-    """
-
-    use_image_special_tokens: bool | None
+from ...runtime import (
+    BatchFeature,
+    ImageInput,
+    MultiModalData,
+    PreTokenizedInput,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    auto_docstring,
+    make_flat_list_of_images,
+    make_nested_list_of_images,
+)
 
 
 class Lfm2VlProcessorKwargs(ProcessingKwargs, total=False):
@@ -48,7 +38,6 @@ class Lfm2VlProcessorKwargs(ProcessingKwargs, total=False):
         When disabled, only the image token itself is used without delimiters.
     """
 
-    text_kwargs: DeprecatedLfm2VlTextKwargs
     use_image_special_tokens: bool
 
 
@@ -97,17 +86,7 @@ class Lfm2VlProcessor(ProcessorMixin):
             **kwargs,
         )
 
-        if "use_image_special_tokens" in merged_kwargs["text_kwargs"]:
-            logger.warning_once(
-                "Passing `use_image_special_tokens` in `text_kwargs` is deprecated "
-                "and will be removed in v5.29.0. "
-                "Pass it directly to the processor instead."
-            )
-
-        # text_kwargs has priority for backwards compatibility
-        use_image_special_tokens = merged_kwargs["text_kwargs"].pop(
-            "use_image_special_tokens", merged_kwargs["use_image_special_tokens"]
-        )
+        use_image_special_tokens = merged_kwargs["use_image_special_tokens"]
 
         processed_images = {}
         images_replacements = []
@@ -119,13 +98,8 @@ class Lfm2VlProcessor(ProcessorMixin):
         text_inputs = {}
         return_tensors = merged_kwargs["text_kwargs"].get("return_tensors", None)
         if text is not None:
-            # text_kwargs has priority for backwards compatibility
-            return_mm_token_type_ids = merged_kwargs["text_kwargs"].pop(
-                "return_mm_token_type_ids", merged_kwargs["return_mm_token_type_ids"]
-            )
-            return_text_replacement_offsets = merged_kwargs["text_kwargs"].pop(
-                "return_text_replacement_offsets", merged_kwargs["return_text_replacement_offsets"]
-            )
+            return_mm_token_type_ids = merged_kwargs["return_mm_token_type_ids"]
+            return_text_replacement_offsets = merged_kwargs["return_text_replacement_offsets"]
 
             text, text_replacement_offsets = self.get_text_with_replacements(text, images_replacements)
             text_inputs = self.tokenizer(text, **merged_kwargs["text_kwargs"])
@@ -331,5 +305,4 @@ class Lfm2VlProcessor(ProcessorMixin):
         return ["image_rows", "image_cols", "image_sizes", "token_type_ids"]
 
 
-__getattr__ = deprecate_attr(__name__, remove={"Lfm2VlTextKwargs": (DeprecatedLfm2VlTextKwargs, "5.29.0")})
 __all__ = ["Lfm2VlProcessor"]

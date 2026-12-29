@@ -40,7 +40,7 @@ def test_spilled_replay_preserves_cache_ordinal_without_peer_copies(tmp_path, mo
             compute_device_filter=lambda devices: [device for device in devices if device.index == 1],
             auto_forward_data_parallel=False, calibration_data_device="cuda:0",
         )
-        model = GPTQModel.load(str(native), config, backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
         calibration = CalibrationConfig(dataset=rows, batch_size=1, min_length=1, spill_path=spill_path)
         model.quantize(calibration, backend=BACKEND.TORCH)
         assert model.quantized

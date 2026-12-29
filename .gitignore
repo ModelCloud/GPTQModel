@@ -243,6 +243,8 @@ gptqmodel_ext/exllamav2/hip/
 # EXL3 native GEMM for RDNA4 (gfx120x). Hand-written, not hipified from CUDA.
 !gptqmodel_ext/exllamav3/quant/exl3_gemm_hip.cu
 !gptqmodel_ext/exllamav3/quant/exl3_gemm_hip.cuh
+# MDBF v1 native HIP inference kernel for RDNA4 (gfx1200/gfx1201).
+!gptqmodel_ext/mdbf_native/mdbf_hip_gfx1201.hip
 # NF12 HIP port (RDNA4). torch's hipify emits `nf12_decode_hip.hip`,
 # `nf12_encode_hip.hip` and `nf12_torch_hip.cpp` from these; only the
 # hand-written originals are tracked. Nothing is shipped precompiled.

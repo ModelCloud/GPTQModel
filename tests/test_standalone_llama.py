@@ -256,12 +256,12 @@ def _run(mode, checkpoint, device, destination, state_atol=None):
             quantize_checkpoint(checkpoint, destination, group_size=32, checkpoint_format=conversions[mode], **calibration)
         return
     if mode == "reference":
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, AttnConfig, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         attention = "sdpa" if family in ("youtu", "telechat", "nanbeige", "doge", "lfm3") else "eager"
         wrapped = GPTQModel.load(
-            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
+            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=AttnConfig(attention)
         )
         model = wrapped.model.eval()
         from safetensors import safe_open
@@ -360,7 +360,7 @@ def _run(mode, checkpoint, device, destination, state_atol=None):
             result = model(input_ids=chunk, cache=cache, use_cache=True, **positions, **native_masks)
             offset += chunk.size(1)
             if mode == "standalone":
-                assert result["cache"] is result[1] is result.past_key_values
+                assert result["cache"] is result[1] is result.cache
             streamed.append(result.logits.float().cpu())
             cache = result.cache
         outputs["streamed"] = torch.cat(streamed, dim=1)

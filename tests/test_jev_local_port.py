@@ -70,7 +70,7 @@ def test_legacy_sidecars_keep_weights_and_calibration(tmp_path, primary_has_head
 
 
 def test_normal_entrypoint_selects_only_the_legacy_decision_subfolder(tmp_path):
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     # A task sidecar is meaningful only alongside its own backbone config.
     backbone = {"model_type": "qwen3_5_text", "hidden_size": 16, "num_hidden_layers": 1,
@@ -106,7 +106,7 @@ def test_public_loads_decision_head_without_checkpoint_code(tmp_path):
     from tokenizers import Tokenizer, models, pre_tokenizers, trainers
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, HubConfig, RemoteCodeConfig
 
     folder = tmp_path / "selected"
     folder.mkdir()
@@ -129,8 +129,8 @@ def test_public_loads_decision_head_without_checkpoint_code(tmp_path):
     raw["auto_map"] = {"AutoModel": "remote.Hostile"}
     (folder / "config.json").write_text(json.dumps(raw))
     (folder / "remote.py").write_text("raise RuntimeError('checkpoint code executed')")
-    loaded = GPTQModel.load(str(tmp_path), subfolder="selected", local_files_only=True, device="cpu",
-                            dtype=torch.float32, trust_remote_code=True)
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="selected", offline=True), remote=RemoteCodeConfig(model=True, tokenizer=True), device="cpu",
+                            dtype=torch.float32, )
     assert isinstance(loaded, JevQModel)
     assert isinstance(loaded.model, JevForDecision)
     torch.testing.assert_close(loaded.model.proj.weight, original.proj.weight)

@@ -49,7 +49,6 @@ from ..runtime import (
     Unpack,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     logging,
     merge_with_config_defaults,
     slice_logits_to_keep,
@@ -110,7 +109,7 @@ class DreamAttention(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         position_embeddings: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
         **kwargs,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
@@ -126,8 +125,8 @@ class DreamAttention(nn.Module):
         cos, sin = position_embeddings
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, dream_eager_attention_forward
@@ -161,7 +160,7 @@ class DreamDecoderLayer(GradientCheckpointingLayer):
         hidden_states: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         position_ids: Optional[torch.LongTensor] = None,
-        past_key_values: Optional[Cache] = None,
+        cache: Optional[Cache] = None,
         use_cache: Optional[bool] = False,
         position_embeddings: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
         **kwargs,
@@ -172,7 +171,7 @@ class DreamDecoderLayer(GradientCheckpointingLayer):
             hidden_states=hidden_states,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             position_embeddings=position_embeddings,
             **kwargs,
         )
@@ -230,7 +229,6 @@ class DreamBaseModel(DreamModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -248,7 +246,7 @@ class DreamBaseModel(DreamModelBase):
             inputs_embeds = self.token_embedding(input_ids)
 
         if cache is not None and not isinstance(cache, Cache):
-            raise TypeError("Dream past_key_values must be a Transformers Cache")
+            raise TypeError("Dream cache must be a Cache")
         # Dream attention is bidirectional, so the causal masking_utils builders do not apply.
         if isinstance(attention_mask, str):
             if attention_mask != "full":
@@ -276,7 +274,7 @@ class DreamBaseModel(DreamModelBase):
                 hidden_states,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 use_cache=use_cache,
                 position_embeddings=position_embeddings,
                 **kwargs,
@@ -284,7 +282,7 @@ class DreamBaseModel(DreamModelBase):
 
         return BaseModelOutputWithPast(
             last_hidden_state=self.norm(hidden_states),
-            past_key_values=cache if use_cache else None,
+            cache=cache if use_cache else None,
         )
 
 
@@ -319,7 +317,6 @@ class DreamModel(DreamGenerationMixin, DreamModelBase):
         return self.model
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -336,7 +333,7 @@ class DreamModel(DreamGenerationMixin, DreamModelBase):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,

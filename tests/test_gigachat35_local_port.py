@@ -8,15 +8,15 @@ import pytest
 import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions.gigachat35 import GigaChat35QModel
 from gptqmodel.models.ports.gigachat35 import (
     GigaChat35Config,
     GigaChat35ForCausalLM,
 )
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.runtime.cache import Cache
-from gptqmodel.utils.hf import build_shell_model, load_model_config
+from gptqmodel.utils.loading import build_shell_model, load_model_config
 
 
 def tiny_values(**kwargs):
@@ -77,9 +77,9 @@ def write_tokenizer(path):
             unk_token="<unk>",
         )
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<s>", eos_token="</s>", unk_token="<unk>"
-    ).save_pretrained(path)
+    ).save(dst=path)
 
 
 def expected_quantized_modules(config):
@@ -302,8 +302,7 @@ def test_offloaded_leaf_matches_resident_prefill_and_decode(tmp_path, child_path
         str(path),
         backend=BACKEND.TORCH,
         dtype=torch.float32,
-        placement=Placement({"": "cpu", leaf: "disk>cpu"}),
-        offload_dir=tmp_path / "offload",
+        placement=Placement({"": "cpu", leaf: "disk>cpu"}, offload_dir=tmp_path / "offload"),
     ).model
     ids = torch.tensor([[1, 5, 7], [11, 6, 4]])
     assert loaded.get_submodule(leaf).weight.is_meta
@@ -497,7 +496,7 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             "awq",
         ),
     ]:
-        wrapper = GPTQModel.load(str(path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+        wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
         if folds is not None:
             for layer in wrapper.model.model.layers:
                 assert wrapper.awq_fold_declarations(layer) == folds
@@ -543,7 +542,6 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             assert f"{dense_owner}.qweight" not in saved_keys
         reloaded = GPTQModel.load(
             str(target), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu",
-            offload_dir=tmp_path / f"load-{method}",
         )
         reloaded_packed = {
             name: module
@@ -609,7 +607,7 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
             offload_to_disk_path=str(tmp_path / "offload"),
         )
         packed_type = AwqTorchLinear
-    wrapper = GPTQModel.load(str(path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     if method == "awq":
         for layer in wrapper.model.model.layers:
             assert wrapper.awq_fold_declarations(layer) == []
@@ -639,7 +637,6 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
     assert "model.layers.1.self_attn.q_a_proj.weight" not in saved_keys
     reloaded = GPTQModel.load(
         str(saved), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu",
-        offload_dir=tmp_path / "load",
     )
     reloaded_packed = {
         name: module

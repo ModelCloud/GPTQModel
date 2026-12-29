@@ -62,7 +62,7 @@ def test_load_installs_runtime_cpu_workers_before_the_pool(isolated_pool, monkey
 
     auto.GPTQModel.load(
         model_dir,
-        quantize_config=_fake_quantize_config(),
+        quant=_fake_quantize_config(),
         runtime=RuntimeConfig(cpu_workers=2),
         device="cpu",
     )
@@ -80,13 +80,13 @@ def test_second_load_resizes_the_existing_singleton_pool(isolated_pool, monkeypa
 
     auto.GPTQModel.load(
         model_dir,
-        quantize_config=_fake_quantize_config(),
+        quant=_fake_quantize_config(),
         runtime=RuntimeConfig(cpu_workers=2),
         device="cpu",
     )
     auto.GPTQModel.load(
         model_dir,
-        quantize_config=_fake_quantize_config(),
+        quant=_fake_quantize_config(),
         runtime=RuntimeConfig(cpu_workers=5),
         device="cpu",
     )
@@ -103,7 +103,7 @@ def test_load_forwards_kernel_and_p2p_to_the_definition(isolated_pool, monkeypat
 
     auto.GPTQModel.load(
         model_dir,
-        quantize_config=_fake_quantize_config(),
+        quant=_fake_quantize_config(),
         kernel=policy,
         p2p=p2p,
         device="cpu",

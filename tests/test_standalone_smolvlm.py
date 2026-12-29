@@ -123,14 +123,14 @@ def _worker(mode, root, device):
         quantize_checkpoint(root / "source", root / "packed", group_size=16)
         model = load_checkpoint(root / "packed", device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
             dtype=torch.float16,
             device=device,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         ).model.eval()
     prompts = [load_file(root / f"prompt{i}.safetensors", device=device) for i in range(3)]
     results = {}

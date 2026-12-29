@@ -94,7 +94,7 @@ falling back:
 
 `gpt_oss`, `granitemoe`, `granitemoehybrid`, `ernie4_5_moe`,
 `ernie4_5_vl_moe`, `gemma4`, `nemotron_h`, `nemotron_h_puzzle`,
-`dbrx_converted`, `diffusion_gemma`, `kimi_k3`, `deepseek_v4`, `deepseek_v41`.
+`dbrx`, `diffusion_gemma`, `kimi_k3`, `deepseek_v4`, `deepseek_v41`.
 
 PhiMoE is implemented rather than rejected: its defused experts expose
 `gate_proj`/`up_proj`/`down_proj` with SiLU, so `GateUpDownMoELifecycleHooks`

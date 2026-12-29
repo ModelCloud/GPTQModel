@@ -159,12 +159,11 @@ selects the branch:
 
 ```mermaid
 flowchart TD
-    A["TorchLinear forward"] --> B{"_should_use_streaming?"}
+    A["TorchLinear._forward_dispatch"] --> E{"Fused projection eligible and within workspace limit?"}
+    E -- "Yes" --> F["Fused kernel with FP32 bias addition when wide"]
+    E -- "No" --> B{"_should_use_streaming?"}
     B -- "Yes" --> C["_forward_streaming"]
-    B -- "No" --> D["_forward_eager"]
-    D --> E{"_can_use_rocm_gemv or _can_use_rocm_gemm?"}
-    E -- "Yes" --> F["fused kernel; bias added in FP32 when wide"]
-    E -- "No" --> G["dequantize + matmul_fp32_reduce"]
+    B -- "No" --> G["_forward_dequantized + matmul_fp32_reduce"]
     G --> H{"linear_needs_wide_bias?"}
     H -- "Yes" --> I["linear_wide_bias: FP32 sum, round once"]
     H -- "No" --> J["narrow epilogue: cast bias to activation dtype"]

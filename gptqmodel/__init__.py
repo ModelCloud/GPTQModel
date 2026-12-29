@@ -115,7 +115,6 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_KERNEL_REBUILD": "KernelConfig.kernel_rebuild",
     "GPTQMODEL_LINEAR_PREWARM": "KernelConfig.linear_prewarm",
     "GPTQMODEL_MARLIN_USE_FP32": "KernelConfig.marlin_fp32",
-    "GPTQMODEL_MAX_PACKERS": "RuntimeConfig.max_packers",
     "GPTQMODEL_NF12_HIP_FORCE_DOT_FALLBACK": "KernelConfig.nf12_hip_force_dot_fallback",
     # The torch last-level-cache back-port patched torch and Inductor globally;
     # GPT-QModel never patches third-party libraries, so it has no replacement.
@@ -424,13 +423,17 @@ def exllama_set_max_input_length(model, max_input_length: int):
 import torch
 
 from . import extension
+from .adapter.remote import RemoteAdapter
 from .backend import (  # noqa: F401
+    AttnConfig,
     AwqGemmConfig,
     AwqTorchConfig,
     AwqTritonConfig,
     BackendConfig,
     BitsAndBytesConfig,
+    EagerAttn,
     EXL3CUDAConfig,
+    Flash2Attn,
     GGUFCPPConfig,
     GGUFCUDAConfig,
     GGUFTorchConfig,
@@ -438,10 +441,13 @@ from .backend import (  # noqa: F401
     ParoCUDAConfig,
     ParoTritonConfig,
     RuntimeConfig,
+    SDPAttn,
     SwordfishConfig,
     TorchConfig,
     TTBlockFloatConfig,
 )
+from .dtypes import DtypeConfig, DtypePlan  # noqa: F401
+from .load_config import HubConfig, RemoteCodeConfig  # noqa: F401
 from .looper.checkpoint import CheckpointStopped
 from .looper.checkpoint_store import CheckpointConfig
 from .models import (
@@ -454,22 +460,27 @@ from .models import (
     get_best_device,
 )
 from .models.auto import ASCII_LOGO
+from .models.composer import ModelArtifact, QuantizationRun, Quantize
 from .models.ports.native.auto import NativeConfig as ModelConfig
 from .models.ports.native.auto import NativeProcessor as Processor
 from .models.ports.native.auto import NativeTokenizer as Tokenizer
 from .models.ports.runtime import ConfigBase, ModelBase, TokenizerBase
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
+    KEEP,
     ADMMQConfig,
     AutoDtypeCast,
     AWQConfig,
     BaseQuantizeConfig,
+    BestOf,
     BitsAndBytesConfig,
     CalibrationConfig,
+    CDQuantConfig,
     CodebookConfig,
     CodeBookSearchConfig,
     CPTCConfig,
     CPTCodebookConfig,
+    DynamicModuleTargeting,
     EBSSConfig,
     EXL3Config,
     FITQConfig,
@@ -478,11 +489,18 @@ from .quantization import (
     FTQConfig,
     G2PTQConfig,
     GGUFConfig,
+    GoldenSectionScaleSolverConfig,
     GPTAQConfig,
     GPTQConfig,
+    HeldOut,
     JointQConfig,
+    KronQConfig,
+    LDLQSolverConfig,
     LLVQConfig,
+    LPCDConfig,
     MacaqConfig,
+    MagRConfig,
+    MDBFConfig,
     MoEQuantConfig,
     MSEConfig,
     NF12Config,
@@ -491,23 +509,34 @@ from .quantization import (
     NVFP4Config,
     OstQuantConfig,
     ParoConfig,
+    QEPConfig,
     QQQConfig,
+    QronosConfig,
+    QuantEaseConfig,
     QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
+    ReCastConfig,
+    RecipeMix,
+    ResCompConfig,
     RTNConfig,
+    SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
+    T,
     TelemetryConfig,
     TetraConfig,
+    TSGOConfig,
     TTBlockfloatConfig,
     TWLAConfig,
     VPTQConfig,
+    VQRoundConfig,
     WeightOnlyConfig,
 )
 from .reshard import ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig
+from .utils.kernel import KernelConfig  # noqa: F401
 from .utils.leapquant import LeapQuantConfig
 from .utils.p2p import P2PConfig
 from .utils.sealkv import KVBitsConfig, SealKVConfig

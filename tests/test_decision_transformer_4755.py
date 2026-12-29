@@ -144,7 +144,7 @@ def test_tiny_decision_transformer_quantizes_with_tensor_calibration(tmp_path):
 
     model = GPTQModel.load(
         str(checkpoint),
-        quantize_config=QuantizeConfig(bits=4, group_size=32, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, device="cpu"),
         backend=BACKEND.TORCH,
         dtype=torch.float32,
     )

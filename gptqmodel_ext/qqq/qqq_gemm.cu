@@ -21,6 +21,7 @@
  */
 
 #include <optional>
+#include <algorithm>
 
 #include <torch/extension.h>
 #include <ATen/cuda/CUDAContext.h>
@@ -281,7 +282,7 @@ template <
   const int stages, // number of stages for the async global->shared fetch pipeline
   const int group_blocks = -1 // number of consecutive 16x16 blocks with a separate quantization scale
 >
-__global__ void Marlin(
+__global__ void cutlass_Marlin(
   const int4* __restrict__ A, // int8 input matrix of shape mxk 
   const int4* __restrict__ B, // 4bit quantized weight matrix of shape kxn 
         int4* __restrict__ C, // int32 global_reduce buffer of shape (max_par*16*4)xn , as int8 tensor core's output is int32 dtype
@@ -1045,11 +1046,11 @@ thread_config_t determine_thread_config(int prob_m, int prob_n, int prob_k) {
            thread_n_blocks == THREAD_N_BLOCKS &&                                   \
            thread_k_blocks == THREAD_K_BLOCKS &&                                   \
            group_blocks == GROUP_BLOCKS && num_threads == NUM_THREADS) {           \
-    cudaFuncSetAttribute(Marlin<NUM_THREADS, THREAD_M_BLOCKS, THREAD_N_BLOCKS,     \
+    cudaFuncSetAttribute(cutlass_Marlin<NUM_THREADS, THREAD_M_BLOCKS, THREAD_N_BLOCKS,     \
                                 THREAD_K_BLOCKS, STAGES, GROUP_BLOCKS>,            \
                          cudaFuncAttributeMaxDynamicSharedMemorySize,              \
                          max_shared_mem);                                          \
-    Marlin<NUM_THREADS, THREAD_M_BLOCKS, THREAD_N_BLOCKS, THREAD_K_BLOCKS,         \
+    cutlass_Marlin<NUM_THREADS, THREAD_M_BLOCKS, THREAD_N_BLOCKS, THREAD_K_BLOCKS,         \
            STAGES, GROUP_BLOCKS>                                                   \
         <<<blocks, NUM_THREADS, max_shared_mem, stream>>>(                         \
             A_ptr, B_ptr, C_ptr, D_ptr, s1_ptr, s2_ptr, s3_ptr,                    \
@@ -1226,7 +1227,13 @@ void qqq_gemm(
     AT_ERROR("C must be contiguous.");
   if (C.device() != device)
     AT_ERROR("C must be on the same device as A.");
-  const int64_t min_c_rows = static_cast<int64_t>(max_par) * 64;
+  // The kernel indexes at most 16 rows per 16-row batch block, and a batch
+  // above 64 rows launches at most min(max_par, m / 64) parallel 64-row
+  // problems.  Allocating the full max_par * 64 rows for a small decode batch
+  // would waste most of the per-call reduce buffer.
+  const int64_t min_c_rows = prob_m <= 64
+      ? static_cast<int64_t>(ceildiv(prob_m, 16)) * 16
+      : static_cast<int64_t>(std::min(max_par, prob_m / 64)) * 64;
   if (C.size(0) < min_c_rows || C.size(1) != prob_n)
     AT_ERROR(
       "C must have shape (>= ", min_c_rows, ", ", prob_n, "), but got (",

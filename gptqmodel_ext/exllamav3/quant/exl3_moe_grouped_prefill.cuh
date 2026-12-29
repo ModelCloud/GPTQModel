@@ -19,7 +19,7 @@
 //   down       per CTA one group (two when the next group has the same expert, so the decoded tile
 //              serves up to 128 rows) x 256 output columns; trellis tiles decode into B fragments,
 //              the rotated activation is the A operand. Epilogue: fp32 Hadamard, * svh / ps2, BF16
-//              round (the reference down projection returns BF16), fp32 rows in slot order.
+//              round (the reference down projection returns BF16), BF16 rows in slot order.
 //   combine    y[t] = sum_{j < topk} yslot[inv[t * topk + j]] in j order (fp32).
 //
 // Weights decode to the exact fp16 codebook values (bit-identical to quant/codebook.cuh).
@@ -51,7 +51,8 @@ struct PrefillArgs
     half* xg;                   // [slots, H] rotated gate input
     half* xu;                   // [slots, H] rotated up input
     half* xr;                   // [slots, I] rotated down input
-    float* yslot;               // [slots, H] down output rows (BF16-rounded values)
+    float* yslot;               // [slots, H] probe rows only (unrounded fp32)
+    __nv_bfloat16* yslot16;     // [slots, H] down output rows (BF16-rounded, half VRAM)
     // operator probe (null in normal runs): gate/up write unrounded fp32 [pairs, 2I] rows in pair
     // order instead of the SwiGLU, rotate also builds xr from h_probe (bf16 [pairs, I]), and the down
     // projection stores unrounded rows
@@ -62,7 +63,7 @@ struct PrefillArgs
 
 // ---------------------------------------------------------------------------------------------
 // rotate: grid (group capacity, ceil(H / 1024)), block 256; warp w owns 128-chunk blockIdx.y * 8 + w
-static __global__ void __launch_bounds__(256) rotate_kernel(const PrefillArgs a)
+static __global__ void __launch_bounds__(256) cutlass_rotate_kernel(const PrefillArgs a)
 {
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int chunk = blockIdx.y * 8 + warp;
@@ -260,7 +261,7 @@ __device__ __forceinline__ void w13_group_mma(uint8_t* smem, const PrefillArgs& 
 
 // grid (I / 128, group capacity), block 256, dynamic smem w13_smem_bytes<K>()
 template <int K, int CB>
-__global__ void __launch_bounds__(NTHR, 2) w13_kernel(const PrefillArgs a)
+__global__ void __launch_bounds__(NTHR, 2) cutlass_w13_kernel(const PrefillArgs a)
 {
     extern __shared__ __align__(128) uint8_t smem[];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -483,10 +484,12 @@ __device__ __forceinline__ void w2_pass(uint8_t* smem, const PrefillArgs& a, con
             for (int j = 0; j < 4; ++j) v[j] = v[j] * ors * sv[j];
             if (a.probe_gu == nullptr)
             {
-                #pragma unroll
-                for (int j = 0; j < 4; ++j) v[j] = round_bf16(v[j]);
+                store4_bf16(a.yslot16 + (long long)(p0 + r) * a.H + n0, v);
             }
-            store4(a.yslot + (long long)(p0 + r) * a.H + n0, v);
+            else
+            {
+                store4(a.yslot + (long long)(p0 + r) * a.H + n0, v);
+            }
         }
         __syncthreads();
     }
@@ -494,7 +497,7 @@ __device__ __forceinline__ void w2_pass(uint8_t* smem, const PrefillArgs& a, con
 
 // grid (H / 256, group capacity), block 256, dynamic smem w2_smem(KB)
 template <int KB, int CB>
-__global__ void __launch_bounds__(EXL3P_W2_NTHR, 2) w2_kernel(const PrefillArgs a)
+__global__ void __launch_bounds__(EXL3P_W2_NTHR, 2) cutlass_w2_kernel(const PrefillArgs a)
 {
     extern __shared__ __align__(128) uint8_t smem[];
     const int n_blk = blockIdx.x * EXL3P_W2_BN;
@@ -523,8 +526,8 @@ __global__ void __launch_bounds__(EXL3P_W2_NTHR, 2) w2_kernel(const PrefillArgs 
     }
 }
 
-// y[t] = sum_j yslot[inv[t * topk + j]], j ascending. grid (tokens), block 128, float4 per thread
-static __global__ void __launch_bounds__(128) combine_kernel(const float* __restrict__ yslot, const int* __restrict__ inv,
+// y[t] = sum_j yslot[inv[t * topk + j]], j ascending. grid (tokens), block 128, 4-wide per thread
+static __global__ void __launch_bounds__(128) cutlass_combine_kernel(const __nv_bfloat16* __restrict__ yslot, const int* __restrict__ inv,
                                                       float* __restrict__ y, int H, int topk)
 {
     const int t = blockIdx.x;
@@ -533,8 +536,9 @@ static __global__ void __launch_bounds__(128) combine_kernel(const float* __rest
         float4 s = make_float4(0.f, 0.f, 0.f, 0.f);
         for (int j = 0; j < topk; ++j)
         {
-            const float4 v = *reinterpret_cast<const float4*>(yslot + (long long)inv[t * topk + j] * H + c);
-            s.x += v.x; s.y += v.y; s.z += v.z; s.w += v.w;
+            float v[4];
+            load4_bf16(yslot + (long long)inv[t * topk + j] * H + c, v);
+            s.x += v[0]; s.y += v[1]; s.z += v[2]; s.w += v[3];
         }
         *reinterpret_cast<float4*>(y + (long long)t * H + c) = s;
     }

@@ -29,6 +29,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields, is_dataclass
 from typing import TYPE_CHECKING, Any, Optional, Union
 
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
+
 from ....utils.hub import cached_file, resolve_revision
 from .generation_primitives import (
     ALL_CACHE_IMPLEMENTATIONS,
@@ -948,7 +950,7 @@ class GenerationConfig(PushToHubMixin):
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
-        token: str | bool | None = None,
+        auth: str | None = None,
         revision: str = "main",
         **kwargs,
     ) -> "GenerationConfig":
@@ -974,9 +976,8 @@ class GenerationConfig(PushToHubMixin):
             proxies (`dict[str, str]`, *optional*):
                 A dictionary of proxy servers to use by protocol or endpoint, e.g., `{'http': 'foo.bar:3128',
                 'http://hostname': 'foo.bar:4012'}.` The proxies are used on each request.
-            token (`str` or `bool`, *optional*):
-                The token to use as HTTP bearer authorization for remote files. If `True`, or not specified, will use
-                the token generated when running `hf auth login` (stored in `~/.huggingface`).
+            auth (`str`, *optional*):
+                Non-empty Hub credential for fetching generation settings.
             revision (`str`, *optional*, defaults to `"main"`):
                 The specific model version to use. It can be a branch name, a tag name, or a commit id, since we use a
                 git-based system for storing models and other artifacts on huggingface.co, so `revision` can be any
@@ -1032,6 +1033,10 @@ class GenerationConfig(PushToHubMixin):
         >>> unused_kwargs
         {'foo': False}
         ```"""
+        validate_checkpoint_auth(auth)
+        for key in ("token", "use_auth_token"):
+            if key in kwargs:
+                raise TypeError(f"Unexpected load option `{key}`")
         config_file_name = config_file_name if config_file_name is not None else GENERATION_CONFIG_NAME
 
         proxies = kwargs.pop("proxies", None)
@@ -1041,7 +1046,7 @@ class GenerationConfig(PushToHubMixin):
         revision = resolve_revision(
             src,
             revision,
-            token=token,
+            token=auth,
             local_files_only=local_files_only,
             cache_dir=cache_dir,
         )
@@ -1067,7 +1072,7 @@ class GenerationConfig(PushToHubMixin):
                     force_download=force_download,
                     proxies=proxies,
                     local_files_only=local_files_only,
-                    token=token,
+                    token=auth,
                     user_agent=user_agent,
                     revision=revision,
                     subfolder=subfolder,

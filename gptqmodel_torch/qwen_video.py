@@ -55,17 +55,17 @@ class QwenVLVideoProcessor:
     """Prepare uint8 RGB frame tensors and replace video markers in one rendered prompt."""
 
     @classmethod
-    def from_checkpoint(cls, directory):
-        model = checkpoint_config(directory)
+    def load(cls, src):
+        model = checkpoint_config(src)
         if model.get("model_type") not in _MODELS or not isinstance(model.get("vision_config"), dict):
             raise ValueError("Expected a supported Qwen-VL or SenseNova Loop vision-language checkpoint")
-        config = checkpoint_config(directory, "processor_config.json", optional=True) or {}
+        config = checkpoint_config(src, "processor_config.json", optional=True) or {}
         video = config.get("video_processor")
         if video is None:
-            video = checkpoint_config(directory, "video_preprocessor_config.json", optional=True)
+            video = checkpoint_config(src, "video_preprocessor_config.json", optional=True)
         if video is None:
-            video = checkpoint_config(directory, "preprocessor_config.json")
-        tokenizer = _load_qwen_marker_tokenizer(directory, _VIDEO_MARKER, model["video_token_id"])
+            video = checkpoint_config(src, "preprocessor_config.json")
+        tokenizer = _load_qwen_marker_tokenizer(src, _VIDEO_MARKER, model["video_token_id"])
         return cls(tokenizer, model, video)
 
     def __init__(self, tokenizer, model, video):

@@ -21,9 +21,12 @@ unquantized modules add storage beyond the nominal weight bit width.
 | --- | --- | --- | --- |
 | GPTQ | Integer 2, 3, 4, 5, 6, 7, or 8 bits | Normally FP16/BF16; kernel support varies by bit width | Required |
 | [OSTQuant](ostquant.md) | Integer weights in the GPTQ layout; start with 4 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes transform optimization |
+| [VQRound](vqround.md) | Integer weights in the GPTQ layout; 2–8 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes Hessian-aware residual initialization and vector-quantized rounding |
+| [TSGO](tsgo.md) | Integer weights in the GPTQ layout; 2–8 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes grid optimization and optional drift refinement |
 | AWQ | Integer weights; start with 4 bits | Normally FP16/BF16; optimized kernels commonly require 4-bit weights | Required |
 | RTN | Rounded integer weights exported in GPTQ or AWQ layout | Normally FP16/BF16, according to the destination kernel | Not required |
 | SINQ | Sinkhorn-normalized uniform affine or NF4/NF3 codebook weights | FP16/BF16 with column scaling in the FP32 reconstruction | Not required |
+| [KronQ](kronq.md) | 2- or 4-bit asymmetric affine codes with folded bidirectional multipliers | FP16/BF16; portable Torch decode with online Hadamard and FP32 accumulation | Required; includes an output-gradient pass |
 | Paro | INT4 with learned rotations | FP16/BF16 | Required; includes optimization |
 | QQQ | Symmetric INT4, group size 128 or -1 | Dynamic INT8 activation quantization inside the linear operation; FP16/BF16 inputs and outputs | Required |
 | GGUF | Format-specific blocks, e.g. Q4_0 or Q4_K_M | Native kernels consume floating-point activations | Not required |
@@ -78,8 +81,7 @@ import gc
 
 import torch
 from datashoal.hf_compat import load_dataset
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-from gptqmodel.quantization import GPTQConfig
+from gptqmodel import BACKEND, DtypeConfig, GPTQConfig, Quantize
 
 model_id = "Qwen/Qwen3-0.6B"
 quant_path = "Qwen3-0.6B-GPTQ-W4A16"
@@ -89,7 +91,7 @@ backend = BACKEND.TORCH
 
 # Calibration-based recipes need representative text. Streaming avoids
 # downloading the entire C4 shard. Weight-only recipes skip this step.
-calibration = None  # weight-only recipes call `model.quantize()` without one
+texts = None
 if qcfg.requires_calibration_dataset():
     dataset = load_dataset(
         "allenai/c4",
@@ -98,23 +100,17 @@ if qcfg.requires_calibration_dataset():
         split="train",
         streaming=True,
     )
-    calibration = CalibrationConfig(
-        dataset=[row["text"] for row in dataset.take(256)],
-        batch_size=1,
-    )
+    texts = [row["text"] for row in dataset.take(256)]
 
-model = GPTQModel.load(model_id, qcfg, device="cuda:0", dtype=torch.float16)
-model.quantize(calibration, backend=backend)
-model.save(quant_path)
+job = Quantize(qcfg, model=model_id, data=texts, device="cuda:0",
+               dtypes=DtypeConfig(compute=torch.float16))
+artifact = job.Run(backend=backend).save(quant_path)
 
 # Release the first model before loading the saved checkpoint.
-del model
 gc.collect()
 torch.cuda.empty_cache()
 
-loaded = GPTQModel.load(
-    quant_path, device="cuda:0", dtype=load_dtype, backend=backend,
-)
+loaded = artifact.load(device="cuda:0", dtypes=DtypeConfig(compute=load_dtype), backend=backend)
 tokens = loaded.generate(
     "The capital of France is", max_new_tokens=16, do_sample=False,
 )[0]
@@ -124,24 +120,25 @@ print(loaded.tokenizer.decode(tokens, skip_special_tokens=True))
 Give each recipe a different `quant_path`. After validating the saved model,
 try `backend=BACKEND.AUTO` when reloading to select a faster installed kernel.
 
-`model.save(..., split_by="layer")` writes one sub-directory per decoder layer
+`model.save(..., shard=ShardConfig(layout="per_layer"))` writes one sub-directory per decoder layer
 (`model.layers.0/layer.safetensors`, ...) plus `model.safetensors.index.json`
 and root files for non-layer leaf modules such as the embedding, final norm
 and `lm_head`, with `max_shard_size` applied inside each layer directory.
 GPT-QModel loads this layout. SGLang currently has a loading bug with it, so
-load such a checkpoint with GPT-QModel or re-save it with `split_by=None` for
+load such a checkpoint with GPT-QModel or re-save it with `shard=None` for
 SGLang deployments. The same directory layout is produced by `reshard()` with
 a per-layer `ShardLayout`.
 
 ```mermaid
 flowchart TD
-    A["model.save(split_by=...)"] --> B["_parse_split_by"]
-    B -- "None" --> C["streaming_state_dict_to_shards"]
-    B -- "layer" --> W["log.warning: SGLang cannot load this layout"]
-    B -- "other" --> X["ValueError: unsupported split_by"]
+    A["model.save(shard=...)"] --> B["ShardConfig.layout"]
+    B -- "flat or single" --> C["streaming_state_dict_to_shards"]
+    B -- "per-layer layouts" --> W["log.warning: SGLang cannot load this layout"]
+    B -- "other" --> X["ValueError: unsupported layout"]
     W --> D["_stream_state_dict_to_layer_dirs"]
-    D --> E["model.layers.N/layer.safetensors"]
-    D --> F["model.safetensors.index.json"]
+    D --> E["Stage layer files and root tensors using ShardConfig"]
+    E --> F["Publish shards and model.safetensors.index.json"]
+    F --> J["Retire superseded shards"]
     C --> G["model.safetensors"]
     F --> H["GPTQModel.load: nested shard index"]
     H --> I["log.info: per-layer layout, SGLang bypass"]
@@ -174,9 +171,9 @@ non-layer modules such as `mlp1.0` stay in the global shard.
 from gptqmodel import ShardConfig, ShardLayout, reshard
 
 reshard(
-    "Qwen3-0.6B-GPTQ-W4A16",
-    "Qwen3-0.6B-GPTQ-W4A16-per-layer",
-    ShardConfig(layout=ShardLayout.PER_LAYER_WITH_SINGLE_GLOBAL),
+    src="Qwen3-0.6B-GPTQ-W4A16",
+    dst="Qwen3-0.6B-GPTQ-W4A16-per-layer",
+    shard=ShardConfig(layout=ShardLayout.PER_LAYER_WITH_SINGLE_GLOBAL),
 )
 ```
 
@@ -260,9 +257,8 @@ leading one and each document-boundary BOS of concatenated calibration) from
 every calibration method's statistics (GPTQ, GPTAQ, FOEM, QQQ, MACaQ, EXL3, AWQ) while still running it through the forward:
 
 ```python
-model.quantize(
-    CalibrationConfig(dataset=texts, attention_sink=[SinkTokenPolicy(exclude=True)])
-)
+data = CalibrationConfig(dataset=texts, attention_sink=[SinkTokenPolicy(exclude=True)])
+run = Quantize("gptq:int4", model="Qwen/Qwen3-0.6B", data=data).Run()
 ```
 
 The default policy (`SinkTokenPolicy()`) is per model: Llama 3 checkpoints quantized with GPTQ
@@ -484,6 +480,9 @@ backend = BACKEND.EXL3_EXLLAMA_V3
 Set `codebook="q4nx"` with `bits=2.5`, `3.0`, or `3.5` to use EXL3's Q4NX
 codebook on NVIDIA CUDA. [Q4NX checkpoint layout and per-projection recipe](exl3-native-decode.md#q4nx)
 
+Damping, seed and the scale-search range can be set for the model or for matching
+modules, or chosen per module: see [EXL3 solver settings](exl3-solver-settings.md).
+
 `bits` is a target average bitrate, not a uniform integer field width.
 Quantization requires CUDA/HIP and the ExLlama V3 integration and its build
 dependencies, including the Python package `pydantic`. After saving,
@@ -564,10 +563,10 @@ and keep an engine's pinned dependencies in a separate environment.
 | --- | --- |
 | Use several GPUs or control calibration memory | [Multi-GPU quantization](multi_gpu_quantization.md) |
 | Resume an interrupted job | [Quantization checkpoints](../checkpoint.md) |
-| Mix weight precisions or exclude modules | [`dynamic` rules and fused-module constraints](support-matrix.md#mixed-precision-and-fused-modules) |
+| Mix weight precisions or exclude modules | [Recipe mixes](quantize-api.md#different-settings-for-different-parts) and [fused-module constraints](support-matrix.md#mixed-precision-and-fused-modules) |
 | Describe quantization as staged rules | [Quantization protocol](quantization_protocol.md) |
 | Requantize FP8/FP4 source modules or smooth weights | [Preprocessors](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#preprocessor-pipeline) |
-| Improve GPTQ error compensation | [GPTAQ](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction), [FOEM](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction) and [JointQ](jointq.md); these modify the solve, not activation precision |
+| Improve GPTQ error compensation | [GPTAQ](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction), [FOEM](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#foem-and-gptaq-correction), [ResComp](rescomp.md), [JointQ](jointq.md), [Qronos](qronos.md) and [MagR](magr.md) for changes to the solve or its input weights |
 | Recover quality with adapters or train LoRA | [EoRA](eora/README.md) and [PEFT](peft.md) |
 | Handle sparse MoE calibration coverage | [MoE routing and fallback controls](https://github.com/ModelCloud/GPTQModel/wiki/Multimodal-and-MoE-Models#moe-configuration-and-examples) |
 | Tune normalization after quantization | [Norm tuning](https://github.com/ModelCloud/GPTQModel/wiki/Rotation-Smoothing-and-Norm-Tuning#post-quantization-norm-tuning) |

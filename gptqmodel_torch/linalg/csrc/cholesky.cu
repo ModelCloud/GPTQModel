@@ -138,7 +138,7 @@ __device__ void factor_tile(const scalar_t* input, scalar_t* factor, int32_t* in
 }
 
 template <typename scalar_t, int Tile>
-__global__ void factor_diagonal(
+__global__ void cutlass_factor_diagonal(
     const scalar_t* input, scalar_t* factor, int32_t* info, int n, int row_stride, int col_stride) {
     if constexpr (std::is_same_v<scalar_t, float>) {
         if (n >= 12) {
@@ -208,7 +208,7 @@ __device__ void factor_register_tile(
 }
 
 template <typename T, int Width>
-__global__ void factor_subgroup(
+__global__ void cutlass_factor_subgroup(
     const T* input, T* factor, int32_t* info, int n, int batch, int row_stride, int col_stride) {
     const int system = (blockIdx.x * blockDim.x + threadIdx.x) / Width;
     if (system >= batch) return;
@@ -219,7 +219,7 @@ __global__ void factor_subgroup(
 // Each block owns a copy tile. The leading block reads its input directly
 // and writes the finished factor, with no overlap with the other copy blocks.
 template <typename T, bool Register>
-__global__ void copy_and_factor(const T* input, T* output, int32_t* status, int n,
+__global__ void cutlass_copy_and_factor(const T* input, T* output, int32_t* status, int n,
                                 int row_stride, int col_stride) {
     if (blockIdx.x == 0 && blockIdx.y == 0) {
         if constexpr (Register) {
@@ -244,7 +244,7 @@ __global__ void copy_and_factor(const T* input, T* output, int32_t* status, int 
 // Shared memory stores the solved panel transposed for coalesced access
 // across rows in the next substitution step.
 template <typename scalar_t>
-__global__ void solve_panel(scalar_t* matrix, const int32_t* info, int n, int offset) {
+__global__ void cutlass_solve_panel(scalar_t* matrix, const int32_t* info, int n, int offset) {
     if (*info != 0) {
         return;
     }
@@ -292,7 +292,7 @@ __global__ void solve_panel(scalar_t* matrix, const int32_t* info, int n, int of
 // Each block updates one tile of the lower trailing triangle. Each thread
 // accumulates a 4x4 output patch in FP32 or FP64, matching the input dtype.
 template <typename scalar_t, bool Register>
-__global__ void update_trailing(
+__global__ void cutlass_update_trailing(
     scalar_t* matrix, const int32_t* info, int32_t* next_info, int n, int offset) {
     const int tile = blockIdx.x;
     if (*info != 0) {
@@ -459,41 +459,41 @@ std::tuple<at::Tensor, at::Tensor> factor_impl(
         if (n <= 8 || (blackwell && std::is_same_v<scalar_t, float> && n <= 32)) {
             const int width = n <= 8 ? 8 : n <= 16 ? 16 : 32;
             const int systems = subgroup_threads / width;
-            const auto kernel = width == 8 ? factor_subgroup<scalar_t, 8> : width == 16
-                ? factor_subgroup<scalar_t, 16> : factor_subgroup<scalar_t, 32>;
+            const auto kernel = width == 8 ? cutlass_factor_subgroup<scalar_t, 8> : width == 16
+                ? cutlass_factor_subgroup<scalar_t, 16> : cutlass_factor_subgroup<scalar_t, 32>;
             kernel<<<(batch + systems - 1) / systems, subgroup_threads, 0, stream>>>(
                 source, destination, status, n, batch, row_stride, col_stride);
         } else if (n <= 16) {
-            factor_diagonal<scalar_t, 16><<<batch, 128, 0, stream>>>(
+            cutlass_factor_diagonal<scalar_t, 16><<<batch, 128, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
         } else if (n <= 24) {
-            factor_diagonal<scalar_t, 24><<<batch, kThreads, 0, stream>>>(
+            cutlass_factor_diagonal<scalar_t, 24><<<batch, kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
         } else if (n <= kTile) {
-            factor_diagonal<scalar_t, kTile><<<batch, kThreads, 0, stream>>>(
+            cutlass_factor_diagonal<scalar_t, kTile><<<batch, kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
         } else if (n <= 40) {
-            factor_diagonal<scalar_t, 40><<<batch, kThreads, 0, stream>>>(
+            cutlass_factor_diagonal<scalar_t, 40><<<batch, kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
         } else if (n <= 48) {
-            factor_diagonal<scalar_t, 48><<<batch, kThreads, 0, stream>>>(
+            cutlass_factor_diagonal<scalar_t, 48><<<batch, kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
         } else if (n <= 56) {
-            factor_diagonal<scalar_t, 56><<<batch, kThreads, 0, stream>>>(
+            cutlass_factor_diagonal<scalar_t, 56><<<batch, kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
         } else if (n <= 64) {
-            factor_diagonal<scalar_t, 64><<<batch, kThreads, 0, stream>>>(
+            cutlass_factor_diagonal<scalar_t, 64><<<batch, kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
         } else {
-            copy_and_factor<scalar_t, register_diagonal><<<dim3(levels, levels), kThreads, 0, stream>>>(
+            cutlass_copy_and_factor<scalar_t, register_diagonal><<<dim3(levels, levels), kThreads, 0, stream>>>(
                 source, destination, status, n, row_stride, col_stride);
             for (int level = 0; level + 1 < levels; ++level) {
                 const int start = level * kTile;
                 const int tiles = levels - level - 1;
                 auto* level_status = status + level;
-                solve_panel<<<tiles, kTile, 0, stream>>>(destination, level_status, n, start);
+                cutlass_solve_panel<<<tiles, kTile, 0, stream>>>(destination, level_status, n, start);
                 const int blocks = tiles * (tiles + 1) / 2;
-                update_trailing<scalar_t, register_diagonal><<<blocks, 64, 0, stream>>>(
+                cutlass_update_trailing<scalar_t, register_diagonal><<<blocks, 64, 0, stream>>>(
                     destination, level_status, level_status + 1, n, start);
             }
         }

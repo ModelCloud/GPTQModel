@@ -39,10 +39,11 @@ def test_cache_exports_are_package_owned_with_distinct_framework_identity(name):
     value = getattr(cache, name)
     assert value is not None
     if isinstance(value, type):
-        assert value is not getattr(CACHE_SOURCE, name)
-        # Foreign classes must not pass native cache checks.
-        if hasattr(getattr(CACHE_SOURCE, name), "__mro__"):
-            assert not issubclass(getattr(CACHE_SOURCE, name), value)
+        assert value.__module__ == cache.__name__
+        # Only shared names have a foreign class to check against.
+        foreign = getattr(CACHE_SOURCE, name, None)
+        if isinstance(foreign, type):
+            assert not issubclass(foreign, value)
 
 
 _PACKAGE_GENERATION_CONFIG_NAMES = frozenset({

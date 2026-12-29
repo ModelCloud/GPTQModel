@@ -546,7 +546,7 @@ def _load_first_layer_io(args: argparse.Namespace, device: torch.device, dtype: 
     kwargs = {
         key: (value.detach().cpu() if isinstance(value, torch.Tensor) else value)
         for key, value in kwargs.items()
-        if key not in ("past_key_value", "past_key_values")
+        if key not in ("past_key_value", "cache")
     }
     kwargs["use_cache"] = False
 

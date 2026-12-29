@@ -5,36 +5,12 @@
 
 import torch
 from sympy import nextprime
+from tokenicer.compat.models.deepseek_v41_tokenizer import compressed_vocabulary
 from torch import nn
 
 from ..ple_mmap import MappedPLETable
 from .engram_rng import hash_multipliers
 from .layers import V41PackedLinear
-
-
-def _compressed_vocabulary(tokenizer):
-    from tokenizers import Regex, normalizers
-
-    # Keep a single space distinct from whitespace removed by Strip.
-    sentinel = "\ue000"
-    normalize = normalizers.Sequence([
-        normalizers.NFKC(),
-        normalizers.NFD(),
-        normalizers.StripAccents(),
-        normalizers.Lowercase(),
-        normalizers.Replace(Regex(r"[ \t\r\n]+"), " "),
-        normalizers.Replace(Regex("^ $"), sentinel),
-        normalizers.Strip(),
-        normalizers.Replace(sentinel, " "),
-    ])
-    backend = tokenizer.backend_tokenizer
-    groups = {}
-    token_map = []
-    for token in range(len(tokenizer)):
-        text = backend.decode([token], skip_special_tokens=False)
-        key = backend.id_to_token(token) if "\ufffd" in text else normalize.normalize_str(text) or text
-        token_map.append(groups.setdefault(key, len(groups)))
-    return token_map, len(groups)
 
 
 def engram_layers(config):
@@ -61,7 +37,7 @@ class V41EngramHash(nn.Module):
         super().__init__()
         engram = config.engram
         ids, rows = tuple(engram.layer_ids), tuple(engram.table_rows)
-        token_map, count = _compressed_vocabulary(tokenizer)
+        token_map, count = compressed_vocabulary(tokenizer)
         if count != engram.compressed_vocab:
             raise ValueError(f"DeepSeek V4.1 Engram expected {engram.compressed_vocab} compressed tokens, got {count}")
         if not 0 <= engram.pad_token_id < len(token_map):

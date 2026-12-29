@@ -8,11 +8,11 @@ import json
 import pytest
 import torch
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache, StaticCache
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.mobilellm import MobileLLMQModel
 from gptqmodel.models.local import LocalModelLoader
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from gptqmodel.weight_loader import UnsafeCheckpointError
 
 
@@ -174,8 +174,8 @@ def test_cache_generation_causality_roundtrip(tiny_config, tmp_path, sharing, sh
     chunks = []
     offset = 0
     for count in [1, 4, 1]:
-        out = model(ids[:, offset:offset + count], past_key_values=cache, use_cache=True)
-        cache = out.past_key_values
+        out = model(ids[:, offset:offset + count], cache=cache, use_cache=True)
+        cache = out.cache
         chunks.append(out.logits)
         offset += count
         assert all(layer.get_seq_length() == offset for layer in cache.layers)
@@ -206,21 +206,23 @@ def test_cache_generation_causality_roundtrip(tiny_config, tmp_path, sharing, sh
 def _tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     tokenizer = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                     **{f"t{i}": i for i in range(4, 48)}}, unk_token="[UNK]"))
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]",
-                           eos_token="[EOS]", unk_token="[UNK]").save_pretrained(path)
+    TokenizersBackend(
+        tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
+    ).save(dst=path)
 
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 @pytest.mark.parametrize("sharing", [False, True])
 def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path, monkeypatch, trust, bypass, sharing):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.models.ports.mobilellm import MobileLLMConfig, MobileLLMForCausalLM
     from gptqmodel.quantization.config import AWQConfig
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     model = _model(tiny_config, layer_sharing=sharing)
     model.save(tmp_path)
@@ -237,8 +239,8 @@ def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path,
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is MobileLLMConfig
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
-                            dtype=torch.float32, trust_remote_code=trust)
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
+                            dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper.model) is MobileLLMForCausalLM
     ids = torch.tensor([[1, 4, 5]])
     with torch.inference_mode():
@@ -253,7 +255,7 @@ def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path,
 def test_failure_after_cache_write_restores_state_and_retry(tiny_config, failure, sharing, warm):
     model = _model(tiny_config, layer_sharing=sharing, share_embedding=False)
     ids = torch.tensor([[1, 3, 4, 6]])
-    cache = model(ids[:, :2]).past_key_values if warm else DynamicCache()
+    cache = model(ids[:, :2]).cache if warm else DynamicCache()
     prefix_length = 2 if warm else 0
     layer_list = cache.layers
     original_layers = list(cache.layers)
@@ -273,7 +275,7 @@ def test_failure_after_cache_write_restores_state_and_retry(tiny_config, failure
     try:
         with pytest.raises(IndexError if failure == "loss" else RuntimeError,
                            match="out of bounds" if failure == "loss" else "injected after cache write"):
-            target(ids[:, 2:], past_key_values=cache,
+            target(ids[:, 2:], cache=cache,
                    **({"labels": torch.tensor([[4, 99]])} if failure == "loss" else {}))
     finally:
         handle.remove()
@@ -290,11 +292,11 @@ def test_failure_after_cache_write_restores_state_and_retry(tiny_config, failure
         assert all(vars(layer)[name] is value for name, value in state.items())
         torch.testing.assert_close(layer.keys, keys, atol=0, rtol=0)
         torch.testing.assert_close(layer.values, values, atol=0, rtol=0)
-    retry = model(ids[:, 2:], past_key_values=cache)
+    retry = model(ids[:, 2:], cache=cache)
     expected_ids = ids if warm else ids[:, 2:]
     expected, _ = _reference(model, expected_ids)
     torch.testing.assert_close(retry.logits, expected[:, -2:], atol=2e-6, rtol=1e-5)
-    assert retry.past_key_values is cache
+    assert retry.cache is cache
     assert [layer.get_seq_length() for layer in cache.layers] == [prefix_length + 2] * uses
 
 
@@ -310,7 +312,7 @@ def test_failed_cache_extension_restores_dynamic_ntk_before_short_retry(tiny_con
                 layer_sharing=sharing)
     model = _model(MobileLLMConfig(**data))
     ids = torch.tensor([[1, 3, 4, 6, 7, 8]])
-    cache = model(ids[:, :2]).past_key_values
+    cache = model(ids[:, :2]).cache
     rotary_state = [(layer.self_attn.rotary_emb._base, layer.self_attn.rotary_emb.inv_freq.clone())
                     for layer in model.model.layers]
     observed_bases = []
@@ -325,7 +327,7 @@ def test_failed_cache_extension_restores_dynamic_ntk_before_short_retry(tiny_con
     try:
         with pytest.raises(IndexError if failure == "loss" else RuntimeError,
                            match="out of bounds" if failure == "loss" else "injected after NTK cache write"):
-            model(ids[:, 2:], past_key_values=cache,
+            model(ids[:, 2:], cache=cache,
                   **({"labels": torch.tensor([[4, 99, 7, 8]])} if failure == "loss" else {}))
     finally:
         handle.remove()
@@ -335,7 +337,7 @@ def test_failed_cache_extension_restores_dynamic_ntk_before_short_retry(tiny_con
         torch.testing.assert_close(layer.self_attn.rotary_emb.inv_freq, frequencies, atol=0, rtol=0)
     assert [layer.get_seq_length() for layer in cache.layers] == [2] * len(cache.layers)
     expected, _ = _reference(model, ids[:, :3])
-    actual = model(ids[:, 2:3], past_key_values=cache)
+    actual = model(ids[:, 2:3], cache=cache)
     torch.testing.assert_close(actual.logits, expected[:, -1:], atol=2e-6, rtol=1e-5)
 
 
@@ -346,17 +348,17 @@ def test_failure_before_cache_mutation_then_repair_retry(tiny_config, tmp_path):
     model = _model(tiny_config, layer_sharing=True)
     ids = torch.tensor([[1, 7, 9]])
     output = model(ids[:, :1])
-    cache = output.past_key_values
+    cache = output.cache
     before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
     with pytest.raises(ValueError, match="attention_mask"):
-        model(ids[:, 1:], past_key_values=cache, attention_mask=torch.ones(1, 2))
+        model(ids[:, 1:], cache=cache, attention_mask=torch.ones(1, 2))
     for layer, (keys, values) in zip(cache.layers, before):
         torch.testing.assert_close(layer.keys, keys, atol=0, rtol=0)
         torch.testing.assert_close(layer.values, values, atol=0, rtol=0)
-    actual = model(ids[:, 1:], past_key_values=cache, attention_mask=torch.ones(1, 3))
+    actual = model(ids[:, 1:], cache=cache, attention_mask=torch.ones(1, 3))
     torch.testing.assert_close(actual.logits, model(ids, use_cache=False).logits[:, 1:], atol=2e-6, rtol=1e-5)
     with pytest.raises(ValueError, match="DynamicCache"):
-        model(ids, past_key_values=StaticCache(config=model.config, max_cache_len=16))
+        model(ids, cache=StaticCache(config=model.config, max_cache_len=16))
     model.save(tmp_path)
     original = (tmp_path / "model.safetensors").read_bytes()
     (tmp_path / "model.safetensors").write_bytes(b"corrupt")
@@ -420,8 +422,8 @@ def test_independent_rotated_cache_oracle_crosses_original_context(tiny_config, 
         expected, _ = _reference(model, ids[:, offset:end], mask[:, :end], positions[:, offset:end],
                                  cache=expected_cache, rope_state=rope_state)
         actual = model(ids[:, offset:end], attention_mask=mask[:, :end], position_ids=positions[:, offset:end],
-                       past_key_values=cache, use_cache=True)
-        cache = actual.past_key_values
+                       cache=cache, use_cache=True)
+        cache = actual.cache
         valid = mask[:, offset:end].bool()
         torch.testing.assert_close(actual.logits[valid], expected[valid], rtol=2e-5, atol=2e-6)
         assert len(cache.layers) == model.config.num_hidden_layers * (1 + sharing)
@@ -450,7 +452,7 @@ def test_pretraining_tp_source_slices_and_bias_semantics(tiny_config, tmp_path, 
     expected, _ = _reference(model, ids)
     torch.testing.assert_close(model(ids, use_cache=False).logits, expected, atol=2e-6, rtol=2e-5)
     prefix = model(ids[:, :2])
-    torch.testing.assert_close(model(ids[:, 2:], past_key_values=prefix.past_key_values).logits,
+    torch.testing.assert_close(model(ids[:, 2:], cache=prefix.cache).logits,
                                expected[:, 2:], atol=2e-6, rtol=2e-5)
     model.save(tmp_path)
     reloaded = MobileLLMQModel.loader.load(tmp_path, attn_implementation=implementation)
@@ -461,10 +463,10 @@ def test_shared_physical_cache_rejected_before_any_mutation_then_retry(tiny_conf
     model = _model(tiny_config, layer_sharing=True)
     cache = DynamicCache(config=model.config)
     with pytest.raises(ValueError, match="one slot for each decoder use"):
-        model(torch.tensor([[1, 4]]), past_key_values=cache)
+        model(torch.tensor([[1, 4]]), cache=cache)
     assert all(layer.get_seq_length() == 0 for layer in cache.layers)
-    out = model(torch.tensor([[1, 4]]), past_key_values=DynamicCache())
-    assert len(out.past_key_values.layers) == 4
+    out = model(torch.tensor([[1, 4]]), cache=DynamicCache())
+    assert len(out.cache.layers) == 4
 
 
 @pytest.mark.parametrize("shared_embedding", [False, True])
@@ -495,7 +497,7 @@ def test_public_pretraining_tp_quantization_rejects_dense_slice_path_before_pack
     model = _model(tiny_config, pretraining_tp=2).half()
     model.save(tmp_path)
     _tokenizer(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtype=torch.float16)
     with pytest.raises(ValueError, match="dense weight slices"):
         wrapper.quantize(
@@ -570,7 +572,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, 
     _tokenizer(source)
     native_state = {key: value.clone() for key, value in native.state_dict().items()}
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     rows = [{"input_ids": torch.tensor([[1, 4, 9, 13, 7, 5, 19, 8]]),
              "attention_mask": torch.ones(1, 8, dtype=torch.long)},
             {"input_ids": torch.tensor([[1, 17, 7, 6, 11, 22, 8, 4]]),
@@ -595,7 +597,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, 
         assert (expected - baseline).abs().max() < 0.08
         assert wrapper.model.generate(rows[0]["input_ids"][:, :3], max_new_tokens=2, eos_token_id=None).shape == (1, 5)
         prefix = wrapper.model(rows[0]["input_ids"][:, :3])
-        continued = wrapper.model(rows[0]["input_ids"][:, 3:], past_key_values=prefix.past_key_values)
+        continued = wrapper.model(rows[0]["input_ids"][:, 3:], cache=prefix.cache)
         torch.testing.assert_close(continued.logits, expected[:, 3:], rtol=0.002, atol=0.002)
     snapshot = {key: value.clone() for key, value in wrapper.model.state_dict().items()}
     dense_keys = {key for key in native_state if not any(key.startswith(name + ".") for name in packed)}

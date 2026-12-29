@@ -9,9 +9,9 @@ import torch
 from native_parity_naming import align_state
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.artifact_security import UnsafeModelArtifactError
 
 
@@ -60,8 +60,8 @@ def write_tokenizer(path):
     tokenizer = Tokenizer(models.WordLevel({"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3,
                                             **{str(i): i for i in range(4, 64)}}, unk_token="<unk>"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<bos>",
-                           eos_token="<eos>", unk_token="<unk>").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<bos>",
+                           eos_token="<eos>", unk_token="<unk>").save(path)
 
 
 def hostile_maps(path):
@@ -100,7 +100,7 @@ def media_config():
 
 
 def write_media_checkpoint(path, model):
-    from transformers import Qwen2VLImageProcessor
+    from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 
     model.save(path)
     specials = {"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3, "<|audio|>": 56,
@@ -109,10 +109,10 @@ def write_media_checkpoint(path, model):
                                                                     if i not in specials.values()}}, unk_token="<unk>"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
     tokenizer.add_special_tokens(list(specials))
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>",
-                           unk_token="<unk>", additional_special_tokens=list(specials)[4:]).save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>",
+                           unk_token="<unk>", additional_special_tokens=list(specials)[4:]).save(path)
     Qwen2VLImageProcessor(patch_size=2, temporal_patch_size=2, merge_size=2,
-                         min_pixels=64, max_pixels=64).save_pretrained(path)
+                         min_pixels=64, max_pixels=64).save(path)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
@@ -162,7 +162,7 @@ def test_real_image_video_audio_encoder_and_decoder_roundtrip(tmp_path, dtype):
         changed = dict(batch, pixel_values=batch["pixel_values"] * -2 + 0.1)
         assert not torch.allclose(model(**changed, use_cache=False).logits, expected)
         next_id = expected[:, -1:].argmax(-1)
-        resumed = model(next_id, past_key_values=actual.past_key_values,
+        resumed = model(next_id, cache=actual.cache,
                         attention_mask=torch.cat([batch["attention_mask"], torch.ones_like(next_id)], -1))
         full = model(**dict(batch, input_ids=torch.cat([batch["input_ids"], next_id], -1),
                             attention_mask=torch.cat([batch["attention_mask"], torch.ones_like(next_id)], -1)))
@@ -195,8 +195,8 @@ def test_public_owned_media_processor_ignores_hostile_assets(tmp_path, monkeypat
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                            attn_implementation="eager")
+    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+                            attn=EagerAttn())
     assert type(wrapper.processor).__module__ == "gptqmodel.models.ports.mimo_v2.processing_mimo_v2"
     assert not marker.exists()
     ids = torch.tensor([[1, 56, 56, 4]])
@@ -431,7 +431,7 @@ def test_cache_generation_and_safetensors_roundtrip(tmp_path, dtype, implementat
         full = model(ids, use_cache=False).logits
         for step in (1, 4):
             prefix = model(ids[:, :-step], use_cache=True)
-            resumed = model(ids[:, -step:], past_key_values=prefix.past_key_values, use_cache=True)
+            resumed = model(ids[:, -step:], cache=prefix.cache, use_cache=True)
             torch.testing.assert_close(resumed.logits, full[:, -step:], atol=tol, rtol=tol)
         expected = ids[:, :3]
         for _ in range(3):
@@ -475,7 +475,7 @@ def test_full_sink_and_native_swa_without_sink_against_oracle(sink, implementati
         actual = model(ids, use_cache=False).logits
         torch.testing.assert_close(actual.double(), expected, atol=3e-7, rtol=2e-5)
         prefix = model(ids[:, :2], use_cache=True)
-        torch.testing.assert_close(model(ids[:, 2:], past_key_values=prefix.past_key_values).logits,
+        torch.testing.assert_close(model(ids[:, 2:], cache=prefix.cache).logits,
                                    actual[:, 2:], atol=3e-7, rtol=2e-5)
 
 
@@ -485,7 +485,7 @@ def test_public_requested_dtype_subfolder_and_exact_assignment(tmp_path, dtype):
     model = make_model(dtype=dtype, **media_config())
     write_media_checkpoint(path, model)
     marker = hostile_maps(path)
-    loaded = GPTQModel.load(str(tmp_path), subfolder="nested", dtype=dtype, device="cpu", attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), dtype=dtype, device="cpu", attn=EagerAttn())
     assert not marker.exists()
     assert set(model.state_dict()) == set(loaded.model.state_dict())
     for name, value in model.state_dict().items():
@@ -509,7 +509,7 @@ def test_corrupt_safetensors_public_failure_repair_retry(tmp_path):
         GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
     assert not marker.exists()
     weights.write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     with torch.inference_mode():
         ids = torch.tensor([[1, 5, 9]])
         torch.testing.assert_close(loaded.model(ids).logits, model(ids).logits, atol=0, rtol=0)
@@ -533,7 +533,7 @@ def test_public_awq_packs_every_decoder_linear_and_two_roundtrips(tmp_path, layo
         source.save(tmp_path)
         write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), dtype=torch.float16, backend=BACKEND.TORCH,
-                            quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None))
+                            quant=AWQConfig(device="cpu", group_size=16, fallback=None))
     # AWQ folds its scales into the decoder input/post-attention norms and
     # compensates the router weight; everything else outside the linears is dense.
     folded = (".input_layernorm.", ".post_attention_layernorm.", ".mlp.gate.weight")
@@ -604,8 +604,8 @@ def test_public_load_owns_config_model_and_ignores_checkpoint_python(tmp_path, m
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                           attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+                           attn=EagerAttn())
     assert type(loaded.model).__module__ == "gptqmodel.models.ports.mimo_v2.modeling_mimo_v2"
     assert type(loaded.model.config).__module__ == "gptqmodel.models.ports.mimo_v2.configuration_mimo_v2"
     assert not loaded.trust_remote_code
@@ -630,3 +630,22 @@ def test_transformers5_rotary_buffers_default_routing_group_and_split_unit():
     with torch.inference_mode():
         torch.testing.assert_close(model(ids).logits, grouped(ids).logits, atol=0, rtol=0)
     assert type(model)._no_split_modules == ["MiMoV2DecoderLayer"]
+
+
+def test_reject_single_expert_groups_before_forward():
+    with pytest.raises(ValueError, match="expert group sizes"):
+        make_model(n_group=4, topk_group=1, num_experts_per_tok=1)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_router_ties_keep_first_expert_without_top1_renormalization(device):
+    model = make_model(n_group=1, topk_group=1, num_experts_per_tok=1)
+    router = model.model.layers[1].mlp.router.to(device)
+    router.weight.zero_()
+    router.e_score_correction_bias.zero_()
+    indices, weights = router(torch.ones(2, 3, 32, device=device))
+    assert torch.equal(indices, torch.zeros_like(indices))
+    torch.testing.assert_close(weights, torch.full_like(weights, 0.65))

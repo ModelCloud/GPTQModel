@@ -127,18 +127,18 @@ from ..utils.calibration import (
 from ..utils.device import get_device
 from ..utils.device_telemetry import emit_device_telemetry, with_quantization_device_telemetry
 from ..utils.fd_limit import ensure_nofile_limit
-from ..utils.hf import (
+from ..utils.host import module_to_cpu
+from ..utils.importer import _dynamic_bits_supported, select_quant_linear
+from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
+from ..utils.loading import (
     CheckpointSelection,
-    autofix_hf_model_config,
+    autofix_model_config,
     get_config_selection_kwargs,
     load_explicit_tokenizer,
     load_model_config,
     resolve_checkpoint_subfolder,
     resolve_trust_remote_code,
 )
-from ..utils.host import module_to_cpu
-from ..utils.importer import _dynamic_bits_supported, select_quant_linear
-from ..utils.kv_cache import KVCacheEstimate, estimate_kv_cache
 from ..utils.logger import QuantizationRegionTimer, format_quantize_summary, setup_logger
 from ..utils.looper_helpers import (
     LAYER_TYPE_REPLAY_KWARGS_KEY as _LAYER_TYPE_REPLAY_KWARGS_KEY,
@@ -199,7 +199,6 @@ from ..weight_loader.source import (
 from ..weight_loader.translate import CheckpointTranslator
 from ._const import (
     CPU,
-    DEFAULT_MAX_SHARD_SIZE,
     DEVICE,
     EXPERT_INDEX_PLACEHOLDER,
     META,
@@ -224,6 +223,7 @@ if TYPE_CHECKING:
     from ..looper.named_module import NamedModule
     from ..measure.config import MeasureConfig
     from ..measure.report import MeasurementReport
+    from ..reshard import ShardConfig
     from .fusion import FusionPlanner
 
 
@@ -261,6 +261,9 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.TETRA,
     ProcessorStep.LLVQ,
     ProcessorStep.FITQ,
+    ProcessorStep.CDQUANT,
+    ProcessorStep.KRONQ,
+    ProcessorStep.RECAST,
     ProcessorStep.MACAQ,
     ProcessorStep.NVFP4,
     ProcessorStep.PARO,
@@ -1273,7 +1276,11 @@ _METHOD_PACK_BACKEND = {
     METHOD.TETRA: BACKEND.TETRA_TORCH,
     METHOD.LLVQ: BACKEND.LLVQ_TORCH,
     METHOD.FITQ: BACKEND.FITQ_TORCH,
+    METHOD.CDQUANT: BACKEND.CDQUANT_TORCH,
+    METHOD.KRONQ: BACKEND.KRONQ_TORCH,
+    METHOD.RECAST: BACKEND.RECAST_TORCH,
     METHOD.FTQ: BACKEND.FTQ,
+    METHOD.MDBF: BACKEND.MDBF_TORCH,
     METHOD.NF12: BACKEND.NF12,
     METHOD.CPTC: BACKEND.CPTC,
     METHOD.PARO: BACKEND.PARO_CUDA,
@@ -2111,7 +2118,7 @@ class BaseQModel(nn.Module):
 
     # Optional runtime->checkpoint overrides for CheckpointSource. Prefer reversed
     # `WeightRenaming` entries; legacy runtime->checkpoint dicts are still accepted.
-    HF_CONVERSION_MAP_REVERSED: Optional[Any] = None
+    CHECKPOINT_MAP: Optional[Any] = None
 
     # Published HF checkpoint segment name for canonical MoE ``router`` modules.
     # Most families publish ``gate``; families whose stock HF schema keeps
@@ -2141,7 +2148,7 @@ class BaseQModel(nn.Module):
     checkpoint_source_tie_weights = True
 
     # Multimodal wrappers can reuse the checkpoint rules of their text model.
-    hf_conversion_model_type_alias: Optional[str] = None
+    checkpoint_map_type: Optional[str] = None
 
     # Extra runtime->checkpoint key rewrites `(regex, replacement)` CheckpointSource
     # tries on every candidate name, for layouts the conversion map cannot express.
@@ -2150,6 +2157,11 @@ class BaseQModel(nn.Module):
     # Tensor-name suffixes whose checkpoint table may have fewer rows than the
     # shell's; CheckpointSource zero-fills the missing rows.
     lazy_zero_pad_row_suffixes: Tuple[str, ...] = ()
+
+    @classmethod
+    def get_lazy_checkpoint_aliases(cls, config):
+        """Resolve lazy tensor aliases for the selected checkpoint layout."""
+        return cls.lazy_checkpoint_aliases
 
     def __init__(
         self,
@@ -2320,7 +2332,7 @@ class BaseQModel(nn.Module):
 
         # auto-fix model config erors
         if _is_model_object(self.model):
-            autofix_hf_model_config(self.model, path=self.model_local_path)
+            autofix_model_config(self.model, path=self.model_local_path)
         # `generation_config.pad_token_id` is part of the checkpoint's own
         # generation policy and is deliberately left alone here: an explicit id
         # must survive the load, and `None` means "no pad token", not "inherit
@@ -2540,21 +2552,22 @@ class BaseQModel(nn.Module):
         return MOE_FLAG.lstrip(":") in split_spec(module_spec)[1]
 
     @classmethod
-    def resolve_hf_conversion_map_reversed(cls, target_model: Optional[nn.Module] = None) -> Optional[Any]:
-        configured_map = getattr(cls, "HF_CONVERSION_MAP_REVERSED", None)
+    def resolve_checkpoint_map(cls, target_model: Optional[nn.Module] = None) -> Optional[Any]:
+        """Resolve runtime-to-checkpoint rules, preferring the definition’s explicit map."""
+        configured_map = cls.CHECKPOINT_MAP
         if configured_map is not None:
             return copy.deepcopy(configured_map)
 
-        model_type_alias = getattr(cls, "hf_conversion_model_type_alias", None)
+        model_type_alias = cls.checkpoint_map_type
         if model_type_alias:
-            inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(
+            inferred_map = CheckpointTranslator.infer_checkpoint_map(
                 target_model=target_model,
                 model_type=model_type_alias,
             )
             if inferred_map is not None:
                 return copy.deepcopy(inferred_map)
 
-        inferred_map = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=target_model)
+        inferred_map = CheckpointTranslator.infer_checkpoint_map(target_model=target_model)
         return copy.deepcopy(inferred_map) if inferred_map is not None else None
 
     @classmethod
@@ -3494,7 +3507,7 @@ class BaseQModel(nn.Module):
 
         target = config.device or getattr(self.model, "device", None) or "cpu"
         # Package-owned checkpoints load through their definition's loader.
-        from ..utils.hf import load_model_config, resolve_trust_remote_code
+        from ..utils.loading import load_model_config, resolve_trust_remote_code
 
         _reject_unsupported_config_loader(
             reference, api_name="Loading a reference checkpoint"
@@ -3526,20 +3539,19 @@ class BaseQModel(nn.Module):
         # eora adapter generation needs config Lora(rank=1, path='lora.safetensors');
         # its samples are `CalibrationConfig.adapter_dataset`.
         adapter: Adapter = None,
-        embed_quant_config: Optional[Union[QuantizeEmbedConfig, QuantizeEmbed]] = None,
-        embed_quant_mode: Optional[QuantizeEmbed] = None,
+        embed: Optional[Union[QuantizeEmbedConfig, QuantizeEmbed]] = None,
         checkpoint: Optional["CheckpointConfig"] = None,
         fuse: Optional[bool] = None,
         # Weight-only direct-pack methods skip the
         # logging-only weight-error MAE by default; requesting it reconstructs
         # every dense weight. It never changes the packed payload.
-        measure_weight_error: bool = False,
+        measure_error: bool = False,
     ) -> Dict[str, List[Dict[str, str]]]:
         """Quantize the model with the calibration data and policy in ``calibration``.
 
         ``calibration`` may be ``None`` when EBSS generates the dataset or for
         a weight-only quantize config.
-        ``measure_weight_error`` requests the direct-pack weight-error MAE; it
+        ``measure_error`` requests the direct-pack weight-error MAE; it
         reconstructs each dense weight and never changes the packed payload.
         """
         ensure_nofile_limit()
@@ -3577,10 +3589,7 @@ class BaseQModel(nn.Module):
         vram_devices = _quantize_vram_devices(self.quantize_config)
         _reset_peak_vram_stats(vram_devices)
 
-        embed_quant_config = self._normalize_embed_quant_config(
-            embed_quant_config=embed_quant_config,
-            embed_quant_mode=embed_quant_mode,
-        )
+        embed_quant_config = self._normalize_embed_quant_config(embed)
         if embed_quant_config is not None and not self.quantized:
             embed_mode = embed_quant_config.embed_quant_mode
             if (
@@ -3599,7 +3608,7 @@ class BaseQModel(nn.Module):
                     "loaded model with tied input/output embeddings: `lm_head` "
                     "shares its weight with `embed_tokens`. Untie the model weights "
                     "before quantization, or load a quantized checkpoint and use "
-                    "`requantize(embed_quant_mode=...)`."
+                    "`requantize(embed=...)`."
                 )
             if embed_mode in (QuantizeEmbed.INPUT, QuantizeEmbed.BOTH):
                 # The capture forward has to execute the input embedding before
@@ -3611,7 +3620,7 @@ class BaseQModel(nn.Module):
                 raise NotImplementedError(
                     "quantize() on an unquantized model cannot quantize the input "
                     "embedding (QuantizeEmbed.INPUT/BOTH). Load a quantized "
-                    "checkpoint and use `requantize(embed_quant_mode=...)`."
+                    "checkpoint and use `requantize(embed=...)`."
                 )
 
         # `EXL3Config.head_bits` implies head quantization. A tied output head
@@ -3848,6 +3857,14 @@ class BaseQModel(nn.Module):
         # norms and rotated the weights first and only then rejected the
         # backend, so a refused run left an unusable in-session model (#4666).
         rotation = None if self.quantized else resolve_model_rotation(self.quantize_config)
+        qep = getattr(self.quantize_config, "qep", None)
+        lpcd = getattr(self.quantize_config, "lpcd", None)
+        if lpcd is not None and lpcd.pair_modes and self.quantize_config.adapter is not None:
+            raise ValueError("Alternating LPCD does not support EoRA adapters.")
+        if any(option is not None and option.perccorr > 0 for option in (qep, lpcd)):
+            if rotation or calibration.has_attention_sink_weight:
+                raise ValueError("QEP/LPCD do not support rotation or weighted sink tokens.")
+
         if rotation:
             validate_rotation_format(self.quantize_config, format_code=format_code)
             validate_rotation_model_support(self)
@@ -3990,7 +4007,7 @@ class BaseQModel(nn.Module):
 
             if embed_quant_config is not None:
                 raise NotImplementedError(
-                    "OSTQuant does not support `embed_quant_config`; the stage "
+                    "OSTQuant does not support `embed`; the stage "
                     "transforms the decoder projections only."
                 )
             if self.quantize_config.adapter is not None:
@@ -4062,7 +4079,7 @@ class BaseQModel(nn.Module):
                     calibration=calibration,
                     backend=backend,
                     embed_quant_config=embed_quant_config,
-                    measure_weight_error=measure_weight_error,
+                    measure_weight_error=measure_error,
                 )
             else:
                 if calibration.dataset is None:
@@ -4187,24 +4204,16 @@ class BaseQModel(nn.Module):
     @staticmethod
     def _normalize_embed_quant_config(
         embed_quant_config: Optional[Union[QuantizeEmbedConfig, QuantizeEmbed]],
-        embed_quant_mode: Optional[QuantizeEmbed],
     ) -> Optional[QuantizeEmbedConfig]:
-        """Normalize the embedding quantization API and its compatibility argument."""
-        if embed_quant_config is not None and embed_quant_mode is not None:
-            raise ValueError("Pass only one of `embed_quant_config` or `embed_quant_mode`.")
         if isinstance(embed_quant_config, QuantizeEmbed):
             return QuantizeEmbedConfig(embed_quant_mode=embed_quant_config)
         if embed_quant_config is not None:
             if not isinstance(embed_quant_config, QuantizeEmbedConfig):
-                raise TypeError("`embed_quant_config` must be a `QuantizeEmbedConfig` or `QuantizeEmbed` instance.")
+                raise TypeError("`embed` must be a `QuantizeEmbedConfig` or `QuantizeEmbed` instance.")
             # Re-validate: the caller may have mutated the instance after
             # construction. A bad mode/`embed_only` must fail here, before the
             # layer replay starts, not silently quantize nothing (#5124).
             return embed_quant_config.validate()
-        if embed_quant_mode is not None:
-            if not isinstance(embed_quant_mode, QuantizeEmbed):
-                raise TypeError("`embed_quant_mode` must be a `QuantizeEmbed` instance.")
-            return QuantizeEmbedConfig(embed_quant_mode=embed_quant_mode)
         return None
 
     def _refuse_rotated_retry(self) -> None:
@@ -4220,11 +4229,10 @@ class BaseQModel(nn.Module):
         self,
         calibration: CalibrationConfig,
         *,
-        embed_quant_config: Optional[Union[QuantizeEmbedConfig, QuantizeEmbed]] = None,
+        embed: Optional[Union[QuantizeEmbedConfig, QuantizeEmbed]] = None,
         tokenizer: Optional[TokenizerBase] = None,
         backend: Optional[BACKEND] = BACKEND.AUTO,
         adapter: Adapter = None,
-        embed_quant_mode: Optional[QuantizeEmbed] = None,
         norm: Optional[NormConfig] = None,
     ) -> Dict[str, List[Dict[str, str]]]:
         if not isinstance(calibration, CalibrationConfig):
@@ -4236,11 +4244,11 @@ class BaseQModel(nn.Module):
         if not self.quantized:
             raise EnvironmentError("requantize() must be called on a model that has already been quantized.")
         BaseQModel._refuse_rotated_retry(self)
-        embed_quant_config = self._normalize_embed_quant_config(embed_quant_config, embed_quant_mode)
+        embed_quant_config = self._normalize_embed_quant_config(embed)
         if norm is not None and not isinstance(norm, NormConfig):
             raise TypeError("`norm` must be a `NormConfig` instance.")
         if embed_quant_config is None and norm is None:
-            raise ValueError("`requantize()` requires `embed_quant_config`, `embed_quant_mode` or `norm`.")
+            raise ValueError("`requantize()` requires `embed` or `norm`.")
 
         # Reject the request before reading model state. Lightweight model
         # shells (loader validation and the requantize API tests) are built
@@ -4273,8 +4281,9 @@ class BaseQModel(nn.Module):
         if self.load_quantized_model and self.checkpoint_source is None:
             # Resolve persistence before embedding packing or norm updates can
             # mutate the loaded model. Revalidate on each requantize() call.
+            selected = getattr(self, "checkpoint_file_name", None)
             self._module_replacement_source = CheckpointSession(
-                str(self.model_local_path), checkpoint_file=getattr(self, "checkpoint_file_name", None)
+                src=self.model_local_path if selected is None else selected
             )
 
         norm_names = None
@@ -4624,7 +4633,7 @@ class BaseQModel(nn.Module):
                 tokenizer=tokenizer,
                 backend=backend,
                 adapter=adapter,
-                embed_quant_config=embed_quant_config,
+                embed=embed_quant_config,
             )
         finally:
             self._requantize_final_device_override = None
@@ -4850,6 +4859,25 @@ class BaseQModel(nn.Module):
             adapter_dataset=None,
             batch_size=run_plan.batch_size,
         )
+        kronq_gradients = None
+        if (
+            self.quantize_config.method == METHOD.KRONQ
+            and str(getattr(self.quantize_config, "rotation", "hadamard")) == "hadamard"
+        ):
+            from ..quantization.kronq_grad import collect_model_kronq_gradients
+
+            exclude_token_ids = []
+            for policy in calibration.attention_sink:
+                if not policy.exclude:
+                    continue
+                token_id = resolve_sink_token_id(self.tokenizer, policy.token_id)
+                if token_id is not None and token_id not in exclude_token_ids:
+                    exclude_token_ids.append(token_id)
+            kronq_gradients = collect_model_kronq_gradients(
+                self,
+                prepared_dataset,
+                exclude_token_ids=tuple(exclude_token_ids) or None,
+            )
         args = {
             "tokenizer": self.tokenizer,
             "qcfg": self.quantize_config,
@@ -4910,6 +4938,8 @@ class BaseQModel(nn.Module):
                     processors.append(factory(**args, backend=run_plan.loop_backend))
                 elif step is ProcessorStep.MACAQ:
                     processors.append(factory(**args, backend=run_plan.pack_backend))
+                elif step is ProcessorStep.KRONQ:
+                    processors.append(factory(**args, kronq_gradients=kronq_gradients))
                 elif step in (ProcessorStep.AWQ, ProcessorStep.PARO, ProcessorStep.G2PTQ):
                     processors.append(factory(
                         **args, gptq_model=self, model=self.model,
@@ -5681,8 +5711,7 @@ class BaseQModel(nn.Module):
         from ..utils.turboquant import TurboQuantDynamicCache, make_kv_quant_cache
 
         merged = dict(kwargs)
-        legacy_cache = merged.pop("past_key_values", None)
-        existing = merged.get("cache", legacy_cache)
+        existing = merged.get("cache")
         if existing is not None:
             expected = SealKVDynamicCache if isinstance(config, SealKVConfig) else TurboQuantDynamicCache
             if not isinstance(existing, expected):
@@ -5875,13 +5904,16 @@ class BaseQModel(nn.Module):
     def save(
             self,
             dst: Union[str, os.PathLike[str]],
-            safetensors_metadata: Optional[Dict[str, str]] = None,
-            max_shard_size: Optional[Union[int, str]] = DEFAULT_MAX_SHARD_SIZE,
-            meta_quantizer: Optional[str] = None,
-            eora_path: Optional[str] = None,
-            split_by: Optional[str] = None,
+            *,
+            meta: Optional[Dict[str, str]] = None,
+            shard: Optional[ShardConfig] = None,
+            quantizer: Optional[str] = None,
+            eora_dst: Optional[str] = None,
             **kwargs,
     ):
+        from ..reshard import ShardConfig
+
+        policy = ShardConfig.for_save(shard)
         timer = getattr(self, "quant_region_timer", None)
         start_time = time.perf_counter() if timer else None
 
@@ -5895,11 +5927,10 @@ class BaseQModel(nn.Module):
                 if kwargs:
                     accepted = (
                         "dst",
-                        "safetensors_metadata",
-                        "max_shard_size",
-                        "meta_quantizer",
-                        "eora_path",
-                        "split_by",
+                        "meta",
+                        "shard",
+                        "quantizer",
+                        "eora_dst",
                     )
                     details = []
                     for key in sorted(kwargs):
@@ -5925,12 +5956,10 @@ class BaseQModel(nn.Module):
                 #untie_weights(self.model)
 
                 if getattr(self, "_model_free_weight_only_replacements_only", False):
-                    # `save_quantized_embeddings` writes a module-replacement
-                    # checkpoint and has no adapter or split support, so it used
-                    # to drop two of `save()`'s own named parameters (#4686).
+                    # Replacement exports preserve the source layout and cannot export adapters.
                     unsupported = [
                         name
-                        for name, value in (("eora_path", eora_path), ("split_by", split_by))
+                        for name, value in (("eora_dst", eora_dst), ("shard", shard))
                         if value is not None
                     ]
                     if unsupported:
@@ -5939,24 +5968,17 @@ class BaseQModel(nn.Module):
                             + ", ".join(f"`{name}`" for name in unsupported)
                             + " is not supported when saving a weight-only replacement "
                             "(module-replacement) checkpoint; only `dst`, "
-                            "`safetensors_metadata` and `meta_quantizer` apply."
+                            "`meta` and `quantizer` apply."
                         )
-                    self._save_module_replacements(
-                        save_dir=dst,
-                        safetensors_metadata=safetensors_metadata,
-                        max_shard_size=max_shard_size,
-                        meta_quantizer=meta_quantizer,
-                    )
+                    self._save_module_replacements(dst=dst, meta=meta, quantizer=quantizer)
                 else:
                     self._save_quantized(
-                        save_dir=dst,
-                        safetensors_metadata=safetensors_metadata,
-                        max_shard_size=max_shard_size,
-                        meta_quantizer=meta_quantizer,
-                        eora_path=eora_path,
-                        split_by=split_by)
+                        dst=dst, meta=meta, shard=policy, quantizer=quantizer, eora_dst=eora_dst,
+                    )
             else:
-                return self.model.save(dst, max_shard_size=max_shard_size, **kwargs)
+                if meta is not None:
+                    kwargs["meta"] = meta
+                return self.model.save(dst, shard=policy, **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
             # modules stay on meta with an offload hook that reads them, so an
@@ -6029,10 +6051,6 @@ class BaseQModel(nn.Module):
                 adapter = getattr(module, attribute, None)
                 if isinstance(adapter, Adapter):
                     adapter.align_forward_dtype(dtype)
-
-    def compile(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
-        log.warn("Deprecation: `model.compile()` is deprecated. Please use `model.optimize()` instead.")
-        return self.optimize(backend=backend, mode=mode, fullgraph=fullgraph)
 
     def optimize(self, backend: str = "inductor", mode: str = None, fullgraph: bool = False):
         """Compile the quantized kernels and the model ``forward``.
@@ -10139,7 +10157,11 @@ class BaseQModel(nn.Module):
         if quant_method not in {
             METHOD.GPTQ,
             METHOD.ADMMQ,
+            METHOD.QUANTEASE,
+            METHOD.SIGNROUND,
+            METHOD.VQROUND,
             METHOD.OSTQUANT,
+            METHOD.TSGO,
             METHOD.GGUF,
             METHOD.FP8,
             METHOD.BITSANDBYTES,
@@ -10149,7 +10171,11 @@ class BaseQModel(nn.Module):
             METHOD.TETRA,
             METHOD.LLVQ,
             METHOD.FITQ,
+            METHOD.CDQUANT,
+            METHOD.KRONQ,
+            METHOD.RECAST,
             METHOD.FTQ,
+            METHOD.MDBF,
             METHOD.MACAQ,
             METHOD.TWLA,
             METHOD.NF12,
@@ -10157,7 +10183,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/OSTQUANT/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/FTQ/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/TSGO/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

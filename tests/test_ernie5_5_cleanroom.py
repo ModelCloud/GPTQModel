@@ -185,10 +185,11 @@ def test_quantized_projection_fixture(tmp_path):
         group_size=32,
         desc_act=False,
         act_group_aware=False,
+        mse=0,  # the released fixture was recorded without a scale search
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     wrapper = GPTQModel.load(
-        str(FIXTURES / "2"), quantize_config=config, device="cpu", backend="torch"
+        str(FIXTURES / "2"), quant=config, device="cpu", backend="torch"
     )
     wrapper.quantize(calibration=calibration, projections=selected)
     model = wrapper.model
@@ -291,7 +292,7 @@ def test_accelerator_projection_gptq_round_trip(tmp_path):
     config = QuantizeConfig(
         bits=4, group_size=32, desc_act=False, act_group_aware=False, device=device, offload_to_disk=False,
     )
-    wrapper = GPTQModel.load(FIXTURES / "2", quantize_config=config, device=device, backend="torch")
+    wrapper = GPTQModel.load(FIXTURES / "2", quant=config, device=device, backend="torch")
     selected = ["layers.0.self_attn.wo_a", "layers.1.self_attn.wkv_b"]
     wrapper.quantize(CalibrationConfig(dataset=inputs, min_length=0), projections=selected)
     assert set(wrapper.model.config.gptqmodel_ernie_projections) == set(selected)

@@ -152,7 +152,7 @@ def test_source_decoder_oracle_and_cache(heads, mode, attention):
         expected, cache = _oracle(model, ids, mode, padding, positions)
         actual = model(ids, input_mode=mode, attention_mask=padding, position_ids=positions, use_cache=True)
         torch.testing.assert_close(actual.logits.double(), expected, atol=3e-6, rtol=3e-6)
-        for layer, (key, value) in zip(actual.past_key_values.layers, cache):
+        for layer, (key, value) in zip(actual.cache.layers, cache):
             torch.testing.assert_close(layer.keys.double(), key, atol=2e-6, rtol=2e-6)
             torch.testing.assert_close(layer.values.double(), value, atol=2e-6, rtol=2e-6)
 
@@ -165,8 +165,8 @@ def test_generation_cache_safetensors_and_failure_retry(tmp_path, dtype, mode):
     with torch.inference_mode():
         expected = model(ids, input_mode=mode).logits
         first = model(ids[:, :1], input_mode=mode, use_cache=True)
-        second = model(ids[:, 1:5], input_mode=mode, past_key_values=first.past_key_values, use_cache=True)
-        final = model(ids[:, 5:], input_mode=mode, past_key_values=second.past_key_values, use_cache=True)
+        second = model(ids[:, 1:5], input_mode=mode, cache=first.cache, use_cache=True)
+        final = model(ids[:, 5:], input_mode=mode, cache=second.cache, use_cache=True)
         tolerance = 3e-6 if dtype == torch.float32 else 0.006
         torch.testing.assert_close(
             torch.cat((first.logits, second.logits, final.logits), 1), expected, atol=tolerance, rtol=tolerance
@@ -180,7 +180,7 @@ def test_generation_cache_safetensors_and_failure_retry(tmp_path, dtype, mode):
             model(ids, input_mode=8)
         torch.testing.assert_close(model(ids, input_mode=mode).logits, expected, atol=0, rtol=0)
         for _ in range(2):
-            model.save(tmp_path, safe_serialization=True)
+            model.save(tmp_path)
             assert (tmp_path / "model.safetensors").is_file()
             model = Phi4MMForCausalLM.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
             torch.testing.assert_close(model(ids, input_mode=mode).logits, expected, atol=0, rtol=0)
@@ -363,7 +363,7 @@ def _checkpoint(path, **overrides):
     values = {"vocab_size": 200064, "bos_token_id": 199999, "eos_token_id": 199999, "pad_token_id": 199999}
     values.update(overrides)
     model = _model(**values)
-    model.save(path, safe_serialization=True)
+    model.save(path)
     _assets(path)
     marker = path / "checkpoint_executed"
     (path / "evil.py").write_text(
@@ -391,7 +391,7 @@ def _checkpoint(path, **overrides):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.models.ports.phi4.processing_phi4 import Phi4MMProcessor
     from gptqmodel.models.ports.runtime import TokenizersBackend
 
@@ -402,7 +402,7 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
     path = tmp_path / "source"
     source, marker = _checkpoint(path)
     wrapped = GPTQModel.load(
-        str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
+        str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     assert type(wrapped.model) is Phi4MMForCausalLM
     assert type(wrapped.model.config) is Phi4MMConfig
@@ -424,10 +424,10 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
         assert wrapped.model.generate(**inputs, max_new_tokens=2).shape[-1] == 4
     for i in range(2):
         destination = tmp_path / f"dense-{i}"
-        wrapped.model.save(destination, safe_serialization=True)
+        wrapped.model.save(destination)
         wrapped.processor.save(destination)
         wrapped = GPTQModel.load(
-            str(destination), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
+            str(destination), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
         )
         assert type(wrapped.processor) is Phi4MMProcessor
         for text, ids in cases.items():
@@ -443,13 +443,13 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
     # #6475: GPTQModel.load screens checkpoint metadata before the processor parses it.
     with pytest.raises(UnsafeModelArtifactError, match="invalid JSON"):
         GPTQModel.load(
-            str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
+            str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
         )
     asset.write_bytes(original)
     restored = Phi4MMGPTQ.loader.load_processor(path, tokenizer=wrapped.tokenizer, trust_remote_code=trust)
     assert restored("hello world")["input_ids"].tolist() == [[24912, 2375]]
     retry = GPTQModel.load(
-        str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
+        str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     with torch.inference_mode():
         torch.testing.assert_close(retry.model(**inputs).logits, expected, atol=0, rtol=0)
@@ -528,7 +528,7 @@ def test_media_generation_cache_and_two_safetensors_cycles(tmp_path, mode, dtype
         expected = model(**inputs, use_cache=True)
         assert torch.isfinite(expected.logits).all()
         token = torch.tensor([[11]])
-        continued = model(token, input_mode=mode, past_key_values=expected.past_key_values).logits
+        continued = model(token, input_mode=mode, cache=expected.cache).logits
         extended = dict(inputs, input_ids=torch.cat((inputs["input_ids"], token), -1))
         reference = model(**extended).logits[:, -1:]
         tolerance = 3e-6 if dtype == torch.float32 else 0.008
@@ -539,7 +539,7 @@ def test_media_generation_cache_and_two_safetensors_cycles(tmp_path, mode, dtype
             assert torch.equal(cached, uncached)
         baseline = expected.logits.clone()
         for _ in range(2):
-            model.save(tmp_path, safe_serialization=True)
+            model.save(tmp_path)
             model = Phi4MMForCausalLM.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
             torch.testing.assert_close(model(**inputs).logits, baseline, atol=0, rtol=0)
 
@@ -549,7 +549,7 @@ def test_media_generation_cache_and_two_safetensors_cycles(tmp_path, mode, dtype
 def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media(
     tmp_path, offload, mode, monkeypatch
 ):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -597,11 +597,11 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     )
     model = GPTQModel.load(
         str(tmp_path / "source"),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        trust_remote_code=False,
-        attn_implementation="eager",
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
+        attn=EagerAttn(),
     )
     import numpy as np
     from PIL import Image
@@ -691,7 +691,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
         model.save(destination)
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         restored = GPTQModel.load(
-            str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+            str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
         )
         assert type(restored.model) is Phi4MMForCausalLM
         for name, value in model.model.state_dict().items():

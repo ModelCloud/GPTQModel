@@ -105,7 +105,7 @@ def test_mixed_generation_sequence_loads_for_quantization(tmp_path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=GPTQConfig(bits=4, group_size=32),
+        quant=GPTQConfig(bits=4, group_size=32),
         dtype=torch.float16,
         device=(0, 1),
     )

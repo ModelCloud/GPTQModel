@@ -5,6 +5,8 @@
 
 from types import SimpleNamespace
 
+from gptqmodel_torch.apertus_keys import vision_checkpoint_key
+
 from ...utils.looper_helpers import normalize_device_like
 from ...utils.model import MODALITY, move_to
 from ...utils.offload import offload_to_disk
@@ -74,7 +76,7 @@ class Apertus1p5QModel(BaseQModel):
     # checkpoint source and CheckpointSource silently left it on `meta`; the first
     # `resnet.input_layernorm` then failed with "Tensor on device meta is not on the
     # expected device" during input capture. Declare the 1:1 map explicitly.
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[
                 r"^model\.vision_tokenizer\.encoder\.stages\.(\d+)\.layers\.(\d+)\.resnet\.(.+)$"
@@ -108,6 +110,7 @@ class Apertus1p5QModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.apertus.configuration_apertus1p5.Apertus1p5Config",
         model_class="gptqmodel.models.ports.apertus.modeling_apertus1p5.Apertus1p5ForConditionalGeneration",
+        checkpoint_key_for_load=vision_checkpoint_key,
         processor_class="gptqmodel.models.ports.apertus.processing_apertus1p5.Apertus1p5Processor",
     )
     require_load_processor = True

@@ -228,7 +228,7 @@ _SCRIPT = textwrap.dedent(
     model_dir = sys.argv[1]
     loaded = GPTQModel.load(
         model_dir, device="cpu", dtype=torch.float32,
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     loaded_models.append(loaded.model)
     with torch.inference_mode():
@@ -312,7 +312,7 @@ _SCRIPT = textwrap.dedent(
 
     # GGUF path resolution is where Transformers' GGUF loader used to be
     # redirected; it must only resolve the file.
-    from gptqmodel.utils.hf import normalize_gguf_src
+    from gptqmodel.utils.loading import normalize_gguf_src
 
     normalize_gguf_src(sys.argv[3], {}, api_name="probe")
 

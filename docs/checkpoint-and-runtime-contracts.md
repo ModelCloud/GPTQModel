@@ -11,17 +11,21 @@ contracts are documented separately in
 
 ## 1. Checkpoint metadata
 
-A saved checkpoint describes tensors, not the machine that produced them.
+The layout planner resolves `ShardConfig` into a byte limit for each group of
+tensors. The streaming writer takes `dst`, `meta`, and that `limit` and derives
+filenames from a single `stem` (default `model`). For example, a group with
+`stem="layer"` produces `layer.safetensors` or numbered files such as
+`layer-00001-of-00002.safetensors`. The index records the resulting filenames.
 
 | Mechanism | Before | After |
 | --- | --- | --- |
 | `offload_to_disk_path` in `meta` | published the quantizer's local `/tmp/gptqmodel_*` directory (`config.py:5396` before the change) | omitted; a loader chooses its own scratch directory |
 | index `metadata.total_size` | summed on-disk safetensors file sizes, including headers and padding | sums `TensorSource.num_bytes` (`utils/model.py:4077`) |
-| `max_shard_size` units | every `KB`/`MB`/`GB` suffix meant 1024^n | `KB`/`MB`/`GB` are decimal, `KiB`/`MiB`/`GiB` are binary, bare `K`/`M`/`G` keep the historical binary meaning (`models/writer.py:226`) |
+| `ShardConfig.max_shard_size` units | every `KB`/`MB`/`GB` suffix meant 1024^n | `KB`/`MB`/`GB` are decimal, `KiB`/`MiB`/`GiB` are binary, bare `K`/`M`/`G` keep the historical binary meaning (`models/writer.py:226`) |
 
 ```mermaid
 flowchart TD
-    A["save_quantized(state_dict)"] --> B["streaming_state_dict_to_shards"]
+    A["_save_quantized(state_dict)"] --> B["streaming_state_dict_to_shards"]
     B --> C["_plan_shards uses TensorSource.num_bytes"]
     B --> D["write or reuse each shard"]
     D --> E["index total_size = sum of entry.num_bytes"]
@@ -32,7 +36,7 @@ flowchart TD
     style H fill:#d1e7dd,stroke:#146c43,stroke-width:2px
 ```
 
-`max_shard_size="4GB"` therefore means `4_000_000_000` bytes, matching
+`ShardConfig(max_shard_size="4GB")` therefore means `4_000_000_000` bytes, matching
 Transformers, while `"4GiB"` means `4 * 1024^3`. A legacy checkpoint that
 still contains `meta.offload_to_disk_path` keeps loading; the field is only
 dropped on the next save.
@@ -110,11 +114,11 @@ raised from a compiler frame reach the caller.
 
 ## 4. Checkpoint buffer dtype
 
-`weight_loader.load_checkpoint_in_model(dtype=...)` casts every floating buffer to
+`WeightLoader(..., dtype=...).load(model, src=...)` casts every floating buffer to
 the model dtype. A quantized module's buffers are quantization state, not
 activation operands: rounding QQQ's FP16 `s_group` / FP32 `s_channel` to BF16
 changes the effective int8 weights, and rounding any scale changes the
-dequantized weight. `load_checkpoint_in_model_then_tie_weights`
+dequantized weight. `load_weights`
 (`gptqmodel/utils/model.py`) therefore restores, from the checkpoint, every
 persistent floating buffer a quantized module owns, except the ones the module
 declares as activation-side operands. Introduced for #4458; the re-save shell
@@ -146,7 +150,7 @@ Names already chosen by those paths are not re-decided.
 
 ```mermaid
 flowchart TD
-    A["weight_loader.load_checkpoint_in_model<br/>casts floating tensors to dtype"] --> B["_checkpoint_tensor_headers<br/>stored dtypes, read once"]
+    A["WeightLoader.load<br/>casts floating tensors to dtype"] --> B["_checkpoint_tensor_headers<br/>stored dtypes, read once"]
     B --> C["for each model.named_modules()"]
     C --> D{"module declares<br/>MODEL_DTYPE_BUFFERS?"}
     D -- "no, and not re-save shell" --> S["skip module"]
@@ -327,7 +331,7 @@ flowchart TD
 
 ## 8. One checkpoint header read per load
 
-`load_checkpoint_in_model_then_tie_weights` reads the safetensors headers once
+`load_weights` reads the safetensors headers once
 with `_checkpoint_tensor_headers` (`{key: (shape, dtype name)}`; file,
 directory or index, malformed shards skipped) and shares them with the legacy
 `qzeros` sizing, the variable-buffer sizing and the section 4 dtype restore; a

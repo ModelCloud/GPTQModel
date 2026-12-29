@@ -16,9 +16,13 @@ import unittest  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    CalibrationConfig,
+    GPTQModel,
+    QuantizeConfig,
+    Tokenizer,  # noqa: E402
+)
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear  # noqa: E402
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
 from tests.eval import evaluate, get_eval_task_metrics, import_evalution  # noqa: E402
@@ -108,7 +112,7 @@ class TestLoadVLLM(ModelTest):
             self.release_vllm_model()
 
     def test_dynamic(self):
-        tokenizer = AutoTokenizer.from_pretrained(self.NATIVE_MODEL_ID, use_fast=True)
+        tokenizer = Tokenizer.load(src=self.NATIVE_MODEL_ID)
         if not tokenizer.pad_token_id:
             tokenizer.pad_token_id = tokenizer.eos_token_id
 
@@ -132,12 +136,12 @@ class TestLoadVLLM(ModelTest):
         )
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=calibration_dataset, batch_size=4))
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            tokenizer.save_pretrained(tmp_dir)
+            tokenizer.save(dst=tmp_dir)
             model.save(tmp_dir)
 
             del model

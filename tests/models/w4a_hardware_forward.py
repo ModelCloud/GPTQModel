@@ -109,13 +109,13 @@ class HardwareForward:
                 original = getattr(layer, "_old_forward", layer.forward)
                 self.originals.append((layer, original))
                 def forward(layer, hidden_states, attention_mask=None, position_ids=None,
-                            past_key_values=None, use_cache=False, position_embeddings=None,
+                            cache=None, use_cache=False, position_embeddings=None,
                             *, prefix=prefix, original=original, **kwargs):
                     if getattr(layer, "_w4a_replay_disabled", False):
                         return original(hidden_states, attention_mask=attention_mask,
-                                        position_ids=position_ids, past_key_values=past_key_values,
+                                        position_ids=position_ids, cache=cache,
                                         use_cache=use_cache, position_embeddings=position_embeddings, **kwargs)
-                    if use_cache or past_key_values is not None:
+                    if use_cache or cache is not None:
                         raise ValueError("Hardware training frames do not support KV caching")
                     def boundary(value, suffix):
                         return self.replace(value.float(), ("producer", f"{prefix}.{suffix}"))
@@ -123,7 +123,7 @@ class HardwareForward:
                     residual = x
                     x = layer.input_layernorm(x)
                     x, _ = layer.self_attn(hidden_states=x, attention_mask=attention_mask,
-                                          position_ids=position_ids, past_key_values=None,
+                                          position_ids=position_ids, cache=None,
                                           use_cache=False, position_embeddings=position_embeddings, **kwargs)
                     x = boundary(residual.float() + x.float(), "post_attention_residual")
                     residual = x

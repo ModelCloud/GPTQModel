@@ -27,7 +27,7 @@ from gptqmodel.nn_modules.qlinear.gemv_awq import (
 )
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import AwqGEMVFastLinear, LLMAwqLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.utils.model import load_weights
 from gptqmodel.utils.packing import hf_pack_layer
 from gptqmodel.weight_loader import Placement
 
@@ -183,9 +183,9 @@ def test_packed_bias_survives_safetensors_round_trip(tmp_path):
 
     model = _Model()
     assert model.proj.bias.dtype is torch.float16  # placeholder width
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=torch.float16,
         placement=Placement.single("cpu"),
     )

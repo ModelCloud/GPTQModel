@@ -11,13 +11,13 @@ import pytest
 import torch
 from transformers import AutoConfig, PreTrainedConfig
 
-from gptqmodel import GPTQModel
+from gptqmodel import EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD, check_and_get_model_definition
 from gptqmodel.models.local import LocalModelLoader
-from gptqmodel.utils.hf import (
+from gptqmodel.utils.loading import (
     has_native_model_port_support,
-    load_hf_tokenizer,
     load_model_config,
+    load_tokenizer,
     resolve_trust_remote_code,
 )
 from gptqmodel.utils.security import BYPASS_ENV, RemoteCodeSecurityError
@@ -71,12 +71,12 @@ def test_native_model_with_custom_tokenizer_reports_missing_bypass(tmp_path, mon
     }))
     config = load_model_config(tmp_path)
     with pytest.raises(RemoteCodeSecurityError, match=BYPASS_ENV):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
 
     from tests.test_internlm_local_port import _write_tokenizer
 
     _write_tokenizer(tmp_path)
-    assert load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
+    assert load_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
 
 
 @pytest.mark.parametrize("subfolder", ["", "selected"])
@@ -85,7 +85,7 @@ def test_owned_config_precedes_optional_qwen_drive_registration(tmp_path, monkey
     import builtins
 
     from gptqmodel.models.definitions.qwen_drive import QwenDriveQModel
-    from gptqmodel.utils import hf
+    from gptqmodel.utils import loading
 
     # Exercise the generic boundary using a real existing owned config class;
     # the Qwen-Drive port separately qualifies its actual public model loads.
@@ -107,9 +107,9 @@ def test_owned_config_precedes_optional_qwen_drive_registration(tmp_path, monkey
 
     monkeypatch.setattr(builtins, "__import__", forbidden_optional_package)
     kwargs = {"subfolder": subfolder} if subfolder else {}
-    config = hf.load_model_config(tmp_path, trust_remote_code=trust, **kwargs)
+    config = loading.load_model_config(tmp_path, trust_remote_code=trust, **kwargs)
     assert type(config).__module__ == "gptqmodel.models.ports.internlm.configuration_internlm"
-    assert hf.resolve_trust_remote_code(tmp_path, trust_remote_code=trust, **kwargs) is False
+    assert loading.resolve_trust_remote_code(tmp_path, trust_remote_code=trust, **kwargs) is False
 
 
 @pytest.fixture(autouse=True)
@@ -145,7 +145,7 @@ def test_public_load_requires_security_bypass_before_config_code(tmp_path):
     path = tmp_path / "remote"
     marker = checkpoint(path)
     with pytest.raises(RemoteCodeSecurityError, match=BYPASS_ENV):
-        GPTQModel.load(str(path), trust_remote_code=True)
+        GPTQModel.load(str(path), remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
 
 
@@ -195,7 +195,7 @@ def test_public_load_preserves_native_max_seq_len(tmp_path):
 
     loaded = GPTQModel.load(
         str(tmp_path), device="cpu", dtype=torch.float32,
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     assert loaded.model.seqlen == 8192
     ids = torch.tensor([[1, 7, 9]])
@@ -612,7 +612,7 @@ def test_public_dispatch_uses_local_definition_and_disables_checkpoint_model_cod
     ))
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
-    assert GPTQModel.load(str(path), trust_remote_code=True) is sentinel
+    assert GPTQModel.load(str(path), remote=RemoteCodeConfig(model=True, tokenizer=True)) is sentinel
     assert captured and captured[0]["trust_remote_code"] is False
     assert not marker.exists()
 
@@ -719,10 +719,7 @@ def test_public_missing_model_type_uses_only_declared_architecture_and_retries(l
     root, path, payload, marker, reference = legacy_owned_checkpoint
     if bypass is not None:
         monkeypatch.setenv(BYPASS_ENV, bypass)
-    options = {
-        "subfolder": "nested", "local_files_only": True, "trust_remote_code": trust,
-        "device": "cpu", "dtype": torch.float32, "attn_implementation": "eager",
-    }
+    options = {"device": "cpu", "dtype": torch.float32, "attn": EagerAttn(), "hub": HubConfig(subfolder="nested", offline=True), "remote": RemoteCodeConfig(model=trust, tokenizer=trust)}
     selected = load_model_config(root, subfolder="nested", trust_remote_code=trust)
     assert type(selected) is type(reference.config)
     assert resolve_trust_remote_code(root, subfolder="nested", trust_remote_code=trust) is False

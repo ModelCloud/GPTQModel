@@ -157,11 +157,11 @@ def load_model_by_sglang(
     require_remote_code_permission(trust_remote_code)
     _require_sglang()
 
-    # from_quantized already loaded the config with its cache/revision and
+    # GPTQModel.load already loaded the config with its cache/revision and
     # offline options. Direct callers still get the historical convenience.
     hf_config = config
     if hf_config is None:
-        from .hf import load_model_config
+        from .loading import load_model_config
 
         hf_config = load_model_config(model, trust_remote_code=trust_remote_code)
     runtime_kwargs = _normalize_sglang_engine_kwargs(kwargs, trust_remote_code)

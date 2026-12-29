@@ -41,7 +41,8 @@ def test_glm5_next_pinned_target_inventory():
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert len(shapes) == 37881
     assert len(projections) == 36466
-    assert digest == "1d637ec7e52b44a844fe998691f1e2f7cee11b672af6031f0a874a128f8da9d1"
+    assert "model.visual.final_layernorm.weight" in shapes
+    assert digest == "239f39f4a9fe423d02c8074a662d101ba491a8cc8409db89865d0b7bda5ad9ae"
     assert model.auxiliary_tensor_prefixes == ("model.language_model.layers.45.",)
 
 

@@ -6,7 +6,7 @@
 
 When ``quantize_config`` is supplied the loader builds the model from a config
 object instead of going through ``from_pretrained``, so transformers never
-applies the checkpoint's ``generation_config.json``. ``autofix_hf_model_config``
+applies the checkpoint's ``generation_config.json``. ``autofix_model_config``
 then migrated the id derived from ``config.pad_token_id`` over the file's value,
 which silently rewrote a pinned generation policy (and, after ``quantize()`` and
 ``save()``, the published artifact).
@@ -22,9 +22,9 @@ import json
 
 import pytest
 import torch
-from transformers import AutoTokenizer, Qwen3Config, Qwen3ForCausalLM
+from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, Tokenizer
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -80,10 +80,10 @@ def _load(path, *, quantize_config=False, tokenizer=None):
     kwargs = {
         "dtype": torch.float32,
         "backend": BACKEND.TORCH,
-        "attn_implementation": "eager",
+        "attn": EagerAttn(),
     }
     if quantize_config:
-        kwargs["quantize_config"] = _quantize_config()
+        kwargs["quant"] = _quantize_config()
     else:
         kwargs["device"] = "cpu"
     if tokenizer is not None:
@@ -94,7 +94,7 @@ def _load(path, *, quantize_config=False, tokenizer=None):
 def _tokenizer_with_other_pad_id(path):
     """A caller-supplied tokenizer whose pad id is not the fixture's ``0``."""
 
-    tokenizer = AutoTokenizer.from_pretrained(str(path))
+    tokenizer = Tokenizer.load(src=str(path))
     tokenizer.pad_token = tokenizer.eos_token
     assert tokenizer.pad_token_id == 2
     return tokenizer

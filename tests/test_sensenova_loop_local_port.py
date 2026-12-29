@@ -18,7 +18,7 @@ import torch
 from awq_neutrality import assert_awq_folds_neutral
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from safetensors.torch import load_file, save_file
-from transformers import CONFIG_MAPPING, DynamicCache
+from transformers import CONFIG_MAPPING
 
 # Transformers' own Qwen3.5 is the numerical oracle only.
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5Config as NativeQwen3_5Config
@@ -26,12 +26,13 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5ForConditionalGeneration as NativeQwen3_5ForConditionalGeneration,
 )
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.sensenova_loop import SenseNovaLoopQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5 import Qwen3_5DecoderLayer, Qwen3_5ForConditionalGeneration
 from gptqmodel.models.ports.native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
+from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.models.ports.sensenova_loop import (
     MHCRouter,
     Qwen2Tokenizer,
@@ -44,7 +45,7 @@ from gptqmodel.models.ports.sensenova_loop.modeling_sensenova_loop import sinkho
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 @pytest.fixture(autouse=True)
@@ -309,7 +310,7 @@ def test_mhc_layer_matches_native_sublayers_with_float64_routing(physical):
             branch, post, mix = _router64(layer.mhc_attn, residual)
             normed = layer.input_layernorm(branch.float())
             if layer.block_type == "linear_attention":
-                out = layer.linear_attn(hidden_states=normed, cache_params=None, attention_mask=kwargs["attention_mask"])
+                out = layer.linear_attn(hidden_states=normed, cache=None, attention_mask=kwargs["attention_mask"])
             else:
                 out, _ = layer.self_attn(hidden_states=normed, position_embeddings=kwargs["position_embeddings"],
                                          attention_mask=kwargs["attention_mask"])
@@ -355,9 +356,9 @@ def test_loop_without_mhc_equals_unrolled_native_with_independent_caches(kv_head
                                        native(**inputs, use_cache=False).logits, rtol=0, atol=0)
         cache_a = cache_b = None
         for start, end in [(0, 1), (1, 5), (5, 6)]:
-            a = model(ids[:, start:end], past_key_values=cache_a, use_cache=True)
-            b = native(ids[:, start:end], past_key_values=cache_b, use_cache=True)
-            cache_a, cache_b = a.past_key_values, b.past_key_values
+            a = model(ids[:, start:end], cache=cache_a, use_cache=True)
+            b = native(ids[:, start:end], cache=cache_b, use_cache=True)
+            cache_a, cache_b = a.cache, b.cache
             torch.testing.assert_close(a.logits, b.logits, rtol=0, atol=0)
         assert len(cache_a.layers) == len(PLAN) == len(cache_b.layers)
         for beams in (1, 2):
@@ -376,8 +377,8 @@ def test_mhc_cache_matches_full_forward_and_keeps_visits_separate():
         cache = None
         pieces = []
         for start, end in [(0, 3), (3, 4), (4, 7), (7, 8)]:
-            output = model(ids[:, start:end], past_key_values=cache, use_cache=True)
-            cache = output.past_key_values
+            output = model(ids[:, start:end], cache=cache, use_cache=True)
+            cache = output.cache
             pieces.append(output.logits)
         torch.testing.assert_close(torch.cat(pieces, 1), full, rtol=1e-4, atol=1e-5)
         assert len(cache.layers) == len(PLAN)
@@ -409,7 +410,7 @@ def test_visit_cache_routes_state_quant_and_cached_generate():
         model.config.text_config, LeapQuantConfig(bits=8, window=4, rank=2)
     )
     view = _VisitCache(cache, physical, visit)
-    # The shared Qwen3.5 forward probes ``cache_params.layers[layer_idx]`` for
+    # The shared Qwen3.5 forward probes ``cache.layers[layer_idx]`` for
     # LeapQuant state, so a visit must expose its slot under the physical index.
     assert view.layers[physical] is cache.layers[visit]
     assert view.layers[physical].state_quant is not None
@@ -420,7 +421,7 @@ def test_visit_cache_routes_state_quant_and_cached_generate():
         generated = model.generate(
             ids, max_new_tokens=1, do_sample=False, eos_token_id=None, pad_token_id=0
         )
-    assert cached.past_key_values is not None
+    assert cached.cache is not None
     assert generated.shape == (1, ids.shape[1] + 1)
 
 
@@ -429,12 +430,12 @@ def test_foreign_caches_are_replaced_only_when_empty():
     ids = torch.tensor([[1, 2, 3]])
     with torch.inference_mode():
         physical = DynamicCache(config=model.config.text_config)
-        output = model(ids, past_key_values=physical, use_cache=True)
-        assert output.past_key_values is not physical and len(output.past_key_values.layers) == len(PLAN)
+        output = model(ids, cache=physical, use_cache=True)
+        assert output.cache is not physical and len(output.cache.layers) == len(PLAN)
         populated = DynamicCache(config=model.config.text_config)
         populated.update(torch.zeros(1, 2, 3, 8), torch.zeros(1, 2, 3, 8), 3)
         with pytest.raises(ValueError, match="execution plan"):
-            model(ids, past_key_values=populated, use_cache=True)
+            model(ids, cache=populated, use_cache=True)
 
 
 def test_full_size_meta_model_matches_released_key_inventory():
@@ -548,7 +549,7 @@ def test_public_load_ignores_hostile_auto_map_without_trust_or_bypass(tmp_path, 
     monkeypatch.setattr(builtins, "__import__", deny_checkpoint)
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is SenseNovaLoopConfig
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded.model) is SenseNovaLoopForConditionalGeneration
     assert loaded.trust_remote_code is False
     assert type(loaded.processor) is Qwen3VLProcessor
@@ -563,7 +564,7 @@ def test_public_awq_quantizes_shared_linears_keeps_routers_and_aux_tensors(tmp_p
     source = tmp_path / "source"
     original, marker = write_checkpoint(source)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
-    loaded = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    loaded = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 6, 5, 4, 7, 9, 11]]),
                     "attention_mask": torch.ones(1, 10, dtype=torch.long)}]
     loaded.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)

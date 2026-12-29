@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 import torch
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache, StaticCache
 
 from gptqmodel.models.definitions.ricursive import RicursiveQModel
 from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveConfig
 from gptqmodel.models.ports.ricursive.modeling_ricursive import RicursiveForCausalLM
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from tests.port_assets import iter_port_assets, read_port_asset
 
 
@@ -166,8 +166,6 @@ def test_independent_equations(kv_heads, features, layout, dtype):
 @pytest.mark.parametrize("window", [1, 4, 32, None])
 @torch.inference_mode()
 def test_cache_multitoken_eviction_padding_and_independent_keys(cache_kind, window):
-    if window == 1 and cache_kind == "hybrid":
-        pytest.skip("framework DynamicSlidingWindowLayer keeps every key when sliding_window == 1")
     model = _model(sliding_window=window)
     ids = torch.arange(3, 16)[None].repeat(2, 1)
     mask = torch.ones_like(ids)
@@ -179,8 +177,8 @@ def test_cache_multitoken_eviction_padding_and_independent_keys(cache_kind, wind
              "static": lambda: StaticCache(config=model.config, max_cache_len=24)}[cache_kind]()
     for start, end in ((0, 1), (1, 5), (5, 6), (6, 12), (12, 13)):
         actual = model(ids[:, start:end], attention_mask=mask[:, :end], position_ids=positions[:, start:end],
-                       past_key_values=cache, use_cache=True)
-        cache = actual.past_key_values
+                       cache=cache, use_cache=True)
+        cache = actual.cache
         assert int(cache.get_seq_length()) == end
         valid = mask[:, start:end].bool()
         torch.testing.assert_close(actual.logits[valid], expected[:, start:end][valid], atol=3e-6, rtol=3e-5)
@@ -264,11 +262,12 @@ def test_assignment_chunk_budget_and_failed_checkpoint_repair(tmp_path, assign, 
 def _tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                   **{str(i): i for i in range(4, 64)}}, unk_token="[UNK]"))
-    PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
-                            eos_token="[EOS]", unk_token="[UNK]").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
+                            eos_token="[EOS]", unk_token="[UNK]").save(path)
 
 
 def _released_tokenizer(path, release="preview"):
@@ -309,7 +308,7 @@ def _hostile(path):
 @pytest.mark.parametrize("release", ["preview", "base"])
 @torch.inference_mode()
 def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_path, monkeypatch, trust, bypass, release):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     model = _model(vocab_size=100352, bos_token_id=100257,
                    eos_token_id=100265 if release == "preview" else 100257, pad_token_id=100277)
     ids = torch.tensor([[3, 5, 7, 9]])
@@ -328,7 +327,7 @@ def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_pa
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, code_revision="untrusted-code-revision",
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted-code-revision"),
                            device="cpu", dtype=torch.float32)
     assert isinstance(loaded, RicursiveQModel)
     assert type(loaded.model) is RicursiveForCausalLM
@@ -357,7 +356,7 @@ def test_public_hostile_dispatch_generation_policy_retry_and_dense_reload(tmp_pa
         target = tmp_path / f"dense{cycle}"
         loaded.model.save(target)
         loaded.tokenizer.save(target)
-        loaded = GPTQModel.load(str(target), trust_remote_code=trust, code_revision="untrusted-code-revision",
+        loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted-code-revision"),
                                device="cpu", dtype=torch.float32)
         torch.testing.assert_close(loaded.model(ids, use_cache=False).logits, expected, atol=2e-5, rtol=2e-5)
         assert loaded.model.generation_config.eos_token_id == eos_policy
@@ -377,7 +376,7 @@ def test_public_awq_every_linear_dense_owner_and_two_reloads(tmp_path, offload, 
     model.save(tmp_path)
     _tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     assert (wrapper.checkpoint_source is not None) == offload
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

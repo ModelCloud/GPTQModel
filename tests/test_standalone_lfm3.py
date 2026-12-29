@@ -7,12 +7,14 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
 from tests.test_standalone_llama import _PROMPTS, convert_sharded
 
 
 @pytest.fixture(scope="module", params=["convert", "calibrate_gptq_v2"], ids=["awq", "calibrated_gptq"])
 def packed(request, tmp_path_factory):
+    from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
     from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
     from tests.test_lfm3_local_port import tiny_config
     from tests.test_llama_local_port import save_tokenizer
@@ -33,7 +35,7 @@ def packed(request, tmp_path_factory):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(71)
-        model = Lfm3ForCausalLM(config).half().eval()
+        model = Lfm3ForCausalLM(Lfm3Config.from_dict(config.to_dict())).half().eval()
         with torch.no_grad():
             for name, tensor in model.named_parameters():
                 if "norm.weight" in name:
@@ -43,7 +45,7 @@ def packed(request, tmp_path_factory):
         state = model.state_dict()
         if request.param == "convert":
             state = {key.replace(".g_proj.", ".gate_proj."): value for key, value in state.items()}
-        model.save(source, state_dict=state, max_shard_size="35KB")
+        model.save(source, state_dict=state, shard=ShardConfig(layout="flat", max_shard_size="35KB"))
     save_tokenizer(source)
     config_path = source / "config.json"
     metadata = json.loads(config_path.read_text())

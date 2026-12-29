@@ -115,7 +115,7 @@ class NemotronH_Omni_Reasoning_V3(NativeOmni):
     @can_return_tuple
     def forward(self, input_ids=None, pixel_values=None, image_grid_hw=None, pixel_values_videos=None,
                 input_features=None, input_features_mask=None, attention_mask=None, position_ids=None,
-                past_key_values=None, labels=None, inputs_embeds=None, use_cache=None, **kwargs):
+                cache=None, labels=None, inputs_embeds=None, use_cache=None, **kwargs):
         _, inputs_embeds, attention_mask, position_ids, labels = self._merge_media(
             input_ids, inputs_embeds, pixel_values=pixel_values, image_grid_hw=image_grid_hw,
             pixel_values_videos=pixel_values_videos, input_features=input_features,
@@ -123,7 +123,7 @@ class NemotronH_Omni_Reasoning_V3(NativeOmni):
             position_ids=position_ids, labels=labels,
         )
         return self.language_model(inputs_embeds=inputs_embeds, attention_mask=attention_mask,
-                                   position_ids=position_ids, past_key_values=past_key_values,
+                                   position_ids=position_ids, cache=cache,
                                    labels=labels, use_cache=use_cache, return_dict=True, **kwargs)
 
     @torch.no_grad()

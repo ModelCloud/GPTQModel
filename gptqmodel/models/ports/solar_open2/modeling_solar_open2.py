@@ -46,7 +46,6 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_recurrent_attention_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -226,13 +225,13 @@ class SolarOpen2LinearAttention(nn.Module):
         self,
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, None]:
         hidden_states = apply_mask_to_padding_states(hidden_states, attention_mask)
         batch_size, seq_len, _ = hidden_states.shape
 
-        recurrent_state = past_key_values.get_recurrent_state(self.layer_idx) if past_key_values is not None else None
+        recurrent_state = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
 
         q = self.q(hidden_states)
         k = self.k(hidden_states)
@@ -240,8 +239,8 @@ class SolarOpen2LinearAttention(nn.Module):
         mixed = torch.cat((q, k, v), dim=-1).transpose(1, 2)  # (batch, 3 * projection, seq_len)
         conv_weight = self._conv_weight()
 
-        if past_key_values is not None:
-            mixed = past_key_values.update_conv_state(
+        if cache is not None:
+            mixed = cache.update_conv_state(
                 mixed,
                 self.layer_idx,
                 conv_kernel_size=self.conv_size,
@@ -281,12 +280,12 @@ class SolarOpen2LinearAttention(nn.Module):
             g=g,
             beta=beta,
             initial_state=recurrent_state,
-            output_final_state=past_key_values is not None,
+            output_final_state=cache is not None,
             use_qk_l2norm_in_kernel=True,
         )
 
-        if past_key_values is not None:
-            past_key_values.update_recurrent_state(recurrent_state, self.layer_idx)
+        if cache is not None:
+            cache.update_recurrent_state(recurrent_state, self.layer_idx)
 
         g_out = self.g_proj(hidden_states) if self.use_full_proj else self.g_b_proj(self.g_a_proj(hidden_states))
         g_out = g_out.reshape(batch_size, -1, self.num_heads, self.head_dim)
@@ -335,7 +334,7 @@ class SolarOpen2Attention(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: torch.Tensor | None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         input_shape = hidden_states.shape[:-1]
@@ -355,8 +354,8 @@ class SolarOpen2Attention(nn.Module):
             cos, sin = position_embeddings
             query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -457,7 +456,7 @@ class SolarOpen2DecoderLayer(GradientCheckpointingLayer):
         position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> torch.Tensor:
         residual = hidden_states
@@ -466,7 +465,7 @@ class SolarOpen2DecoderLayer(GradientCheckpointingLayer):
             hidden_states=hidden_states,
             position_embeddings=position_embeddings,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            cache=cache,
             **kwargs,
         )
         hidden_states = residual + hidden_states
@@ -575,7 +574,6 @@ class SolarOpen2Model(SolarOpen2ModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -607,7 +605,7 @@ class SolarOpen2Model(SolarOpen2ModelBase):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": cache,
+                "cache": cache,
                 "position_ids": position_ids,
             }
             # Create the masks
@@ -625,7 +623,7 @@ class SolarOpen2Model(SolarOpen2ModelBase):
                 position_embeddings=position_embeddings,
                 attention_mask=causal_mask_mapping[self.config.layer_types[i]],
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -634,7 +632,7 @@ class SolarOpen2Model(SolarOpen2ModelBase):
 
         return MoeModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache,
+            cache=cache,
         )
 
 
@@ -658,7 +656,6 @@ class SolarOpen2ForCausalLM(SolarOpen2ModelBase, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -676,7 +673,7 @@ class SolarOpen2ForCausalLM(SolarOpen2ModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -691,7 +688,7 @@ class SolarOpen2ForCausalLM(SolarOpen2ModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )

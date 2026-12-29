@@ -1,0 +1,7 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+This independent port implements the VideoLLaMA3 checkpoint and processor
+contracts using GPT-QModel runtime components. Its numerical reference is the
+Transformers 5.26 implementation and the public lkhl/VideoLLaMA3-2B-Image-HF
+safetensors conversion, revision 8694f8ccf5df92ac306ed46149e1e96cb319d90e.

@@ -171,7 +171,7 @@ def test_moe_prepared_inputs_and_interleaved_decode(checkpoint, device):
         token = expected.logits[:, -1].argmax(-1, keepdim=True)
         generated = [token.item()]
         for _ in range(2):
-            expected = reference(input_ids=token, cache=expected.past_key_values, use_cache=True)
+            expected = reference(input_ids=token, cache=expected.cache, use_cache=True)
             actual = model(input_ids=token, cache=actual.cache, use_cache=True)
             torch.testing.assert_close(actual.logits, expected.logits, rtol=4e-5, atol=1e-5)
             token = expected.logits[:, -1].argmax(-1, keepdim=True)

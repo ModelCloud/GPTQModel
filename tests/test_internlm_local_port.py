@@ -11,7 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.internlm import InternLMQModel
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.mark.parametrize("trust", [False, True])
@@ -135,8 +135,8 @@ def test_internlm_matches_upstream_computation_and_raw_key_cache(bias, rotary_ty
                 weights, model.config, tokens[:, start:end], positions[:, start:end], padding[:, :end], reference_cache,
             )
             actual = model(tokens[:, start:end], position_ids=positions[:, start:end],
-                           attention_mask=padding[:, :end], past_key_values=cache, use_cache=True)
-            cache = actual.past_key_values
+                           attention_mask=padding[:, :end], cache=cache, use_cache=True)
+            cache = actual.cache
             torch.testing.assert_close(actual.logits, expected, atol=tolerance, rtol=tolerance)
             assert cache.get_seq_length() == end
             for index, (raw_keys, _, key_positions) in enumerate(reference_cache):
@@ -155,7 +155,7 @@ def test_internlm_generation_cache_save_reload_and_causality(tmp_path, implement
     with torch.no_grad():
         expected = model(ids, use_cache=False).logits
         prefix = model(ids[:, :3])
-        continued = model(ids[:, 3:], past_key_values=prefix.past_key_values)
+        continued = model(ids[:, 3:], cache=prefix.cache)
         torch.testing.assert_close(continued.logits, expected[:, 3:], atol=2e-7, rtol=1e-5)
         perturbed = ids.clone()
         perturbed[:, -1] = 11
@@ -180,11 +180,11 @@ def test_internlm_cache_metadata_follows_reorder_crop_reset_and_read_only_use():
     ids = torch.tensor([[1, 5, 7], [2, 6, 8]])
     positions = torch.tensor([[2, 3, 4], [8, 9, 10]])
     with torch.no_grad():
-        cache = model(ids, position_ids=positions).past_key_values
+        cache = model(ids, position_ids=positions).cache
         assert isinstance(cache, InternLMCache)
         original = copy.deepcopy(cache)
         model(ids[:, :1], position_ids=positions[:, :1] + 3,
-              past_key_values=cache, use_cache=False)
+              cache=cache, use_cache=False)
         assert cache.get_seq_length() == 3
         for current, before in zip(cache.layers, original.layers):
             torch.testing.assert_close(current.keys, before.keys)
@@ -199,7 +199,7 @@ def test_internlm_cache_metadata_follows_reorder_crop_reset_and_read_only_use():
         cache.reset()
         assert cache.positions == {}
         assert cache.get_seq_length() == 0
-        fresh = model(ids[:, :1], past_key_values=cache)
+        fresh = model(ids[:, :1], cache=cache)
         torch.testing.assert_close(fresh.logits, model(ids[:, :1]).logits)
 
 
@@ -207,23 +207,26 @@ def test_internlm_invalid_mask_does_not_poison_cache_retry():
     model = _model()
     ids = torch.tensor([[1, 7, 9]])
     with torch.no_grad():
-        cache = model(ids[:, :2]).past_key_values
+        cache = model(ids[:, :2]).cache
         with pytest.raises(ValueError, match="complete key sequence"):
-            model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(1, 2))
+            model(ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 2))
         assert cache.get_seq_length() == 2
-        actual = model(ids[:, 2:], past_key_values=cache).logits
+        actual = model(ids[:, 2:], cache=cache).logits
         torch.testing.assert_close(actual, model(ids, use_cache=False).logits[:, -1:], atol=2e-7, rtol=1e-5)
 
 
 def _write_tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "[EOS]": 2,
                                    **{str(i): i for i in range(3, 37)}}, unk_token="[UNK]"))
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]",
-                                       unk_token="[UNK]", eos_token="[EOS]")
-    tokenizer.save_pretrained(path)
+    tokenizer = TokenizersBackend(
+        tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]",
+    )
+    tokenizer.save(dst=path)
 
 
 def _write_release_tokenizer(path):
@@ -234,7 +237,7 @@ def _write_release_tokenizer(path):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_internlm_public_dispatch_uses_definition_owned_model(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     model = _model()
     model.save(tmp_path)
     _write_release_tokenizer(tmp_path)
@@ -249,7 +252,7 @@ def test_internlm_public_dispatch_uses_definition_owned_model(tmp_path, monkeypa
     (tmp_path / "checkpoint_code.py").write_text(
         f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint Python executed')\n"
     )
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert isinstance(loaded, InternLMQModel)
     assert type(loaded.model).__module__.startswith(
         "gptqmodel.models.ports.internlm.")
@@ -271,7 +274,7 @@ def test_internlm_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, 
     model.save(tmp_path)
     _write_release_tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     applied = []
     original_apply_scale = awq_processor.apply_scale
 

@@ -133,7 +133,7 @@ def _calibration():
 def _quantize(src, out):
     model = GPTQModel.load(
         str(src),
-        GPTQConfig(bits=4, group_size=32, offload_to_disk=True),
+        quant=GPTQConfig(bits=4, group_size=32, offload_to_disk=True),
         device="cpu",
         dtype=torch.float16,
     )
@@ -161,7 +161,7 @@ def test_untied_internvl_head_survives_quantize_and_save(tmp_path):
 
     model = GPTQModel.load(
         str(source),
-        GPTQConfig(bits=4, group_size=32, offload_to_disk=True),
+        quant=GPTQConfig(bits=4, group_size=32, offload_to_disk=True),
         device="cpu",
         dtype=torch.float16,
     )
@@ -247,7 +247,7 @@ def test_untied_head_can_be_quantized_and_reloaded(tmp_path, offload_to_disk):
 
     model = GPTQModel.load(
         str(source),
-        GPTQConfig(
+        quant=GPTQConfig(
             bits=4,
             group_size=32,
             offload_to_disk=offload_to_disk,

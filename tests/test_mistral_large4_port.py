@@ -13,7 +13,7 @@ import torch
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, HubConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.mistral_large4 import MistralLarge4QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -648,7 +648,7 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        subfolder="publisher",
+        hub=HubConfig(subfolder="publisher"),
         tokenizer=tokenizer,
         dtype=torch.float32,
         device="cpu",
@@ -690,7 +690,7 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
     )
     lazy = GPTQModel.load(
         str(publisher),
-        quantize_config=lazy_config,
+        quant=lazy_config,
         tokenizer=tokenizer,
         dtype=torch.bfloat16,
     )
@@ -740,7 +740,7 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
     )
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         tokenizer=tokenizer,
         dtype=torch.float32,
     )
@@ -854,7 +854,7 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
         bits=4, group_size=32, device="cpu", offload_to_disk=False, fallback=None
     )
     with pytest.raises(NotImplementedError):
-        GPTQModel.load(str(source), quantize_config=awq_config)
+        GPTQModel.load(str(source), quant=awq_config)
 
 
 def test_saved_awq_checkpoint_is_rejected_before_tensor_loading(tmp_path):
@@ -1023,7 +1023,7 @@ def test_conversation_calibration(tmp_path):
     ]
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=GPTQConfig(
+        quant=GPTQConfig(
             bits=4,
             group_size=32,
             device="cpu",

@@ -280,9 +280,17 @@ class AllSparkLinear(GPTQQuantLinear):
         self.validate_device(qweight.device)
         k4, n = qweight.shape
         k = k4 * self.pack_factor
-        shifts = (torch.arange(self.pack_factor, device=qweight.device, dtype=torch.int32)
-                  * 8).view(self.pack_factor, 1)
-        codes = ((qweight.view(k4, 1, n) >> shifts) & 0xFF).reshape(k, n).to(torch.uint8)
+        # Each int32 holds four consecutive K-axis code bytes. Viewing the
+        # words as bytes and moving the byte axis ahead of N produces the
+        # contiguous (K, N) code matrix without the two int32-sized broadcast
+        # temporaries that previously cost 8 bytes per weight.
+        codes = (
+            qweight.contiguous()
+            .view(torch.uint8)
+            .view(k4, n, self.pack_factor)
+            .permute(0, 2, 1)
+            .reshape(k, n)
+        )
 
         scales = self.scales.data.reshape(self._num_groups, self.out_features).contiguous()
         if self._hip:

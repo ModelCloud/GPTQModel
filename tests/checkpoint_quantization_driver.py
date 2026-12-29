@@ -22,7 +22,7 @@ def main():
     )
     from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
     from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
@@ -173,7 +173,7 @@ def main():
         if config.model_type == "qwen3_moe"
         else None,
     )
-    model = GPTQModel.load(args.model, quantize_config=qcfg, backend=backend)
+    model = GPTQModel.load(args.model, quant=qcfg, backend=backend)
 
     if args.require_gpus:
         import json

@@ -10,7 +10,7 @@ from pathlib import Path
 import torch
 from model_test import ModelTest
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.utils.torch import torch_empty_cache
 
@@ -177,9 +177,9 @@ class TestLlama3_2LazyTurtleMemory(ModelTest):
 
             model = GPTQModel.load(
                 self.NATIVE_MODEL_ID,
-                quantize_config=quantize_config,
+                quant=quantize_config,
                 dtype=self.TORCH_DTYPE,
-                attn_implementation="eager",
+                attn=EagerAttn(),
             )
 
             probe, records = self._build_layer_probe(checkpoint_path)

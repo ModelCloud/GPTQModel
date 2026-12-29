@@ -123,7 +123,7 @@ def test_stock_checkpoint_load_preserves_independent_projections_and_cache_parit
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
         dtype=torch.float32,
     )
     vendored = loaded.model.eval()
@@ -149,20 +149,20 @@ def test_stock_checkpoint_load_preserves_independent_projections_and_cache_parit
 
         stock_step = stock_model(
             input_ids=next_ids,
-            past_key_values=stock_prefill.past_key_values,
+            cache=stock_prefill.cache,
             use_cache=True,
         )
         vendored_step = vendored(
             input_ids=next_ids,
-            cache=vendored_prefill.past_key_values,
+            cache=vendored_prefill.cache,
             use_cache=True,
         )
         torch.testing.assert_close(vendored_step.logits, stock_step.logits, atol=1e-5, rtol=1e-5)
         torch.testing.assert_close(vendored_step.logits, vendored_full.logits[:, 4:, :], atol=1e-5, rtol=1e-5)
 
         for stock_layer, vendored_layer in zip(
-            stock_step.past_key_values.layers,
-            vendored_step.past_key_values.layers,
+            stock_step.cache.layers,
+            vendored_step.cache.layers,
             strict=True,
         ):
             torch.testing.assert_close(vendored_layer.keys, stock_layer.keys, atol=1e-5, rtol=1e-5)
@@ -199,7 +199,7 @@ def test_missing_residual_projection_is_scaled_without_overwriting_loaded_peers(
 
     loaded = GPTQModel.load(
         str(tmp_path),
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
         dtype=torch.float32,
     )
     vendored = loaded.model.eval()

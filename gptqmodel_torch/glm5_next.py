@@ -111,7 +111,6 @@ class _Glm5RoutedMLP(_RoutedMLP):
     expert_class = _Glm5MLP
     shared_expert_class = _Glm5SharedMLP
     stable_routing = True
-    inactive_router_score = float("-inf")
 
 
 class _Glm5Layer(nn.Module):

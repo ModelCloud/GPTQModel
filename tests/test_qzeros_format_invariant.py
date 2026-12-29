@@ -30,7 +30,7 @@ from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.checkpoint_state import checkpoint_serialization
@@ -121,7 +121,7 @@ def _checkpoint_state(fmt):
         quant.pack_original(linear, scales, zeros)
         model.set_submodule(name, quant)
     if fmt == FORMAT.GPTQ:
-        convert_gptq_v2_to_v1_format(model, qcfg, TorchLinear)
+        convert_gptq_v2_to_v1_format(model)
     for module in model.modules():
         if isinstance(module, TorchLinear):
             module._checkpoint_format_on_disk = fmt
@@ -188,7 +188,7 @@ def _load(path):
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
 
 
@@ -433,7 +433,7 @@ def _quantized_nll(tmp_path, fmt):
     )
     model = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
         dtype=torch.float16,

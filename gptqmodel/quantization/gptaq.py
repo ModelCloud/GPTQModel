@@ -21,6 +21,7 @@ from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from ..utils.torch import torch_sync
+from .config import mse_search_exponent, mse_uses_input_energy
 from .device_order import ordered_partial_devices as _ordered_partial_devices
 from .gar import (
     compose_final_perm,
@@ -31,7 +32,9 @@ from .gar import (
 )
 from .gptq import (
     GPTQ,
+    _column_span,
     _dynamic_group_processing_blocks,
+    _gather_columns,
     _move_static_groups,
     _rank_one_outer,
     _static_group_of_column,
@@ -45,15 +48,13 @@ from .gptq import (
 log = setup_logger()
 
 
-class GPTAQ(GPTQ):
-    """GPTAQ quantizer with GPTQ-compatible public sample and loss reporting.
+class NativeHessianGPTQ(GPTQ):
+    """Capture paired dense and replay inputs with a private Hessian per device."""
 
-    GPTAQ's upstream Hessian recurrence is normalized by calibration requests.
-    Keep that internal normalization intact while exposing token counts and a
-    token-normalized average loss so logs remain comparable with GPTQ.
-    """
-
-    def __init__(self, module: NamedModule, qcfg: Optional[QuantizeConfig] = None, region_timer=None):
+    def __init__(
+        self, module: NamedModule, qcfg: Optional[QuantizeConfig] = None,
+        region_timer=None, *, use_native_delta: bool, paired_expert: bool = False,
+    ):
         from ..looper.native_processor import NATIVE_INPUTS_STATE_KEY  # avoid import loop
 
         super().__init__(module, qcfg, region_timer=region_timer)
@@ -70,19 +71,12 @@ class GPTAQ(GPTQ):
         self._gptaq_active_device = None
         self._gptaq_active_count = 0
 
-        # ``alpha == 0`` zeroes the whole correction term, so the native pass
-        # and its ``dXXT`` product cannot change a weight. Keep the plain GPTQ
-        # recurrence and packet path, but skip the capture pairing and the
-        # matrix accumulation (#8286). A config without a ``gptaq`` section
-        # keeps the historical behaviour for direct callers.
-        gptaq_config = getattr(self.qcfg, "gptaq", None)
-        alpha_active = gptaq_config is None or float(gptaq_config.alpha) > 0.0
         # Routed experts receive a different token subset on the quantized path
         # than they did on the full-precision pass, so `native_inps` cannot be
         # paired by call order. Fall back to dXXT = 0 (plain GPTQ) for them;
         # the structural mark comes from the model's module plan.
-        self._use_native_delta = alpha_active and not bool(
-            module.state.get("is_routed_expert", False)
+        self._use_native_delta = use_native_delta and (
+            paired_expert or not module.state.get("is_routed_expert", False)
         )
         if self._use_native_delta:
             self.native_inps = module.state.pop(NATIVE_INPUTS_STATE_KEY)
@@ -104,7 +98,8 @@ class GPTAQ(GPTQ):
             self.process_batch(inp, batch_index=batch_index)
 
     def process_batch(
-        self, inp: torch.Tensor, batch_index: Optional[int] = None
+        self, inp: torch.Tensor, batch_index: Optional[int] = None, *,
+        residual_delta: Optional[torch.Tensor] = None,
     ) -> Tuple[int, Optional[torch.Tensor], torch.device]:
         """Accumulate one batch; ``batch_index`` pairs it with its native input."""
         inp = inp.to(dtype=torch.float32)
@@ -139,9 +134,12 @@ class GPTAQ(GPTQ):
                     self.module, native_inp, columns_first=True
                 )
 
-        self._accumulate_device_batch(inp, native_inp, batch_request_count)
-        self._gptaq_batch_request_count += batch_request_count
         token_count = inp.shape[1]
+        if token_count == 0:
+            return 0, None, inp.device
+
+        self._accumulate_device_batch(inp, native_inp, batch_request_count, residual_delta)
+        self._gptaq_batch_request_count += batch_request_count
         self.nsamples += token_count
         # The Hessian partial is accumulated per device above, so no per-batch
         # ``xtx`` is handed back to the caller.
@@ -152,6 +150,7 @@ class GPTAQ(GPTQ):
         inp: torch.Tensor,
         native_inp: Optional[torch.Tensor],
         batch_request_count: int,
+        residual_delta: Optional[torch.Tensor] = None,
     ) -> None:
         """Accumulate one batch into its own device's Hessian/dXXT partial."""
 
@@ -220,6 +219,11 @@ class GPTAQ(GPTQ):
             inp = inp * cap_scale
             if use_native:
                 native_inp = native_inp * cap_scale
+
+        if residual_delta is not None:
+            if cap_scale is not None:
+                residual_delta = residual_delta * cap_scale.T
+            self._accumulate_residual(inp, residual_delta)
 
         device_count += batch_request_count
         scale = math.sqrt(2 / device_count)
@@ -293,7 +297,7 @@ class GPTAQ(GPTQ):
         if self.dXXT.device != self.H.device:
             self.dXXT = safe_move_to(self.dXXT, self.H.device, dtype=torch.float32)
 
-    def adopt_hessian_from(self, leader: "GPTAQ") -> None:
+    def adopt_hessian_from(self, leader: "NativeHessianGPTQ") -> None:
         """Copy a sibling leader's ``H`` and ``dXXT`` instead of recomputing both.
 
         ``GPTAQ.add_batch`` depends only on the module input and the paired
@@ -365,6 +369,54 @@ class GPTAQ(GPTQ):
             # dead references to the shared sibling storage.
             self.native_inps = []
 
+    def free(self):
+        super().free()
+
+        self.native_inps = []
+        self._gptaq_device_hessian.clear()
+        self._gptaq_device_dxxT.clear()
+        self._gptaq_device_counts.clear()
+        if hasattr(self, 'dXXT'):
+            del self.dXXT
+
+
+class GPTAQ(NativeHessianGPTQ):
+    """GPTAQ quantizer with GPTQ-compatible public sample and loss reporting.
+
+    GPTAQ's upstream Hessian recurrence is normalized by calibration requests.
+    Keep that internal normalization intact while exposing token counts and a
+    token-normalized average loss so logs remain comparable with GPTQ.
+    """
+
+    def _native_delta_requested(self, qcfg: Optional[QuantizeConfig]) -> bool:
+        """Whether the configured correction needs paired native inputs."""
+
+        gptaq_config = getattr(qcfg, "gptaq", None)
+        # A config without a ``gptaq`` section keeps the historical behaviour
+        # for direct callers.
+        return gptaq_config is None or float(gptaq_config.alpha) > 0.0
+
+    def _correction_coefficients(self) -> Tuple[float, float]:
+        """Return the P1 and P2 residual coefficients for the solver."""
+
+        gptaq_config = getattr(self.qcfg, "gptaq", None)
+        if gptaq_config is None:
+            raise ValueError("GPTAQ requires `gptaq` configuration.")
+        return float(gptaq_config.alpha), 0.0
+
+    def _capture_original_weight(self, weight: torch.Tensor) -> Optional[torch.Tensor]:
+        """Snapshot the pre-quantization weight for a second correction term."""
+
+        return None
+
+    def __init__(self, module: NamedModule, qcfg: Optional[QuantizeConfig] = None, region_timer=None):
+        super().__init__(
+            module,
+            qcfg,
+            region_timer,
+            use_native_delta=self._native_delta_requested(qcfg),
+        )
+
     @staticmethod
     def _token_normalized_avg_loss(loss_sum: float, batch_request_count: int, token_count: int) -> float:
         """Convert GPTAQ's batch-normalized loss sum to GPTQ's token-normalized mean.
@@ -394,10 +446,9 @@ class GPTAQ(GPTQ):
         parallelism padding, and a block size that differs from the group.
         """
 
-        mse = getattr(self.qcfg, "mse", None)
         if self.qcfg.static_groups or self._tp_pad_cols:
             return False
-        if mse is not None and getattr(mse, "norm", 0.0):
+        if mse_search_exponent(self.qcfg, mse_uses_input_energy(self.qcfg)) > 0.0:
             return False
         group_size = self.qcfg.group_size
         if group_size not in (16, 32, 64, 128) or self.columns % group_size:
@@ -469,12 +520,21 @@ class GPTAQ(GPTQ):
         # One owner neutralizes the weight, the Hessian and GPTAQ's native
         # correction matrix before any grid is fitted (#5766, #5960). A grouped
         # pass fits each group it reads in the block loop below.
+        # As in GPTQ: ``energy`` is in natural column order, ``ordered_energy`` in
+        # the order the block pass sees.
+        energy = self._search_energy(H)
+        ordered_energy = energy
         self.prepare_block_grid(
             W,
             hessian=H,
             correction=self.dXXT if self._use_native_delta else None,
             fit_whole_row=self.qcfg.group_size == -1,
+            energy=energy,
         )
+        # ResComp keeps the pre-quantization working weight for its
+        # compensation-aware residual.  The snapshot is taken after dead
+        # columns are neutralized and before any permutation.
+        W0 = self._capture_original_weight(W)
 
         # g_idx = []
         scale = []
@@ -487,7 +547,11 @@ class GPTAQ(GPTQ):
             groups = []
             for i in range(0, self.columns, self.qcfg.group_size):
                 quantizer = copy.deepcopy(self.quantizer)
-                self._fit_weight_params(W[:, i: (i + self.qcfg.group_size)], quantizer)
+                self._fit_weight_params(
+                    W[:, i: (i + self.qcfg.group_size)],
+                    quantizer,
+                    energy=_column_span(energy, i, i + self.qcfg.group_size),
+                )
 
                 scale.append(quantizer.scale)
                 zero.append(quantizer.zero)
@@ -496,6 +560,9 @@ class GPTAQ(GPTQ):
         if self.qcfg.desc_act:
             perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
+            ordered_energy = _gather_columns(energy, perm)
+            if W0 is not None:
+                W0 = W0[:, perm]
             H = gather_symmetric_permutation(H, perm)
             if self._use_native_delta:
                 self.dXXT = gather_symmetric_permutation(self.dXXT, perm)
@@ -514,6 +581,9 @@ class GPTAQ(GPTQ):
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
             W = W[:, final_perm]
+            ordered_energy = _gather_columns(energy, final_perm)
+            if W0 is not None:
+                W0 = W0[:, final_perm]
             H = gather_symmetric_permutation(H, final_perm)
             if self._use_native_delta:
                 self.dXXT = gather_symmetric_permutation(self.dXXT, final_perm)
@@ -527,8 +597,7 @@ class GPTAQ(GPTQ):
         # One host read for the module instead of one per column (#5720).
         static_group_of_column = _static_group_of_column(static_group_perm, self.qcfg.group_size)
 
-        if self.qcfg.gptaq is None:
-            raise ValueError("GPTAQ requires `gptaq` configuration.")
+        alpha, beta = self._correction_coefficients()
         result_device = torch.device(self.module.weight.data.device)
 
         # The block loss is only consumed as one scalar, so keep a block-sized
@@ -540,28 +609,40 @@ class GPTAQ(GPTQ):
             dtype=torch.float32,
             device=W.device,
         )
-        loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+        loss_total = self._loss_accumulator(W.device)
         Q = torch.zeros_like(W)
 
         def _inverse_and_delta():
+            # ResComp's P2 uses F X^T = H + D before damping mutates H.
+            correction_total = (
+                H + self.dXXT
+                if self._use_native_delta and beta > 0.0
+                else None
+            )
             inverse, used_damp = self.hessian_inverse(H)
             if inverse is None or not self._use_native_delta:
-                return inverse, used_damp, None
+                return inverse, used_damp, None, None
             # The native-delta product is another ``columns ** 2`` allocation,
             # so a solver workspace failure can surface here as well.
-            return (
-                inverse,
-                used_damp,
-                self.qcfg.gptaq.alpha
-                * ((self.dXXT @ inverse.T).triu(diagonal=1))
-                @ inverse,
+            p1 = (
+                alpha * ((self.dXXT @ inverse.T).triu(diagonal=1)) @ inverse
+                if alpha > 0.0
+                else None
             )
+            p2 = (
+                beta * ((correction_total @ inverse.T).triu(diagonal=1)) @ inverse
+                if correction_total is not None
+                else None
+            )
+            return inverse, used_damp, p1, p2
 
         def _prepare_cpu(cdu_device):
-            nonlocal H, W, Q, loss_scratch, loss_total, perm, invperm, final_perm, global_perm
+            nonlocal H, W, W0, Q, loss_scratch, loss_total, perm, invperm, final_perm, global_perm
             nonlocal static_group_perm, static_group_of_column, scale, zero
             H = H.to(device=cdu_device)
             W = W.to(device=cdu_device)
+            if W0 is not None:
+                W0 = W0.to(device=cdu_device)
             # ``Q``/``loss_scratch`` were sized from the accelerator weight,
             # but the block pass now writes host tensors.
             Q = torch.zeros_like(W)
@@ -570,7 +651,7 @@ class GPTAQ(GPTQ):
                 dtype=torch.float32,
                 device=cdu_device,
             )
-            loss_total = torch.zeros((), dtype=torch.float32, device=cdu_device)
+            loss_total = self._loss_accumulator(loss_scratch.device)
             if self._use_native_delta:
                 self.dXXT = self.dXXT.to(device=cdu_device)
             if self.qcfg.desc_act:
@@ -596,13 +677,13 @@ class GPTAQ(GPTQ):
                 # the block loop, so rebuild the pre-reorder measurement from
                 # the natural column order to match a run that never left the
                 # host.
-                self._fit_weight_params(W[:, invperm])
+                self._fit_weight_params(W[:, invperm], energy=energy)
             else:
-                self._fit_weight_params(W)
+                self._fit_weight_params(W, energy=ordered_energy)
             if self.qcfg.static_groups:
                 scale, zero = _move_static_groups(groups, cdu_device)
 
-        (Hinv, damp, P), cpu_fallback_used = self._run_with_accelerator_oom_cpu_fallback(
+        (Hinv, damp, P1_full, P2_full), cpu_fallback_used = self._run_with_accelerator_oom_cpu_fallback(
             _inverse_and_delta,
             source_device=H.device,
             stage="Hessian inverse",
@@ -614,7 +695,7 @@ class GPTAQ(GPTQ):
             self.H = None
             self.dXXT = None
             return self._rtn_fallback_after_hessian_failure(blocksize)
-        # The block pass reads only Hinv/P. Rebinding the cell releases the
+        # The block pass reads only Hinv/P1/P2. Rebinding the cell releases the
         # full fp32 Hessian captured by the inverse closures (#5717).
         H = None
         if self._use_native_delta:
@@ -625,9 +706,9 @@ class GPTAQ(GPTQ):
         # correction term, so GPTAQ gets the same speedup as plain GPTQ while
         # the trailing propagation stays in torch. The tail below is shared, so
         # the permutation restore and packing stay identical.
-        if self._mlx_gptaq_block_supported(W, Hinv, blocksize):
+        if P2_full is None and self._mlx_gptaq_block_supported(W, Hinv, blocksize):
             scale, zero, loss_total = self._quantize_blocks_mlx(
-                W, Q, Hinv, blocksize, correction=P
+                W, Q, Hinv, blocksize, correction=P1_full
             )
             use_mlx_block = True
         else:
@@ -648,13 +729,15 @@ class GPTAQ(GPTQ):
             Err1 = torch.zeros_like(W1)
             Losses1 = loss_scratch[:, :count]
             Hinv1 = Hinv[i1:i2, i1:i2]
-            P1 = P[i1:i2, i1:i2] if P is not None else None
+            P1 = P1_full[i1:i2, i1:i2] if P1_full is not None else None
+            P2 = P2_full[i1:i2, i1:i2] if P2_full is not None else None
             # The in-block updates below mutate ``W1``. The deferred native
             # delta product must see each column's pre-update working value,
-            # exactly like the in-block ``P1`` term does; reading ``W1`` after
+            # exactly like the in-block ``P1``/``P2`` terms do; reading ``W1`` after
             # the loop would apply the correction to the post-update weight
             # (#5647).
-            W1_pre = torch.empty_like(W1) if P is not None else None
+            W1_pre = torch.empty_like(W1) if (P1 is not None or P2 is not None) else None
+            W0_1 = W0[:, i1:i2] if P2 is not None else None
 
             for i in range(count):
                 w = W1[:, i]
@@ -665,7 +748,10 @@ class GPTAQ(GPTQ):
                 if self.qcfg.group_size != -1:
                     if not self.qcfg.static_groups:
                         if (i1 + i) % self.qcfg.group_size == 0:
-                            self._fit_weight_params(W[:, (i1 + i): (i1 + i + self.qcfg.group_size)])
+                            self._fit_weight_params(
+                                W[:, (i1 + i): (i1 + i + self.qcfg.group_size)],
+                                energy=_column_span(ordered_energy, i1 + i, i1 + i + self.qcfg.group_size),
+                            )
 
                         if ((i1 + i) // self.qcfg.group_size) - now_idx == -1:
                             scale.append(self.quantizer.scale)
@@ -683,23 +769,42 @@ class GPTAQ(GPTQ):
                 Losses1[:, i] = (w - q) ** 2 / d ** 2
 
                 err1 = (w - q) / d
-                if P1 is None:
+                if P1 is None and P2 is None:
                     W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:])
-                else:
+                elif P2 is None:
                     W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:]) - _rank_one_outer(w, P1[i, i:])
+                elif P1 is None:
+                    W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:]) - _rank_one_outer(W0_1[:, i] - w, P2[i, i:])
+                else:
+                    W1[:, i:] -= (
+                        _rank_one_outer(err1, Hinv1[i, i:])
+                        - _rank_one_outer(w, P1[i, i:])
+                        - _rank_one_outer(W0_1[:, i] - w, P2[i, i:])
+                    )
                 Err1[:, i] = err1
 
             Q[:, i1:i2] = Q1
-            Losses1.div_(2)
-            loss_total.add_(Losses1.sum())
+            self._accumulate_block_loss(loss_total, Losses1)
 
-            if P is None:
+            if P1 is None and P2 is None:
                 W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:])
+            elif P2 is None:
+                W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:]) - W1_pre.matmul(P1_full[i1:i2, i2:])
+            elif P1 is None:
+                W[:, i2:] -= (
+                    Err1.matmul(Hinv[i1:i2, i2:])
+                    - (W0[:, i1:i2] - W1_pre).matmul(P2_full[i1:i2, i2:])
+                )
             else:
-                W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:]) - W1_pre.matmul(P[i1:i2, i2:])
+                W[:, i2:] -= (
+                    Err1.matmul(Hinv[i1:i2, i2:])
+                    - W1_pre.matmul(P1_full[i1:i2, i2:])
+                    - (W0[:, i1:i2] - W1_pre).matmul(P2_full[i1:i2, i2:])
+                )
 
         del Hinv
-        del P
+        del P1_full
+        del P2_full
 
         torch_sync()
 
@@ -709,9 +814,9 @@ class GPTAQ(GPTQ):
             self.nsamples,
         )
 
-        if math.isnan(avg_loss):
+        if not math.isfinite(avg_loss):
             print("Losses sum item:", loss_total.item())
-            raise ValueError(f"Quantization: Failed due to `NaN` loss for `{self.name}`")
+            raise ValueError(f"Quantization: Failed due to non-finite loss for `{self.name}`")
 
         group_size = self.qcfg.group_size if self.qcfg.group_size != -1 else self.columns
 
@@ -774,15 +879,6 @@ class GPTAQ(GPTQ):
         duration = time.time() - start
 
         return Q, scale, zero, g_idx, duration, avg_loss, damp, self.nsamples
-
-    def free(self):
-        super().free()
-
-        self._gptaq_device_hessian.clear()
-        self._gptaq_device_dxxT.clear()
-        self._gptaq_device_counts.clear()
-        if hasattr(self, 'dXXT'):
-            del self.dXXT
 
 
 __all__ = ["GPTAQ"]

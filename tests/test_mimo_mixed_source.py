@@ -293,7 +293,7 @@ def test_gptq_with_preserved_mtp_offline_dequantization(tmp_path: Path) -> None:
     }
     (source / "config.json").write_text(json.dumps(config))
     assert detect_format(source, config) == "gptq"
-    dequantize_model(source, output)
+    dequantize_model(src=source, dst=output)
     with safe_open(output / "model.safetensors", framework="pt") as reader:
         assert name + ".qweight" not in reader.keys()
         torch.testing.assert_close(
@@ -339,10 +339,9 @@ def test_input_capture_recognizes_expert_only_mixed_source(tmp_path: Path) -> No
     layer.mlp.experts[0].gate_proj = projection
     harness = SourceHarness(source_config())
     harness.model = shell
-    harness.checkpoint_source = CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path),
+    harness.checkpoint_source = CheckpointSource.load(
+        src=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={},
         target_model=shell,
     )
     harness._active_auto_module_decoder_config = AutoModuleDecoderConfig
@@ -393,10 +392,9 @@ def test_module_decoder_and_lazy_materialization_agree(
     layer = shell.model.layers[0]
     layer.self_attn = nn.Module()
     layer.self_attn.qkv_proj = nn.Linear(64, 88, bias=False, device="meta", dtype=dtype)
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource.load(
+        src=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={},
         target_model=shell,
     )
 
@@ -475,7 +473,7 @@ def test_offline_decoder_preserves_mtp_and_non_targets(
     (source / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": mapping})
     )
-    dequantize_model(source, output, target_dtype=target_dtype)
+    dequantize_model(src=source, dst=output, dtype=target_dtype)
     with safe_open(output / "weights.safetensors", framework="pt") as reader:
         expected = torch.tensor([1.0, 4.0] * 32).repeat(2, 1).to(target_dtype)
         torch.testing.assert_close(reader.get_tensor(name), expected, atol=0, rtol=0)

@@ -45,7 +45,7 @@ def public_fixture(path, layers=2):
     model = GPTPanguForCausalLM(
         tiny_config(vocab_size=40000, num_layers=layers, eos_token_id=9, pad_token_id=9)
     ).eval()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     tokenizer = GPTPanguTokenizer(path / "vocab.model", pad_token="<eot>")
     tokenizer.save(path)
     sentinel = "raise RuntimeError('CHECKPOINT PYTHON EXECUTED')\n"
@@ -192,8 +192,8 @@ def test_float64_source_decoder_oracle(layers, heads, inner, scaled, activation,
     for got, want in zip(actual.hidden_states, states, strict=True):
         torch.testing.assert_close(got, want, atol=2e-12, rtol=2e-12)
     for i, ((key, value), prob) in enumerate(zip(cache, probs, strict=True)):
-        torch.testing.assert_close(actual.past_key_values.layers[i].keys, key, atol=2e-12, rtol=2e-12)
-        torch.testing.assert_close(actual.past_key_values.layers[i].values, value, atol=2e-12, rtol=2e-12)
+        torch.testing.assert_close(actual.cache.layers[i].keys, key, atol=2e-12, rtol=2e-12)
+        torch.testing.assert_close(actual.cache.layers[i].values, value, atol=2e-12, rtol=2e-12)
         torch.testing.assert_close(actual.attentions[i], prob, atol=2e-12, rtol=2e-12)
 
 
@@ -215,7 +215,7 @@ def test_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, tied):
                 ids[:, start:end],
                 attention_mask=mask[:, :end],
                 position_ids=positions[:, start:end],
-                past_key_values=cache,
+                cache=cache,
             )
             valid = mask[:, end - 1].bool()
             torch.testing.assert_close(result.logits[valid, -1], full[valid, end - 1], atol=atol, rtol=atol)
@@ -231,7 +231,7 @@ def test_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, tied):
             torch.testing.assert_close(cached, uncached, rtol=0, atol=0)
         for cycle in range(2):
             target = tmp_path / str(cycle)
-            model.save(target, safe_serialization=True)
+            model.save(target)
             assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
             restored = GPTPanguForCausalLM.load(target, dtype=dtype).eval()
             assert (restored.lm_head.weight is restored.transformer.token_embedding.weight) is tied
@@ -248,15 +248,15 @@ def test_failure_before_cache_mutation_then_same_cache_retry():
     model = GPTPanguForCausalLM(tiny_config(max_position_embeddings=8)).eval()
     ids = torch.tensor([[4, 5, 6, 7]])
     with torch.no_grad():
-        cache = model(ids).past_key_values
+        cache = model(ids).cache
         frozen = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
         with pytest.raises(ValueError, match="context"):
-            model(torch.ones(1, 5, dtype=torch.long), past_key_values=cache)
+            model(torch.ones(1, 5, dtype=torch.long), cache=cache)
         assert cache.get_seq_length() == 4
         for layer, (key, value) in zip(cache.layers, frozen, strict=True):
             torch.testing.assert_close(layer.keys, key, rtol=0, atol=0)
             torch.testing.assert_close(layer.values, value, rtol=0, atol=0)
-        continuation = model(ids[:, :1], past_key_values=cache).logits
+        continuation = model(ids[:, :1], cache=cache).logits
         full = model(torch.cat((ids, ids[:, :1]), -1)).logits[:, -1:]
         torch.testing.assert_close(continuation, full)
 
@@ -265,11 +265,11 @@ def test_invalid_mask_retry_and_read_only_cache():
     model = GPTPanguForCausalLM(tiny_config()).eval()
     ids = torch.tensor([[4, 5, 6]])
     with torch.no_grad():
-        cache = model(ids).past_key_values
+        cache = model(ids).cache
         with pytest.raises(ValueError, match="attention_mask"):
-            model(ids[:, :1], past_key_values=cache, attention_mask=torch.ones(1, 3))
+            model(ids[:, :1], cache=cache, attention_mask=torch.ones(1, 3))
         assert cache.get_seq_length() == 3
-        got = model(ids[:, :1], past_key_values=cache, use_cache=False).logits
+        got = model(ids[:, :1], cache=cache, use_cache=False).logits
         assert cache.get_seq_length() == 3
         expected = model(torch.cat((ids, ids[:, :1]), -1)).logits[:, -1:]
         torch.testing.assert_close(got, expected)
@@ -328,7 +328,7 @@ def test_explicit_unsupported_sdpa_and_legacy_cache():
         GPTPanguForCausalLM.build(tiny_config(), attn_implementation="sdpa")
     model = GPTPanguForCausalLM(tiny_config())
     with pytest.raises(TypeError, match="DynamicCache"):
-        model(torch.tensor([[4, 5]]), past_key_values=((torch.zeros(1, 4, 1, 8),) * 2,))
+        model(torch.tensor([[4, 5]]), cache=((torch.zeros(1, 4, 1, 8),) * 2,))
 
 
 def test_real_tokenizer_source_ids_decode_and_two_reload_cycles(tmp_path):
@@ -367,7 +367,7 @@ def test_public_vocabulary_failure_and_repair(tmp_path, damage):
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -379,7 +379,7 @@ def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, 
     with torch.no_grad():
         oracle = expected(ids).logits
     wrapper = GPTQModel.load(
-        str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
+        str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
     )
     assert type(wrapper.model) is GPTPanguForCausalLM
     assert wrapper.tokenizer.encode("你好，世界！", add_special_tokens=False) == ids[0].tolist()
@@ -387,11 +387,11 @@ def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, 
         torch.testing.assert_close(wrapper.model(ids).logits, oracle, rtol=0, atol=0)
     for cycle in range(2):
         target = tmp_path / str(cycle)
-        wrapper.model.save(str(target), safe_serialization=True)
+        wrapper.model.save(str(target))
         wrapper.tokenizer.save(str(target))
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
         wrapper = GPTQModel.load(
-            str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
+            str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust)
         )
         assert wrapper.tokenizer.encode("你好，世界！", add_special_tokens=False) == ids[0].tolist()
         with torch.no_grad():
@@ -417,7 +417,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    wrapper = GPTQModel.load(str(source), quantize_config=config, backend=BACKEND.TORCH, dtype=dtype)
+    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=dtype)
     assert (wrapper.checkpoint_source is not None) is offload
     assert any(parameter.is_meta for parameter in wrapper.model.parameters()) is offload
     wrapper.quantize(

@@ -14,7 +14,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AutoTokenizer
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.internlm import InternLMQModel
 from gptqmodel.models.definitions.internlm2 import InternLM2QModel
 from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfig
@@ -22,7 +22,7 @@ from gptqmodel.models.ports.internlm.modeling_internlm import InternLMForCausalL
 from gptqmodel.models.ports.internlm.tokenization_internlm import InternLMTokenizer
 from gptqmodel.models.ports.internlm2 import InternLM2Config, InternLM2ForCausalLM
 from gptqmodel.models.ports.internlm2.tokenization_internlm2 import InternLM2Tokenizer
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.loading import load_model_config, load_tokenizer
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -160,7 +160,7 @@ def test_real_assets_public_tokenizer_security_and_reload(release, tmp_path, mon
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
     config = load_model_config(path, trust_remote_code=trust)
-    tokenizer = load_hf_tokenizer(path, model_config=config, trust_remote_code=trust,
+    tokenizer = load_tokenizer(path, model_config=config, trust_remote_code=trust,
                                   code_revision="never-import", local_files_only=True, padding_side="left")
     assert type(tokenizer) is tokenizer_cls
     assert tokenizer.encode("Hello world!") == [1, 9843, 2028, 346]
@@ -170,7 +170,7 @@ def test_real_assets_public_tokenizer_security_and_reload(release, tmp_path, mon
     config.save(saved)
     assert not list(saved.glob("*.py"))
     assert hashlib.sha256((saved / "tokenizer.model").read_bytes()).hexdigest() == HASHES[family]["tokenizer.model"]
-    restored = load_hf_tokenizer(saved, model_config=config, trust_remote_code=trust, local_files_only=True)
+    restored = load_tokenizer(saved, model_config=config, trust_remote_code=trust, local_files_only=True)
     assert type(restored) is tokenizer_cls
     assert restored.encode("  leading spaces\n中文测试🙂") == tokenizer.encode("  leading spaces\n中文测试🙂")
     assert restored.chat_template == tokenizer.chat_template and restored.padding_side == "left"
@@ -189,7 +189,7 @@ def test_real_assets_full_public_dense_load_and_generate(tmp_path, monkeypatch, 
     monkeypatch.delenv(BYPASS_ENV, raising=False)
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
-    wrapper = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    wrapper = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtype=torch.float32)
     assert type(wrapper) is CLASSES[family][3]
     assert type(wrapper.tokenizer.tokenizer) is CLASSES[family][2]
     batch = wrapper.tokenizer("Hello world!", return_tensors="pt")
@@ -215,17 +215,17 @@ def test_old_binding_reproduces_release_failure_then_retry(tmp_path, monkeypatch
         if family == "internlm":
             # The release declares a tokenizer that exists only as checkpoint Python.
             with pytest.raises(ValueError, match="exists only as checkpoint Python"):
-                load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
+                load_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
         else:
             # Transformers 5.23 lists internlm2 among models with an incorrect hub
             # tokenizer class and selects the generic backend, which diverges from
             # the release tokenizer on NUL bytes: the reason the definition binds it.
-            generic = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
+            generic = load_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
             assert type(generic).__name__ == "TokenizersBackend"
             release = bound.load(tmp_path, local_files_only=True)
             assert generic.encode("Hello world!") == release.encode("Hello world!")
             assert generic.encode("a\x00b") != release.encode("a\x00b")
-    assert type(load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)) is bound
+    assert type(load_tokenizer(tmp_path, model_config=config, local_files_only=True)) is bound
     assert not marker.exists()
 
 
@@ -272,12 +272,12 @@ def test_public_asset_failure_repair_and_retry(tmp_path, monkeypatch, family, tr
     data = (tmp_path / "tokenizer.model").read_bytes()
     (tmp_path / "tokenizer.model").unlink()
     with pytest.raises(ValueError, match="requires tokenizer.model"):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
     (tmp_path / "tokenizer.model").write_bytes(b"not a SentencePiece model")
     with pytest.raises(RuntimeError, match="[Pp]arse"):
-        load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
+        load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
     (tmp_path / "tokenizer.model").write_bytes(data)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, trust_remote_code=trust, local_files_only=True)
     assert type(tokenizer) is CLASSES[family][2]
     assert tokenizer.encode("Hello world!") == [1, 9843, 2028, 346]
     assert not marker.exists()

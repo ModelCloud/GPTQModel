@@ -21,21 +21,13 @@ Q4NX was designed for routed MoE experts at 2.5 and 3.0 bits per weight.
 Qubitium extended Q4NX to 3.5 bits per weight using the same layout. [Original Q4NX format specification](https://github.com/AlexBrandes/exllamav3/blob/41ef7819945fe421626da3c40c678053d240d051/doc/q4nx.md)
 
 Set `EXL3Config(bits=2.5, codebook="q4nx")` for all selected projections,
-or assign both the rate and codebook to a subset through `dynamic`.
+or give some parts of the model their own rate and codebook with a
+[recipe mix](quantize-api.md#different-settings-for-different-parts):
 
 ```python
-from gptqmodel.quantization import EXL3Config
+from gptqmodel import RecipeMix
 
-qcfg = EXL3Config(
-    bits=4,
-    codebook="mcg",
-    dynamic={
-        r"^model\.layers\.\d+\.mlp\.experts\.\d+\.(gate|up|down)_proj$": {
-            "bits": 2.5,
-            "codebook": "q4nx",
-        },
-    },
-)
+mix = RecipeMix("exl3:mcg@4", experts="exl3:q4nx@2.5")
 ```
 
 | Tile property | `3inst`, `mcg`, `mul1` | `q4nx` |
@@ -89,6 +81,14 @@ elements and begins at 64 rows up to 12 Mi elements, or at 128 rows for
 larger projections. Weight scratch peaks at 48 MiB per call and is released
 after HGEMM. Shapes outside the tuned range and calls short of workspace use
 packed GEMM.
+
+CUDA prefill calls above the tile budget split the rows into balanced tiles
+and reuse one rotated-input and FP32 accumulation buffer across them. The
+accumulation buffer is capped at 16 MiB per tile (64-1024 rows, rounded to
+16-row kernel granularity); the output tensor stays full-batch. The Ampere
+expanded-weight branch above keeps one full-batch call so it does not
+reconstruct the weight once per tile, and the ROCm path is unchanged. See
+[EXL3 prefill row tiles](kernel-scratch-lifecycle.md#exl3-prefill-row-tiles-and-reconstruct-release).
 
 Set `EXL3CUDAConfig(fused_gemm=True, fp16_gemv=False)` to pin Q4NX to packed
 GEMM. With `fused_gemm=True` and `fp16_gemv=True`, Q4NX can select GEMV while
@@ -274,8 +274,8 @@ from gptqmodel import GPTQModel
 from gptqmodel.backend import EXL3CUDAConfig
 
 fast = EXL3CUDAConfig(fp16_gemv=True, fused_gemm=True)
-model = GPTQModel.load(checkpoint, backend=fast)
-model_with_int8 = GPTQModel.load(checkpoint, backend=EXL3CUDAConfig(int8_gemv=1))
+model = GPTQModel.load(src=checkpoint, backend=fast)
+model_with_int8 = GPTQModel.load(src=checkpoint, backend=EXL3CUDAConfig(int8_gemv=1))
 ```
 
 `fp16_gemv` enables the upstream small-batch heuristic for supported shapes

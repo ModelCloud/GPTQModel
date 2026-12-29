@@ -11,7 +11,7 @@ from ._nf28_planes import NF28Planes
 
 
 @triton.jit
-def _word(P, row, word, ROW_STRIDE: tl.constexpr, BYTE_STRIDE: tl.constexpr, ALIGNED: tl.constexpr):
+def cutlass_word(P, row, word, ROW_STRIDE: tl.constexpr, BYTE_STRIDE: tl.constexpr, ALIGNED: tl.constexpr):
     if ALIGNED:
         words = P.to(tl.pointer_type(tl.uint32))
         return tl.load(words + row.to(tl.int64) * (ROW_STRIDE // 4) + word)
@@ -24,7 +24,7 @@ def _word(P, row, word, ROW_STRIDE: tl.constexpr, BYTE_STRIDE: tl.constexpr, ALI
 
 
 @triton.jit
-def _reverse(x, HIP: tl.constexpr):
+def cutlass_reverse(x, HIP: tl.constexpr):
     if HIP:
         return tl.inline_asm_elementwise("v_bfrev_b32 $0, $1;", constraints="=v,v",
                                          args=[x], dtype=tl.uint32, is_pure=True, pack=1)
@@ -34,23 +34,23 @@ def _reverse(x, HIP: tl.constexpr):
 
 
 @triton.jit
-def _canonical(P, E, k, n, BASE, ENTRIES, ROW: tl.constexpr,
+def cutlass_canonical(P, E, k, n, BASE, ENTRIES, ROW: tl.constexpr,
                BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr, ALIGNED: tl.constexpr,
                HIP: tl.constexpr):
     lane = k % 8
     group = (k // 8) * 7
-    w0 = _word(P, n, group, ROW, BYTE, ALIGNED)
-    w1 = _word(P, n, group + 1, ROW, BYTE, ALIGNED)
+    w0 = cutlass_word(P, n, group, ROW, BYTE, ALIGNED)
+    w1 = cutlass_word(P, n, group + 1, ROW, BYTE, ALIGNED)
     prefix = w0.to(tl.uint64) | (w1.to(tl.uint64) << 32)
-    meta = _reverse((prefix >> (5 * lane)).to(tl.uint32), HIP) >> 27
+    meta = cutlass_reverse((prefix >> (5 * lane)).to(tl.uint32), HIP) >> 27
     bit = 40 + 23 * lane
-    first = _word(P, n, group + bit // 32, ROW, BYTE, ALIGNED)
-    last = _word(P, n, group + tl.minimum(bit // 32 + 1, 6), ROW, BYTE, ALIGNED)
+    first = cutlass_word(P, n, group + bit // 32, ROW, BYTE, ALIGNED)
+    last = cutlass_word(P, n, group + tl.minimum(bit // 32 + 1, 6), ROW, BYTE, ALIGNED)
     window = first.to(tl.uint64) | (last.to(tl.uint64) << 32)
-    mantissa = _reverse((window >> (bit % 32)).to(tl.uint32), HIP) >> 9
+    mantissa = cutlass_reverse((window >> (bit % 32)).to(tl.uint32), HIP) >> 9
     bits = ((meta >> 4) << 31) | (((2 * BASE) + (meta & 15)) << 23) | mantissa
     escape = (w0 == 0) & ((w1 & 255) == 0)
-    w2 = _word(P, n, group + 2, ROW, BYTE, ALIGNED)
+    w2 = cutlass_word(P, n, group + 2, ROW, BYTE, ALIGNED)
     index = (w1 >> 8) | (w2 << 24)
     valid = index < ENTRIES
     raw = tl.load(E + index.to(tl.int64) * ESC_ROW + lane * ESC_COL, mask=escape & valid, other=0)
@@ -58,31 +58,31 @@ def _canonical(P, E, k, n, BASE, ENTRIES, ROW: tl.constexpr,
 
 
 @triton.jit
-def _microtiles(correction):
+def cutlass_microtiles(correction):
     # Each correction row contains eight K lanes by sixteen N lanes.
     return tl.trans(tl.reshape(correction, (8, 8, 4, 16)), (0, 2, 1, 3)).reshape(32, 128)
 
 
 @triton.jit
-def _tile(P, E, tile, N: tl.constexpr, BASE, ENTRIES,
+def cutlass_tile(P, E, tile, N: tl.constexpr, BASE, ENTRIES,
           ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
           ALIGNED: tl.constexpr, HIP: tl.constexpr):
     lane = tl.arange(0, 64)
     k = (tile // (N // 64)) * 64 + lane[:, None]
     n = (tile % (N // 64)) * 64 + lane[None, :]
-    bits, invalid = _canonical(P, E, k, n, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
+    bits, invalid = cutlass_canonical(P, E, k, n, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
     delta = ((bits >> 23) & 255).to(tl.int32) - 2 * BASE
-    correction = _microtiles(delta >> 4)
+    correction = cutlass_microtiles(delta >> 4)
     flagged = tl.max((correction != 0).to(tl.int32), axis=1)
     return bits, delta, correction, flagged, invalid
 
 
 @triton.jit
-def _scan(P, E, Counts, Status, N: tl.constexpr, BASE, ENTRIES,
+def cutlass_scan(P, E, Counts, Status, N: tl.constexpr, BASE, ENTRIES,
           ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
           ALIGNED: tl.constexpr, HIP: tl.constexpr, TILES: tl.constexpr):
     tile = tl.program_id(0)
-    bits, _, _, flagged, invalid = _tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
+    bits, _, _, flagged, invalid = cutlass_tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
     magnitude = bits & 0x7fffffff
     tl.store(Counts + tile, tl.sum(flagged, axis=0))
     nonzero = magnitude != 0
@@ -94,14 +94,14 @@ def _scan(P, E, Counts, Status, N: tl.constexpr, BASE, ENTRIES,
 
 
 @triton.jit
-def _write(P, E, Prefix, High, Mid, Tail, Ids, Corrections, first_tile, first_id,
+def cutlass_write(P, E, Prefix, High, Mid, Tail, Ids, Corrections, first_tile, first_id,
            N: tl.constexpr, BASE, ENTRIES,
            ROW: tl.constexpr, BYTE: tl.constexpr, ESC_ROW: tl.constexpr, ESC_COL: tl.constexpr,
           ALIGNED: tl.constexpr, HIP: tl.constexpr):
     local_tile = tl.program_id(0)
     tile = local_tile + first_tile
     lane = tl.arange(0, 64)
-    bits, delta, correction, flagged, _ = _tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
+    bits, delta, correction, flagged, _ = cutlass_tile(P, E, tile, N, BASE, ENTRIES, ROW, BYTE, ESC_ROW, ESC_COL, ALIGNED, HIP)
     offset = local_tile * 4096 + lane[:, None] * 64 + lane[None, :]
     upper = ((bits >> 16) & 32768) | ((delta & 15) << 11) | ((bits >> 12) & 2047)
     tl.store(High + offset, upper)
@@ -132,7 +132,7 @@ def prepare_tiles(packed, escapes, exp_base, n, k, *, stage_on_cpu=False):
     with torch.cuda.device(device):
         counts = torch.empty(tiles, dtype=torch.int32, device=device)
         status = torch.empty((3, tiles), dtype=torch.uint8, device=device)
-        _scan[(tiles,)](packed, escapes, counts, status, *args, tiles, num_warps=4, enable_fp_fusion=False)
+        cutlass_scan[(tiles,)](packed, escapes, counts, status, *args, tiles, num_warps=4, enable_fp_fusion=False)
         prefix = torch.cumsum(counts, dim=0, dtype=torch.int32)
         count, unsafe, unsafe_doubled, invalid = torch.cat((prefix[-1:], status.amax(1).int())).tolist()
         if invalid:
@@ -166,14 +166,14 @@ def prepare_tiles(packed, escapes, exp_base, n, k, *, stage_on_cpu=False):
                                 ((high, 4096), (mid, 4096), (tail, 2048), (ids, 32))]
                 destinations.append(corrections[(previous + 1) * 128:(last + 1) * 128])
                 buffers = [torch.empty_like(part, device=device) for part in destinations]
-                _write[(stop - start,)](packed, escapes, prefix, *buffers, start, previous + 1,
+                cutlass_write[(stop - start,)](packed, escapes, prefix, *buffers, start, previous + 1,
                                         *args, num_warps=4, enable_fp_fusion=False)
                 for part, buffer in zip(destinations, buffers):
                     part.copy_(buffer)
                 del buffers, buffer
                 previous = last
         else:
-            _write[(tiles,)](packed, escapes, prefix, high, mid, tail, ids, corrections, 0, 0,
+            cutlass_write[(tiles,)](packed, escapes, prefix, high, mid, tail, ids, corrections, 0, 0,
                              *args, num_warps=4, enable_fp_fusion=False)
         return NF28Planes(high, mid, tail, data.view(torch.int32), -2, exp_base, safe, 4096 if not unsafe else 8192)
 

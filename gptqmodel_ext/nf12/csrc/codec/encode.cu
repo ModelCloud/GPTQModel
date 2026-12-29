@@ -47,7 +47,7 @@ int64_t num_units(int64_t num_sa) { return (num_sa + kUnitSuperAtoms - 1) / kUni
 // Per-warp histograms limit same-address atomic contention.
 // Shared bins fit 16*8*128 groups per block. Global counts need 64 bits.
 __global__ void __launch_bounds__(kThreadsPerBlock)
-    analyze_kernel(const __nv_bfloat16* __restrict__ w, int64_t ldw, int64_t num_sa, int64_t k_blocks,
+    cutlass_analyze_kernel(const __nv_bfloat16* __restrict__ w, int64_t ldw, int64_t num_sa, int64_t k_blocks,
                    unsigned long long* __restrict__ hist) {
   __shared__ uint32_t sh[kWarpsPerBlock][kNumHists][kHistBins];
   uint32_t* flat = &sh[0][0][0];
@@ -87,7 +87,7 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
 
 // Each unit has at most kUnitSuperAtoms * 128 escapes.
 __global__ void __launch_bounds__(kThreadsPerBlock)
-    count_kernel(const __nv_bfloat16* __restrict__ w, int64_t ldw, int64_t num_sa, int64_t k_blocks,
+    cutlass_count_kernel(const __nv_bfloat16* __restrict__ w, int64_t ldw, int64_t num_sa, int64_t k_blocks,
                  uint32_t base_x4, uint64_t* __restrict__ unit_counts, int64_t n_units) {
   const int lane = threadIdx.x & 31;
   const int64_t unit = int64_t(blockIdx.x) * kWarpsPerBlock + (threadIdx.x >> 5);
@@ -107,7 +107,7 @@ __global__ void __launch_bounds__(kThreadsPerBlock)
   if (lane == 0) unit_counts[unit] = count;
 }
 
-__global__ void __launch_bounds__(kScanThreads) scan_kernel(uint64_t* __restrict__ v, int64_t n) {
+__global__ void __launch_bounds__(kScanThreads) cutlass_scan_kernel(uint64_t* __restrict__ v, int64_t n) {
   using Load = cub::BlockLoad<uint64_t, kScanThreads, kScanItemsPerThread, cub::BLOCK_LOAD_TRANSPOSE>;
   using Scan = cub::BlockScan<uint64_t, kScanThreads>;
   using Store = cub::BlockStore<uint64_t, kScanThreads, kScanItemsPerThread, cub::BLOCK_STORE_TRANSPOSE>;
@@ -140,7 +140,7 @@ __global__ void __launch_bounds__(kScanThreads) scan_kernel(uint64_t* __restrict
 
 // Host validation guarantees that escape indices fit the 32-bit L0 word.
 __global__ void __launch_bounds__(kThreadsPerBlock)
-    write_kernel(const __nv_bfloat16* __restrict__ w, int64_t ldw, int64_t num_sa, int64_t k_blocks,
+    cutlass_write_kernel(const __nv_bfloat16* __restrict__ w, int64_t ldw, int64_t num_sa, int64_t k_blocks,
                  uint32_t base_x4, const uint64_t* __restrict__ unit_offsets, int64_t n_units,
                  uint4* __restrict__ packed, uint4* __restrict__ escapes) {
   const int lane = threadIdx.x & 31;
@@ -191,7 +191,7 @@ cudaError_t encode_analyze(const __nv_bfloat16* w, int64_t n, int64_t k, int64_t
   const int64_t blocks = (num_sa + sa_per_block - 1) / sa_per_block;
   if (blocks > codec::kMaxGridX) return cudaErrorInvalidValue;
   if (blocks > 0) {
-    analyze_kernel<<<dim3(static_cast<unsigned>(blocks)), kThreadsPerBlock, 0, stream>>>(w, ldw, num_sa,
+    cutlass_analyze_kernel<<<dim3(static_cast<unsigned>(blocks)), kThreadsPerBlock, 0, stream>>>(w, ldw, num_sa,
                                                                                          k / kSuperAtomCols, hist);
     if ((err = cudaGetLastError()) != cudaSuccess) return err;
   }
@@ -232,7 +232,7 @@ cudaError_t encode(const __nv_bfloat16* w, int64_t n, int64_t k, int64_t ldw, ui
   const int64_t blocks64 = (n_units + kWarpsPerBlock - 1) / kWarpsPerBlock;
   if (blocks64 > codec::kMaxGridX) return cudaErrorInvalidValue;
   const auto blocks = static_cast<unsigned>(blocks64);
-  count_kernel<<<blocks, kThreadsPerBlock, 0, stream>>>(w, ldw, num_sa, k_blocks, base_x4, units, n_units);
+  cutlass_count_kernel<<<blocks, kThreadsPerBlock, 0, stream>>>(w, ldw, num_sa, k_blocks, base_x4, units, n_units);
   cudaError_t err = cudaGetLastError();
   if (err != cudaSuccess) return err;
   if ((err = codec::escape_offsets_scan(units, n_units, stream)) != cudaSuccess) return err;
@@ -242,7 +242,7 @@ cudaError_t encode(const __nv_bfloat16* w, int64_t n, int64_t k, int64_t ldw, ui
     return err;
   if ((err = cudaStreamSynchronize(stream)) != cudaSuccess) return err;
   if (total > escapes_capacity || total > UINT32_MAX) return cudaErrorInvalidValue;
-  write_kernel<<<blocks, kThreadsPerBlock, 0, stream>>>(w, ldw, num_sa, k_blocks, base_x4, units, n_units,
+  cutlass_write_kernel<<<blocks, kThreadsPerBlock, 0, stream>>>(w, ldw, num_sa, k_blocks, base_x4, units, n_units,
                                                          reinterpret_cast<uint4*>(packed), escapes);
   return cudaGetLastError();
 }
@@ -252,7 +252,7 @@ cudaError_t encode(const __nv_bfloat16* w, int64_t n, int64_t k, int64_t ldw, ui
 namespace nf12::codec {
 
 cudaError_t escape_offsets_scan(uint64_t* v, int64_t n, cudaStream_t stream) {
-  detail::scan_kernel<<<1, detail::kScanThreads, 0, stream>>>(v, n);
+  detail::cutlass_scan_kernel<<<1, detail::kScanThreads, 0, stream>>>(v, n);
   return cudaGetLastError();
 }
 

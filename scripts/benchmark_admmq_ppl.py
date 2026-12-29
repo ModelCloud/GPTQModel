@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.quantization.config import (
     FORMAT,
     ADMMQConfig,
@@ -108,7 +108,7 @@ def _quantize(name: str, args: argparse.Namespace, calibration: list[str], outpu
     quant_config = _build_config(name, args)
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats(args.device)
-    model = GPTQModel.load(args.model, quant_config, dtype=torch.float16)
+    model = GPTQModel.load(args.model, quant=quant_config, dtype=torch.float16)
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=args.batch_size),
         backend=BACKENDS[args.backend],
@@ -217,7 +217,7 @@ def main() -> None:
                 args.model,
                 device=args.device,
                 dtype=torch.float16,
-                local_files_only=args.local_files_only,
+                hub=HubConfig(offline=args.local_files_only),
             )
             ppl = _perplexity(dense.model, eval_tokens, args.device, args.eval_seq_len)
             del dense

@@ -36,7 +36,7 @@ poor default for a first model load:
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4", backend="humming")
+model = GPTQModel.load(src="Qwen/Qwen2.5-0.5B-Instruct-GPTQ-Int4", backend="humming")
 ```
 
 `"gptq_humming"` and `"awq_humming"` still normalize to `BACKEND.HUMMING`, and
@@ -128,6 +128,16 @@ Both classes register a `locks` buffer (2048 `int32`, `persistent=False`): the
 Stream-K scratch that Humming synchronizes on and that must not be shared
 between layers.
 
+`post_init()` releases the checkpoint tensors as soon as Humming's converted
+operands exist, before tile padding and repacking, so the source, converted,
+padded and repacked full-size weights do not overlap. Symmetric GPTQ uses
+Humming's in-place integer conversion, and the unused GPTQ `g_idx` parameter is
+emptied after conversion. The forward path also collapses the contiguous and
+compute-dtype copies into one for strided/wider activations and releases the
+temporary fp16 input/output before casting the public result back to the input
+dtype. Measurements and the lifetime diagrams are in
+[Humming conversion scratch](kernel-scratch-lifecycle.md#humming-conversion-and-wider-activation-staging).
+
 The per-call compute policy mirrors the vLLM/SGLang compute-config JSON.
 `humming_compute_config()` returns the dense/fp32 default that layers use, so
 inference numerics never depend on ambient process state:
@@ -154,11 +164,16 @@ need bit-reproducible runs, for example when diffing kernels; it maps to vLLM's
   Reload from the checkpoint (or repack with a checkpoint-format backend) before
   saving; `gptqmodel.utils.packing` rejects Humming as a repack source for the
   same reason.
+* AWQ `post_init()` peak is still bounded by Humming's own converter, which
+  materializes an unpacked and transposed weight before packing. GPT-QModel
+  releases its checkpoint tensors once that converter returns, but cannot
+  shorten the external conversion.
 
 ## Verification
 
 ```bash
 pytest tests/kernels/test_humming.py -q          # numeric + registration
+pytest tests/kernels/test_humming_memory.py -q   # post-init and forward peak memory
 pytest tests/test_backend_naming.py -q           # aliases / method-agnostic naming
 pytest tests/kernels/test_selection.py -q        # AUTO stays on the default kernels
 ```
@@ -168,3 +183,7 @@ dequantized matmul for every supported bit width, both group-size extremes,
 symmetric and asymmetric GPTQ zero points, tile-misaligned shapes, empty
 activations and dtype casts. A separate case pins the batch-invariant policy to
 bit-exact repeated forwards.
+
+`scripts/bench_humming_memory.py --device 3` reproduces the post-init and
+forward peak-memory and latency measurements for GPTQ, AWQ, FP8 and MXFP4
+4096x4096 layers.

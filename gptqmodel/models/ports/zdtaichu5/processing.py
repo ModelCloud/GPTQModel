@@ -57,22 +57,24 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
     tokenizer_class = ("AutoTokenizer")
 
     @classmethod
-    def load(cls, src, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, config=None, tokenizer=None, *, auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
         from .configuration import ZDTaichu5_0_Config
         from .image_processing import ZDTaichu5_0_ImageProcessor
 
+        kwargs = _hub_options(auth, kwargs)
         selected = {key: kwargs[key] for key in (
             "cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download",
         ) if key in kwargs}
-        config = config or ZDTaichu5_0_Config.load(src, **selected)
+        config = config or ZDTaichu5_0_Config.load(src, **cls._component_options(selected))
         if tokenizer is None:
-            from ....utils.hf import load_hf_tokenizer
+            from ....utils.loading import load_tokenizer
             from ...definitions.zdtaichu5 import ZDTaichu5QModel
-            native = ZDTaichu5QModel.loader.load_tokenizer(src, **selected)
-            tokenizer = load_hf_tokenizer(native, config=config, trust_remote_code=False)
+            native = ZDTaichu5QModel.loader.load_tokenizer(src, **cls._component_options(selected))
+            tokenizer = load_tokenizer(native, config=config, trust_remote_code=False)
         image = ZDTaichu5_0_ImageProcessor.load(
             src, image_size=config.force_image_size, patch_size=config.vision_config.patch_size,
-            downsample_ratio=config.downsample_ratio, **selected,
+            downsample_ratio=config.downsample_ratio, **cls._component_options(selected),
         )
         result = cls(image, tokenizer)
         result.config = config

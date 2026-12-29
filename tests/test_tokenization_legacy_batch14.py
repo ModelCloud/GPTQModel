@@ -163,7 +163,7 @@ def test_legacy_batch14_class_resolution():
         tokenizer_class = legacy_tokenizer_class(name)
         assert tokenizer_class is not None
         assert tokenizer_class.__module__ == (
-            f"gptqmodel_torch.tokenization.{module}"
+            f"tokenicer.compat.tokenization.{module}"
         )
         assert package_tokenizer_class_from_name(name) is tokenizer_class
         assert _tokenizer_by_name(name) is tokenizer_class
@@ -181,11 +181,11 @@ def test_legacy_batch14_class_resolution():
 def test_luke_matches_framework(tmp_path):
     from transformers import LukeTokenizer as FrameworkLukeTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_luke import LukeTokenizer
 
     path = _luke_checkpoint(tmp_path / "luke")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is LukeTokenizer
@@ -224,7 +224,7 @@ def test_luke_matches_framework(tmp_path):
         json.dumps({"model_type": "luke"}), encoding="utf-8"
     )
 
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is LukeTokenizer
@@ -236,11 +236,11 @@ def test_luke_matches_framework(tmp_path):
 def test_mluke_matches_framework(tmp_path):
     from transformers import MLukeTokenizer as FrameworkMLukeTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_mluke import MLukeTokenizer
 
     path = _mluke_checkpoint(tmp_path / "mluke")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is MLukeTokenizer
@@ -276,7 +276,7 @@ def test_mluke_matches_framework(tmp_path):
         json.dumps({"model_type": "mluke"}), encoding="utf-8"
     )
 
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is MLukeTokenizer
@@ -288,11 +288,11 @@ def test_mluke_matches_framework(tmp_path):
 def test_mgpstr_matches_framework(tmp_path):
     from transformers import MgpstrTokenizer as FrameworkMgpstrTokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_mgp_str import MgpstrTokenizer
 
     path = _mgp_checkpoint(tmp_path / "mgp")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is MgpstrTokenizer
@@ -319,7 +319,7 @@ def test_mgpstr_matches_framework(tmp_path):
     (serialized / "config.json").write_text(
         json.dumps({"model_type": "mgp-str"}), encoding="utf-8"
     )
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is MgpstrTokenizer

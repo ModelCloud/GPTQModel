@@ -22,19 +22,20 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
-from ...runtime import EncoderDecoderCache
-from ...runtime import GenerationConfig, GenerationMixin
+
 from ...runtime import (
+    BaseModelOutput,
+    EncoderDecoderCache,
+    GenerationConfig,
+    GenerationMixin,
     LogitsProcessorList,
+    StoppingCriteriaList,
     SuppressTokensAtBeginLogitsProcessor,
     SuppressTokensLogitsProcessor,
     WhisperNoSpeechDetection,
     WhisperTimeStampLogitsProcessor,
+    logging,
 )
-from ...runtime import StoppingCriteriaList
-from ...runtime import logging
-
-from ...runtime import BaseModelOutput, deprecate_kwarg
 from .tokenization_whisper import TASK_IDS, TO_LANGUAGE_CODE
 
 
@@ -381,8 +382,6 @@ class WhisperGenerationMixin(GenerationMixin):
 
         return timestamps
 
-    @deprecate_kwarg("past_key_values", "6.0.0", new_name="cache")
-    @deprecate_kwarg("cache_params", "6.0.0", new_name="cache")
     def generate(
         self,
         input_features: torch.Tensor | None = None,
@@ -649,6 +648,12 @@ class WhisperGenerationMixin(GenerationMixin):
         ```
 
         """
+        inputs = kwargs.pop("inputs", None)
+        if inputs is not None:
+            if input_features is not None:
+                raise ValueError("Pass Whisper audio features once, using inputs or input_features")
+            input_features = inputs
+
         # 1. prepare generation config
         generation_config, kwargs = self._prepare_generation_config(generation_config, **kwargs)
 

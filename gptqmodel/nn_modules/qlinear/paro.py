@@ -43,7 +43,7 @@ from ._fused_train_state import (
     finalize_fused_train_state,
     restore_fused_train_state,
 )
-from ._numerics import linear_wide_bias
+from ._numerics import fp32_bias_operand, fp32_epilogue_context, linear_wide_bias
 from ._runtime_cache import tensor_cache_key
 from .gemm_awq import (
     _awq_cuda_gemm_forward,
@@ -917,13 +917,41 @@ class ParoLinear(AwqTorchLinear):
         weight = self._dequantize_weight_for_inference(
             x_flat, dtype=compute_dtype, qweight=qweight, qzeros=qzeros
         )
-        return linear_wide_bias(
-            x_flat,
-            # AWQ reconstructs [in_features, out_features]; the wide epilogue
-            # takes the F.linear operand order.
-            weight.t(),
-            self._bias_for_compute(device=x_flat.device),
+        bias = self._bias_for_compute(device=x_flat.device)
+        if torch.is_grad_enabled() and (
+            x_flat.requires_grad
+            or weight.requires_grad
+            or (bias is not None and bias.requires_grad)
+        ):
+            return linear_wide_bias(
+                x_flat,
+                # AWQ reconstructs [in_features, out_features]; the wide
+                # epilogue takes the F.linear operand order.
+                weight.t(),
+                bias,
+            )
+
+        # Inference does not need the extra FP32 result buffer that a separate
+        # bias add would allocate.  Keep the same wide operands, release the
+        # reconstructed weight before the bias/cast epilogue, and add the bias
+        # in place into the fresh ``torch.mm`` result.
+        flat_x = x_flat.reshape(-1, x_flat.shape[-1])
+        bias_addend = None if bias is None else fp32_bias_operand(bias)
+        wide_dtype = torch.promote_types(
+            torch.promote_types(flat_x.dtype, weight.dtype), torch.float32
         )
+        if bias_addend is not None:
+            wide_dtype = torch.promote_types(wide_dtype, bias_addend.dtype)
+        shape = x_flat.shape[:-1] + (weight.shape[1],)
+        with fp32_epilogue_context(x_flat.device.type):
+            out = torch.mm(flat_x.to(wide_dtype), weight.to(wide_dtype))
+            del weight
+            if bias_addend is not None:
+                if bias_addend.dtype != wide_dtype:
+                    bias_addend = bias_addend.to(wide_dtype)
+                out.add_(bias_addend)
+            out = out.to(dtype=x_flat.dtype)
+        return out.reshape(shape)
 
     def _forward_dense_batch(self, x_2d: torch.Tensor) -> torch.Tensor:
         """Large-row dispatch: dequantize the packed grid, then cuBLAS.
@@ -936,8 +964,16 @@ class ParoLinear(AwqTorchLinear):
         weight = self._dequantize_weight_for_inference(x_2d, dtype=x_2d.dtype)
         bias = self._bias_for_compute(device=x_2d.device)
         out = torch.mm(x_2d, weight, out_dtype=torch.float32)
+        # ``torch.mm`` already owns the FP32 result; release the temporary
+        # weight before adding the bias and casting so the two full-width
+        # buffers are not both live during the epilogue.
+        del weight
         if bias is not None:
-            out = out + bias.float()
+            bias = bias.float()
+            if out.requires_grad or bias.requires_grad:
+                out = out + bias
+            else:
+                out.add_(bias)
         return out.to(dtype=x_2d.dtype)
 
     def _cuda_awq_kernel_supported(self, compute_dtype: torch.dtype) -> bool:
@@ -1027,7 +1063,11 @@ class ParoLinear(AwqTorchLinear):
                 kernel=self.kernel,
             )
             bias = self._bias_for_compute(device=x_flat.device).float()
-            return (out + bias).to(dtype=x_flat.dtype)
+            if out.requires_grad or bias.requires_grad:
+                out = out + bias
+            else:
+                out.add_(bias)
+            return out.to(dtype=x_flat.dtype)
 
         out = _awq_cuda_gemm_forward(
             kernel_input_2d,

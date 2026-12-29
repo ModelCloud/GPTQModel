@@ -28,7 +28,7 @@ namespace {
 // Each CTA computes 16 output columns for up to eight tokens. Warps split K.
 // Each of the four atoms retains its own FP32 accumulation chain.
 template <WeightSource S, int Warps, bool Cluster = false>
-__global__ void __launch_bounds__(Warps * 32) small_m_direct_kernel(
+__global__ void __launch_bounds__(Warps * 32) cutlass_small_m_direct_kernel(
     const __nv_bfloat16* x, int64_t ldx, int m, const uint8_t* weights, const uint4* escapes,
     uint32_t base, uint32_t num_escapes, int kb, int chunk, const __nv_bfloat16* bias, __nv_bfloat16* y,
     int64_t ldy, bool weights_ready) {
@@ -161,11 +161,11 @@ using Kernel = void (*)(const __nv_bfloat16*, int64_t, int, const uint8_t*, cons
 template <WeightSource S>
 Kernel select_kernel(const SmallMDirectConfig& config) {
   if (config.kc != 1)
-    return config.kc == 8 && config.warps == 8 ? small_m_direct_kernel<S, 8, true> : nullptr;
+    return config.kc == 8 && config.warps == 8 ? cutlass_small_m_direct_kernel<S, 8, true> : nullptr;
   switch (config.warps) {
-    case 4: return small_m_direct_kernel<S, 4>;
-    case 8: return small_m_direct_kernel<S, 8>;
-    case 16: return small_m_direct_kernel<S, 16>;
+    case 4: return cutlass_small_m_direct_kernel<S, 4>;
+    case 8: return cutlass_small_m_direct_kernel<S, 8>;
+    case 16: return cutlass_small_m_direct_kernel<S, 16>;
     default: return nullptr;
   }
 }

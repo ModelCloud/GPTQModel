@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.k2_horizon import K2HorizonQModel
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 def tiny_config(**overrides):
@@ -86,10 +86,10 @@ def test_forward_cache_generation_and_safetensors_roundtrip(tmp_path, variant, b
     with torch.no_grad():
         full = model(ids, attention_mask=mask, use_cache=False).logits
         first = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-        assert first.past_key_values.get_seq_length() == 3
-        continued = model(ids[:, 3:], attention_mask=mask, past_key_values=first.past_key_values)
-        assert continued.past_key_values is first.past_key_values
-        assert continued.past_key_values.get_seq_length() == 5
+        assert first.cache.get_seq_length() == 3
+        continued = model(ids[:, 3:], attention_mask=mask, cache=first.cache)
+        assert continued.cache is first.cache
+        assert continued.cache.get_seq_length() == 5
         torch.testing.assert_close(continued.logits, full[:, 3:], rtol=3e-5, atol=3e-6)
         assert torch.isfinite(full).all() and full.std() > 0.01
         generated = model.generate(ids[:1], max_new_tokens=3, do_sample=False, eos_token_id=None)
@@ -173,11 +173,11 @@ def test_output_capture_and_cache_failure_retry():
         assert len(out.attentions) == 2
         assert len(out.router_logits) == 1
         assert torch.isfinite(out.loss) and torch.isfinite(out.aux_loss)
-        assert out.past_key_values.get_seq_length() == 3
+        assert out.cache.get_seq_length() == 3
         # An independent request must start a new cache after the warm request.
         fresh = model(ids[:, :1])
-        assert fresh.past_key_values.get_seq_length() == 1
-        assert fresh.past_key_values is not out.past_key_values
+        assert fresh.cache.get_seq_length() == 1
+        assert fresh.cache is not out.cache
 
 
 def _reference_logits(model, ids, position_ids):
@@ -315,7 +315,7 @@ def test_low_precision_cache_and_checkpoint_dtype(tmp_path, dtype, variant):
     with torch.no_grad():
         expected = model(ids, use_cache=False).logits
         cached = model(ids[:, :2], use_cache=True)
-        actual = model(ids[:, 2:], past_key_values=cached.past_key_values).logits
+        actual = model(ids[:, 2:], cache=cached.cache).logits
         assert expected.dtype is dtype
         torch.testing.assert_close(actual, expected[:, 2:], rtol=0.02, atol=0.002)
     model.save(tmp_path)
@@ -341,7 +341,7 @@ def test_public_gptqmodel_load_uses_local_classes_and_native_tokenizer(tmp_path,
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.models.ports.k2_horizon import K2HorizonForCausalLM
     from gptqmodel.models.ports.runtime import TokenizersBackend
 
@@ -361,7 +361,7 @@ def test_public_gptqmodel_load_uses_local_classes_and_native_tokenizer(tmp_path,
     ids = torch.tensor([[1, 5, 9]])
     with torch.no_grad():
         expected = model(ids, use_cache=False).logits
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, dtype=torch.bfloat16)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.bfloat16)
     assert isinstance(loaded, K2HorizonQModel)
     assert type(loaded.model) is K2HorizonForCausalLM
     assert loaded.trust_remote_code is False
@@ -391,7 +391,7 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
                                   **{str(i): i for i in range(3, 43)}}, unk_token="[UNK]"))
     TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]",
                       eos_token="[EOS]").save(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtype=torch.float16)
     calibration = [{"input_ids": torch.tensor([[1, 5, 8, 13, 20, 9, 25, 6]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
@@ -423,3 +423,27 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
     assert {name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == quantized_names
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(**calibration[0], use_cache=False).logits, expected, rtol=2e-3, atol=2e-4)
+
+
+@pytest.mark.parametrize("score_func", ["sigmoid", "softmax"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_tied_routes_keep_first_experts_and_original_probabilities(device, score_func):
+    from gptqmodel.models.ports.k2_horizon.modeling_k2_horizon import K2HorizonSparseMoeBlock, calc_router_weights
+
+    config = variant_config("moe", num_experts=4, num_shared_experts=0, router_score_func=score_func,
+                            norm_topk_prob=False)
+    block = K2HorizonSparseMoeBlock(config).to(device).eval()
+    block.router.weight.zero_()
+    block.router.bias.fill_(0.25)
+    hidden = torch.randn(2, 3, 16, device=device)
+    actual, logits = block(hidden)
+    probability = 0.5 if score_func == "sigmoid" else 0.25
+    expected = (block.experts[0](hidden) + block.experts[1](hidden)) * (2.5 * probability)
+    torch.testing.assert_close(actual, expected)
+    # MoVA always normalizes multiple selected values independently of the MLP setting.
+    weights, indices = calc_router_weights(logits, block.router.bias, score_func, 2, 2.5)
+    assert torch.equal(indices, torch.tensor([[0, 1]], device=device).expand(6, 2))
+    torch.testing.assert_close(weights, torch.full_like(weights, 1.25))

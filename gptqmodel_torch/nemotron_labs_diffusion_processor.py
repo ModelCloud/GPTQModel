@@ -23,18 +23,18 @@ class NemotronLabsDiffusionVLMProcessor:
     """Prepare one prompt with Pillow images or RGB uint8 CHW tensors."""
 
     @classmethod
-    def from_checkpoint(cls, directory, *, max_image_size=1400):
-        config = checkpoint_config(directory)
+    def load(cls, src, *, max_image_size=1400):
+        config = checkpoint_config(src)
         vision = config.get("vision_config")
         if config.get("model_type") != "nemotron_labs_diffusion_vlm" or not isinstance(vision, dict):
             raise ValueError("Expected a Nemotron-Labs Diffusion VLM checkpoint with a vision configuration")
-        tokenizer = load_tokenizer(source_file(directory, "tokenizer.json"))
-        asset = source_file(directory, "chat_template.jinja")
+        tokenizer = load_tokenizer(source_file(src, "tokenizer.json"))
+        asset = source_file(src, "chat_template.jinja")
         template = None
         if asset.is_file():
             from .tokenization import load_chat_template
 
-            template = load_chat_template(asset)
+            template = load_chat_template(src=asset)
         return cls(
             tokenizer, patch_size=vision["patch_size"], spatial_merge_size=config.get("spatial_merge_size", 2),
             image_token_id=config.get("image_token_id", 19), max_image_size=max_image_size, chat_template=template,

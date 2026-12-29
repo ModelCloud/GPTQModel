@@ -12,7 +12,7 @@ import torch
 import gptqmodel.backend as configs
 from gptqmodel import GPTQModel, MarlinConfig
 from gptqmodel.backend import BACKEND, BackendConfig, RuntimeConfig, TorchConfig
-from gptqmodel.models._const import DEVICE
+from gptqmodel.models._const import DEVICE, PLATFORM
 from gptqmodel.models.base import resolve_pack_backend
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.quantization import FORMAT, METHOD, QuantizeConfig
@@ -29,7 +29,7 @@ from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_co
 
 CONFIG_CLASSES = [
     getattr(configs, name) for name in configs.__all__
-    if name not in {"BACKEND", "BackendConfig", "RuntimeConfig"}
+    if name != "BackendConfig" and issubclass(getattr(configs, name), BackendConfig)
 ]
 
 
@@ -88,7 +88,7 @@ def test_enum_and_string_compatibility(selector):
     (configs.SwordfishConfig, {"dense_m": -1}),
     (configs.GGUFCPPConfig, {"threads": False}),
     (configs.ParoTritonConfig, {"decode_max_rows": 0}),
-    (RuntimeConfig, {"max_packers": 0}),
+    (RuntimeConfig, {"cpu_pack_workers": -1}),
 ])
 def test_invalid_options_fail_at_construction(config_cls, options):
     with pytest.raises((TypeError, ValueError)):
@@ -97,27 +97,29 @@ def test_invalid_options_fail_at_construction(config_cls, options):
 
 def test_shared_runtime_and_backend_options_are_composed_without_global_mutation():
     previous = get_kernel_config()
-    _, policy = resolve_backend_config(MarlinConfig(fp32=False), runtime=RuntimeConfig(max_packers=2))
+    _, policy = resolve_backend_config(MarlinConfig(fp32=False), runtime=RuntimeConfig(cpu_pack_workers=2))
     assert policy.marlin_fp32 is False
-    assert policy.max_packers == 2
+    assert policy.cpu_pack_workers == 2
     assert get_kernel_config() is previous
 
 
 def test_conflicting_policies_fail_before_checkpoint_access():
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        GPTQModel.load("does-not-exist", backend=MarlinConfig(), kernel=KernelConfig())
+    with pytest.raises(ValueError, match="cpu_workers"):
+        GPTQModel.load("does-not-exist", runtime=RuntimeConfig(cpu_workers=2), kernel=KernelConfig(cpu_workers=3))
 
 
-def test_legacy_policy_and_shared_runtime_reject_ambiguity():
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        resolve_backend_config(BACKEND.AUTO, KernelConfig(), RuntimeConfig())
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        QuantizeConfig(runtime=RuntimeConfig(), kernel=KernelConfig())
+def test_legacy_policy_and_shared_runtime_compose():
+    runtime = RuntimeConfig(cpu_workers=2)
+    kernel = KernelConfig(cpu_bf16x3_matmul=False)
+    qcfg = QuantizeConfig(runtime=runtime, kernel=kernel)
+    policy = resolve_kernel_config(qcfg)
+    assert policy.cpu_workers == 2 and policy.cpu_bf16x3_matmul is False
+    assert kernel.cpu_workers is None
 
 
 def test_shared_runtime_is_not_checkpoint_metadata():
-    qcfg = QuantizeConfig(runtime=RuntimeConfig(max_packers=2))
-    assert resolve_kernel_config(qcfg).max_packers == 2
+    qcfg = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2))
+    assert resolve_kernel_config(qcfg).cpu_pack_workers == 2
     payload = qcfg.to_dict()
     assert "runtime" not in payload
     assert "runtime" not in payload.get("meta", {})
@@ -125,12 +127,12 @@ def test_shared_runtime_is_not_checkpoint_metadata():
 
 
 def test_quantization_retains_and_can_replace_a_typed_load_choice():
-    qcfg = QuantizeConfig(runtime=RuntimeConfig(max_packers=2))
+    qcfg = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2))
     resolve_quantize_backend(MarlinConfig(fp32=False), qcfg)
     selected, policy = resolve_quantize_backend("auto", qcfg, inherit=True)
     assert selected is BACKEND.MARLIN
     assert policy.marlin_fp32 is False
-    assert policy.max_packers == 2
+    assert policy.cpu_pack_workers == 2
     selected, policy = resolve_quantize_backend(TorchConfig(streaming=True), qcfg, inherit=True)
     assert selected is BACKEND.GPTQ_TORCH
     assert policy.torch_streaming is True
@@ -153,6 +155,7 @@ def test_an_inherited_inference_only_backend_is_not_the_pack_backend(monkeypatch
     # The assertion is about the backend-config decision (Marlin is a load
     # target that cannot pack), not about the CUDA runtime. Let validation
     # succeed so selection reaches the pack check on a CPU host too.
+    monkeypatch.setattr(MarlinLinear, "SUPPORTS_PLATFORM", [PLATFORM.ALL])
     monkeypatch.setattr(
         MarlinLinear, "cached_validate_once", classmethod(lambda cls: (True, None))
     )
@@ -272,7 +275,7 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
         LlamaForCausalLM(config).save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
     qcfg = qconfig.QQQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(tmp_path), qcfg, backend=BACKEND.AUTO_TRAINABLE, dtype=torch.float16)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtype=torch.float16)
     calibration = CalibrationConfig(
         dataset=[{"input_ids": list(range(start, start + 24))} for start in (4, 23, 49)],
         min_length=1,
@@ -319,7 +322,11 @@ _DEFAULT_PACK_BACKEND_CASES = [
     (lambda d: qconfig.GPTQConfig(device=d), "cuda:0", False, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.GPTQConfig(gptaq={}, device=d), DEVICE.ROCM, True, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.ADMMQConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.QuantEaseConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.VQRoundConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
     (lambda d: qconfig.RTNConfig(device=d), "cpu", False, False, BACKEND.GPTQ_TORCH),
+    (lambda d: qconfig.ReCastConfig(device=d), "cpu", False, False, BACKEND.RECAST_TORCH),
+    (lambda d: qconfig.ReCastConfig(device=d), "cuda:0", False, False, BACKEND.RECAST_TORCH),
 ]
 
 
@@ -375,7 +382,7 @@ def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, devic
         quantize_config=make_config(device),
         model=SimpleNamespace(dtype=torch.bfloat16),
         quantized=False,
-        _normalize_embed_quant_config=lambda **kwargs: None,
+        _normalize_embed_quant_config=lambda embed: None,
         support_batch_quantize=True,
         _calibration_batch_size=lambda calibration: 1,
     )
@@ -387,15 +394,11 @@ def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, devic
     assert seen["pack"] is True
 
 
-def test_quantization_rejects_a_caller_legacy_policy_even_after_a_typed_load():
-    qcfg = QuantizeConfig(kernel=KernelConfig())
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        resolve_quantize_backend(MarlinConfig(), qcfg, inherit=True)
-    qcfg.kernel = None
-    resolve_quantize_backend(MarlinConfig(), qcfg)
-    qcfg.kernel = KernelConfig()
-    with pytest.raises(ValueError, match="cannot be supplied together"):
-        resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
+def test_quantization_retains_independent_kernel_options_after_a_typed_load():
+    qcfg = QuantizeConfig(kernel=KernelConfig(cpu_bf16x3_matmul=False))
+    resolve_quantize_backend(MarlinConfig(fp32=False), qcfg)
+    _, policy = resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
+    assert policy.marlin_fp32 is False and policy.cpu_bf16x3_matmul is False
 
 
 @pytest.mark.parametrize("source", [False, True])
@@ -420,7 +423,7 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, sour
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: not source)
     kwargs = {"backend": MarlinConfig(fp32=False)}
     if source:
-        kwargs["quantize_config"] = QuantizeConfig(runtime=RuntimeConfig(max_packers=2))
+        kwargs["quant"] = QuantizeConfig(runtime=RuntimeConfig(cpu_pack_workers=2))
     assert GPTQModel.load(str(tmp_path), **kwargs) is result
     if source:
         # The model definition re-resolves the caller's own arguments against
@@ -431,7 +434,7 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, sour
         assert qcfg.kernel is None
         assert qcfg._backend_config == kwargs["backend"]
         policy = resolve_kernel_config(qcfg)
-        assert policy.max_packers == 2
+        assert policy.cpu_pack_workers == 2
     else:
         assert captured["backend"] is BACKEND.MARLIN
         policy = captured["kernel"]

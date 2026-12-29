@@ -108,6 +108,7 @@ def _qcfg(
         damp_percent=0.01,
         offload_to_disk=False,
         pack_impl="block",
+        mse=0,  # the whole-row reference is the full-range grid
         **variant,
     )
 
@@ -172,7 +173,9 @@ def test_preparation_owner_neutralizes_before_the_grid_fit(monkeypatch, kind):
     original_prepare = GPTQ.prepare_block_grid
     original_fit = GPTQ._fit_weight_params
 
-    def record_prepare(self, weight, hessian=None, correction=None, *, fit_whole_row=True):
+    def record_prepare(
+        self, weight, hessian=None, correction=None, *, fit_whole_row=True, energy=None
+    ):
         # The wrapper itself must hand the fit an already-neutralized weight.
         dead_before_fit = None
 
@@ -190,6 +193,7 @@ def test_preparation_owner_neutralizes_before_the_grid_fit(monkeypatch, kind):
                 hessian,
                 correction,
                 fit_whole_row=fit_whole_row,
+                energy=energy,
             )
         finally:
             del self._fit_weight_params
@@ -493,7 +497,7 @@ def test_bf16_asymmetric_eight_bit_packs_207_and_cleans_up(kind):
     original_pack = gptq_processor.pack_module
 
     def record_pack(**kwargs):
-        packed.append(kwargs["layers"][kwargs["name"]].weight.data.dtype)
+        packed.append(kwargs["layer"].weight.data.dtype)
         return original_pack(**kwargs)
 
     with pytest.MonkeyPatch.context() as patch:
@@ -588,7 +592,7 @@ def _whole_row_grid_reference(weight, sym):
 
 
 def _pre_change_prepare_block_grid(
-    self, weight, hessian=None, correction=None, *, fit_whole_row=True
+    self, weight, hessian=None, correction=None, *, fit_whole_row=True, energy=None
 ):
     """The inline preparation #5960 replaced, kept as the parity reference.
 
@@ -604,7 +608,7 @@ def _pre_change_prepare_block_grid(
             *(() if correction is None else (correction,)),
         )
     if fit_whole_row:
-        self._fit_weight_params(weight)
+        self._fit_weight_params(weight, energy=energy)
     return dead_columns
 
 

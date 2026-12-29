@@ -59,8 +59,8 @@ def _install_loader_stubs(monkeypatch, *, tokenizer_calls, source_dir, base_conf
     monkeypatch.setattr(loader, "auto_dtype", lambda *_a, **_k: "float16")
     monkeypatch.setattr(loader, "print_module_tree", lambda *_a, **_k: None)
     monkeypatch.setattr(loader, "load_model_config", lambda *_a, **_k: base_config)
-    monkeypatch.setattr(loader, "load_hf_tokenizer", _fake_load_tokenizer)
-    monkeypatch.setattr("gptqmodel.utils.hf.build_shell_model", _fake_build_shell_model)
+    monkeypatch.setattr(loader, "load_tokenizer", _fake_load_tokenizer)
+    monkeypatch.setattr("gptqmodel.utils.loading.build_shell_model", _fake_build_shell_model)
     monkeypatch.setattr(loader.defuser, "convert_model", _fake_convert_model)
 
 
@@ -97,7 +97,7 @@ def _dummy_qmodel(*, declare_flag: bool | None):
             return None
 
         @staticmethod
-        def resolve_hf_conversion_map_reversed(*_args, **_kwargs):
+        def resolve_checkpoint_map(*_args, **_kwargs):
             return None
 
         def __init__(self, model, **kwargs):

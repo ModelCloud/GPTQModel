@@ -8,6 +8,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_falcon_h1 import padding_probe
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -30,13 +31,13 @@ def packed_hybrid(tmp_path_factory):
         model = BailingForCausalLM(config).eval().half()
         model.model.layers[0].self_attn.g_norm.weight.uniform_(0.7, 1.3)
         model.model.layers[0].self_attn.query_layernorm.weight.uniform_(0.7, 1.3)
-        model.model.layers[1].mlp.gate.expert_bias.copy_(torch.linspace(-0.03, 0.02, 4))
+        model.model.layers[1].mlp.router.expert_bias.copy_(torch.linspace(-0.03, 0.02, 4))
     root = tmp_path_factory.mktemp("ling-26")
     source = root / "source"
     weights = model.state_dict()
     qkv_key = "model.layers.0.self_attn.fused_qkv.weight"
     weights[qkv_key] = weights[qkv_key].bfloat16()
-    model.save(source, state_dict=weights, max_shard_size="24KB", save_original_format=False)
+    model.save(source, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="24KB"), save_original_format=False)
     save_tokenizer(source)
     config_path = source / "config.json"
     payload = json.loads(config_path.read_text())
@@ -59,8 +60,7 @@ def test_bailing_hybrid_packed_state_and_interleaved_decode(packed_hybrid, forma
     check_packed_moe(path, tmp_path, device, 26)
     model = load_checkpoint(path, device=device)
     assert model.dtype == torch.float16
-    expected_scale_dtype = torch.float16 if format_ == "convert" else torch.bfloat16
-    assert model.model.layers[0].self_attn.fused_qkv.scales.dtype == expected_scale_dtype
+    assert model.model.layers[0].self_attn.fused_qkv.scales.dtype == torch.bfloat16
     assert [layer.lightning for layer in model.model.layers] == [True, False]
     prompt = [3, 11, 5, 9, 13]
     ids = torch.tensor([prompt], device=device)
@@ -123,5 +123,8 @@ def test_bailing_hybrid_released_inventory():
     assert sum(layer.lightning for layer in model.model.layers) == 28
     assert model.auxiliary_tensor_prefixes == ("model.layers.32.",)
     assert len(actual) == 24229 and len(projections) == 24008
-    digest = hashlib.sha256(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # The pinned inventory predates the native MoE router rename.
+    inventory = {key.replace(".mlp.router.", ".mlp.gate."): shape for key, shape in actual.items()}
+    assert len(inventory) == len(actual)
+    digest = hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "876a04d1d9e6abd5b29de469e88bc2b924951f70ebf28bab06930cd964b33c94"

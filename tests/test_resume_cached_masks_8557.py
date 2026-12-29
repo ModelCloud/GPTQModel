@@ -6,7 +6,7 @@ import torch
 from safetensors.torch import load_file
 from test_checkpoint_quantization import _tiny_native, assert_identical_tensors
 
-from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, CheckpointConfig, EagerAttn, GPTQModel, QuantizeConfig
 from gptqmodel.looper import stage_inputs_capture
 from gptqmodel.looper.checkpoint import CheckpointExtension, CheckpointStopped
 
@@ -33,7 +33,7 @@ def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeyp
             offload_to_disk_path=str(tmp_path / f"offload-{label}"),
         )
         model = GPTQModel.load(
-            str(native), quantize_config=qcfg, backend=BACKEND.TORCH, attn_implementation="eager",
+            str(native), quant=qcfg, backend=BACKEND.TORCH, attn=EagerAttn(),
         )
         model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
         model.save(tmp_path / label)

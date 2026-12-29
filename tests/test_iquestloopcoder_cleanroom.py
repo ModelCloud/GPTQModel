@@ -17,7 +17,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.iquestloopcoder import IQuestLoopCoderQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.iquestloopcoder import (
@@ -396,7 +396,7 @@ def test_definition_loader_and_inventory(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps(config))
     save_file(released, tmp_path / "model.safetensors", metadata={"format": "pt"})
     _write_tokenizer(tmp_path)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=False)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False))
     model = loaded.model
     assert isinstance(model, IQuestLoopCoderForCausalLM)
     state = model.state_dict()
@@ -479,12 +479,12 @@ def test_released_inventory_hash_and_canonical_export(tmp_path):
 
     model, _, _, _, _ = _integrated("single", "eager")
     output = tmp_path / "export"
-    model.save(output, safe_serialization=True)
+    model.save(output)
     _write_tokenizer(output)
     exported = load_file(output / "model.safetensors")
     assert set(exported) == set(model.state_dict())
     assert all(not key.endswith(("inv_freq", "original_inv_freq")) for key in exported)
-    reloaded = GPTQModel.load(str(output), device="cpu", dtype=torch.float32, trust_remote_code=False).model
+    reloaded = GPTQModel.load(str(output), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False)).model
     assert set(reloaded.state_dict()) == set(exported)
     for key, value in exported.items():
         torch.testing.assert_close(reloaded.state_dict()[key], value, atol=0, rtol=0)
@@ -860,10 +860,10 @@ def test_tiny_quantize_save_reload_generate(tmp_path, method, device):
         packed_type = TorchLinear
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     ids = inputs["ids"]
     prompt = ids[:1, :4].to(device)

@@ -10,7 +10,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.xverse import XverseQModel
 from gptqmodel.models.ports.runtime import DynamicCache, GenerationConfig, StaticCache
 from gptqmodel.models.ports.xverse import XverseConfig, XverseForCausalLM, XverseTokenizer
@@ -18,7 +18,7 @@ from gptqmodel.models.ports.xverse.modeling_xverse import XverseRMSNorm
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import CalibrationConfig
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.weight_loader import UnsafeCheckpointError
 from tests.port_assets import DATA, has_port_asset, read_port_asset, read_port_json
 
@@ -239,7 +239,7 @@ def test_independent_full_decoder_equations_and_rotated_kv(moe, shared, kv, bias
         torch.testing.assert_close(out.logits[valid].double(), expected[valid], rtol=2e-5, atol=2e-7)
         for index, key in enumerate(keys):
             torch.testing.assert_close(
-                out.past_key_values.layers[index].keys[valid[:, None, :, None].expand_as(key)].double(),
+                out.cache.layers[index].keys[valid[:, None, :, None].expand_as(key)].double(),
                 key[valid[:, None, :, None].expand_as(key)],
                 rtol=2e-5,
                 atol=2e-7,
@@ -310,8 +310,8 @@ def test_independent_streaming_equations_cross_original_context_without_rewritin
             expected, _, keys, reference_cache = oracle(
                 model, ids[:, start:end], past=reference_cache, return_cache=True
             )
-            actual = model(ids[:, start:end], past_key_values=native_cache, use_cache=True)
-            native_cache = actual.past_key_values
+            actual = model(ids[:, start:end], cache=native_cache, use_cache=True)
+            native_cache = actual.cache
             torch.testing.assert_close(actual.logits.double(), expected, rtol=3e-5, atol=3e-7)
             for index, reference in enumerate(keys):
                 torch.testing.assert_close(native_cache.layers[index].keys.double(), reference, rtol=3e-5, atol=3e-7)
@@ -408,8 +408,8 @@ def test_cache_continuation_greedy_beam_and_two_safetensors_cycles(tmp_path, moe
         full = model(ids, attention_mask=mask, use_cache=False).logits
         cached = None
         for start, end in [(0, 1), (1, 5), (5, 6), (6, 7)]:
-            out = model(ids[:, start:end], attention_mask=mask[:, :end], past_key_values=cached, use_cache=True)
-            cached = out.past_key_values
+            out = model(ids[:, start:end], attention_mask=mask[:, :end], cache=cached, use_cache=True)
+            cached = out.cache
             torch.testing.assert_close(
                 out.logits[mask[:, start:end].bool()],
                 full[:, start:end][mask[:, start:end].bool()],
@@ -418,8 +418,8 @@ def test_cache_continuation_greedy_beam_and_two_safetensors_cycles(tmp_path, moe
             )
         assert cached.get_seq_length() == ids.shape[1]
         next_ids = torch.tensor([[8], [9]])
-        step = model(next_ids, past_key_values=cached, attention_mask=F.pad(mask, (0, 1), value=1), use_cache=True)
-        assert step.past_key_values is cached
+        step = model(next_ids, cache=cached, attention_mask=F.pad(mask, (0, 1), value=1), use_cache=True)
+        assert step.cache is cached
         torch.testing.assert_close(
             step.logits,
             model(torch.cat([ids, next_ids], -1), attention_mask=F.pad(mask, (0, 1), value=1)).logits[:, -1:],
@@ -463,7 +463,7 @@ def test_real_assets_public_hostile_load_config_tokenizer_and_generation(tmp_pat
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is XverseConfig
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
+        str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     assert type(loaded.model) is XverseForCausalLM
     assert isinstance(loaded.tokenizer.tokenizer, XverseTokenizer)
@@ -488,7 +488,7 @@ def test_real_assets_public_hostile_load_config_tokenizer_and_generation(tmp_pat
             previous = {k: v.clone() for k, v in loaded.model.state_dict().items()}
             loaded.model.save(destination)
             loaded.tokenizer.tokenizer.save(destination)
-            loaded = GPTQModel.load(str(destination), device="cpu", dtype=torch.float32, attn_implementation="eager")
+            loaded = GPTQModel.load(str(destination), device="cpu", dtype=torch.float32, attn=EagerAttn())
             for key, value in previous.items():
                 torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)
             for prompt, tokens in reference_tokenizer["ids"].items():
@@ -508,7 +508,7 @@ def test_corrupt_real_tokenizer_after_warm_load_fails_and_repaired_same_path_rec
     with pytest.raises(Exception, match="(?i)json|expect|key must"):
         GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
     tokenizer_path.write_bytes(saved)
-    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     expected = ORACLES[family]["ids"]
     for prompt, ids in expected.items():
         assert repaired.tokenizer.tokenizer.encode(prompt, add_special_tokens=False) == ids
@@ -546,7 +546,7 @@ def test_real_public_awq_scales_all_linears_dense_exclusions_and_two_exact_reloa
         source, family, num_experts=moe, moe_top_k=2, num_shared_experts=shared, num_key_value_heads=kv
     )
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     expected_packed = {
         name
         for name, module in expected.named_modules()
@@ -695,9 +695,9 @@ def test_invalid_foreign_cache_rejection_then_reuse():
     model = tiny_model()
     ids = torch.tensor([[4, 8]])
     with pytest.raises(ValueError, match="DynamicCache"):
-        model(ids, past_key_values=StaticCache(config=model.config, max_cache_len=16))
+        model(ids, cache=StaticCache(config=model.config, max_cache_len=16))
     cache = DynamicCache()
-    assert model(ids, past_key_values=cache).past_key_values.get_seq_length() == 2
+    assert model(ids, cache=cache).cache.get_seq_length() == 2
 
 
 def test_generation_policy_is_loaded_saved_and_effective(tmp_path):

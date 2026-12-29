@@ -90,11 +90,11 @@ def _conditioned(mode, path, device, output):
 
         model = load_checkpoint(path, device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         model = GPTQModel.load(
-            str(path), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
+            str(path), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=EagerAttn()
         ).model.eval()
         expected_head = json.loads((path / "config.json").read_text())["architectures"][0]
         assert type(model).__name__ == expected_head

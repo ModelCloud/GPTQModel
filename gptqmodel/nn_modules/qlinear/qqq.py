@@ -44,6 +44,12 @@ INT8_INT32_MAX_REDUCTION = (2**31 - 1) // (128 * 128)
 # partial sum at or below 2**30.
 INT8_INT32_CHUNK_REDUCTION = 1 << 16
 
+# The portable Torch fallback expands one INT8 weight plane per forward.  Its
+# input rows are independent, so the plane is filled in bounded contiguous row
+# chunks: the unpack and grouped FP32 intermediates stay small while one full
+# INT8 result still reaches the integer GEMM.
+_INT8_WEIGHT_CHUNK_ELEMENTS = 2 * 1024 * 1024
+
 
 @lru_cache(maxsize=1)
 def _qqq_gpu_quantizer():
@@ -86,19 +92,40 @@ def _allocate_reduce_scratch(
     device: torch.device,
     out_features: int,
     max_par: int = 16,
+    rows: Optional[int] = None,
 ) -> torch.Tensor:
     """Allocate the INT32 global-reduce scratch for one ``qqq_gemm`` call.
 
-    The contiguous ``(max_par * 64, out_features)`` tensor is the kernel's ``C``
-    argument.  Nothing in it survives the call, so the caller may drop it as
-    soon as the kernel has been enqueued.
+    The contiguous ``(reduce_rows, out_features)`` tensor is the kernel's
+    ``C`` argument.  ``rows`` is the call's batch size; when it is omitted the
+    conservative ``max_par * 64`` capacity is retained for direct callers.
+    Nothing in ``C`` survives the call, so the caller may drop it as soon as
+    the kernel has been enqueued.
     """
 
+    row_count = max_par * 64 if rows is None else _reduce_scratch_rows(rows, max_par)
     return torch.empty(
-        (max_par * 64, out_features),
+        (row_count, out_features),
         dtype=torch.int32,
         device=torch.device(device),
     )
+
+
+def _reduce_scratch_rows(rows: int, max_par: int) -> int:
+    """Return the exact ``C`` rows the native kernel indexes for this batch.
+
+    ``qqq_gemm.cu`` processes at most four 16-row blocks per CTA slice.  A
+    batch up to 64 rows needs only ``16 * ceil(rows / 16)`` scratch rows.  A
+    larger batch launches ``min(max_par, rows // 64)`` parallel 64-row
+    problems, each indexing at most 64 rows of ``C``.  The native validator
+    uses the same bound, so allocating fewer rows is rejected before launch.
+    """
+
+    if rows <= 0:
+        return 0
+    if rows <= 64:
+        return 16 * ((rows + 15) // 16)
+    return 64 * min(max_par, rows // 64)
 
 # The Marlin-derived QQQ W4A8 kernel (``gptqmodel_ext/qqq/qqq_gemm.cu``) is
 # written against CUDA inline PTX: ``cp.async``, ``mma.sync``, ``ldmatrix``,
@@ -188,7 +215,7 @@ def mul(
     """INT8xINT4 multiply based on Marlin kernel; can be used within `torch.compile`.
     @A: `torch.int8` input matrix of shape `(m, k)` in standard row-major layout
     @B: `torch.int32` weight matrix of original shape `(k, n)` in the specified format; see `Layer.pack()`
-    @C: `torch.int32` reduce buffer of shape `(max_par * 64, n)` in standard row-major layout
+    @C: `torch.int32` reduce buffer with at least ``_reduce_scratch_rows(m, max_par)`` rows and `n` columns
     @D: `torch.float16` or `torch.bfloat16` out matrix of shape `(m, n)` in standard row-major layout
     @s1: `torch.float32` activation per-token quantization scales of shape `(m, 1)`
     @s2: `torch.float32` weight per-channel quantization scales of shape `(1, n)`
@@ -556,7 +583,11 @@ class QQQLinear(GroupedQuantLinear):
             buf.append(self.workspace)
         return buf
 
-    def _reduce_scratch(self, device: Optional[torch.device] = None) -> torch.Tensor:
+    def _reduce_scratch(
+        self,
+        device: Optional[torch.device] = None,
+        rows: Optional[int] = None,
+    ) -> torch.Tensor:
         """Allocate the INT32 reduce scratch for this kernel call.
 
         The native kernel consumes ``C`` for the duration of one call and does
@@ -568,7 +599,9 @@ class QQQLinear(GroupedQuantLinear):
 
         if device is None:
             device = self.B.device if hasattr(self, "B") else torch.device("cpu")
-        return _allocate_reduce_scratch(device, self.out_features, self.max_par)
+        return _allocate_reduce_scratch(
+            device, self.out_features, self.max_par, rows=rows
+        )
 
     def pack(self, linear: torch.nn.Module, scales: torch.Tensor, s_extra=None):
         """Pack a fake-quantized linear layer into the Marlin representation."""
@@ -904,7 +937,7 @@ class QQQLinear(GroupedQuantLinear):
         mul(
             quant_A, # A
             self.B, # B
-            self._reduce_scratch(A.device), # C
+            self._reduce_scratch(A.device, rows=A.shape[0]), # C
             D, # D
             s1, # s1
             self.s_channel, # s2
@@ -1250,21 +1283,22 @@ class QQQTorchLinear(QQQLinear):
         """Expand grouped QQQ codes to the FP32 INT8-valued weight plane.
 
         ``codes`` is the UINT8 nibble plane.  When the group size divides
-        ``in_features`` the scale broadcast is a view, so no ``in_features *
+        the input rows the scale broadcast is a view, so no ``in_features *
         out_features`` gather temporary is created; the odd tail keeps the
         index-select fallback.
         """
 
+        in_features, out_features = codes.shape
         weight = codes.to(torch.float32)
         weight.sub_(8.0)
-        if self.group_size > 0 and self.in_features % self.group_size == 0:
-            groups = self.in_features // self.group_size
-            weight = weight.reshape(groups, self.group_size, self.out_features)
-            weight.mul_(s_group.reshape(groups, 1, self.out_features))
-            weight = weight.reshape(self.in_features, self.out_features)
+        if self.group_size > 0 and in_features % self.group_size == 0:
+            groups = in_features // self.group_size
+            weight = weight.reshape(groups, self.group_size, out_features)
+            weight.mul_(s_group.reshape(groups, 1, out_features))
+            weight = weight.reshape(in_features, out_features)
         else:
             group_idx = torch.floor_divide(
-                torch.arange(self.in_features, dtype=torch.int64, device=codes.device),
+                torch.arange(in_features, dtype=torch.int64, device=codes.device),
                 self.group_size,
             )
             weight.mul_(s_group[group_idx])
@@ -1278,15 +1312,76 @@ class QQQTorchLinear(QQQLinear):
         This is deliberately not cached: an INT4-to-INT8 expansion is an
         expanded weight cache under ``AGENTS.md``.  Channel-wise codes are
         signed nibbles scaled by 16, so they convert directly to INT8 without
-        an FP32 plane; grouped codes need the rounded FP32 product.
+        an FP32 plane; grouped codes need the rounded FP32 product.  The plane
+        is filled in contiguous input-row chunks so the unpack and grouped
+        FP32 intermediates do not scale with the whole weight.
         """
 
-        codes = self._unpack_weight_codes()
+        packed = self._checkpoint_B()
+        s_group = None
         if self.group_size != self.in_features:
             s_group = self._unpermute_scales(
                 self._checkpoint_scale("s_group"), self._scale_perm_i
             ).to(torch.float32)
-            return self._grouped_weight_fp32(codes, s_group).to(torch.int8)
+        if self.in_features * self.out_features <= 4 * _INT8_WEIGHT_CHUNK_ELEMENTS:
+            # Small layers keep one contiguous pass; chunking only saves
+            # meaningful memory once the full plane is several chunks wide.
+            codes = self._unpack_code_rows(packed)
+            if s_group is not None:
+                return self._grouped_weight_fp32(codes, s_group).to(torch.int8)
+            signed = codes.to(torch.int8)
+            signed.bitwise_xor_(8)
+            signed.sub_(8)
+            signed.mul_(16)
+            return signed
+        rows = self._int8_weight_chunk_rows()
+        if rows >= self.in_features:
+            return self._int8_weight_chunk(packed, 0, self.in_features, s_group)
+        weight = torch.empty(
+            (self.in_features, self.out_features),
+            dtype=torch.int8,
+            device=packed.device,
+        )
+        for in_start in range(0, self.in_features, rows):
+            in_end = min(in_start + rows, self.in_features)
+            weight[in_start:in_end].copy_(
+                self._int8_weight_chunk(packed, in_start, in_end, s_group)
+            )
+        return weight
+
+    def _int8_weight_chunk_rows(self) -> int:
+        """Rows of the INT8 plane whose unpack/FP32 intermediates fit the budget."""
+
+        if self.group_size != self.in_features and self.in_features % self.group_size:
+            return self.in_features
+        row_align = (
+            self.group_size if self.group_size != self.in_features else self.tile
+        )
+        rows = _INT8_WEIGHT_CHUNK_ELEMENTS // max(1, self.out_features)
+        rows -= rows % row_align
+        rows = max(row_align, rows)
+        return min(rows, self.in_features)
+
+    def _int8_weight_chunk(
+        self,
+        packed: torch.Tensor,
+        in_start: int,
+        in_end: int,
+        s_group: Optional[torch.Tensor],
+    ) -> torch.Tensor:
+        """Build one input-row slice of the transient INT8 weight plane."""
+
+        codes = self._unpack_code_rows(
+            packed[in_start // self.tile:in_end // self.tile]
+        )
+        if self.group_size != self.in_features:
+            if self.in_features % self.group_size:
+                return self._grouped_weight_fp32(codes, s_group).to(torch.int8)
+            groups = (in_end - in_start) // self.group_size
+            group_start = in_start // self.group_size
+            return self._grouped_weight_fp32(
+                codes, s_group[group_start:group_start + groups]
+            ).to(torch.int8)
         signed = codes.to(torch.int8)
         signed.bitwise_xor_(8)
         signed.sub_(8)

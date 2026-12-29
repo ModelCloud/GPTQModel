@@ -14,7 +14,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import AutoProcessor, PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel
+from gptqmodel import EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.internlm import InternLMQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.internlm.configuration_internlm import InternLMConfig
@@ -49,8 +49,8 @@ def test_glm_ocr_uses_vendored_glm46v_processor(tmp_path, monkeypatch):
     monkeypatch.setenv(BYPASS_ENV, "1")
 
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True,
-        attn_implementation="eager",
+        str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True),
+        attn=EagerAttn(),
     )
     assert type(loaded.processor) is Glm46VProcessor
     assert loaded.processor.tokenizer is loaded.tokenizer.tokenizer
@@ -148,7 +148,11 @@ def test_public_load_selects_definition_owned_processor(tmp_path, monkeypatch, t
         "subfolder": subfolder, "revision": "processor-source",
         "local_files_only": True, "cache_dir": str(tmp_path / "cache"),
     }
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, **options)
+    hub = HubConfig(
+        revision=options["revision"], subfolder=subfolder, cache_dir=options["cache_dir"], offline=True,
+    )
+    remote = RemoteCodeConfig(model=trust, tokenizer=trust)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", hub=hub, remote=remote)
     assert isinstance(loaded.processor, LocalProcessor)
     assert len(calls) == 1
     assert calls[0][1]["config"] is loaded.model.config
@@ -162,9 +166,9 @@ def test_public_load_selects_definition_owned_processor(tmp_path, monkeypatch, t
     assert expected.shape == (1, 2, 8)
     asset.unlink()
     with pytest.raises(FileNotFoundError, match="processor_asset.json"):
-        GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, **options)
+        GPTQModel.load(str(tmp_path), device="cpu", hub=hub, remote=remote)
     asset.write_text(json.dumps(loaded.processor.asset))
-    retried = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, **options)
+    retried = GPTQModel.load(str(tmp_path), device="cpu", hub=hub, remote=remote)
     assert retried.processor.asset == loaded.processor.asset
     torch.testing.assert_close(retried.model(inputs).logits, expected, rtol=0, atol=0)
     assert not marker.exists()

@@ -95,4 +95,4 @@ def test_model_post_init_rejects_corrupted_macaq_layer():
     }
     holder.load_state_dict(state, strict=True)
     with pytest.raises(ValueError, match="reserved E8M0 NaN code 255"):
-        gptqmodel_post_init(holder, use_act_order=False)
+        gptqmodel_post_init(holder)

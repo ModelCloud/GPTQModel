@@ -3,14 +3,15 @@
 """Command R decoder with alternating global and sliding-window attention."""
 
 import torch
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
+from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths
 from ...runtime import (
     BaseModelOutputWithPast,
+    DynamicCache,
     GradientCheckpointingLayer,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
 from ..cohere.modeling_cohere import (
@@ -49,6 +50,7 @@ class Cohere2Attention(CohereAttention):
         super().__init__(config, layer_idx)
         self.sliding_window = config.sliding_window if config.layer_types[layer_idx] == "sliding_attention" else None
 
+    @lpcd_gqa(interleaved=True, rotary_enabled=lambda module: module.sliding_window is not None or module.force_rope)
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         if self.sliding_window is None and not self.force_rope:
             position_embeddings = None
@@ -65,6 +67,7 @@ class Cohere2DecoderLayer(GradientCheckpointingLayer):
         self.mlp = Cohere2MLP(config)
         self.input_layernorm = Cohere2LayerNorm(config.hidden_size, config.layer_norm_eps)
 
+    @lpcd_residual_paths(parallel_residual_paths)
     def forward(
         self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, use_cache=False, **kwargs
     ):
@@ -90,7 +93,6 @@ class Cohere2Model(CohereModel, Cohere2ModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", version="5.28", new_name="cache")
     def forward(
         self,
         input_ids=None,

@@ -77,23 +77,23 @@
  @auto_docstring
 --- a/llava/processing_llava.py
 +++ b/llava/processing_llava.py
-@@ -18,9 +18,13 @@
+@@ -17,13 +17,9 @@
+ Processor class for Llava.
  """
  
- from ...runtime import get_image_size, to_numpy_array
+-from ...runtime import get_image_size, to_numpy_array
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
-+from ...runtime import auto_docstring
-+from ...runtime import logging
- from ...runtime import deprecate_attr
-+
+-from transformers.utils.deprecation import deprecate_attr
 +from gptqmodel_torch.llava_config import llava_image_token_count
  
+-
+-logger = logging.get_logger(__name__)
++from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, get_image_size, to_numpy_array
  
- logger = logging.get_logger(__name__)
-@@ -61,9 +65,9 @@
+ 
+ @auto_docstring
+@@ -61,9 +57,9 @@
      def replace_image_token(self, image_inputs: dict, image_idx: int, **kwargs) -> str:
          pixel_values = image_inputs["pixel_values"][image_idx]
          height, width = get_image_size(to_numpy_array(pixel_values))
@@ -106,7 +106,7 @@
          return self.image_token * num_image_tokens
  
      def _get_num_multimodal_tokens(self, image_sizes=None, **kwargs):
-@@ -87,11 +91,9 @@
+@@ -87,11 +83,9 @@
              crop_size = images_kwargs["crop_size"]
              resized_height, resized_width = crop_size["height"], crop_size["width"]
  
@@ -121,3 +121,10 @@
              num_image_tokens = [num_image_tokens] * len(image_sizes)
              num_image_patches = [1] * len(image_sizes)
              vision_data.update({"num_image_tokens": num_image_tokens, "num_image_patches": num_image_patches})
+@@ -99,6 +93,4 @@
+         return MultiModalData(**vision_data)
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"LlavaProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["LlavaProcessor"]

@@ -1,0 +1,11 @@
+Qianfan-OCR
+Independent implementation using the published checkpoint, image processor
+assets, and reference behavior. GPT-QModel reuses the InternVL vision and
+projector blocks and the Qwen3 language decoder. Tokenicer renders the saved
+chat template and handles text encoding and decoding.
+
+Published checkpoint
+https://huggingface.co/baidu/Qianfan-OCR/tree/623bf5d20d446abdb36606aa4547cd0c18886fe5
+
+Behavioral reference
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/qianfan_ocr

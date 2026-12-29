@@ -14,11 +14,15 @@ it. `gptqmodel.weight_loader.source.CheckpointSource` owns that job
 | `TensorPlan` / `execute` | `weight_loader/plan.py` | the ordered ops that build one runtime tensor (select, split, interleave, chunk, transpose, assemble, zero-pad, MiMo decode, shape check) |
 | `CheckpointSource` | `weight_loader/source.py` | materialize a submodule / direct meta tensors / the whole shell, raw tensors for the floatx/MX decoder, tie snapshot, native-fp32 slots, init-only buffers, no-placement params |
 
+Open a local directory with `CheckpointSource.load(src=directory, config=config, dtype=dtype)`.
+The optional `dtype` sets the precision used to identify native FP32 slots.
+When omitted or set to `"auto"`, the source infers it from the target model.
+
 ## New flow
 
 ```mermaid
 flowchart TD
-    L["loader: offload_to_disk meta shell"] --> F["CheckpointSource.from_checkpoint"]
+    L["loader: offload_to_disk meta shell"] --> F["CheckpointSource.load"]
     F --> S["CheckpointSession: validate + parse shard headers once"]
     F --> T["CheckpointTranslator: conversion maps, aliases"]
     F --> TS["tie snapshot (lock first, #4799/#4973)"]
@@ -178,7 +182,7 @@ Their converted forms come last, so a released name such as Nemotron-Omni's
 
 ```mermaid
 flowchart TD
-    A["BaseQModel.lazy_checkpoint_aliases<br/>lazy_zero_pad_row_suffixes"] --> B["CheckpointSource.from_checkpoint"]
+    A["BaseQModel.lazy_checkpoint_aliases<br/>lazy_zero_pad_row_suffixes"] --> B["CheckpointSource.load"]
     B --> C["_runtime_to_checkpoint_alias_candidates:<br/>renamings → declared rewrites and renamings<br/>→ container aliases → their renamings"]
     B --> D["_read_concat_checkpoint_source"]
     D --> E{"dim 0, declared suffix,<br/>fewer rows than shell?"}

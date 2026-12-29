@@ -37,8 +37,8 @@ class Apertus1p5Processor(ProcessorMixin):
         return super().load(src, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
+        from ....utils.loading import load_tokenizer
         from .configuration_apertus1p5 import Apertus1p5Config
         from .feature_extraction_wavtokenizer import WavTokenizerFeatureExtractor
         from .image_processing_apertus1p5 import Apertus1p5ImageProcessor
@@ -48,14 +48,14 @@ class Apertus1p5Processor(ProcessorMixin):
         config = kwargs.pop("config", None)
         tokenizer = kwargs.pop("tokenizer", None)
         if config is None:
-            config = Apertus1p5Config.load(src, **kwargs)
+            config = Apertus1p5Config.load(src, **cls._component_options(kwargs))
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 str(src), model_config=config, trust_remote_code=False, **kwargs
             )
         processor_dict.update(
-            image_processor=Apertus1p5ImageProcessor.load(src, **kwargs),
-            feature_extractor=WavTokenizerFeatureExtractor.load(src, **kwargs),
+            image_processor=Apertus1p5ImageProcessor.load(src, **cls._component_options(kwargs)),
+            feature_extractor=WavTokenizerFeatureExtractor.load(src, **cls._component_options(kwargs)),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

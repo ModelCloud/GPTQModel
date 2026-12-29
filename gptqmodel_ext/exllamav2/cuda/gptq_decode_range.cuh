@@ -41,7 +41,7 @@ static GptqDecodeView gptq_decode_view(const QMatrix& matrix)
             matrix.cuda_q_perm, matrix.height, matrix.width, matrix.groupsize};
 }
 
-static __global__ void reconstruct_gptq_float(GptqDecodeView view, float* output)
+static __global__ void cutlass_reconstruct_gptq_float(GptqDecodeView view, float* output)
 {
     const int64_t elements = int64_t(view.height) * view.width;
     for (int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -54,7 +54,7 @@ static __global__ void reconstruct_gptq_float(GptqDecodeView view, float* output
 }
 
 template <typename T>
-static __global__ void repair_gptq_half_prefill(
+static __global__ void cutlass_repair_gptq_half_prefill(
     GptqDecodeView view, const half* input, T* output, int64_t elements)
 {
     for (int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -91,7 +91,7 @@ void QMatrix::reconstruct_gptq(float* out) const
     const int64_t elements = int64_t(height) * width;
     if (elements == 0) return;
     const int blocks = std::min<int64_t>((elements + threads - 1) / threads, 4096);
-    reconstruct_gptq_float<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
+    cutlass_reconstruct_gptq_float<<<blocks, threads, 0, at::cuda::getCurrentCUDAStream()>>>(
         gptq_decode_view(*this), out);
 }
 
@@ -103,7 +103,7 @@ void QMatrix::repair_gptq_prefill(const half* input, half* out, float* wide_out,
     const int blocks = std::min<int64_t>((elements + threads - 1) / threads, 4096);
     const cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     if (wide_out != nullptr)
-        repair_gptq_half_prefill<<<blocks, threads, 0, stream>>>(gptq_decode_view(*this), input, wide_out, elements);
+        cutlass_repair_gptq_half_prefill<<<blocks, threads, 0, stream>>>(gptq_decode_view(*this), input, wide_out, elements);
     else
-        repair_gptq_half_prefill<<<blocks, threads, 0, stream>>>(gptq_decode_view(*this), input, out, elements);
+        cutlass_repair_gptq_half_prefill<<<blocks, threads, 0, stream>>>(gptq_decode_view(*this), input, out, elements);
 }

@@ -73,13 +73,14 @@ eager execution, while a control shows the outer trace is active.
 Read every applicable procedure before working on these paths.
 
 - [Checkpoint layout, dtype, ownership, tied heads and packed re-saves](references/checkpoint-layout.md)
-- [Released keys, config, forward lookup, dense exports and native port fixtures](references/model-ports.md)
+- [Released keys, config, nested assets, forward lookup, dense exports and native port fixtures](references/model-ports.md)
+- [Encoder and cross-attention visibility, generation and labeled logits](references/model-ports.md#encoder-and-cross-attention-visibility)
 - [Cold discovery, meta templates and packed checkpoint validation](references/packed-validation.md)
 - [State, retries, concurrency, configuration, replay, KV cache and calibration](references/state.md)
 - [Measurement windows, batching and logit capture](references/measurement.md)
 - [Empty batches, linear adapters and quantized embeddings](references/linear.md)
 - [Native bounds, launch audits, overflow and non-finite guards](references/native.md)
-- [Tensor geometry, router precision, effective weights, AWQ, GPTQ and rounding](references/arithmetic.md)
+- [Tensor geometry, router precision and group selection, effective weights, AWQ, GPTQ and rounding](references/arithmetic.md)
 
 ## Make coverage executable and report it honestly
 

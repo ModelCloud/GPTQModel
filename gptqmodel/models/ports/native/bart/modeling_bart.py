@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 from ...runtime import DynamicCache, EncoderDecoderCache
 from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask, create_causal_mask
+from ...runtime import create_bidirectional_padding_mask, create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attention as _eager_attention
@@ -29,7 +29,9 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
+from ...runtime.loss import aligned_cross_entropy, seq2seq_logits_and_loss
 from ..auto import NativeModelBase
 from .configuration_bart import BartConfig
 
@@ -65,8 +67,10 @@ class BartLearnedPositionalEmbedding(nn.Embedding):
 
 
 class BartAttention(nn.Module):
+    eager_attention = staticmethod(_eager_attention)
+
     def __init__(self, embed_dim, num_heads, dropout=0.0, is_decoder=False, bias=True, is_causal=False,
-                 config=None, layer_idx=None):
+                 config=None, layer_idx=None, context_layer_norm_eps=None, *, key_bias=True):
         super().__init__()
         self.embed_dim = embed_dim
         self.num_heads = num_heads
@@ -79,18 +83,28 @@ class BartAttention(nn.Module):
         self.is_causal = is_causal
         self.is_decoder = is_decoder
         self.dropout = dropout
-        self.k = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.k = nn.Linear(embed_dim, embed_dim, bias=bias and key_bias)
         self.v = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.q = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.out = nn.Linear(embed_dim, embed_dim, bias=bias)
+        self.context_layernorm = (
+            nn.Identity() if context_layer_norm_eps is None else nn.LayerNorm(embed_dim, eps=context_layer_norm_eps)
+        )
+
+    def _project_query(self, hidden_states):
+        return self.q(hidden_states), self.scaling
 
     def forward(self, hidden_states, key_value_states=None, cache=None, attention_mask=None, **kwargs):
         def split_heads(projected):
             return projected.unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
 
         cross = key_value_states is not None
+        if cross:
+            # Decoder defaults apply to self-attention. Every target can see the full source.
+            kwargs["is_causal"] = False
         source = key_value_states if cross else hidden_states
-        query = split_heads(self.q(hidden_states))
+        query, scaling = self._project_query(hidden_states)
+        query = split_heads(query)
         bank = cache
         has_cross_cache = hasattr(cache, "cross_attention_cache")
         if has_cross_cache:
@@ -104,10 +118,11 @@ class BartAttention(nn.Module):
                 key, value = bank.update(key, value, self.layer_idx)
                 if cross and has_cross_cache:
                     cache.is_updated[self.layer_idx] = True
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
-        context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attention)
+        context, weights = attend(self, query, key, value, attention_mask, scaling=scaling,
                                   dropout=self.dropout if self.training else 0.0, **kwargs)
-        return self.out(context.reshape_as(hidden_states)), weights
+        context = self.context_layernorm(context.reshape_as(hidden_states))
+        return self.out(context), weights
 
 
 class BartEncoderLayer(GradientCheckpointingLayer):
@@ -213,7 +228,9 @@ class BartEncoder(_BartStack):
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, **kwargs):
         state = self.input_states(input_ids, inputs_embeds)
-        mask = create_bidirectional_mask(config=self.config, inputs_embeds=state, attention_mask=attention_mask)
+        # A decoder hint forwarded through BartModel must not hide source tokens.
+        kwargs["is_causal"] = False
+        mask = create_bidirectional_padding_mask(self.config, state, attention_mask)
         for layer in self.active_layers():
             state = layer(state, attention_mask=mask, **kwargs)
         return BaseModelOutput(last_hidden_state=state)
@@ -239,8 +256,9 @@ class BartDecoder(_BartStack):
                 cache = EncoderDecoderCache(cache, DynamicCache(config=self.config))
         state = self.input_states(input_ids, inputs_embeds, cache.get_seq_length() if cache is not None else 0)
         mask = create_causal_mask(config=self.config, inputs_embeds=state, attention_mask=attention_mask, cache=cache)
-        cross_mask = create_bidirectional_mask(config=self.config, inputs_embeds=state, attention_mask=encoder_attention_mask,
-                                               encoder_hidden_states=encoder_hidden_states)
+        cross_mask = create_bidirectional_padding_mask(
+            self.config, state, encoder_attention_mask, encoder_hidden_states=encoder_hidden_states,
+        )
         for layer in self.active_layers():
             state = layer(state, attention_mask=mask, encoder_hidden_states=encoder_hidden_states,
                           encoder_attention_mask=cross_mask, cache=cache, use_cache=use_cache, **kwargs)
@@ -288,7 +306,39 @@ def _head_fields(outputs):
     return {key: value for key, value in outputs.items() if key != "last_hidden_state"}
 
 
-class BartForConditionalGeneration(BartModelBase, GenerationMixin):
+class BartVocabularyMixin:
+    """Resize a common vocabulary while preserving independent stack weights."""
+
+    def resize_token_embeddings(self, new_num_tokens=None, pad_to_multiple_of=None, mean_resizing=True):
+        from ...runtime.checkpoint_io import _get_resized_embeddings
+
+        embeddings = self.get_input_embeddings()
+        if new_num_tokens is None and pad_to_multiple_of is None:
+            return embeddings
+        _get_resized_embeddings(self, embeddings, new_num_tokens, pad_to_multiple_of, mean_resizing)
+        vocab = embeddings.num_embeddings
+        if self.config.tie_word_embeddings:
+            self.set_input_embeddings(embeddings)
+        else:
+            # The setter would discard both independent tables.
+            for stack in (self.model.encoder, self.model.decoder):
+                _get_resized_embeddings(self, stack.token_embedding, vocab, mean_resizing=mean_resizing)
+        self.model.encoder.config.vocab = self.model.decoder.config.vocab = vocab
+        self.config.vocab = self.vocab_size = vocab
+        self._resize_translation_head(vocab, mean_resizing)
+        return embeddings
+
+    def _resize_translation_head(self, vocab, mean_resizing):
+        from ...runtime.checkpoint_io import resize_output_embeddings
+
+        self.tie_weights()
+        resize_output_embeddings(self, vocab, mean_resizing)
+        delta = vocab - self.final_logits_bias.size(-1)
+        if delta:
+            self.final_logits_bias = F.pad(self.final_logits_bias, (0, delta))
+
+
+class BartForConditionalGeneration(BartVocabularyMixin, BartModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
 
     def __init__(self, config):
@@ -298,28 +348,28 @@ class BartForConditionalGeneration(BartModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.d_model, config.vocab, bias=False)
         self.post_init()
 
+    def get_input_embeddings(self):
+        return self.model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.model.set_input_embeddings(value)
+
     def prepare_decoder_input_ids_from_labels(self, labels):
         return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
-
-    def resize_token_embeddings(self, *args, **kwargs):
-        embeddings = super().resize_token_embeddings(*args, **kwargs)
-        target_size = embeddings.num_embeddings
-        bias = self.final_logits_bias
-        self.final_logits_bias = F.pad(bias[:, :target_size], (0, max(0, target_size - bias.size(1))))
-        return embeddings
 
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
                 encoder_outputs=None, cache=None, inputs_embeds=None, decoder_inputs_embeds=None, labels=None,
-                use_cache=None, **kwargs):
+                use_cache=None, logits_to_keep=0, **kwargs):
         if labels is not None:
             use_cache = False
             if decoder_input_ids is None and decoder_inputs_embeds is None:
                 decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
         outputs = self.model(input_ids, attention_mask, decoder_input_ids, decoder_attention_mask, encoder_outputs,
                              cache, inputs_embeds, decoder_inputs_embeds, use_cache, **kwargs)
-        logits = self.lm_head(outputs.last_hidden_state) + self.final_logits_bias
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(
+            self.lm_head, outputs.last_hidden_state, labels, logits_to_keep, bias=self.final_logits_bias,
+        )
         return Seq2SeqLMOutput(logits=logits, loss=loss, **_head_fields(outputs))
 
 
@@ -352,9 +402,9 @@ class BartForCausalLM(BartModelBase, GenerationMixin):
                 cache=None, inputs_embeds=None, labels=None, use_cache=None, logits_to_keep=0, **kwargs):
         outputs = self.model.decoder(input_ids, attention_mask, encoder_hidden_states, encoder_attention_mask, cache,
                                      inputs_embeds=inputs_embeds, use_cache=use_cache, **kwargs)
-        selected = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
-        logits = self.lm_head(outputs.last_hidden_state[:, selected])
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1), labels.flatten())
+        # Causal BART accepts targets already aligned with the selected positions.
+        logits = self.lm_head(slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep))
+        loss = None if labels is None else aligned_cross_entropy(logits, labels)
         return CausalLMOutputWithCrossAttentions(loss=loss, logits=logits, **_head_fields(outputs))
 
 

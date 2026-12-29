@@ -13,7 +13,7 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
-from gptqmodel import CalibrationConfig
+from gptqmodel import CalibrationConfig, ShardConfig
 from gptqmodel.models.definitions.openvla import OpenVLAQModel
 from gptqmodel.models.ports.openvla.configuration_prismatic import (
     VISION_BACKBONE_TO_TIMM_ID,
@@ -237,11 +237,11 @@ def test_openvla_cache_generation_safetensors_and_assignment(tmp_path, fused, dt
     with torch.inference_mode():
         expected = model(ids, pixel_values=pixels, attention_mask=mask).logits
         prefix = model(ids[:, :1], pixel_values=pixels, attention_mask=mask[:, :1], use_cache=True)
-        assert prefix.past_key_values.get_seq_length() == 5
-        second = model(ids[:, 1:5], past_key_values=prefix.past_key_values,
+        assert prefix.cache.get_seq_length() == 5
+        second = model(ids[:, 1:5], cache=prefix.cache,
                        attention_mask=mask[:, :5], use_cache=True)
-        assert second.past_key_values.get_seq_length() == 9
-        third = model(ids[:, 5:], past_key_values=second.past_key_values,
+        assert second.cache.get_seq_length() == 9
+        third = model(ids[:, 5:], cache=second.cache,
                       attention_mask=mask, use_cache=True)
         torch.testing.assert_close(second.logits, expected[:, 5:9], atol=atol, rtol=atol)
         torch.testing.assert_close(third.logits, expected[:, 9:], atol=atol, rtol=atol)
@@ -262,7 +262,7 @@ def test_openvla_cache_generation_safetensors_and_assignment(tmp_path, fused, dt
             del target
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, max_shard_size="1MB")
+            model.save(path, shard=ShardConfig(layout="flat", max_shard_size="1MB"))
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OpenVLAQModel.loader.load(path, dtype=dtype, attn_implementation=implementation)
             for key, value in model.state_dict().items():
@@ -308,20 +308,20 @@ def test_openvla_labels_tuple_outputs_causality_and_failure_retry():
         with pytest.raises(ValueError, match="attention mask"):
             model(ids, pixel_values=pixels, attention_mask=torch.ones(1, 3))
         with pytest.raises(ValueError, match="DynamicCache"):
-            model(ids, past_key_values=((torch.zeros(1), torch.zeros(1)),))
+            model(ids, cache=((torch.zeros(1), torch.zeros(1)),))
         torch.testing.assert_close(model(ids, pixel_values=pixels).logits, output.logits)
-        cached = model(ids[:, :2], pixel_values=pixels).past_key_values
+        cached = model(ids[:, :2], pixel_values=pixels).cache
         before = cached.get_seq_length()
         with pytest.raises(ValueError, match="cached attention mask"):
-            model(ids[:, 2:], past_key_values=cached, attention_mask=torch.ones(1, 3))
+            model(ids[:, 2:], cache=cached, attention_mask=torch.ones(1, 3))
         assert cached.get_seq_length() == before
-        retry = model(ids[:, 2:], past_key_values=cached, attention_mask=torch.ones_like(ids))
+        retry = model(ids[:, 2:], cache=cached, attention_mask=torch.ones_like(ids))
         torch.testing.assert_close(retry.logits, output.logits[:, -2:], atol=3e-7, rtol=2e-5)
 
 
 @pytest.mark.parametrize("trust,bypass", [(None, None), (False, "1"), (True, "0")])
 def test_openvla_public_hostile_model_tokenizer_processor_and_retry(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -341,8 +341,8 @@ def test_openvla_public_hostile_model_tokenizer_processor_and_retry(tmp_path, mo
         if filename == "config.json":
             payload["text_config"]["auto_map"] = {"AutoModelForCausalLM": "checkpoint_code.Evil"}
         (tmp_path / filename).write_text(json.dumps(payload))
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                           attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+                           attn=EagerAttn())
     assert isinstance(loaded, OpenVLAQModel)
     assert type(loaded.model) is OpenVLAForActionPrediction
     assert type(loaded.model.config) is OpenVLAConfig
@@ -360,16 +360,16 @@ def test_openvla_public_hostile_model_tokenizer_processor_and_retry(tmp_path, mo
     broken = (tmp_path / "preprocessor_config.json").read_bytes()
     (tmp_path / "preprocessor_config.json").write_text('{"input_sizes":[[3,-1,-1]]}')
     with pytest.raises(ValueError, match="positive square"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     (tmp_path / "preprocessor_config.json").write_bytes(broken)
-    retry = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                          attn_implementation="eager")
+    retry = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+                          attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(retry.model(**inputs).logits, expected, atol=0, rtol=0)
     saved = tmp_path / "saved"
     retry.model.save(saved)
     retry.processor.save(saved)
-    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert reloaded.processor(PROMPT, image)["input_ids"].tolist() == [TOKEN_IDS]
     torch.testing.assert_close(reloaded.processor(PROMPT, image)["pixel_values"], inputs["pixel_values"])
     assert not marker.exists()
@@ -475,12 +475,12 @@ def test_openvla_generation_cache_retains_visual_mask_coordinates():
     pixels = _pixels(model.config)
     with torch.inference_mode():
         generated = model.generate(ids, pixel_values=pixels, max_new_tokens=2, return_dict_in_generate=True)
-        assert generated.past_key_values.get_seq_length() == 9
-        last = model(generated.sequences[:, -1:], past_key_values=generated.past_key_values,
+        assert generated.cache.get_seq_length() == 9
+        last = model(generated.sequences[:, -1:], cache=generated.cache,
                      attention_mask=torch.ones_like(generated.sequences)).logits
         expected = model(generated.sequences, pixel_values=pixels, use_cache=False).logits[:, -1:]
         torch.testing.assert_close(last, expected, atol=3e-7, rtol=2e-5)
-        text_cache = model(ids, use_cache=True).past_key_values
+        text_cache = model(ids, use_cache=True).cache
         assert getattr(text_cache, "prismatic_patch_count", 0) == 0
 
 
@@ -546,7 +546,7 @@ def test_openvla_action_real_greedy_oracle_and_validation_retry():
     ("llama2-7b-pure", False, True), ("mistral-v0.1-7b-pure", True, False), ("phi-2-3b", False, False),
 ])
 def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypatch, llm, offload, fused):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -570,8 +570,8 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
              if k.rsplit(".", 1)[0] not in expected_paths and k not in folded}
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
                        offload_to_disk_path=str(tmp_path / "offload"))
-    wrapper = GPTQModel.load(str(source), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16,
-                            trust_remote_code=False, attn_implementation="eager")
+    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=torch.float16,
+                            remote=RemoteCodeConfig(model=False, tokenizer=False), attn=EagerAttn())
     image = Image.fromarray(np.arange(23 * 31 * 3, dtype=np.uint8).reshape(23, 31, 3))
     calibration = [[{"role": "user", "content": [
         {"type": "image", "image": img}, {"type": "text", "text": "pick up the cup"},
@@ -625,7 +625,7 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
         wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
         wrapper = GPTQModel.load(str(saved), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16,
-                                trust_remote_code=True, attn_implementation="eager")
+                                remote=RemoteCodeConfig(model=True, tokenizer=True), attn=EagerAttn())
         assert type(wrapper.model) is OpenVLAForActionPrediction
         assert set(wrapper.model.state_dict()) == set(packed_and_dense)
         for key, value in packed_and_dense.items():

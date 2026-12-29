@@ -6,15 +6,13 @@ import hashlib
 import pytest
 import torch
 
-from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
+from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint, save_hybrid_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
 
 @pytest.fixture(scope="module", params=["convert", "convert_gptq_v2"], ids=["awq", "gptq"])
 def packed(request, tmp_path_factory):
-    from tokenizers import Tokenizer, models
-    from transformers import PreTrainedTokenizerFast
-
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.native.lfm2_moe.configuration_lfm2_moe import Lfm2MoeConfig
     from gptqmodel.models.ports.native.lfm2_moe.modeling_lfm2_moe import Lfm2MoeForCausalLM
 
@@ -53,14 +51,8 @@ def packed(request, tmp_path_factory):
                     for projection, weight in (("w1", gate), ("w2", down), ("w3", up)):
                         tensors[f"{prefix}{expert}.{projection}.weight"] = weight.clone()
     dense = root / "dense"
-    model.save(dense, state_dict=tensors, max_shard_size="32KB")
-    PreTrainedTokenizerFast(
-        tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
-        unk_token="0",
-        pad_token="0",
-        bos_token="1",
-        eos_token="2",
-    ).save_pretrained(dense)
+    model.save(dense, state_dict=tensors, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
+    save_hybrid_tokenizer(dst=dense)
     return convert_sharded(dense, root / "packed", request.param)
 
 

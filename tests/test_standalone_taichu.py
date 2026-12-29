@@ -7,6 +7,7 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 
+from gptqmodel import ShardConfig
 from tests.port_assets import read_port_json
 from tests.test_standalone_beam import unpack_weights
 from tests.test_zdtaichu5_local_port import FIXTURES, tiny_config
@@ -55,7 +56,7 @@ def test_taichu_packed_layout_and_media_dispatch(tmp_path, mode, ps, device):
     torch.manual_seed(81)
     ref = ZDTaichu5_0_ForConditionalGeneration(tiny_config(ps_version=ps)).eval()
     source = tmp_path / "dense"
-    ref.save(source, max_shard_size="64KB")
+    ref.save(source, shard=ShardConfig(layout="flat", max_shard_size="64KB"))
     ids, media = _prepared_media(2, 16)
     fmt = "gptq_v2" if mode == "calibrated" else mode
     calibration = [[3, 7, 8, 4], {"input_ids": ids, **media}] if mode == "calibrated" else None
@@ -85,7 +86,7 @@ def test_taichu_packed_layout_and_media_dispatch(tmp_path, mode, ps, device):
                 token = want.logits[:, -1].argmax(-1).unsqueeze(1)
                 tokens.append(int(token))
                 actual = run(token, cache=actual.cache, use_cache=True)
-                want = ref(token, cache=want.past_key_values, use_cache=True)
+                want = ref(token, cache=want.cache, use_cache=True)
                 torch.testing.assert_close(actual.logits, want.logits, atol=5e-5, rtol=3e-4)
             reference_tokens.append(tokens)
     dispatch = run.continuous_dispatch(page_size=3, max_batch_size=2)
@@ -107,6 +108,6 @@ def test_taichu_packed_layout_and_media_dispatch(tmp_path, mode, ps, device):
             result = run(padded, **options, attention_mask=keep, use_cache=True)
             for width in (1, 2):
                 continued = torch.nn.functional.pad(keep, (0, width), value=1)
-                target = ref(token, attention_mask=continued, cache=target.past_key_values, use_cache=True)
+                target = ref(token, attention_mask=continued, cache=target.cache, use_cache=True)
                 result = run(token, attention_mask=continued, cache=result.cache, use_cache=True)
                 torch.testing.assert_close(result.logits, target.logits, atol=5e-5, rtol=3e-4)

@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from gptqmodel.models.definitions.internlm import InternLMQModel
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization import Tokenicer
 from tests.test_local_tokenizer_loading import (
     _ban_auto,
@@ -48,7 +48,7 @@ def test_public_profile_preserves_caller_and_provider(tmp_path, monkeypatch, own
         return original(value, **kwargs)
 
     monkeypatch.setattr(Tokenicer, "load", record)
-    result = load_hf_tokenizer(source, model_config=config, return_tokenicer=True,
+    result = load_tokenizer(source, model_config=config, return_tokenicer=True,
                                local_files_only=True, **caller)
     assert len(calls) == 1
     assert calls[0][1]["normalize_sentencepiece"] is caller.get("normalize_sentencepiece", True)

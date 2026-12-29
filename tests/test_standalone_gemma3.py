@@ -109,10 +109,10 @@ def _image_worker(mode, packed, device, output):
         model = load_checkpoint(packed, device=device, dtype=torch.float16)
         dispatch = model.continuous_dispatch(page_size=2, max_batch_size=2)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
 
         model = GPTQModel.load(
-            str(packed), device=device, dtype=torch.float16, backend=BACKEND.TORCH, attn_implementation="eager"
+            str(packed), device=device, dtype=torch.float16, backend=BACKEND.TORCH, attn=EagerAttn()
         ).model.eval()
     ids = torch.tensor([[2, 103, 103, 103, 103, 7, 9]], device=device)
     types = ids.eq(103).long()

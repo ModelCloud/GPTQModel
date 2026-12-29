@@ -34,7 +34,7 @@ _PRELUDE = textwrap.dedent(
     from gptqmodel import GPTQModel
     from gptqmodel.models.definitions.llama import LlamaQModel
     from gptqmodel.quantization import QuantizeConfig
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     def create_tiny_llama_checkpoint(checkpoint):
         checkpoint = Path(checkpoint)
@@ -105,9 +105,9 @@ _LOAD_BODY = textwrap.dedent(
 
 _CONSTRUCTION_BODY = textwrap.dedent(
     """
-    import gptqmodel.utils.hf as hf_module
+    from gptqmodel.utils import loading
 
-    assert "suspend_hf_weight_init" not in vars(hf_module)
+    assert "suspend_hf_weight_init" not in vars(loading)
     init_normal = torch.nn.init.normal_
     linear = torch.nn.Linear(8, 8)
     assert torch.nn.init.normal_ is init_normal
@@ -131,7 +131,7 @@ _QUANTIZE_BODY = textwrap.dedent(
         device="cpu",
         backend="torch",
         dtype=torch.float32,
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     assert type(loaded.model).__module__.startswith("gptqmodel.models.ports.native.llama")
     ids = loaded.tokenizer("eta", add_special_tokens=False).input_ids
@@ -159,7 +159,7 @@ _RTN_SAVE_RELOAD_BODY = textwrap.dedent(
         device="cpu",
         backend="torch",
         dtype=torch.float32,
-        quantize_config=RTNConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=RTNConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     loaded.quantize()
     assert loaded.quantized

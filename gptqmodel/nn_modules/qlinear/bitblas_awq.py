@@ -10,25 +10,68 @@ from typing import Optional, Union
 import torch
 from torch import nn
 
-from gptqmodel_torch.awq import awq_affine_codes
+from gptqmodel_torch.awq import AWQ_ORDER, AWQ_REVERSE_ORDER, awq_affine_codes
 
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.awq.utils.packing_utils import (
-    reverse_awq_order,
+    _unpack_columnwise,
     source_weight_out_in,
-    unpack_awq,
 )
 from ...utils.backend import BACKEND
 from ...utils.packing_math import scale_to_storage_dtype
 from ._compile_support import COMPILE_LEVEL
 from .bitblas import (
     BITBLAS_OPTIMIZE_FEATURES,
+    BITBLAS_PACK_CHUNK_BYTES,
     BITBLAS_PROPAGATE_WEIGHTS,
     BitblasBaseQuantLinear,
     BitblasQuantizationConfig,
 )
+
+
+def _awq_reverse_shifts(device: torch.device, bits: int) -> torch.Tensor:
+    return torch.tensor(
+        [bits * lane for lane in AWQ_REVERSE_ORDER],
+        dtype=torch.int32,
+        device=device,
+    )
+
+
+def _pack_awq_weight_direct(qweight: torch.Tensor, bits: int) -> torch.Tensor:
+    """Convert AWQ INT4 words directly into BitBLAS storage bytes.
+
+    Source words pack eight output codes in AWQ lane order. BitBLAS stores
+    ``[out_features, in_features / 2]`` bytes, each holding two input codes.
+    Pair input rows and write one natural-order output lane at a time so the
+    full unpacked INT32 weight is never materialized.
+    """
+    if bits != 4:
+        raise ValueError(f"Direct AWQ BitBLAS packing requires 4-bit codes, got bits={bits}")
+    if qweight.dtype != torch.int32:
+        qweight = qweight.to(torch.int32)
+    in_features, words = qweight.shape
+    if in_features % 2 != 0:
+        raise ValueError(f"AWQ BitBLAS packing requires even in_features, got {in_features}")
+
+    out_features = words * 8
+    out = torch.empty(
+        (out_features, in_features // 2),
+        dtype=torch.uint8,
+        device=qweight.device,
+    )
+    pair_rows = in_features // 2
+    chunk_pairs = max(1, min(pair_rows, BITBLAS_PACK_CHUNK_BYTES // max(1, out_features)))
+    for pair_start in range(0, pair_rows, chunk_pairs):
+        pair_stop = min(pair_rows, pair_start + chunk_pairs)
+        even = qweight[pair_start * 2 : pair_stop * 2 : 2]
+        odd = qweight[pair_start * 2 + 1 : pair_stop * 2 : 2]
+        for lane, output_offset in enumerate(AWQ_ORDER):
+            shift = bits * lane
+            packed = ((even >> shift) & 0xF) | (((odd >> shift) & 0xF) << 4)
+            out[output_offset::8, pair_start:pair_stop].copy_(packed.t())
+    return out.view(torch.int8)
 
 
 class AWQBitBlasKernel(BitblasBaseQuantLinear):
@@ -158,19 +201,39 @@ class AWQBitBlasKernel(BitblasBaseQuantLinear):
         stored_scales = scale_to_storage_dtype(
             awq_module.scales.detach(), self.compute_dtype, label="AWQ BitBLAS scales",
         )
-        intweight, intzeros = unpack_awq(
-            awq_module.qweight.detach(),
-            qzeros.detach(),
-            self.bits,
-        )
-        intweight, intzeros = reverse_awq_order(intweight, intzeros, self.bits)
+        qweight = awq_module.qweight.detach()
+        qzeros = qzeros.detach()
+        bits = self.bits
+        shifts = _awq_reverse_shifts(qweight.device, bits)
+        intweight = None
+        packed_weight = None
+        bitblas_matmul = getattr(self, "bitblas_matmul", None)
+        if (
+            bitblas_matmul is not None
+            and bitblas_matmul.weight_transform is None
+            and bits == 4
+        ):
+            packed_weight = _pack_awq_weight_direct(qweight, bits)
+        else:
+            intweight_codes = _unpack_columnwise(qweight, bits, dtype=torch.int32, shifts=shifts)
+            intweight = torch.empty(
+                (intweight_codes.shape[1], intweight_codes.shape[0]),
+                dtype=torch.int8,
+                device=qweight.device,
+            )
+            intweight.copy_(intweight_codes.t())
 
-        maxq = (1 << self.bits) - 1
-        intweight = torch.bitwise_and(intweight, maxq).to(torch.int8).t().contiguous()
-        intzeros = torch.bitwise_and(intzeros, maxq).to(torch.int8).contiguous()
+        intzeros_codes = _unpack_columnwise(qzeros, bits, dtype=torch.int32, shifts=shifts)
+        intzeros = torch.empty(
+            intzeros_codes.shape,
+            dtype=torch.int8,
+            device=qzeros.device,
+        )
+        intzeros.copy_(intzeros_codes)
 
         self._load_bitblas_quant_state(
             intweight_out_in=intweight,
+            qweight_out_in=packed_weight,
             scales_out_group=stored_scales.t(),
             intzeros_group_out=intzeros,
             bias=awq_module.bias.detach() if getattr(awq_module, "bias", None) is not None else None,

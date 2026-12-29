@@ -6,13 +6,12 @@ import math
 
 import torch
 from torch import nn
-from ...runtime import initialization as init
-from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ssd_config import Zamba2MixerConfig
 
-from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast, OutputRecorder
+from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast, OutputRecorder, use_experts_implementation
+from ...runtime import initialization as init
 from ..deepseek_v3 import modeling_deepseek_v3 as deepseek
 from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel
 from ..jamba.modeling_jamba import JambaAttention
@@ -41,11 +40,6 @@ class NemotronHMamba2Mixer(Zamba2MambaMixer):
         self.config = config
         self.norm = NemotronHRMSNormGated(width, width // config.n_groups, config.layer_norm_epsilon)
         self.time_step_limit = tuple(config.time_step_limit)
-
-    def forward(self, hidden_states, cache=None, attention_mask=None, **kwargs):
-        if cache is None:
-            cache = kwargs.pop("cache_params", None)
-        return super().forward(hidden_states, cache=cache, attention_mask=attention_mask, **kwargs)
 
 
 class NemotronHAttention(JambaAttention):

@@ -19,7 +19,7 @@ request.
 
 Model construction saves, sets and restores the process-global
 `torch.set_default_dtype` (transformers' `local_torch_dtype`, called from
-`from_pretrained`/`from_config`). Dynamo's `preserve_global_state` does the same
+`load`/`build`). Dynamo's `preserve_global_state` does the same
 save/restore around every trace (`torch/_dynamo/convert_frame.py`), and its
 `GLOBAL_STATE` guard re-reads the default dtype on every compiled call. Before
 #5159 the lazy first trace of `TorchLinear.dequantize_weight` ran outside the
@@ -33,7 +33,7 @@ still ran lock-free, and a later call re-enters dynamo tracing whenever a guard
 changes -- a load's bf16 window is exactly such a change. Two failures followed
 (#5209):
 
-- `from_quantized` also called `torch._dynamo.reset()` on every load. That wipes
+- `_load_quantized` also called `torch._dynamo.reset()` on every load. That wipes
   every compiled frame in the process, including another model's `optimize()`d
   forward and the caller's own `torch.compile` functions, while their threads
   may be running them. On a GIL build that segfaults inside dynamo's frame
@@ -58,8 +58,8 @@ The fix splits the two concerns:
   compiled forwards from different threads and models overlap.
 - The **writer** side is taken by transformers' own `local_torch_dtype`
   window: `gptqmodel.utils.torch.install_model_global_state_dtype_guard()`
-  wraps it at package import, so every construction path (`from_pretrained`,
-  `from_quantized`'s `from_config`, the offload shell, the save-side shell
+  wraps it at package import, so every construction path (`load`,
+  `_load_quantized`'s `build`, the offload shell, the save-side shell
   rebuild, the compressed-tensors dequant path, the TT block-float path and the
   norm-tuning teacher) is covered, including a
   new call site, without wrapping the call. Weight I/O, repacking, dtype casts,
@@ -67,7 +67,7 @@ The fix splits the two concerns:
 - `TorchLinear.optimize()` (`gptqmodel/nn_modules/qlinear/torch.py`) takes the
   writer while it installs the dynamo wrapper (dynamo config and wrapper
   construction).
-- `from_quantized` still never calls `torch._dynamo.reset()`.
+- `_load_quantized` still never calls `torch._dynamo.reset()`.
 
 The writer is re-entrant for its owning thread, so a load may run compiled code
 (e.g. `TorchLinear.post_init` during a load) without deadlocking, and a nested
@@ -132,7 +132,7 @@ flowchart TD
 | Compiled call vs. construction | #5251 held `_MODEL_LOAD_LOCK` for every call, serializing all compiled forwards and stalling them for a whole load (#5268) | shared reader on `_MODEL_GLOBAL_STATE_LOCK`; only a construction's writer excludes it |
 | Load-vs-load | `_MODEL_LOAD_LOCK` for the whole load | unchanged: `_MODEL_LOAD_LOCK` for the whole load |
 | Default-dtype window | held under the load lock; a lock-free re-trace could capture bf16 (#5209) | writer around the construction call only |
-| `from_quantized` dynamo reset | unconditional `torch._dynamo.reset()` discarded every other model's compiled frames and crashed a concurrent forward (#5209) | no reset; a load never discards another model's frames |
+| `_load_quantized` dynamo reset | unconditional `torch._dynamo.reset()` discarded every other model's compiled frames and crashed a concurrent forward (#5209) | no reset; a load never discards another model's frames |
 | `optimize()` wrapper construction | `_MODEL_LOAD_LOCK` (`nn_modules/qlinear/torch.py:472`) | global-state writer around `torch_compile` and the adapter |
 | Dynamo-internal lookup failure | `KeyError` from `get_guard_fail_reason` escaped a plain forward | `LookupError` whose innermost frame is under `torch/_dynamo/` is a compiler failure (`utils/torch.py:338`) |
 | Steady-state forwards | one uncontended `RLock` acquire per compiled call, but serialized across threads | one uncontended reader acquire per compiled call; forwards overlap |

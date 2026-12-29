@@ -566,7 +566,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     assert canonical_keys <= set(state)
 
     saved = tmp_path / "saved"
-    loaded.save(saved, safe_serialization=True)
+    loaded.save(saved)
     saved_state = load_file(saved / "model.safetensors")
     assert set(saved_state) == set(state)
     assert not any("q_proj" in key or "down_proj" in key or "patch_embed." in key for key in saved_state)
@@ -696,7 +696,7 @@ def test_text_only_config_causal_lm_and_loader(tmp_path, tiny_model):
             loaded.get_image_features(inputs["pixels"], inputs["grid"])
 
     saved = tmp_path / "text_saved"
-    loaded.save(saved, safe_serialization=True)
+    loaded.save(saved)
     restored, restore_info = definition.loader.load(
         str(saved), dtype=torch.float32, output_loading_info=True
     )
@@ -1191,7 +1191,7 @@ def _write_tokenizer_assets(path):
 
 
 def test_public_gptqmodel_load_owned_components(tmp_path):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     source = tmp_path / "public_load"
     payload = json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))
@@ -1207,7 +1207,7 @@ def test_public_gptqmodel_load_owned_components(tmp_path):
     processor.save(source)
 
     loaded = GPTQModel.load(
-        str(source), device="cpu", dtype=torch.float32, trust_remote_code=False
+        str(source), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False)
     )
     assert type(loaded.model) is InternS2MobiusForConditionalGeneration
     assert type(loaded.processor) is InternS2MobiusProcessor
@@ -1223,7 +1223,7 @@ def test_public_gptqmodel_load_owned_components(tmp_path):
 
 
 def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel.weight_loader.source import materialize_all_meta_from_source
 
@@ -1242,7 +1242,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
 
     loaded = GPTQModel.load(
         str(source),
-        quantize_config=AWQConfig(
+        quant=AWQConfig(
             device="cpu",
             group_size=4,
             fallback=None,
@@ -1251,7 +1251,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert loaded.checkpoint_source is not None
     materialize_all_meta_from_source(loaded.model, loaded.checkpoint_source)
@@ -1273,7 +1273,7 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
 
 
 def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.models.ports.interns2_mobius.modeling_interns2_mobius import InternS2MobiusDecoderLayer
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
@@ -1293,12 +1293,12 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
 
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=GPTQConfig(
+        quant=GPTQConfig(
             bits=4, group_size=16, device="cpu", offload_to_disk=False
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     ids = torch.tensor([[4, 6, 8, 10, 12]])
     calibration = [
@@ -1350,7 +1350,7 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypat
         device="cpu",
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     with torch.inference_mode():
         after = restored.model(input_ids=ids, use_cache=False).logits

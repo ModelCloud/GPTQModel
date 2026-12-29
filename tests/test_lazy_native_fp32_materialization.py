@@ -6,7 +6,7 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.klear import KlearQModel
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
@@ -31,7 +31,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
         source.model.layers[1].mlp.expert_bias = bias.clone()
         source.model.layers[1].mlp.router.weight.normal_(std=0.5)
     native = tmp_path / "native"
-    source.save(native, safe_serialization=True)
+    source.save(native)
     torch.testing.assert_close(load_file(native / "model.safetensors")[bias_name], bias, rtol=0, atol=0)
     tokenizer = _build_local_tokenizer(native)
     calibration = _build_calibration_dataset(tokenizer)
@@ -39,8 +39,8 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
         bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH,
-                          dtype=dtype, attn_implementation="eager", trust_remote_code=False)
+    model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH,
+                          dtype=dtype, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert (model.checkpoint_source is not None) is offload
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -72,12 +72,12 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
             before = torch.get_default_dtype()
             with pytest.raises(RuntimeError, match="missing from checkpoint.*expert_bias"):
                 GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=dtype,
-                               attn_implementation="eager", trust_remote_code=False)
+                               attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
             assert torch.get_default_dtype() == before
             assert not list(destination.glob("gptqmodel-key-remap-*"))
             save_file(stored, payload, metadata={"format": "pt"})
         model = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=dtype,
-                              attn_implementation="eager", trust_remote_code=False)
+                              attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
         assert set(model.model.state_dict()) == set(previous)
         for name, value in model.model.state_dict().items():
             torch.testing.assert_close(value, previous[name], rtol=0, atol=0, msg=name)

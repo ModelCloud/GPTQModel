@@ -13,11 +13,13 @@ then the behaviours each metric exists for:
 """
 
 import math
+from types import SimpleNamespace
 
 import pcre
 import pytest
 import torch
 import torch.nn.functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import gptqmodel.measure.metrics as metrics_module
 from gptqmodel.measure import (
@@ -45,6 +47,9 @@ from gptqmodel.measure.metrics import (
 
 def _logits(batch=2, sequence=5, vocab=16, seed=0):
     return torch.randn(batch, sequence, vocab, generator=torch.Generator().manual_seed(seed))
+
+
+_TOP_K_DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
 
 def _grades(pass_bound="<=0.02", warn_bound="<=0.05"):
@@ -204,6 +209,179 @@ def test_kl_divergence_propagates_invalid_distributions():
     assert kl_divergence(masked, masked) == 0.0
 
 
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required"))],
+)
+def test_kl_divergence_near_identical_sweep_is_non_negative_and_accurate(device):
+    reference = torch.zeros(1, 1, 2, device=device)
+    for index in range(1, 201):
+        candidate = torch.tensor([[[index / 1_000_000, 0.0]]], device=device)
+        actual = kl_divergence(reference, candidate)
+        expected = math.log1p(2 * math.sinh(index / 4_000_000) ** 2)
+        assert actual >= 0.0, f"negative KL {actual} at index={index} on {device}"
+        assert actual == pytest.approx(expected, rel=1e-7)
+
+
+def test_kl_divergence_masked_reference_against_unmasked_candidate():
+    reference = torch.tensor([[[0.0, -float("inf")]]])
+    candidate = torch.tensor([[[0.0, 0.0]]])
+
+    assert kl_divergence(reference, candidate) == pytest.approx(math.log(2.0), rel=1e-12)
+
+
+def test_kl_divergence_keeps_infinite_divergence_when_fp64_reference_mass_underflows():
+    reference = torch.tensor([[[0.0, -1000.0]]])
+    candidate = torch.tensor([[[0.0, -float("inf")]]])
+
+    assert kl_divergence(reference, candidate) == math.inf
+
+
+@pytest.mark.parametrize(
+    "device",
+    [pytest.param("cpu"), pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="CUDA or ROCm required"
+    ))],
+)
+def test_kl_divergence_subnormal_tails_do_not_contribute_negative_terms(device):
+    reference = torch.tensor([[[0.0, -738.3933933933933]]], dtype=torch.float64, device=device)
+    candidate = torch.tensor([[[0.0, -738.3921933933933]]], dtype=torch.float64, device=device)
+
+    # The true tail term is positive and smaller than half of the least
+    # positive FP64 subnormal, so the correctly rounded result is zero.
+    assert kl_divergence(reference, candidate) == 0.0
+
+
+def test_kl_divergence_retains_finite_tail_contribution_after_probability_underflow():
+    reference = torch.tensor([[[0.0, -750.0]]], dtype=torch.float64)
+    candidate = torch.tensor([[[0.0, -1e100]]], dtype=torch.float64)
+
+    # The reference probability underflows, but the dominant KL term
+    # exp(-750) * 1e100 is representable after applying the log ratio.
+    expected = math.exp(-750.0 + math.log(1e100))
+    assert kl_divergence(reference, candidate) == pytest.approx(expected, rel=1e-12, abs=0)
+
+
+def test_kl_divergence_preserves_empty_vocabulary_reduction():
+    logits = torch.empty(2, 3, 0)
+
+    assert kl_divergence(logits, logits) == 0.0
+    assert kl_divergence_sum(logits, logits) == (0.0, 6)
+
+
+def test_kl_divergence_tiles_strided_inputs_without_full_copy(monkeypatch):
+    reference = _logits(batch=2, sequence=6, vocab=16, seed=21)[:, :-1]
+    candidate = _logits(batch=2, sequence=6, vocab=16, seed=22)[:, :-1]
+    temperature = 1.25
+    ref_log = (reference.double() / temperature).log_softmax(dim=-1)
+    cand_log = (candidate.double() / temperature).log_softmax(dim=-1)
+    expected = (ref_log.exp() * (ref_log - cand_log)).sum().item()
+
+    class RecordAllocations(TorchDispatchMode):
+        def __init__(self):
+            self.copies = []
+            self.normalized_rows = []
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            result = func(*args, **(kwargs or {}))
+            if func == torch.ops.aten.clone.default:
+                self.copies.append(result.numel())
+            elif func == torch.ops.aten._log_softmax.default:
+                self.normalized_rows.append(result.numel() // result.shape[-1])
+            return result
+
+    # A tile fits three FP64 rows including its vocabulary-sized work buffers.
+    monkeypatch.setattr(metrics_module, "_KL_TILE_BYTES", 3 * 16 * 8 * 12)
+    recorder = RecordAllocations()
+    with recorder:
+        total, count = kl_divergence_sum(reference, candidate, temperature=temperature)
+
+    assert count == 10
+    assert total == pytest.approx(expected, rel=1e-12)
+    assert max(recorder.copies, default=0) <= 3 * 16
+    assert recorder.normalized_rows == [3, 3, 2, 2, 3, 3, 2, 2]
+
+
+def test_kl_divergence_does_not_save_tiles_for_backward(monkeypatch):
+    reference = _logits(seed=21).requires_grad_()
+    candidate = _logits(seed=22).requires_grad_()
+    expected = kl_divergence_sum(reference.detach(), candidate.detach())
+    monkeypatch.setattr(metrics_module, "_KL_TILE_BYTES", 1536)
+
+    saved = []
+
+    def record(tensor):
+        saved.append(tensor.shape)
+        return tensor.detach()
+
+    with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(record, lambda tensor: tensor):
+        assert kl_divergence_sum(reference, candidate) == pytest.approx(expected)
+
+    assert not saved
+
+
+def test_kl_divergence_tiles_are_bounded(monkeypatch):
+    reference = _logits(batch=2, sequence=5, vocab=16, seed=21)
+    candidate = _logits(batch=2, sequence=5, vocab=16, seed=22)
+    expected_sum, expected_count = kl_divergence_sum(reference, candidate)
+
+    calls = []
+    real_log_softmax = torch.nn.functional.log_softmax
+
+    def spy(input, dim):
+        calls.append(tuple(input.shape))
+        return real_log_softmax(input, dim=dim)
+
+    monkeypatch.setattr(metrics_module, "_KL_TILE_BYTES", 3 * 16 * 8 * 12)
+    monkeypatch.setattr(metrics_module, "F", SimpleNamespace(log_softmax=spy))
+
+    total, count = kl_divergence_sum(reference, candidate)
+
+    assert count == expected_count == 10
+    assert total == pytest.approx(expected_sum, rel=1e-6, abs=1e-7)
+
+    def rows(shape):
+        return shape[0] if len(shape) == 2 else shape[0] * shape[1]
+
+    # Each distribution must visit all ten positions within the three-row budget.
+    assert sum(rows(shape) for shape in calls) == 2 * count
+    assert max(rows(shape) for shape in calls) <= 3
+
+
+def test_kl_divergence_tiles_match_direct_fp64_oracle(monkeypatch):
+    reference = _logits(batch=5, sequence=2, vocab=17, seed=21).transpose(0, 1)
+    candidate = _logits(batch=5, sequence=2, vocab=17, seed=22).transpose(0, 1)
+    assert not reference.is_contiguous()
+
+    reference_fp64 = F.log_softmax(reference.double(), dim=-1)
+    candidate_fp64 = F.log_softmax(candidate.double(), dim=-1)
+    expected = (reference_fp64.exp() * (reference_fp64 - candidate_fp64)).sum(dim=-1)
+
+    monkeypatch.setattr(metrics_module, "_KL_TILE_BYTES", 3 * 16 * 8 * 12)
+    actual = metrics_module._kl_per_position(reference, candidate, temperature=1.0)
+
+    assert actual == pytest.approx(expected, rel=1e-5, abs=1e-6)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required")
+@pytest.mark.parametrize("positions,requires_grad", [(1, False), (512, False), (512, True)])
+def test_kl_divergence_peak_workspace_is_bounded(positions, requires_grad):
+    reference = torch.randn(
+        1, positions, 32000, device="cuda", dtype=torch.float16, requires_grad=requires_grad
+    )
+    candidate = torch.randn_like(reference, requires_grad=requires_grad)
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    baseline = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+
+    kl_divergence(reference, candidate)
+
+    torch.cuda.synchronize()
+    peak_above_baseline = torch.cuda.max_memory_allocated() - baseline
+    assert peak_above_baseline <= 64 * 1024 * 1024
+
+
 def test_negative_log_likelihood_matches_cross_entropy():
     logits = _logits()
     ids = torch.randint(0, logits.shape[-1], (2, 5), generator=torch.Generator().manual_seed(1))
@@ -226,6 +404,127 @@ def test_ignore_index_drops_positions():
 
     assert count == 4
     assert total > 0
+
+
+_NLL_DEVICES = (
+    "cpu",
+    pytest.param(
+        "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required")
+    ),
+)
+
+
+@pytest.mark.parametrize("device", _NLL_DEVICES)
+@pytest.mark.parametrize("bad_id", [-1, 2], ids=["negative_sentinel", "out_of_range"])
+def test_nll_rejects_out_of_range_unmasked_targets(device, bad_id, monkeypatch):
+    # Force one transition per tile and put the bad target in the second tile.
+    monkeypatch.setattr(metrics_module, "_NLL_FP32_TILE_BYTES", 16)
+    logits = torch.zeros(1, 3, 2, device=device)
+    ids = torch.tensor([[0, 1, bad_id]], device=device)
+
+    with pytest.raises(ValueError) as raised:
+        mean_negative_log_likelihood(logits, ids)
+
+    assert str(raised.value) == "target token ids must be in [0, 2) for unmasked positions"
+
+
+@pytest.mark.parametrize("device", _NLL_DEVICES)
+def test_nll_uint64_ignores_only_the_exact_id(device):
+    logits = torch.zeros(1, 3, 2, device=device)
+    max_id = torch.iinfo(torch.uint64).max
+    ids = torch.tensor([[0, max_id, 1]], dtype=torch.uint64, device=device)
+
+    with pytest.raises(ValueError) as raised:
+        mean_negative_log_likelihood(logits, ids, ignore_index=-1)
+
+    assert "for unmasked positions" in str(raised.value)
+    total, count = mean_negative_log_likelihood(logits, ids, ignore_index=max_id)
+    assert count == 1
+    assert total == pytest.approx(math.log(2.0), rel=1e-6)
+
+
+def test_nll_rejects_an_empty_vocabulary():
+    with pytest.raises(ValueError, match="non-empty vocabulary"):
+        mean_negative_log_likelihood(torch.empty(1, 2, 0), torch.zeros(1, 2, dtype=torch.long))
+
+
+def test_nll_scalar_reads_do_not_grow_with_tile_count(monkeypatch):
+    logits = _logits(batch=1, sequence=9, vocab=2)
+    ids = torch.zeros((1, 9), dtype=torch.long)
+    scalar_reads = []
+    for tile_budget in (128, 16):
+        monkeypatch.setattr(metrics_module, "_NLL_FP32_TILE_BYTES", tile_budget)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+            _, count = mean_negative_log_likelihood(logits, ids)
+        assert count == 8
+        scalar_reads.append(sum(event.count for event in profile.key_averages() if event.key == "aten::item"))
+
+    assert scalar_reads[0] == scalar_reads[1]
+
+
+def test_nll_explicit_ignore_index_minus_one_excludes_loss_and_count():
+    logits = torch.zeros(1, 3, 2)
+    ids = torch.tensor([[0, -1, 1]])
+
+    total, count = mean_negative_log_likelihood(logits, ids, ignore_index=-1)
+
+    assert count == 1
+    assert total == pytest.approx(math.log(2.0), rel=1e-6)
+
+
+def test_nll_allows_masked_negative_targets():
+    logits = torch.zeros(1, 3, 2)
+    ids = torch.tensor([[0, -1, 1]])
+
+    total_attn, count_attn = mean_negative_log_likelihood(
+        logits, ids, attention_mask=torch.tensor([[1, 0, 1]])
+    )
+    assert (total_attn, count_attn) == (0.0, 0)
+
+    total_score, count_score = mean_negative_log_likelihood(
+        logits, ids, score_mask=torch.tensor([[True, False, True]])
+    )
+    assert count_score == 1
+    assert total_score == pytest.approx(math.log(2.0), rel=1e-6)
+
+
+@pytest.mark.parametrize("device", _NLL_DEVICES)
+@pytest.mark.parametrize("dtype", [
+    torch.int8, torch.int16, torch.int32, torch.int64,
+    torch.uint8, torch.uint16, torch.uint32, torch.uint64,
+])
+def test_nll_accepts_integral_input_id_dtypes(device, dtype):
+    logits = _logits(batch=2, sequence=5, vocab=16, seed=19).to(device)
+    ids_long = torch.randint(
+        1, 16, (2, 5), generator=torch.Generator().manual_seed(20)
+    ).to(device)
+    ids_other = ids_long.to(dtype=dtype)
+    mask = torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 0, 0]], device=device)
+
+    keep = (mask[:, :-1] & mask[:, 1:]).bool()
+    expected = F.cross_entropy(logits[:, :-1][keep], ids_long[:, 1:][keep], reduction="sum")
+    total, count = mean_negative_log_likelihood(logits, ids_other, attention_mask=mask)
+    assert count == 6
+    assert total == pytest.approx(float(expected), rel=1e-6)
+
+    ignore_index = torch.iinfo(dtype).min
+    ids_long[0, 2] = ignore_index
+    keep[0, 1] = False
+    expected = F.cross_entropy(logits[:, :-1][keep], ids_long[:, 1:][keep], reduction="sum")
+    total, count = mean_negative_log_likelihood(
+        logits, ids_long.to(dtype=dtype), ignore_index=ignore_index, attention_mask=mask
+    )
+    assert count == 5
+    assert total == pytest.approx(float(expected), rel=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.complex64, torch.bool])
+def test_nll_rejects_non_integer_input_id_dtypes(dtype):
+    logits = torch.zeros(1, 3, 2)
+    ids = torch.zeros(1, 3, dtype=dtype)
+
+    with pytest.raises(ValueError, match="integer dtype"):
+        mean_negative_log_likelihood(logits, ids)
 
 
 def test_attention_mask_removes_padded_targets():
@@ -455,6 +754,41 @@ def test_topk_overlap_counts_partial_matches():
     assert topk_overlap(reference, candidate, k=4) == pytest.approx(0.75)
 
 
+@pytest.mark.parametrize("device", _TOP_K_DEVICES)
+@pytest.mark.parametrize("vocab", [8, 128, 32000])
+def test_topk_overlap_k1_matches_argmax_on_ties(device, vocab):
+    reference = torch.zeros(1, 1, vocab, device=device)
+    candidate = reference.clone()
+    candidate[..., 0] = 1.0
+
+    assert reference.argmax(-1).item() == 0
+    assert topk_overlap(reference, candidate, k=1) == 1.0
+    assert topk_overlap_sum(reference, candidate, k=1) == (1.0, 1)
+
+
+@pytest.mark.parametrize("device", _TOP_K_DEVICES)
+def test_topk_overlap_k_gt_1_breaks_boundary_ties_by_lowest_index(device):
+    reference = torch.zeros(1, 1, 8, device=device)
+    candidate = reference.clone()
+    candidate[..., :2] = 1.0
+
+    # The lowest-index tie rule selects {0, 1} on both sides. Native topk on
+    # CPU can instead select {6, 5} for the all-zero row and return 0.0.
+    assert topk_overlap(reference, candidate, k=2) == 1.0
+    assert topk_overlap_sum(reference, candidate, k=2) == (1.0, 1)
+
+
+@pytest.mark.parametrize("device", _TOP_K_DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64, torch.int64])
+def test_topk_overlap_ties_follow_lowest_index_across_dtypes(device, dtype):
+    reference = torch.zeros(1, 1, 8, dtype=dtype, device=device)
+    candidate = reference.clone()
+    candidate[..., :2] = 1.0
+
+    assert topk_overlap(reference, candidate, k=1) == 1.0
+    assert topk_overlap(reference, candidate, k=2) == 1.0
+
+
 def test_metric_guards():
     reference = _logits(vocab=8)
     with pytest.raises(ValueError, match="shapes differ"):
@@ -668,23 +1002,39 @@ def test_topk_overlap_workspace_is_bounded_by_the_vocabulary():
         for entry in profile.key_averages()
         if entry.key in ("aten::eq", "aten::scatter_", "aten::gather")
     )
-    # 8 positions x 256 x 256 float compares would be 2 MiB.
-    assert allocated < 8 * 512 * 4
+    # Deterministic top-k keeps a row x k int64 index workspace. A
+    # positions x k x k comparison would be 512 KiB bool (2 MiB float).
+    assert allocated < 8 * 512 * 16
 
 
-def test_topk_overlap_k1_does_not_allocate_a_vocabulary_mask():
-    """The default top-1 path compares indices directly, not a [..., vocab] mask (#7893)."""
-
+@pytest.mark.parametrize("tied", [False, True], ids=["random", "tied_maxima"])
+def test_topk_overlap_k1_does_not_allocate_vocabulary_scratch(tied):
     vocab = 4096
     logits = torch.rand(1, 8, vocab)
+    if tied:
+        logits[..., (0, vocab - 1)] = 1.0
     with torch.profiler.profile(
         activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
     ) as profile:
         assert topk_overlap(logits, logits, k=1) == 1.0
-    allocated = sum(
-        entry.cpu_memory_usage
-        for entry in profile.key_averages()
-        if entry.key in ("aten::eq", "aten::scatter_", "aten::gather")
-    )
-    # A vocabulary mask would be 8 positions x 4096 bool entries (32 KiB).
-    assert allocated < vocab
+    # Even a one-row vocabulary mask would require `vocab` bytes.
+    assert max(event.cpu_memory_usage for event in profile.events()) < vocab
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_topk_overlap_boundary_tie_scratch_is_tiled(dtype):
+    reference = torch.zeros(35, 2, 32768, dtype=dtype).transpose(0, 1)
+    candidate = torch.zeros_like(reference)
+    candidate[..., :2] = 1
+    candidate[1, -1, 1] = 0
+    candidate[1, -1, 2] = 1
+
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as profile:
+        total, count = topk_overlap_sum(reference, candidate, k=2)
+
+    assert (total, count) == (69.5, 70)
+    # Reselecting tied rows or sorting FP64 rows uses int64 scratch, bounded to
+    # a tile even when every row ties at the selection boundary.
+    assert max(event.cpu_memory_usage for event in profile.events()) < reference.numel() * 8

@@ -663,14 +663,6 @@ def test_invalid_forward_inputs_and_cache_boundaries():
         model(input_ids=torch.tensor([[1, 2]]), cache=object())
     with pytest.raises(TypeError):
         model(input_ids=torch.tensor([[1, 2]]), unsupported=True)
-    empty_cache = CloverCache(model.config)
-    with pytest.raises(TypeError):
-        model(
-            input_ids=torch.tensor([[1, 2]]),
-            attention_mask=torch.ones(1, 2),
-            past_key_values=empty_cache,
-            cache=empty_cache,
-        )
     with pytest.raises(ValueError):
         model(
             input_ids=torch.tensor([[2]]),
@@ -707,7 +699,6 @@ def test_invalid_forward_inputs_and_cache_boundaries():
     prefix = model.commit(
         input_ids=ids[:, :3], attention_mask=mask[:, :3], use_cache=True
     )
-    assert prefix.past_key_values is prefix.cache
     with pytest.raises((TypeError, ValueError)):
         model.preview(
             input_ids=block[:1],
@@ -804,16 +795,16 @@ def test_router_ties_and_coreset_restriction_preview_only():
 def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.quantization.config import GPTQConfig
 
     source = tmp_path / "source"
     released_weights = _write_released_layout(source)
     vocab = {f"t{index}": index for index in range(41)}
     vocab.update({"hello": 10, "world": 11})
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(
             WordLevel(vocab, unk_token="t3")
         ),
@@ -822,7 +813,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
         eos_token="t2",
         unk_token="t3",
     )
-    tokenizer.save_pretrained(source)
+    tokenizer.save(dst=source)
     config = GPTQConfig(
         bits=4,
         group_size=-1,
@@ -833,10 +824,10 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     wrapper = GPTQModel.load(
         str(source),
         tokenizer=tokenizer,
-        quantize_config=config,
+        quant=config,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert wrapper.checkpoint_source is not None
     ids = torch.tensor([[0, 1, 3, 4, 5, 6, 7]])
@@ -870,7 +861,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
         device="cpu",
         dtype=torch.float16,
         backend=BACKEND.TORCH,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     with torch.inference_mode():
         second = restored.model(

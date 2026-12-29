@@ -25,25 +25,26 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-from ...runtime import Cache, DynamicCache, QuantizedCache, StaticCache
-from ...runtime import (
-    EosTokenCriteria,
-    GenerationConfig,
-    LogitsProcessor,
-    LogitsProcessorList,
-    MaxLengthCriteria,
-    StoppingCriteriaList,
-)
+
 from ...runtime import (
     ALL_CACHE_IMPLEMENTATIONS,
     ALL_STATIC_CACHE_IMPLEMENTATIONS,
     DEPRECATED_STATIC_CACHE_IMPLEMENTATIONS,
     STATIC_CACHE_IMPLEMENTATIONS,
+    BaseStreamer,
+    Cache,
+    DynamicCache,
+    EosTokenCriteria,
+    GenerationConfig,
+    LogitsProcessor,
+    LogitsProcessorList,
+    MaxLengthCriteria,
+    ModelOutput,
+    QuantizedCache,
+    StaticCache,
+    StoppingCriteriaList,
+    logging,
 )
-from ...runtime import BaseStreamer
-from ...runtime import logging
-
-from ...runtime import ModelOutput, deprecate_kwarg
 
 
 logger = logging.get_logger(__name__)
@@ -543,7 +544,6 @@ class DiffusionGemmaGenerationMixin:
     Mixin class for DiffusionGemma generation. Contains all the model-level methods.
     """
 
-    @deprecate_kwarg("past_key_values", "6.0.0", new_name="cache")
     @torch.no_grad()
     def generate(
         self,

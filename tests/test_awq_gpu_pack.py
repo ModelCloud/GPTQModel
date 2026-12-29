@@ -128,7 +128,11 @@ def test_awq_gemv_fast_gpu_pack_preserves_word_dtype():
 
 
 @pytest.mark.parametrize("group_size", [32, 64, 128])
-def test_allspark_awq_gpu_pack_is_byte_identical(group_size):
+def test_allspark_awq_gpu_pack_is_byte_identical(group_size, monkeypatch):
+    # The forward kernel has a narrower hardware range than the PyTorch
+    # tensor operations used by pack and pack_gpu. This test never runs forward.
+    monkeypatch.setattr(AllSparkAwqLinear, "cached_validate_once", classmethod(lambda cls: (True, None)))
+
     linear, scales, zeros = _inputs(8, group_size)
     cpu = _make(AllSparkAwqLinear, bits=8, group_size=group_size, backend=None)
     gpu = _make(AllSparkAwqLinear, bits=8, group_size=group_size, backend=None)
@@ -201,15 +205,13 @@ def test_pack_module_selects_gpu_for_gemv_fast_int16_words():
         device="cuda",
     )
     label = pack_module(
-        "layer",
-        {"layer": module},
-        scales,
-        zeros,
-        torch.arange(K, dtype=torch.int32) // 128,
-        {"layer": linear},
-        type(module),
-        None,
-        quantize_config=config,
+        module=module,
+        layer=linear,
+        name="layer",
+        scales=scales,
+        zeros=zeros,
+        g_idx=torch.arange(K, dtype=torch.int32) // 128,
+        quant=config,
         device=torch.device("cuda"),
     )
     assert label == "module.pack_gpu"
@@ -228,15 +230,13 @@ def test_pack_module_selects_awq_gpu_packer():
         device="cuda",
     )
     label = pack_module(
-        "layer",
-        {"layer": module},
-        scales,
-        zeros,
-        torch.arange(K, dtype=torch.int32) // 32,
-        {"layer": linear},
-        type(module),
-        None,
-        quantize_config=config,
+        module=module,
+        layer=linear,
+        name="layer",
+        scales=scales,
+        zeros=zeros,
+        g_idx=torch.arange(K, dtype=torch.int32) // 32,
+        quant=config,
         device=torch.device("cuda"),
     )
     assert label == "module.pack_gpu"

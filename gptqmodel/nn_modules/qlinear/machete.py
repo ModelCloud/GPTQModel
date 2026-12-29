@@ -24,19 +24,19 @@ from ...utils.machete import (
     machete_mm,
     machete_prepack_B,
     machete_runtime_error,
-    pack_quantized_values_into_int32,
     query_machete_supported_group_sizes,
     query_machete_supported_quant_types,
     unpack_quantized_values_into_int32,
 )
 from ...utils.marlin import replace_parameter
 from ...utils.marlin_scalar_type import scalar_types
-from ...utils.packing_math import (
-    validate_narrow_affine_products,
-    validate_narrow_symmetric_products,
-    zero_points_in_scale_dtype,
+from ...utils.packed_repack import (
+    permute_gptq_packed_rows,
+    validate_packed_narrow_products,
 )
+from ...utils.packing_math import zero_points_in_scale_dtype
 from ...utils.rocm import IS_ROCM
+from ._activation import pack_activation
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import fp32_bias_operand
 
@@ -251,25 +251,40 @@ class MacheteLinear(GPTQQuantLinear):
             qzeros_runtime = zero_points_in_scale_dtype(self.scales, qzeros_unpacked)
 
         perm = None
+        input_perm = None
         if self.desc_act:
             perm = torch.argsort(self.g_idx, stable=True).to(torch.int32)
             sorted_g_idx = self.g_idx[perm]
+            # An already ordered g_idx needs no activation permutation; skipping
+            # the identity gather avoids a full activation copy on every forward.
+            identity_perm = torch.arange(
+                self.in_features, dtype=perm.dtype, device=perm.device
+            )
+            if not torch.equal(perm, identity_perm):
+                input_perm = perm
 
-        qweight_unpacked = unpack_quantized_values_into_int32(
-            self.qweight.data, self.weight_type, packed_dim=0)
         if perm is not None:
-            qweight_unpacked = qweight_unpacked[perm, :]
+            qweight_packed = permute_gptq_packed_rows(
+                self.qweight.data, self.weight_type, perm
+            )
+        else:
+            qweight_packed = self.qweight.data.contiguous()
 
         # Reject an out-of-range dequantized weight product before any
         # registered tensor is rewritten, so a failed load leaves the
-        # checkpoint layout intact.
+        # checkpoint layout intact.  Validate the packed payload in bounded
+        # tiles instead of materialising the full unpacked int32 matrix.
         if self.sym:
-            validate_narrow_symmetric_products(
-                qweight_unpacked, self.weight_type.bias, self.scales, self.group_size
+            validate_packed_narrow_products(
+                qweight_packed, self.weight_type, self.scales, self.group_size
             )
         else:
-            validate_narrow_affine_products(
-                qweight_unpacked, qzeros_unpacked, self.scales, self.group_size
+            validate_packed_narrow_products(
+                qweight_packed,
+                self.weight_type,
+                self.scales,
+                self.group_size,
+                zeros=qzeros_unpacked,
             )
 
         if self.desc_act:
@@ -278,12 +293,14 @@ class MacheteLinear(GPTQQuantLinear):
                 "g_idx",
                 torch.nn.Parameter(sorted_g_idx.to(device=device), requires_grad=False),
             )
-            self.input_perm = perm.to(device=device)
+            if input_perm is None:
+                self.input_perm = torch.empty(0, dtype=torch.int32, device=device)
+            else:
+                self.input_perm = input_perm.to(device=device)
         else:
             self.input_perm = torch.empty(0, dtype=torch.int32, device=device)
 
-        qweight_packed = pack_quantized_values_into_int32(
-            qweight_unpacked, self.weight_type, packed_dim=0)
+        # Machete's prepack expects the packed payload in column-major order.
         qweight_packed = qweight_packed.t().contiguous().t()
         prepacked = machete_prepack_B(
             qweight_packed,
@@ -343,14 +360,8 @@ class MacheteLinear(GPTQQuantLinear):
 
         # Machete's matmul addresses the activation rows densely, so a strided
         # view (for example `hidden_states[:, -1:, :]` with batch > 1) must be
-        # packed first.
-        input_2d = x.reshape(-1, x.shape[-1]).contiguous()
-
-        if self.input_perm.numel() > 0:
-            perm = self.input_perm
-            if perm.device != input_2d.device:
-                perm = perm.to(device=input_2d.device)
-            input_2d = input_2d[:, perm]
+        # packed first. Pack the permuted rows in one copy when desc_act is on.
+        input_2d = pack_activation(x, self.input_perm)
 
         # The generated asymmetric kernels require the activation, group scale
         # and group zero-point operands to share one dtype; the native
@@ -389,9 +400,14 @@ class MacheteLinear(GPTQQuantLinear):
             # when the biased result is finite (#5725). Ask for the fp32 image
             # and round once, after the bias joins the complete reduction.
             output = machete_mm(**mm_kwargs, out_type=torch.float32)
-            output = (
-                output + fp32_bias_operand(self.bias, output.device)
-            ).to(dtype=activation_dtype)
+            bias = fp32_bias_operand(self.bias, output.device)
+            if torch.promote_types(output.dtype, bias.dtype) == output.dtype:
+                # The native image is a fresh call-owned tensor; folding the
+                # bias into it avoids a second full output-sized FP32 copy.
+                output.add_(bias)
+            else:
+                output = output + bias
+            output = output.to(dtype=activation_dtype)
 
         result = output.reshape(x.shape[:-1] + (self.out_features,))
 

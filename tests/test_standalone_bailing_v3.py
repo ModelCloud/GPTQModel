@@ -205,4 +205,7 @@ def test_bailing_v3_released_inventory(profile, shape, count, projections, diges
     assert model.packed_config["bailing_v3_profile"] == profile
     actual, packed = _source_shapes(model)
     assert len(actual) == count and len(packed) == projections
-    assert hashlib.sha256(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest
+    # The pinned inventory predates the native MoE router rename.
+    inventory = {key.replace(".mlp.router.", ".mlp.gate."): shape for key, shape in actual.items()}
+    assert len(inventory) == len(actual)
+    assert hashlib.sha256(json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest

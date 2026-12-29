@@ -230,7 +230,7 @@ class Lfm3OmniProcessor(ProcessorMixin):
         # strings never participate in model, codec or processor selection.
         if args:
             raise TypeError("Pass processor options by keyword")
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.loading import load_tokenizer
         from .configuration_lfm3_omni import Lfm3OmniConfig
         from .feature_extraction_lfm3_omni import Lfm3OmniFeatureExtractor
         from .image_processing_lfm3_vl import Lfm3VlImageProcessor
@@ -243,10 +243,10 @@ class Lfm3OmniProcessor(ProcessorMixin):
         processor_dict, options = cls.get_processor_dict(src, **kwargs)
         if tokenizer is None:
             config = config or Lfm3OmniConfig.load(src, **kwargs)
-            tokenizer = load_hf_tokenizer(
+            tokenizer = load_tokenizer(
                 src, config=config, model_config=config, trust_remote_code=False, **kwargs
             )
-        components = []
+        components = {"tokenizer": tokenizer}
         for name, component_class in (
             ("image_processor", Lfm3VlImageProcessor),
             ("feature_extractor", Lfm3OmniFeatureExtractor),
@@ -257,12 +257,10 @@ class Lfm3OmniProcessor(ProcessorMixin):
                 values = {key: value for key, value in values.items() if key not in (
                     "auto_map", "processor_class", f"{name}_type",
                 )}
-                components.append(component_class(**values))
+                components[name] = component_class(**values)
             else:
-                components.append(component_class.load(src, **kwargs))
-        processor = cls.from_args_and_dict(
-            [components[0], components[1], tokenizer, components[2]], processor_dict, **options
-        )
+                components[name] = component_class.load(src, **kwargs)
+        processor = cls.from_dict(processor_dict, **{**options, **components})
         if audio_tokenizer is not None:
             processor.audio_tokenizer = audio_tokenizer
         return processor

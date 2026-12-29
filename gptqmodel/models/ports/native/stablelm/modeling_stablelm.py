@@ -4,10 +4,15 @@
 
 import torch
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths, sequential_residual_paths
+from ...runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    GenerationMixin,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward
@@ -55,7 +60,7 @@ class StableLmAttention(nn.Module):
                 self.head_dim, config.key_value_heads, config.layer_norm_eps
             )
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @lpcd_gqa(norm_layout="heads_tokens")
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         batch, length = hidden_states.shape[:2]
 
@@ -99,7 +104,7 @@ class StableLmDecoderLayer(GradientCheckpointingLayer):
             self.post_attention_layernorm = nn.LayerNorm(self.hidden_size, eps=config.layer_norm_eps)
         self.dropout = nn.Dropout(config.hidden_dropout)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @lpcd_residual_paths(lambda layer: (parallel_residual_paths(layer) if layer.use_parallel_residual else sequential_residual_paths(layer)))
     def forward(
         self,
         hidden_states,

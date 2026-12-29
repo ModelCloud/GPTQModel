@@ -191,7 +191,7 @@ def tiny_exl3_checkpoint(tmp_path_factory):
     ]
     model = GPTQModel.load(
         str(native),
-        quantize_config=EXL3Config(
+        quant=EXL3Config(
             bits=4,
             device="cuda:0",
             offload_to_disk=False,

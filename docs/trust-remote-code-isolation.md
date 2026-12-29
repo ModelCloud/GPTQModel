@@ -12,7 +12,7 @@ entries are untrusted data and cannot override a local port.
 `ConfigBase.get_config_dict`, preserving revision, authentication and
 subfolder options. A definition with a `LocalModelLoader` owns both its config
 and model class. It imports those classes lazily, calls the config class
-directly and constructs the model with `_from_config` or `from_pretrained`.
+directly and constructs the model with `build` or `load`.
 It never registers checkpoint classes globally with Transformers.
 
 ```mermaid
@@ -22,7 +22,7 @@ flowchart TD
     Q --> C{"Definition loader is LocalModelLoader?"}
     Q --> M["Conflicting/ambiguous package architectures: ValueError before checkpoint code"]
     C -- yes --> D["LocalModelLoader.load_config: package config class"]
-    D --> E["LocalModelLoader.from_config / from_pretrained: package model class"]
+    D --> E["LocalModelLoader.build / load: package model class"]
     C -- no --> F["resolve_trust_remote_code"]
     F --> G{"Explicit trust AND safety bypass?"}
     G -- yes --> K["Checkpoint config Python allowed; model still needs a package port"]
@@ -45,7 +45,7 @@ families retain the ordinary security gate; neither checkpoint paths nor
 
 The existing security bypass is `GPTQ_BYPASS_SAFETY_CHECKS=1`. It is additional
 consent: it does not turn trust on. For a remote-only implementation, both that
-flag and the explicit API argument `trust_remote_code=True` are necessary.
+flag and `remote=RemoteCodeConfig(model=True)` on `GPTQModel.load` are necessary.
 Local ports ignore both for model/config selection. Package-owned implementations
 continue to override remote trust. The package-owned Ling loader selects dense
 or MLA Bailing Hybrid layouts from `q_lora_rank`; checkpoint Python cannot
@@ -107,7 +107,7 @@ required.
 
 ```mermaid
 flowchart TD
-    A["load_model_config: selected config"] --> B["load_hf_tokenizer: model_config"]
+    A["load_model_config: selected config"] --> B["load_tokenizer: model_config"]
     B --> J{"local_model_loader selects package model?"}
     J -- yes --> K["Force tokenizer trust_remote_code=False"]
     J -- no --> C
@@ -187,7 +187,7 @@ load with the package-owned model, but their released tokenizers (`YiTokenizer`,
 `Arcade100kTokenizer`) exist only as checkpoint Python. A definition lists such
 model types in `LocalModelLoader.remote_tokenizer_model_types`. Loading one always
 logs that the tokenizer is unsafe checkpoint code and requires both
-`trust_remote_code=True` and `GPTQ_BYPASS_SAFETY_CHECKS=1`; without both it raises
+`remote=RemoteCodeConfig(tokenizer=True)` and `GPTQ_BYPASS_SAFETY_CHECKS=1`. Without both it raises
 `RemoteCodeSecurityError`. No other package-owned model loads tokenizer Python from
 the checkpoint.
 
@@ -209,7 +209,7 @@ flowchart TD
     A["validate_checkpoint_qweights"] --> B["packed_checkpoint_key maps packed names"]
     B --> C{"Required runtime keys present?"}
     C -->|No| X["Raise missing-weight error"]
-    C -->|Yes| D["load_checkpoint_in_model_then_tie_weights"]
+    C -->|Yes| D["load_weights"]
     D --> E{"Converter yields multiple names?"}
     E -->|No| F["Lazy key conversion when supported"]
     E -->|Yes| G["_remap_safetensors_checkpoint_keys"]
@@ -240,7 +240,7 @@ the responsibility of those engines.
 | `auto_map` import at load | `prepare_remote_model_init_compat()` called `get_class_from_dynamic_module()` with no trust argument (`gptqmodel/utils/hf.py:1900-1923`) | Returns before the import unless `trust_remote_code=True` (`gptqmodel/utils/hf.py:1902`) |
 | Load call sites | `loader.py:1789` / `1801` and `1307` / `1313` did not pass the flag | Both pass `trust_remote_code=trust_remote_code` (`gptqmodel/models/loader.py:1313`, `1803`) |
 | `auto_map` compat patches | Enabled whenever `auto_map` existed (`gptqmodel/utils/hf.py:1729-1735`) | Enabled only for `trust_remote_code=True` (`gptqmodel/utils/hf.py:1723`) |
-| Re-save config | `AutoConfig.from_pretrained(..., trust_remote_code=True)` (`gptqmodel/models/writer.py:2638`) | `trust_remote_code=self.trust_remote_code` (`gptqmodel/models/writer.py:2638`) |
+| Re-save config | `ModelConfig.load(..., trust_remote_code=True)` (`gptqmodel/models/writer.py:2638`) | `trust_remote_code=self.trust_remote_code` (`gptqmodel/models/writer.py:2638`) |
 | Dequantize config/model | Hard-coded `True` (`gptqmodel/utils/model_dequant.py:335`, `354`) | `trust_remote_code` parameter threaded from `dequantize_model()` (`gptqmodel/utils/model_dequant.py:1994`) |
 | Processor load | `self.require_trust_remote_code` (`gptqmodel/models/base.py:746`) | `self.trust_remote_code` (`gptqmodel/models/base.py:746`) |
 
@@ -251,17 +251,17 @@ selection contract:
 | --- | --- | --- |
 | Remote-only implementation | Explicit trust alone allowed checkpoint Python (`gptqmodel/utils/hf.py:1011-1052`) | Explicit trust and the existing security bypass are both required |
 | Legacy Bailing Hybrid layout | A `q_lora_rank` marker kept remote trust (`gptqmodel/utils/hf.py:1024-1038`) | Package-owned config selects dense/MLA; checkpoint Python cannot override it |
-| Config selection | `AutoConfig.from_pretrained` selected checkpoint config classes (`gptqmodel/models/auto.py:643`, `gptqmodel/models/loader.py:1887,2440`) | Definition-owned config class first; checkpoint config Python requires explicit trust and the safety bypass; unsupported model types raise instead of using AutoConfig or AutoModel fallback |
+| Config selection | `ModelConfig.load` selected checkpoint config classes (`gptqmodel/models/auto.py:643`, `gptqmodel/models/loader.py:1887,2440`) | Definition-owned config class first; checkpoint config Python requires explicit trust and the safety bypass; unsupported model types raise instead of using AutoConfig or AutoModel fallback |
 | Missing legacy `model_type` | Only `payload.get("model_type")` could select package code (`9ebb28f07:gptqmodel/utils/hf.py:1030,1060`) | Explicit opt-in architecture metadata in the package; unique complete match or clear conflict error |
 | Re-save | Loaded config directly through AutoConfig (`gptqmodel/models/writer.py:2587`) | Uses the same local/native/security policy |
 | Remote pre-load hooks | Could import checkpoint modules on a native load (`gptqmodel/models/loader.py:917-933`) | Declared remote hooks require resolved trust and the bypass |
-| Tokenizer config discovery | AutoTokenizer could reload checkpoint `AutoConfig` despite a policy-selected local config | `load_hf_tokenizer` supplies the selected config through the in-tree tokenizer API |
+| Tokenizer config discovery | AutoTokenizer could reload checkpoint `AutoConfig` despite a policy-selected local config | `load_tokenizer` supplies the selected config through the in-tree tokenizer API |
 | Processor selection | Always entered `AutoProcessor.from_pretrained` (`464cfb05f:gptqmodel/models/base.py:1071`) | Optional definition-owned processor class receives selected config/tokenizer directly |
 | Processor asset selection | Lost subfolder/revision/cache options at wrapper construction (`8f472e139:gptqmodel/models/base.py:1080-1090`) | All four dense/quantized wrapper construction paths pass filtered selection kwargs to the definition-owned processor loader |
 | `auto_map` import at load | `prepare_remote_model_init_compat()` called `get_class_from_dynamic_module()` with no trust argument (`gptqmodel/utils/hf.py:1900-1923`) | Returns before the import unless `trust_remote_code=True` (`gptqmodel/utils/hf.py:1902`) |
 | Load call sites | `loader.py:1789` / `1801` and `1307` / `1313` did not pass the flag | Both pass `trust_remote_code=trust_remote_code` (`gptqmodel/models/loader.py:1313`, `1803`) |
 | `auto_map` compat patches | Enabled whenever `auto_map` existed (`gptqmodel/utils/hf.py:1729-1735`) | Enabled only for `trust_remote_code=True` (`gptqmodel/utils/hf.py:1723`) |
-| Re-save config | `AutoConfig.from_pretrained(..., trust_remote_code=True)` (`gptqmodel/models/writer.py:2638`) | `trust_remote_code=self.trust_remote_code` (`gptqmodel/models/writer.py:2638`) |
+| Re-save config | `ModelConfig.load(..., trust_remote_code=True)` (`gptqmodel/models/writer.py:2638`) | `trust_remote_code=self.trust_remote_code` (`gptqmodel/models/writer.py:2638`) |
 | Dequantize config/model | Hard-coded `True` (`gptqmodel/utils/model_dequant.py:335`, `354`) | `trust_remote_code` parameter threaded from `dequantize_model()` (`gptqmodel/utils/model_dequant.py:1994`) |
 | Processor load | `self.require_trust_remote_code` (`gptqmodel/models/base.py:746`) | `self.trust_remote_code` (`gptqmodel/models/base.py:746`) |
 

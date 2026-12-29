@@ -1,11 +1,9 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""MVP tokenizer alias for the package-owned RoBERTa tokenizer."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from .legacy_roberta import RobertaTokenizer
+import sys
+from importlib import import_module
 
 
-MvpTokenizer = RobertaTokenizer
-MvpTokenizerFast = RobertaTokenizer
-
-__all__ = ["MvpTokenizer", "MvpTokenizerFast"]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.legacy_mvp")

@@ -25,7 +25,7 @@ from .layers import (
     ErnieRMSNorm,
     PackedFP8Linear,
 )
-from .ops import collapse_streams, expand_streams, multimax, rms_norm
+from .ops import collapse_streams, expand_streams, multimax
 
 
 def _module_device(module):
@@ -229,9 +229,9 @@ class ErnieBackbone:
 
     output_type = ErnieDecoderOutput
 
-    def backbone_output(self, logits, past_key_values, mtp_features):
+    def backbone_output(self, logits, cache, mtp_features):
         return self.output_type(
-            logits=logits, cache=past_key_values, mtp_features=mtp_features
+            logits=logits, cache=cache, mtp_features=mtp_features
         )
 
     def _validate_inputs(self, input_ids, inputs_embeds, attention_mask, cache, use_cache, logits_to_keep):
@@ -389,7 +389,7 @@ class ErnieBackbone:
             raise
         return self.backbone_output(
             logits=logits,
-            past_key_values=active_cache if use_cache else None,
+            cache=active_cache if use_cache else None,
             mtp_features=features,
         )
 

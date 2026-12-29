@@ -9,7 +9,7 @@ import pytest
 import torch
 from test_locateanything_cleanroom_fixtures import FIXTURES, expected, load, tiny_config
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.locateanything import LocateAnythingQModel
 from gptqmodel.models.ports.locateanything.configuration_locateanything import LocateAnythingConfig
 from gptqmodel.models.ports.locateanything.modeling_locateanything import LocateAnythingForConditionalGeneration
@@ -87,14 +87,14 @@ def test_cache_type_and_feature_mismatch_leave_cache_untouched():
     model = load("qwen2_gqa", "sdpa")
     lm = model.language_model
     ids = torch.tensor([[1, 59, 59, 7]])
-    with pytest.raises(ValueError, match="DynamicCache only"):
-        lm(input_ids=ids, past_key_values=(), use_cache=True)
+    with pytest.raises(ValueError, match="LocateAnything requires a DynamicCache"):
+        lm(input_ids=ids, cache=(), use_cache=True)
     cache = DynamicCache()
     with pytest.raises(ValueError, match="Image placeholder count does not match visual features"):
-        lm(input_ids=ids, visual_features=torch.ones(3, 32), image_token_index=59, past_key_values=cache, use_cache=True)
+        lm(input_ids=ids, visual_features=torch.ones(3, 32), image_token_index=59, cache=cache, use_cache=True)
     assert cache.get_seq_length() == 0
     features = torch.randn(2, 32)
-    retry = lm(input_ids=ids, visual_features=features, image_token_index=59, past_key_values=cache, use_cache=True)
+    retry = lm(input_ids=ids, visual_features=features, image_token_index=59, cache=cache, use_cache=True)
     fresh = lm(input_ids=ids, visual_features=features, image_token_index=59, use_cache=True)
     assert torch.equal(retry.logits, fresh.logits)
     assert retry.logits.dtype is torch.float32
@@ -142,7 +142,7 @@ def test_public_load_ignores_hostile_auto_map(tmp_path, monkeypatch, trust, bypa
         lambda *_args, **_kwargs: pytest.fail("checkpoint Python was imported"),
     )
     target, marker = _checkpoint_with_hostile_code(tmp_path)
-    loaded = GPTQModel.load(str(target), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(target), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded.model) is LocateAnythingForConditionalGeneration
     assert type(loaded.model.config) is LocateAnythingConfig
     assert loaded.trust_remote_code is False
@@ -168,10 +168,10 @@ def test_awq_quantize_save_reload(tmp_path, variant):
     }
     model = GPTQModel.load(
         str(target),
-        quantize_config=AWQConfig(device="cpu", group_size=16),
+        quant=AWQConfig(device="cpu", group_size=16),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     from PIL import Image
 

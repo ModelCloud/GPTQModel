@@ -33,7 +33,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -138,7 +137,7 @@ class InstellaAttention(nn.Module):
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         input_shape = hidden_states.shape[:-1]
@@ -149,13 +148,13 @@ class InstellaAttention(nn.Module):
         value_states = self.v(hidden_states).view(hidden_shape).transpose(1, 2)
 
         if position_ids is None:
-            past_seen = past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0
+            past_seen = cache.get_seq_length(self.layer_idx) if cache is not None else 0
             position_ids = (torch.arange(input_shape[-1], device=hidden_states.device) + past_seen).unsqueeze(0)
         cos, sin = self.rotary_emb(value_states, position_ids)
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(key_states, value_states, self.layer_idx)
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -190,7 +189,7 @@ class InstellaDecoderLayer(GradientCheckpointingLayer):
         hidden_states: torch.Tensor,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         use_cache: bool | None = False,
         **kwargs: Unpack[TransformersKwargs],
     ) -> torch.Tensor:
@@ -198,7 +197,7 @@ class InstellaDecoderLayer(GradientCheckpointingLayer):
             hidden_states=self.pre_attention_layernorm(hidden_states),
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             use_cache=use_cache,
             **kwargs,
         )
@@ -244,7 +243,6 @@ class InstellaModel(InstellaModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -258,7 +256,7 @@ class InstellaModel(InstellaModelBase):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
         if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
-            raise TypeError("Instella past_key_values must be a Transformers Cache instance")
+            raise TypeError("Instella requires a Cache instance")
 
         if inputs_embeds is None:
             inputs_embeds = self.token_embedding(input_ids)
@@ -275,7 +273,7 @@ class InstellaModel(InstellaModelBase):
             config=self.config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=cache,
+            cache=cache,
             position_ids=position_ids,
         )
 
@@ -285,7 +283,7 @@ class InstellaModel(InstellaModelBase):
                 hidden_states,
                 attention_mask=causal_mask,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 use_cache=use_cache,
                 **kwargs,
             )
@@ -293,7 +291,7 @@ class InstellaModel(InstellaModelBase):
         hidden_states = self.norm(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache if use_cache else None,
+            cache=cache if use_cache else None,
         )
 
 
@@ -308,7 +306,6 @@ class InstellaForCausalLM(InstellaModelBase, GenerationMixin):
         self.post_init()
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
@@ -325,7 +322,7 @@ class InstellaForCausalLM(InstellaModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -341,7 +338,7 @@ class InstellaForCausalLM(InstellaModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )

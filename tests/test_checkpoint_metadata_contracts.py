@@ -10,24 +10,25 @@ import os
 import pytest
 import torch
 
-from gptqmodel.models.writer import _parse_max_shard_size
+from gptqmodel import ShardConfig
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.model import TensorSource, streaming_state_dict_to_shards
 
 
 def test_max_shard_size_uses_hugging_face_units():
-    assert _parse_max_shard_size("4GB") == 4_000_000_000
-    assert _parse_max_shard_size("4MB") == 4_000_000
-    assert _parse_max_shard_size("4GiB") == 4 * 1024 ** 3
-    assert _parse_max_shard_size("4MiB") == 4 * 1024 ** 2
+    assert ShardConfig(max_shard_size="4GB").max_shard_size == 4_000_000_000
+    assert ShardConfig(max_shard_size="4MB").max_shard_size == 4_000_000
+    assert ShardConfig(max_shard_size="4GiB").max_shard_size == 4 * 1024 ** 3
+    assert ShardConfig(max_shard_size="4MiB").max_shard_size == 4 * 1024 ** 2
     # Bare suffixes keep their historical binary meaning.
-    assert _parse_max_shard_size("4G") == 4 * 1024 ** 3
-    assert _parse_max_shard_size(1234) == 1234
+    assert ShardConfig(max_shard_size="4G").max_shard_size == 4 * 1024 ** 3
+    assert ShardConfig(max_shard_size=1234).max_shard_size == 1234
     with pytest.raises(ValueError):
-        _parse_max_shard_size("4iB")
+        ShardConfig(max_shard_size="4iB")
 
 
-def test_index_total_size_counts_tensor_bytes_not_file_bytes(tmp_path):
+@pytest.mark.parametrize("limit", [None, 16])
+def test_index_total_size_counts_tensor_bytes_not_file_bytes(tmp_path, limit):
     entries = {
         f"layer.{index}.weight": TensorSource(
             name=f"layer.{index}.weight",
@@ -39,14 +40,19 @@ def test_index_total_size_counts_tensor_bytes_not_file_bytes(tmp_path):
     }
     filenames, weight_map, total_size = streaming_state_dict_to_shards(
         entries,
-        save_dir=str(tmp_path),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata={"format": "pt"},
-        max_shard_size=16,
+        dst=str(tmp_path),
+        meta={"format": "pt"},
+        stem="layer",
+        limit=limit,
     )
 
-    assert len(filenames) == 3
+    expected = ["layer.safetensors"] if limit is None else [
+        "layer-00001-of-00003.safetensors",
+        "layer-00002-of-00003.safetensors",
+        "layer-00003-of-00003.safetensors",
+    ]
+    assert filenames == expected
+    assert set(weight_map.values()) == set(expected)
     assert set(weight_map) == set(entries)
     assert total_size == sum(entry.num_bytes for entry in entries.values())
     assert total_size < sum(os.path.getsize(tmp_path / name) for name in filenames)

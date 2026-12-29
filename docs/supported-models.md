@@ -16,13 +16,22 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Baichuan | `baichuan` |
 | Bailing MoE / Hybrid (LING / RING) | `bailing_moe`, `bailing_hybrid` |
 | Bamba | `bamba` |
-| BART / mBART / PLBART | `bart`, `mbart`, `plbart` |
+| BART / PLBART | `bart`, `plbart` |
+| mBART and mBART-50 translation and standalone decoder | `mbart` |
 | Beam | `beam` |
 | BERT / BERT Generation / Megatron-BERT / RemBERT / RoCBert | `bert`, `bert-generation`, `megatron-bert`, `rembert`, `roc_bert` |
 | BigBird / BigBird-Pegasus | `big_bird`, `bigbird_pegasus` |
 | BioGPT | `biogpt` |
 | BitNet | `bitnet` |
 | BlenderBot / BlenderBot Small | `blenderbot`, `blenderbot-small` |
+| [BLIP image captioning](#blip-image-captioning) | `blip` |
+| [Kosmos-2 grounded captioning](#kosmos-2-grounded-captioning) | `kosmos-2` |
+| [Florence-2](#florence-2) | `florence2` |
+| [UDOP](#udop) | `udop` |
+| [Kosmos-2.5 OCR and Markdown](#kosmos-25-ocr-and-markdown) | `kosmos-2.5` |
+| BLIP-2 [OPT](#blip-2-opt) and [FLAN-T5 XL](#blip-2-flan-t5-xl) | `blip-2` |
+| [InstructBLIP FLAN-T5 XL](#instructblip-flan-t5-xl) | `instructblip` |
+| [InstructBLIPVideo](#instructblipvideo) | `instructblipvideo` |
 | Bloom | `bloom` |
 | Brumby | `brumby` |
 | Byte Latent Transformer | `blt` |
@@ -35,10 +44,11 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | CPM-Ant | `cpmant` |
 | CTRL | `ctrl` |
 | Data2Vec Text | `data2vec-text` |
-| DBRX / DBRX Converted | `dbrx`, `dbrx_converted` |
+| DBRX | `dbrx` |
 | DeciLM | `deci` |
 | Decision Transformer | `decision_transformer` |
 | DeepSeek V2 / V3 / V3.2 / V4 / V4.1 / VL / VL2 / OCR2 | `deepseek_v2`, `deepseek_v3`, `deepseek_v32`, `deepseek_v4`, `deepseek_vl`, `deepseek_vl_v2`, `deepseek_ocr2`, `deepseek_v41` |
+| [DeepSeek-VL Hybrid 7B](#deepseek-vl-hybrid) | `deepseek_vl_hybrid` |
 | DiffLlama | `diffllama` |
 | DiffusionGemma | `diffusion_gemma` |
 | Doge | `doge` |
@@ -54,6 +64,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
+| [FastVLM 0.5B typed checkpoint](#fastvlm-05b) | `fast_vlm` |
 | Fuyu | `fuyu` |
 | Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
 | Gemma 4 speculative assistants | `gemma4_assistant`, `gemma4_unified_assistant` |
@@ -68,6 +79,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | GPT-OSS | `gpt_oss` |
 | Granite / SWA / MoE / MoE SWA / MoE Hybrid / MoE Shared | `granite`, `granite_swa`, `granitemoe`, `granitemoe_swa`, `granitemoehybrid`, `granitemoeshared` |
 | Granite Docling | `granite_docling` |
+| [Granite 4.0 3B Vision](#granite-40-3b-vision) | `granite4_vision` |
 | Granite Speech | `granite_speech` |
 | Granite Speech Plus | `granite_speech_plus` |
 | GRIN-MoE | `grinmoe` |
@@ -86,9 +98,12 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
 | IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
+| IQuest-Q1 | `iquest_q1` |
+| [Janus-Pro-1B](#janus-pro-1b) | `janus` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |
+| Jet-Nemotron 2B | `jet_nemotron` |
 | JEV decision models | `jev` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
 | Kimi K2 / K2.5 | `kimi_k2`, `kimi_k25` |
@@ -108,20 +123,27 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LLaVA-NeXT | `llava_next` |
 | LightOnOCR 1 and 2 | `lighton_ocr` |
 | LLaVA-NeXT-Video | `llava_next_video` |
+| VideoLLaMA3 | `video_llama_3` |
 | Video-LLaVA | `video_llava` |
 | ViP-LLaVA | `vipllava` |
 | LLaVA-OneVision | `llava_onevision` |
+| IDEFICS | `idefics` |
+| Idefics2 | `idefics2` |
+| Idefics3 | `idefics3` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
 | LocateAnything | `locateanything` |
 | LongCat Flash | `longcat_flash` |
 | LongLLaMA | `longllama` |
 | Mage-VL | `mage_vl` |
 | Mamba / Mamba 2 | `mamba`, `mamba2` |
-| Marian | `marian` |
+| FSMT translation | `fsmt` |
+| Marian OPUS-MT and standalone decoder | `marian` |
 | Marin | `marin` |
 | Mellum | `mellum` |
 | MiMo / MiMo V2 / MiMo V2 Flash | `mimo`, `mimo_v2`, `mimo_v2_flash` |
 | MiniCPM / MiniCPM3 / MiniCPM-O / MiniCPM-V | `minicpm`, `minicpm3`, `minicpmo`, `minicpmv`, `minicpmv4_6` |
+| [MiniCPM-V 4.7 1B](#minicpm-v-47-1b) | `minicpmv4_7` |
+| [MiniCPM-OCR 1.0](#minicpm-ocr-10) | `minicpm_ocr` |
 | MiniCPM5 MoE | `minicpm5_moe` |
 | MiniCPM-SALA | `minicpm_sala` |
 | MiniMax M2 / M3-VL | `minimax`, `minimax_m2`, `minimax_m3_vl`, `minimax_m3_vl_text` |
@@ -129,12 +151,24 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
 | ModernBERT Decoder | `modernbert-decoder` |
+| Molmo2 4B / 8B | `molmo2` |
 | Molmo3 vision-language decoder | `molmo3` |
 | Moshi temporal decoder | `moshi` |
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
 | Moonshine Tiny and Base | `moonshine` |
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
+| [NVIDIA Canary 1B v2](#nvidia-canary-1b-v2) | `canary` |
+| [SeamlessM4T v1 speech-to-text](#seamlessm4t-v1-speech-to-text) | `seamless_m4t` |
+| [SeamlessM4T v2 speech-to-text](#seamlessm4t-v2-speech-to-text) | `seamless_m4t_v2` |
+| [SpeechT5 ASR](#speecht5-asr) | `speecht5` |
+| Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| [LASR CTC](#lasr-ctc) | `lasr_ctc` |
+| Wav2Vec2-BERT CTC | `wav2vec2-bert` |
+| Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
+| Data2Vec Audio CTC | `data2vec-audio` |
+| UniSpeech CTC | `unispeech` |
+| UniSpeech-SAT CTC | `unispeech-sat` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -144,13 +178,21 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Nemotron / NAS / H / H Puzzle / Omni / Parse / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_parse`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
 | OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
 | OmniASR encoder-decoder | `omniasr` |
+| [OmniASR CTC](#omniasr-ctc) | `omniasr_ctc` |
 | OpenAI GPT / GPT-2 / GPT-SW3 | `gpt2`, `openai-gpt`, `gpt-sw3` |
 | OpenVLA | `openvla` |
 | OPT | `opt` |
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
 | PaddleOCR-VL | `paddleocr_vl` |
+| [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
+| [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
+| [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
+| [PP-OCRv5 server recognition](#pp-ocrv5-server-recognition) | `pp_ocrv5_server_rec` |
+| [PP-OCRv6 small and tiny recognition](#pp-ocrv6-small-and-tiny-recognition) | `pp_ocrv6_small_rec`, `pp_ocrv6_tiny_rec` |
 | PaliGemma and PaliGemma 2 | `paligemma` |
+| [Pix2Struct TextCaps and DocVQA](#pix2struct) | `pix2struct` |
+| [Donut CORD and DocVQA](#donut), [Nougat Small and Base](#nougat) | `donut` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
@@ -158,6 +200,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Persimmon | `persimmon` |
 | Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3_v`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
 | ProphetNet | `prophetnet` |
+| Qianfan-OCR | `qianfan_ocr` |
 | Qwen 1-4 / 3.5 / 3.6 / 3.8 / MoE / Next | `qwen`, `qwen2`, `qwen2_moe`, `qwen3`, `qwen3_moe`, `qwen3_next`, `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `qwen3_5_moe_text`, `qwen4`, `qwen4_text`, `qwen4_moe`, `qwen4_moe_text`, `qwen4_dense`, `qwen4_dense_text`, `qwen4moe`, `qwen4dense`, `qwen4_exp`, `qwen4_exp_text` |
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
@@ -184,12 +227,29 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
-| TrOCR | `trocr` |
+| [TrOCR line OCR](#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
+| [Voxtral Realtime](#voxtral-realtime) | `voxtral_realtime` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
-| Whisper decoder | `whisper` |
+| [Fun-ASR-Nano](#fun-asr-nano) | `fun_asr_nano` |
+| [Granite Speech 5.0 TurboCTC](#granite-speech-50-turboctc) | `granite_speech5_ctc` |
+| [SEW CTC](#sew-ctc) | `sew` |
+| [SEW-D CTC](#sew-d-ctc) | `sew-d` |
+| [WavLM CTC](#wavlm-ctc) | `wavlm` |
+| Whisper audio-to-text and standalone decoder | `whisper` |
+| T5 and FLAN-T5 | `t5` |
+| mT5 | `mt5` |
+| UMT5 | `umt5` |
+| [Switch Transformers](#switch-transformers) | `switch_transformers` |
+| LongT5 Local and Transient-Global | `longt5` |
+| [LED long-document summarization](#led-long-document-summarization) | `led` |
+| [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
+| M2M100 and dense NLLB | `m2m_100` |
+| [Kyutai Speech-to-Text](#kyutai-speech-to-text) | `kyutai_speech_to_text` |
+| [NVIDIA Nemotron ASR Streaming](#nvidia-nemotron-asr-streaming) | `nemotron_asr_streaming` |
+| Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
 | [Xing4.0 (29B-A4B)](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B) | `xing4_0` |
@@ -223,7 +283,8 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 | --- | --- |
 | BERT-family decoders, RoFormer and Reformer | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
 | XLM and XLNet | XLM requires `causal: true`. XLNet requires `attn_type: "uni"`. |
-| BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, TrOCR and Whisper | Load a standalone causal decoder checkpoint such as `BartForCausalLM` or `WhisperForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
+| BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, and TrOCR | Load a standalone causal decoder checkpoint such as `BartForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
+| Whisper | Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |
 | MusicGen and MusicGen Melody | Load the composite model with its text encoder and codec, or extract a standalone audio decoder. Composite calibration uses text tokens and audio decoder codes. Melody can also take chroma features. |
 | Moshi | Extract the temporal decoder and calibrate with text IDs or the temporal decoder's fused embeddings. |
 | Aria, Fuyu, GIT and MOSS Transcribe Diarize | Use representative image or audio examples for the composite checkpoint. The processor prepares the conditioning inputs and the quantizer targets the decoder projections. See [multimodal calibration](multimodal-calibration.md). |
@@ -257,19 +318,14 @@ python -m scripts.extract_audio_decoder ./musicgen-small ./musicgen-small-decode
 For MusicGen, prepare one tensor dictionary per calibration batch. Flatten the codebook and batch axes of the codec token IDs to form `[batch * codebooks, frames]`. Keep the encoder hidden states in `[batch, conditioning_length, decoder_width]`. The following example assumes `calibration_batches` yields pairs of codec IDs and conditioning states from representative recordings and prompts.
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel import Quantize
 
-decoder = GPTQModel.load(
-    "./musicgen-small-decoder",
-    quantize_config=GPTQConfig(bits=4, group_size=128),
-)
 samples = [
     {"input_ids": codebook_ids.flatten(0, 1), "encoder_hidden_states": conditioning_states}
     for codebook_ids, conditioning_states in calibration_batches
 ]
-decoder.quantize(CalibrationConfig(dataset=samples, batch_size=1))
-decoder.save("./musicgen-small-decoder-4bit")
+job = Quantize("gptq:int4", model="./musicgen-small-decoder", data=samples)
+job.Run().save("./musicgen-small-decoder-4bit")
 ```
 
 MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes conditioning as a prefix. Both produce audio codes for the release's audio codec to reconstruct. The codec and text encoder can be loaded separately for inference.
@@ -281,11 +337,10 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 | Continuous robot actions | `gptqmodel.models.ports.pi05.PI05ForConditionalGeneration` |
 | Audio encoding and reconstruction | `gptqmodel.models.ports.wavtokenizer.WavTokenizerModel` |
 | Token classification | `gptqmodel.models.ports.beam.BeamForTokenClassification` |
-| CTC speech recognition | `gptqmodel.models.ports.omniasr.OmniASRForCTC` |
 | Speech encoding | `gptqmodel.models.ports.omniasr.OmniASRAudioModel` |
 | Decision scores | `gptqmodel.models.ports.jev.JevForDecision` |
 
-These entry points load safetensors locally with `from_pretrained`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
+These entry points load safetensors locally with `load`. WavTokenizer and PI0.5 have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
 
 ### ERNIE 5.5 Flash
 
@@ -383,14 +438,9 @@ The head is `thinker.lm_head`; GPTQ defaults it to 8-bit, group size 32.
 To use a 4-bit head, configure an explicit dynamic override:
 
 ```python
-from gptqmodel import GPTQConfig
+from gptqmodel import GPTQConfig, RecipeMix
 
-quantize_config = GPTQConfig(
-    bits=4,
-    group_size=128,
-    lm_head=True,
-    dynamic={r"thinker\.lm_head$": {"bits": 4, "group_size": 32, "desc_act": False}},
-)
+mix = RecipeMix("gptq:int4", lm_head=GPTQConfig(bits=4, group_size=32))
 ```
 
 This option quantizes the thinker's text head; the talker and audio decoder
@@ -402,12 +452,17 @@ The standalone PyTorch codec accepts a local copy of the standard
 `m-a-p/YuE2-Vae` release. Its convolutional layers run in floating point
 outside the GPTQ and AWQ model registry.
 
+Pass a 48 kHz stereo batch to `round_trip_audio(audio, src=directory)`.
+
 ```python
 from gptqmodel.models.ports.yue2_vae.modeling import YuE2VAE
 
-codec = YuE2VAE.from_pretrained("/models/YuE2-Vae")
-latents = codec.encode(audio)  # 48 kHz stereo input with shape [batch, 2, samples]
-reconstructed = codec.decode(latents)
+
+def round_trip_audio(audio, src="/models/YuE2-Vae"):
+    codec = YuE2VAE.load(src=src)
+    latents = codec.encode(audio)  # 48 kHz stereo input with shape [batch, 2, samples]
+    reconstructed = codec.decode(latents)
+    return reconstructed
 ```
 
 Strided convolutions can shorten the reconstructed waveform. Check the
@@ -419,13 +474,18 @@ Use the document processor to calibrate the decoder with a page and its
 control tokens. GPTQ and AWQ cover self-attention, cross-attention and the
 decoder MLP. The RADIO encoder and page projection stay in floating point.
 
+Call `quantize_parser(pages)` with a list of PIL images.
+
 ```python
 from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
 
-model = GPTQModel.load("nvidia/NVIDIA-Nemotron-Parse-2.0", quantize_config=GPTQConfig(bits=4, group_size=128))
-prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
-batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
-model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
+
+def quantize_parser(pages, src="nvidia/NVIDIA-Nemotron-Parse-2.0"):
+    model = GPTQModel.load(src=src, quant=GPTQConfig(bits=4, group_size=128))
+    prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
+    batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
+    model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
+    return model
 ```
 
 ### ZAC-1 speech codec
@@ -435,14 +495,19 @@ equal-length, floating-point mono speech with shape `[batch, samples]` at
 44.1 kHz. The encoder supports 0.5 to 600 seconds per clip and returns
 aligned integer codes with shape `[batch, 10, frames]`.
 
+Pass the batch and checkpoint directory to `round_trip_speech(speech, src=directory)`.
+
 ```python
 from gptqmodel.models.ports.zac.encoding import ZacEncoder
 from gptqmodel.models.ports.zac.modeling import ZacDecoder
 
-encoder = ZacEncoder.from_pretrained("/models/ZAC-1")
-decoder = ZacDecoder.from_pretrained("/models/ZAC-1")
-codes = encoder(speech)
-waveforms = decoder(codes)[..., :speech.size(-1)]
+
+def round_trip_speech(speech, src="/models/ZAC-1"):
+    encoder = ZacEncoder.load(src=src)
+    decoder = ZacDecoder.load(src=src)
+    codes = encoder(speech)
+    waveforms = decoder(codes)[..., :speech.size(-1)]
+    return waveforms
 ```
 
 Each frame produces 2,940 samples. The slice removes padding from the last
@@ -454,18 +519,22 @@ The standalone floating-point backbone takes one prompt at a time. Write
 numbers and abbreviations as spoken words. Load both local checkpoint
 directories to synthesize a waveform.
 
+For example, call `synthesize("Hello there.")` with the local directories shown below.
+
 ```python
 import torch
 from gptqmodel.models.ports.zac.modeling import ZacDecoder
 from gptqmodel.models.ports.zonos3_mini.modeling import Zonos3Mini
 
-path = "/models/ZONOS3-Mini"
-model = Zonos3Mini.from_pretrained(path)
-prompt = model.prompt("Hello there.", model.load_tokenizer(path))
-frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
-codes = model.align_frames(frames)
-with torch.no_grad():
-    waveform = ZacDecoder.from_pretrained("/models/ZAC-1")(codes)
+
+def synthesize(text, src="/models/ZONOS3-Mini", decoder_src="/models/ZAC-1"):
+    model = Zonos3Mini.load(src=src)
+    prompt = model.prompt(text, model.load_tokenizer(src=src))
+    frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+    codes = model.align_frames(frames)
+    with torch.no_grad():
+        waveform = ZacDecoder.load(src=decoder_src)(codes)
+    return waveform
 ```
 
 The backbone accepts precomputed speaker embeddings. The separate speaker
@@ -478,22 +547,26 @@ backbone resident in memory. Allow room for approximately 123 GB of weights,
 plus the FP32 audio encoder, activations and cache. This path supports one
 prompt at a time and uses floating-point weights.
 
+Call `speech_and_text(waveform)` with mono audio to get the transcript and example speech codes.
+
 ```python
 from gptqmodel.models.ports.zonos3_small.modeling import Zonos3Small
 
-path = "/models/ZONOS3-Small"
-model = Zonos3Small.from_pretrained(path)
-tokenizer = model.load_tokenizer(path)
 
-# Transcribe one mono 44.1 kHz waveform shaped [1, samples].
-prompt = model.audio_prompt(waveform, tokenizer, task="asr")
-tokens = model.generate_text(prompt, audio_values=waveform)
-transcript = tokenizer.decode(tokens[0].tolist(), skip_special_tokens=True)
+def speech_and_text(waveform, src="/models/ZONOS3-Small"):
+    model = Zonos3Small.load(src=src)
+    tokenizer = model.load_tokenizer(src=src)
 
-# Generate aligned codes for the standalone ZAC-1 decoder.
-prompt = model.prompt("Hello there.", tokenizer, task="tts")
-frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
-codes = model.align_frames(frames)
+    # Transcribe one mono 44.1 kHz waveform shaped [1, samples].
+    prompt = model.audio_prompt(waveform, tokenizer, task="asr")
+    tokens = model.generate_text(prompt, audio_values=waveform)
+    transcript = tokenizer.decode(tokens[0].tolist(), skip_special_tokens=True)
+
+    # Generate aligned codes for the standalone ZAC-1 decoder.
+    prompt = model.prompt("Hello there.", tokenizer, task="tts")
+    frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+    codes = model.align_frames(frames)
+    return transcript, codes
 ```
 
 The text and audio heads were compared with a reduced reference model.
@@ -523,6 +596,728 @@ For GPTQ or AWQ, use processor batches with representative speech and
 decoder prompts. GPT-QModel quantizes the Qwen3 decoder projections and
 keeps the audio tower in floating point.
 
+### Kosmos-2 grounded captioning
+
+Load the released 224-pixel Kosmos-2 checkpoint with `GPTQModel.load`.
+Supply one image per prompt and start the prompt with `<grounding>` to ask
+for phrase-level image grounding. Keep the vocabulary's grounding tags in
+the decoded text until the processor extracts character spans and normalized
+boxes. [Microsoft checkpoint](https://huggingface.co/microsoft/kosmos-2-patch14-224)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/kosmos-2-patch14-224")
+inputs = model.processor(images=image, text="<grounding>An image of", return_tensors="pt")
+ids = model.generate(**inputs.to(model.model.device), max_new_tokens=48)
+text = model.processor.batch_decode(ids, skip_special_tokens=True)[0]
+caption, regions = model.processor.post_process_generation(text)
+```
+
+GPTQ and plain AWQ pack six text decoder linears per block, including both
+feed-forward projections. The CLIP weights, image projector and layer norms
+stay in floating point. Supply one processor batch per calibration row.
+
+```mermaid
+flowchart LR
+    I[Image] --> P["Kosmos2Processor"]
+    T[Text and optional boxes] --> P
+    P --> V["CLIPVisionModel"]
+    V --> Q["Kosmos2ImageProjection"]
+    P --> S["Tokenicer IDs and image slot mask"]
+    Q --> M["Kosmos2TextModel image conditioning"]
+    S --> M
+    M --> H["Text decoder and cache"]
+    H --> O["Kosmos2Processor post_process_generation"]
+```
+
+### Florence-2
+
+Load the Florence Community Base or Base FT safetensors checkpoint. The
+processor assembles image slots and task prompts and uses Tokenicer for
+encoding and decoding. GPTQ and plain AWQ quantize ten BART decoder
+projections per layer. The image tower and BART encoder retain floating-point
+weights. The original Microsoft release uses a separate DaViT tensor layout.
+[Base](https://huggingface.co/florence-community/Florence-2-base) · [Base FT](https://huggingface.co/florence-community/Florence-2-base-ft)
+
+```python
+from gptqmodel import GPTQModel
+from PIL import Image
+
+model = GPTQModel.load("florence-community/Florence-2-base-ft", device="cuda:0")
+image = Image.open("photo.png").convert("RGB")
+task = "<OD>"
+batch = model.processor(images=image, text=task).to("cuda:0")
+ids = model.generate(**batch, max_new_tokens=64)
+text = model.processor.decode(ids[0], skip_special_tokens=False)
+print(model.processor.post_process_generation(text=text, task=task, image_size=image.size))
+```
+
+For quantization, pass processor-prepared rows with `decoder_input_ids`
+or `labels` containing target token IDs. Decode caption and OCR output as
+text. Object detection returns image coordinates using the original image
+dimensions.
+
+### UDOP
+
+UDOP reads page images with word-level bounding boxes and generates answers
+to document questions. Large uses a 224-pixel canvas and Large-512 uses a
+512-pixel canvas. Tokenicer aligns OCR words and boxes to input tokens and
+decodes generated tokens. GPTQ and AWQ quantize ten T5 decoder projections
+per layer while the document encoder runs in floating point.
+[UDOP Large](https://huggingface.co/microsoft/udop-large) · [UDOP Large-512](https://huggingface.co/microsoft/udop-large-512)
+
+```python
+from gptqmodel import GPTQModel
+from PIL import Image
+
+model = GPTQModel.load("microsoft/udop-large", device="cuda:0")
+image = Image.open("invoice.png").convert("RGB")
+batch = model.processor(
+    images=image,
+    text="Question answering. What is the total due?",
+    text_pair=words,
+    boxes=boxes,
+    apply_ocr=False,
+).to(model.model.device)
+ids = model.generate(**batch, max_new_tokens=32)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Provide one `[left, top, right, bottom]` box per OCR word, with each
+coordinate normalized to 0–1000 against the original page dimensions.
+With the optional `pytesseract` package and Tesseract executable installed,
+omit `text_pair`, `boxes` and `apply_ocr` to recognize words from the image.
+For calibration, pass processor-prepared rows with `decoder_input_ids` or
+`labels` containing target token IDs.
+
+### Kosmos-2.5 OCR and Markdown
+
+Load the official sharded safetensors checkpoint with `GPTQModel.load`. Use
+`<ocr>` for text blocks with bounding coordinates and `<md>` for Markdown.
+The processor returns the resized `width` and `height` for interpreting OCR
+coordinates in the patch grid. [Microsoft Kosmos-2.5 checkpoint](https://huggingface.co/microsoft/kosmos-2.5/tree/ec3c8051b697166514a31d646cfa36d6ef4c93d7)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/kosmos-2.5")
+batch = model.processor(images=image, text="<ocr>", return_tensors="pt").to(model.model.device)
+sequences = model.generate(**batch, max_new_tokens=256)
+print(model.processor.batch_decode(sequences[:, batch.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    A[Document image] --> B[Positioned image patches]
+    B --> C[Vision encoder and latent resampler]
+    C --> D[Image slots in the task prompt]
+    D --> E[Cached decoder]
+    E --> F[Tokenicer OCR or Markdown text]
+```
+
+GPTQ and plain AWQ quantize six projections per decoder block. The vision
+encoder, image resampler, segment embeddings, and tied token weights stay
+dense. For calibration, provide processor output for each image and task prompt.
+
+### BLIP image captioning
+
+Load either Salesforce captioning checkpoint with `GPTQModel.load`. The
+original Base release uses PyTorch ZIP weights. Set
+`convert_bin=True` on its first load to convert and cache the
+safetensors through DataShoal. [Base checkpoint](https://huggingface.co/Salesforce/blip-image-captioning-base) · [Large checkpoint](https://huggingface.co/Salesforce/blip-image-captioning-large)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/blip-image-captioning-large", device="cuda:0")
+with Image.open("photo.jpg") as image:
+    inputs = model.processor(images=image, text="a photograph of", return_tensors="pt")
+ids = model.generate(**inputs.to("cuda:0"), max_new_tokens=24)
+caption = model.processor.batch_decode(ids, skip_special_tokens=True)[0]
+```
+
+Omit `text` for image-only captioning. For quantization, pass processor-prepared
+image and caption batches to `CalibrationConfig(dataset=...)`. GPTQ and
+plain AWQ quantize the text decoder's attention and MLP projections. The
+image encoder and caption output head remain dense.
+
+### DeepSeek-VL Hybrid
+
+The [typed DeepSeek-VL 7B chat release](https://huggingface.co/deepseek-community/deepseek-vl-7b-chat/tree/4d6f7f4aad464b5426a5321d176a11da6191ba60)
+combines a 384-pixel SigLIP view and a 1024-pixel SAM view into 576 visual tokens
+per image. Tokenicer handles the published tokenizer and chat template. GPTQ and
+AWQ quantize the 210 Llama decoder projections. The two vision towers and the
+image aligner use their dense weights.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("deepseek-community/deepseek-vl-7b-chat", device="cuda:0")
+conversation = [{"role": "user", "content": [
+    {"type": "image", "image": Image.open("photo.jpg").convert("RGB")},
+    {"type": "text", "text": "What is shown in this image?"},
+]}]
+inputs = model.processor.apply_chat_template(
+    conversation, add_generation_prompt=True, tokenize=True,
+    return_dict=True, return_tensors="pt",
+).to("cuda:0")
+output = model.generate(**inputs, max_new_tokens=64, do_sample=False)
+print(model.processor.batch_decode(output[:, inputs.input_ids.shape[1]:], skip_special_tokens=True)[0])
+```
+
+### Janus-Pro-1B
+
+GPT-QModel supports image understanding and text generation with the [typed
+Janus-Pro-1B safetensors checkpoint](https://huggingface.co/deepseek-community/Janus-Pro-1B).
+Four-bit GPTQ and plain AWQ pack the Llama decoder projections. The vision
+tower, image alignment layers, token embedding, and language head stay dense.
+Tokenicer supplies the tokenizer and chat template.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("deepseek-community/Janus-Pro-1B", device="cuda:0")
+messages = [{"role": "user", "content": [
+    {"type": "image", "image": Image.open("photo.jpg").convert("RGB")},
+    {"type": "text", "text": "What is shown?"},
+]}]
+inputs = model.processor.apply_chat_template(
+    messages, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
+).to("cuda:0")
+tokens = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(tokens[:, inputs.input_ids.shape[1]:], skip_special_tokens=True))
+```
+
+The image synthesis mode raises a clear error. Packed checkpoints omit the
+source's VQ and image synthesis weights.
+
+### FastVLM 0.5B
+
+Load the [published FastVLM 0.5B conversion](https://huggingface.co/KamilaMila/FastVLM-0.5B)
+with the `fast_vlm` checkpoint type. The existing `gptqmodel[media]` extra provides
+the `timm` FastViT backbone. The original Apple checkpoint uses the
+`llava_qwen2` type. [Apple release and weight license](https://huggingface.co/apple/FastVLM-0.5B)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("KamilaMila/FastVLM-0.5B", device="cuda:0")
+with Image.open("scene.jpg") as image:
+    prompt = [{"role": "user", "content": [
+        {"type": "image", "image": image},
+        {"type": "text", "text": "Describe this image."},
+    ]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=32, do_sample=False)
+answer = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+Tokenicer renders the checkpoint template and tokenizes the prompt. The released
+processor emits 256 image placeholders for each 1024×1024 image. Set
+`model.processor.tokenizer.padding_side = "left"` and pass
+`processor_kwargs={"padding": True}` for batched generation. GPTQ and plain AWQ
+pack the 168 Qwen2 decoder projections. Calibration accepts processor rows with
+`input_ids`, `attention_mask` and `pixel_values`. The vision tower, projector,
+and tied embedding and output weight stay dense.
+
+### MiniCPM-V 4.7 1B
+
+The `minicpmv4_7` port covers text, image, and video understanding with the
+[dense OpenBMB 1B checkpoint](https://huggingface.co/openbmb/MiniCPM-V-4.7-1B/tree/ad9bf379feb71204c888b22923d63322452407f9).
+The processor uses Tokenicer for chat templates, tokenization, and decoding.
+Image thumbnails, detail slices, and video frames receive spatial canvas
+positions for the Qwen3.5 decoder. For 4× merging, pass `downsample_mode="4x"`
+to both the processor and generation. The release defaults to 16× merging.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load("openbmb/MiniCPM-V-4.7-1B", device="cuda:0", attn=SDPAttn())
+with Image.open("photo.png") as image:
+    prompt = [{"role": "user", "content": [
+        {"type": "image", "image": image},
+        {"type": "text", "text": "Describe the image in one sentence."},
+    ]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+        return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), do_sample=False, max_new_tokens=64)
+text = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+GPTQ and plain AWQ pack the 150 eligible decoder projections. Calibration
+accepts conversations or processor rows with token ids, modality labels, and
+packed visual tensors. The vision tower, spatial mergers, separate input and
+output weights, and DeltaNet recurrence controls stay dense. The 35B MoE
+checkpoint requires a separate model plan.
+
+```mermaid
+flowchart LR
+    A["MiniCPMV4_7Processor"] --> B["Token ids, modality labels and patch grids"]
+    A --> C["Packed pixels"]
+    B --> D["get_rope_index places thumbnails, slices and frames"]
+    D --> E["Qwen3.5 decoder prefill"]
+    D -->|"Grid and token count disagree"| G["ValueError"]
+    C --> F["MiniCPM-V vision tower and merger"]
+    F --> E
+    E --> H["Cache holds each row's rotary offset"]
+    H --> I["Subsequent text tokens"]
+    classDef error fill:#fce8e6,stroke:#b42318,color:#7a271a
+    class G error
+```
+
+### MiniCPM-OCR 1.0
+
+Load the [published OpenBMB MiniCPM-OCR checkpoint](https://huggingface.co/openbmb/MiniCPM-OCR-1.0/tree/883ca368d17335b9ce5aa6fef4d000ef0684fcaa)
+to recognize text from document images or crops. The model uses the
+`minicpm_ocr` checkpoint type. Tokenicer renders the chat template, tokenizes the
+prompt, and decodes the output. The image processor uses torchvision, available
+in the existing `gptqmodel[media]` and `gptqmodel[video]` extras.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("openbmb/MiniCPM-OCR-1.0", device="cuda:0")
+with Image.open("document.png") as image:
+    prompt = [{"role": "user", "content": [
+        {"type": "image", "image": image},
+        {"type": "text", "text": "Read the text in this image."},
+    ]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, enable_thinking=False,
+        return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), do_sample=False, max_new_tokens=128)
+text = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+The published processor uses 4× spatial merging and a 448-pixel resize target.
+Pass `processor_kwargs={"small_image_upsize": "never"}` to keep small images
+near their original resolution, or select `"adaptive"` for glyph-sensitive
+resizing with the OpenCV dependency in `gptqmodel[video]`. Use the same
+`downsample_mode="16x"` for the processor and `generate` to select 16× merging.
+The port covers image recognition. OpenBMB ships page layout detection and
+aggregation in its separate OCR SDK.
+
+GPTQ and AWQ pack the 150 quantizable Qwen3.5 decoder projections.
+Calibration accepts image conversations or processor batches with `input_ids`,
+`attention_mask`, `pixel_values`, and `target_sizes`. The vision tower, spatial
+mergers, tied embedding and output weight, and DeltaNet recurrence controls stay
+dense.
+
+```mermaid
+flowchart LR
+    A["MiniCPMOcrProcessor"] --> B["_overview_size and _refine_slices"]
+    B -->|"always or never"| C["Packed patches and target sizes"]
+    B -->|"adaptive"| D["_glyph_resolution"]
+    D --> C
+    D -. "OpenCV missing" .-> E["ImportError"]
+    C --> F["MiniCPMOcrForConditionalGeneration"]
+    F --> G["Native mixed decoder and cache"]
+    G --> H["Tokenicer decode"]
+    classDef error fill:#fce8e6,stroke:#b42318,color:#7a271a
+    class E error
+```
+
+### PP-Chart2Table
+
+Load the published [PaddlePaddle PP-Chart2Table safetensors](https://huggingface.co/PaddlePaddle/PP-Chart2Table_safetensors)
+to extract table text from Chinese and English charts. The checkpoint's template supplies
+the chart instruction and image placeholders. Tokenicer renders the template and decodes
+the generated text.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-Chart2Table_safetensors", device="cuda:0")
+with Image.open("chart.png") as image:
+    prompt = [{"role": "user", "content": [{"type": "image", "image": image}]}]
+    batch = model.processor.apply_chat_template(
+        prompt, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt",
+    )
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=256, do_sample=False)
+tables = model.processor.batch_decode(ids[:, batch.input_ids.size(1):], skip_special_tokens=True)
+```
+
+Pass a list of prompts with `processor_kwargs={"padding": True}` to batch charts. Use processor-shaped
+rows containing `input_ids`, `attention_mask` and `pixel_values` for calibration.
+GPTQ and plain AWQ pack the language decoder's seven attention and MLP projections
+per layer. The image tower, projector, and tied embedding and output weights stay dense.
+
+### PP-FormulaNet
+
+The PaddlePaddle PP-FormulaNet L and Plus L safetensors checkpoints recognize
+LaTeX formulas from images. Load the released checkpoints through `GPTQModel.load`.
+[L](https://huggingface.co/PaddlePaddle/PP-FormulaNet-L_safetensors) · [Plus L](https://huggingface.co/PaddlePaddle/PP-FormulaNet_plus-L_safetensors)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-FormulaNet_plus-L_safetensors", device="cuda:0")
+with Image.open("equation.png") as image:
+    batch = model.processor(images=image)
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=128)
+latex = model.processor.batch_decode(ids, skip_special_tokens=True)
+```
+
+`batch_decode` returns the original Tokenicer-decoded LaTeX, including its
+spacing. Build calibration rows from processor `pixel_values` and Tokenicer
+`labels` or `decoder_input_ids`. GPTQ and plain AWQ pack ten attention and
+feed-forward projections per decoder layer. The image encoder, token
+embedding and language-model head use dense weights.
+
+### PP-OCRv5 mobile recognition
+
+Load PaddlePaddle's PP-OCRv5 mobile recognition safetensors to read cropped
+text lines. The processor returns recognized text and its CTC confidence.
+[PP-OCRv5 mobile recognition checkpoint](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_safetensors)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-OCRv5_mobile_rec_safetensors", device="cuda:0")
+with Image.open("text-line.png") as image:
+    batch = model.processor(images=image, return_tensors="pt").to("cuda:0")
+result = model.processor.post_process_text_recognition(model(**batch))
+```
+
+Pass processor `pixel_values` as calibration rows. Four-bit GPTQ and plain
+AWQ with the Torch backend and `group_size=-1` pack the four attention and
+feed-forward projections in each SVTR layer. The PP-LCNetV3 feature extractor,
+bridge convolutions and character classifier retain dense weights.
+
+### PP-OCRv5 server recognition
+
+Load PaddlePaddle's server recognition model to read cropped text lines. It
+uses HGNetV2 visual features and the same SVTR neck and Tokenicer CTC character
+decoder as the mobile variant.
+[PP-OCRv5 server recognition checkpoint](https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec_safetensors/tree/542979d7cc3791732bb12af35313a6840952d79f)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("PaddlePaddle/PP-OCRv5_server_rec_safetensors", device="cpu")
+with Image.open("text-line.png") as image:
+    batch = model.processor(images=image, return_tensors="pt")
+result = model.processor.post_process_text_recognition(model(**batch))
+```
+
+Use processor `pixel_values` for calibration. Four-bit GPTQ and plain AWQ with
+the Torch backend and `group_size=-1` pack four projections per SVTR layer. The
+HGNetV2 backbone, bridge convolutions and CTC character classifier stay dense.
+Saved models include the processor's character dictionary for offline reload.
+
+### PP-OCRv6 small and tiny recognition
+
+Load either released safetensors checkpoint to transcribe cropped text lines.
+The native processor prepares BGR pixels and uses Tokenicer for greedy CTC
+decoding. It returns text with mean per-character confidence.
+[PP-OCRv6 small](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_safetensors/tree/fe049fb103f57443fe8840c54ed06b702f3c1de5) · [PP-OCRv6 tiny](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_safetensors/tree/6f2d2d51b4b4226d7a2329a02f416f4994106f3a)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load("PaddlePaddle/PP-OCRv6_small_rec_safetensors", device="cpu", attn=SDPAttn())
+with Image.open("text-line.png") as image:
+    batch = model.processor(images=image)
+result = model.processor.post_process_text_recognition(model(**batch))
+```
+
+Pass processor `pixel_values` as calibration rows. Four-bit GPTQ and plain
+AWQ with the Torch backend and `group_size=-1` pack eight SVTR projections
+on small, and the 160-to-80 hidden projection on tiny. Tiny has no attention
+and uses the default attention setting. Both PP-LCNetV4 backbones, the
+convolutional necks and the CTC classifiers retain dense weights. Tiny's
+quantized projection is about 1.2% of its parameters.
+
+### TrOCR line OCR
+
+Load the original TrOCR image-to-text safetensors with `GPTQModel.load`.
+GPT-QModel selects the native line OCR pipeline when the released
+`vision-encoder-decoder` config contains a ViT encoder and a TrOCR decoder.
+The `trocr` model type continues to select a standalone causal decoder.
+[Base Printed](https://huggingface.co/microsoft/trocr-base-printed) · [Base Handwritten](https://huggingface.co/microsoft/trocr-base-handwritten)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/trocr-base-printed", device="cuda:0")
+batch = model.processor(images=Image.open("line.png").convert("RGB"), return_tensors="pt")
+ids = model.generate(**batch.to("cuda:0"), max_new_tokens=64)
+lines = model.processor.batch_decode(ids, skip_special_tokens=True)
+```
+
+For GPTQ or AWQ calibration, call the processor with a line image and its
+transcript as `text`. The processor returns image pixels and target labels.
+Both methods pack the decoder's self-attention, cross-attention and MLP
+projections. The ViT encoder and tied token embedding and output head stay
+dense. Tokenicer loads the released RoBERTa tokenizer files and encodes and
+decodes text.
+
+### Donut
+
+Load the released CORD v2 receipt parser or DocVQA checkpoint with
+`GPTQModel.load(..., convert_bin=True)`. DataShoal converts the
+original PyTorch ZIP weights once, and later loads reuse the safetensors.
+The registry key `donut` selects the published `vision-encoder-decoder`
+composition when its submodels are Donut Swin and mBART.
+[CORD v2](https://huggingface.co/naver-clova-ix/donut-base-finetuned-cord-v2) · [DocVQA](https://huggingface.co/naver-clova-ix/donut-base-finetuned-docvqa)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("naver-clova-ix/donut-base-finetuned-docvqa", convert_bin=True)
+prompt = "<s_docvqa><s_question>What is the total?</s_question><s_answer>"
+with Image.open("invoice.png") as image:
+    inputs = model.processor(images=image).to(model.model.device)
+ids = model.tokenizer(prompt, add_special_tokens=False, return_tensors="pt").input_ids.to(model.model.device)
+result = model.generate(**inputs, decoder_input_ids=ids, max_new_tokens=24)
+print(model.processor.decode(result[0]))
+```
+
+Use `<s_cord-v2>` as the CORD decoder prompt. `model.processor.token2json`
+parses a decoded sequence containing document field tags. To calibrate a
+4-bit GPTQ or plain AWQ checkpoint, supply rows with `pixel_values` and task
+`decoder_input_ids`. The quantizer covers ten linear projections per mBART
+decoder block and keeps the Swin encoder and relative-position tables dense.
+
+```mermaid
+flowchart LR
+    I[Document image] --> P[DonutImageProcessor]
+    P --> E[DonutVisionEncoder]
+    T[Tokenicer task token IDs] --> D[MBartDecoder]
+    E --> D
+    D --> H[Language modeling head]
+```
+
+### Nougat
+
+Load either released safetensors checkpoint with `GPTQModel.load`. Nougat
+reads a rasterized scientific document page and generates Markdown and LaTeX
+from the decoder's beginning-of-sequence token. The checkpoint uses the `donut`
+registry entry for its Donut-Swin encoder and mBART decoder. The processor
+metadata selects margin cropping, page resizing and normalization for Nougat.
+[Small](https://huggingface.co/facebook/nougat-small) · [Base](https://huggingface.co/facebook/nougat-base)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/nougat-small")
+with Image.open("paper-page.png") as image:
+    inputs = model.processor(images=image).to(model.model.device)
+ids = model.generate(**inputs, max_new_tokens=512)
+pages = model.processor.batch_decode(ids, skip_special_tokens=True)
+print(pages[0])
+```
+
+For optional Markdown cleanup, call `model.processor.post_process_generation(pages)`.
+Tokenicer provides this method with the optional `nltk` and `Levenshtein`
+packages. Calibrate GPTQ or AWQ with `pixel_values` and `decoder_input_ids`
+from representative pages and their text. Quantization covers 40 decoder
+projections on Small and 100 on Base, keeping the Swin encoder and untied
+output head dense.
+
+```mermaid
+flowchart LR
+    C[Donut-Swin and mBART config] --> D[DonutQModel]
+    D --> P[DonutImageProcessor.from_dict]
+    P -->|Nougat processor metadata| N[NougatImageProcessor]
+    P -->|Donut processor metadata| I[DonutImageProcessor]
+    N --> S[NougatProcessor and Tokenicer]
+```
+
+### Pix2Struct
+
+Use `GPTQModel.load` for the complete Pix2Struct captioning or document
+question-answering checkpoint. Pass an image to the processor, with `text`
+for a DocVQA question or an optional TextCaps decoder prefix. DocVQA renders
+its question into the image. The reference `Arial.TTF` downloads to the Hub
+cache on first use. For offline processing, reuse that cached file or pass
+`font_path` or `font_bytes` to the processor.
+[TextCaps Base](https://huggingface.co/google/pix2struct-textcaps-base) · [DocVQA Base](https://huggingface.co/google/pix2struct-docvqa-base) · [Reference font](https://huggingface.co/ybelkada/fonts)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/pix2struct-docvqa-base")
+inputs = model.processor(Image.open("invoice.png"), text="What is the invoice number?")
+ids = model.generate(**inputs.to(model.model.device), max_new_tokens=32)
+print(model.processor.decode(ids[0], skip_special_tokens=True))
+```
+
+For GPTQ or plain AWQ calibration, pass processor batches with
+`flattened_patches`, `attention_mask`, and representative `labels` or
+`decoder_input_ids`. Tokenize labels with `model.tokenizer`. Quantization
+covers the 11 linear projections per decoder block. The image encoder,
+relative-position table, token embedding, and output head retain their
+loaded precision.
+
+```mermaid
+flowchart LR
+    I[Image and optional question] --> P[Pix2StructProcessor]
+    P --> E[Pix2StructVisionEncoder]
+    T[Decoder tokens or labels] --> D[Pix2StructDecoder]
+    E --> D
+    D --> H[Language modeling head]
+```
+
+### BLIP-2 OPT
+
+Load the Salesforce 2.7B or 2.7B COCO checkpoint for captioning and image
+questions. The first uses a 224-pixel vision input with explicit image IDs.
+The COCO release uses 364-pixel images and an embedding prefix.
+[2.7B checkpoint](https://huggingface.co/Salesforce/blip2-opt-2.7b) · [COCO checkpoint](https://huggingface.co/Salesforce/blip2-opt-2.7b-coco)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/blip2-opt-2.7b", device="cuda:0")
+with Image.open("photo.jpg") as image:
+    inputs = model.processor(images=image, text="Question: What is in the photo? Answer:", return_tensors="pt")
+tokens = model.generate(**inputs.to("cuda:0"), max_new_tokens=24)
+caption = model.processor.batch_decode(tokens, skip_special_tokens=True)[0]
+```
+
+Omit the text to generate a caption from the image. Pass processor-prepared
+image and text batches as calibration rows. GPTQ and plain AWQ quantize the
+OPT decoder's attention and feed-forward projections. The vision tower,
+Q-Former, image projection, and output head remain dense.
+
+```mermaid
+flowchart LR
+    A["Blip2Processor image"] --> B["Blip2VisionModel"]
+    B --> C["Blip2QFormerModel learned queries"]
+    C --> D["language_projection"]
+    E["Tokenicer OPT prompt"] --> F["_image_conditioned_inputs"]
+    D --> F
+    F -->|"Explicit placeholder replacement"| G["OPTForCausalLM"]
+    F -->|"Legacy embedding prefix"| G
+```
+
+### BLIP-2 FLAN-T5 XL
+
+Load `Salesforce/blip2-flan-t5-xl` with `GPTQModel.load` for image captioning
+and image question answering. Pass the image and optional question through
+`model.processor`, then generate and decode the answer with that processor.
+[FLAN-T5 XL checkpoint](https://huggingface.co/Salesforce/blip2-flan-t5-xl)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/blip2-flan-t5-xl", device="cuda:0")
+with Image.open("photo.jpg") as image:
+    batch = model.processor(images=image, text="Question: What is in the photo? Answer:", return_tensors="pt")
+tokens = model.generate(**batch.to("cuda:0"), max_new_tokens=24)
+answer = model.processor.batch_decode(tokens, skip_special_tokens=True)[0]
+```
+
+For calibration, add `decoder_input_ids` or target `labels` to each
+processor-prepared image and prompt row. With labels, the native T5 model
+shifts targets to prepare decoder inputs. GPTQ and plain AWQ quantize the
+T5 decoder's self-attention, cross-attention, and gated feed-forward
+projections. The vision tower, Q-Former, T5 encoder, and independent output
+head remain dense.
+
+```mermaid
+flowchart LR
+    V["BLIP-2 projected image queries"] --> P["_image_conditioned_inputs"]
+    T["Tokenicer T5 prompt"] --> P
+    P --> E["T5Encoder"]
+    E --> D["T5Decoder"]
+    Y["Decoder input IDs or shifted labels"] --> D
+    D --> H["Independent T5 language modeling head"]
+```
+
+### InstructBLIP FLAN-T5 XL
+
+The Q-Former sees the instruction through a separate Tokenicer BERT tokenizer.
+Its learned image queries attend to the vision features and supply a prefix to
+the FLAN-T5 encoder. GPTQ and plain AWQ target the 264 T5 decoder projections.
+The vision encoder, Q-Former, language projection, T5 encoder, token table
+and untied head stay dense. [Released checkpoint](https://huggingface.co/Salesforce/instructblip-flan-t5-xl)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", device="cuda:0")
+inputs = model.processor(
+    images=Image.open("photo.jpg").convert("RGB"),
+    text="How many birds are visible?",
+    return_tensors="pt",
+).to("cuda:0")
+ids = model.generate(**inputs, max_new_tokens=16)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Use the processor with an empty instruction string to request an unprompted
+caption. For calibration, pass processed image-instruction pairs with target
+`labels` or explicit `decoder_input_ids`. Saved checkpoints include the
+language tokenizer and the separate `qformer_tokenizer/` assets.
+
+### InstructBLIPVideo
+
+The released InstructBLIP FLAN-T5 XL checkpoint includes distinct image and
+video prompt tokens. Load it directly and pass a list of decoded frames as
+`videos`. Four frames follow the published usage recipe. Batched clips need
+equal frame counts and one instruction per clip. [Released checkpoint](https://huggingface.co/Salesforce/instructblip-flan-t5-xl/tree/bf9bd58cb3bb06e88c03b80f9cc346b90094bc6d)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Salesforce/instructblip-flan-t5-xl", device="cuda:0")
+frames = [Image.open(f"frame-{index}.jpg").convert("RGB") for index in range(4)]
+inputs = model.processor(
+    videos=frames, text="What happens in the clip?", return_tensors="pt",
+).to("cuda:0")
+ids = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+Use processor outputs and target `labels` or `decoder_input_ids` for
+activation calibration. GPTQ and plain AWQ pack the 264 FLAN-T5 decoder
+projections. The vision and instruction towers, T5 encoder, token table and
+output head keep floating-point weights. The `instructblipvideo` model type
+supports the FLAN-T5 checkpoint layout. Vicuna uses a separate text decoder.
+
+```mermaid
+flowchart LR
+    Clip[Decoded frames] --> P[InstructBlipVideoVideoProcessor]
+    P --> V[InstructBlipVisionModel]
+    Text[Instruction] --> T[Tokenicer]
+    T --> Q[Repeat Q-Former tokens across frames]
+    V --> F[InstructBlipQFormerModel and language projection]
+    Q --> F
+    F --> B[Regroup frame queries into video prefixes]
+    T --> S[Video slots and language prompt]
+    B --> E[FLAN-T5 encoder]
+    S --> E
+    E --> D[FLAN-T5 decoder and cache]
+```
+
+
 ### PaliGemma and PaliGemma 2
 
 Load a complete PaliGemma checkpoint with `GPTQModel.load`. Pass PIL images
@@ -545,6 +1340,27 @@ the original resolution and prepares the batch for `model.generate`.
 For GPTQ or AWQ, use processor-prepared calibration rows with representative
 images and text. Quantization targets the language decoder projections and
 keeps the CLIP vision tower, projector, and image newline in floating point.
+
+### Granite 4.0 3B Vision
+
+The model supports text-only and any-resolution image-to-text generation.
+Image requests use the released vision adapter, SigLIP image encoder, and
+Q-Former projectors. GPTQ and AWQ quantize the six base projections in each
+language decoder layer. Saved artifacts carry the adapter safetensors and
+configuration for image inference.
+
+```mermaid
+flowchart LR
+    Text[Prompt] --> Processor[Granite4VisionProcessor]
+    Image[Image] --> Processor
+    Processor -->|Tiles| Vision[SigLIP and Q-Former projectors]
+    Processor -->|Tokenicer IDs| Decoder[Granite4VisionTextModel]
+    Vision -->|Image feature routes| Decoder
+    Adapter[Vision adapter safetensors] -->|Image request rows| Decoder
+    Decoder --> Tokens[Generated tokens]
+```
+
+[Granite 4.0 3B Vision checkpoint](https://huggingface.co/ibm-granite/granite-4.0-3b-vision/tree/bf108f36960fb4df79bf035e506c592f4ee3c2d3)
 
 ### Granite Speech 3.3
 
@@ -645,6 +1461,138 @@ The original checkpoints identify their architecture as LightOnOCR under the
 uses the canonical type when saving. GPTQ and AWQ pack the Qwen3 linears while
 the image tower, patch merger, and projector stay in floating point.
 
+### Qianfan-OCR
+
+Load `baidu/Qianfan-OCR` with `GPTQModel.load` for document OCR and image
+question answering. The processor crops each image into square tiles, appends
+a thumbnail for multi-tile images, and adds 256 context tokens per tile.
+Set `crop_to_patches=False` to process each image as a single tile. GPTQ and
+AWQ quantize the Qwen3 text decoder's projections and keep the vision tower
+and projector in floating point. The lazy loader resolves tensor ownership
+from the indexed shards' validated headers because the release index names
+the wrong shard for three tensors. It keeps the checkpoint files intact.
+[Released checkpoint](https://huggingface.co/baidu/Qianfan-OCR/tree/623bf5d20d446abdb36606aa4547cd0c18886fe5)
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("baidu/Qianfan-OCR")
+inputs = model.processor.apply_chat_template(
+    [{"role": "user", "content": [
+        {"type": "image", "image": Image.open("invoice.png")},
+        {"type": "text", "text": "What is the invoice total?"},
+    ]}],
+    add_generation_prompt=True,
+    enable_thinking=False,
+    tokenize=True,
+    return_dict=True,
+    return_tensors="pt",
+).to(model.model.device)
+output = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(output[:, inputs.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    A[Document image] --> B[Image tiles]
+    A --> C[Tokenicer chat template and context IDs]
+    B --> D[Vision tower and projector]
+    D --> E[Qwen3 text decoder]
+    C --> E
+```
+
+### IDEFICS
+
+Load the original `HuggingFaceM4/idefics-9b-instruct` with `GPTQModel.load`.
+Pass an interleaved prompt to the processor. It uses Tokenicer for text,
+batches the images, and builds a visibility mask from the image positions.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("HuggingFaceM4/idefics-9b-instruct")
+inputs = model.processor(
+    text=["User:", Image.open("birds.png"), "How many birds are in this image?\nAssistant:"],
+    return_tensors="pt",
+).to(model.model.device)
+output = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(output[:, inputs.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    A[Interleaved prompt] --> B[IdeficsProcessor]
+    B --> C[Tokenicer IDs and image visibility]
+    B --> D[CLIP visual tokens]
+    D --> E[Perceiver latents]
+    C --> F[IdeficsDecoderLayer]
+    E --> G[Periodic gated visual attention]
+    G --> F
+    F --> H[Self-attention KV cache]
+    F --> I[Base and added vocabulary logits]
+    E --> J[Reuse image latents on decode]
+    J --> G
+```
+
+| Checkpoint component | GPT-QModel behavior |
+| --- | --- |
+| Ordered visual attention blocks | Resolve each gate ordinal to its decoder layer using the checkpoint's interval. Replay the gate with the same visual latents during calibration. |
+| Self-attention and decoder MLP projections | Pack seven projections per layer with GPTQ or plain AWQ. Calibration accepts processor output dictionaries. |
+| CLIP tower, Perceiver, visual gates, and output head | Keep the released weights dense. |
+
+### Idefics2
+
+Load `HuggingFaceM4/idefics2-8b`, `idefics2-8b-base` or
+`idefics2-8b-chatty` with `GPTQModel.load`. Use one `<image>` placeholder per
+input image. The Instruct and Chatty checkpoints enable five-view image splitting
+by default. The Base checkpoint uses one view. You can pass
+`do_image_splitting=False` to the processor to use one view for a call.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("HuggingFaceM4/idefics2-8b")
+inputs = model.processor(
+    images=Image.open("page.png"),
+    text="User:<image> Transcribe the heading on this page.<end_of_utterance>\nAssistant:",
+    return_tensors="pt",
+).to(model.model.device)
+output = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(output[:, inputs.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack the Mistral decoder. The SigLIP vision tower and
+Perceiver connector stay dense. Calibration can use conversations or
+processor output dictionaries.
+
+### Idefics3
+
+Load `HuggingFaceM4/Idefics3-8B-Llama3` with `GPTQModel.load`. The
+native processor expands each image into local tiles and an overview according
+to the checkpoint settings. Supply one `<image>` placeholder per image.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("HuggingFaceM4/Idefics3-8B-Llama3")
+batch = model.processor(
+    images=Image.open("page.png"),
+    text="<image> Transcribe the heading on this page.",
+    return_tensors="pt",
+).to(model.model.device)
+answer = model.generate(**batch, max_new_tokens=32)
+print(model.processor.batch_decode(answer[:, batch.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+GPTQ and AWQ pack the Llama decoder. The vision tower and projection run in
+the configured model dtype. For image calibration, pass either conversations
+through the processor or processor output dictionaries in the calibration
+dataset. AWQ uses plain quantization for this port.
+
 ### ViP-LLaVA
 
 Load the released ViP-LLaVA 7B checkpoint with `GPTQModel.load`. Use its
@@ -655,6 +1603,40 @@ selected CLIP patch features before projecting them into the text decoder.
 GPTQ and AWQ quantize the seven linears per decoder block. The vision tower,
 projector, and language head stay in floating point by default. Use images
 and prompts for calibration through the checkpoint processor.
+
+### Molmo2
+
+The native `molmo2` port supports the pre-norm decoder with per-head query/key
+normalization used by Molmo2 4B and 8B. The Molmo2-O-7B decoder uses a different
+normalization and rotary layout and is unsupported. The [released Molmo2 4B
+checkpoint](https://huggingface.co/allenai/Molmo2-4B/tree/042abfa7a38879a376cec03d949eff0aefaa0600)
+uses the repository's published safetensors and processor assets.
+
+The processor accepts text, images, or one video per prompt. Use one visual
+modality per batch. Tokenicer renders the released chat template and handles
+text encoding and decoding. The public generation interface returns token
+sequences from the released template and task prompt.
+
+GPTQ and plain AWQ pack the seven decoder projections per layer. The vision
+tower, visual pooling and projection, token embeddings, and output head remain
+dense. Plain AWQ uses an empty scale-fold plan.
+
+### VideoLLaMA3
+
+Load [VideoLLaMA3-2B-Image-HF](https://huggingface.co/lkhl/VideoLLaMA3-2B-Image-HF/tree/8694f8ccf5df92ac306ed46149e1e96cb319d90e)
+with `GPTQModel.load`. Its processor accepts images with `<|image_pad|>` slots
+and sampled video frames with `<|video_pad|>` slots. Provide video FPS and
+frame indices to render timestamps. The processor retains all tokens for the
+first frame and keeps changed tokens from later frames, retaining at least
+one token per frame. Pass the resulting tensors to `model.generate`.
+
+GPTQ and plain AWQ pack seven Qwen2 linears per decoder block. The shared
+vision tower, projector, and tied token embedding and language head stay in
+floating point. Processor batches can be used directly for calibration.
+
+Validation used the stock `video_llama_3` safetensors conversion for images
+and sampled video tensors. The original DAMO release uses a custom
+`videollama3_qwen2` checkpoint layout.
 
 ### Video-LLaVA
 
@@ -687,3 +1669,827 @@ waveform and target transcript or translation per calibration row.
 The original Large LibriSpeech and MuST-C releases ship pickle weights.
 Use a safetensors copy with the same tensor names and processor assets
 for loading those checkpoints.
+
+### NVIDIA Canary 1B v2
+
+Canary transcribes and translates 16 kHz mono speech. Request transcription
+with `source_language`, or supply `target_language` for translation. The
+processor uses the checkpoint's language prompt template with Tokenicer.
+The same processor works for the released safetensors and for GPT-QModel
+checkpoints. [NVIDIA Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("nvidia/canary-1b-v2")
+inputs = model.processor.apply_transcription_request(
+    waveform, source_language="en", target_language="fr",
+).to(model.model.device)
+ids = model.generate(**inputs, max_new_tokens=100)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack the 80 attention and MLP projections in the text
+decoder. The FastConformer audio encoder, decoder embedding and tied language
+head use floating-point weights. Use one waveform and its prompted transcript
+or translation per calibration row.
+
+### SeamlessM4T v1 speech-to-text
+
+The Medium and Large releases support 16 kHz mono speech recognition and
+speech-to-text translation. Both use the CC BY-NC 4.0 checkpoint license and
+ship legacy PyTorch ZIP weights. Enable `convert_bin` for the first
+load so DataShoal converts the original weights and caches the safetensors
+file. [Medium checkpoint](https://huggingface.co/facebook/hf-seamless-m4t-medium) · [Large checkpoint](https://huggingface.co/facebook/hf-seamless-m4t-large)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/hf-seamless-m4t-medium", convert_bin=True)
+inputs = model.processor(waveform, sampling_rate=16_000).to(model.model.device)
+ids = model.generate(**inputs, tgt_lang="fra", max_new_tokens=80)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack ten text decoder linears per block. The Conformer
+speech encoder and its downsampling adapter stay in floating point. For
+calibration, use one processed waveform per row and set
+`decoder_input_ids` from `model.processor.tokenizer(text_target=translation,
+tgt_lang="fra", return_tensors="pt").input_ids`. The target language must
+match the translation in each row. The packed checkpoint contains the
+speech-to-text path.
+
+### SeamlessM4T v2 speech-to-text
+
+The Large release supports 16 kHz mono speech recognition and
+speech-to-text translation. It ships two safetensors shards under CC BY-NC 4.0.
+Target the spoken language for recognition or another supported language for
+translation. [Large checkpoint](https://huggingface.co/facebook/seamless-m4t-v2-large)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/seamless-m4t-v2-large")
+inputs = model.processor(waveform, sampling_rate=16_000).to(model.model.device)
+ids = model.generate(**inputs, tgt_lang="fra", max_new_tokens=80)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+```mermaid
+flowchart LR
+    Waveform["16 kHz waveform"] --> Features["Stacked log-mel features"]
+    Features --> Acoustic["Chunked Conformer"] --> Adapter["Downsampling adapter"]
+    Adapter --> Decoder["Text decoder"] --> Text["Tokenicer text"]
+```
+
+GPTQ and plain AWQ pack 240 linears across the 24 text decoder blocks.
+The acoustic encoder and downsampling adapter run in floating point. Supply
+one processed waveform per calibration row and set `decoder_input_ids` from
+`model.processor.tokenizer(text_target=translation, tgt_lang="fra", return_tensors="pt").input_ids`.
+The packed checkpoint contains the speech encoder and the text decoder with its
+tied output embedding. The original release also contains 386 text encoder,
+210 text-to-unit, and 207 vocoder tensors for its other tasks.
+
+Acoustic attention permits valid frames in the current chunk and configured
+preceding chunks. This matches the default SDPA path in Transformers 5.26.
+Its eager backend adds the Boolean mask to attention logits, so padded or
+multi-chunk input can produce different tokens there.
+
+### SpeechT5 ASR
+
+Load `microsoft/speecht5_asr` with `GPTQModel.load` and set
+`convert_bin=True` to convert the released PyTorch ZIP weights
+once with DataShoal. The processor prepares 16 kHz mono waveforms and
+uses Tokenicer's SentencePiece character tokenizer for the transcript.
+SpeechT5 uses eager attention to compute content-dependent relative-key scores.
+[SpeechT5 ASR checkpoint](https://huggingface.co/microsoft/speecht5_asr)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/speecht5_asr", convert_bin=True)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+ids = model.generate(**inputs, max_new_tokens=80)
+print(model.processor.batch_decode(ids, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack ten linears per text decoder block. The waveform
+frontend, acoustic encoder, and tied token embedding and output head stay
+in floating point. Calibrate with one waveform and `text_target` transcript
+per row, or provide `decoder_input_ids` with processor-prepared waveforms.
+
+<a id="wav2vec2-ctc"></a>
+
+### Wav2Vec2 and HuBERT CTC
+
+Load `facebook/wav2vec2-base-960h` or
+`facebook/wav2vec2-large-robust-ft-libri-960h` with `GPTQModel.load`.
+The processor reads 16 kHz mono waveforms and applies the checkpoint's
+normalization and attention-mask settings. Tokenicer collapses repeated
+frame predictions and removes CTC blanks.
+
+HuBERT uses the same processor interface. The HuBERT Large and X-Large
+fine-tuned checkpoints have 24 and 48 encoder blocks. The X-Large release
+includes safetensors at its default revision. For Large, select
+revision `ba42e7f7a888fd65f7af7849c452e3e7d5216aad` for safetensors.
+[HuBERT Large safetensors](https://huggingface.co/facebook/hubert-large-ls960-ft/tree/ba42e7f7a888fd65f7af7849c452e3e7d5216aad) · [HuBERT X-Large](https://huggingface.co/facebook/hubert-xlarge-ls960-ft)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/wav2vec2-base-960h")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+frames = model.generate(**inputs)
+print(model.processor.batch_decode(frames))
+```
+
+GPTQ and plain AWQ pack six linears per acoustic encoder block. The
+waveform frontend, position convolution, and CTC head stay in floating
+point by default. Calibrate with one processed waveform per row.
+Processor calls also accept `text` to prepare labels for CTC loss.
+
+### LASR CTC
+
+LASR CTC accepts 16 kHz mono audio. The processor computes log-mel frames
+and uses Tokenicer for text. GPTQ and plain AWQ pack eight projections per
+encoder block. The convolutional subsampler, depthwise convolutions and CTC
+head retain their dense weights.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("samwell/medasr-ghana")
+inputs = model.processor(audio=waveform, sampling_rate=16000).to(model.device)
+ids = model.generate(**inputs)
+text = model.processor.batch_decode(ids, skip_special_tokens=True)
+```
+
+The public Ghana and Ghana v2 checkpoints both use safetensors.
+[Ghana](https://huggingface.co/samwell/medasr-ghana) · [Ghana v2](https://huggingface.co/samwell/medasr-ghana-v2)
+
+### Wav2Vec2-BERT CTC
+
+The released CV16 English and Cantonese checkpoints support native CTC
+inference, GPTQ, and plain AWQ. The processor accepts 16 kHz mono waveforms
+and prepares the checkpoint's stacked log-mel features. Tokenicer handles
+transcript encoding and CTC decoding using each checkpoint's vocabulary.
+[English release](https://huggingface.co/hf-audio/wav2vec2-bert-CV16-en/tree/be3a861666d0d9379e1409e9d9f44fc98e535a1a) · [Cantonese release](https://huggingface.co/alvanlii/wav2vec2-BERT-cantonese/tree/5644c5d64120b3110af5b4f761d3ffa5c02dd1f0)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("hf-audio/wav2vec2-bert-CV16-en")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+```mermaid
+flowchart LR
+    A[16 kHz waveform] --> B[Stacked log-mel features and padding mask]
+    B --> C[Relative-key Conformer blocks]
+    C --> D[Strided adapter and updated frame lengths]
+    D --> E[CTC frame IDs]
+    E --> F[Tokenicer transcript]
+```
+
+GPTQ and plain AWQ pack eight linears per encoder block. The feature projection,
+relative-key embeddings, convolution branches, subsampling adapter, and CTC
+head stay dense. Calibrate with one processed waveform per row.
+
+### Wav2Vec2-Conformer CTC
+
+The two Large LibriSpeech releases support native CTC inference, GPTQ, and
+plain AWQ. Enable `convert_bin=True` on the first load of the
+relative-position release to convert its PyTorch ZIP through DataShoal. The
+rotary release ships safetensors with the frequency table that GPT-QModel
+preserves in packed checkpoints.
+[Relative-position release](https://huggingface.co/facebook/wav2vec2-conformer-rel-pos-large-960h-ft/tree/ca7f36f527f234b3cd4f05ecee30361f971e8e33) · [Rotary release](https://huggingface.co/facebook/wav2vec2-conformer-rope-large-960h-ft/tree/6b36ef01c6443c67ae7ed0822876d091ab50e4aa)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/wav2vec2-conformer-rope-large-960h-ft")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+16 kHz waveform → convolutional frontend → Conformer encoder → CTC frame IDs → Tokenicer transcript.
+
+Each encoder block packs eight linears across its two feed-forward blocks
+and self-attention. Calibrate with one processed waveform per row. The
+convolutions, relative key projection, and CTC head keep their floating-point
+weights.
+
+### Data2Vec Audio CTC
+
+The released Base and Large LibriSpeech checkpoints use PyTorch ZIP weights.
+Pass `convert_bin=True` on the first load to convert them through
+DataShoal. GPT-QModel reuses the converted files on subsequent loads.
+[Base checkpoint](https://huggingface.co/facebook/data2vec-audio-base-960h) · [Large checkpoint](https://huggingface.co/facebook/data2vec-audio-large-960h)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/data2vec-audio-base-960h", convert_bin=True)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+The composite processor follows the released attention-mask setting. Pass
+`return_attention_mask=True` to request a waveform mask for padded batches.
+GPTQ and plain AWQ pack six linears per encoder block. The waveform frontend,
+five positional convolutions, and CTC head stay dense.
+
+### UniSpeech CTC
+
+The Spanish and French UniSpeech releases take 16 kHz audio and produce
+phoneme sequences. The tokenizer declared by the saved processor assets is
+Tokenicer's phoneme CTC tokenizer. Decoding frame predictions requires the
+phoneme vocabulary. Encoding transcripts from raw text additionally uses
+the optional `phonemizer` package and its eSpeak-NG backend.
+[Spanish checkpoint](https://huggingface.co/microsoft/unispeech-1350-en-168-es-ft-1h) · [French checkpoint](https://huggingface.co/microsoft/unispeech-1350-en-353-fr-ft-1h)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/unispeech-1350-en-168-es-ft-1h", convert_bin=True)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+DataShoal converts the released PyTorch ZIP weights and reuses the resulting
+safetensors files. GPTQ and plain AWQ quantize six encoder projections per
+layer. The waveform frontend, positional convolution, and CTC head stay dense.
+
+```mermaid
+flowchart LR
+    A["UniSpeech checkpoint"] --> B["Tokenicer phoneme vocabulary"]
+    B --> C["Check a non-special phoneme decodes"]
+    C --> D["Use the native audio processor"]
+    D --> E["Acoustic encoder and CTC frame IDs"]
+    E --> F["Tokenicer phoneme decode"]
+```
+
+### UniSpeech-SAT CTC
+
+UniSpeech-SAT transcribes 16 kHz mono waveforms through the shared CTC
+processor. Both verified checkpoints use legacy PyTorch ZIP weights. Pass
+`convert_bin=True` to convert them through DataShoal and cache
+the safetensors files for later loads. [Base LibriSpeech](https://huggingface.co/microsoft/unispeech-sat-base-100h-libri-ft) · [Large TIMIT](https://huggingface.co/patrickvonplaten/unispeech-sat-large-timit-ft)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/unispeech-sat-base-100h-libri-ft", convert_bin=True)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+The Base checkpoint uses group normalization in the waveform frontend and
+omits a padding mask by default. Large uses layer normalization and a padding
+mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
+positional convolution, and CTC head stay dense.
+
+### Fun-ASR-Nano
+
+Transcribe 16 kHz mono waveforms with the published Fun-ASR-Nano-2512
+checkpoint. The processor uses the checkpoint's Kaldi log-mel frontend,
+low-frame-rate stacking, and Tokenicer's template and tokenizer. Transcription
+requests accept Chinese, English, or Japanese language hints, context, and
+hotwords. [Fun-ASR-Nano-2512-hf](https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-2512-hf/tree/418ca82f6ae519ef4d16e0510252dfb65923c5e2)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("FunAudioLLM/Fun-ASR-Nano-2512-hf", device="cuda:0")
+inputs = model.processor.apply_transcription_request(waveform, language="en").to("cuda:0")
+sequences = model.generate(**inputs, max_new_tokens=128)
+transcripts = model.processor.batch_decode(
+    sequences[:, inputs.input_ids.shape[1]:], skip_special_tokens=True,
+)
+```
+
+Use processor batches as calibration rows. GPTQ and plain AWQ pack the
+28-layer Qwen3 decoder. The SAN-M acoustic encoder, adaptor, and tied text
+embedding and output head stay dense.
+
+### Granite Speech 5.0 TurboCTC
+
+Run multilingual CTC transcription with the IBM Granite Speech 5.0 470M
+TurboCTC safetensors release. The processor takes 16 kHz waveform arrays
+and applies the checkpoint's waveform padding, log-mel and delta features.
+Tokenicer decodes the greedy frame IDs.
+[Granite Speech 5.0 470M TurboCTC](https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc/tree/b8e0718e5b6d70b2e079add8a07c7689c95b89f1)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("ibm-granite/granite-speech-5.0-470m-turboctc", device="cuda:0")
+inputs = model.processor(audio=waveform, sampling_rate=16_000, return_tensors="pt").to("cuda:0")
+frame_ids = model.generate(**inputs)
+print(model.processor.batch_decode(frame_ids, skip_special_tokens=True))
+```
+
+Use processor batches as calibration rows. GPTQ and plain AWQ pack eight
+projections per acoustic block. The frontend, relative key tables,
+convolutional branches, self-conditioning and tied CTC head stay dense.
+
+### OmniASR CTC
+
+The OmniASR CTC 300M v2 safetensors checkpoint accepts batches of 16 kHz mono
+waveforms. The processor normalizes each waveform, supplies a padding mask,
+and delegates grouped CTC decoding to Tokenicer.
+[OmniASR CTC 300M v2](https://huggingface.co/hf-audio/omniasr-ctc-300m-v2/tree/fb9c4942543c9f3dbfa09df7d448618dd47cd1b5)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("hf-audio/omniasr-ctc-300m-v2", device="cuda:0")
+inputs = model.processor(audio=waveforms, sampling_rate=16_000).to("cuda:0")
+print(model.processor.batch_decode(model.generate(**inputs), skip_special_tokens=True))
+```
+
+Use processor batches as calibration rows. GPTQ and plain AWQ pack six
+projections per acoustic Transformer layer. The waveform frontend, positional
+convolution, and CTC head stay dense by default.
+
+### SEW CTC
+
+Load the Tiny LibriSpeech CTC checkpoint and pass 16 kHz mono waveforms to
+the processor. Tokenicer decodes the greedy CTC frame IDs. The published
+group-normalized frontend omits the padding mask by default. Pass
+`return_attention_mask=True` to use valid-length masks for a right-padded batch.
+[SEW Tiny checkpoint](https://huggingface.co/asapp/sew-tiny-100k-ft-ls100h/tree/282405e252aa2b62852aaee7c3f62b2ada94a36f)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("asapp/sew-tiny-100k-ft-ls100h")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+GPTQ and plain AWQ pack six linears per acoustic Transformer layer. The
+waveform frontend, strided position convolution, upsampling projection, and
+CTC head stay dense. Supply processor batches as calibration rows.
+
+### SEW-D CTC
+
+The ASAPP Tiny and Mid-K127 safetensors accept 16 kHz mono waveforms. Tokenicer
+decodes the greedy CTC frame IDs. Pass `return_attention_mask=True` for a
+right-padded batch so decoding retains only the valid acoustic frames.
+[Tiny](https://huggingface.co/asapp/sew-d-tiny-100k-ft-ls100h/tree/1966cdcfbd2123ee90b003c2aa6ec6fe204cc4d8) · [Mid-K127](https://huggingface.co/asapp/sew-d-mid-k127-400k-ft-ls100h/tree/4a0ee8aff5e3f1d06fda2907264eda6821a0f5ff)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("asapp/sew-d-tiny-100k-ft-ls100h")
+inputs = model.processor(waveforms, sampling_rate=16_000, return_attention_mask=True)
+print(model.processor.batch_decode(model.generate(**inputs.to(model.model.device))))
+```
+
+Supply processor batches as calibration rows. GPTQ and plain AWQ pack the
+six attention and MLP projections per acoustic Transformer layer. The
+waveform frontend, strided position convolution, relative embedding table,
+frame restoration projection, and CTC head stay dense.
+
+### WavLM CTC
+
+The Base and Base Plus LibriSpeech checkpoints publish PyTorch ZIP weights.
+Pass `convert_bin=True` to convert them through DataShoal on the
+first load. Later loads reuse the generated safetensors.
+[Base checkpoint](https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base/tree/4b5f3af55ea5c6fd93efb929912f3ea6da950474) · [Base Plus checkpoint](https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base-plus/tree/02c289c4471cd1ba4b0ff3e7c304afe395c5026a)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load(
+    "patrickvonplaten/wavlm-libri-clean-100h-base-plus",
+    convert_bin=True,
+)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+The processor applies the checkpoint's padding mask to batched 16 kHz mono
+waveforms and uses Tokenicer for CTC decoding. GPTQ and plain AWQ pack six
+linears per encoder block. The waveform frontend, position convolutions,
+shared relative position table, per-layer attention gates, and CTC head stay
+dense.
+
+### Whisper
+
+Load an audio-to-text release such as `openai/whisper-tiny` or
+`openai/whisper-large-v3-turbo` with `GPTQModel.load`. Pass 16 kHz mono
+waveforms to the checkpoint processor and use its output for generation.
+Multilingual checkpoints accept a language and a transcription or translation
+task. To transcribe audio longer than 30 seconds, set `truncation=False` and
+`padding="longest"` on the processor and request timestamps during generation.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("openai/whisper-tiny")
+inputs = model.processor(
+    audio=waveform, sampling_rate=16_000, return_attention_mask=True, return_tensors="pt",
+).to(model.model.device)
+tokens = model.generate(**inputs, language="en", task="transcribe")
+print(model.processor.batch_decode(tokens, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack six self-attention and feed-forward linears per
+decoder block. The acoustic encoder and decoder cross-attention stay in
+floating point. Use one processor batch per calibration row with
+`batch_size=1`. Pass the transcript as `text` when preparing the row or
+provide `decoder_input_ids` alongside the acoustic features.
+
+### Parakeet
+
+Load the safetensors releases of NVIDIA Parakeet CTC 0.6B and 1.1B, RNN-T
+0.6B and 1.1B, or TDT 0.6B v3 with `GPTQModel.load`. Pass 16 kHz mono
+waveforms to the processor. The RNN-T and TDT generation outputs include
+token durations for timestamp decoding.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("nvidia/parakeet-tdt-0.6b-v3")
+inputs = model.processor(audio=waveform, sampling_rate=16_000, return_tensors="pt")
+output = model.generate(**inputs.to(model.model.device), return_dict_in_generate=True)
+text, timestamps = model.processor.decode(
+    output.sequences, durations=output.durations, skip_special_tokens=True,
+)
+```
+
+GPTQ and plain AWQ pack eight linears in each FastConformer block. The
+relative-position projection, convolutions, and prediction heads stay in
+floating point. Use representative processor batches containing
+`input_features` and `attention_mask` for calibration. Each row carries its
+own batch dimension, and transcripts are optional.
+
+### T5, FLAN-T5, and mT5
+
+Load conditional generation checkpoints such as `google-t5/t5-small` and
+`google/flan-t5-base` through `GPTQModel.load`. The local tokenizer handles
+inputs and paired targets. Pass tokenized inputs to `model.generate` for
+text-to-text inference.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/flan-t5-base")
+inputs = model.tokenizer("translate English to French: The library is near the station.", return_tensors="pt")
+tokens = model.generate(**inputs.to(model.model.device), max_new_tokens=32)
+print(model.tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack the decoder's self-attention, cross-attention, and
+feed-forward projections. T5 packs ten linears per block. FLAN-T5 and mT5
+pack eleven. The encoder, shared token embedding, learned relative attention
+bias, and output head stay in floating point by default.
+
+For calibration, use paired source and target tensors with `input_ids`,
+`attention_mask`, and `labels` in each batch. The tokenizer accepts
+`text_target` when preparing the pair. Use `-100` for padding positions in
+`labels`, and pass `decoder_attention_mask` when supplying a padded decoder
+sequence explicitly.
+
+For `google/mt5-small` and `google/mt5-base`, pass the safetensors revision to
+`GPTQModel.load`. The default branches carry legacy ZIP archives with tensor
+layouts outside the current converter's row-major support.
+
+| Checkpoint | Safetensors revision |
+| --- | --- |
+| `google/mt5-small` | [`ac245b7b0958fe4b841d4a8d606664045eaee9a8`](https://huggingface.co/google/mt5-small/tree/ac245b7b0958fe4b841d4a8d606664045eaee9a8) |
+| `google/mt5-base` | [`cd38c4262b2b5b92de8c0443cb1e4f0a497f324c`](https://huggingface.co/google/mt5-base/tree/cd38c4262b2b5b92de8c0443cb1e4f0a497f324c) |
+
+For `csebuetnlp/mT5_multilingual_XLSum`, pass `convert_bin=True`
+on the first load to convert and cache its original weights.
+
+### Switch Transformers
+
+Load the published Switch-base-8 checkpoint with `convert_bin=True` for the
+first load. DataShoal converts its PyTorch ZIP weights to safetensors for
+reuse. Tokenicer prepares text inputs and decodes the output tokens.
+[Switch-base-8 checkpoint](https://huggingface.co/google/switch-base-8/tree/92fe2d22b024d9937146fe097ba3d3a7ba146e1b)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/switch-base-8", convert_bin=True)
+inputs = model.tokenizer("The train arrives at <extra_id_0> in the morning.", return_tensors="pt")
+tokens = model.generate(**inputs.to(model.model.device), max_new_tokens=16)
+print(model.tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+Use paired source and target tensors (`input_ids`, `attention_mask`, and
+`labels`) for calibration. Include a range of target tokens to cover the
+routed feed-forward experts. GPTQ and plain AWQ pack decoder self-attention,
+cross-attention, and selected feed-forward linears. The encoder, router,
+relative-position bias, and tied token embedding and output head remain
+dense.
+
+The router selects one expert per token. Within each sequence, it accepts
+assignments up to each expert's capacity in token order. An overflow token
+receives a zero feed-forward update and retains its residual. A cached
+continuation counts assignments among its new decoder positions. A full
+prefix replay counts all positions supplied in that call.
+
+### UMT5
+
+UMT5 uses a learned relative attention bias table in each encoder and decoder
+self-attention layer. GPTQ and plain AWQ pack eleven decoder linears per block
+using the same paired source and target calibration as T5. The encoder and
+each layer's bias table stay in floating point.
+
+Load `google/umt5-small` or `google/umt5-base` with
+`convert_bin=True` on the first load. GPT-QModel recognizes their
+`UMT5ForConditionalGeneration` architecture and reuses the converted weights
+on subsequent loads.
+
+### LongT5
+
+LongT5 uses the checkpoint's `encoder_attention_type` to select local or
+transient-global attention. Both use the native T5 decoder and the same paired
+source and target calibration as T5. GPTQ and plain AWQ pack the decoder's
+attention and feed-forward linears. The encoder stays in floating point.
+
+```mermaid
+flowchart LR
+    A["Encoder tokens"] --> B["Local attention windows"]
+    A -->|Transient-global| C["Pool tokens into global blocks"]
+    C --> D["Encoder attention"]
+    B --> D
+    D --> E["T5 decoder cross-attention"]
+```
+
+Load `google/long-t5-local-base` and `google/long-t5-tglobal-large` directly from
+their safetensors. For `google/long-t5-tglobal-base`, set
+`convert_bin=True` on the first load to convert and cache its legacy
+ZIP weights.
+
+### FSMT translation
+
+Use the native FSMT port with the published
+[WMT19 English-to-German checkpoint](https://huggingface.co/facebook/wmt19-en-de).
+Install `gptqmodel[moses]` to enable Tokenicer's FSMT provider, which reads
+the two vocabulary files and the shared BPE merges.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/wmt19-en-de")
+batch = model.tokenizer("The train leaves at nine.", return_tensors="pt").to(model.model.device)
+translation = model.tokenizer.decode(model.generate(**batch)[0], skip_special_tokens=True)
+```
+
+Use paired source and target texts for calibration and include
+`decoder_input_ids` when supplying already tokenized tensors. GPTQ and plain
+AWQ pack ten decoder projections per layer. The post-norm encoder, position
+tables and tied embedding and output weights stay dense.
+
+```mermaid
+flowchart LR
+    A["Tokenicer FSMT source encoding"] --> B["FSMTEncoder"]
+    B --> C["FSMTDecoder cross-attention"]
+    C --> D["Tied LM head and beam search"]
+    D --> E["Tokenicer FSMT target decoding"]
+```
+
+## Marian OPUS-MT
+
+Load the published safetensors for `Helsinki-NLP/opus-mt-fr-en` or
+`Helsinki-NLP/opus-mt-tc-big-en-fr` with `GPTQModel.load`. Pass source
+text to the checkpoint tokenizer and decode the generated target tokens
+with the same tokenizer. Multilingual OPUS-MT checkpoints use a source
+prefix such as `>>fr<<` to select the target language.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Helsinki-NLP/opus-mt-fr-en")
+inputs = model.tokenizer("Le train arrive à midi.", return_tensors="pt").to(model.model.device)
+tokens = model.generate(**inputs, max_new_tokens=48)
+print(model.tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack ten linears per translation decoder block. The
+encoder, embeddings, sinusoidal positions, and output head stay in
+floating point by default. Use the tokenizer's `text_target` argument
+to prepare paired source and target tensors for calibration.
+
+```mermaid
+flowchart LR
+    A["GPTQModel.load"] --> B["Marian checkpoint architecture"]
+    B -->|"MarianMTModel"| C["MarianTranslationQModel"]
+    B -->|"MarianForCausalLM"| D["MarianQModel"]
+    C --> E["Paired source and target calibration"]
+    D --> F["Standalone decoder calibration"]
+```
+
+For releases that publish pre-ZIP PyTorch weights, such as the original
+`Helsinki-NLP/opus-mt-en-de`, provide a safetensors export of the same
+checkpoint and its tokenizer assets.
+
+### LED long-document summarization
+
+Load the [AllenAI LED Base MS² safetensors](https://huggingface.co/allenai/led-base-16384-ms2)
+or [LED Base Book Summary](https://huggingface.co/pszemraj/led-base-book-summary)
+for encoder-decoder summarization. The encoder attends to nearby tokens in
+blocks and has separate projections for selected global queries. These
+releases support up to 16,384 source tokens. Tokenicer loads the checkpoint
+tokenizer.
+
+```python
+import torch
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("allenai/led-base-16384-ms2", device="cuda:0")
+batch = model.tokenizer("The council approved funds to repair the bridge.", return_tensors="pt").to("cuda:0")
+batch["global_attention_mask"] = torch.zeros_like(batch["attention_mask"])
+batch["global_attention_mask"][:, 0] = 1
+tokens = model.generate(**batch, max_new_tokens=32)
+summaries = model.tokenizer.batch_decode(tokens, skip_special_tokens=True)
+```
+
+Keep `global_attention_mask` aligned with the source rows. A value of one
+selects a global token, and a zero in `attention_mask` excludes padding
+from both attention branches. For calibration, supply Tokenicer source tensors
+with `labels` or `decoder_input_ids`.
+GPTQ and plain AWQ quantize the decoder's self-attention, cross-attention,
+and MLP projections. The sparse encoder, tied embeddings, and output head
+stay dense.
+
+### Pegasus-X long-document summarization
+
+Load [Google Pegasus-X Base](https://huggingface.co/google/pegasus-x-base)
+through `GPTQModel.load`. The original release contains a legacy PyTorch ZIP
+checkpoint, so set `convert_bin=True` to convert it once with
+DataShoal. Tokenicer loads the released tokenizer. The
+[Base arXiv](https://huggingface.co/google/pegasus-x-base-arxiv) fine-tune has
+the same vocabulary and publishes only its weights and configuration.
+For that checkpoint, place the original Base tokenizer assets in the local
+arXiv checkpoint directory before loading it.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/pegasus-x-base", convert_bin=True, device="cuda:0")
+batch = model.tokenizer("The park board approved a wetland restoration plan.", return_tensors="pt").to("cuda:0")
+ids = model.generate(**batch, max_new_tokens=32)
+summaries = model.tokenizer.batch_decode(ids, skip_special_tokens=True)
+```
+
+The source can contain up to 16,384 tokens. Each text token attends to the
+tokens in its local block and to the learned global tokens. The global tokens
+attend to all visible source tokens and each other. Every other layer shifts
+the block boundaries by half a block. Only the text stream goes to the
+decoder. GPTQ and plain AWQ pack the decoder's self-attention, cross-attention,
+and MLP projections. Provide source tensors with `labels` or
+`decoder_input_ids` for calibration.
+
+```mermaid
+flowchart LR
+    A["Source IDs and padding mask"] --> B["PegasusXEncoder"]
+    G["Learned global tokens"] --> B
+    B --> C["Staggered block and global attention"]
+    C --> D["Text memory at source length"]
+    D --> E["PegasusXDecoder with self and cross KV cache"]
+    F["Decoder prefix or shifted labels"] --> E
+    E --> H["Vocabulary logits"]
+```
+
+### mBART translation
+
+Load the published safetensors for `facebook/mbart-large-en-ro` or
+`facebook/mbart-large-50-many-to-many-mmt` with `GPTQModel.load`. Set the
+source language on the tokenizer. For original mBART, pass the target
+language token as `decoder_start_token_id`. For mBART-50, pass it as
+`forced_bos_token_id`.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/mbart-large-50-many-to-many-mmt")
+tokenizer = model.tokenizer
+tokenizer.tokenizer.src_lang = "en_XX"
+target = tokenizer.tokenizer.convert_tokens_to_ids("fr_XX")
+inputs = tokenizer("The train arrives at noon.", return_tensors="pt").to(model.model.device)
+tokens = model.generate(**inputs, forced_bos_token_id=target, max_new_tokens=48)
+print(tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack ten linears per translation decoder block. The
+encoder, shared embedding, learned positions, and output head stay in
+floating point by default. Set `tgt_lang` on the tokenizer and pass
+`text_target` to prepare paired source and target calibration tensors.
+
+### M2M100 and dense NLLB
+
+Load `facebook/m2m100_418M` or `facebook/nllb-200-distilled-600M` with
+`convert_bin=True` on the first load to convert and cache their
+original ZIP weights. Set the source language on the tokenizer and pass
+the target language token as `forced_bos_token_id`.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/nllb-200-distilled-600M", convert_bin=True)
+tokenizer = model.tokenizer
+tokenizer.tokenizer.src_lang = "eng_Latn"
+target = tokenizer.tokenizer.convert_tokens_to_ids("fra_Latn")
+inputs = tokenizer("The train arrives at noon.", return_tensors="pt").to(model.model.device)
+tokens = model.generate(**inputs, forced_bos_token_id=target, max_new_tokens=48)
+print(tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+For M2M100, use language codes such as `"en"` and get the target token
+with `tokenizer.tokenizer.get_lang_id("fr")`.
+
+GPTQ and plain AWQ pack ten linears per decoder block. The encoder and
+shared embeddings stay in floating point. Use paired source and target
+calibration rows as for T5.
+
+
+### Kyutai Speech-to-Text
+
+The native port supports the released [Kyutai STT 2.6B English checkpoint](https://huggingface.co/kyutai/stt-2.6b-en-trfs/tree/005de8e7800698a4c9963a5ac000e185b410c2f5). It accepts 24 kHz mono audio and uses Tokenicer to decode transcript tokens.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("kyutai/stt-2.6b-en-trfs", device="cuda:0")
+batch = model.processor(waveform_24khz, sampling_rate=24000, return_tensors="pt").to(model.model.device)
+tokens = model.generate(**batch)
+transcript = model.processor.batch_decode(tokens[:, 1:].cpu(), skip_special_tokens=True)
+```
+
+The processor adds the release's initial silence and trailing delay. The Mimi codec encodes
+audio frames, and the temporal decoder sums each frame's codebook embeddings with its text
+token embedding. For single-recording streaming, pass complete, processor-padded
+waveform blocks with shape `[1, 1, samples]` to `model.model.generate_stream(blocks)`.
+Each block has a sample count divisible by 1,920. The decoder and Mimi encoder keep
+separate bounded attention caches, and convolution history belongs to the stream.
+
+GPTQ and plain AWQ pack the decoder's 288 attention and feed-forward projections.
+The Mimi codec, joint embedding and independently stored text head stay dense.
+Pass processor outputs as calibration rows to `CalibrationConfig`. For teacher-forced
+calibration, include one text ID per complete codec frame, starting with BOS.
+
+### NVIDIA Nemotron ASR Streaming
+
+The [English 0.6B release](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b)
+takes 16 kHz mono speech. GPTQ and AWQ pack the acoustic encoder's attention
+and feed-forward projections. The subsampler, relative-key projections,
+convolutions, LSTM predictor, and joint network stay dense. Calibrate with
+batches from the processor. Transcripts are optional.
+
+```python
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load("nvidia/nemotron-speech-streaming-en-0.6b", attn=SDPAttn())
+batch = model.processor(waveform, sampling_rate=16000, return_tensors="pt").to(model.model.device)
+result = model.generate(**batch)
+texts = model.processor.batch_decode(result.sequences, skip_special_tokens=True)
+```
+
+For streaming, supply an iterator of mel tensors with shape
+`[batch, mel_frames, 128]` and pass the matching `num_lookahead_tokens` to
+`model.generate`. The released lookaheads are 13, 6, 1, and 0 encoder frames.
+The first chunk requires `1 + 8 * lookahead` mel frames. Later chunks require
+`8 * (lookahead + 1)` mel frames each. Pad the final chunk to the same size.
+The processor exposes the chunk sizes in both frames and samples. Use a
+centered first chunk and overlap subsequent raw audio windows by
+`n_fft - hop_length` samples. Generation processes each chunk as the iterator
+supplies it. The acoustic K/V and convolution states retain bounded context.
+
+### Voxtral Realtime
+
+GPT-QModel loads the standard safetensors release of
+[Voxtral Mini 4B Realtime 2602](https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602).
+The processor accepts mono 16 kHz waveform samples and uses Tokenicer for the
+released Tekken tokenizer. GPTQ and plain AWQ quantize the language decoder.
+The causal audio encoder, audio projector, delay gates and tied embedding stay
+dense. Calibration accepts a list of processor batches from separate speech clips.
+
+```python
+from gptqmodel import GPTQModel, HubConfig, SDPAttn
+
+model = GPTQModel.load("/path/to/checkpoint", hub=HubConfig(offline=True), attn=SDPAttn())
+processor = model.processor
+batch = processor(waveform, sampling_rate=16000)
+tokens = model.generate(**batch)
+print(processor.batch_decode(tokens[:, batch.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+For a single recording, pass an iterator of processed audio chunks to
+`model.generate_stream(chunks)`. The first chunk takes
+`processor.num_samples_first_audio_chunk` samples and produces the prefill
+prompt. With the released processor the second chunk starts at sample 8,760;
+every later chunk advances by `processor.raw_audio_length_per_tok` (1,280)
+samples. Each follow-up chunk takes `processor.num_samples_per_audio_chunk`
+(1,680) samples. Set `is_streaming=True` for every chunk and
+`is_first_audio_chunk=False` for the follow-ups. Append silence at the end so
+the delayed transcript can finish. The iterator yields one greedy token per
+audio step and stops at EOS or when chunks run out. Decode accumulated token
+IDs through the processor.

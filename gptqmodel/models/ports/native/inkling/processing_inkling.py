@@ -15,20 +15,11 @@
 # limitations under the License.
 
 
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import is_torch_available
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-from ...runtime import requires
+from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, is_torch_available, requires
 
 
 if is_torch_available():
     import torch
-
-
-logger = logging.get_logger(__name__)
 
 
 @auto_docstring
@@ -151,7 +142,5 @@ class InklingProcessor(ProcessorMixin):
         ]
         return [name for name in dict.fromkeys(names) if name not in self.unused_input_names]
 
-
-__getattr__ = deprecate_attr(__name__, rename={"InklingProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["InklingProcessor"]

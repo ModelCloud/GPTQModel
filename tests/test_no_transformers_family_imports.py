@@ -36,7 +36,7 @@ import torch
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+from gptqmodel.utils.loading import load_tokenizer, load_model_config
 
 for model_type in ("llama", "qwen3", "mistral", "gemma2"):
     config = CONFIG_MAPPING[model_type](
@@ -46,7 +46,7 @@ for model_type in ("llama", "qwen3", "mistral", "gemma2"):
     MODEL_MAP[model_type].loader.build(config)
 
 declared = sys.argv[2]
-tokenizer = load_hf_tokenizer(declared, model_config=load_model_config(declared))
+tokenizer = load_tokenizer(declared, model_config=load_model_config(declared))
 model = GPTQModel.load(sys.argv[1], backend=BACKEND.GPTQ_TORCH, device="cpu", dtype=torch.bfloat16)
 assert model.tokenizer is not None
 print("RESULT " + json.dumps({
@@ -76,10 +76,10 @@ def _bert_declaring_llama(directory):
 
 
 def test_llama_checkpoint_declaring_bert_tokenizer_stays_package_owned(tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config
+    from gptqmodel.utils.loading import load_model_config, load_tokenizer
 
     path = str(_bert_declaring_llama(tmp_path / "llama"))
-    tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
+    tokenizer = load_tokenizer(path, model_config=load_model_config(path))
     assert not type(tokenizer).__module__.startswith("transformers.models."), type(tokenizer)
     assert tokenizer("a b")["input_ids"] == [3, 4]
 
@@ -107,7 +107,7 @@ def test_supported_loads_import_no_transformers_model_family(tmp_path):
     torch.manual_seed(0)
     source = _tiny_source(tmp_path / "source")
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     model.save(str(tmp_path / "quant"))
     declared = _bert_declaring_llama(tmp_path / "bert_declared")

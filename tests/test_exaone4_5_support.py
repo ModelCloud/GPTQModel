@@ -5,10 +5,11 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from transformers import Exaone4_5_Config, Exaone4Config
 
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.exaone4 import Exaone4_5QModel, Exaone4QModel
+from gptqmodel.models.ports.native.exaone4.configuration_exaone4 import Exaone4Config
+from gptqmodel.models.ports.native.exaone4_5.configuration_exaone4_5 import Exaone4_5_Config
 
 
 @pytest.mark.parametrize("model_type,expected", [
@@ -20,7 +21,7 @@ def test_exaone4_5_model_types_select_expected_definitions(tmp_path, model_type,
         config = Exaone4_5_Config(text_config=Exaone4Config().to_dict())
     else:
         config = Exaone4Config()
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     if model_type == "exaone4_5_text":
         config_path = tmp_path / "config.json"
         payload = json.loads(config_path.read_text(encoding="utf-8"))

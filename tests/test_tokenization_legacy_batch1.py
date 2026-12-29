@@ -199,7 +199,7 @@ def test_sentencepiece_tokenizer_matches_framework(
     framework = framework_class.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == f"gptqmodel_torch.tokenization.{_TOKENIZER_MODULES[class_name]}"
+    assert type(package).__module__ == f"tokenicer.compat.tokenization.{_TOKENIZER_MODULES[class_name]}"
     _assert_tokenizers_match(package, framework)
 
     (path / "tokenizer_config.json").unlink()
@@ -233,7 +233,7 @@ def test_serialized_sentencepiece_tokenizer_keeps_package_class(
     package = legacy.load_legacy_tokenizer(str(path))
     framework = framework_class.from_pretrained(str(path))
 
-    assert type(package).__module__ == f"gptqmodel_torch.tokenization.{_TOKENIZER_MODULES[class_name]}"
+    assert type(package).__module__ == f"tokenicer.compat.tokenization.{_TOKENIZER_MODULES[class_name]}"
     _assert_tokenizers_match(package, framework)
 
 
@@ -252,14 +252,14 @@ def test_bpe_tokenizer_matches_framework(tmp_path, model_type, class_name):
     framework = framework_class.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == f"gptqmodel_torch.tokenization.{_TOKENIZER_MODULES[class_name]}"
+    assert type(package).__module__ == f"tokenicer.compat.tokenization.{_TOKENIZER_MODULES[class_name]}"
     _assert_tokenizers_match(package, framework, text="ab a")
 
     framework.save_pretrained(str(path))
     assert (path / "tokenizer.json").exists()
     package = legacy.load_legacy_tokenizer(str(path))
     framework = framework_class.from_pretrained(str(path))
-    assert type(package).__module__ == f"gptqmodel_torch.tokenization.{_TOKENIZER_MODULES[class_name]}"
+    assert type(package).__module__ == f"tokenicer.compat.tokenization.{_TOKENIZER_MODULES[class_name]}"
     _assert_tokenizers_match(package, framework, text="ab a")
 
 
@@ -306,7 +306,7 @@ def test_xglm_matches_framework(tmp_path):
     package = legacy.load_legacy_tokenizer(str(path))
     framework = transformers.XGLMTokenizer.from_pretrained(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_xglm"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_xglm"
     _assert_tokenizers_match(package, framework, text="hello world")
 
 
@@ -350,7 +350,7 @@ def test_xlm_roberta_aliases_resolve_through_model_type(tmp_path):
     )
     (path / "tokenizer_config.json").unlink()
     package_class = type(legacy.load_legacy_tokenizer(str(Path(path))))
-    assert package_class.__module__ == "gptqmodel_torch.tokenization.legacy_xlm_roberta"
+    assert package_class.__module__ == "tokenicer.compat.tokenization.legacy_xlm_roberta"
 
     for model_type in ("trocr", "xmod", "gte", "jina_embeddings_v3", "metaclip_2"):
         (path / "config.json").write_text(

@@ -258,20 +258,20 @@ def test_native_transformers_probes_degrade_without_transformers(tmp_path):
         sys.meta_path.insert(0, BlockTransformers())
 
         from gptqmodel.models.local import local_model_loader
-        from gptqmodel.utils import hf
+        from gptqmodel.utils import loading
 
-        assert hf.is_package_native_config_type("llama") is True
-        assert hf.is_package_native_config_type("minicpmv") is False
-        assert hf._detect_native_model_port_causallm_support({str(checkpoint)!r}) == (
+        assert loading.is_package_native_config_type("llama") is True
+        assert loading.is_package_native_config_type("minicpmv") is False
+        assert loading._detect_native_model_port_causallm_support({str(checkpoint)!r}) == (
             False,
             "brumby",
             None,
         )
-        assert hf.has_native_model_port_causallm_support({str(checkpoint)!r}) is False
-        assert hf.has_native_model_port_support(
+        assert loading.has_native_model_port_causallm_support({str(checkpoint)!r}) is False
+        assert loading.has_native_model_port_support(
             {str(checkpoint)!r}, local_model_loader("brumby")
         ) is True
-        assert hf.has_native_model_port_support({str(checkpoint)!r}, object()) is False
+        assert loading.has_native_model_port_support({str(checkpoint)!r}, object()) is False
         assert not any(
             name == "transformers" or name.startswith("transformers.") for name in sys.modules
         )
@@ -298,7 +298,7 @@ def test_package_owned_config_loads_without_transformers(tmp_path):
 
         sys.meta_path.insert(0, BlockTransformers())
 
-        from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+        from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
         assert resolve_trust_remote_code({str(checkpoint)!r}, trust_remote_code=True) is False
         config = load_model_config({str(checkpoint)!r})
@@ -370,7 +370,7 @@ def test_model_dequant_imports_and_uses_local_loader_without_transformers():
 
         from gptqmodel.utils import model_dequant
         from gptqmodel.models import local as local_module
-        from gptqmodel.utils import hf as hf_module
+        from gptqmodel.utils import loading
 
         deps = model_dequant._get_compressed_tensors_dependencies()
         assert "AutoModelForCausalLM" not in deps
@@ -389,11 +389,11 @@ def test_model_dequant_imports_and_uses_local_loader_without_transformers():
         local_module.local_model_loader = lambda model_type: (
             FakeLocalLoader() if model_type == "supported_model" else None
         )
-        hf_module.load_model_config = lambda path, **kwargs: SimpleNamespace(
+        loading.load_model_config = lambda path, **kwargs: SimpleNamespace(
             model_type="supported_model",
             to_dict=lambda: {"model_type": "supported_model"},
         )
-        hf_module.resolve_trust_remote_code = lambda path, **kwargs: False
+        loading.resolve_trust_remote_code = lambda path, **kwargs: False
 
         runtime_deps = {
             "init_empty_weights": lambda **kwargs: nullcontext(),
@@ -591,13 +591,13 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
         qwen_path, tokenizer_only_path, unported_path = sys.argv[1:4]
 
         from gptqmodel.models.ports.native.auto import NativeTokenizer
-        from gptqmodel.utils.hf import (
+        from gptqmodel.utils.loading import (
             load_explicit_tokenizer,
-            load_hf_tokenizer,
+            load_tokenizer,
             load_model_config,
             resolve_trust_remote_code,
         )
-        from gptqmodel_torch.tokenization._framework import load_config, load_tokenizer
+        from gptqmodel_torch.tokenization._framework import load_config, load_tokenizer as framework_load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
 
         assert tokenizer_class_from_name("Qwen2Tokenizer") is not None
@@ -607,8 +607,8 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
 
         for load in (
             lambda: NativeTokenizer.load(qwen_path),
+            lambda: framework_load_tokenizer(qwen_path),
             lambda: load_tokenizer(qwen_path),
-            lambda: load_hf_tokenizer(qwen_path),
         ):
             tokenizer = load()
             assert tokenizer("a b")["input_ids"] == [4, 5], (type(tokenizer), tokenizer("a b"))
@@ -618,16 +618,16 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
         assert load_config(qwen_path).model_type == "qwen2"
         assert resolve_trust_remote_code(qwen_path, trust_remote_code=True) is False
 
-        tokenizer = load_hf_tokenizer(qwen_path, model_config=config, trust_remote_code=True)
+        tokenizer = load_tokenizer(qwen_path, model_config=config, trust_remote_code=True)
         assert tokenizer("a b")["input_ids"] == [4, 5]
         wrapped = load_explicit_tokenizer(tokenizer, model_config=config)
         assert wrapped("a b")["input_ids"] == [4, 5]
 
-        tokenizer = load_hf_tokenizer(tokenizer_only_path)
+        tokenizer = load_tokenizer(tokenizer_only_path)
         assert tokenizer("a b")["input_ids"]
 
         try:
-            load_tokenizer(unported_path)
+            framework_load_tokenizer(unported_path)
         except ValueError as exc:
             message = str(exc)
             assert "not package-owned" in message, message
@@ -641,7 +641,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
             ({"mistral_format": "tekken"}, "mistral_format"),
         ):
             try:
-                load_tokenizer(qwen_path, **kwargs)
+                framework_load_tokenizer(qwen_path, **kwargs)
             except ValueError as exc:
                 assert option in str(exc), str(exc)
             else:
@@ -678,7 +678,7 @@ def test_unsupported_config_requires_package_port_with_clear_error(tmp_path):
 
         sys.meta_path.insert(0, BlockTransformers())
 
-        from gptqmodel.utils.hf import load_model_config
+        from gptqmodel.utils.loading import load_model_config
 
         try:
             load_model_config({str(checkpoint)!r})
@@ -712,21 +712,21 @@ def test_generation_config_autofix_without_transformers():
         sys.meta_path.insert(0, BlockTransformers())
 
         from gptqmodel.models.ports.runtime import GenerationConfig
-        from gptqmodel.utils import hf
+        from gptqmodel.utils import loading
 
         class SpecializedGenerationConfig(GenerationConfig):
             pass
 
         config = GenerationConfig(max_new_tokens=4, do_sample=False)
-        assert hf._is_standard_generation_config(config) is True
+        assert loading._is_standard_generation_config(config) is True
         model = SimpleNamespace(generation_config=config, can_generate=lambda: True)
-        hf.autofix_hf_model_config(model)
+        loading.autofix_model_config(model)
         assert model.generation_config is config
 
         specialized = SpecializedGenerationConfig()
-        assert hf._is_standard_generation_config(specialized) is False
+        assert loading._is_standard_generation_config(specialized) is False
         model = SimpleNamespace(generation_config=specialized, can_generate=lambda: True)
-        hf.autofix_hf_model_config(model)
+        loading.autofix_model_config(model)
         assert model.generation_config is specialized
         assert not any(
             name == "transformers" or name.startswith("transformers.") for name in sys.modules
@@ -770,7 +770,7 @@ def test_package_owned_model_loads_and_quantizes_without_transformers(tmp_path, 
             {str(checkpoint)!r},
             backend=BACKEND.TORCH,
             dtype=torch.bfloat16,
-            quantize_config=GPTQConfig(bits=4, group_size=16, sym=True, offload_to_disk=False, device="cpu"),
+            quant=GPTQConfig(bits=4, group_size=16, sym=True, offload_to_disk=False, device="cpu"),
         )
         assert type(model.model).__module__.startswith("gptqmodel.")
 
@@ -1065,7 +1065,7 @@ def test_cache_rollback_contract_works_without_transformers():
         ids = torch.tensor([[1, 3, 7]])
         exaone_cache = DynamicCache()
         output = exaone(ids, cache=exaone_cache, use_cache=True)
-        assert output.past_key_values is exaone_cache
+        assert output.cache is exaone_cache
         assert exaone_cache.get_seq_length() == 3
 
         from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
@@ -1084,7 +1084,7 @@ def test_cache_rollback_contract_works_without_transformers():
         deepseek = DeepseekV2ForCausalLM(deepseek_config).eval()
         deepseek_cache = DynamicCache()
         output = deepseek(ids, cache=deepseek_cache, use_cache=True)
-        assert output.past_key_values is deepseek_cache
+        assert output.cache is deepseek_cache
         assert deepseek_cache.get_seq_length() == 3
 
         assert not any(

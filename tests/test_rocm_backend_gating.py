@@ -301,7 +301,7 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
         format="qqq", backend=BACKEND.QQQ_TORCH, device="cuda:0", offload_to_disk=False,
     )
     calib = [("the quick brown fox jumps over the lazy dog quantize weights")] * 8
-    model = GPTQModel.load(fixture, qcfg)
+    model = GPTQModel.load(fixture, quant=qcfg)
     model.quantize(CalibrationConfig(dataset=calib, batch_size=1))
 
     packed = [m for _, m in model.model.named_modules() if isinstance(m, QQQTorchLinear)]

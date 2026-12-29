@@ -16,7 +16,7 @@ from gptqmodel.models.ports.native.ernie4_5_vl_moe.modeling_ernie4_5_vl_moe impo
     Ernie4_5_VLMoeForConditionalGeneration,
     Ernie4_5_VLMoeTextRotaryEmbedding,
 )
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -130,7 +130,7 @@ def poison(path, alias):
 @pytest.mark.parametrize("bypass", [False, True])
 def test_native_loading_ignores_hostile_automap(tmp_path, monkeypatch, alias, trust, bypass):
     model = Ernie4_5_VLMoeQModel.loader.build(tiny_config()).eval()
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     marker = poison(tmp_path, alias)
     monkeypatch.setenv(BYPASS_ENV, "1") if bypass else monkeypatch.delenv(BYPASS_ENV, raising=False)
     config = load_model_config(str(tmp_path), trust_remote_code=trust)
@@ -157,13 +157,13 @@ def test_native_forward_cache_generation_and_reload(tmp_path, attention):
     with torch.no_grad():
         complete = model(ids, use_cache=False).logits
         prefix = model(ids[:, :3], use_cache=True)
-        suffix = model(ids[:, 3:], past_key_values=prefix.past_key_values, use_cache=True)
+        suffix = model(ids[:, 3:], cache=prefix.cache, use_cache=True)
         torch.testing.assert_close(suffix.logits, complete[:, 3:], atol=2e-6, rtol=2e-5)
-        assert suffix.past_key_values.get_seq_length() == ids.shape[1]
+        assert suffix.cache.get_seq_length() == ids.shape[1]
         tokens = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False)
         assert tokens.shape == (1, 6)
         assert torch.isfinite(complete).all()
-        model.save(tmp_path, safe_serialization=True)
+        model.save(tmp_path)
         loaded = Ernie4_5_VLMoeQModel.loader.load(str(tmp_path), attn_implementation=attention)
         torch.testing.assert_close(loaded(ids).logits, complete, atol=0, rtol=0)
         assert torch.equal(loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False), tokens)
@@ -186,7 +186,7 @@ def test_public_tokenizer_processor_with_hostile_metadata(public_bundle, tmp_pat
     import numpy as np
     from PIL import Image
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     shutil.copytree(public_bundle, tmp_path, dirs_exist_ok=True)
     marker = tmp_path / "EXECUTED"
@@ -198,7 +198,7 @@ def test_public_tokenizer_processor_with_hostile_metadata(public_bundle, tmp_pat
         (tmp_path / name).write_text(json.dumps(values))
     monkeypatch.setenv(BYPASS_ENV, "1") if bypass else monkeypatch.delenv(BYPASS_ENV, raising=False)
     config = load_model_config(str(tmp_path), trust_remote_code=trust)
-    tokenizer = load_hf_tokenizer(str(tmp_path), model_config=config, trust_remote_code=trust)
+    tokenizer = load_tokenizer(str(tmp_path), model_config=config, trust_remote_code=trust)
     processor = Ernie4_5_VLMoeQModel.loader.load_processor(str(tmp_path), config=config, tokenizer=tokenizer,
                                                        trust_remote_code=trust)
     assert processor.tokenizer is tokenizer
@@ -234,18 +234,18 @@ def test_public_tokenizer_processor_with_hostile_metadata(public_bundle, tmp_pat
 @pytest.mark.parametrize("alias", ALIASES)
 @pytest.mark.parametrize("trust,bypass", [(False, False), (True, True)])
 def test_public_gptqmodel_dispatch_and_processor_reuse(public_bundle, tmp_path, monkeypatch, alias, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
 
     config = tiny_config()
     original = Ernie4_5_VLMoeQModel.loader.build(config).eval()
-    original.save(tmp_path, safe_serialization=True)
+    original.save(tmp_path)
     for source in public_bundle.iterdir():
         if source.name not in {"config.json", "model.safetensors.index.json"}:
             shutil.copyfile(source, tmp_path / source.name)
     marker = poison(tmp_path, alias)
     monkeypatch.setenv(BYPASS_ENV, "1") if bypass else monkeypatch.delenv(BYPASS_ENV, raising=False)
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32,
-                           attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32,
+                           attn=EagerAttn())
     assert type(loaded) is Ernie4_5_VLMoeQModel
     assert type(loaded.model) is Ernie4_5_VLMoeForConditionalGeneration
     assert loaded.trust_remote_code is False
@@ -352,8 +352,8 @@ def test_native_real_media_forward_and_cache(kind):
                        mm_token_type_ids=torch.tensor([[0, type_id, 0, 0]]), use_cache=True, **media)
         assert output.logits.shape == (1, 4, 48)
         assert torch.isfinite(output.logits).all()
-        continued = model(torch.tensor([[7]]), past_key_values=output.past_key_values, use_cache=True)
-        assert continued.past_key_values.get_seq_length() == 5
+        continued = model(torch.tensor([[7]]), cache=output.cache, use_cache=True)
+        assert continued.cache.get_seq_length() == 5
         assert torch.isfinite(continued.logits).all()
 
 
@@ -381,3 +381,19 @@ def test_vendored_port_matches_transformers_numerics(attention):
             model.generate(ids, max_new_tokens=4, do_sample=False),
             oracle.generate(ids, max_new_tokens=4, do_sample=False),
         )
+
+
+@torch.inference_mode()
+def test_cached_router_loss_uses_active_suffix():
+    config = tiny_config()
+    model = Ernie4_5_VLMoeForConditionalGeneration(config).eval()
+    ids = torch.tensor([[0, 2, 3, 0, 5], [1, 2, 3, 4, 5]])
+    mask = ids.ne(0).long()
+    prefix = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
+    result = model(ids[:, 3:], attention_mask=mask, cache=prefix.cache, use_cache=True, output_router_logits=True)
+    valid = mask[:, 3:].flatten().bool().repeat(len(result.router_logits))
+    scores = torch.cat(result.router_logits)[valid].softmax(-1)
+    choices = torch.nn.functional.one_hot(scores.argmax(-1), 2).float()
+    torch.testing.assert_close(result.aux_loss, (choices.mean(0) * scores.mean(0)).sum() * 2)
+    padded = model(ids, attention_mask=torch.zeros_like(mask), use_cache=False, output_router_logits=True)
+    assert padded.aux_loss.item() == 0

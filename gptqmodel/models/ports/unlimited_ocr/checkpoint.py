@@ -73,4 +73,4 @@ def packed_checkpoint_key(name: str) -> str | tuple[str, ...]:
 
     from ....weight_loader.translate import CheckpointTranslator
 
-    return CheckpointTranslator.convert_hf_checkpoint_key(name, checkpoint_mapping(), to_runtime=True)
+    return CheckpointTranslator.convert_checkpoint_key(name, checkpoint_mapping(), to_runtime=True)

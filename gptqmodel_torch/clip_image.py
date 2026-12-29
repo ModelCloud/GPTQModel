@@ -115,10 +115,10 @@ class ClipImagePreprocessor:
     """Return batched NCHW pixel_values from Pillow images or uint8 RGB CHW/NCHW tensors."""
 
     @classmethod
-    def from_checkpoint(cls, directory):
+    def load(cls, src):
         """Load the local processor_config.json image section or legacy preprocessor_config.json."""
-        processor = checkpoint_config(directory, "processor_config.json", optional=True) or {}
-        return cls._from_processor_config(directory, processor)
+        processor = checkpoint_config(src, "processor_config.json", optional=True) or {}
+        return cls._from_processor_config(src, processor)
 
     @classmethod
     def _from_processor_config(cls, directory, processor):

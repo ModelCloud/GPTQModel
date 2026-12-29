@@ -284,26 +284,26 @@ def test_subset_callback_in_place_propagates_without_spurious_warning(monkeypatc
 
 def test_unreadable_config_json_is_reported(tmp_path):
     """A corrupt config.json must fail the public config loader before dispatch."""
-    from gptqmodel.utils import hf as hf_utils
+    from gptqmodel.utils import loading
 
     model_dir = tmp_path / "broken-model"
     model_dir.mkdir()
     (model_dir / "config.json").write_text("{ this is not json", encoding="utf-8")
 
     with pytest.raises(OSError, match="not a valid JSON file"):
-        hf_utils.load_model_config(str(model_dir))
+        loading.load_model_config(str(model_dir))
 
 
 def test_generation_config_is_loaded_not_silently_skipped(tmp_path):
     """Regression: `get_config_dict` vanished in transformers 5, so this path
     always raised AttributeError and the caller silently used defaults."""
-    from gptqmodel.utils import hf as hf_utils
+    from gptqmodel.utils import loading
 
     (tmp_path / "generation_config.json").write_text(
         '{"max_new_tokens": 7, "do_sample": false}', encoding="utf-8"
     )
 
-    cfg = hf_utils._load_sanitized_generation_config(str(tmp_path))
+    cfg = loading._load_sanitized_generation_config(str(tmp_path))
 
     assert cfg is not None, "generation config silently failed to load"
     assert cfg.max_new_tokens == 7
@@ -318,7 +318,7 @@ def test_generation_config_enables_sampling_before_validation(tmp_path):
     `do_sample`; forcing the bit afterwards makes every such model warn that
     those flags "are not valid and may be ignored".
     """
-    from gptqmodel.utils import hf as hf_utils
+    from gptqmodel.utils import loading
 
     (tmp_path / "generation_config.json").write_text(
         '{"max_new_tokens": 11, "do_sample": false,'
@@ -327,14 +327,14 @@ def test_generation_config_enables_sampling_before_validation(tmp_path):
     )
 
     stderr = _captured_stderr(
-        lambda: hf_utils._load_sanitized_generation_config(str(tmp_path))
+        lambda: loading._load_sanitized_generation_config(str(tmp_path))
     )
 
     assert "not valid and may be ignored" not in stderr, (
         "do_sample was forced after validation, so sampling flags were discarded"
     )
 
-    cfg = hf_utils._load_sanitized_generation_config(str(tmp_path))
+    cfg = loading._load_sanitized_generation_config(str(tmp_path))
     assert cfg.do_sample is True
     assert cfg.max_new_tokens == 11
     assert cfg.temperature == 0.5, "sampling fields must survive the load"
@@ -342,7 +342,7 @@ def test_generation_config_enables_sampling_before_validation(tmp_path):
 
 def test_unreadable_generation_config_is_reported(tmp_path, monkeypatch):
     from gptqmodel.models.ports.runtime import GenerationConfig
-    from gptqmodel.utils import hf as hf_utils
+    from gptqmodel.utils import loading
 
     calls = []
 
@@ -353,10 +353,10 @@ def test_unreadable_generation_config_is_reported(tmp_path, monkeypatch):
     def broken_from_pretrained(*_args, **_kwargs):
         raise ValueError("corrupt generation config")
 
-    monkeypatch.setattr(hf_utils, "log", FakeLogger())
+    monkeypatch.setattr(loading, "log", FakeLogger())
     monkeypatch.setattr(GenerationConfig, "load", staticmethod(broken_from_pretrained))
 
-    assert hf_utils._load_sanitized_generation_config(str(tmp_path)) is None
+    assert loading._load_sanitized_generation_config(str(tmp_path)) is None
     assert calls, "an unreadable generation config was silently ignored"
     assert calls[0][1] is True
 

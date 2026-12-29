@@ -251,7 +251,7 @@ def test_mllama_run_input_capture_calls_first_decoder_layer_directly():
 
 def test_mllama_lazy_turtle_conversion_map_matches_checkpoint_prefixes():
     renamings = CheckpointTranslator._normalize_runtime_to_checkpoint_renamings(
-        MLlamaQModel.resolve_hf_conversion_map_reversed(target_model=_CurrentMllamaWrapper())
+        MLlamaQModel.resolve_checkpoint_map(target_model=_CurrentMllamaWrapper())
     )
 
     def convert(path):
@@ -326,3 +326,20 @@ def test_mllama_text_layout_resolves_to_inner_decoder():
     layers, layer_names = get_layers_with_prefixes(model, MLlamaTextQModel.extract_layers_node())
     assert layer_names == ["model.layers.0", "model.layers.1"]
     assert layers[0] is language_model.layers[0]
+
+
+def test_mllama_tile_bias_masks_visible_queries_only():
+    from gptqmodel_torch.mllama_layers import image_visibility
+
+    # Query rows represent two images with two tiles each. Generation
+    # consumes only the last three queries of the accumulated mask.
+    mask = torch.tensor([[[[1, 1], [1, 1]], [[1, 0], [0, 1]], [[0, 0], [0, 0]], [[0, 1], [1, 0]]]])
+    minimum = torch.finfo(torch.bfloat16).min
+    bias, rows = image_visibility(mask, 2, 3, torch.bfloat16)
+    expected = torch.tensor([[[
+        [0, 0, minimum, minimum, minimum, minimum, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0],
+        [minimum, minimum, 0, 0, 0, 0, minimum, minimum],
+    ]]], dtype=torch.bfloat16)
+    torch.testing.assert_close(bias, expected, atol=0, rtol=0)
+    assert rows.tolist() == [[[[True], [False], [True]]]]

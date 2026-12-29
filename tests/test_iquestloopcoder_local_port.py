@@ -32,7 +32,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "cleanroom" / "iquestloopcoder"
 def _write_tokenizer(path: Path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     backend = Tokenizer(
         WordLevel(
@@ -40,9 +41,9 @@ def _write_tokenizer(path: Path):
             unk_token="[UNK]",
         )
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]"
-    ).save_pretrained(path)
+    ).save(dst=path)
 
 
 def _tiny_model():
@@ -105,8 +106,7 @@ def test_offloaded_leaf_matches_resident(tmp_path):
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float32,
-        placement=Placement({"": "cpu", leaf: "disk>cpu"}),
-        offload_dir=tmp_path / "offload",
+        placement=Placement({"": "cpu", leaf: "disk>cpu"}, offload_dir=tmp_path / "offload"),
     )
     assert loaded.model.get_submodule(leaf).weight.is_meta
     with torch.inference_mode():
@@ -118,7 +118,7 @@ def test_lazy_loader_materialization_matches_resident(tmp_path):
     model, source = _checkpoint_source(tmp_path)
     loaded = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             device="cpu",
             group_size=-1,
             offload_to_disk=True,

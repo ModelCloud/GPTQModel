@@ -99,18 +99,6 @@ def test_first_field_dict_unpacks_into_fields():
     assert ours.cache == theirs.cache == 2
 
 
-def test_legacy_cache_keywords_are_accepted_and_mapped():
-    ours = _Output(past_key_values=("legacy",))
-    theirs = _FrameworkOutput(past_key_values=("legacy",))
-    assert ours.cache == theirs.cache == ("legacy",)
-    assert ours.past_key_values == theirs.past_key_values == ("legacy",)
-    assert ours["past_key_values"] == theirs["past_key_values"] == ("legacy",)
-    assert ours.get("cache_params") == theirs.get("cache_params") == ("legacy",)
-
-    with pytest.raises(ValueError, match="both `cache` and `past_key_values`"):
-        _Output(cache=("new",), past_key_values=("old",))
-
-
 def test_pickle_and_deepcopy_roundtrip():
     original = _build(_Output)
     restored = pickle.loads(pickle.dumps(original))

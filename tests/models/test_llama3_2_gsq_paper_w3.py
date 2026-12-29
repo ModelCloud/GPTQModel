@@ -28,7 +28,7 @@ from gsq_paper_data import (
     split_documents,
 )
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, SDPAttn
 from gptqmodel.looper.gsq_training_model import (
     finalize_llama_gsq_wrapper,
     quantize_llama_gsq_model,
@@ -77,8 +77,8 @@ def test_llama3_2_1b_gsq_paper_budget_w3(staged):
                         act_group_aware=False, format=FORMAT.GPTQ_V2,
                         device=DEVICE.CUDA, offload_to_disk=False,
                         gsq_training=recipe)
-    wrapper = GPTQModel.load(str(source), quantize_config=config, dtype=torch.bfloat16,
-                             attn_implementation="sdpa")
+    wrapper = GPTQModel.load(str(source), quant=config, dtype=torch.bfloat16,
+                             attn=SDPAttn())
     wrapper.model.to("cuda:0")
     train, validation, gptq = nm_calibration_documents(wrapper.tokenizer)
     assert (len(train), len(validation), len(gptq)) == (

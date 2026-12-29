@@ -136,7 +136,7 @@ def _quantize(model_dir: Path, rows: list[dict]):
         format=FORMAT.GEMM,
     )
     model = GPTQModel.load(
-        str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH
+        str(model_dir), quant=quantize_config, backend=BACKEND.TORCH
     )
     model.quantize(
         CalibrationConfig(dataset=rows, batch_size=1, min_length=1),

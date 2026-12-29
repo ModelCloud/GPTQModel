@@ -83,16 +83,19 @@ class JevConfig(ModelingConfig):
         return None
 
     @classmethod
-    def load(cls, src, **kwargs):
-        data, _ = cls.get_config_dict(src, **kwargs)
-        if data.get("model_type") != cls.model_type:
-            from ....utils.hf import get_config_selection_kwargs
+    def load(cls, src, *, auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
 
-            config = legacy_config(src, data, get_config_selection_kwargs(kwargs))
+        hub_options = _hub_options(auth, kwargs)
+        data, _ = cls.get_config_dict(src, **hub_options)
+        if data.get("model_type") != cls.model_type:
+            from ....utils.loading import get_config_selection_kwargs
+
+            config = legacy_config(src, data, get_config_selection_kwargs(hub_options))
             if config is None:
                 raise ValueError("Expected a JEV config or decision-head metadata")
             return config
-        return super().load(src, **kwargs)
+        return super().load(src, auth=auth, **kwargs)
 
 
 @dataclass
@@ -150,7 +153,7 @@ class JevForDecision(DecisionMixin, NativeModelBase):
 
     @classmethod
     def checkpoint_config(cls, path, **kwargs):
-        from ....utils.hf import get_config_selection_kwargs
+        from ....utils.loading import get_config_selection_kwargs
 
         selection = get_config_selection_kwargs(kwargs)
         payload, _ = ConfigBase.get_config_dict(path, **selection)
@@ -161,7 +164,7 @@ class JevForDecision(DecisionMixin, NativeModelBase):
 
     @classmethod
     def load(cls, src, *args, config=None, decision_config=None, **kwargs):
-        from ....utils.hf import get_config_selection_kwargs
+        from ....utils.loading import get_config_selection_kwargs
 
         selection = get_config_selection_kwargs(kwargs)
         payload, _ = ConfigBase.get_config_dict(src, **selection)
@@ -224,7 +227,7 @@ class JevForDecision(DecisionMixin, NativeModelBase):
 
 class JevProcessor:
     @classmethod
-    def load(cls, src, *, config=None, **kwargs):
+    def load(cls, src, *, config=None, auth: str | None = None, **kwargs):
         if config is None:
-            config = JevConfig.load(src, **kwargs)
-        return NativeProcessor.load(src, config=config.text_config, **kwargs)
+            config = JevConfig.load(src, auth=auth, **kwargs)
+        return NativeProcessor.load(src, auth=auth, config=config.text_config, **kwargs)

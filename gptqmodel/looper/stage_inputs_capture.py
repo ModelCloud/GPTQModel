@@ -39,7 +39,7 @@ if TYPE_CHECKING:  # pragma: no cover - import for typing only
     from .module_looper import ModuleLooper
 
 
-_VISION_INPUT_KEYS = frozenset(("pixel_values", "images"))
+_VISION_INPUT_KEYS = frozenset(("pixel_values", "images", "flattened_patches"))
 
 
 def _has_vision_inputs(example: Dict[str, Any]) -> bool:
@@ -376,7 +376,7 @@ class StageInputsCapture:
             )
             # `transformers` 5 hands some blocks their causal mask positionally:
             # `GPT2Model.forward` calls every block as
-            # `block(hidden_states, past_key_values, causal_mask, ...)`. Reading
+            # `block(hidden_states, cache, causal_mask, ...)`. Reading
             # `kwargs` alone therefore captured `attention_mask=None` for GPT-2,
             # and replay ran every layer without causality under eager attention
             # and without padding under SDPA. Bind the block's own signature and

@@ -1,0 +1,15 @@
+LongT5
+Independent GPT-QModel implementation of local and transient-global LongT5 encoder attention.
+The decoder, topology, and checkpoint mapping extend the native T5 port.
+
+Architecture
+LongT5: Efficient Text-To-Text Transformer for Long Sequences
+https://aclanthology.org/2022.findings-naacl.55/
+
+Published checkpoint inventories
+https://huggingface.co/google/long-t5-local-base/tree/495147576566a61d910384ed880fcefa6ec40b49
+https://huggingface.co/google/long-t5-tglobal-base/tree/aecb1376e5bd78db32ebc5c9deb257449b9e2b21
+https://huggingface.co/google/long-t5-tglobal-large/tree/fb4ba84440d10e9b93fd626fb460683372329d4a
+
+Tests use Transformers v5.26.0 as a behavioral reference.
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/longt5

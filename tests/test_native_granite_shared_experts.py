@@ -193,11 +193,11 @@ def test_lazy_granite_materializes_released_experts_down_proj(tmp_path, family):
         json.dumps({"weight_map": dict.fromkeys(released, "model.safetensors")})
     )
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(checkpoint_path),
+    turtle = CheckpointSource.load(
+        src=str(checkpoint_path),
         config=config,
         target_model=shell,
-        hf_conversion_map_reversed=definition.resolve_hf_conversion_map_reversed(shell),
+        checkpoint_map=definition.resolve_checkpoint_map(shell),
         checkpoint_aliases=definition.lazy_checkpoint_aliases,
     )
     assert turtle is not None

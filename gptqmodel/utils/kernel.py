@@ -114,7 +114,6 @@ _OPTIONAL_MIN_INT_FIELDS = {
     "image_fetch_max_bytes": 1,
     "image_fetch_max_pixels": 1,
     "exl3_tile_batch": 1,
-    "max_packers": 1,
     "pool_intraop_threads": 0,
 }
 
@@ -327,12 +326,11 @@ class KernelConfig:
     # consumers through this adapter.
     compiler_cache: Optional[bool] = None
 
-    # Thread counts. Replace ``GPTQMODEL_CPU_WORKERS``,
-    # ``GPTQMODEL_CUDA_WORKERS`` and ``GPTQMODEL_MAX_PACKERS``. ``None`` keeps
+    # Thread counts. Replace ``GPTQMODEL_CPU_WORKERS`` and
+    # ``GPTQMODEL_CUDA_WORKERS``. ``None`` keeps
     # the platform-derived default.
     cpu_workers: Optional[int] = None
     cuda_workers: Optional[int] = None
-    max_packers: Optional[int] = None
     # CPU packing process pool. Replace ``GPTQMODEL_CPU_PACK_WORKERS`` (``0``
     # disables the pool, ``1`` forces the serial path) and
     # ``GPTQMODEL_CPU_PACK_START_METHOD``. ``None`` keeps the platform-derived
@@ -594,7 +592,7 @@ def resolve_kernel_config(owner: Any = None, *, use_process_default: bool = True
 
     The policy an API boundary resolved for the config (typed backend plus its
     runtime or legacy kernel, kept in ``owner._resolved_kernel``) wins; then an
-    explicit ``owner.kernel``, then ``owner.runtime``; otherwise the
+    explicit ``owner.kernel`` combined with ``owner.runtime``; otherwise the
     process-wide policy installed by a looper or ``GPTQModel.load`` applies.
     Run boundaries pass ``use_process_default=False`` so an unset run resets
     to fresh defaults rather than inheriting the previous run's process
@@ -611,9 +609,13 @@ def resolve_kernel_config(owner: Any = None, *, use_process_default: bool = True
     if isinstance(resolved, KernelConfig):
         return resolved
     kernel = getattr(owner, "kernel", None) if owner is not None else None
-    if isinstance(kernel, KernelConfig):
-        return kernel
     runtime = getattr(owner, "runtime", None) if owner is not None else None
+    if isinstance(kernel, KernelConfig):
+        if runtime is None:
+            return kernel
+        from .backend_config import resolve_backend_config
+
+        return resolve_backend_config(None, kernel, runtime)[1]
     if runtime is not None:
         return runtime.to_kernel_config()
     return get_kernel_config() if use_process_default else KernelConfig()

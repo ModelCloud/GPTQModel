@@ -509,12 +509,12 @@ import torch
 model_dir = sys.argv[1]
 mode = sys.argv[2]
 
-from transformers import AutoTokenizer
+from gptqmodel import Tokenizer as NativeTokenizer
 
 from gptqmodel import BACKEND, GPTQModel, CalibrationConfig
 from gptqmodel.quantization import GPTQConfig
 
-tokenizer = AutoTokenizer.from_pretrained(model_dir)
+tokenizer = NativeTokenizer.load(src=model_dir)
 calibration = [
     dict(tokenizer(text, return_tensors="pt"))
     for text in [
@@ -535,7 +535,7 @@ if mode == "filter":
         offload_to_disk=False,
         compute_device_filter=lambda devices: [d for d in devices if d.index != 0],
     )
-    model = GPTQModel.load(model_dir, config, dtype=torch.float16, backend=BACKEND.TORCH)
+    model = GPTQModel.load(model_dir, quant=config, dtype=torch.float16, backend=BACKEND.TORCH)
 else:
     config = GPTQConfig(bits=4, group_size=32, desc_act=False, offload_to_disk=False)
     model = GPTQModel.load(

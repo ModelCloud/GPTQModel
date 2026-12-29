@@ -1,0 +1,10 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+The native image-to-text port implements the TrOCR architecture described in
+"TrOCR: Transformer-based Optical Character Recognition with Pre-trained Models"
+by Li et al. It uses the published Microsoft model tensors for parity tests.
+
+Reference: https://arxiv.org/abs/2109.10282
+Printed: https://huggingface.co/microsoft/trocr-base-printed/tree/93450be3f1ed40a930690d951ef3932687cc1892
+Handwritten: https://huggingface.co/microsoft/trocr-base-handwritten/tree/eaacaf452b06415df8f10bb6fad3a4c11e609406

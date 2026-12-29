@@ -108,7 +108,7 @@ void launch_decode_streamk_t(const void* a, const int32_t* b, const void* s,
       T == 1 ? kStages : (T == 2 ? (W8 ? 5 : 4) : (T == 3 ? 3 : (W8 ? 4 : 2)));
   constexpr int kUnitK = W8 ? 16 : 32;
   const int ctas_per_sm = cached_occupancy_for_device(
-      -1, swordfish_decode_streamk_kernel<type_id, T, HAS_ZP, W8, CTA_QUAD>,
+      -1, cutlass_swordfish_decode_streamk_kernel<type_id, T, HAS_ZP, W8, CTA_QUAD>,
       kDecodeThreads, 2);
   const int m_tiles = (m + 15) / 16;
   const int m_groups = (m_tiles + T - 1) / T;
@@ -132,7 +132,7 @@ void launch_decode_streamk_t(const void* a, const int32_t* b, const void* s,
   }
   if (ctas < 1) ctas = 1;
   if (!c_zeroed) launch_zero_c<scalar_t>(c, m, n, stream);
-  swordfish_decode_streamk_kernel<type_id, T, HAS_ZP, W8, CTA_QUAD>
+  cutlass_swordfish_decode_streamk_kernel<type_id, T, HAS_ZP, W8, CTA_QUAD>
       <<<ctas, kDecodeThreads, 0, stream>>>(
           reinterpret_cast<const scalar_t*>(a), b,
           reinterpret_cast<const scalar_t*>(s),
@@ -149,7 +149,7 @@ void launch_decode_atomic_t(const void* a, const int32_t* b, const void* s,
   constexpr int kStagesT = T == 1 ? kStages : (T == 2 ? 4 : 3);
   // per (type, T) instantiation
   const int ctas_per_sm = cached_occupancy_for_device(
-      -1, swordfish_decode_kernel<type_id, true, T, HAS_ZP, W8>,
+      -1, cutlass_swordfish_decode_kernel<type_id, true, T, HAS_ZP, W8>,
       kDecodeThreads, 4);
   const int m_ctas = (m + 16 * T - 1) / (16 * T);
   const int nb = n / kBlockN;
@@ -175,7 +175,7 @@ void launch_decode_atomic_t(const void* a, const int32_t* b, const void* s,
   if (split > 1 && !c_zeroed) {
     launch_zero_c<scalar_t>(c, m, n, stream);
   }
-  swordfish_decode_kernel<type_id, true, T, HAS_ZP, W8>
+  cutlass_swordfish_decode_kernel<type_id, true, T, HAS_ZP, W8>
       <<<sgrid, kDecodeThreads, 0, stream>>>(
           reinterpret_cast<const scalar_t*>(a), b,
           reinterpret_cast<const scalar_t*>(s),
@@ -208,7 +208,7 @@ void launch_decode(const void* a, const int32_t* b, const void* s,
   using scalar_t = typename marlin::MarlinScalarType<type_id>::scalar_t;
   if (deterministic) {
     dim3 grid((m + 15) / 16, n / kBlockN);
-    swordfish_decode_kernel<type_id, false, 1, HAS_ZP, W8>
+    cutlass_swordfish_decode_kernel<type_id, false, 1, HAS_ZP, W8>
         <<<grid, kDecodeThreads, 0, stream>>>(
             reinterpret_cast<const scalar_t*>(a), b,
             reinterpret_cast<const scalar_t*>(s),
@@ -264,7 +264,7 @@ void launch_decode(const void* a, const int32_t* b, const void* s,
     }
   } else {
     dim3 grid((m + 15) / 16, n / kBlockN);
-    swordfish_decode_kernel<type_id, false, 1, HAS_ZP, W8>
+    cutlass_swordfish_decode_kernel<type_id, false, 1, HAS_ZP, W8>
         <<<grid, kDecodeThreads, 0, stream>>>(
             reinterpret_cast<const scalar_t*>(a), b,
             reinterpret_cast<const scalar_t*>(s),

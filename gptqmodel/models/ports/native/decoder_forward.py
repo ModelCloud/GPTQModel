@@ -2,13 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import torch
-from ..runtime import DynamicCache
-from ..runtime import create_causal_mask, create_sliding_window_causal_mask
 
-from ..runtime import BaseModelOutputWithPast, capture_outputs, deprecate_kwarg, merge_with_config_defaults
+from ..residual_paths import lpcd_residual_paths, postnorm_residual_paths, sequential_residual_paths
+from ..runtime import (
+    BaseModelOutputWithPast,
+    DynamicCache,
+    capture_outputs,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
+    merge_with_config_defaults,
+)
 
 
-class _DenseDecoderForward:
+class DenseDecoderForward:
     input_error = "Supply exactly one of input_ids and inputs_embeds"
 
     @merge_with_config_defaults
@@ -31,21 +37,15 @@ class _DenseDecoderForward:
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class DenseDecoderForward(_DenseDecoderForward):
-    forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(_DenseDecoderForward.forward)
-
-
 class CausalMaskDecoderForward(DenseDecoderForward):
     input_error = "Specify exactly one of input_ids and inputs_embeds"
 
 
-class CausalMaskDecoderForward528(_DenseDecoderForward):
+class CausalMaskDecoderForward528(DenseDecoderForward):
     input_error = "Supply exactly one of input_ids and inputs_embeds."
-    forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(_DenseDecoderForward.forward)
 
 
 class LayerTypeMaskDecoderForward:
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
@@ -71,6 +71,7 @@ class LayerTypeMaskDecoderForward:
 
 
 class PreNormDecoderForward:
+    @lpcd_residual_paths(sequential_residual_paths)
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
                 use_cache=False, position_embeddings=None, **kwargs):
         update, _ = self.self_attn(
@@ -81,11 +82,8 @@ class PreNormDecoderForward:
         return residual + self.mlp(self.post_attention_layernorm(residual))
 
 
-class CacheAliasPreNormForward(PreNormDecoderForward):
-    forward = deprecate_kwarg("past_key_values", "5.30", new_name="cache")(PreNormDecoderForward.forward)
-
-
 class PostNormDecoderForward:
+    @lpcd_residual_paths(postnorm_residual_paths)
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
         update, _ = self.self_attn(hidden_states, position_embeddings=position_embeddings,

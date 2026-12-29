@@ -4,6 +4,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -26,7 +27,7 @@ def _run_without_transformers(body):
     )
     return subprocess.run(
         [sys.executable, "-c", script],
-        cwd=util.__file__.rsplit("/gptqmodel_torch/", 1)[0],
+        cwd=Path(__file__).resolve().parents[1],
         check=False,
         capture_output=True,
         text=True,

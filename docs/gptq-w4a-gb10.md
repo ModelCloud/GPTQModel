@@ -23,6 +23,9 @@ tensors' values and dtypes, including BF16 tensors outside the FP16 range.
 | `w4afp8` | E4M3, one dynamic scale per token | Exact E4M3 representation of each centered INT4 code | Apply each original GPTQ group scale to its FP8 MMA partial result |
 | `w4a_nvfp4` | E2M1, least-squares-refined E4M3 scale per 16 values, calibrated global scale | Two exact E2M1 planes satisfying `centered_code = low + 4 × high` | Add the two native FP4 partial results per group, then apply the original GPTQ scale |
 
+The packed-weight decode and NVFP4 post-init packing scratch are bounded as
+described in [W4A nibble decode and NVFP4 weight packing](kernel-scratch-lifecycle.md#w4a-nibble-decode-and-nvfp4-weight-packing).
+
 The code-preserving NVFP4 RMSNorm computes reciprocal RMS in FP32 and
 applies it as a per-token multiplier to the carrier on the same device.
 This internal norm path does not materialize a host scalar. The public
@@ -227,6 +230,8 @@ native FP8 or FP4 GEMM and return the model dtype. Carriers also retain a
 wider reference value for residual arithmetic and normalization. `q_proj`,
 `k_proj`, and `v_proj` share one encoded RMSNorm output; `gate_proj` and
 `up_proj` share another. The saved INT32-packed GPTQ weights are unchanged.
+Transient scratch and boundary lifetimes are documented in the
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#w4a-encoded-activation-stream-scratch).
 
 | Selected Llama 3.2 decoder boundary | Activation handed to next module |
 | --- | --- |
@@ -329,18 +334,16 @@ flowchart TD
 
 ```python
 import torch
-from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import GPTQConfig
+from gptqmodel import DtypeConfig, GPTQConfig, Quantize
 
 qcfg = GPTQConfig(
     bits=4, group_size=128, sym=True, desc_act=False,
     activation="w4afp8",  # or "w4a_nvfp4"
     offload_to_disk=False,
 )
-model = GPTQModel.load(model_path, qcfg, device="cuda", dtype=torch.bfloat16)
-model.quantize(CalibrationConfig(dataset=calibration_data))
-model.save(output_path)
-loaded = GPTQModel.load(output_path, device="cuda", dtype=torch.bfloat16)
+dtypes = DtypeConfig(compute=torch.bfloat16)
+job = Quantize(qcfg, model=model_path, data=calibration_data, device="cuda", dtypes=dtypes)
+loaded = job.Run().save(output_path).load(device="cuda", dtypes=dtypes)
 ```
 
 The stream policy selects its own backend when `backend=AUTO` and is

@@ -239,7 +239,7 @@ def test_qwen_omni_preserves_release_layout_and_paged_generation(omni_source, om
     append = torch.tensor([[6, 21]], device=device)
     continuation = (torch.arange(prompt["input_ids"].size(1), prompt["input_ids"].size(1) + 2, device=device)
                     + delta).unsqueeze(0).expand(3, -1, -1)
-    cached = reference(append, cache=prefix.past_key_values, position_ids=continuation, use_cache=True).logits
+    cached = reference(append, cache=prefix.cache, position_ids=continuation, use_cache=True).logits
     capture = tmp_path / "candidate.safetensors"
     subprocess.run([sys.executable, "-m", "tests.test_standalone_qwen2_5_omni",
                     str(omni_packed), device, str(capture)], check=True, timeout=180)

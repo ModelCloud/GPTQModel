@@ -34,13 +34,13 @@ class GraniteSpeechProcessor(ProcessorMixin):
 
     @classmethod
     def load(cls, src, tokenizer=None, config=None, subfolder="", **kwargs):
-        from ....utils.hf import load_hf_tokenizer
+        from ....utils.loading import load_tokenizer
 
         root = Path(src) / subfolder
         if config is None:
             config = cls.config_class.load(src, subfolder=subfolder, **kwargs)
         if tokenizer is None:
-            tokenizer = load_hf_tokenizer(src, model_config=config, subfolder=subfolder, **kwargs)
+            tokenizer = load_tokenizer(src, model_config=config, subfolder=subfolder, **kwargs)
         path = root / "processor_config.json"
         settings = json.loads(path.read_text()) if path.exists() else {}
         path = root / "preprocessor_config.json"

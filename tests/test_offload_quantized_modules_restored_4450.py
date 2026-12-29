@@ -397,7 +397,7 @@ def test_default_offload_quantize_leaves_a_normal_in_session_model(tmp_path, met
     )
     assert qcfg.offload_to_disk
 
-    qmodel = GPTQModel.load(str(model_dir), quantize_config=qcfg, backend=BACKEND.TORCH)
+    qmodel = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
     qmodel.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
 
     hf = qmodel.model

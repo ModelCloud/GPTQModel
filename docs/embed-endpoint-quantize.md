@@ -1,6 +1,6 @@
 # Embedding-endpoint quantization: fresh quantize vs requantize
 
-`quantize(embed_quant_config=...)` and `quantize(embed_quant_mode=...)` select
+`quantize(embed=...)` selects
 the input embedding, the output head, or both. These endpoints are
 **requantize** targets: `requantize()` re-packs them from a loaded quantized
 checkpoint whose endpoint is already a real module. A fresh `quantize()` starts
@@ -11,7 +11,7 @@ describes the fail-closed boundary introduced for #5111.
 
 ```mermaid
 flowchart TD
-    A["BaseQModel.quantize(calibration, *, embed_quant_config / embed_quant_mode)"] --> N["_normalize_embed_quant_config"]
+    A["BaseQModel.quantize(calibration, *, embed)"] --> N["_normalize_embed_quant_config"]
     N --> Q{"self.quantized?"}
     Q -- "yes" --> E{"previous run rotated the weights<br/>but failed or packed no module?"}
     Q -- "no: fresh quantize" --> T{"mode is OUTPUT or BOTH<br/>and lm_head is tied?"}
@@ -41,7 +41,7 @@ A GPTQ run whose `dynamic` rules exclude every module completes with
 
 | Next call | Result |
 | --- | --- |
-| `save()`, `save_pretrained()`, `save_quantized()` | `ValueError` before any file is written |
+| `model.save(dst=directory)` | `ValueError` before any file is written |
 | Endpoint `quantize()` or `requantize()`, no rotation | Runs; the model can be saved once an endpoint is packed |
 | Any retry after `rotation` | `EnvironmentError`; the weights are already rotated |
 

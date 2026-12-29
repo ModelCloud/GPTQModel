@@ -4,6 +4,7 @@
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -62,7 +63,7 @@ def packed(tmp_path_factory, request):
         for name, parameter in model.named_parameters():
             if name.endswith("norm.weight"):
                 parameter.uniform_(0.5, 1.5)
-        model.save(dense, max_shard_size="24KB")
+        model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
     save_tokenizer(dense)
     modes = {"plain": "convert", "sinks": "convert_gptq_v2", "deci_nas": "calibrate_gptq_v2"}
     return convert_sharded(dense, root / "packed", modes[request.param])
@@ -102,12 +103,12 @@ def test_nas_cache_failure_preserves_history(packed):
 
 
 def test_nas_padding_and_additive_masks(packed):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     standalone = load_checkpoint(packed, device="cpu")
     native = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
     ).model.eval()
     with torch.inference_mode():
         for mode in ("padding", "additive"):

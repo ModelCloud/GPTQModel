@@ -8,9 +8,8 @@ from pathlib import Path
 
 import pytest
 import torch
-from transformers import AutoTokenizer
 
-from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import CalibrationConfig, GPTQModel, QuantizeConfig, Tokenizer
 from gptqmodel.models.writer import QUANT_LOG_NSAMPLES
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig
@@ -54,7 +53,7 @@ def test_qwen3_moe_awq_aggregates_variable_length_features_across_batches():
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required for the real-checkpoint AWQ integration test")
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_PATH, local_files_only=True)
+    tokenizer = Tokenizer.load(src=MODEL_PATH, local_files_only=True)
     calibration = _variable_length_calibration(tokenizer)
     raw_tokens = sum(CALIBRATION_LENGTHS)
     retained_tokens = max(CALIBRATION_LENGTHS)
@@ -70,7 +69,7 @@ def test_qwen3_moe_awq_aggregates_variable_length_features_across_batches():
         offload_to_disk=False,
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
-    model = GPTQModel.load(str(MODEL_PATH), quantize_config=quantize_config)
+    model = GPTQModel.load(str(MODEL_PATH), quant=quantize_config)
     assert model.__class__.awq_input_feature_aggregation("mlp") == {
         "mode": "token_rows",
         "capture_root": True,

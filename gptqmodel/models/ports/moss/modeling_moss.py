@@ -24,7 +24,6 @@ from ..runtime import (
     DynamicCache,
     DynamicLayer,
     GenerationMixin,
-    deprecate_kwarg,
     get_checkpoint_conversion_mapping,
     register_checkpoint_conversion_mapping,
 )
@@ -174,7 +173,6 @@ class MossModel(MossModelBase):
     def set_input_embeddings(self, embeddings):
         self.token_embedding = embeddings
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, cache=None, attention_mask=None,
                 token_type_ids=None, position_ids=None, head_mask=None, inputs_embeds=None,
                 use_cache=None, output_attentions=None, output_hidden_states=None, return_dict=None, **kwargs):
@@ -234,7 +232,7 @@ class MossModel(MossModelBase):
         if output_hidden_states:
             states += (hidden,)
         result = BaseModelOutputWithPast(last_hidden_state=hidden,
-                                        past_key_values=cache if use_cache else None,
+                                        cache=cache if use_cache else None,
                                         hidden_states=states, attentions=attentions)
         return result if return_dict else result.to_tuple()
 
@@ -248,13 +246,12 @@ class MossForCausalLM(MossModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.n_embd, config.vocab)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(self, input_ids=None, cache=None, attention_mask=None,
                 token_type_ids=None, position_ids=None, head_mask=None, inputs_embeds=None,
                 labels=None, use_cache=None, output_attentions=None, output_hidden_states=None,
                 return_dict=None, logits_to_keep=0, **kwargs):
         return_dict = self.config.return_dict if return_dict is None else return_dict
-        outputs = self.transformer(input_ids=input_ids, past_key_values=cache,
+        outputs = self.transformer(input_ids=input_ids, cache=cache,
                                    attention_mask=attention_mask, token_type_ids=token_type_ids,
                                    position_ids=position_ids, head_mask=head_mask, inputs_embeds=inputs_embeds,
                                    use_cache=use_cache, output_attentions=output_attentions,
@@ -268,6 +265,6 @@ class MossForCausalLM(MossModelBase, GenerationMixin):
                 raise ValueError("MOSS labels require logits_to_keep=0")
             loss = F.cross_entropy(logits[:, :-1].reshape(-1, self.config.vocab),
                                    labels[:, 1:].reshape(-1).to(logits.device)).to(hidden.dtype)
-        result = CausalLMOutputWithPast(loss=loss, logits=logits, past_key_values=outputs.past_key_values,
+        result = CausalLMOutputWithPast(loss=loss, logits=logits, cache=outputs.cache,
                                        hidden_states=outputs.hidden_states, attentions=outputs.attentions)
         return result if return_dict else result.to_tuple()

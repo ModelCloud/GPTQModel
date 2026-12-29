@@ -14,7 +14,7 @@ from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.llada2 import LLaDA2MoeQModel
 from gptqmodel.models.ports.llada2.configuration_llada2_moe import LLaDA2MoeConfig
 from gptqmodel.models.ports.llada2.modeling_llada2_moe import LLaDA2MoeModelLM
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 VERSIONS = ["2.0", "2.0-mini-preview", "2.0-flash-preview", "2.0-cap", "2.1", "2.2"]
@@ -64,7 +64,7 @@ def tiny_model(version="2.1", **overrides):
 
 def hostile_checkpoint(path, version="2.1"):
     model = tiny_model(version)
-    model.save(path, safe_serialization=True)
+    model.save(path)
     config = json.loads((path / "config.json").read_text())
     config["auto_map"] = dict.fromkeys(
         ("AutoConfig", "AutoModel", "AutoModelForCausalLM", "AutoTokenizer"), "evil.CheckpointCode"
@@ -491,12 +491,13 @@ def test_22_delete_split_tracking_final_round_and_loop_escape(monkeypatch):
 
 def write_tokenizer(path):
     from tokenizers import Tokenizer, models, pre_tokenizers
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {"[PAD]": 0, "[UNK]": 1, **{f"t{i}": i for i in range(2, 37)}}
     tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]").save(dst=path)
 
 
 @pytest.mark.parametrize(
@@ -511,7 +512,7 @@ def write_tokenizer(path):
     ],
 )
 def test_public_explicit_version_and_hostile_maps(tmp_path, monkeypatch, version, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -523,7 +524,7 @@ def test_public_explicit_version_and_hostile_maps(tmp_path, monkeypatch, version
     data.pop("llada_version")
     (tmp_path / "config.json").write_text(json.dumps(data))
     loaded = GPTQModel.load(
-        str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust, llada_version=version
+        str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), llada_version=version
     )
     assert type(loaded) is LLaDA2MoeQModel
     assert type(loaded.model) is LLaDA2MoeModelLM
@@ -546,14 +547,14 @@ def test_safetensors_dtype_roundtrip_and_failed_retry(tmp_path, version, dtype):
 
     model = tiny_model(version)
     # Check strict FP32 on load, not on .to(dtype), which intentionally casts all buffers.
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     first = LLaDA2MoeQModel.loader.load(tmp_path, dtype=dtype).eval()
     assert first.model.layers[1].mlp.router.expert_bias.dtype == torch.float32
     ids = torch.tensor([[2, 3, 5, 6]])
     expected = first(ids).logits
     assert torch.isfinite(expected).all()
     destination = tmp_path / "roundtrip"
-    first.save(destination, safe_serialization=True)
+    first.save(destination)
     second = LLaDA2MoeQModel.loader.load(destination, dtype=dtype).eval()
     assert first.state_dict().keys() == second.state_dict().keys()
     for key, value in first.state_dict().items():
@@ -581,12 +582,12 @@ def test_causal_cache_continuation_invalid_mask_retry_and_diffusion_visibility(v
     with torch.no_grad():
         full = model(ids, attention_mask=torch.ones_like(ids)).logits
         prefill = model(ids[:, :2], attention_mask=torch.ones(1, 2), use_cache=True)
-        cache = prefill.past_key_values
+        cache = prefill.cache
         assert isinstance(cache, DynamicCache)
         with pytest.raises(ValueError, match="shape"):
-            model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(1, 3), use_cache=True)
+            model(ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 3), use_cache=True)
         assert cache.get_seq_length() == 2
-        continued = model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(1, 4), use_cache=True)
+        continued = model(ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 4), use_cache=True)
         torch.testing.assert_close(continued.logits, full[:, 2:], rtol=1e-5, atol=2e-7)
         assert cache.get_seq_length() == 4
         changed = ids.clone()
@@ -628,7 +629,7 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
             if hasattr(layer.mlp, "router"):
                 layer.mlp.router.weight.normal_(std=0.5)
                 layer.mlp.router.expert_bias.copy_(torch.tensor([0.001, -0.0008, 0.0013, -0.0004]))
-    reference.save(tmp_path, safe_serialization=True)
+    reference.save(tmp_path)
     write_tokenizer(tmp_path)
     # Force the same API-only dispatch path as ambiguous published configs.
     data = json.loads((tmp_path / "config.json").read_text())
@@ -639,7 +640,7 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
         llada_version=version,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload),
+        quant=AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload),
     )
     assert wrapper.model.config.llada_version == version
     # Offloaded loads keep weights lazy, so snapshot the saved source norms.
@@ -774,7 +775,7 @@ def test_invalid_generation_retry_cache_rejection_and_22_batch_boundary():
     with pytest.raises(ValueError, match="shape"):
         model.generate(ids.expand(2, -1))
     with pytest.raises(ValueError, match="DynamicCache"):
-        model(ids, past_key_values=())
+        model(ids, cache=())
     assert model.generate(ids, gen_length=0).shape == (1, 0)
     result = model.generate(
         ids, gen_length=2, block_length=2, steps=2, mask_id=35, eos_id=None, max_post_steps=0, threshold=-1, top_k=1
@@ -813,13 +814,13 @@ def test_default_lazy_offload_preserves_strict_fp32_nonzero_bias(tmp_path, dtype
     bias = reference.state_dict()[bias_name]
     bias.copy_(torch.tensor([0.001234567, -0.000987654, 0.001345678, -0.000456789]))
     reference.model.layers[1].mlp.router.weight.data.normal_(std=0.5)
-    reference.save(tmp_path, safe_serialization=True)
+    reference.save(tmp_path)
     write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(
         str(tmp_path),
         dtype=dtype,
         backend=BACKEND.TORCH,
-        quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
     )
     calibration = [
         {

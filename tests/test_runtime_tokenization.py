@@ -42,7 +42,7 @@ def test_tokenizer_classes_keep_native_identity():
     assert not issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.TokenizersBackend)
     assert runtime.TokenizersBackend is tokenization_tokenizers.TokenizersBackend
     assert runtime.PythonBackend is not tokenization_python.PythonBackend
-    assert runtime.PythonBackend.__module__ == "gptqmodel_torch.runtime.tokenization_python"
+    assert runtime.PythonBackend.__module__ == "tokenicer.compat.runtime.tokenization_python"
     assert issubclass(runtime.PythonBackend, runtime.TokenizerBase)
     assert not issubclass(tokenization_python.PythonBackend, runtime.PythonBackend)
     assert not issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.PythonBackend)

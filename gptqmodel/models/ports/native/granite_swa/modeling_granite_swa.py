@@ -20,7 +20,7 @@ from .configuration_granite_swa import GraniteSWAConfig
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return eager_gqa(
         query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training,
-        sinks=module.sinks,
+        sinks=module.sinks, sink_lse_in_input_dtype=True,
     )
 
 

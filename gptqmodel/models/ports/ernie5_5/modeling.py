@@ -11,7 +11,7 @@ import torch
 from gptqmodel_torch.ernie5_5.model import ErnieBackbone
 
 from ..model_entry import TypedModelBase
-from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple, deprecate_kwarg
+from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple
 from .configuration import Ernie5_5Config
 
 
@@ -73,7 +73,6 @@ class Ernie5_5ForCausalLM(ErnieBackbone, TypedModelBase, GenerationMixin):
 
     @can_return_tuple
     @torch.no_grad()
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,

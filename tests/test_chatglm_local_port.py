@@ -16,7 +16,7 @@ from torch.nn import functional as F
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.chatglm import ChatGLMQModel
 from gptqmodel.models.local import LocalModelLoader
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 TOKENIZER_CONTRACTS = json.loads((Path(__file__).resolve().parent /
@@ -78,7 +78,7 @@ def _assert_tokenizer_contract(tokenizer, release):
 @pytest.mark.parametrize('trust', [None, False, True])
 @pytest.mark.parametrize('bypass', [False, True])
 def test_chatglm_released_tokenizer_public_load(tmp_path, monkeypatch, release, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel_torch.tokenization import Tokenicer
     contract = TOKENIZER_CONTRACTS[release]
     model = _model(rope_ratio=500 if release == 'glm4' else None,
@@ -91,10 +91,10 @@ def test_chatglm_released_tokenizer_public_load(tmp_path, monkeypatch, release, 
     (tmp_path / 'tokenization_chatglm.py').write_text(
         (tmp_path / 'checkpoint_code.py').read_text())
     _bypass(monkeypatch, bypass)
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device='cpu', dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device='cpu', dtype=torch.float32)
     assert isinstance(loaded.tokenizer, Tokenicer)
     assert not isinstance(loaded.tokenizer.tokenizer, Tokenicer)
-    assert type(loaded.tokenizer.tokenizer).__module__.startswith('gptqmodel.models.ports.chatglm.')
+    assert type(loaded.tokenizer.tokenizer).__module__ == f'tokenicer.compat.models.chatglm_tokenization_{release}'
     assert not marker.exists()
     _assert_tokenizer_contract(loaded.tokenizer, release)
     tokens = loaded.tokenizer(contract['texts'][0]['text'], return_tensors='pt')
@@ -107,7 +107,7 @@ def test_chatglm_released_tokenizer_public_load(tmp_path, monkeypatch, release, 
 
 @pytest.mark.parametrize('release', ['glm2', 'glm3', 'glm4'])
 def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, release):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel_torch.tokenization import Tokenicer
 
     contract = TOKENIZER_CONTRACTS[release]
@@ -125,7 +125,7 @@ def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, relea
     asset = source / 'tokenizer.model'
     asset.write_bytes(b'not a SentencePiece or TikToken model')
     with pytest.raises((ValueError, RuntimeError, OSError, TypeError)):
-        GPTQModel.load(str(source), trust_remote_code=True, device='cpu', dtype=torch.float32)
+        GPTQModel.load(str(source), remote=RemoteCodeConfig(model=True, tokenizer=True), device='cpu', dtype=torch.float32)
     assert not marker.exists()
     shutil.copyfile(_released_assets(release)['tokenizer.model'], asset)
     original_load = Tokenicer.load.__func__
@@ -136,7 +136,7 @@ def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, relea
         return original_load(cls, tokenizer, **kwargs)
 
     monkeypatch.setattr(Tokenicer, 'load', classmethod(counted_load))
-    loaded = GPTQModel.load(str(source), trust_remote_code=True, device='cpu', dtype=torch.float32)
+    loaded = GPTQModel.load(str(source), remote=RemoteCodeConfig(model=True, tokenizer=True), device='cpu', dtype=torch.float32)
     assert len(calls) == 1, 'Only the shared adapter may normalize an owned tokenizer'
     assert calls[0] is loaded.tokenizer.tokenizer
     tokens = loaded.tokenizer(contract['texts'][1]['text'], return_tensors='pt')
@@ -146,14 +146,14 @@ def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, relea
     # Repeat both serialization boundaries; original asset hashes remain exact.
     for index in range(2):
         saved = tmp_path / f'saved-{index}'
-        loaded.model.save(saved, safe_serialization=True)
+        loaded.model.save(saved)
         loaded.tokenizer.save(saved)
         assert hashlib.sha256((saved / 'tokenizer.model').read_bytes()).hexdigest() == contract['files']['tokenizer.model']
         assert list(saved.glob('*.safetensors'))
         assert not list(saved.glob('*.bin'))
         reloaded_marker = _poison(saved)
         calls.clear()
-        loaded = GPTQModel.load(str(saved), trust_remote_code=True, device='cpu', dtype=torch.float32)
+        loaded = GPTQModel.load(str(saved), remote=RemoteCodeConfig(model=True, tokenizer=True), device='cpu', dtype=torch.float32)
         assert len(calls) == 1
         assert calls[0] is loaded.tokenizer.tokenizer
         _assert_tokenizer_contract(loaded.tokenizer, release)
@@ -177,7 +177,7 @@ def test_chatglm_released_literal_special_tokens(tmp_path):
 @pytest.mark.cpu
 @pytest.mark.parametrize('release', ['glm2', 'glm3', 'glm4'])
 def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, release):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     from gptqmodel_torch.tokenization import Tokenicer
@@ -191,8 +191,8 @@ def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, releas
     _write_released_tokenizer(tmp_path, release)
     marker = _poison(tmp_path)
     _bypass(monkeypatch, True)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device='cpu', group_size=16, fallback=None),
-                            trust_remote_code=True, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device='cpu', group_size=16, fallback=None),
+                            remote=RemoteCodeConfig(model=True, tokenizer=True), backend=BACKEND.TORCH, dtype=torch.float16)
     # Calibrate actual released token IDs produced by the public tokenizer.
     calibration = [wrapper.tokenizer(sample['text'], return_tensors='pt') for sample in contract['texts']]
     wrapper.quantize(
@@ -226,7 +226,7 @@ def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, releas
         assert hashlib.sha256((saved / 'tokenizer.model').read_bytes()).hexdigest() == contract['files']['tokenizer.model']
         calls.clear()
         wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device='cpu', dtype=torch.float16,
-                                trust_remote_code=True)
+                                remote=RemoteCodeConfig(model=True, tokenizer=True))
         assert len(calls) == 1
         assert calls[0] is wrapper.tokenizer.tokenizer
         assert state.keys() == wrapper.model.state_dict().keys()
@@ -386,7 +386,7 @@ def _oracle(weights, config, ids, positions, padding):
 @pytest.mark.parametrize("tied", [False, True])
 @pytest.mark.parametrize("new_size,padding", [(37, None), (71, None), (37, 8)])
 def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, tied, new_size, padding):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     model = _model(rope_ratio=rope_ratio, tie_word_embeddings=tied)
     original = {name: tensor.clone() for name, tensor in model.state_dict().items()}
     model.resize_token_embeddings(new_size, pad_to_multiple_of=padding, mean_resizing=False)
@@ -397,7 +397,7 @@ def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, t
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _poison(tmp_path)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=False).model
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False)).model
     for current in (model, loaded):
         assert current.config.vocab_size == current.config.padded_vocab_size == rows
         assert current.get_input_embeddings().weight.shape[0] == current.get_output_embeddings().weight.shape[0] == rows
@@ -407,8 +407,8 @@ def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, t
             torch.testing.assert_close(current.state_dict()[name][:kept], original[name][:kept], atol=0, rtol=0)
         with torch.no_grad():
             torch.testing.assert_close(current(ids).logits, expected, atol=0, rtol=0)
-            cache = current(ids[:, :2]).past_key_values
-            torch.testing.assert_close(current(ids[:, 2:], past_key_values=cache).logits,
+            cache = current(ids[:, :2]).cache
+            torch.testing.assert_close(current(ids[:, 2:], cache=cache).logits,
                                        expected[:, 2:], atol=2e-7, rtol=2e-5)
     assert not marker.exists()
     second = tmp_path / "second"
@@ -472,8 +472,8 @@ def test_chatglm_fp32_residual_compute_dtype_oracle_and_cache(
             torch.testing.assert_close(output.logits, expected, atol=tolerance, rtol=tolerance)
             expected_loss = F.cross_entropy(expected[:, :-1].float().reshape(-1, 31), ids[:, 1:].reshape(-1)).to(dtype)
             torch.testing.assert_close(output.loss, expected_loss, atol=tolerance, rtol=tolerance)
-            cache = model(ids[:, :2]).past_key_values
-            torch.testing.assert_close(model(ids[:, 2:], past_key_values=cache).logits,
+            cache = model(ids[:, :2]).cache
+            torch.testing.assert_close(model(ids[:, 2:], cache=cache).logits,
                                        output.logits[:, 2:], atol=tolerance, rtol=tolerance)
             embedded = model.get_input_embeddings()(ids)
             torch.testing.assert_close(model(inputs_embeds=embedded).logits, output.logits, atol=0, rtol=0)
@@ -488,14 +488,14 @@ def test_chatglm_fp32_residual_compute_dtype_oracle_and_cache(
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("rmsnorm", [False, True])
 def test_chatglm_public_load_fp32_residual_dtype_roundtrip(tmp_path, rope_ratio, dtype, rmsnorm):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     original = _model(rope_ratio=rope_ratio, rmsnorm=rmsnorm, fp32_residual_connection=True,
                       post_layer_norm=False)
     original.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _poison(tmp_path)
     reference = copy.deepcopy(original).to(dtype)
-    loaded = GPTQModel.load(str(tmp_path), dtype=dtype, device="cpu", trust_remote_code=False).model
+    loaded = GPTQModel.load(str(tmp_path), dtype=dtype, device="cpu", remote=RemoteCodeConfig(model=False, tokenizer=False)).model
     ids = torch.tensor([[3, 7, 8, 9], [4, 6, 5, 8]])
     for name, value in reference.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[name], value, atol=0, rtol=0)
@@ -537,20 +537,20 @@ def test_chatglm_native_equations_and_cache_axes(rope_ratio, multi_query, post_r
         expected, expected_cache = _oracle(model.state_dict(), model.config, ids, positions, padding)
         actual = model(ids, position_ids=positions, attention_mask=padding)
         torch.testing.assert_close(actual.logits, expected, atol=tolerance, rtol=tolerance)
-        for layer, (keys, values) in zip(actual.past_key_values.layers, expected_cache):
+        for layer, (keys, values) in zip(actual.cache.layers, expected_cache):
             torch.testing.assert_close(layer.keys, keys, atol=tolerance, rtol=tolerance)
             torch.testing.assert_close(layer.values, values, atol=tolerance, rtol=tolerance)
         # Test both one-token and multi-token continuation with left padding.
         cache = None
         for start, end in ((0, 3), (3, 4), (4, 6)):
             continuation = model(ids[:, start:end], position_ids=positions[:, start:end],
-                                 attention_mask=padding[:, :end], past_key_values=cache)
-            cache = continuation.past_key_values
+                                 attention_mask=padding[:, :end], cache=cache)
+            cache = continuation.cache
             assert cache.get_seq_length() == end
             if start:
                 torch.testing.assert_close(continuation.logits, actual.logits[:, start:end],
                                            atol=tolerance, rtol=tolerance)
-        assert actual.past_key_values.layers[0].keys.shape == (
+        assert actual.cache.layers[0].keys.shape == (
             2, model.config.num_key_value_heads, 6, 8
         )
 
@@ -588,12 +588,12 @@ def test_chatglm_rejects_short_mask_and_cache_matches_full_forward(rope_ratio):
     model = _model(rope_ratio=rope_ratio)
     ids = torch.tensor([[4, 8, 11, 7, 9]])
     with torch.no_grad():
-        cache = model(ids[:, :3]).past_key_values
+        cache = model(ids[:, :3]).cache
         with pytest.raises(ValueError, match="cached and current"):
-            model(ids[:, 3:], past_key_values=cache, attention_mask=torch.ones(1, 2))
+            model(ids[:, 3:], cache=cache, attention_mask=torch.ones(1, 2))
         assert cache.get_seq_length() == 3
-        continued = model(ids[:, 3:], past_key_values=cache)
-        assert continued.past_key_values is cache and cache.get_seq_length() == 5
+        continued = model(ids[:, 3:], cache=cache)
+        assert continued.cache is cache and cache.get_seq_length() == 5
         torch.testing.assert_close(continued.logits, model(ids, use_cache=False).logits[:, 3:],
                                    atol=2e-7, rtol=2e-5)
 
@@ -622,16 +622,16 @@ def test_chatglm_cache_generation_continuation_and_native_layout(rope_ratio, imp
     )
     try:
         with torch.no_grad():
-            cache = model(ids[:, :2]).past_key_values
+            cache = model(ids[:, :2]).cache
             expected = model.generate(ids, max_new_tokens=3, eos_token_id=None)
-            continued = model.generate(ids[:, 2:], past_key_values=cache,
+            continued = model.generate(ids[:, 2:], cache=cache,
                                        attention_mask=torch.ones(2, 4, dtype=torch.long),
                                        max_new_tokens=3, eos_token_id=None)
             assert torch.equal(continued[:, 2:], expected[:, 4:])
-            cache = model(ids[:, :2]).past_key_values
+            cache = model(ids[:, :2]).cache
             cache.reorder_cache(torch.tensor([1, 0, 1]))
             assert cache.layers[0].keys.shape[0] == 3
-            reordered = model(ids[[1, 0, 1], 2:], past_key_values=cache)
+            reordered = model(ids[[1, 0, 1], 2:], cache=cache)
             torch.testing.assert_close(reordered.logits, model(ids[[1, 0, 1]]).logits[:, 2:],
                                        atol=2e-7, rtol=2e-5)
     finally:
@@ -683,7 +683,7 @@ def test_chatglm_checkpointed_training_disables_cache_and_backpropagates(rope_ra
     model.activation_checkpointing_enable(activation_checkpointing_kwargs={"use_reentrant": False})
     ids = torch.tensor([[3, 4, 5, 6], [7, 8, 9, 4]])
     output = model(ids, labels=ids, use_cache=True)
-    assert output.past_key_values is None
+    assert output.cache is None
     output.loss.backward()
     qkv = model.transformer.encoder.layers[0].self_attn.fused_qkv
     assert torch.isfinite(qkv.weight.grad).all() and qkv.weight.grad.norm() > 0
@@ -736,7 +736,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
 
     model = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(bits=4, group_size=16, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=16, device="cpu"),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )
@@ -776,13 +776,13 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_chatglm_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, rope_ratio, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     model = _model(rope_ratio=rope_ratio)
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _poison(tmp_path)
     _bypass(monkeypatch, bypass)
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtype=torch.float32)
     assert isinstance(loaded, ChatGLMQModel)
     assert type(loaded.model) is type(model)
     assert loaded.trust_remote_code is False
@@ -797,12 +797,12 @@ def test_chatglm_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, ro
 def test_chatglm1_public_load_rejects_incompatible_layout_without_remote_fallback(
     tmp_path, monkeypatch, trust, bypass,
 ):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     marker = _poison(tmp_path, {"model_type": "chatglm", "position_encoding_2d": True,
                                "inner_hidden_size": 16384, "vocab_size": 130528})
     _bypass(monkeypatch, bypass)
     with pytest.raises(ValueError, match="Original ChatGLM1"):
-        GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu")
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu")
     assert not marker.exists()
 
 
@@ -815,9 +815,9 @@ def test_chatglm_prefix_tuning_cache_continuation(rope_ratio, prefix_projection,
     ids = torch.tensor([[4, 7, 11, 8]])
     with torch.no_grad():
         expected = model(ids, use_cache=False).logits
-        first = model(ids[:, :2]).past_key_values
+        first = model(ids[:, :2]).cache
         assert first.get_seq_length() == 5
-        actual = model(ids[:, 2:], past_key_values=first).logits
+        actual = model(ids[:, 2:], cache=first).logits
         torch.testing.assert_close(actual, expected[:, 2:], atol=2e-7, rtol=2e-5)
         cached = model.generate(ids, max_new_tokens=3, eos_token_id=None)
         uncached = model.generate(ids, max_new_tokens=3, use_cache=False, eos_token_id=None)
@@ -836,7 +836,7 @@ def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, pos
                    multi_query_attention=mqa)
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
                             backend=BACKEND.TORCH, dtype=torch.float16)
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

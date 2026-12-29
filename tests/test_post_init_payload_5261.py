@@ -119,7 +119,7 @@ def _calibration(base: Path):
 
 
 def _quantize_format(base: Path, destination: Path, name: str) -> None:
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import (
         GPTQConfig,
         NF12Config,
@@ -151,10 +151,10 @@ def _quantize_format(base: Path, destination: Path, name: str) -> None:
     qcfg, backend = formats[name]
     model = GPTQModel.load(
         str(base),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=backend,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     model.quantize(
         CalibrationConfig(dataset=_calibration(base), batch_size=1, min_length=1),
@@ -571,7 +571,7 @@ def test_gptqmodel_post_init_materializes_a_meta_nf12_layer(monkeypatch):
     # the fail-closed CUDA-only error.
     monkeypatch.setattr(NF12Linear, "SUPPORTS_CPU_OFFLOAD", True)
 
-    gptqmodel_post_init(nn.Sequential(layer), use_act_order=False)
+    gptqmodel_post_init(nn.Sequential(layer))
 
     assert layer._exp_base_value is not None, "NF12 post_init did not run"
     assert layer.checkpoint_payload_is_meta(), "the layer must return to meta"
@@ -593,7 +593,7 @@ def test_gptqmodel_post_init_runs_post_init_once_per_resident_layer(monkeypatch)
 
     monkeypatch.setattr(NF12Linear, "post_init", counted)
 
-    gptqmodel_post_init(nn.Sequential(*layers), use_act_order=False)
+    gptqmodel_post_init(nn.Sequential(*layers))
 
     assert len(calls) == len(layers)
     assert len(set(calls)) == len(layers)

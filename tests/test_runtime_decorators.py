@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The package-owned ``can_return_tuple`` and ``deprecate_kwarg`` decorators."""
+"""Forward decorators and fusion wrapper handling."""
 
 import ast
 from pathlib import Path
@@ -14,8 +14,6 @@ from gptqmodel.models.ports.runtime import (
     add_start_docstrings,
     auto_docstring,
     can_return_tuple,
-    deprecate_attr,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from gptqmodel.models.ports.runtime.outputs import CausalLMOutputWithPast
@@ -45,45 +43,8 @@ def test_can_return_tuple_treats_none_as_default():
     assert isinstance(_Model().forward(1, return_dict=None), CausalLMOutputWithPast)
 
 
-def test_deprecate_kwarg_renames_and_warns():
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(self, cache=None):
-        return cache
-
-    with pytest.warns(FutureWarning, match="past_key_values"):
-        assert forward(object(), past_key_values=7) == 7
-    assert forward(object(), cache=8) == 8
-
-
-def test_deprecate_kwarg_prefers_the_new_name_when_both_are_set():
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
-    def forward(self, cache=None):
-        return cache
-
-    with pytest.warns(FutureWarning, match="Both"):
-        assert forward(object(), past_key_values=1, cache=2) == 2
-
-
-def test_deprecate_kwarg_raises_when_requested():
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", raise_if_both_names=True)
-    def forward(self, cache=None):
-        return cache
-
-    with pytest.raises(ValueError, match="Both"):
-        forward(object(), past_key_values=1, cache=2)
-
-
-def test_deprecate_kwarg_without_a_new_name_only_warns():
-    @deprecate_kwarg("_deprecated", "0")
-    def forward(**kwargs):
-        return kwargs
-
-    with pytest.warns(FutureWarning, match="_deprecated"):
-        assert forward(_deprecated=3) == {"_deprecated": 3}
-
-
 class _DecoratedParent:
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    @can_return_tuple
     def forward(self, hidden_states, cache=None):
         return self.q(hidden_states), self.k(hidden_states), self.v(hidden_states)
 
@@ -95,7 +56,7 @@ def test_fusion_strips_the_package_decorators():
 
 
 class _FrameworkDecoratedParent:
-    @framework_deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
+    @framework_deprecate_kwarg("old_arg", "5.40.0", new_name="cache")
     def forward(self, hidden_states, cache=None):
         return self.q(hidden_states), self.k(hidden_states), self.v(hidden_states)
 
@@ -109,9 +70,6 @@ def test_fusion_strips_the_framework_decorators():
 def test_forward_wrapper_callback_covers_package_and_framework_decorators():
     from gptqmodel.models.ports.runtime import decorators
 
-    assert decorators.forward_wrapper_callback(
-        deprecate_kwarg("_deprecated", "0")(lambda: None)
-    ) == "func"
     assert decorators.forward_wrapper_callback(can_return_tuple(lambda self: None)) == "func"
     assert decorators.forward_wrapper_callback(
         framework_deprecate_kwarg("_deprecated", "0")(lambda: None)
@@ -267,29 +225,6 @@ def test_merge_with_config_defaults_matches_the_framework_decorator():
             ours = _MergedConfig(**config).forward(*args, **kwargs)
             theirs = Framework(**config).forward(*args, **kwargs)
             assert ours == theirs, (config, args, kwargs, ours, theirs)
-
-
-def test_deprecate_attr_resolves_removed_attribute_with_a_future_warning():
-    module = SimpleNamespace()
-    getattr_with_deprecation = deprecate_attr(
-        "demo", remove={"OldName": (module, "5.40.0")}, rename={"NewName": (module, "6.0.0")}
-    )
-
-    with pytest.warns(FutureWarning, match="OldName.*5.40.0"):
-        assert getattr_with_deprecation("OldName") is module
-    with pytest.warns(FutureWarning, match="NewName.*6.0.0"):
-        assert getattr_with_deprecation("NewName") is module
-
-
-def test_deprecate_attr_rejects_overlapping_remove_and_rename():
-    with pytest.raises(ValueError, match="both"):
-        deprecate_attr("demo", remove={"Same": (object, "1.0.0")}, rename={"Same": (object, "2.0.0")})
-
-
-def test_deprecate_attr_raises_for_unknown_attributes():
-    getattr_with_deprecation = deprecate_attr("demo")
-    with pytest.raises(AttributeError, match="module 'demo' has no attribute 'missing'"):
-        getattr_with_deprecation("missing")
 
 
 def test_auto_docstring_keeps_the_object_and_its_docstring():

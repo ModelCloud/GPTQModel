@@ -107,7 +107,7 @@ def _worker(mode, root, device):
         head = model.language_model.lm_head if is_llama4 else model.lm_head
         assert (head.weight is model.get_input_embeddings().weight) == model.tied_weights
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         model = GPTQModel.load(
@@ -115,7 +115,7 @@ def _worker(mode, root, device):
             backend=BACKEND.TORCH,
             device=device,
             dtype=torch.float16,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         ).model.eval()
         language = model.language_model if is_llama4 else model.model.language_model
         assert any(isinstance(m, BaseQuantLinear) for m in language.modules())

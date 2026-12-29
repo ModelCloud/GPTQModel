@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._numerics import linear_wide_bias
 from gptqmodel.nn_modules.qlinear.tt_xla import XLALinear
@@ -2539,9 +2540,9 @@ def test_resave_of_a_loaded_checkpoint_keeps_its_packed_weights(tmp_path):
     first_dir = str(tmp_path / "first")
     second_dir = str(tmp_path / "second")
     first = bq.save_blockfloat_model(
-        model, first_dir, bits=4, embed_bits=8, metadata={"source_model": "original/model"}
+        model, first_dir, bits=4, embed_bits=8, config_meta={"source_model": "original/model"}
     )
-    loaded, restored = bq.load_blockfloat_model(first_dir)
+    loaded, restored = bq.load_blockfloat_model(src=first_dir)
 
     second = bq.save_blockfloat_model(loaded, second_dir, bits=4, embed_bits=8)
     assert second["layers"] == first["layers"] > 0
@@ -2554,7 +2555,7 @@ def test_resave_of_a_loaded_checkpoint_keeps_its_packed_weights(tmp_path):
     config = json.loads((tmp_path / "second" / "config.json").read_text())
     assert config["quantization_config"]["meta"]["source_model"] == "original/model"
 
-    again, restored_again = bq.load_blockfloat_model(second_dir)
+    again, restored_again = bq.load_blockfloat_model(src=second_dir)
     assert set(restored_again) == set(restored)
     before, after = loaded.state_dict(), again.state_dict()
     assert set(before) == set(after)
@@ -2589,7 +2590,7 @@ def test_dense_remainder_is_stored_losslessly(tmp_path):
 
     out = str(tmp_path / "lossless")
     bq.save_blockfloat_model(model, out, bits=4, embed_bits=8)
-    loaded, _restored = bq.load_blockfloat_model(out)
+    loaded, _restored = bq.load_blockfloat_model(src=out)
     assert torch.equal(loaded.model.norm.weight.detach(), awkward)
 
 
@@ -2612,7 +2613,7 @@ def test_quantize_config_from_checkpoint_preserves_pack_dtype(tmp_path):
 
     import json
 
-    from gptqmodel.models.tt_blockfloat_loader import quantize_config_from_checkpoint
+    from gptqmodel.models.tt_blockfloat_loader import is_tt_blockfloat_checkpoint, quantize_config_from_checkpoint
 
     out = tmp_path / "cfg"
     out.mkdir()
@@ -2630,7 +2631,8 @@ def test_quantize_config_from_checkpoint_preserves_pack_dtype(tmp_path):
             }
         )
     )
-    qcfg = quantize_config_from_checkpoint(str(out))
+    assert is_tt_blockfloat_checkpoint(src=out)
+    qcfg = quantize_config_from_checkpoint(src=out)
     assert qcfg.method == METHOD.TT_BLOCKFLOAT
     assert qcfg.pack_dtype == torch.uint8
     assert qcfg.bits == 4 and qcfg.embed_bits == 8
@@ -2699,7 +2701,7 @@ def test_public_export_keeps_the_save_contract(tmp_path):
 
     first = str(tmp_path / "first")
     bq.save_blockfloat_model(
-        model, first, bits=4, embed_bits=8, metadata={"source_model": "original/model"}
+        model, first, bits=4, embed_bits=8, config_meta={"source_model": "original/model"}
     )
 
     loaded = GPTQModel.load(first, device="cpu")
@@ -2709,8 +2711,8 @@ def test_public_export_keeps_the_save_contract(tmp_path):
     second = str(tmp_path / "second")
     loaded.save(
         second,
-        max_shard_size="1KB",
-        safetensors_metadata={"review": "preserve-me"},
+        shard=ShardConfig(layout="flat", max_shard_size="1KB"),
+        meta={"review": "preserve-me"},
     )
 
     # Generation settings survive the round trip.
@@ -3403,7 +3405,7 @@ def test_ttnn_load_places_the_model_on_the_requested_chip(device, ordinal):
     the requested chip and produce finite logits from CPU-staged tensors.
     """
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, HubConfig
     from gptqmodel.utils.ttnn_runtime import close_mesh, current_mesh, ttnn_device_count
 
     checkpoint = _cached_opt_gptq_checkpoint()
@@ -3422,7 +3424,7 @@ def test_ttnn_load_places_the_model_on_the_requested_chip(device, ordinal):
             backend=BACKEND.GPTQ_TTNN,
             device=device,
             dtype=torch.bfloat16,
-            local_files_only=True,
+            hub=HubConfig(offline=True),
         )
         mesh = current_mesh()
         assert mesh is not None and mesh.device_id == ordinal
@@ -3824,7 +3826,7 @@ def test_self_contained_checkpoint_roundtrip(tmp_path):
     # q,k,v,o,gate,up,down per layer, plus the embedding.
     assert info["layers"] == 2 * 7 + 1
 
-    loaded, restored = bq.load_blockfloat_model(out)
+    loaded, restored = bq.load_blockfloat_model(src=out)
     assert len(restored) == 2 * 7 + 1
 
     with torch.no_grad():
@@ -3925,13 +3927,13 @@ def test_blockfloat_load_follows_the_checkpoint_dtype(tmp_path):
     assert saved["dtype"] == "bfloat16"
     assert saved["torch_dtype"] == "bfloat16"
 
-    auto, _ = bq.load_blockfloat_model(out)
+    auto, _ = bq.load_blockfloat_model(src=out)
     assert next(auto.parameters()).dtype is torch.bfloat16
     # The float32 rotary buffer must survive the load, as it does through
     # from_pretrained; narrowing it shifts every rotary angle.
     assert auto.model.rotary_emb.inv_freq.dtype is torch.float32
 
-    forced, _ = bq.load_blockfloat_model(out, dtype=torch.float32)
+    forced, _ = bq.load_blockfloat_model(src=out, dtype=torch.float32)
     assert next(forced.parameters()).dtype is torch.float32
     # An explicit override must also update the authoritative config field,
     # otherwise a re-save writes `dtype: bfloat16` next to `torch_dtype: float32`
@@ -3953,7 +3955,7 @@ def test_blockfloat_load_follows_the_checkpoint_dtype(tmp_path):
     assert upcast_config["dtype"] == "float32"
     assert upcast_config["torch_dtype"] == "float32"
 
-    again, _ = bq.load_blockfloat_model(upcast_dir)
+    again, _ = bq.load_blockfloat_model(src=upcast_dir)
     assert next(again.parameters()).dtype is torch.float32
     norm = forced.model.norm.weight.detach()
     assert torch.equal(again.model.norm.weight.detach(), norm)
@@ -4011,7 +4013,7 @@ def test_blockfloat_pinned_fp32_norms_survive_an_fp32_override(tmp_path):
         saved = json.load(handle)
     assert saved["dtype"] == "bfloat16"
 
-    state = bq.load_hf_state_dict(out)
+    state = bq.load_hf_state_dict(src=out)
     expected_norms = {
         "model.norm.weight",
         "model.layers.0.input_layernorm.weight",
@@ -4022,7 +4024,7 @@ def test_blockfloat_pinned_fp32_norms_survive_an_fp32_override(tmp_path):
         assert state[path][0].item() == 1.0010000467300415
 
     for override in (None, torch.float32):
-        loaded, _ = bq.load_blockfloat_model(out, dtype=override)
+        loaded, _ = bq.load_blockfloat_model(src=out, dtype=override)
         assert next(loaded.parameters()).dtype == (override or torch.bfloat16)
         for path in expected_norms:
             torch.testing.assert_close(loaded.get_parameter(path), state[path], rtol=0, atol=0)
@@ -4093,11 +4095,11 @@ def test_self_contained_loader_refuses_a_decoder_only_directory(tmp_path):
     model.model.decoder.layers = torch.nn.ModuleList([block])
 
     out = str(tmp_path / "overlay")
-    bq.save_blockfloat_checkpoint(model, out, bits=4)
+    bq.save_blockfloat_checkpoint(model, dst=out, bits=4)
 
     # No model.safetensors and no index: nothing a standard HF loader could use.
     with pytest.raises(FileNotFoundError):
-        bq.load_blockfloat_model(out)
+        bq.load_blockfloat_model(src=out)
 
 
 def test_native_checkpoint_roundtrip_via_codes(tmp_path):
@@ -4121,13 +4123,13 @@ def test_native_checkpoint_roundtrip_via_codes(tmp_path):
     model.model.decoder.layers = torch.nn.ModuleList([block])
 
     out = str(tmp_path / "native")
-    info = bq.save_blockfloat_checkpoint(model, out, bits=4)
+    info = bq.save_blockfloat_checkpoint(model, dst=out, bits=4)
     assert info["layers"] == 1
     # 4-bit packs two codes per byte, so payload is half the element count plus
     # one exponent per 16-value block.
     assert info["payload_bytes"] < w.numel(), info
 
-    payload = bq.read_blockfloat_checkpoint(out)
+    payload = bq.read_blockfloat_checkpoint(src=out)
     assert payload["bits"] == 4 and payload["block"] == 16
     expanded = bq.expand_native_layer(payload["layers"]["0.proj"])
     assert expanded.shape == w.shape
@@ -4160,9 +4162,9 @@ def test_native_checkpoint_records_its_source_model(tmp_path):
     out = tmp_path / "meta"
     bq.save_blockfloat_checkpoint(
         model,
-        str(out),
+        dst=str(out),
         bits=4,
-        metadata={
+        meta={
             "source_model": "unsloth/Llama-3.2-1B-Instruct",
             "tokenizer_has_chat_template": True,
             # Deliberately wrong: format fields must win over caller metadata,
@@ -4308,11 +4310,11 @@ def test_gptqmodel_load_accepts_a_blockfloat_checkpoint_selected_by_subfolder(tm
     packed = root / "packed"
     bq.save_blockfloat_model(model, str(packed), bits=4, embed_bits=8)
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, HubConfig
     from gptqmodel.nn_modules.qlinear.tt_blockfloat import TTBlockfloatLinear
 
     direct = GPTQModel.load(str(packed), device="cpu")
-    nested = GPTQModel.load(str(root), subfolder="packed", device="cpu")
+    nested = GPTQModel.load(str(root), hub=HubConfig(subfolder="packed"), device="cpu")
 
     assert nested.quantized is True
     assert nested.quantize_config.method == METHOD.TT_BLOCKFLOAT
@@ -4656,7 +4658,7 @@ def test_mixed_width_checkpoint_roundtrip(tmp_path):
     # refusing-quantizer guard lets this checkpoint through (#4557).
     assert quant_config["shipped_modeling_file"] == bq.MODELING_FILE
 
-    loaded, restored = bq.load_blockfloat_model(out)
+    loaded, restored = bq.load_blockfloat_model(src=out)
     assert len(restored) == 2 * 7 + 1
 
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
@@ -4781,7 +4783,7 @@ def test_shipped_modeling_file_uses_the_source_architecture(tmp_path):
     )
     assert type(remote).__mro__[1].__name__ == "OPTForCausalLM"
 
-    native, _, _ = bq.build_blockfloat_model(out, dtype=torch.float32)
+    native, _, _ = bq.build_blockfloat_model(src=out, dtype=torch.float32)
     ids = torch.randint(0, 64, (1, 5))
     with torch.no_grad():
         a = remote(ids).logits
@@ -4849,7 +4851,7 @@ def test_blockfloat_bias_keeps_source_precision(tmp_path):
 
     out = str(tmp_path / "bias")
     bq.save_blockfloat_model(model, out, bits=4, embed_bits=8)
-    loaded, _, _ = bq.build_blockfloat_model(out, dtype=torch.float32)
+    loaded, _, _ = bq.build_blockfloat_model(src=out, dtype=torch.float32)
     bias = loaded.model.layers[0].self_attn.q.bias
     assert bias.dtype == torch.float32
     assert torch.equal(bias[:3], values)
@@ -4887,10 +4889,10 @@ def test_native_checkpoint_resave_is_bit_identical(tmp_path):
         return m
 
     first = str(tmp_path / "a")
-    bq.save_blockfloat_checkpoint(_model(), first, bits=4)
-    bq.load_native_checkpoint_into_dense_model(_model(), first)
+    bq.save_blockfloat_checkpoint(_model(), dst=first, bits=4)
+    bq.load_blockfloat_into_model(_model(), src=first)
     second = str(tmp_path / "b")
-    bq.save_blockfloat_checkpoint(_model(), second, bits=4)
+    bq.save_blockfloat_checkpoint(_model(), dst=second, bits=4)
 
     a = bq._load_blockfloat_payload(first)
     b = bq._load_blockfloat_payload(second)
@@ -4924,7 +4926,7 @@ def test_checkpoint_payload_is_safetensors(tmp_path):
     model.model.decoder.layers = torch.nn.ModuleList([block])
 
     out = str(tmp_path / "ckpt")
-    bq.save_blockfloat_checkpoint(model, out, bits=4)
+    bq.save_blockfloat_checkpoint(model, dst=out, bits=4)
 
     assert os.path.isfile(os.path.join(out, bq.BLOCKFLOAT_PAYLOAD))
     assert not os.path.exists(os.path.join(out, bq.BLOCKFLOAT_PAYLOAD_LEGACY))
@@ -4950,7 +4952,7 @@ def test_legacy_pickle_payload_is_refused(tmp_path, monkeypatch):
     model.model.decoder.layers = torch.nn.ModuleList([block])
 
     out = str(tmp_path / "ckpt")
-    bq.save_blockfloat_checkpoint(model, out, bits=4)
+    bq.save_blockfloat_checkpoint(model, dst=out, bits=4)
 
     # Recreate the pre-change layout: pickle payload, no safetensors file.
     tensors = bq._load_blockfloat_payload(out)
@@ -4964,7 +4966,7 @@ def test_legacy_pickle_payload_is_refused(tmp_path, monkeypatch):
 
     monkeypatch.setattr(torch, "load", lambda *a, **k: pytest.fail("pickle payload was unpickled"))
     with pytest.raises(UnsafeCheckpointError, match="pickle"):
-        bq.load_native_checkpoint_into_dense_model(model, out)
+        bq.load_blockfloat_into_model(model, src=out)
 
 
 def test_native_checkpoint_restores_a_fresh_model(tmp_path):
@@ -4990,10 +4992,10 @@ def test_native_checkpoint_restores_a_fresh_model(tmp_path):
     with torch.no_grad():
         src.model.decoder.layers[0].proj.weight.copy_(w)
     out = str(tmp_path / "native")
-    bq.save_blockfloat_checkpoint(src, out, bits=4)
+    bq.save_blockfloat_checkpoint(src, dst=out, bits=4)
 
     fresh = make_model()
-    restored = bq.load_native_checkpoint_into_dense_model(fresh, out)
+    restored = bq.load_blockfloat_into_model(fresh, src=out)
     assert restored == {"0.proj": [32, 64]}
     assert fresh.model.decoder.layers[0].proj.weight.detach().equal(w)
 
@@ -5035,7 +5037,7 @@ def test_native_checkpoint_roundtrips_dense_fallback_layers(tmp_path):
         block.dense.bias.fill_(3.0)
 
     out = str(tmp_path / "mixed")
-    info = bq.save_blockfloat_checkpoint(src, out, bits=4)
+    info = bq.save_blockfloat_checkpoint(src, dst=out, bits=4)
     assert info["layers"] == 1 and info["dense_layers"] == 1
 
     payload = bq._load_blockfloat_payload(out)
@@ -5053,7 +5055,7 @@ def test_native_checkpoint_roundtrips_dense_fallback_layers(tmp_path):
     # Only quantized layers carry a width, so mixed-width bookkeeping is unchanged.
     assert "bits" not in meta["layers"]["0.dense"]
 
-    read_back = bq.read_blockfloat_checkpoint(out)
+    read_back = bq.read_blockfloat_checkpoint(src=out)
     assert set(read_back["layers"]) == {"0.grid", "0.dense"}
     assert read_back["layers"]["0.dense"]["kind"] == "dense"
     assert bq.expand_native_layer(read_back["layers"]["0.dense"]).equal(
@@ -5064,7 +5066,7 @@ def test_native_checkpoint_roundtrips_dense_fallback_layers(tmp_path):
     with torch.no_grad():
         for param in fresh.parameters():
             param.fill_(-9.0)
-    restored = bq.load_native_checkpoint_into_dense_model(fresh, out)
+    restored = bq.load_blockfloat_into_model(fresh, src=out)
     assert set(restored) == {"0.grid", "0.dense"}
     target = fresh.model.decoder.layers[0]
     assert torch.equal(target.grid.weight.detach(), block.grid.weight.detach())
@@ -5096,7 +5098,7 @@ def test_native_checkpoint_with_only_dense_layers(tmp_path):
     src.model.decoder.layers = torch.nn.ModuleList([block])
 
     out = str(tmp_path / "dense")
-    info = bq.save_blockfloat_checkpoint(src, out, bits=4)
+    info = bq.save_blockfloat_checkpoint(src, dst=out, bits=4)
     assert info["layers"] == 0
     assert info["dense_layers"] == 1
     assert info["bits_per_layer"] == []
@@ -5115,7 +5117,7 @@ def test_native_checkpoint_with_only_dense_layers(tmp_path):
     with torch.no_grad():
         for param in fresh.parameters():
             param.fill_(-9.0)
-    restored = bq.load_native_checkpoint_into_dense_model(fresh, out)
+    restored = bq.load_blockfloat_into_model(fresh, src=out)
     assert restored == {"0.proj": [2, 16]}
     target = fresh.model.decoder.layers[0].proj
     assert torch.equal(target.weight.detach(), block.proj.weight.detach())
@@ -5139,7 +5141,7 @@ def test_native_checkpoint_dense_fallback_keeps_source_precision(tmp_path):
         block.dense.bias.copy_(values)
 
     out = str(tmp_path / "bf16")
-    bq.save_blockfloat_checkpoint(src, out, bits=4)
+    bq.save_blockfloat_checkpoint(src, dst=out, bits=4)
 
     payload = bq._load_blockfloat_payload(out)
     assert payload["0.dense.weight"].dtype is torch.bfloat16
@@ -5151,7 +5153,7 @@ def test_native_checkpoint_dense_fallback_keeps_source_precision(tmp_path):
     with torch.no_grad():
         for param in fresh.parameters():
             param.fill_(-9.0)
-    bq.load_native_checkpoint_into_dense_model(fresh, out)
+    bq.load_blockfloat_into_model(fresh, src=out)
     target = fresh.model.decoder.layers[0]
     assert torch.equal(target.dense.weight.detach(), block.dense.weight.detach())
     assert torch.equal(target.dense.bias.detach(), values)
@@ -5171,7 +5173,7 @@ def test_native_checkpoint_rejects_layers_with_no_target_module(tmp_path):
         src.model.decoder.layers[0].grid.weight.fill_(1.0)
         src.model.decoder.layers[0].dense.weight.fill_(0.1)
     out = str(tmp_path / "mixed")
-    bq.save_blockfloat_checkpoint(src, out, bits=4)
+    bq.save_blockfloat_checkpoint(src, dst=out, bits=4)
 
     # Same shape of model, but the dense fallback layer is gone.
     block = torch.nn.Module()
@@ -5182,7 +5184,7 @@ def test_native_checkpoint_rejects_layers_with_no_target_module(tmp_path):
     other.model.decoder.layers = torch.nn.ModuleList([block])
 
     with pytest.raises(ValueError, match="0.dense"):
-        bq.load_native_checkpoint_into_dense_model(other, out)
+        bq.load_blockfloat_into_model(other, src=out)
 
 
 def test_native_loader_rejects_a_bias_the_target_cannot_hold(tmp_path):
@@ -5199,7 +5201,7 @@ def test_native_loader_rejects_a_bias_the_target_cannot_hold(tmp_path):
         src.model.decoder.layers[0].grid.weight.fill_(1.0)
         src.model.decoder.layers[0].dense.weight.fill_(0.1)
     out = str(tmp_path / "mixed")
-    bq.save_blockfloat_checkpoint(src, out, bits=4)
+    bq.save_blockfloat_checkpoint(src, dst=out, bits=4)
 
     block = torch.nn.Module()
     block.grid = torch.nn.Linear(16, 2, bias=False)
@@ -5210,7 +5212,7 @@ def test_native_loader_rejects_a_bias_the_target_cannot_hold(tmp_path):
     target.model.decoder.layers = torch.nn.ModuleList([block])
 
     with pytest.raises(ValueError, match="stores a bias"):
-        bq.load_native_checkpoint_into_dense_model(target, out)
+        bq.load_blockfloat_into_model(target, src=out)
 
 
 def test_native_checkpoint_reads_a_version_1_manifest(tmp_path):
@@ -5234,7 +5236,7 @@ def test_native_checkpoint_reads_a_version_1_manifest(tmp_path):
         src.model.decoder.layers[0].grid.weight.fill_(1.0)
         src.model.decoder.layers[0].dense.weight.fill_(0.1)
     out = str(tmp_path / "v1")
-    bq.save_blockfloat_checkpoint(src, out, bits=4)
+    bq.save_blockfloat_checkpoint(src, dst=out, bits=4)
 
     path = os.path.join(out, "blockfloat.json")
     with open(path) as handle:
@@ -5253,7 +5255,7 @@ def test_native_checkpoint_reads_a_version_1_manifest(tmp_path):
     with open(path, "w") as handle:
         json.dump(meta, handle, indent=1)
 
-    payload = bq.read_blockfloat_checkpoint(out)
+    payload = bq.read_blockfloat_checkpoint(src=out)
     assert set(payload["layers"]) == {"0.grid"}
     assert payload["layers"]["0.grid"]["kind"] == "blockfloat"
 
@@ -5268,7 +5270,7 @@ def test_native_checkpoint_reads_a_version_1_manifest(tmp_path):
     target.model = torch.nn.Module()
     target.model.decoder = torch.nn.Module()
     target.model.decoder.layers = torch.nn.ModuleList([block])
-    restored = bq.load_native_checkpoint_into_dense_model(target, out)
+    restored = bq.load_blockfloat_into_model(target, src=out)
     assert restored == {"0.grid": [2, 16]}
     assert target.model.decoder.layers[0].grid.weight.detach().eq(1.0).all()
 
@@ -5288,7 +5290,7 @@ def test_native_reader_rejects_a_layer_whose_codes_are_missing(tmp_path):
         src.model.decoder.layers[0].grid.weight.fill_(1.0)
         src.model.decoder.layers[0].dense.weight.fill_(0.1)
     out = str(tmp_path / "broken")
-    bq.save_blockfloat_checkpoint(src, out, bits=4)
+    bq.save_blockfloat_checkpoint(src, dst=out, bits=4)
 
     payload = bq._load_blockfloat_payload(out)
     payload.pop("0.dense.weight")
@@ -5297,7 +5299,7 @@ def test_native_reader_rejects_a_layer_whose_codes_are_missing(tmp_path):
     save_file(payload, os.path.join(out, bq.BLOCKFLOAT_PAYLOAD))
 
     with pytest.raises(ValueError, match="0.dense.weight is missing"):
-        bq.read_blockfloat_checkpoint(out)
+        bq.read_blockfloat_checkpoint(src=out)
 
 
 def test_blockfloat_pack_roundtrips_exactly():
@@ -5776,7 +5778,7 @@ def _quantize_and_infer_tiny(tmp_path, bits=4):
                 solved[f"{index}.{name}"] = q.clone()
 
     out_dir = str(tmp_path / "native")
-    info = bq.save_blockfloat_checkpoint(src, out_dir, bits=bits)
+    info = bq.save_blockfloat_checkpoint(src, dst=out_dir, bits=bits)
     assert info["layers"] == len(solved)
 
     # Post-quant inference must run and must reflect the quantized weights.
@@ -5786,7 +5788,7 @@ def _quantize_and_infer_tiny(tmp_path, bits=4):
         direct = src.model.decoder.layers[0].fc1(inputs)
 
     fresh = build()
-    restored = bq.load_native_checkpoint_into_dense_model(fresh, out_dir)
+    restored = bq.load_blockfloat_into_model(fresh, src=out_dir)
     assert len(restored) == len(solved)
     for key, expected in solved.items():
         index, name = key.split(".", 1)
@@ -5821,7 +5823,7 @@ def test_native_bf4_payload_is_denser_than_float16(tmp_path):
         for param in model.parameters():
             param.copy_(bq.quantize_bf4(torch.randn_like(param) * 0.02))
 
-    info = bq.save_blockfloat_checkpoint(model, str(tmp_path / "p2"), bits=4)
+    info = bq.save_blockfloat_checkpoint(model, dst=str(tmp_path / "p2"), bits=4)
     elements = 256 * 256 * 2                     # q_proj + fc1
     float16_bytes = elements * 2
     assert info["payload_bytes"] < float16_bytes * 0.6, (
@@ -5845,7 +5847,7 @@ def test_opt125m_native_bf4_quantize_and_infer(tmp_path):
 
     from gptqmodel.utils.tt_blockfloat_quant import (
         expand_native_layer,
-        load_native_checkpoint_into_dense_model,
+        load_blockfloat_into_model,
         quantize_model_blockfloat,
         read_blockfloat_checkpoint,
         save_blockfloat_checkpoint,
@@ -5870,19 +5872,19 @@ def test_opt125m_native_bf4_quantize_and_infer(tmp_path):
     )
 
     out_dir = str(tmp_path / "opt-native")
-    saved = save_blockfloat_checkpoint(model, out_dir, bits=4)
+    saved = save_blockfloat_checkpoint(model, dst=out_dir, bits=4)
     assert saved["layers"] >= 72
 
     with torch.no_grad():
         quantized_logits = model(ids).logits[0, -1].float().clone()
 
     # Native checkpoints must be usable without any float weights on disk.
-    payload = read_blockfloat_checkpoint(out_dir)
+    payload = read_blockfloat_checkpoint(src=out_dir)
     assert payload["bits"] == 4 and payload["block"] == 16
     assert len(payload["layers"]) >= 72
 
     fresh = AutoModelForCausalLM.from_pretrained(OPT_MODEL_ID, dtype=torch.float32)
-    restored = load_native_checkpoint_into_dense_model(fresh, out_dir)
+    restored = load_blockfloat_into_model(fresh, src=out_dir)
     assert len(restored) >= 72
     with torch.no_grad():
         reloaded_logits = fresh(ids).logits[0, -1].float().clone()

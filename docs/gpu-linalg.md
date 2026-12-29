@@ -386,6 +386,8 @@ forward factorization and reverse Q formation use that fused update.
 | Apply a blocked panel | Allocate a projection and apply it with a matrix multiplication | Project and update the row inside `apply_wy_kernel` |
 | RTX 5090 | Torch | Measured compact and blocked reduced QR use the `sm_120` extension |
 | Explicit output buffers | Native predicate could reject the keyword | Torch writes the destination tensors |
+| Blocked panel storage | Materialize a `V` and `W` tensor for every panel | Read `V` from the lower triangle of `work` and retain only `W` |
+| Blocked factor output | Copy the transposed factor through `triu()` into a second full-size tensor | Convert `work` to the contiguous upper factor in place |
 
 ```mermaid
 flowchart TD
@@ -396,18 +398,26 @@ flowchart TD
     L -- Compact --> C[factor_kernel]
     C --> Q[form_q with height-specific registers]
     Q --> O[Return Q and R]
-    L -- Blocked --> P[panel_kernel writes reflectors and upper Gram]
-    P --> W[wy_kernel]
-    W --> A[apply_wy_kernel updates trailing rows]
+    L -- Blocked --> P[panel_kernel writes reflectors into work and upper Gram]
+    P --> W[wy_kernel stores W panel strip]
+    W --> A[apply_wy_kernel reads work V and W]
     A -- More panels --> P
-    A -- All panels --> R[Replay panels in reverse with apply_wy_kernel]
-    R --> O
+    A -- All panels --> R[Replay panels in reverse from work V and W]
+    R --> T[transpose_triu_kernel converts work into R]
+    T --> O
 ```
 
 The compact path accepts measured FP32 and FP64 reduced shapes through
 512 rows, including tall and batched inputs. The blocked path accepts
 unbatched square FP64 inputs with the alignment and order limits in
 `_blocked_supported`.
+
+Blocked QR keeps the reflectors in the lower triangle of its transposed
+working matrix. Only the per-panel `W` strips and the small Gram and `tau`
+tables survive between factorization and Q replay. On an RTX 4090, peak
+allocated bytes for 2048×2048 FP64 QR fell from 134.35 MB to 84.10 MB
+(37.4% lower), while the interleaved timing stayed within the 3% noise
+floor across 160 through 2048 rows.
 
 ```bash
 PYTHONPATH=. python scripts/bench_gpu_qr.py --sweep-tall --iterations 3 --samples 7
@@ -2019,4 +2029,111 @@ checked against an FP64 Torch reference; ratios below 1.05× were re-measured.
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --sweep
 PYTHONPATH=. python scripts/benchmark_gpu_cholesky.py --batch-sweep
+```
+
+## Bounded Cholesky inverse and Jacobi SVD scratch
+
+The blocked Cholesky inverse no longer allocates a separate right-product
+buffer for its merge levels. Each pair's right product is staged in the
+still-unused upper triangle of the inverse working matrix; the paired left
+product reads that slot and writes the lower-left block, and the final
+symmetric Gram launch overwrites the whole output. A partial trailing pair
+shifts its staging rectangle left to `n - half` so the rectangle remains
+inside the matrix.
+
+The Jacobi SVD and pseudoinverse cap their global workspace at one resident
+wave. `run_jacobi` queries `cudaOccupancyMaxActiveBlocksPerMultiprocessor`
+for the selected kernel template, allocates
+`min(count, resident_blocks) * workspace` doubles, and launches a persistent
+grid when the batch exceeds one resident wave. Each resident block pulls the
+next matrix from a one-element atomic counter and reuses its workspace slot;
+batches that fit in one wave keep the original one-block-per-matrix launch.
+Previously the global workspace grew as `count * workspace`: a 2048-entry
+batch of 128×128 FP32 matrices allocated 539 MiB of workspace.
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Cholesky inverse merge scratch | Separate `temporary` of `n² / 4` elements at the largest level | Staged in the inverse's upper triangle and overwritten by the final Gram |
+| Jacobi SVD global workspace | `count * workspace` doubles | `min(count, resident_blocks) * workspace` doubles |
+| Jacobi scheduling above one wave | One block per matrix | Atomic work queue over resident blocks; each block reuses its slot |
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: separate merge scratch"]
+        O1["multiply_right"] --> O2["temporary allocation<br/>n² / 4 elements"]
+        O2 --> O3["multiply_left"]
+        O3 --> O4["symmetric Gram"]
+    end
+    subgraph NEW["After: inverse upper triangle is the scratch"]
+        N1["multiply_right"] --> N2["inverse upper block<br/>overwritten by final Gram"]
+        N2 --> N3["multiply_left"]
+        N3 --> N4["symmetric Gram"]
+    end
+```
+
+```mermaid
+flowchart TD
+    R["run_jacobi"] --> W{"Per-matrix workspace fits shared memory?"}
+    W -- yes --> H["Launch count blocks<br/>shared workspace"]
+    W -- no --> O["cudaOccupancyMaxActiveBlocksPerMultiprocessor"]
+    O --> C["global_work = min(count, resident_blocks) x workspace"]
+    C --> Q{"count > resident_blocks?"}
+    Q -- no --> B["Launch count blocks<br/>counter = nullptr"]
+    Q -- yes --> P["Zero one-element counter<br/>Launch resident_blocks blocks"]
+    P --> L["cutlass_jacobi_svd_kernel atomic queue<br/>each block reuses its slot"]
+    L --> K["jacobi_svd_system per matrix"]
+    K --> S["info[system] status; continue queue"]
+    K -. Nonfinite or nonconvergent .-> E["info[system] != 0; continue queue"]
+    B --> K
+    H --> S2["One system per block"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class E failure
+```
+
+Measured on RTX 4090 and RTX 5090 (torch 2.15.0+cu132) with
+`torch.cuda.max_memory_allocated` deltas and `scripts/bench_gpu_linalg_memory.py`.
+The before column is the same script run at base commit `3f5200c1c`.
+
+| Workload (FP32) | GPU | Peak before | Peak after | Change |
+| --- | --- | ---: | ---: | ---: |
+| `cholesky_inverse` order 4096 | RTX 4090 / RTX 5090 | 144.00 MiB | 128.00 MiB | −16.00 MiB |
+| `cholesky_inverse` order 8192 | RTX 4090 / RTX 5090 | 576.00 MiB | 512.00 MiB | −64.00 MiB |
+| `svd` 1024×128×128 | RTX 4090 | 394.50 MiB | 161.63 MiB | −232.87 MiB |
+| `svd` 1024×128×128 | RTX 5090 | 394.50 MiB | 216.49 MiB | −178.01 MiB |
+| `svd` 2048×128×128 | RTX 4090 | 787.01 MiB | 290.13 MiB | −496.88 MiB |
+| `svd` 2048×128×128 | RTX 5090 | 787.01 MiB | 345.00 MiB | −442.01 MiB |
+| `svd` 2048×128×64 | RTX 4090 | 232.51 MiB | 105.01 MiB | −127.50 MiB |
+| `svd` 2048×128×64 | RTX 5090 | 232.51 MiB | 119.09 MiB | −113.42 MiB |
+| `svd` 2048×96×96 | RTX 4090 | 446.26 MiB | 163.60 MiB | −282.66 MiB |
+| `svd` 2048×96×96 | RTX 5090 | 446.26 MiB | 194.81 MiB | −251.45 MiB |
+
+Interleaved A/B timing with the `scripts/bench_ab.py` alternating-round
+protocol over the old and new JIT extension builds (its self-check reported a
+3.0% noise floor) found no regression beyond that floor:
+
+| Workload | GPU | Before | After | Speedup | Noise | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `cholesky_inverse` 4096 | RTX 4090 | 1921.7 µs | 1895.1 µs | 1.01× | 3.0% | within noise |
+| `cholesky_inverse` 8192 | RTX 4090 | 13245.5 µs | 13341.7 µs | 0.99× | 3.0% | within noise |
+| `cholesky_inverse` 4096 | RTX 5090 | 1687.5 µs | 1688.1 µs | 1.00× | 3.0% | within noise |
+| `cholesky_inverse` 8192 | RTX 5090 | 10238.3 µs | 10264.6 µs | 1.00× | 3.0% | within noise |
+| `svd` 1024×128×128 | RTX 4090 | 291.6 ms | 278.9 ms | 1.05× | 3.0% | effect |
+| `svd` 2048×128×128 | RTX 4090 | 575.1 ms | 547.2 ms | 1.05× | 3.0% | effect |
+| `svd` 2048×128×64 | RTX 4090 | 91.9 ms | 92.4 ms | 0.99× | 3.0% | within noise |
+| `svd` 2048×96×96 | RTX 4090 | 204.5 ms | 203.5 ms | 1.01× | 3.0% | within noise |
+| `svd` 1024×128×128 | RTX 5090 | 299.5 ms | 301.5 ms | 0.99× | 3.0% | within noise |
+| `svd` 2048×128×128 | RTX 5090 | 618.0 ms | 591.3 ms | 1.05× | 3.0% | effect |
+| `svd` 2048×128×64 | RTX 5090 | 79.8 ms | 80.4 ms | 0.99× | 3.0% | within noise |
+| `svd` 2048×96×96 | RTX 5090 | 249.2 ms | 165.2 ms | 1.51× | 3.0% | effect |
+
+Output hashes matched the base kernel bit for bit on all sampled shapes,
+including the persistent SVD batches. Against an independent FP64 Torch
+oracle, `cholesky_inverse` normalized error was at most `2.69e-7` for FP32
+orders 2048 and 4096 and `5.75e-16` for FP64 order 1025; SVD reconstruction
+error was at most `4.5e-8` and orthogonality error `1.5e-7` on the first 16
+matrices of each batch shape. The Radeon AI PRO R9700 and HIP builds were not
+available for this run.
+
+```bash
+PYTHONPATH=. python scripts/bench_gpu_linalg_memory.py --reps 5
 ```

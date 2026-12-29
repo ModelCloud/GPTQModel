@@ -99,6 +99,38 @@ _STEP5_VL_OVERRIDES = {
     "projector_bias": False, "vision_select_layer": -1,
 }
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
+    "fsmt": {"default": _released("fsmt/config.json")},
+    "switch_transformers": {"default": _released("switch_transformers/config.json")},
+    "granite4_vision": {"default": _released("granite4_vision/config.json")},
+    "kyutai_speech_to_text": {"default": _released("kyutai_speech_to_text/config.json")},
+    "pp_ocrv5_server_rec": {"default": _released("pp_ocrv5_server_rec/config.json")},
+    "qianfan_ocr": {"default": _released("qianfan_ocr/config.json")},
+    "blip-2": {"flan-t5-xl": _released("blip2/flan_t5_xl_config.json")},
+    "instructblip": {"default": _released("instructblip/flan_t5_xl_config.json")},
+    "instructblipvideo": {"default": {
+        **_released("instructblip/flan_t5_xl_config.json"),
+        "overrides": {
+            "model_type": "instructblipvideo",
+            "architectures": ["InstructBlipVideoForConditionalGeneration"],
+        },
+    }},
+    "minicpm_ocr": {"default": _released("minicpm_ocr/config.json")},
+    "minicpmv4_7": {"default": _released("minicpmv4_7/config.json")},
+    "idefics": {"default": _released("idefics/9b_instruct_config.json")},
+    "wav2vec2-bert": {"adapter": {"overrides": {"add_adapter": True}}},
+    "wav2vec2-conformer": {"rotary": {"overrides": {"position_embeddings_type": "rotary"}}},
+    "t5": {"gated": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": False}}},
+    "led": {"default": _released("led/base_16384_ms2_config.json")},
+    "pegasus_x": {"default": _released("pegasus_x/base_config.json")},
+    "video_llama_3": {"default": _released("video_llama_3/config.json")},
+    "deepseek_vl_hybrid": {"default": _released("deepseek_vl_hybrid/config.json")},
+    "janus": {"default": _released("janus/config.json")},
+    "longt5": {
+        "local_gated": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": False}},
+        "transient_global_gated": {"overrides": {
+            "encoder_attention_type": "transient-global", "feed_forward_proj": "gated-gelu", "tie_word_embeddings": False,
+        }},
+    },
     "xlnet": {"default": {"overrides": {"attn_type": "uni"}}},
     "reformer": {"default": {"overrides": {"is_decoder": True, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0}}},
     "xlm": {"default": {"overrides": {"causal": True}}},
@@ -155,7 +187,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "qk_layernorm": {"overrides": {"qk_layernorm": True}},
     },
     "ricursive": {"ffn_clamp": {"overrides": {"ffn_clamp_threshold": 20.0}}},
-    "dbrx_converted": {"clip_qkv": {"overrides": {"attn_config": {"clip_qkv": 8.0}}}},
+    "dbrx": {"clip_qkv": {"overrides": {"attn_config": {"clip_qkv": 8.0}}}},
     # rw.py selects the two-norm tree and drops ALiBi folds from the live config.
     "falcon": {
         "new_decoder_architecture": {"overrides": {"new_decoder_architecture": True, "num_kv_heads": 8}},
@@ -209,6 +241,18 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "exaone": {"gqa": {"overrides": {"num_key_value_heads": 16}}},
     "minimax": {"mha": {"overrides": {"num_key_value_heads": 32}}},
     "hymba": {"released": _released("hymba/upstream_config.json")},
+    "jet_nemotron": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48, "num_hidden_layers": 3,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "max_position_embeddings": 64,
+        "bos_token_id": 1, "eos_token_id": 2, "pad_token_id": 2,
+        "layer_types": ["jet", "attn", "swa"],
+        "efficient_attention_config": {
+            "jet": {"mode": "chunk", "conv_size": 4, "dconv_generator_reduction": 4,
+                    "dconv_implementation": "triton", "norm_eps": "1e-5",
+                    "num_heads": 4, "head_dim": 8, "expand_v": 2.0},
+            "swa": {"window_size": 4},
+        },
+    }}},
     "intern_s2_preview": {"released": _released("intern_s2_preview/upstream_config.json")},
     "lfm3_vl": {"released": _released("lfm3_vl/checkpoint_config.json")},
     "nemotron_h_puzzle": {"released": _released("nemotron_h_puzzle/checkpoint_config.json")},
@@ -282,6 +326,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "kimi_k3": {"released": _released("kimi_k3/checkpoint_config.json")},
     # Kimi-VL AWQ search is explicitly unqualified; build its tiny fixture geometry.
     "kimi_vl": {"default": {"fixture": "fixtures/cleanroom/kimi_vl/config.json"}},
+    "iquest_q1": {"default": {"fixture": "fixtures/cleanroom/iquest_q1/config.json"}},
     "lfm2_moe": {"parity": _released("native_parity/lfm2_moe.json", "config")},
     # The eight pinned LLaDA2 audits reduce to these two layouts.
     "llada2_moe": {
@@ -425,7 +470,6 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
 
 # Model types that cannot be built from any config the repository carries.
 UNBUILDABLE: dict[str, str] = {
-    "dbrx": "registry sentinel: original DBRX has no module_tree; only defused dbrx_converted checkpoints quantize",
     "deepseek_v41": "DeepSeekV41FlashQModel needs a text_config checkpoint (none vendored) and rejects METHOD.AWQ",
     "ernie5_5_moe": "Ernie5_5QModel rejects METHOD.AWQ and has no AWQ fold plan",
     "mistral_large4": "MistralLarge4QModel rejects METHOD.AWQ; plain quantization only",
@@ -463,7 +507,7 @@ def build_wrapper(model_type: str, spec: dict):
     from gptqmodel.models.loader import _call_before_model_load, _convert_model_with_defuser
     from gptqmodel.models.module_plan import ModulePlan
     from gptqmodel.quantization.config import METHOD
-    from gptqmodel.utils.hf import build_shell_model
+    from gptqmodel.utils.loading import build_shell_model
 
     definition = MODEL_MAP[model_type]
     with tempfile.TemporaryDirectory() as tmp:

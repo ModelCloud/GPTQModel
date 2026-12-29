@@ -87,7 +87,7 @@ def _quantize(
     # codes by ~10% and would mask the padding effect under test.
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         backend=BACKEND.TORCH,
         dtype=torch.float32,
     )

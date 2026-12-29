@@ -106,7 +106,7 @@ static __device__ __noinline__ half recover_fp16_decoded_coefficient(
 }
 
 template <typename FType, int BLOCK, int N_MATRIX>
-__global__ void f16_gemm_splitk_reduce_kernel(const float* C_split, FType* C,
+__global__ void cutlass_f16_gemm_splitk_reduce_kernel(const float* C_split, FType* C,
                                               uint32_t n, uint32_t n_matrix,
                                               uint32_t matrix_size,
                                               const void* bias, int bias32,
@@ -166,34 +166,34 @@ void f16_gemm_splitk_reduce(const float* C_split, FType* C, const uint32_t m,
 
   switch (n_matrix) {
     case 4:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, 4>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, 4>;
       break;
     case 5:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, 5>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, 5>;
       break;
     case 6:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, 6>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, 6>;
       break;
     case 7:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, 7>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, 7>;
       break;
     case 8:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, 8>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, 8>;
       break;
     case 9:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, 9>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, 9>;
       break;
     case 10:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, 10>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, 10>;
       break;
     case 11:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, 11>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, 11>;
       break;
     case 12:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, 12>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, 12>;
       break;
     default:
-      kernel = f16_gemm_splitk_reduce_kernel<FType, BLOCK, -1>;
+      kernel = cutlass_f16_gemm_splitk_reduce_kernel<FType, BLOCK, -1>;
       break;
   }
 

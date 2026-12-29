@@ -22,7 +22,7 @@ the separate selectors.
 | --- | --- | --- |
 | Source | Resolved `model_local_path` | Same resolved path; no new Hub snapshot resolution |
 | Config within source | Implicit root config | Captured `get_config_selection_kwargs` selection |
-| Selected GGUF metadata | Filename lost during shell config reads | Normalized `get_hf_gguf_load_kwargs` filename retained |
+| Selected GGUF metadata | Filename lost during shell config reads | Normalized `get_gguf_load_kwargs` filename retained |
 | Ordinary quantized reload | No reliable `_model_init_kwargs` record | Constructor-owned `_config_load_kwargs` |
 | Optional Qwen-Drive hook | Writer invoked it before policy selection | Writer delegates to the shared trust/config helpers |
 | Failed config read | Could read a valid but wrong root decoy | Selected read fails; repairing the selected file permits retry |
@@ -38,16 +38,16 @@ and remains valid.
 ```mermaid
 flowchart TD
     A["GPTQModel.load"] --> B["normalize_gguf_src"]
-    B --> C["get_config_selection_kwargs + get_hf_gguf_load_kwargs"]
+    B --> C["get_config_selection_kwargs + get_gguf_load_kwargs"]
     C --> D["get_model_local_path: local source or resolved snapshot"]
     D --> E["source or packed checkpoint: normal policy and model loading"]
     E --> F["BaseQModel.__init__: deepcopy config_load_kwargs"]
     F --> G["BaseQModel._config_load_kwargs + model_local_path"]
-    G --> H["save_quantized: loaded quantized model needs an export shell"]
+    G --> H["_save_quantized: loaded quantized model needs an export shell"]
     H --> I["get_model_with_quantize: same source path and stored selectors"]
     I --> J["resolve_trust_remote_code"]
     J --> K["load_model_config with effective trust and the same selectors"]
-    K --> L["loader.from_config under model_load_lock"]
+    K --> L["loader.build under model_load_lock"]
     L --> M["Existing checkpoint tensor restore and safetensors publication"]
     K -->|"Missing or malformed selected config"| X["Raise before shell construction; no root fallback"]
     X -->|"Repair selected config; call save again"| I
@@ -71,7 +71,7 @@ the root config.
   cache, authentication, download, proxy and commit selectors. Explicit false
   and empty values keep their existing helper semantics.
 - The public load entry builds one immutable
-  `gptqmodel.utils.hf.CheckpointSelection` and hands it to the model
+  `gptqmodel.utils.loading.CheckpointSelection` and hands it to the model
   definition. It exposes exactly two views:
   - `hub_kwargs` is the original source (Hub id or caller root) plus the
     selection kwargs that Hub/Transformers calls expect. `subfolder` and
@@ -83,7 +83,7 @@ the root config.
     back to the parent.
 - `token`/`use_auth_token` remain in memory for the Hub calls but are excluded
   from the wrapper's persisted selection kwargs and from the record's repr.
-- `get_hf_gguf_load_kwargs` translates the internal normalized GGUF selector
+- `get_gguf_load_kwargs` translates the internal normalized GGUF selector
   into the HF `gguf_file` config-read argument.
 - Runtime options such as dtype, backend and device placement are not part of
   the selection record. The public loaders build it from the existing helpers.

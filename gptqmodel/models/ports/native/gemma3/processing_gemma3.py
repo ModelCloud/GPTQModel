@@ -15,14 +15,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from ...runtime import BatchFeature
-from ...runtime import ImageInput, make_nested_list_of_images
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import Unpack
-from ...runtime import PreTokenizedInput, TextInput
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
+from ...runtime import (
+    BatchFeature,
+    ImageInput,
+    MultiModalData,
+    PreTokenizedInput,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    auto_docstring,
+    make_nested_list_of_images,
+)
 
 
 @auto_docstring
@@ -166,7 +170,5 @@ class Gemma3Processor(ProcessorMixin):
             + " ".join([self.full_image_sequence] * num_crops)
         )
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Gemma3ProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Gemma3Processor"]

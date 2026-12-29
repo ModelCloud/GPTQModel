@@ -66,7 +66,7 @@ CPU with the rest of the model.
 
 ## Requantize restores the loaded placement
 
-`requantize(embed_quant_config=...)` is not a fresh quantize: its decoder
+`requantize(embed=...)` is not a fresh quantize: its decoder
 layers were loaded from a checkpoint, and the loop only replays them before
 `_rehome_requantized_endpoints` restores their original placement. The
 post-quantize CPU state is therefore transient and must not choose the
@@ -75,7 +75,7 @@ resolves the kernel for that final device before the replay (#6197).
 
 ```mermaid
 flowchart TD
-    A["requantize(embed_quant_config=...)"] --> B["snapshot module placement"]
+    A["requantize(embed=...)"] --> B["snapshot module placement"]
     B --> C["_requantize_final_device<br/>first loaded quant-linear device"]
     C --> D{"loaded kernels support the final device?"}
     D -- "yes" --> E["keep the loaded kernel"]

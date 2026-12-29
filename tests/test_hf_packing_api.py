@@ -833,7 +833,7 @@ def test_hf_repack_layer_between_compatible_kernels():
     source = _make_gptq_module()
     hf_pack_layer(source, linear, scales, zeros, g_idx, checkpoint_format=FORMAT.GPTQ_V2)
     # Model packing commonly exports a v1 GPTQ checkpoint after packing.
-    convert_gptq_v2_to_v1_format_module(source, QuantizeConfig(bits=4))
+    convert_gptq_v2_to_v1_format_module(source)
 
     target = hf_repack_layer(source, BACKEND.GPTQ_TORCH_ATEN)
 
@@ -1048,7 +1048,7 @@ def test_hf_repack_layer_aligns_v1_v2_qzero_flavor(monkeypatch):
     linear, scales, zeros, g_idx = _make_inputs(4)
     source = _make_gptq_module()
     hf_pack_layer(source, linear, scales, zeros, g_idx)
-    convert_gptq_v1_to_v2_format_module(source, bits=4, pack_dtype=torch.int32)
+    convert_gptq_v1_to_v2_format_module(source)
 
     # Simulate a v1-native target (like Marlin): the copied v2 qzeros must be
     # converted back to the checkpoint v1 domain.
@@ -1089,10 +1089,7 @@ def test_hf_pack_layer_resets_qzero_format_when_reusing_module():
     # Simulate a module previously converted to the v1 (stored zero point minus
     # one) layout. A second raw pack writes fresh v2-layout words and must not
     # inherit the stale metadata, or the words would decode one high.
-    convert_gptq_v2_to_v1_format_module(
-        module=reused,
-        quantize_config=QuantizeConfig(bits=reused.bits),
-    )
+    convert_gptq_v2_to_v1_format_module(reused)
     assert reused.qzero_format() == 1
 
     hf_pack_layer(reused, linear, scales, zeros, g_idx, checkpoint_format=FORMAT.GPTQ)
@@ -1194,12 +1191,12 @@ def test_gptq_format_module_conversion_shifts_fields_without_borrow(bits):
     module.qzeros.data = pack_cols(fields, bits, pack_dtype=torch.int32).clone()
     module.qzero_format(format=2)
 
-    convert_gptq_v2_to_v1_format_module(module, QuantizeConfig(bits=bits))
+    convert_gptq_v2_to_v1_format_module(module)
     assert module.qzero_format() == 1
     expected_v1 = (fields - 1) & ((1 << bits) - 1)
     assert torch.equal(unpack_cols(module.qzeros, bits), expected_v1)
 
-    convert_gptq_v1_to_v2_format_module(module, bits=bits, pack_dtype=torch.int32)
+    convert_gptq_v1_to_v2_format_module(module)
     assert module.qzero_format() == 2
     assert torch.equal(unpack_cols(module.qzeros, bits), fields)
 
@@ -1335,7 +1332,7 @@ def test_hf_repack_layer_to_exllama_v2_with_scratch_space():
         g_idx,
         checkpoint_format=FORMAT.GPTQ_V2,
     )
-    convert_gptq_v2_to_v1_format_module(source, QuantizeConfig(bits=4))
+    convert_gptq_v2_to_v1_format_module(source)
     source.to(device)
 
     # ExllamaV2 needs a scratch space sized from the target module, so the

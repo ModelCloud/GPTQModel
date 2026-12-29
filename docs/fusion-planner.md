@@ -18,7 +18,7 @@ from gptqmodel import GPTQModel
 from gptqmodel.utils.backend import BACKEND
 
 # AUTO selects Marlin for the symmetric INT4/group-128/no-act-order case.
-model = GPTQModel.load("/path/to/quantized-llama", backend=BACKEND.AUTO)
+model = GPTQModel.load(src="/path/to/quantized-llama", backend=BACKEND.AUTO)
 plan = model.fuse()                        # Apply fusion and return its plan
 plan.print()
 decisions = plan.to_dict()
@@ -29,8 +29,8 @@ plan = model.fuse(overrides={"qkv": False}) # Fuse only gate/up
 plan = model.fuse(overrides={"model.layers.0.mlp": False})
 
 # Optional opt-in at loading or quantization finalization.
-model = GPTQModel.load("/path/to/quantized-llama", fuse=True)
-# source_model.quantize(CalibrationConfig(dataset=calibration), fuse=True)
+model = GPTQModel.load(src="/path/to/quantized-llama", fuse=True)
+# model = Quantize("gptq:int4", model=source, data=calibration).Run(fuse=True).model
 # plan = model.fuse()                      # Reapply and receive the current plan
 ```
 
@@ -118,6 +118,10 @@ parent input without extra arguments. Extra weight or metadata references,
 unfamiliar wrappers, instance forward overrides, unavailable source, and
 unsupported call shapes reject the group. Conditional projection calls and
 reassigned or in-place-mutated input arguments also reject the group.
+
+Native `lpcd_gqa` declarations attach layout metadata directly to the attention
+forward. Fusion preserves that layout and passes `cache` to the rewritten
+forward so each attention layer updates the same decoding state.
 
 `_parent_template` recognizes the runtime wrappers from Transformers
 `use_kernelized_func` and `deprecate_kwarg` and checks that they dispatch to
@@ -758,17 +762,14 @@ calibration fixture for comparing execution, not a model-quality claim:
 
 ```python
 import torch
-from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.quantization import AWQConfig
-from gptqmodel.utils.backend import BACKEND
+from gptqmodel import AWQConfig, BACKEND, DtypeConfig, EagerAttn, Quantize
 
 qcfg = AWQConfig(bits=4, group_size=128, sym=True, desc_act=False,
                  offload_to_disk=False)
-model = GPTQModel.load("/path/to/Llama-3.2-1B-Instruct", qcfg, device="cuda:0",
-                       dtype=torch.float16, fuse=False, attn_implementation="eager")
 text = ("The capital of France is Paris. Science and mathematics explain the "
         "natural world. Good software tests verify every important result. ")
-model.quantize(CalibrationConfig(dataset=[text * 12 for _ in range(16)], batch_size=1),
-               backend=BACKEND.AWQ_TORCH)
-model.save("/path/to/symmetric-llama32-awq")
+job = Quantize(qcfg, model="/path/to/Llama-3.2-1B-Instruct", data=[text * 12 for _ in range(16)],
+               device="cuda:0", dtypes=DtypeConfig(compute=torch.float16),
+               fuse=False, attn=EagerAttn())
+job.Run(backend=BACKEND.AWQ_TORCH).save("/path/to/symmetric-llama32-awq")
 ```

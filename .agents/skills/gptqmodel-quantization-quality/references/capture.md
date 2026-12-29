@@ -3,6 +3,14 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Autocast, Hessian resumption and per-device reductions
 
+## Revising a cached prefix
+
+When quantization updates a prefix block's grids, refresh the cached inputs of
+every subsequent block in the active window before advancing it. Test with a
+window wider than one block and verify the next window's cached anchor against
+an independent forward through the updated packed prefix. Checking only the
+current block input leaves stale intermediate inputs undetected.
+
 ## Ambient autocast during capture and solve
 
 Autocast can narrow a matrix product even with FP32 inputs and FP32 storage.
@@ -54,6 +62,12 @@ and check that both replace the failed capture. Keep the
 as a separate case.
 
 ## Per-device calibration reductions
+
+Trace the dimensions each downstream stage reads before allocating a Gram
+matrix per projection. When only the diagonal and maximum absolute entry
+of a positive semidefinite Gram are consumed, sum squares by channel and
+take the maximum of that vector. Compare the compact capture to the diagonal
+of a full Gram and exercise both through the solver with the same inputs.
 
 Worker arrival can change floating-point sums even when every worker
 contributes exactly once. Hold the device-to-payload mapping fixed and

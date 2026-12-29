@@ -4,7 +4,6 @@
 
 import threading
 import types
-import warnings
 
 import pytest
 import torch
@@ -13,10 +12,10 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from torch import nn
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions import base_qwen2_5_omni, base_qwen2_vl
-from gptqmodel.utils.hf import load_hf_tokenizer, load_tokenizer
+from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel.weight_loader import translate as translate_module
 from gptqmodel_torch.tokenization import Tokenicer
 
@@ -39,7 +38,7 @@ def test_qwen2_vl_image_only_process_vision_info_returns_image_list():
     assert image_inputs == [image]
 
 
-def test_qwen2_vl_resolves_hf_conversion_map_reversed_for_language_model_shell(monkeypatch):
+def test_qwen2_vl_resolves_checkpoint_map_for_language_model_shell(monkeypatch):
     conversion_mapping_module = types.SimpleNamespace(
         get_checkpoint_conversion_mapping=lambda model_type: [
             types.SimpleNamespace(
@@ -53,10 +52,10 @@ def test_qwen2_vl_resolves_hf_conversion_map_reversed_for_language_model_shell(m
     monkeypatch.setattr(translate_module, "import_module", lambda name: conversion_mapping_module)
     # The definition now pins an explicit save/load map (#6360); clear it so
     # this test still exercises the transformers conversion-mapping fallback.
-    monkeypatch.setattr(base_qwen2_vl.BaseQwen2VLGPTQ, "HF_CONVERSION_MAP_REVERSED", None)
+    monkeypatch.setattr(base_qwen2_vl.BaseQwen2VLGPTQ, "CHECKPOINT_MAP", None)
 
     target_model = types.SimpleNamespace(config=types.SimpleNamespace(model_type="qwen2_vl"))
-    resolved = base_qwen2_vl.BaseQwen2VLGPTQ.resolve_hf_conversion_map_reversed(target_model=target_model)
+    resolved = base_qwen2_vl.BaseQwen2VLGPTQ.resolve_checkpoint_map(target_model=target_model)
 
     assert [(entry.source_patterns[0], entry.target_patterns[0]) for entry in resolved] == [
         ("model.language_model", r"(?<!_)model(?!\.(language_model|visual))"),
@@ -195,7 +194,7 @@ def test_qwen2_vl_run_input_capture_merges_image_features_before_language_model(
             image_grid_thw,
             video_grid_thw,
             attention_mask,
-            past_key_values,
+            cache,
             mm_token_type_ids,
         ):
             calls["position_inputs_embeds"] = inputs_embeds.clone()
@@ -204,7 +203,7 @@ def test_qwen2_vl_run_input_capture_merges_image_features_before_language_model(
             calls["position_attention_mask"] = attention_mask
             calls["position_image_grid_thw"] = image_grid_thw
             calls["position_video_grid_thw"] = video_grid_thw
-            calls["position_past_key_values"] = past_key_values
+            calls["position_cache"] = cache
             return expected_position_ids
 
     instance = object.__new__(base_qwen2_vl.BaseQwen2VLGPTQ)
@@ -234,7 +233,7 @@ def test_qwen2_vl_run_input_capture_merges_image_features_before_language_model(
     assert torch.equal(calls["position_attention_mask"], example["attention_mask"])
     assert torch.equal(calls["position_image_grid_thw"], example["image_grid_thw"])
     assert calls["position_video_grid_thw"] is None
-    assert calls["position_past_key_values"] is None
+    assert calls["position_cache"] is None
 
     assert torch.equal(calls["rotary_hidden_states"], expected_inputs)
     assert torch.equal(calls["rotary_position_ids"], expected_position_ids)
@@ -344,7 +343,7 @@ def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
     instance = object.__new__(base_qwen2_5_omni.BaseQwen2_5_OmniGPTQ)
     instance.model_local_path = "/tmp/qwen2_5_omni"
     instance.model = types.SimpleNamespace(
-        load_speakers=lambda path: loaded_speakers.append(path),
+        load_speakers=lambda src: loaded_speakers.append(src),
         thinker=_Thinker(),
     )
     instance.quantize_config = types.SimpleNamespace(
@@ -365,7 +364,7 @@ def test_qwen2_5_omni_pre_quantize_hooks_use_thinker_layout():
 def test_tokenicer_load_uses_text_config_for_qwen2_5_omni_style_composite_configs():
     backend = Tokenizer(WordLevel({"<pad>": 0, "<eos>": 1, "hello": 2}, unk_token="<pad>"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", eos_token="<eos>")
+    tokenizer = TokenizersBackend(tokenizer_object=backend, pad_token="<pad>", eos_token="<eos>")
 
     text_config = types.SimpleNamespace(
         model_type="qwen2_5_omni_text",
@@ -386,27 +385,8 @@ def test_tokenicer_load_uses_text_config_for_qwen2_5_omni_style_composite_config
     assert text_config.eos_token_id == tokenizer.eos_token_id
 
 
-def test_load_tokenizer_deprecated_shim_forwards_to_tokenicer():
-    backend = Tokenizer(WordLevel({"<pad>": 0, "<eos>": 1}, unk_token="<pad>"))
-    backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", eos_token="<eos>")
-
-    text_config = types.SimpleNamespace(model_type="qwen2_5_omni_text", pad_token_id=None, eos_token_id=None)
-
-    class _CompositeConfig:
-        def get_text_config(self):
-            return text_config
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        wrapped = load_tokenizer(tokenizer, model_config=_CompositeConfig())
-
-    assert any(item.category is DeprecationWarning for item in caught)
-    assert wrapped.model_config is text_config
-
-
 @pytest.mark.parametrize("bypass", [False, True])
-def test_load_hf_tokenizer_delegates_normalization_to_tokenicer(monkeypatch, bypass):
+def test_load_tokenizer_delegates_normalization_to_tokenicer(monkeypatch, bypass):
     if bypass:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     else:
@@ -421,7 +401,7 @@ def test_load_hf_tokenizer_delegates_normalization_to_tokenicer(monkeypatch, byp
 
     monkeypatch.setattr(Tokenicer, "load", staticmethod(fake_load))
 
-    loaded = load_hf_tokenizer(
+    loaded = load_tokenizer(
         "/tmp/model",
         model_config=model_config,
         trust_remote_code=True,

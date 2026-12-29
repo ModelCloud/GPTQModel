@@ -14,9 +14,8 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import Kimi_K25Config as OracleConfig
 from transformers import Kimi_K25ForConditionalGeneration as OracleKimi
-from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP, check_and_get_model_definition
 from gptqmodel.models.definitions.kimi_k25 import KimiK25QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -28,7 +27,8 @@ from gptqmodel.models.ports.native.kimi_k25.image_processing_kimi_k25 import Kim
 from gptqmodel.models.ports.native.kimi_k25.modeling_kimi_k25 import Kimi_K25ForConditionalGeneration
 from gptqmodel.models.ports.native.kimi_k25.processing_kimi_k25 import Kimi_K25Processor
 from gptqmodel.models.ports.native.kimi_k25.video_processing_kimi_k25 import Kimi_K25VideoProcessor
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
+from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.utils.loading import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -123,7 +123,7 @@ def save_processor(path):
     vocab = {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3}
     vocab.update({f"w{i}": i for i in range(4, 28)})
     vocab.update({"[START]": 28, "[END]": 29, "<|media_pad|>": 30, "<|kimi_k25_video_placeholder|>": 31})
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel(vocab, unk_token="[UNK]")),
         pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
         additional_special_tokens=["<|media_pad|>", "<|kimi_k25_video_placeholder|>"],
@@ -254,7 +254,7 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, trust, byp
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is Kimi_K25Config
     shell = KimiK25QModel.loader.build(load_model_config(tmp_path), trust_remote_code=trust)
     assert type(shell) is PackagedKimi
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded) is KimiK25QModel
     assert type(loaded.model) is PackagedKimi
     assert type(loaded.processor) is PackagedProcessor
@@ -279,7 +279,7 @@ def test_shared_tokenizer_survives_failed_processor_and_two_live_consumers(tmp_p
     )
     save_real_tokenizer(tmp_path)
     config = load_model_config(tmp_path)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config)
+    tokenizer = load_tokenizer(tmp_path, model_config=config)
     reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
     assert tokenizer.all_special_ids == reference.all_special_ids
     initialize = NativeProcessor.__init__
@@ -322,8 +322,8 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
     save_real_tokenizer(tmp_path)
     reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=config, backend=BACKEND.TORCH,
-                            dtype=torch.float16, attn_implementation="eager", trust_remote_code=False)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH,
+                            dtype=torch.float16, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert wrapper.processor.tokenizer is wrapper.tokenizer.tokenizer
     assert_shared_tokenizer_contract(wrapper.tokenizer.tokenizer, reference)
     calibration = [wrapper.tokenizer(text, return_tensors="pt") for text in (
@@ -358,7 +358,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
         serialized = json.loads((saved / "tokenizer_config.json").read_text())
         assert len(serialized["extra_special_tokens"]) == 13
         wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-                                attn_implementation="eager", trust_remote_code=False)
+                                attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
         assert wrapper.quantized and wrapper.processor.tokenizer is wrapper.tokenizer.tokenizer
         assert_shared_tokenizer_contract(wrapper.tokenizer.tokenizer, reference)
         assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == packed_count
@@ -414,10 +414,10 @@ def test_owned_tokenizer_malformed_asset_fails_without_remote_fallback_and_retri
     save_real_tokenizer(tmp_path)
     (tmp_path / "tiktoken.model").write_text("invalid vocabulary\n")
     with pytest.raises(ValueError):
-        load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
+        load_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
     assert not marker.exists()
     save_real_tokenizer(tmp_path)
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
+    tokenizer = load_tokenizer(tmp_path, model_config=load_model_config(tmp_path))
     assert type(tokenizer) is TikTokenTokenizer
     assert tokenizer.encode("Hello, 世界!") == [19180, 11, 220, 2243, 0]
     assert not marker.exists()
@@ -471,7 +471,7 @@ def test_real_released_media_tokenizer_to_native_generation(tmp_path, media):
     save_real_tokenizer(tmp_path)
     (tmp_path / "processor_config.json").unlink()
     (tmp_path / "preprocessor_config.json").write_bytes((TOKENIZER_FIXTURES / "upstream_preprocessor.json").read_bytes())
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=False)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False))
     pixels = torch.arange(3 * 28 * 28, dtype=torch.uint8).reshape(3, 28, 28)
     kwargs = {}
     text = "Hello"
@@ -612,11 +612,11 @@ def test_real_processor_media_forward_cache_and_failed_placeholder_retry(tmp_pat
         with pytest.raises((ValueError, RuntimeError), match="features and .*tokens do not match"):
             model(**broken)
         prefill = model(**inputs, use_cache=True)
-        assert prefill.past_key_values.get_seq_length() == 3
+        assert prefill.cache.get_seq_length() == 3
         tail = torch.tensor([[7, 8]])
         full = dict(inputs, input_ids=torch.cat([inputs["input_ids"], tail], dim=1))
         full.pop("attention_mask", None)
-        continued = model(tail, past_key_values=prefill.past_key_values, use_cache=True)
+        continued = model(tail, cache=prefill.cache, use_cache=True)
         torch.testing.assert_close(continued.logits, model(**full).logits[:, -2:], rtol=1e-5, atol=1e-6)
     assert not marker.exists()
 
@@ -657,9 +657,9 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, 
         assert expected.std() > .01
         torch.testing.assert_close(model(ids).logits, expected, rtol=1e-5, atol=1e-6)
         prefill = model(ids[:, :3], use_cache=True)
-        assert prefill.past_key_values.get_seq_length() == 3
-        continued = model(ids[:, 3:], past_key_values=prefill.past_key_values, use_cache=True)
-        assert continued.past_key_values.get_seq_length() == 5
+        assert prefill.cache.get_seq_length() == 3
+        continued = model(ids[:, 3:], cache=prefill.cache, use_cache=True)
+        assert continued.cache.get_seq_length() == 5
         torch.testing.assert_close(continued.logits, expected[:, 3:], rtol=1e-5, atol=1e-6)
         cached = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, eos_token_id=None)
         uncached = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False, eos_token_id=None, use_cache=False)
@@ -669,7 +669,7 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, 
     assert model.state_dict().keys() == runtime_state(model, split_expert_state(reference)).keys()
     for step in range(2):
         output = tmp_path / f"saved{step}"
-        model.save(output, safe_serialization=True)
+        model.save(output)
         assert (output / "model.safetensors").exists()
         assert not list(output.glob("*.bin")) and not list(output.glob("*.pt"))
         model = KimiK25QModel.loader.load(output, attn_implementation="eager").eval()

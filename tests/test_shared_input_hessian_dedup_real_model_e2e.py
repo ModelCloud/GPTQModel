@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.looper import stage_subset
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import (
@@ -128,9 +128,9 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
     )
     model = GPTQModel.load(
         str(case.model_path),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         backend=BACKEND.TORCH,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
     assert model.model.config.model_type == case.model_type
 
@@ -172,7 +172,7 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
         str(quantized_dir),
         backend=BACKEND.TORCH,
         device="cuda:0",
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
     assert any(isinstance(module, BaseQuantLinear) for _, module in reloaded.named_modules())
     assert reloaded.quantize_config.meta_get("hessian")["dedup_shared_inputs"] is True

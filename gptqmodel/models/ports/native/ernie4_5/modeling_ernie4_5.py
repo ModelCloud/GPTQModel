@@ -3,16 +3,15 @@
 """ERNIE 4.5 decoder with interleaved rotary attention."""
 
 from torch import nn
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
 from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ...rotary import RotaryEmbedding
-from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
+from ...runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 from ..auto import NativeModelBase
-from ..causal_lm_forward import SlicedCausalLMForward528
+from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward528, PreNormDecoderForward
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_ernie4_5 import Ernie4_5Config
@@ -104,7 +103,7 @@ class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5ModelBase):
         self.post_init()
 
 
-class Ernie4_5ForCausalLM(SlicedCausalLMForward528, Ernie4_5ModelBase, GenerationMixin):
+class Ernie4_5ForCausalLM(SlicedCausalLMForward, Ernie4_5ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}

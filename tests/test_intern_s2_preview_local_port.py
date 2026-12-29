@@ -81,11 +81,11 @@ def test_real_hybrid_forward_and_cache(layer_types, continuation):
     expected = model(ids, use_cache=False).logits
     prefill = model(ids[:, :3], use_cache=True)
     end = 3 + continuation
-    output = model(ids[:, 3:end], past_key_values=prefill.past_key_values, use_cache=True)
+    output = model(ids[:, 3:end], cache=prefill.cache, use_cache=True)
     torch.testing.assert_close(output.logits, expected[:, 3:end], rtol=2e-5, atol=2e-6)
     # Hybrid state lives in the package-owned runtime cache.
-    assert type(output.past_key_values) is DynamicCache
-    assert output.past_key_values.get_seq_length() == end
+    assert type(output.cache) is DynamicCache
+    assert output.cache.get_seq_length() == end
 
 
 def tiny_processor():
@@ -237,8 +237,8 @@ def test_real_media_processor_forward_generation_and_reload(tmp_path, kind):
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 @torch.no_grad()
 def test_public_loader_ignores_checkpoint_python_and_reloads(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel.utils.loading import load_model_config
 
     torch.manual_seed(11)
     model, tokenizer = save_tiny_owned_checkpoint(tmp_path)
@@ -266,7 +266,7 @@ def test_public_loader_ignores_checkpoint_python_and_reloads(tmp_path, monkeypat
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     config = load_model_config(str(tmp_path), trust_remote_code=trust)
     assert type(config) is InternS2PreviewConfig
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded) is InternS2PreviewQModel
     assert type(loaded.model) is InternS2PreviewForConditionalGeneration
     assert type(loaded.processor) is InternS2PreviewProcessor
@@ -282,7 +282,7 @@ def test_public_loader_ignores_checkpoint_python_and_reloads(tmp_path, monkeypat
 
 @torch.no_grad()
 def test_public_loader_owns_tokenizer_despite_unknown_checkpoint_class(tmp_path, monkeypatch):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     _, tokenizer = save_tiny_owned_checkpoint(tmp_path)
     path = tmp_path / "tokenizer_config.json"
@@ -294,7 +294,7 @@ def test_public_loader_owns_tokenizer_despite_unknown_checkpoint_class(tmp_path,
     path.write_text(json.dumps(data))
     (tmp_path / "tokenization_poison.py").write_text("raise AssertionError('checkpoint tokenizer Python executed')\n")
     monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=False, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=False, tokenizer=False), device="cpu", dtype=torch.float32)
     assert type(loaded.model) is InternS2PreviewForConditionalGeneration
     assert type(loaded.processor.tokenizer) is InternS1Tokenizer
     assert loaded.processor.tokenizer("Hello")["input_ids"] == tokenizer("Hello")["input_ids"]
@@ -302,7 +302,7 @@ def test_public_loader_owns_tokenizer_despite_unknown_checkpoint_class(tmp_path,
 
 @torch.no_grad()
 def test_public_missing_scientific_asset_fails_without_serialized_fallback_then_retries(tmp_path, monkeypatch):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     _, tokenizer = save_tiny_owned_checkpoint(tmp_path)
     tiny_processor().tokenizer.backend_tokenizer.save(str(tmp_path / "tokenizer.json"))
@@ -314,7 +314,7 @@ def test_public_missing_scientific_asset_fails_without_serialized_fallback_then_
     monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     asset = tmp_path / "tokenizer_XNA.model"
     asset.rename(tmp_path / "hold.model")
-    options = {"trust_remote_code": False, "device": "cpu", "dtype": torch.float32}
+    options = {"device": "cpu", "dtype": torch.float32, "remote": RemoteCodeConfig(model=False, tokenizer=False)}
     with pytest.raises((OSError, RuntimeError), match="tokenizer_XNA.model"):
         GPTQModel.load(str(tmp_path), **options)
     (tmp_path / "hold.model").rename(asset)
@@ -326,7 +326,7 @@ def test_public_missing_scientific_asset_fails_without_serialized_fallback_then_
 
 @torch.no_grad()
 def test_public_awq_scaled_quantized_safetensors_roundtrip(tmp_path, monkeypatch):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig
     from gptqmodel.looper import awq_processor
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -342,8 +342,8 @@ def test_public_awq_scaled_quantized_safetensors_roundtrip(tmp_path, monkeypatch
 
     torch.manual_seed(53)
     save_tiny_owned_checkpoint(tmp_path)
-    wrapped = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
-                            backend=BACKEND.TORCH, dtype=torch.float16, trust_remote_code=False)
+    wrapped = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
+                            backend=BACKEND.TORCH, dtype=torch.float16, remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert type(wrapped.model) is InternS2PreviewForConditionalGeneration
     calibration = [{"input_ids": torch.arange(1,17).reshape(1,-1),
                     "attention_mask": torch.ones(1,16,dtype=torch.long)},
@@ -374,7 +374,7 @@ def test_public_awq_scaled_quantized_safetensors_roundtrip(tmp_path, monkeypatch
     output = tmp_path / "quantized"
     wrapped.save(str(output))
     assert list(output.glob("*.safetensors")) and not list(output.glob("*.bin"))
-    restored = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, trust_remote_code=False)
+    restored = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, remote=RemoteCodeConfig(model=False, tokenizer=False))
     assert type(restored.model) is InternS2PreviewForConditionalGeneration
     assert restored.model.state_dict().keys() == state.keys()
     for name, value in restored.model.state_dict().items():

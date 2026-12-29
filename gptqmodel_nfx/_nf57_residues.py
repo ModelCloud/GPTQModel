@@ -31,7 +31,7 @@ _P = _limbs(_PRODUCT)
 
 
 @triton.jit
-def _encode(X, R, BAD, count: tl.constexpr, primes: tl.constexpr, mods: tl.constexpr):
+def cutlass_encode(X, R, BAD, count: tl.constexpr, primes: tl.constexpr, mods: tl.constexpr):
     idx = tl.program_id(0)*128 + tl.arange(0, 128)
     bits = tl.load(X + idx).to(tl.uint64, bitcast=True)
     absolute = bits & 0x7fffffffffffffff
@@ -58,7 +58,7 @@ def _encode(X, R, BAD, count: tl.constexpr, primes: tl.constexpr, mods: tl.const
 
 
 @triton.jit
-def _merge(C, Y, start, m: tl.constexpr, width: tl.constexpr, n: tl.constexpr,
+def cutlass_merge(C, Y, start, m: tl.constexpr, width: tl.constexpr, n: tl.constexpr,
            primes: tl.constexpr, inverses: tl.constexpr, basis: tl.constexpr, product: tl.constexpr):
     idx = tl.program_id(0)*128 + tl.arange(0, 128)
     fraction = tl.full((128,), 0, tl.float32)
@@ -115,14 +115,14 @@ def residue_linear(layer, x):
     decode = layer.load_kernel().decode57_bits
     matmul = _module().residue_mm
     for inputs, result in zip(x.split(batch), output.split(batch)):
-        _encode[(batch*k//128,)](inputs, a, invalid, batch*k, _PRIMES, _MOD)
+        cutlass_encode[(batch*k//128,)](inputs, a, invalid, batch*k, _PRIMES, _MOD)
         for start in range(0, n, width):
             panel = decode(layer.packed[start:start+width], layer.escapes, layer.exp_base, width, k)
-            _encode[(width*k//128,)](panel.view(torch.float64), b, invalid, width*k, _PRIMES, _MOD)
+            cutlass_encode[(width*k//128,)](panel.view(torch.float64), b, invalid, width*k, _PRIMES, _MOD)
             del panel
             if not matmul(a, b, products):
                 return None
-            _merge[(batch*width//128,)](products, result, start, batch, width, n, _PRIMES, _INV, _BASIS, _P)
+            cutlass_merge[(batch*width//128,)](products, result, start, batch, width, n, _PRIMES, _INV, _BASIS, _P)
     if invalid.item():
         return None
     return output if layer.bias is None else output.add_(layer.bias)

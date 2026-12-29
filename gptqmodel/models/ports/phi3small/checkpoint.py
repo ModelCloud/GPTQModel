@@ -130,11 +130,11 @@ def conversion_map():
     return tuple(entries)
 
 
-HF_CONVERSION_MAP_REVERSED = conversion_map()
+CHECKPOINT_MAP = conversion_map()
 
 
 __all__ = [
-    "HF_CONVERSION_MAP_REVERSED",
+    "CHECKPOINT_MAP",
     "conversion_map",
     "phi3small_key_for_load",
     "phi3small_key_for_save",

@@ -9,7 +9,7 @@ from test_decoder_variants_local import CASES
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
@@ -53,7 +53,7 @@ def test_public_quantization_packs_decoder_projections(model_type, prefix, speci
     save_tokenizer(src)
     wrapper = GPTQModel.load(
         str(src),
-        quantize_config=recipe(
+        quant=recipe(
             device="cpu",
             bits=4,
             group_size=16,
@@ -63,7 +63,7 @@ def test_public_quantization_packs_decoder_projections(model_type, prefix, speci
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert type(wrapper) is MODEL_MAP[model_type]
     ids = torch.tensor([[1, 3, 7, 9, 4, 15, 8, 11]])
@@ -83,7 +83,7 @@ def test_public_quantization_packs_decoder_projections(model_type, prefix, speci
         backend=BACKEND.AWQ_TORCH if recipe is AWQConfig else BACKEND.TORCH,
         device="cpu",
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert {n for n, m in restored.model.named_modules() if isinstance(m, BaseQuantLinear)} == targets
     with torch.inference_mode():

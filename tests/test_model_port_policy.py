@@ -43,7 +43,7 @@ PENDING_MODEL_IMPORT_PORTS = frozenset()
 PENDING_STALE_PATTERN_PORTS = frozenset()
 
 STALE_PATTERNS = pcre.compile(
-    r"\bcache_position\b|\bpast_key_value\b|use_return_dict|if not return_dict|from_legacy_cache|to_legacy_cache"
+    r"\bcache_position\b|\bpast_key_values?\b|use_return_dict|if not return_dict|from_legacy_cache|to_legacy_cache"
     r"|get_usable_length|\bseen_tokens\b|_prepare_4d_|AttentionMaskConverter|_update_causal_mask|def _reorder_cache"
     r"|def _set_gradient_checkpointing|torch\.utils\.checkpoint|_supports_cache_class|_supports_static_cache"
     r"|_supports_quantized_cache|_supports_flash_attn_2|num_logits_to_keep|\brope_scaling\b|\btorch_dtype\b"
@@ -53,6 +53,18 @@ STALE_PATTERNS = pcre.compile(
 
 def _port_files():
     return sorted(path for path in PORTS.rglob("*.py") if "__pycache__" not in path.parts)
+
+
+def test_port_modules_are_in_regular_python_packages():
+    # The main wheel uses setuptools.find_packages for runtime Python modules.
+    package_dirs = {
+        parent
+        for path in _port_files()
+        for parent in path.parents
+        if parent.is_relative_to(PORTS)
+    }
+    missing = sorted(str(path.relative_to(PACKAGE)) for path in package_dirs if not (path / "__init__.py").is_file())
+    assert not missing, f"Model port packages missing from wheel discovery: {missing}"
 
 
 def _port_name(path):
@@ -247,7 +259,7 @@ def test_policy_detects_violations(tmp_path, monkeypatch):
     assert found[1] == "transformers.models.llama"
     assert len(found) == 2
     assert STALE_PATTERNS.search("def forward(self, x, cache_position=None):")
-    assert not STALE_PATTERNS.search("def forward(self, x, past_key_values=None, position_ids=None):")
+    assert not STALE_PATTERNS.search("def forward(self, x, cache=None, position_ids=None):")
 
 
 # Package code outside the ports that may still name a Transformers model-family
@@ -376,17 +388,19 @@ def test_transformers_is_not_a_runtime_requirement():
     assert not [line for line in lines if pcre.match(r"transformers\b", line.strip())]
 
 
-def test_transformers_requirement_starts_at_the_vendored_release():
-    """Use the vendored source release as the minimum supported framework version."""
+def test_transformers_requirement_covers_only_the_vendored_minor():
+    """Accept the vendored source release and its patches, but no later minor."""
 
     from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
     from packaging.version import Version
 
     header = (PORTS / "native" / "auto" / "_registry.py").read_text(encoding="utf-8").splitlines()[0]
     vendored = Version(pcre.search(r"transformers v(\d+\.\d+\.\d+)", header).group(1))
     lines = (PACKAGE.parent / "requirements" / "test.txt").read_text(encoding="utf-8").splitlines()
     (requirement,) = [Requirement(line) for line in lines if pcre.match(r"transformers\b", line.strip())]
-    assert str(requirement.specifier) == f">={vendored}", requirement
+    expected = SpecifierSet(f">={vendored},<{vendored.major}.{vendored.minor + 1}")
+    assert requirement.specifier == expected, requirement
     assert Version(transformers.__version__) in requirement.specifier, transformers.__version__
 
 

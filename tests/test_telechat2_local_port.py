@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from gptqmodel.models.ports.telechat2.configuration_telechat2 import Telechat2Config
 from gptqmodel.models.ports.telechat2.modeling_telechat2 import Telechat2ForCausalLM
 from gptqmodel.models.ports.telechat2.tokenization_telechat2 import Telechat2Tokenizer
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.port_assets import read_port_asset
 
 
@@ -76,7 +76,7 @@ def test_real_source_tokenizer_ids_chat_masks_and_deleted_source_saves(tmp_path,
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("variant", ["modern", "115B", "telechat1"])
 def test_real_tokenizer_asset_failure_repair_and_subfolder(tmp_path, variant, trust):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     folder = tmp_path / "nested"
     _assets(folder)
     if variant == "115B":
@@ -90,9 +90,9 @@ def test_real_tokenizer_asset_failure_repair_and_subfolder(tmp_path, variant, tr
     original = source.read_bytes()
     source.write_bytes(b"corrupt")
     with pytest.raises((RuntimeError, ValueError)):
-        load_hf_tokenizer(str(tmp_path), subfolder="nested", model_config=_config(), trust_remote_code=trust)
+        load_tokenizer(str(tmp_path), subfolder="nested", model_config=_config(), trust_remote_code=trust)
     source.write_bytes(original)
-    tokenizer = load_hf_tokenizer(str(tmp_path), subfolder="nested", model_config=_config(), trust_remote_code=trust)
+    tokenizer = load_tokenizer(str(tmp_path), subfolder="nested", model_config=_config(), trust_remote_code=trust)
     oracle = json.loads(read_port_asset(FIXTURES / "tokenizer_oracle.json"))[variant]
     for case in oracle["cases"]:
         assert tokenizer.encode(case["text"], add_special_tokens=False) == case["ids"]
@@ -171,8 +171,8 @@ def test_independent_decoder_equations_and_multitoken_cache(kvheads, postnorm, p
     cache, reference = None, None
     for start, end in [(0, 3), (3, 7), (7, 8), (8, 12)]:
         expected, reference, states, probs = _source_forward(model.state_dict(), model.config, ids[:, start:end], reference)
-        actual = model(ids[:, start:end], past_key_values=cache, output_hidden_states=True, output_attentions=True)
-        cache = actual.past_key_values
+        actual = model(ids[:, start:end], cache=cache, output_hidden_states=True, output_attentions=True)
+        cache = actual.cache
         torch.testing.assert_close(actual.logits, expected, atol=2e-8, rtol=2e-7)
         for a, b in zip(actual.hidden_states, states, strict=True):
             torch.testing.assert_close(a, b, atol=2e-8, rtol=2e-7)
@@ -195,7 +195,7 @@ def test_dtype_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, impl
         torch.testing.assert_close(actual, expected, atol=0.006 if dtype == torch.bfloat16 else 0.0003,
                                    rtol=0.04 if dtype == torch.bfloat16 else 0.003)
         prefill = model(ids[:, :2])
-        continued = model(ids[:, 2:], past_key_values=prefill.past_key_values)
+        continued = model(ids[:, 2:], cache=prefill.cache)
         torch.testing.assert_close(continued.logits, actual[:, 2:], atol=0.003, rtol=0.03)
         for beams in [1, 3]:
             generated = model.generate(ids, max_new_tokens=4, do_sample=False, eos_token_id=None, num_beams=beams)
@@ -234,7 +234,7 @@ def test_generation_policy_outputs_tuple_loss_and_retry(tmp_path):
     expected = F.cross_entropy(result.logits[:, :-1].float().flatten(0, 1), ids[:, 1:].flatten())
     torch.testing.assert_close(result.loss, expected)
     with pytest.raises(ValueError, match="full cached"):
-        model(ids[:, :1], past_key_values=model(ids).past_key_values, attention_mask=torch.ones(1, 1))
+        model(ids[:, :1], cache=model(ids).cache, attention_mask=torch.ones(1, 1))
     assert torch.isfinite(model(ids).logits).all()
     weightfile = tmp_path / "model.safetensors"
     original = weightfile.read_bytes()
@@ -254,7 +254,7 @@ def test_headless_checkpoint_fails_without_inventing_a_language_head(tmp_path):
 
 @pytest.mark.parametrize("kvheads,postnorm,offload", [(4, False, False), (2, True, True), (1, False, True)])
 def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvheads, postnorm, offload):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
     model = _model(vocab_size=131080, num_key_value_heads=kvheads,
@@ -262,8 +262,8 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
     model.save(tmp_path)
     _assets(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
-                            attn_implementation="eager")
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+                            attn=EagerAttn())
     calibration = [{"input_ids": torch.tensor([[4, 25718, 32471, 5, 9, 10, 11, 12]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     dense = {key: value.to(torch.float16) for key, value in model.state_dict().items()}
@@ -293,7 +293,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
         wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
         wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-                                 attn_implementation="eager")
+                                 attn=EagerAttn())
         for name, value in wrapper.model.state_dict().items():
             torch.testing.assert_close(value, state[name], atol=0, rtol=0)
         assert {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected
@@ -304,7 +304,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
     if bypass is not None:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     else:
@@ -322,8 +322,8 @@ def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path,
         payload["tokenizer_class"] = "ForeignTokenizer"
         path.write_text(json.dumps(payload))
     for cycle in range(3):
-        loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                               attn_implementation="eager")
+        loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+                               attn=EagerAttn())
         assert type(loaded.model) is Telechat2ForCausalLM
         assert isinstance(loaded.tokenizer, Telechat2Tokenizer)
         assert not loaded.trust_remote_code

@@ -39,7 +39,7 @@ from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
-from .config import ADMMQConfig, BaseQuantizeConfig, FallbackStrategy
+from .config import ADMMQConfig, BaseQuantizeConfig, FallbackStrategy, mse_search_exponent
 from .gptq import GPTQ
 from .quantizer import _neutralize_dead_columns, quantize
 
@@ -465,7 +465,7 @@ class ADMMQ(GPTQ):
         """Run the configured grid first, with an optional alternate standard grid."""
 
         mode = self.qcfg.grid_search
-        primary_norm = self.qcfg.mse.norm
+        primary_norm = mse_search_exponent(self.qcfg)
         norms = [primary_norm]
         if mode != "off" and primary_norm in (0.0, 2.0):
             norms.append(2.0 - primary_norm)

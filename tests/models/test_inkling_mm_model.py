@@ -212,7 +212,7 @@ def test_inkling_replay_rebuilds_sliding_and_full_attention_masks():
         "config": model.config.text_config,
         "inputs_embeds": hidden_states,
         "attention_mask": padding_mask,
-        "past_key_values": None,
+        "cache": None,
         "position_ids": None,
     }
     captured_sliding_mask = create_sliding_window_causal_mask(
@@ -222,7 +222,7 @@ def test_inkling_replay_rebuilds_sliding_and_full_attention_masks():
     base_inputs = {
         "attention_mask": captured_sliding_mask,
         "conv_mask": padding_mask,
-        "past_key_values": None,
+        "cache": None,
     }
 
     sliding_inputs = wrapper.prepare_layer_replay_kwargs(
@@ -267,7 +267,7 @@ def test_inkling_lazy_turtle_applies_interleave_before_dense_and_expert_splits(t
         session=CheckpointSession(str(tmp_path)),
         config=model.config,
         module_tree=InklingMMQModel.module_tree,
-        hf_conversion_map_reversed=InklingMMQModel.resolve_hf_conversion_map_reversed(target_model=model),
+        checkpoint_map=InklingMMQModel.resolve_checkpoint_map(target_model=model),
         target_model=model,
     )
 

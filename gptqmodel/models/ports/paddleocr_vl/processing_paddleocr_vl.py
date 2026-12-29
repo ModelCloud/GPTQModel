@@ -10,9 +10,9 @@ import json
 import numpy as np
 from PIL import Image
 
-from ....utils.hf import load_hf_tokenizer
 from ....utils.hub import cached_file
 from ....utils.image import fetch_image
+from ....utils.loading import load_tokenizer
 from ..runtime import BatchFeature, ProcessorMixin
 from .configuration_paddleocr_vl import PaddleOCRVLConfig
 from .image_processing_paddleocr_vl import PaddleOCRVLImageProcessor
@@ -160,8 +160,8 @@ class PaddleOCRVLProcessor(ProcessorMixin):
 
         if tokenizer is None:
             if model_config is None:
-                model_config = PaddleOCRVLConfig.load(src, **transport)
-            tokenizer = load_hf_tokenizer(
+                model_config = PaddleOCRVLConfig.load(src, **cls._component_options(transport))
+            tokenizer = load_tokenizer(
                 str(src),
                 model_config=model_config,
                 config=model_config,

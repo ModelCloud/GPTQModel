@@ -16,7 +16,7 @@ from .dispatch import ContinuousBatcher
 from .gemma import GemmaScaledRMSNorm, _GemmaEmbedding, _GemmaMLP
 from .gemma4 import Gemma4FeedForwardLayer, _Attention, gemma4_rotary_embeddings, normalize_gemma4_expert_index
 from .gemma4_composite import StandaloneGemma4, _VisionTower
-from .gemma4_unified import _Projection
+from .gemma4_media import Gemma4UnifiedMultimodalEmbedder
 from .gemma_config import gemma4_decoder_config, gemma4_layer_configs, validate_gemma4_experts
 from .llama import _StandaloneDecoder, packed_group_size
 from .model_config import _positive_int
@@ -170,7 +170,7 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         self.has_vision_tower = vision is not None
         if vision is not None:
             tower = self.model.encoder.vision_tower = _VisionTower(vision)
-            self.model.encoder.embed_vision = _Projection(tower.config.hidden_size, width, tower.config.rms_norm_eps)
+            self.model.encoder.embed_vision = Gemma4UnifiedMultimodalEmbedder(tower.config.hidden_size, width, tower.config.rms_norm_eps)
         self.tie_weights()
         self.packed_config = config.copy()
         self.generation_options = {**_DEFAULTS, **{k: settings[k] for k in ("eos_token_id", "pad_token_id") if k in settings}}
@@ -190,8 +190,8 @@ class StandaloneDiffusionGemma(_StandaloneDecoder):
         if self.has_vision_tower:
             self.model.encoder.vision_tower.initialize_runtime_buffers(device)
 
-    def load_generation_settings(self, directory):
-        sidecar = checkpoint_config(directory, "generation_config.json", optional=True) or {}
+    def load_generation_settings(self, src):
+        sidecar = checkpoint_config(src, "generation_config.json", optional=True) or {}
         self.generation_options.update({
             key: sidecar[key] for key in _DEFAULTS.keys() & sidecar.keys()
             if sidecar[key] is not None or key in ("pad_token_id", "eos_token_id")

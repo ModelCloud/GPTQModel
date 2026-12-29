@@ -55,6 +55,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from os import fspath
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import pcre
@@ -262,7 +263,8 @@ def _split(name: str) -> List[str]:
 class Placement:
     """Explicit module-path -> :class:`Target` rules. See the module docstring."""
 
-    def __init__(self, rules: Mapping[str, TargetLike]):
+    def __init__(self, rules: Mapping[str, TargetLike], *, offload_dir=None):
+        self.offload_dir = fspath(offload_dir) if offload_dir is not None else None
         if not isinstance(rules, Mapping) or not rules:
             raise PlacementError("A Placement needs at least one rule.")
         parsed = []
@@ -272,10 +274,10 @@ class Placement:
 
     # ----------------------------------------------------------------- builders
     @classmethod
-    def single(cls, device: TargetLike) -> "Placement":
+    def single(cls, device: TargetLike, *, offload_dir=None) -> "Placement":
         """The whole model on one target."""
 
-        return cls({"": device})
+        return cls({"": device}, offload_dir=offload_dir)
 
     @classmethod
     def split(
@@ -286,6 +288,7 @@ class Placement:
         *,
         rest: Optional[TargetLike] = None,
         overrides: Optional[Mapping[str, TargetLike]] = None,
+        offload_dir=None,
     ) -> "Placement":
         """Split ``stack.[0:count]`` into contiguous, near-equal runs over ``devices``.
 
@@ -309,10 +312,10 @@ class Placement:
             start = stop
         for key, value in (overrides or {}).items():
             rules[key] = value
-        return cls(rules)
+        return cls(rules, offload_dir=offload_dir)
 
     @classmethod
-    def budget(cls, budgets: Mapping[str, Union[int, str]]) -> "Placement":
+    def budget(cls, budgets: Mapping[str, Union[int, str]], *, offload_dir=None) -> "Placement":
         """Pack the model into explicit per-device byte budgets, in the given order.
 
         ``Placement.budget({"accel:0": "20GiB", "accel:1": "20GiB", "cpu": "64GiB"})``
@@ -334,7 +337,7 @@ class Placement:
             if label not in ("cpu", DISK):
                 _device(label, where=f"budget[{key!r}]")
             pairs.append((label, convert_file_size_to_int(size)))
-        return cls({"": Target(BUDGET, None, tuple(pairs))})
+        return cls({"": Target(BUDGET, None, tuple(pairs))}, offload_dir=offload_dir)
 
     # --------------------------------------------------------------- resolving
     @property
@@ -430,7 +433,7 @@ class Placement:
             _co_locate_ties(model, ordered, tied_groups)
             if ordered == OrderedDict((rule.key, rule.target) for rule in self._rules):
                 return self
-            return Placement(ordered)
+            return Placement(ordered, offload_dir=self.offload_dir)
 
         rules: Dict[str, TargetLike] = {rule.key: rule.target for rule in self._rules}
         for rule in self._rules:
@@ -449,7 +452,7 @@ class Placement:
 
         ordered = OrderedDict(rules)
         _co_locate_ties(model, ordered, tied_groups)
-        return Placement(ordered)
+        return Placement(ordered, offload_dir=self.offload_dir)
 
     def check_rules(self, model: nn.Module) -> None:
         """Every non-root rule must name a module, parameter or buffer of ``model``.

@@ -151,13 +151,10 @@ hipBLASLt remains available as an explicit experiment. Attach it to the
 quantization config so each quantization run installs it:
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.backend import RuntimeConfig
-from gptqmodel.quantization import GPTQConfig
+from gptqmodel import GPTQConfig, KernelConfig, Quantize
 
-qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(rocm_quant_blas="hipblaslt"))
-model = GPTQModel.load("org/model", quantize_config=qcfg)
-model.quantize(CalibrationConfig(dataset=calibration_dataset))
+qcfg = GPTQConfig(bits=4, kernel=KernelConfig(rocm_quant_blas="hipblaslt"))
+run = Quantize(qcfg, model="org/model", data=calibration_dataset).Run()
 ```
 
 A bare `configure_kernel(KernelConfig(rocm_quant_blas="hipblaslt"))` call does
@@ -383,12 +380,23 @@ with a matching-dtype bias, and only when the bias broadcasts to the flattened
 2D output. `matmul_fp32_reduce` disables ambient autocast around the `addmm`
 epilogue so the fused reduction keeps its FP32 precision.
 
+Streaming uses the same bias ordering in decode and prefill. On ROCm, a
+single output tile uses `torch.addmm(..., out=out_slice)` with a matching-dtype
+bias. The explicit output bypasses autocast and the GEMM adds bias before
+rounding. Under autocast with multiple tiles, `matmul_fp32_reduce` keeps each
+tile's GEMM result contiguous before copying it to the output slice. A wider
+stored bias also uses the wide helper. Unbiased ROCm tiles use a zero-beta
+product.
+
 ```mermaid
 flowchart TD
-    A["TorchLinear._forward_eager"] --> B{"fused GEMV / GEMM?"}
+    A["TorchLinear._forward_dispatch"] --> B{"Fused GEMV / GEMM selected?"}
     B -- "yes" --> C["gptq_gemv / gptq_gemm with out_dtype=float32"]
     C --> D["_apply_fused_bias: (out + bias.float()).to(x.dtype)"]
-    B -- "no" --> E{"_can_fuse_cpu_hip_bias?"}
+    B -- "no" --> S{"Streaming available?"}
+    S -- "yes" --> T["_forward_streaming: per-tile bias epilogue"]
+    S -- "no" --> E{"_can_fuse_cpu_hip_bias?"}
+    T --> H
     E -- "yes" --> F["torch.addmm(bias, x_flat, weight)"]
     E -- "no" --> G["torch.matmul then add bias"]
     D --> H["visible output"]
@@ -483,7 +491,9 @@ stored scales, rounds weights to the activation dtype, and accumulates in
 FP32. TorchLinear adds any bias in FP32 before returning the activation dtype.
 The ROCm tile uses one reduction per output element.
 
-The table applies to eager TorchLinear forwards with streaming disabled.
+The table applies to eager TorchLinear forwards. With streaming enabled,
+eligible fused kernels still take precedence when their workspace fits the
+[streaming tile buffer budget](triton-dispatch.md#streaming-dispatch-precedence).
 
 | Input | Previous path | Current path |
 |---|---|---|

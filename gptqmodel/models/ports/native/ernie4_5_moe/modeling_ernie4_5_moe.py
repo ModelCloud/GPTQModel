@@ -4,10 +4,6 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import GenerationMixin
-from ...runtime import use_experts_implementation
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ernie45_layers import Ernie4_5_MoeStatics, Ernie4_5_MoeTopKRouter
@@ -16,13 +12,17 @@ from gptqmodel_torch.router_loss import load_balancing_loss_func as load_balanci
 
 from ...rotary import RotaryEmbedding
 from ...runtime import (
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MoeModelOutputWithPast,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
@@ -30,7 +30,6 @@ from ..dense_mlp import ActivatedGatedMLP
 from ..ernie4_5.modeling_ernie4_5 import Ernie4_5Attention
 from ..expert_forward import GatedExpertsForward
 from .configuration_ernie4_5_moe import Ernie4_5_MoeConfig
-from ...runtime import initialization as init
 
 
 class Ernie4_5_MoeRotaryEmbedding(RotaryEmbedding):
@@ -144,7 +143,6 @@ class Ernie4_5_MoeModel(Ernie4_5_MoeModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,

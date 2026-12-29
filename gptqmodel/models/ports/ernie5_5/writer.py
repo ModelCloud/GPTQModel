@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 import torch
 
 from ....quantization.config import FORMAT
+from ....reshard import ShardConfig
 from ....utils.model import TensorSource, streaming_state_dict_to_shards
-from ...writer import _parse_max_shard_size
 
 
 def _checkpoint_sources(model):
@@ -25,16 +25,16 @@ def _checkpoint_sources(model):
     return payload
 
 
-def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, meta_quantizer):
+def save_checkpoint(wrapper, dst, *, meta, shard: ShardConfig, quantizer):
     model = wrapper.model
-    destination = Path(save_dir).resolve()
+    destination = Path(dst).resolve()
     if destination.exists():
         if not destination.is_dir() or any(destination.iterdir()):
             raise ValueError("ERNIE 5.5 checkpoint destination must be empty")
     destination.parent.mkdir(parents=True, exist_ok=True)
     config = model.config.to_dict()
     config.pop("auto_map", None)
-    metadata = {str(key): str(value) for key, value in (safetensors_metadata or {}).items()}
+    metadata = {str(key): str(value) for key, value in (meta or {}).items()}
     metadata.update(format="pt", quant_method="fp8")
     if model.config.gptqmodel_ernie_projections:
         config["gptqmodel_ernie_source_quantization"] = (
@@ -45,16 +45,11 @@ def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, 
         quantization["checkpoint_format"] = FORMAT.GPTQ_V2.value
         config["quantization_config"] = quantization
         metadata.update(quant_method="gptq", checkpoint_format=FORMAT.GPTQ_V2.value)
-    if meta_quantizer is not None:
-        metadata["quantizer"] = str(meta_quantizer)
+    if quantizer is not None:
+        metadata["quantizer"] = str(quantizer)
     with TemporaryDirectory(prefix=f".{destination.name}-", dir=destination.parent) as staging:
         _, weight_map, total_size = streaming_state_dict_to_shards(
-            _checkpoint_sources(model),
-            staging,
-            "model",
-            "model.safetensors",
-            metadata,
-            _parse_max_shard_size(max_shard_size),
+            _checkpoint_sources(model), staging, meta=metadata, limit=shard.limit,
         )
         root = Path(staging)
         for filename, data in (

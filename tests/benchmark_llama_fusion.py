@@ -14,7 +14,7 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
-from gptqmodel import GPTQModel
+from gptqmodel import EagerAttn, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.utils.backend import BACKEND
 
@@ -255,7 +255,7 @@ def rounding_diagnostics(model, plan):
 def benchmark(method, path, args):
     backend = BACKEND.AUTO
     model = GPTQModel.load(path, backend=backend, device="cuda:0", dtype=torch.float16,
-                          fuse=False, attn_implementation="eager")
+                          fuse=False, attn=EagerAttn())
     assert model.quantize_config.bits == 4 and model.quantize_config.group_size == 128
     assert model.quantize_config.sym and not model.quantize_config.desc_act
     expected_kernel = "MarlinLinear" if method == "gptq" else "AwqMarlinLinear"
@@ -272,13 +272,13 @@ def benchmark(method, path, args):
         return output.logits, time.perf_counter() - start
 
     def decode(wrapper):
-        cache = wrapper.model(input_ids=ids, use_cache=True).past_key_values
+        cache = wrapper.model(input_ids=ids, use_cache=True).cache
         outputs = []
         torch.cuda.synchronize()
         start = time.perf_counter()
         for index in range(args.decode_steps):
-            output = wrapper.model(input_ids=forced[:, index:index + 1], past_key_values=cache, use_cache=True)
-            cache = output.past_key_values
+            output = wrapper.model(input_ids=forced[:, index:index + 1], cache=cache, use_cache=True)
+            cache = output.cache
             outputs.append(output.logits)
         torch.cuda.synchronize()
         return torch.cat(outputs, dim=1), time.perf_counter() - start

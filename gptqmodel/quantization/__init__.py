@@ -29,6 +29,9 @@ from .config import (
                      CodebookConfig,
                      CPTCConfig,
                      CPTCodebookConfig,
+                     CDQuantConfig,
+                     KronQConfig,
+                     ReCastConfig,
                      EBSSConfig,
                      EXL3Config,
                      Fallback,
@@ -39,10 +42,13 @@ from .config import (
                      GGUFBits,
                      GGUFConfig,
                      GPTAQConfig,
+                     QEPConfig,
+                     LPCDConfig,
                      GPTQConfig,
                      HessianConfig,
                      JointQConfig,
                      MacaqConfig,
+                     MagRConfig,
                      MoEQuantConfig,
                      MSEConfig,
                      NF12Config,
@@ -53,12 +59,17 @@ from .config import (
                      PreProcessorCode,
                      PreProcessorConfig,
                      QQQConfig,
+                     QronosConfig,
+                     QuantEaseConfig,
+                     SignRoundConfig,
                      QuantBits,
                      QuantizeConfig,
+                     ResCompConfig,
                      QuantizeEmbed,
                      QuantizeEmbedConfig,
                      RTNConfig,
                      CodeBookSearchConfig,
+                     VQRoundConfig,
                      SINQConfig,
                      SINQ_SUPPORTED_GROUP_SIZES,
                      SmootherConfig,
@@ -74,23 +85,37 @@ from .config import (
                      TelemetryConfig,
                      TensorParallelPadderConfig,
                      TWLAConfig,
+                     TSGOConfig,
                      VPTQConfig,
                      TetraConfig,
                      LLVQConfig,
                      FITQConfig,
     FTQConfig,
+    MDBFConfig,
                      WeightOnlyConfig,
                      WeightOnlyMethod,
 )
 from .config import (
                      GSQConfig as GSQConfig,
 )
+from .exl3_solver import (
+                     BestOf,
+                     GoldenSectionScaleSolverConfig,
+                     HeldOut,
+                     LDLQSolverConfig,
+)
 from .admmq import ADMMQ
+from .quantease import QuantEase
+from .signround import SignRound
+from .vqround import VQRound
 from .foem import FOEM
 from .g2ptq import G2PTQ
 from .gptaq import GPTAQ
 from .gptq import GPTQ
+from .qronos import Qronos
+from .rescomp import ResComp
 from .twla import TWLA
+from .tsgo import TSGO
 from .gsq_training_config import GSQTrainingConfig
 from .jointq import JointQ
 from .protocol import (
@@ -120,5 +145,8 @@ from .protocol import (
                      smoothquant,
 )
 from .quantizer import Quantizer, quantize
+from .recipe import KEEP, DynamicModuleTargeting, RecipeMix, T
 from .rtn import RTN
 from .sinq import SINQ
+from .cdquant import CDQuant
+from .kronq import KronQ

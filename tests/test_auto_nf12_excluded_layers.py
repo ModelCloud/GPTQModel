@@ -128,7 +128,7 @@ def _quantize_and_save(native: Path, output: Path, pattern: str, method: str, ca
         )
     model = GPTQModel.load(
         str(native),
-        quantize_config=_quantize_config(pattern, method, cast),
+        quant=_quantize_config(pattern, method, cast),
         backend=BACKEND.TORCH,
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
@@ -293,7 +293,7 @@ def test_post_quant_eora_generation_survives_auto_nf12_and_dynamic(
     GPTQModel.adapter.generate(
         adapter=Lora(path=str(adapter_dir), rank=4),
         src=str(native_llama),
-        quantized_src=str(checkpoint),
+        packed=str(checkpoint),
         calibration=CalibrationConfig(dataset=_CALIBRATION_TEXTS, concat_size=None, batch_size=1),
     )
     assert (adapter_dir / "adapter_model.safetensors").is_file()

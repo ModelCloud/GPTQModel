@@ -11,7 +11,7 @@ description: Independently implement a model in gptqmodel/models/ports on the Tr
 
 GPT-QModel targets the Transformers 5.26 ABI when Transformers is installed
 (a test-only dependency in `requirements/test.txt`, not a runtime requirement;
-when installed it must be `transformers>=5.26.0`). The vendored
+when installed it must be `transformers>=5.26.0,<5.27`). The vendored
 sources are versioned per Transformers minor, so a bump means re-vendoring
 plus parity, see
 docs/transformers5-model-ports.md). Every supported model is selected by its definition's
@@ -169,6 +169,10 @@ forward-path hits that discover model geometry or select a module.
    model_class=..., processor_class=..., tokenizer_class=...)`; set
    `config_architectures` only for released configs that omit `model_type`.
 4. **Prove it.**
+   - **Nested assets.** Exercise the definition's own loader with a
+     non-default subfolder and the [nested checkpoint fixtures](../gptqmodel-regression-test-design/references/model-ports.md#nested-checkpoint-assets).
+     Compare the selected asset with a direct load. Include any auxiliary
+     files the port reads after the base model returns.
    - **Native-family oracle:** on a tiny random config, the port's logits,
      generated tokens (cached generation vs no-cache full forward), and
      state_dict keys and shapes match the pinned reference class after
@@ -209,8 +213,14 @@ forward-path hits that discover model geometry or select a module.
    - **Attention policy.** For hybrid decoders, compare
      [visible keys per query](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape)
      in native forward and calibration under each supported policy.
+     For encoder-decoder ports, check [source visibility](../gptqmodel-regression-test-design/references/model-ports.md#encoder-and-cross-attention-visibility)
+     during unpadded prompt processing and cached decoding. Exercise
+     [generation and labeled scoring](../gptqmodel-regression-test-design/references/model-ports.md#generation-and-labeled-logits)
+     with the same position selector.
    - **Routed experts and packed vision.** Test [router selection](../gptqmodel-regression-test-design/references/arithmetic.md#router-precision)
      before fixing the expert IDs for a multiplication test.
+     For grouped routing, distinguish inactive scores from negative winners
+     and verify which scores supply the final weights.
      When an expert representation changes,
      hand-label physical rows in released checkpoint order. Use distinct gate
      and up values and a fractional routing weight that distinguishes BF16

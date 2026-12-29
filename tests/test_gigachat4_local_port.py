@@ -14,7 +14,6 @@ import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.definitions.gigachat4 import GigaChat4QModel
 from gptqmodel.models.ports.gigachat4 import (
@@ -23,6 +22,7 @@ from gptqmodel.models.ports.gigachat4 import (
     GigaChat4ForCausalLM,
     GigaChat4MTPLayer,
 )
+from gptqmodel.models.ports.runtime import TokenizersBackend
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "cleanroom" / "gigachat4"
@@ -99,13 +99,13 @@ def write_tokenizer(path):
             unk_token="<unk>",
         )
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer,
         pad_token="<pad>",
         bos_token="<s>",
         eos_token="</s>",
         unk_token="<unk>",
-    ).save_pretrained(path)
+    ).save(dst=path)
 
 
 def disable_checkpoint_offload(source, target):
@@ -1004,7 +1004,7 @@ def test_dense_draft_without_indexer_respects_layernorm_mode(layernorm_type):
 def test_package_selection_ignores_checkpoint_python(
     tmp_path, monkeypatch, trust, bypass
 ):
-    from gptqmodel.utils.hf import build_shell_model, load_model_config
+    from gptqmodel.utils.loading import build_shell_model, load_model_config
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
@@ -1050,7 +1050,7 @@ def test_native_tokenizer_preserves_raw_text_and_special_tokens(tmp_path):
             unk_token="<unk>",
         )
     )
-    fast = PreTrainedTokenizerFast(
+    fast = TokenizersBackend(
         tokenizer_object=tokenizer,
         pad_token="<pad>",
         bos_token="<s>",
@@ -1058,7 +1058,7 @@ def test_native_tokenizer_preserves_raw_text_and_special_tokens(tmp_path):
         unk_token="<unk>",
     )
     fast.chat_template = "{% for m in messages %}{{ m['content'] }}{% endfor %}"
-    fast.save_pretrained(tmp_path)
+    fast.save(dst=tmp_path)
     loaded = GigaChat4QModel.loader.load_tokenizer(str(tmp_path))
     assert loaded.encode(text, add_special_tokens=False) == [4]
     assert loaded.decode([4]) == text
@@ -1237,7 +1237,7 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
 
     wrapper = GPTQModel.load(
         str(path),
-        quantize_config=quant_config,
+        quant=quant_config,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )
@@ -1314,7 +1314,6 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         device="cpu",
-        offload_dir=tmp_path / f"load-{method}",
     )
     reloaded_packed = {
         name: module
@@ -1479,7 +1478,6 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float32,
-        offload_dir=tmp_path / "load-fp8",
     )
     fp8_modules = {
         name
@@ -1604,7 +1602,6 @@ def test_fp8_block128_partial_edge_and_ignored_layer(tmp_path):
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float32,
-        offload_dir=tmp_path / "load-fp8-128",
     )
     fp8_modules = {
         name
@@ -1626,7 +1623,7 @@ def test_fp8_block128_partial_edge_and_ignored_layer(tmp_path):
     torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
 
     dense = tmp_path / "dense-128"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     dequantized = {}
     for payload in dense.glob("*.safetensors"):
         dequantized.update(load_file(str(payload)))
@@ -1658,7 +1655,7 @@ def test_dequantize_model_honors_component_ignored_layers(tmp_path):
         tmp_path, released_names=True
     )
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     tensors = {}
     for payload in dense.glob("*.safetensors"):
         tensors.update(load_file(str(payload)))

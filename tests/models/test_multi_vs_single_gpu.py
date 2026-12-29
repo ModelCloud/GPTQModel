@@ -17,7 +17,7 @@ import torch
 from model_test import ModelTest
 from transformers.utils import is_flash_attn_2_available
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, Flash2Attn, GPTQModel, RemoteCodeConfig
 from gptqmodel.looper.module_looper import StopMainLoop
 from gptqmodel.models.writer import (
     PROCESS_LOG_LAYER,
@@ -181,12 +181,12 @@ class TestMultiVsSingleGPU(ModelTest):
         # environments that ship without it. Both device configurations load
         # with the same attention implementation either way.
         if self.USE_FLASH_ATTN and is_flash_attn_2_available():
-            load_kwargs["attn_implementation"] = "flash_attention_2"
+            load_kwargs["attn"] = Flash2Attn()
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=quant_config,
-            trust_remote_code=self.TRUST_REMOTE_CODE,
+            quant=quant_config,
+            remote=RemoteCodeConfig(model=self.TRUST_REMOTE_CODE, tokenizer=self.TRUST_REMOTE_CODE),
             dtype=self.TORCH_DTYPE,
             **load_kwargs,
         )

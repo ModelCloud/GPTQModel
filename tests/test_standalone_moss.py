@@ -10,6 +10,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker
 
 
@@ -32,7 +33,7 @@ def packed_moss(request, tmp_path_factory):
             block.self_attn.causal_mask = block.self_attn.causal_mask.to(torch.uint8)
             block.input_layernorm.weight.copy_(torch.linspace(0.7, 1.3, config.n_embd))
             block.input_layernorm.bias.copy_(torch.linspace(-0.16, 0.16, config.n_embd))
-    model.save(source, max_shard_size="40KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="40KB"))
     _write_tokenizer(source)
     checkpoint = root / "packed"
     _worker(request.param, source, "cpu", checkpoint)
@@ -44,7 +45,7 @@ def packed_moss(request, tmp_path_factory):
 ])
 @torch.inference_mode()
 def test_moss_packed_cached_prefill_and_dispatch(packed_moss, device, tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
     from tests.test_standalone_llama import _NEW_TOKENS, _PROMPTS
@@ -54,7 +55,7 @@ def test_moss_packed_cached_prefill_and_dispatch(packed_moss, device, tmp_path):
     assert len(masks) == 2 and all(mask.dtype == torch.uint8 for mask in masks)
     assert sum(name.endswith(".qweight") for name in packed) == 8
     reference = GPTQModel.load(
-        str(packed_moss), dtype=torch.float16, device=device, backend=BACKEND.TORCH, attn_implementation="eager",
+        str(packed_moss), dtype=torch.float16, device=device, backend=BACKEND.TORCH, attn=EagerAttn(),
     ).model.eval()
 
     output_path = tmp_path / "standalone"
@@ -109,5 +110,14 @@ def test_moss_moon_003_release_manifest():
     masks = dict.fromkeys(model.auxiliary_tensor_keys, (1, 1, 2048, 2048))
     shapes.update(masks)
     assert len(projections) == 136 and len(masks) == 34 and len(shapes) == 311
-    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == "b3722f49085ae3d9c0fff73ea28c90fe42fdd49cc759b10b7e572770d2954af0"
+    # Compare the native inventory against the published Moon-003 index.
+    released_names = {
+        "token_embedding": "wte", "final_layernorm": "ln_f", "input_layernorm": "ln_1",
+        "self_attn": "attn", "fused_qkv": "qkv_proj", "out": "out_proj",
+    }
+    released = {
+        ".".join(released_names.get(part, part) for part in name.split(".")): shape
+        for name, shape in shapes.items()
+    }
+    digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert digest == "df9d713196ad34f589b789894a2629a102de5d4ffceeb676f55286891106dc35"

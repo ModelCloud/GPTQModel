@@ -252,7 +252,7 @@ def test_weight_only_looper_unset_policy_resets_previous_run():
     qcfg = RTNConfig(bits=4, group_size=4, offload_to_disk=False, device="cpu")
     previous = get_kernel_config()
     try:
-        configure_kernel(KernelConfig(marlin_fp32=False, max_packers=2))
+        configure_kernel(KernelConfig(marlin_fp32=False, cpu_pack_workers=2))
         WeightOnlyLooper(model=_FakeQModel(qcfg), processor=_FakeProcessor(qcfg))
         assert get_kernel_config().to_dict() == KernelConfig().to_dict()
     finally:

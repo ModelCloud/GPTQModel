@@ -169,7 +169,7 @@ def test_mxfp4_experts_decode_signed_nibbles_and_scales(device):
 @pytest.mark.parametrize("offload", [False, True])
 @pytest.mark.parametrize("family", ["dory", "ergo"])
 def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import FORMAT, METHOD
 
@@ -181,8 +181,8 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
     settings = QuantizeConfig(bits=4, group_size=16, device="cpu", desc_act=False, method=METHOD.AWQ,
                               format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
                               offload_to_disk_path=str(tmp_path / "offload"))
-    wrapper = GPTQModel.load(str(source), quantize_config=settings, backend=BACKEND.TORCH,
-                             attn_implementation="eager", dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=settings, backend=BACKEND.TORCH,
+                             attn=EagerAttn(), dtype=torch.float16)
     if offload:
         from gptqmodel.weight_loader.source import materialize_all_meta_from_source
 
@@ -208,7 +208,7 @@ def test_plain_awq_public_pack_and_reload(tmp_path, family, offload):
         expected_logits = wrapper.model(ids, use_cache=False).logits
     wrapper.save(str(tmp_path / "packed"))
     restored = GPTQModel.load(str(tmp_path / "packed"), backend=BACKEND.AWQ_TORCH, device="cpu",
-                              dtype=torch.float16, attn_implementation="eager")
+                              dtype=torch.float16, attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(restored.model(ids, use_cache=False).logits, expected_logits, atol=0.002, rtol=0.01)
 

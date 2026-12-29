@@ -21,13 +21,16 @@ from gptqmodel.looper.gptq_processor import clone_gptq_config_for_module
 from gptqmodel.quantization.config import (
     AWQConfig,
     BitsAndBytesConfig,
+    CDQuantConfig,
     FallbackStrategy,
     GGUFConfig,
     GPTQConfig,
+    KronQConfig,
     MacaqConfig,
     ParoConfig,
     QQQConfig,
     QuantizeConfig,
+    ReCastConfig,
     RTNConfig,
     SmootherConfig,
     SmoothMAD,
@@ -45,6 +48,9 @@ _CONFIG_FACTORIES = (
     (BitsAndBytesConfig, {"bits": 4}),
     (VPTQConfig, {}),
     (MacaqConfig, {"bits": 4, "group_size": 32}),
+    (CDQuantConfig, {"bits": 3, "group_size": 128}),
+    (KronQConfig, {"bits": 4, "group_size": 128}),
+    (ReCastConfig, {"bits": 2, "group_size": 128}),
 )
 
 

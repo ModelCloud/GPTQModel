@@ -180,12 +180,12 @@ def _worker(mode, root, device):
         quantize_checkpoint(root / "source", root / "packed", group_size=32)
         model = load_checkpoint(root / "packed", dtype=torch.float16, device=device)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
-            attn_implementation="eager",
+            attn=EagerAttn(),
             device=device,
             dtype=torch.float16,
         ).model.eval()
@@ -219,7 +219,7 @@ def _worker(mode, root, device):
 
 @pytest.mark.parametrize(
     "device",
-    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
 )
 @pytest.mark.parametrize("regular", [False, True], ids=["unified", "regular"])
 def test_media_packed_runtime(tmp_path, device, regular):
@@ -251,17 +251,88 @@ def _compare_float32_oracle(root, regular):
     from transformers import Gemma4ForConditionalGeneration, Gemma4UnifiedForConditionalGeneration
 
     from gptqmodel_torch import load_checkpoint
+    from tests.test_standalone_gemma4 import load_packed_projections_into_reference
 
     packed = load_checkpoint(root / "packed", dtype=torch.float32)
     cls = Gemma4ForConditionalGeneration if regular else Gemma4UnifiedForConditionalGeneration
     reference = cls.from_pretrained(root / "source", dtype=torch.float32, attn_implementation="eager").eval()
-    for name, projection in packed.named_modules():
-        if hasattr(projection, "qweight"):
-            reference.get_submodule(name).weight.copy_(projection(torch.eye(projection.in_features)).T)
+    load_packed_projections_into_reference(reference, packed)
     for i in range(3):
         prompt = load_file(root / f"prompt{i}.safetensors")
         expected = reference(**prompt, use_cache=False).logits
         torch.testing.assert_close(packed(**prompt).logits, expected, atol=6e-6, rtol=3e-5)
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two accelerator devices")
+@torch.inference_mode()
+def test_unified_media_projection_follows_vision_placement(tmp_path):
+    from safetensors.torch import load_file
+
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    _source(tmp_path)
+    packed = tmp_path / "packed"
+    quantize_checkpoint(tmp_path / "source", packed, group_size=32)
+    options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtype": torch.float16}
+    resident = GPTQModel.load(str(packed), device="cuda:0", **options).model.eval()
+    placed = GPTQModel.load(
+        str(packed),
+        placement={"": "cuda:0", "model.embed_vision": "cuda:1", "model.embed_audio": "cuda:1"},
+        **options,
+    ).model.eval()
+    projection = placed.model.embed_vision.multimodal_embedder.embedding_projection
+    assert projection.weight.device == torch.device("cuda:1")
+
+    # Supply the processor's FP32 media tensors with an FP16 checkpoint.
+    # Each comparison covers media prefill followed by a cached text decode.
+    for index in range(3):
+        prompt = load_file(tmp_path / f"prompt{index}.safetensors", device="cuda:0")
+        expected = resident(**prompt, use_cache=True)
+        actual = placed(**prompt, use_cache=True)
+        torch.testing.assert_close(actual.logits, expected.logits)
+        next_id = torch.tensor([[10]], device="cuda:0")
+        torch.testing.assert_close(
+            placed(input_ids=next_id, cache=actual.cache, use_cache=True).logits,
+            resident(input_ids=next_id, cache=expected.cache, use_cache=True).logits,
+        )
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_unified_padded_vision_projection_matches_reference(dtype):
+    from transformers import Gemma4UnifiedTextConfig, Gemma4UnifiedVisionConfig
+    from transformers.models.gemma4_unified.modeling_gemma4_unified import (
+        Gemma4UnifiedVisionEmbedder as ReferenceVisionEmbedder,
+    )
+
+    from gptqmodel.models.ports.native.gemma4_unified.configuration_gemma4_unified import (
+        Gemma4UnifiedVisionConfig as LocalVisionConfig,
+    )
+    from gptqmodel_torch.gemma4_media import Gemma4UnifiedVisionEmbedder
+
+    options = {
+        "patch_size": 2, "pooling_kernel_size": 2,
+        "mm_posemb_size": 12, "mm_embed_dim": 16, "output_proj_dims": 16,
+    }
+    config = LocalVisionConfig(**options)
+    torch.manual_seed(178)
+    reference = ReferenceVisionEmbedder(Gemma4UnifiedVisionConfig(**options), Gemma4UnifiedTextConfig(hidden_size=24))
+    reference.pos_embedding.normal_(std=0.1)
+    reference = reference.to(dtype=dtype).eval()
+    embedder = Gemma4UnifiedVisionEmbedder(config.patch_embedding, 2, 2, 24, config.rms_norm_eps).to(dtype).eval()
+    embedder.load_state_dict(reference.state_dict(), strict=True)
+    pixels = torch.randn(3, 4, 48)
+    positions = torch.tensor([
+        [[1, 2], [-1, -1], [2, 3], [3, 4]],
+        [[1, 3], [-1, -1], [-1, -1], [-1, -1]],
+        [[-1, -1], [-1, -1], [-1, -1], [-1, -1]],
+    ])
+    features, projected = embedder(pixels, positions)
+    expected = reference(pixels, positions, return_dict=True)
+    torch.testing.assert_close(features, expected.last_hidden_state, atol=0, rtol=0)
+    torch.testing.assert_close(projected, expected.pooler_output[(positions != -1).all(-1)], atol=0, rtol=0)
+    assert projected.dtype == dtype
 
 
 if __name__ == "__main__":

@@ -95,3 +95,16 @@ def test_sampling_excludes_bos_and_penalizes_seen_codes():
         result = Zonos3Mini.sample_frame(scores, history, temp, 1, 0.69, 2.4, None)
         assert result.item() == 1
     assert scores[0, 0, 0] == 4.0
+
+
+def test_zonos_tokenizer_reads_local_vocabulary(tmp_path):
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+
+    from gptqmodel.models.ports.zonos3_small.modeling import Zonos3Small
+
+    backend = Tokenizer(WordLevel({"<unk>": 0, "hello": 1}, unk_token="<unk>"))
+    backend.save(str(tmp_path / "tokenizer.json"))
+    for model in (Zonos3Mini, Zonos3Small):
+        tokenizer = model.load_tokenizer(src=tmp_path)
+        assert tokenizer.encode("hello", add_special_tokens=False) == [1]

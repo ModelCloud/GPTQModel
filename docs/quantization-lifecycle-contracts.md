@@ -59,10 +59,10 @@ flowchart TD
 The run plan is immutable after preflight. `BaseQModel.quantization_run_plan` exposes it for diagnostics:
 
 ```python
-from gptqmodel import BACKEND, CalibrationConfig
+from gptqmodel import Quantize
 from gptqmodel.models import ProcessorStep, QuantizationRunPlan
 
-model.quantize(CalibrationConfig(dataset=calibration), backend=BACKEND.AUTO)
+model = Quantize("gptq:int4", model=model_id, data=calibration).Run().model
 print(model.quantization_run_plan.describe())
 
 assert ProcessorStep.GPTQ in model.quantization_run_plan.processors

@@ -22,7 +22,7 @@ nonpersistent tensor buffers because their data would be lost.
 
 The export directory must also be separate from every referenced source file.
 `streaming_state_dict_to_shards()` may replace an output shard before it has
-read later tensors from the same source. `save_quantized()` may also clean old
+read later tensors from the same source. `_save_quantized()` may also clean old
 weight files after export. Both paths reject a source under the export root
 before writing any shard. Save to a different directory to keep the source and
 its offload index usable.
@@ -52,7 +52,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["save_quantized or streaming_state_dict_to_shards"] --> B["_validate_offload_sources_outside_save_dir"]
+    A["_save_quantized or streaming_state_dict_to_shards"] --> B["_validate_offload_sources_outside_save_dir"]
     B --> C{"Any OffloadTensorRef source under save_dir?"}
     C -- Yes --> X["ValueError before shard writes; source preserved"]
     C -- No --> D["Plan and write output shards"]

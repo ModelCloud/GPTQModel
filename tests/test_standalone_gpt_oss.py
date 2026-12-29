@@ -38,6 +38,18 @@ def _expand(blocks, exponents):
     return torch.ldexp(levels[nibbles % 8] * (1 - 2 * (nibbles >= 8)), scale).flatten(-2)
 
 
+def _published_name(name):
+    """Express the runtime's canonical slots in the pinned GPT-OSS checkpoint vocabulary."""
+    for local, released in (
+        (".token_embedding.", ".embed_tokens."), (".self_attn.q.", ".self_attn.q_proj."),
+        (".self_attn.k.", ".self_attn.k_proj."), (".self_attn.v.", ".self_attn.v_proj."),
+        (".self_attn.out.", ".self_attn.o_proj."), (".experts.fused_gate_up_", ".experts.gate_up_proj_"),
+        (".experts.down_", ".experts.down_proj_"),
+    ):
+        name = name.replace(local, released)
+    return name
+
+
 def _fixture(directory):
     from gptqmodel.models.ports.native.gpt_oss.configuration_gpt_oss import GptOssConfig
     from gptqmodel.models.ports.native.gpt_oss.modeling_gpt_oss import GptOssForCausalLM
@@ -48,12 +60,13 @@ def _fixture(directory):
     state = oracle.state_dict()
     fused, published = {}, {}
     for key, tensor in state.items():
-        if key.endswith((".experts.gate_up_proj", ".experts.down_proj")):
+        if key.endswith((".experts.gate_up_proj", ".experts.down")):
             experts, width, out = tensor.shape
             blocks = torch.randint(256, (experts, out, width // 32, 16), generator=generator, dtype=torch.uint8)
             exponents = torch.randint(119, 123, blocks.shape[:-1], generator=generator, dtype=torch.uint8)
-            published[key + "_blocks"] = blocks
-            published[key + "_scales"] = exponents
+            bank = key + "_proj" if key.endswith(".down") else key
+            published[bank + "_blocks"] = blocks
+            published[bank + "_scales"] = exponents
             fused[key] = _expand(blocks, exponents).transpose(-1, -2).contiguous().bfloat16()
         else:
             dtype = torch.bfloat16
@@ -66,6 +79,7 @@ def _fixture(directory):
             published[key] = fused[key]
     oracle.load_state_dict(fused)
 
+    fused = {k + "_proj" if k.endswith(".experts.down") else k: v for k, v in fused.items()}
     split = {}
     for key, tensor in fused.items():
         if ".mlp.experts." not in key:
@@ -135,7 +149,7 @@ def test_gpt_oss_native_and_packed_dispatch(checkpoints, device):
     for checkpoint_type, path in paths.items():
         model = load_checkpoint(path, device=device, dtype=torch.float32)
         expert = model.model.layers[0].mlp.experts[0]
-        assert expert.down_proj.bias.dtype == torch.bfloat16
+        assert expert.down.bias.dtype == torch.bfloat16
         logits = model(ids).logits
         if checkpoint_type == "native":
             torch.testing.assert_close(logits, expected, atol=2e-5, rtol=2e-5)
@@ -252,5 +266,6 @@ def test_published_gpt_oss_geometry(layers, experts, digest):
         first = records[0]
         assert len(records) == experts and all(shape == first for shape in records)
         shapes[key] = (experts, *first)
+    shapes = {_published_name(name): shape for name, shape in shapes.items()}
     assert len(shapes) == layers * 19 + 3
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest

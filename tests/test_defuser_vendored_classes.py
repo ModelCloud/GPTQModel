@@ -51,10 +51,6 @@ FAMILIES = (
 )
 
 
-# Defuser 0.0.31's DBRX runtime forward reshapes tokens by ``ffn_hidden_size``
-# instead of ``hidden_size`` and fails on the native class too whenever they
-# differ (every released DBRX); only the structure is compared for it.
-FORWARD_UNAVAILABLE = {"dbrx"}
 
 
 class _Definition:
@@ -188,8 +184,6 @@ def test_defused_vendored_model_pickle_round_trip(family):
         with torch.no_grad():
             torch.testing.assert_close(restored_mlp(hidden), mlp(hidden), rtol=0, atol=0)
         return
-    if family in FORWARD_UNAVAILABLE:
-        return
     vocab = model.config.get_text_config().vocab_size
     ids = torch.randint(1, min(vocab, 64), (2, 7), generator=torch.Generator().manual_seed(0))
     with torch.no_grad():
@@ -253,8 +247,6 @@ def test_vendored_classes_are_defused_like_transformers(family):
             assert canonical in vendored_modules, name
             assert hasattr(type(vendored_modules[canonical]), "__getitem__"), name
 
-    if family in FORWARD_UNAVAILABLE:
-        return
     with _serial_matmul(), torch.no_grad():
         actual = vendored(input_ids=ids).logits
         if family == "glm_ocr":
@@ -299,7 +291,7 @@ def test_gptqmodel_load_of_a_transformers_saved_moe_checkpoint(family, tmp_path)
 
     loaded = GPTQModel.load(
         str(tmp_path), device="cpu", dtype=torch.float32,
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     model = loaded.model.eval()
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.")

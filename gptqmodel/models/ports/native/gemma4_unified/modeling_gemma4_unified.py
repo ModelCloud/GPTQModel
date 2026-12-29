@@ -7,23 +7,28 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache, KVSharingDict
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_masks_for_generate, create_sliding_window_causal_mask
+
+from gptqmodel_torch.gemma4_media import Gemma4UnifiedMultimodalEmbedder, Gemma4UnifiedVisionEmbedder
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    KVSharingDict,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
+    create_masks_for_generate,
+    create_sliding_window_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma3.modeling_gemma3 import (
@@ -34,7 +39,6 @@ from ..gemma3.modeling_gemma3 import (
 )
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
 from .configuration_gemma4_unified import Gemma4UnifiedConfig, Gemma4UnifiedTextConfig
-from ...runtime import initialization as init
 
 
 class Gemma4UnifiedTextRotaryEmbedding(Gemma3RotaryEmbedding):
@@ -77,7 +81,6 @@ class Gemma4UnifiedTextAttention(nn.Module):
                 self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.out = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(
         self, hidden_states, position_embeddings, attention_mask=None, cache=None, shared_kv_states=None, **kwargs
     ):
@@ -197,7 +200,6 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -304,7 +306,6 @@ class Gemma4UnifiedForCausalLM(Gemma4UnifiedModelBase, GenerationMixin):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,
@@ -349,36 +350,6 @@ class Gemma4UnifiedForCausalLM(Gemma4UnifiedModelBase, GenerationMixin):
         )
 
 
-class Gemma4UnifiedMultimodalEmbedder(nn.Module):
-    def __init__(self, size, text_size, eps):
-        super().__init__()
-        self.embedding_projection = nn.Linear(size, text_size, bias=False)
-        self.embedding_pre_projection_norm = Gemma3nRMSNorm(size, eps, False)
-
-    def forward(self, inputs_embeds):
-        return self.embedding_projection(self.embedding_pre_projection_norm(inputs_embeds))
-
-
-class Gemma4UnifiedVisionEmbedder(nn.Module):
-    def __init__(self, vision, text):
-        super().__init__()
-        width = vision.patch_embedding.embedding_dim
-        self.pos_embedding = nn.Parameter(torch.empty(vision.patch_embedding.positions, 2, width))
-        patch_size = 3 * (vision.patch_size * vision.pooling_kernel_size) ** 2
-        self.patch_ln1 = nn.LayerNorm(patch_size)
-        self.patch_dense = nn.Linear(patch_size, width)
-        self.patch_ln2 = nn.LayerNorm(width)
-        self.pos_norm = nn.LayerNorm(width)
-        self.multimodal_embedder = Gemma4UnifiedMultimodalEmbedder(width, text.hidden_size, vision.rms_norm_eps)
-
-    def forward(self, pixel_values, position_ids):
-        patch = self.patch_ln2(self.patch_dense(self.patch_ln1(pixel_values)))
-        axes = torch.arange(2, device=position_ids.device)
-        pos = self.pos_embedding[position_ids.clamp_min(0), axes]
-        pos = (pos * (position_ids != -1).unsqueeze(-1)).sum(-2)
-        return self.pos_norm(patch + pos)
-
-
 @dataclass
 class Gemma4UnifiedAudioModelOutput(BaseModelOutputWithPooling):
     attention_mask: torch.Tensor | None = None
@@ -392,7 +363,11 @@ class Gemma4UnifiedModel(Gemma4UnifiedModelBase):
         super().__init__(config)
         self.language_model = self.text_class(config.text_config)
         if config.vision_config is not None:
-            self.embed_vision = Gemma4UnifiedVisionEmbedder(config.vision_config, config.text_config)
+            vision = config.vision_config
+            self.embed_vision = Gemma4UnifiedVisionEmbedder(
+                vision.patch_embedding, vision.patch_size, vision.pooling_kernel_size,
+                config.text_config.hidden_size, vision.rms_norm_eps,
+            )
         if config.audio_config is not None:
             audio = config.audio_config
             self.embed_audio = Gemma4UnifiedMultimodalEmbedder(
@@ -411,10 +386,9 @@ class Gemma4UnifiedModel(Gemma4UnifiedModelBase):
 
     @can_return_tuple
     def get_image_features(self, pixel_values, image_position_ids=None, **kwargs):
-        features = self.embed_vision(pixel_values, image_position_ids)
-        valid = (image_position_ids != -1).all(-1)
-        projected = self.embed_vision.multimodal_embedder(features)
-        groups = projected[valid].split(valid.sum(-1).tolist())
+        features, projected = self.embed_vision(pixel_values, image_position_ids)
+        sizes = (image_position_ids != -1).all(-1).sum(-1).tolist()
+        groups = projected.split(sizes)
         return BaseModelOutputWithPooling(last_hidden_state=features, pooler_output=groups)
 
     @can_return_tuple
@@ -433,7 +407,6 @@ class Gemma4UnifiedModel(Gemma4UnifiedModelBase):
             pooler_output=self.embed_audio(inputs_embeds=input_features), attention_mask=input_features_mask
         )
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,
@@ -554,7 +527,6 @@ class Gemma4UnifiedForConditionalGeneration(Gemma4UnifiedModelBase, GenerationMi
     def get_image_features(self, pixel_values, image_position_ids=None, **kwargs):
         return self.model.get_image_features(pixel_values, image_position_ids, **kwargs)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

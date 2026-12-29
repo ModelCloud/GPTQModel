@@ -72,7 +72,7 @@ def test_awq_quantizes_on_mps(tmp_path):
         bits=4, group_size=128, desc_act=False, device="mps",
         method=METHOD.AWQ, format=FORMAT.GEMM, offload_to_disk=False,
     )
-    model = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH)
 
     # Before the float64 host fallback this raised
     # "Cannot convert a MPS Tensor to float64 dtype" in the scale search.

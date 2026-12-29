@@ -1,8 +1,9 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Compatibility re-export for Tokenicer's mixed ByteLevel decoder."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from tokenicer.bytelevel import decode_mixed_bytelevel_tokens
+import sys
+from importlib import import_module
 
 
-__all__ = ["decode_mixed_bytelevel_tokens"]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.mixed_bytelevel")

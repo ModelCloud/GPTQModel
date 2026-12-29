@@ -108,7 +108,7 @@ def test_dequant_from_config_enters_model_load_lock(monkeypatch):
     lock = _TrackingLock()
     monkeypatch.setattr(loader_module, "_MODEL_LOAD_LOCK", lock)
     monkeypatch.setattr(
-        "gptqmodel.utils.hf.load_model_config",
+        "gptqmodel.utils.loading.load_model_config",
         lambda *_args, **_kwargs: SimpleNamespace(model_type="lock_fixture"),
     )
     observed = []
@@ -165,7 +165,7 @@ def test_tt_blockfloat_from_config_enters_model_load_lock(tmp_path, monkeypatch)
     monkeypatch.setattr(LlamaForCausalLM, "build", classmethod(_fake_from_config))
 
     with pytest.raises(_Stop):
-        tt_module.build_blockfloat_model(str(checkpoint), dtype=torch.float32)
+        tt_module.build_blockfloat_model(src=str(checkpoint), dtype=torch.float32)
 
     assert lock.enter_count == 1
     assert observed == [True], "TT block-float _from_config ran without the load lock"
@@ -298,7 +298,7 @@ def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
 
     qcfg = RTNConfig(bits=4, group_size=32, offload_to_disk=False, device="cpu")
     model = GPTQModel.load(
-        str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH
+        str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH
     )
     model.quantize(backend=BACKEND.GPTQ_TORCH)
     model.save(str(checkpoint))

@@ -109,7 +109,7 @@ flowchart TD
 | FP32 bias `65504` (largest finite FP16) | FP16 `65504` | FP32 `65504` preserved |
 | BF16 bias `100000` | FP16 `inf` | BF16 `100000` preserved |
 | Bias already FP16 | FP16, unchanged | FP16, unchanged |
-| Pack -> save -> reload at FP16 | reloaded from the corrupted `-inf` tensor | FP32 value restored by `load_checkpoint_in_model_then_tie_weights` |
+| Pack -> save -> reload at FP16 | reloaded from the corrupted `-inf` tensor | FP32 value restored by `load_weights` |
 | Layer without a bias | no `bias` buffer | no `bias` buffer |
 
 ## Measured
@@ -147,7 +147,7 @@ before the copy. This is the same path `restore_packed_module` uses.
   sources, through the real `pack()` method;
 * the same values through the public `hf_pack_layer` AWQ branch;
 * absence of a `bias` buffer when the source layer has no bias;
-* `pack -> safetensors -> load_checkpoint_in_model_then_tie_weights`, asserting
+* `pack -> safetensors -> load_weights`, asserting
   the reloaded buffer is FP32 `-65520` rather than the FP16 placeholder;
 * forward cancellation against an independent FP64 oracle for the portable
   Torch GEMV reader, `AwqTorchLinear`, and - where available - the native CUDA

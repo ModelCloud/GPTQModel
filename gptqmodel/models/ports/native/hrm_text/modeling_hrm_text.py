@@ -4,16 +4,15 @@
 
 import torch
 from torch import nn
-from ...runtime import DynamicCache
-from ...runtime import create_causal_mask
 
 from gptqmodel_torch.nn import rms_norm
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
+    DynamicCache,
     capture_outputs,
-    deprecate_kwarg,
+    create_causal_mask,
     merge_with_config_defaults,
 )
 from ..llama.modeling_llama import (
@@ -134,7 +133,6 @@ class HrmTextModel(HrmTextModelBase):
         self.gradient_checkpointing = False
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
+from .moonshine import MoonshineQModel
 
 
 class StandaloneDecoderLoader(DecoderCheckpointLoader):
@@ -46,11 +49,18 @@ class WhisperDecoderQModel(BartQModel):
     lm_head = "proj_out"
 
 
-class WhisperConditionalQModel(WhisperDecoderQModel):
+class WhisperConditionalQModel(MoonshineQModel):
     loader = DecoderCheckpointLoader(
         config_class=WhisperDecoderQModel.loader.config_class,
         model_class="gptqmodel.models.ports.native.whisper.modeling_whisper.WhisperForConditionalGeneration",
+        processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
+        checkpoint_key_for_load=canonicalize_checkpoint_key,
     )
+    checkpoint_key_for_load = staticmethod(canonicalize_checkpoint_key)
+    checkpoint_key_for_lazy_load = canonicalize_checkpoint_key
+    calibration_device_modules = ("model.encoder", "model.decoder.token_embedding", "model.decoder.embed_positions")
+    pre_lm_head_norm_module = WhisperDecoderQModel.pre_lm_head_norm_module
+    lm_head = WhisperDecoderQModel.lm_head
     module_tree = [*WhisperDecoderQModel.module_tree[:-1], {
         **WhisperDecoderQModel.module_tree[-1],
         "cross_attn:!": ("q:!", "k:!", "v:!", "out:!"),

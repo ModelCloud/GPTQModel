@@ -261,6 +261,14 @@ def _right_shift_unpack(values: torch.Tensor, shifts: torch.Tensor, dtype: torch
     return torch.floor_divide(values_i64, divisors).to(dtype)
 
 
+def _decode_248_work_dtype(scale_dtype: torch.dtype, decode_dtype: torch.dtype) -> torch.dtype:
+    # A different half dtype can round the scale before multiplication.
+    # Widen the arithmetic and round the decoded weight once.
+    if decode_dtype != scale_dtype and decode_dtype in _HALF_DTYPES:
+        return torch.float32
+    return decode_dtype
+
+
 def _decode_248_weight(
     qweight: torch.Tensor,
     zeros: torch.Tensor,
@@ -298,20 +306,9 @@ def _decode_248_weight(
     """
 
     wide = decode_dtype != scales.dtype
+    work_dtype = _decode_248_work_dtype(scales.dtype, decode_dtype)
     if wide:
-        # Round the product once. Casting the scale to a half-precision
-        # activation dtype (BF16 decoding FP16 scales) rounds the scale before
-        # the multiply; a fused/compiled decode keeps that multiply in FP32 and
-        # rounds only the result. Compute wide decodes in at least FP32 so the
-        # eager and compiled implementations agree bitwise (#5740).
-        work_dtype = (
-            decode_dtype
-            if decode_dtype in (torch.float32, torch.float64)
-            else torch.float32
-        )
         zeros = zeros.to(work_dtype)
-    else:
-        work_dtype = decode_dtype
 
     weight = torch.bitwise_and(
         _right_shift_unpack(
@@ -756,6 +753,25 @@ class TorchLinear(PackableQuantLinear):
             return decode_dtype_for_scales(scales, bits)
         return None
 
+    def effective_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
+        """Return the dense weight including any online input rotation."""
+        if not (self.online_full_had or self.online_partial_had):
+            return self.dequantize_weight(num_itr=num_itr, dtype=dtype)
+
+        from ...quantization.rotation.hadamard_utils import fold_online_hadamard_weight
+
+        target_dtype = self._resolve_decode_dtype(dtype)
+        decode_dtype = torch.float64 if target_dtype == torch.float64 else torch.float32
+        weight = self.dequantize_weight(num_itr=num_itr, dtype=decode_dtype)
+        return fold_online_hadamard_weight(
+            weight,
+            online_full_had=self.online_full_had,
+            online_partial_had=self.online_partial_had,
+            had_K=self.had_K,
+            K=self.K,
+            had_dim=self.had_dim,
+        ).to(target_dtype)
+
     def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         """Reconstruct the packed weight, preferably in ``dtype``.
 
@@ -861,7 +877,7 @@ class TorchLinear(PackableQuantLinear):
                 if self.qzero_format() == 1:
                     if not hasattr(self, "qzeros_data_v1"):
                         self.qzeros_data_v1 = self.qzeros.data.clone()
-                        convert_gptq_v1_to_v2_format_module(self, bits=self.bits, pack_dtype=self.pack_dtype)
+                        convert_gptq_v1_to_v2_format_module(self)
                         self.qzeros_data_v2 = self.qzeros.data
                         self._stream_reset_cache()
                     else:
@@ -908,12 +924,7 @@ class TorchLinear(PackableQuantLinear):
 
     def _forward(self, x, out_shape):
         x = self._apply_rotation_to_input(x)
-        if self._should_use_streaming(x):
-            out = self._forward_streaming(x, out_shape)
-        else:
-            out = self._forward_eager(x, out_shape)
-
-        return out
+        return self._forward_dispatch(x, out_shape)
 
     def _input_channel_scale(self) -> Optional[torch.Tensor]:
         """Optional per-input-channel factor folded into the reduction.
@@ -925,47 +936,92 @@ class TorchLinear(PackableQuantLinear):
         """
         return None
 
-    def _try_forward_fused(self, x: torch.Tensor, out_shape, input_scale):
+    def _try_forward_fused(self, x: torch.Tensor, out_shape, input_scale, *, streaming_workspace=None):
         """Return a fused projection result when the launch operands are eligible."""
         if self._can_use_rocm_gemv(x):
             from ..triton_utils.gptq_gemv import gptq_gemv
 
             out_dtype = self._fused_bias_out_dtype(x)
+            if streaming_workspace is not None and not self._fused_workspace_fits(
+                x, out_dtype, streaming_workspace
+            ):
+                return None
             out = gptq_gemv(
                 x, self.qweight, self.scales, self.qzeros, self.g_idx,
                 out_dtype=out_dtype, bits=self.bits, input_scale=input_scale,
             )
-            out = self._apply_fused_bias(out, x, wide=out_dtype is not None).reshape(out_shape)
-            if self.adapter:
-                out = self.adapter.apply(x=x, out=out)
-            return out
+            out = self._apply_fused_bias(
+                out, x, wide=out_dtype is not None, round_to_x=self.adapter is None
+            ).reshape(out_shape)
+            return self._apply_adapter(x, out)
 
         if self._can_use_rocm_gemm(x):
-            from ..triton_utils.gptq_gemm import gptq_gemm
+            from ..triton_utils.gptq_gemm import gptq_gemm, launch_config, split_k_for
 
             out_dtype = self._fused_bias_out_dtype(x)
+            split_k = None
+            if streaming_workspace is not None:
+                split_k = split_k_for(x.shape[0], self.in_features) if launch_config(x.device).auto_split else 1
+                if not self._fused_workspace_fits(x, out_dtype, streaming_workspace, split_k=split_k):
+                    return None
             out = gptq_gemm(
                 x, self.qweight, self.scales, self.qzeros, self.g_idx,
                 out_dtype=out_dtype, bits=self.bits,
                 uniform_group=self._gptq_gemm_uniform_group_for_current_g_idx(),
-                input_scale=input_scale,
+                split_k=split_k, input_scale=input_scale,
             )
-            out = self._apply_fused_bias(out, x, wide=out_dtype is not None).reshape(out_shape)
-            if self.adapter:
-                out = self.adapter.apply(x=x, out=out)
-            return out
+            out = self._apply_fused_bias(
+                out, x, wide=out_dtype is not None, round_to_x=self.adapter is None
+            ).reshape(out_shape)
+            return self._apply_adapter(x, out)
 
         return None
 
-    def _forward_eager(self, x: torch.Tensor, out_shape):
+    def _fused_workspace_fits(self, x, out_dtype, streaming_workspace, *, split_k=1):
+        # Compare temporary output-sized buffers with the streamed weight
+        # tiles. Both paths need the visible output, so exclude it here.
+        output_dtype = out_dtype or x.dtype
+        output_elements = x.shape[0] * self.out_features
+        scratch_per_element = (split_k + 1) * torch.float32.itemsize if split_k > 1 else 0
+        if self.bias is not None:
+            bias_dtype = torch.promote_types(output_dtype, self.bias.dtype)
+            scratch_per_element = max(
+                scratch_per_element, output_dtype.itemsize + bias_dtype.itemsize
+            )
+        return output_elements * scratch_per_element <= streaming_workspace
+
+    def _forward_dispatch(self, x: torch.Tensor, out_shape):
+        streaming = self._should_use_streaming(x)
+        streaming_workspace = None
+        if streaming:
+            streaming_workspace = (
+                self._stream_double_buffers * self.in_features * self._stream_tile_width() * x.element_size()
+            )
         input_scale = self._input_channel_scale()
-        out = self._try_forward_fused(x, out_shape, input_scale)
+        out = self._try_forward_fused(x, out_shape, input_scale, streaming_workspace=streaming_workspace)
         if out is not None:
             return out
+        if (
+            type(self) is TorchLinear
+            and type(self.adapter) is Lora
+            and x.is_cuda
+            and x.shape[0] >= 512
+            and not torch.is_grad_enabled()
+            and not dynamo_is_compiling()
+            and x.dtype == torch.float16
+            and self.bias is None
+            and input_scale is None
+        ):
+            tile = self._lora_prefill_tile(x, streaming)
+            if tile:
+                return self._forward_lora_tiles(x, tile).reshape(out_shape)
+        if streaming:
+            return self._forward_streaming(x, out_shape)
         return self._forward_dequantized(x, out_shape, input_scale)
 
     def _forward_dequantized(self, x: torch.Tensor, out_shape, input_scale):
         num_itr = self.g_idx.shape[0] // x.shape[-1]
+        out_dtype = self._adapter_base_dtype(x)
         if input_scale is not None:
             # Fold the column factor before narrowing. Either factor can be
             # outside the activation dtype's range while their product fits.
@@ -983,9 +1039,8 @@ class TorchLinear(PackableQuantLinear):
             if self._decoded_weight_fits(x.dtype):
                 weights = weights.to(x.dtype)
         else:
-            # Decode into the forward's activation dtype when every weight fits it:
-            # the fallback narrows the weight to that dtype anyway, and decoding in
-            # a different half dtype first rounds it twice (#5740).
+            # Stage weights in the activation dtype when they fit. The 2/4/8-bit
+            # decoder widens mixed half arithmetic before staging (#5740).
             weights = self.dequantize_weight(
                 num_itr=num_itr, dtype=self._forward_decode_dtype(x.dtype)
             )
@@ -998,8 +1053,17 @@ class TorchLinear(PackableQuantLinear):
             # the sibling dense fallbacks use.
             if weights.device != x.device:
                 weights = weights.to(device=x.device)
-            out = linear_wide_bias(x, weights.t(), bias).reshape(out_shape)
-        elif x.device.type == "cpu" and x.dtype in (torch.float16, torch.bfloat16) and bias is not None:
+            if out_dtype != x.dtype:
+                out_dtype = torch.promote_types(out_dtype, weights.dtype)
+            out = linear_wide_bias(
+                x, weights.t(), bias, out_dtype=out_dtype
+            ).reshape(out_shape)
+        elif (
+            out_dtype == x.dtype
+            and x.device.type == "cpu"
+            and x.dtype in (torch.float16, torch.bfloat16)
+            and bias is not None
+        ):
             weights = weights.to(device=x.device)
             bias = bias.to(device=x.device)
             # CPU matmul rounds the product before a separate bias addition.
@@ -1038,31 +1102,60 @@ class TorchLinear(PackableQuantLinear):
                 # Ambient autocast can narrow a fixed-precision activation
                 # or change the output dtype even without a bias epilogue.
                 with fp32_epilogue_context(x.device.type):
-                    out = matmul_fp32_reduce(x, weights, bias=bias)
+                    out = matmul_fp32_reduce(
+                        x, weights, bias=bias, out_dtype=out_dtype
+                    )
             else:
-                out = matmul_fp32_reduce(x, weights, bias=bias)
+                # For these eager prefill shapes the row-major FP16 pair
+                # selects a slow wide-output GEMM. Change only the activation
+                # strides for the base reduction, leaving LoRA and tiles alone.
+                column_major = (
+                    IS_ROCM
+                    and out_dtype == torch.float32
+                    and x.dtype == torch.float16
+                    and x.shape[0] in (512, 2048)
+                    and weights.shape == (4096, 4096)
+                    and x.is_contiguous()
+                    and weights.is_contiguous()
+                    and not torch.is_grad_enabled()
+                    and rocm_arch(x.device) == "gfx1201"
+                )
+                out = matmul_fp32_reduce(
+                    x.t().contiguous().t() if column_major else x,
+                    weights,
+                    bias=bias,
+                    out_dtype=out_dtype,
+                )
             out = out.reshape(out_shape)
         del weights
 
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return self._apply_adapter(x, out)
 
     def _fused_bias_out_dtype(self, x: torch.Tensor):
-        """Request a wide fused-kernel output when a bias must be added first.
+        """Request a wide fused-kernel output when a bias or adapter follows.
 
         ``gptq_gemv``/``gptq_gemm`` store into the output tensor's dtype, so a
         bias that cancels a large partial sum has to be applied to an FP32
         output: adding it after the FP16/BF16 store rounds (and can overflow)
         the partial sum first. CUDA autocast leaves the raw Triton launch
-        operands alone, so the wide output applies in that context too.
+        operands alone, so the wide output applies in that context too. A LoRA
+        delta can cancel the same partial sum, so the adapter keeps the base
+        wide too.
         """
-        if self.bias is None or x.dtype not in (torch.float16, torch.bfloat16):
+        if x.dtype not in (torch.float16, torch.bfloat16):
+            return None
+        if self.bias is None and self.adapter is None:
             return None
         return torch.float32
 
-    def _apply_fused_bias(self, out: torch.Tensor, x: torch.Tensor, *, wide: bool) -> torch.Tensor:
+    def _apply_fused_bias(
+        self,
+        out: torch.Tensor,
+        x: torch.Tensor,
+        *,
+        wide: bool,
+        round_to_x: bool = True,
+    ) -> torch.Tensor:
         """Add the bias to a fused-kernel output, keeping a wide partial sum."""
         bias = self.bias
         if bias is None:
@@ -1075,7 +1168,40 @@ class TorchLinear(PackableQuantLinear):
             return (out + bias).to(out.dtype)
         # ``out`` is FP32 for a wide epilogue; an FP16/BF16/FP32 bias widens
         # in-register instead of copying a full FP32 bias every forward.
-        return (out + fp32_bias_operand(bias)).to(x.dtype)
+        result = out + fp32_bias_operand(bias)
+        return result.to(x.dtype) if round_to_x else result
+
+    def _apply_adapter(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
+        """Apply the adapter and return the module's activation dtype."""
+        if self.adapter is None:
+            return out
+        if (
+            type(self) is TorchLinear
+            and type(self.adapter) is Lora
+            and x.shape == (1, 4096)
+            and x.is_cuda
+            and not torch.is_grad_enabled()
+            and not dynamo_is_compiling()
+            and self._triton_dequant_enabled
+            and _fused_arch_key(x.device) in ("sm_89", "gfx1201")
+        ):
+            from ..triton_utils.lora import lora16_decode
+
+            result = lora16_decode(x, out, self.adapter)
+            if result is not None:
+                return result
+        out = self.adapter.apply(x=x, out=out)
+        if out.dtype != x.dtype:
+            out = out.to(dtype=x.dtype)
+        return out
+
+    def _adapter_base_dtype(self, x: torch.Tensor) -> torch.dtype:
+        """Keep the reduced base at least as wide as its bias until LoRA adds."""
+        if self.adapter is None or x.dtype not in (torch.float16, torch.bfloat16):
+            return x.dtype
+        if self.bias is None:
+            return torch.float32
+        return torch.promote_types(torch.float32, self.bias.dtype)
 
     def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
         if not self._rocm_gemv_enabled:
@@ -1316,26 +1442,113 @@ class TorchLinear(PackableQuantLinear):
             return False
         return True
 
+    def _stream_tile_width(self):
+        return max(64, min(self._stream_tile_cols, self.out_features))
+
+    def _lora_prefill_tile(self, x, streaming):
+        """Select a range-safe tile for rank-16 inference. See docs/torch-streaming-decode-dtype.md."""
+        arch = _fused_arch_key(x.device)
+        if arch not in ("gfx1201", "sm_89"):
+            return 0
+        if streaming:
+            tile = self._stream_tile_width()
+            if x.shape[0] < 2048 or not 512 <= tile <= 2048:
+                return 0
+        elif x.shape[0] in (512, 2048) and x.shape[1] == self.out_features == 4096:
+            # At 512 rows on CUDA a second launch costs more than the
+            # smaller workspace saves. Release the weight before allocating out.
+            tile = 4096 if arch == "sm_89" and x.shape[0] == 512 else 2048
+        else:
+            return 0
+        adapter = self.adapter
+        if (
+            self.bits == 4
+            and self.pack_dtype == torch.int32
+            and self._triton_dequant_enabled
+            and self._can_use_triton_dequant()
+            and self.scales.dtype == x.dtype
+            and self.g_idx.shape == (self.in_features,)
+            and self.qweight.shape == (math.ceil(self.in_features / 8), self.out_features)
+            and self.qzeros.shape == (self.scales.shape[0], self.out_features // 8)
+            and max(self.in_features * tile, self.qweight.numel(), self.scales.numel()) < 2**31
+            and self.qweight.device == self.qzeros.device == self.scales.device == x.device
+            and self._decoded_weight_fits(x.dtype)
+            and adapter._lora_scale_folded
+            and adapter.lora_A is not None
+            and adapter.lora_A.dtype == x.dtype
+            and adapter.lora_A.shape == (self.in_features, 16)
+            and adapter.lora_B is not None
+            and adapter.lora_B.shape == (16, self.out_features)
+            and adapter.lora_B.dtype == x.dtype
+            and adapter.lora_B.is_contiguous()
+            and x.shape[0] % 32 == 0
+            and self.out_features % 64 == tile % 64 == 0
+            and x.shape[0] * self.out_features < 2**31
+        ):
+            return tile
+        return 0
+
+    def _forward_lora_tiles(self, x, tile):
+        """Reduce and finish one output tile at a time on the caller's stream."""
+        from ..triton_utils.lora import lora16_into
+
+        adapter = self.adapter
+        adapter._align_forward_dtype(x)
+        with fp32_epilogue_context(x.device.type):
+            projection = torch.mm(x, adapter.lora_A, out_dtype=torch.float32)
+            out = None
+            for start in range(0, self.out_features, tile):
+                end = min(start + tile, self.out_features)
+                weights = triton_dequant(
+                    x.dtype,
+                    self.qweight,
+                    self.scales,
+                    self.qzeros,
+                    self.g_idx,
+                    self.bits,
+                    self.pack_dtype_bits,
+                    self.maxq,
+                    columns=None if tile == self.out_features else (start, end),
+                )
+                base = torch.mm(x, weights, out_dtype=torch.float32)
+                del weights
+                if out is None:
+                    out = x.new_empty((x.shape[0], self.out_features))
+                lora16_into(base, projection, adapter.lora_B[:, start:end], out[:, start:end])
+                del base
+        return out
+
     def _forward_streaming(self, x: torch.Tensor, out_shape):
-        tile = max(64, min(self._stream_tile_cols, self.out_features))
+        tile = self._stream_tile_width()
         total_tiles = math.ceil(self.out_features / tile)
         device = x.device
         input_scale = self._input_channel_scale()
+        work_dtype = (
+            torch.float32
+            if input_scale is not None
+            else _decode_248_work_dtype(self.scales.dtype, self._forward_decode_dtype(x.dtype))
+        )
 
-        out = torch.empty((x.shape[0], self.out_features), dtype=x.dtype, device=device)
+        out_dtype = self._adapter_base_dtype(x)
+        out = torch.empty((x.shape[0], self.out_features), dtype=out_dtype, device=device)
         buffers = self._stream_get_workspace(device=device, dtype=x.dtype, tile=tile)
         widths = [0 for _ in range(self._stream_double_buffers)]
 
         compute_stream = torch.cuda.current_stream(device=device)
-        wide_reduce = _wants_fp32_reduce(x)
-        # A stored bias wider than the activation dtype must stay out of the
-        # low-precision addmm epilogue, exactly like the eager path.
-        wide_bias = linear_needs_wide_bias(x, self.bias)
-        wide_epilogue = wide_reduce or wide_bias
-        # Autocast narrows a fused `addmm` bias to the autocast dtype, so that
-        # context keeps the post-loop addition, where type promotion applies.
-        fuse_bias = not wide_epilogue and not autocast_active(device.type)
         bias = self.bias
+        # Keep a wider stored bias in the wide reduction, as in eager.
+        wide_bias = linear_needs_wide_bias(x, bias)
+        wide_epilogue = _wants_fp32_reduce(x) or wide_bias or out_dtype != x.dtype
+        if (
+            not wide_epilogue
+            and bias is not None
+            and x.dtype in (torch.float16, torch.bfloat16)
+            and total_tiles > 1
+            and autocast_active(device.type)
+        ):
+            # Keep the shared epilogue for split outputs under ROCm autocast.
+            # A single tile can write directly to the full output.
+            wide_epilogue = True
         if bias is not None and bias.device != device:
             bias = bias.to(device=device)
         # A bias that must stay wide keeps its stored dtype so the per-tile
@@ -1370,6 +1583,7 @@ class TorchLinear(PackableQuantLinear):
                     end=end,
                     dtype=x.dtype,
                     input_scale=input_scale,
+                    work_dtype=work_dtype,
                 )
 
         schedule(0, 0)
@@ -1384,10 +1598,13 @@ class TorchLinear(PackableQuantLinear):
             weight_tile = buffers[buffer_idx].narrow(1, 0, width)
             tile_bias = bias.narrow(0, start, width) if bias is not None else None
             if wide_epilogue:
-                out_slice.copy_(matmul_fp32_reduce(x, weight_tile, bias=tile_bias))
-            elif fuse_bias and tile_bias is not None:
-                # Fuse the bias into the GEMM epilogue; rounding `out` before
-                # `out.add_(bias)` overflows/cancels in the activation dtype.
+                out_slice.copy_(
+                    matmul_fp32_reduce(
+                        x, weight_tile, bias=tile_bias, out_dtype=out_dtype
+                    )
+                )
+            elif tile_bias is not None:
+                # addmm(out=...) bypasses autocast and adds the bias before rounding.
                 torch.addmm(tile_bias, x, weight_tile, beta=1.0, alpha=1.0, out=out_slice)
             else:
                 out_slice.zero_()
@@ -1403,13 +1620,7 @@ class TorchLinear(PackableQuantLinear):
         buffers.clear()
         out = out.reshape(out_shape)
 
-        if bias is not None and not wide_epilogue and not fuse_bias:
-            out.add_(bias)
-
-        if self.adapter:
-            out = self.adapter.apply(x=x, out=out)
-
-        return out
+        return self._apply_adapter(x, out)
 
     def _stream_dequantize_tile(
         self,
@@ -1420,7 +1631,9 @@ class TorchLinear(PackableQuantLinear):
         end: int,
         dtype: torch.dtype,
         input_scale: torch.Tensor | None = None,
+        work_dtype: torch.dtype | None = None,
     ) -> int:
+        """Decode one output tile; contract: docs/torch-streaming-decode-dtype.md."""
         width = end - start
         qweight_tile = self.qweight.narrow(1, start, width)
         weight = _right_shift_unpack(
@@ -1435,20 +1648,21 @@ class TorchLinear(PackableQuantLinear):
         zeros_tile = zeros.narrow(1, start, width)
         scales_tile = self.scales.narrow(1, start, width)
 
-        # Keep the multiply in a dtype that holds every decoded weight; the
-        # stored half-precision scale would otherwise overflow here (#5606).
-        decode_dtype = torch.float32 if input_scale is not None else self._decode_dtype()
-        if decode_dtype != self.scales.dtype:
-            scales_tile = scales_tile.to(decode_dtype)
-            zeros_tile = zeros_tile.to(decode_dtype)
+        if work_dtype is None:
+            work_dtype = (
+                torch.float32
+                if input_scale is not None
+                else _decode_248_work_dtype(self.scales.dtype, self._forward_decode_dtype(dtype))
+            )
+        if work_dtype != self.scales.dtype:
+            scales_tile = scales_tile.to(work_dtype)
+            zeros_tile = zeros_tile.to(work_dtype)
         dequant = scales_tile[g_idx] * (weight - zeros_tile[g_idx])
         if input_scale is not None:
-            # Fold the per-input-channel scale into the tile before the single
-            # cast to the activation dtype. The multiplier can be far outside
-            # that dtype's range, so the product stays wide until this copy.
+            # Fold the column factor into the wide product before staging it.
             column_scale = input_scale.to(device=dequant.device, dtype=dequant.dtype)
             dequant.mul_(column_scale.unsqueeze(1))
-        buffer.narrow(1, 0, width).copy_(dequant.to(dtype))
+        buffer.narrow(1, 0, width).copy_(dequant)
         return width
 
     def _decode_qzeros(self):
@@ -2121,7 +2335,7 @@ def dequantize_model(model: nn.Module, dtype: Optional[torch.dtype] = None):
             "Only models loaded using TorchLinear are supported for dequantization. "
             "Please load model using backend=BACKEND.GPTQ_TORCH."
         ),
-        decode_weight=lambda module: module.effective_weight(),
+        decode_weight=lambda module, dtype: module.effective_weight(dtype=dtype),
     )
 
 
@@ -2247,6 +2461,10 @@ class TorchQuantEmbeddings(TorchLinear):
 
         anchor = self._buffers.get(self._EMBEDDING_OUTPUT_DTYPE_BUFFER)
         return anchor.dtype if anchor is not None else self.scales.dtype
+
+    def _embedding_decode_dtype(self, output_dtype: torch.dtype) -> torch.dtype:
+        # Preserve the stored scale and round once to the output dtype.
+        return torch.promote_types(self._decode_dtype(), output_dtype)
 
     def _embedding_row_decode_state(self):
         """Keep the group and zero-point metadata used by row decode.
@@ -2491,9 +2709,7 @@ class TorchQuantEmbeddings(TorchLinear):
         # and in compiled forwards.
         if not input_ids.is_cuda or self.out_features == 0 or dynamo_is_compiling():
             self._validate_embedding_input_ids(input_ids)
-        # Preserve the stored scale while allowing a single round to the
-        # embedding's output dtype when storage and compute precision differ.
-        decode_dtype = torch.promote_types(self._decode_dtype(), output_dtype)
+        decode_dtype = self._embedding_decode_dtype(output_dtype)
         if (
             self._embedding_row_decode_eligible(input_ids)
             and self._embedding_row_decode_state() is not None

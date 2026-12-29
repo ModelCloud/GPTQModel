@@ -10,9 +10,8 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from torch.nn import functional as F
-from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.deepseek_v4 import DeepSeekV4QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -20,8 +19,9 @@ from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.native.auto import CONFIG_MAPPING, MODEL_FOR_CAUSAL_LM_MAPPING
 from gptqmodel.models.ports.native.deepseek_v4.configuration_deepseek_v4 import DeepseekV4Config
 from gptqmodel.models.ports.native.deepseek_v4.modeling_deepseek_v4 import DeepseekV4ForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization.config import FORMAT, AWQConfig, CalibrationConfig
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 ATTENTION_TYPES = ("sliding_attention", "compressed_sparse_attention", "heavily_compressed_attention")
@@ -60,13 +60,13 @@ def native_model(attention="sliding_attention", mlp="moe", **overrides):
 
 
 def save_tokenizer(path):
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel(
             {"[PAD]": 0, "[EOS]": 1, "[BOS]": 2, "[UNK]": 3}, unk_token="[UNK]",
         )),
         pad_token="[PAD]", eos_token="[EOS]", bos_token="[BOS]", unk_token="[UNK]",
     )
-    tokenizer.save_pretrained(path)
+    tokenizer.save(dst=path)
 
 
 @pytest.mark.parametrize("offload", [False, True])
@@ -80,7 +80,7 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
     wrapper = GPTQModel.load(
         str(model_dir),
         dtype=torch.float16,
-        quantize_config=AWQConfig(
+        quant=AWQConfig(
             device="cpu", format=FORMAT.GEMM, group_size=-1, fallback=None,
             offload_to_disk=offload, offload_to_disk_path=str(tmp_path / "offload"),
         ),
@@ -163,7 +163,7 @@ def source_checkpoint(model):
 @pytest.fixture
 def checkpoint(tmp_path):
     model = native_model()
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     save_tokenizer(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["auto_map"] = {
@@ -195,7 +195,7 @@ def test_public_load_ignores_checkpoint_python(checkpoint, monkeypatch, trust, b
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     assert resolve_trust_remote_code(str(path), trust_remote_code=trust) is False
     assert type(load_model_config(str(path), trust_remote_code=trust)) is DeepseekV4Config
-    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded) is DeepSeekV4QModel
     assert type(loaded.model) is DeepseekV4ForCausalLM
     assert not loaded.trust_remote_code
@@ -250,11 +250,11 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
         assert expected.std() > 0.01
         prefill = reference(ids[:, :3], use_cache=True)
         outputs = []
-        cache = prefill.past_key_values
+        cache = prefill.cache
         for index in range(3, ids.shape[1]):
-            result = reference(ids[:, index:index + 1], past_key_values=cache, use_cache=True)
+            result = reference(ids[:, index:index + 1], cache=cache, use_cache=True)
             outputs.append(result.logits)
-            cache = result.past_key_values
+            cache = result.cache
         assert cache.get_seq_length() == ids.shape[1]
         torch.testing.assert_close(torch.cat(outputs, dim=1), expected[:, 3:], rtol=1e-5, atol=1e-6)
         cached = reference.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=True, eos_token_id=None)
@@ -269,7 +269,7 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
         torch.testing.assert_close(
             reference(perturbed, use_cache=False).logits[:, :-2], expected[:, :-2], rtol=1e-5, atol=1e-6,
         )
-    reference.save(tmp_path, safe_serialization=True)
+    reference.save(tmp_path)
     assert (tmp_path / "model.safetensors").is_file()
     assert not list(tmp_path.glob("*.bin")) and not list(tmp_path.glob("*.pt"))
     reloaded, info = DeepSeekV4QModel.loader.load(tmp_path, output_loading_info=True)
@@ -278,7 +278,7 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
     second = tmp_path / "again"
-    converted.save(second, safe_serialization=True, save_original_format=True)
+    converted.save(second, save_original_format=True)
     final, info = DeepSeekV4QModel.loader.load(second, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     final.eval()
@@ -298,9 +298,9 @@ def test_failed_native_load_retries_without_remote_dispatch(checkpoint):
     bad[key] = bad[key][:1]
     save_file(bad, path / "model.safetensors", metadata={"format": "pt"})
     with pytest.raises((RuntimeError, ValueError)):
-        GPTQModel.load(str(path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+        GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     save_file(tensors, path / "model.safetensors", metadata={"format": "pt"})
-    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     ids = torch.tensor([[2, 5, 9]])
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(ids).logits, reference(ids).logits, rtol=1e-5, atol=1e-6)
@@ -357,7 +357,7 @@ def test_mixed_native_layers_and_grouped_head_variant(tmp_path, dtype):
         mlp_layer_types=["hash_moe", "moe", "moe"], hc_mult=4,
         num_attention_heads=4, o_groups=1, q_lora_rank=12,
     )
-    reference.save(tmp_path, safe_serialization=True)
+    reference.save(tmp_path)
     model = DeepSeekV4QModel.loader.load(tmp_path, dtype=dtype).eval()
     owner = object.__new__(DeepSeekV4QModel)
     owner.after_model_load(model)
@@ -368,10 +368,10 @@ def test_mixed_native_layers_and_grouped_head_variant(tmp_path, dtype):
         assert torch.isfinite(expected).all() and expected.std() > 0.01
         prefill = model(ids[:, :3], use_cache=True)
         logits = []
-        cache = prefill.past_key_values
+        cache = prefill.cache
         for index in range(3, ids.shape[1]):
-            step = model(ids[:, index:index + 1], use_cache=True, past_key_values=cache)
-            cache = step.past_key_values
+            step = model(ids[:, index:index + 1], use_cache=True, cache=cache)
+            cache = step.cache
             logits.append(step.logits)
         torch.testing.assert_close(torch.cat(logits, dim=1), expected[:, 3:], **tolerance)
         _convert_model_with_defuser(DeepSeekV4QModel, model, cleanup_original=True)

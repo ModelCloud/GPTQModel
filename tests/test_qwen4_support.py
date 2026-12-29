@@ -18,7 +18,6 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
@@ -42,6 +41,7 @@ from gptqmodel.models.ports.native.qwen4_exp.configuration_qwen4_exp import (
     Qwen4ExpTextConfig,
 )
 from gptqmodel.models.ports.native.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.quantization import CalibrationConfig
 
 
@@ -93,21 +93,21 @@ def _tiny_text_config() -> Qwen4ExpTextConfig:
     )
 
 
-def _save_tokenizer(path: Path) -> PreTrainedTokenizerFast:
+def _save_tokenizer(path: Path) -> TokenizersBackend:
     tokenizer = Tokenizer(WordLevel(unk_token="[UNK]"))
     tokenizer.pre_tokenizer = Whitespace()
     tokenizer.train_from_iterator(
         _TEXTS,
         trainer=WordLevelTrainer(special_tokens=["[PAD]", "[UNK]", "[BOS]", "[EOS]"]),
     )
-    fast = PreTrainedTokenizerFast(
+    fast = TokenizersBackend(
         tokenizer_object=tokenizer,
         bos_token="[BOS]",
         eos_token="[EOS]",
         unk_token="[UNK]",
         pad_token="[PAD]",
     )
-    fast.save_pretrained(path)
+    fast.save(dst=path)
     return fast
 
 
@@ -119,7 +119,7 @@ def _build_checkpoint(path: Path, config: Qwen4ExpTextConfig | None = None):
     return config, tokenizer
 
 
-def _calibration(tokenizer: PreTrainedTokenizerFast):
+def _calibration(tokenizer: TokenizersBackend):
     rows = []
     for text in _TEXTS:
         encoded = tokenizer(text, return_tensors="pt")
@@ -281,7 +281,7 @@ def test_composite_text_config_selects_and_loads_causal_lm(tmp_path: Path):
 
     assert auto.check_and_get_model_definition(str(composite_dir)) is Qwen4ExpTextQModel
 
-    tokenizer = PreTrainedTokenizerFast.from_pretrained(str(tokenizer_dir))
+    tokenizer = TokenizersBackend.load(src=str(tokenizer_dir))
     model = GPTQModel.load(str(composite_dir), backend=BACKEND.TORCH, device="cpu", tokenizer=tokenizer)
     assert isinstance(model.model, Qwen4ExpForCausalLM)
     assert model.model.config.model_type == "qwen4_exp_text"
@@ -295,7 +295,7 @@ def test_synthetic_qwen4_35b_a3b_quantizes_and_round_trips(tmp_path: Path):
     quantize_config = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu")
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         backend=BACKEND.TORCH,
     )
     model.quantize(

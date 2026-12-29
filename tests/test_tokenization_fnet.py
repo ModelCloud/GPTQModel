@@ -71,7 +71,7 @@ def test_fnet_tokenizer_class_resolution_prefers_package():
 
     expected = legacy_tokenizer_class("FNetTokenizer")
     assert expected is FNetTokenizer
-    assert expected.__module__ == "gptqmodel_torch.tokenization.legacy_fnet"
+    assert expected.__module__ == "tokenicer.compat.tokenization.legacy_fnet"
     assert package_tokenizer_class_from_name("FNetTokenizer") is expected
     assert package_tokenizer_class_from_name("FNetTokenizerFast") is expected
     assert _tokenizer_by_name("FNetTokenizer") is expected
@@ -146,7 +146,7 @@ def test_fnet_loads_without_transformers(tmp_path):
         sys.meta_path.insert(0, BlockTransformers())
 
         from gptqmodel.models.ports.native.auto import NativeTokenizer, _tokenizer_by_name
-        from gptqmodel.utils.hf import load_hf_tokenizer
+        from gptqmodel.utils.loading import load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import (
             package_tokenizer_class_from_name,
             tokenizer_class_from_name,
@@ -155,7 +155,7 @@ def test_fnet_loads_without_transformers(tmp_path):
 
         cls = legacy_tokenizer_class("FNetTokenizer")
         assert cls is not None
-        assert cls.__module__ == "gptqmodel_torch.tokenization.legacy_fnet"
+        assert cls.__module__ == "tokenicer.compat.tokenization.legacy_fnet"
         assert package_tokenizer_class_from_name("FNetTokenizer") is cls
         assert tokenizer_class_from_name("FNetTokenizer") is cls
         assert _tokenizer_by_name("FNetTokenizer") is cls
@@ -164,7 +164,7 @@ def test_fnet_loads_without_transformers(tmp_path):
         path = sys.argv[1]
         for tokenizer in (
             NativeTokenizer.load(path),
-            load_hf_tokenizer(path, local_files_only=True),
+            load_tokenizer(path, local_files_only=True),
         ):
             assert type(tokenizer) is cls
             assert tokenizer.encode("hello world") == [5, 6]

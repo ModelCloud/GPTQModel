@@ -31,10 +31,10 @@ def compare_continuations(model):
             "use_cache": True,
         }
         expected = model(cache=native, **kwargs)
-        native = expected.past_key_values
+        native = expected.cache
         actual = model(cache=pages, **kwargs)
         torch.testing.assert_close(actual.logits, expected.logits)
-        assert actual.past_key_values is pages
+        assert actual.cache is pages
 
     widths = []
 
@@ -61,7 +61,7 @@ def compare_continuations(model):
         next_tokens = expected.logits[:, -1].argmax(dim=-1)
         assert events == [(name, token, step == 3) for name, token in zip(("a", "b"), next_tokens.tolist())]
         if step < 3:
-            expected = model(input_ids=next_tokens[:, None], cache=expected.past_key_values, use_cache=True)
+            expected = model(input_ids=next_tokens[:, None], cache=expected.cache, use_cache=True)
     assert widths == [3, 1, 1, 1]
 
 

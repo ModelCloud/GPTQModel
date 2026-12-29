@@ -18,14 +18,7 @@
 Processor class for Phi4Multimodal
 """
 
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-
-
-logger = logging.get_logger(__name__)
+from ...runtime import MultiModalData, ProcessorMixin, auto_docstring
 
 
 @auto_docstring
@@ -81,7 +74,5 @@ class Phi4MultimodalProcessor(ProcessorMixin):
     def unused_input_names(self) -> list[str]:
         return ["num_img_tokens"]
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Phi4MultimodalProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Phi4MultimodalProcessor"]

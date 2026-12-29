@@ -43,7 +43,13 @@ class W4AActivation:
         reference = self.reference
         if reference is not None:
             width = self.shape[-1]
-            reference = (reference.reshape(rows, width).float() * factor[:, None])
+            reference = reference.reshape(rows, width)
+            if reference.dtype == torch.float32:
+                # Do not mutate a caller-visible FP32 reference in place.
+                reference = reference * factor[:, None]
+            else:
+                reference = reference.float()
+                reference.mul_(factor[:, None])
             reference = reference.to(self.model_dtype).reshape(self.shape)
         return replace(self, token_scale=combined.contiguous(), reference=reference)
 
@@ -90,7 +96,10 @@ class W4AActivation:
         if self.mode == "w4afp8":
             if self.codes.dtype != torch.float8_e4m3fn or self.scales.shape != (rows,):
                 raise ValueError("Malformed FP8 activation operand.")
-            result = self.codes.float() * self.scales[:, None]
+            # Multiply the FP8-to-FP32 cast in place; the out-of-place form kept
+            # a second full FP32 plane alive for the broadcast multiply.
+            result = self.codes.float()
+            result.mul_(self.scales[:, None])
             return result.reshape(self.shape).to(out_dtype)
         if self.mode == "w4a_nvfp4":
             if self.global_scale is None or self.codes.dtype != torch.float4_e2m1fn_x2:
@@ -101,7 +110,7 @@ class W4AActivation:
                 torch.float32 if self.token_scale is not None else out_dtype,
             )
             if self.token_scale is not None:
-                result = result * self.token_scale[:, None]
+                result.mul_(self.token_scale[:, None])
             return result.reshape(self.shape).to(out_dtype)
         raise ValueError(f"Unknown W4A activation mode: {self.mode}")
 
@@ -144,7 +153,10 @@ def pack_activation(x: torch.Tensor, mode: str, *, global_scale: torch.Tensor | 
         recipe = normalize_nvfp4_recipe(recipe or "least_squares")
         if global_scale is None:
             if rows:
-                maximum = x2.abs().amax().float()
+                # The infinity norm equals `abs().amax()` for finite,
+                # infinite and NaN inputs without materializing a full-tensor
+                # absolute-value copy.
+                maximum = torch.linalg.vector_norm(x2, ord=float("inf")).float()
                 scale = _nvfp4_global_scale_from_amax(maximum, grid_dtype=x2.dtype, recipe=recipe)
                 global_scale = torch.where(torch.isfinite(maximum), scale, float("nan"))
             else:

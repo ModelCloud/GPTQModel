@@ -207,7 +207,7 @@ struct NfxTriStorage<at::BFloat16> {
 // One lane owns one right-hand-side column; the solution column stays in
 // shared memory, so the sweep needs no barrier. blockIdx.x tiles the columns.
 template <typename Storage>
-__global__ void nfx_triangular_kernel(
+__global__ void cutlass_nfx_triangular_kernel(
     const uint8_t* __restrict__ packed, int64_t packed_bytes,
     NfxEscapes<typename NfxTriTraits<Storage>::bits_t> escapes, uint32_t exp_base,
     const Storage* __restrict__ B, Storage* __restrict__ X, int n, int cols, int upper,
@@ -317,7 +317,7 @@ torch::Tensor nfx_triangular(torch::Tensor packed, torch::Tensor escapes, int64_
   using bits_t = typename traits::bits_t;
   const auto esc =
       NfxEscapes<bits_t>{reinterpret_cast<const bits_t*>(escapes.data_ptr()), escapes.size(0)};
-  nfx_triangular_kernel<Storage><<<blocks, traits::threads, shared,
+  cutlass_nfx_triangular_kernel<Storage><<<blocks, traits::threads, shared,
                                    c10::cuda::getCurrentCUDAStream().stream()>>>(
       packed.data_ptr<uint8_t>(), packed.numel(), esc, static_cast<uint32_t>(exp_base),
       rhs.data_ptr<Storage>(), out.data_ptr<Storage>(), static_cast<int>(n), static_cast<int>(cols),

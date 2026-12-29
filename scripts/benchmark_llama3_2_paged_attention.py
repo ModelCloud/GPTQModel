@@ -32,7 +32,7 @@ os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 import torch
 from tabulate import tabulate
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, AttnConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.utils.torch import torch_empty_cache
 from gptqmodel_torch.tokenization._framework import load_tokenizer
 
@@ -207,10 +207,10 @@ def quantize_once(artifact_dir: Path) -> None:
 def load_quantized_model(artifact_dir: Path, attn_implementation: str):
     model = GPTQModel.load(
         str(artifact_dir),
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
         backend=BACKEND.MARLIN,
         device="cuda:0",
-        attn_implementation=attn_implementation,
+        attn=AttnConfig(attn_implementation),
     )
     return model, model.tokenizer
 

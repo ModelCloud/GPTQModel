@@ -8,7 +8,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.xing4_0 import Xing4_0QModel
 from gptqmodel.models.ports.xing4_0.configuration_xing4_0 import Xing4_0Config
 from gptqmodel.models.ports.xing4_0.modeling_xing4_0 import Xing4_0ForCausalLM
@@ -163,10 +163,10 @@ def test_independent_full_decoder_equations_and_cache(qlora, bias, interleave, d
         torch.testing.assert_close(full.double(), expected, atol=atol, rtol=0.015 if dtype != torch.float32 else 2e-5)
         first = model(ids[:, :1], use_cache=True)
         other = model(ids[:, :2], use_cache=True)
-        second = model(ids[:, 1:5], past_key_values=first.past_key_values, use_cache=True)
-        last = model(ids[:, 5:], past_key_values=second.past_key_values, use_cache=True)
-        assert other.past_key_values.get_seq_length() == 2
-        assert last.past_key_values.get_seq_length() == 6
+        second = model(ids[:, 1:5], cache=first.cache, use_cache=True)
+        last = model(ids[:, 5:], cache=second.cache, use_cache=True)
+        assert other.cache.get_seq_length() == 2
+        assert last.cache.get_seq_length() == 6
         torch.testing.assert_close(second.logits, full[:, 1:5], atol=atol, rtol=0.015)
         torch.testing.assert_close(last.logits, full[:, 5:], atol=atol, rtol=0.015)
 
@@ -180,7 +180,7 @@ def write_assets(path):
 
 def checkpoint(path, model=None):
     model = model if model is not None else tiny_model()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     write_assets(path)
     config = json.loads((path / "config.json").read_text())
     config["auto_map"] = dict.fromkeys(["AutoConfig", "AutoModel", "AutoModelForCausalLM"], "evil.Evil")
@@ -203,8 +203,8 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     expected, marker = checkpoint(tmp_path / "source")
-    loaded = GPTQModel.load(str(tmp_path / "source"), trust_remote_code=trust, dtype=torch.float32,
-                           device="cpu", attn_implementation="eager", code_revision="untrusted")
+    loaded = GPTQModel.load(str(tmp_path / "source"), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True, revision="untrusted"), dtype=torch.float32,
+                           device="cpu", attn=EagerAttn(), )
     assert type(loaded.model) is Xing4_0ForCausalLM
     assert type(loaded.model.config) is Xing4_0Config
     assert type(loaded.tokenizer.tokenizer) is Xing4_0Tokenizer
@@ -224,10 +224,10 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
             torch.testing.assert_close(loaded.model(ids, use_cache=False).logits, logits, rtol=1e-6, atol=1e-7)
         assert loaded.tokenizer.tokenizer.encode("Hello 世界", add_special_tokens=False) == [29864, 34912]
         destination = tmp_path / f"cycle-{index}"
-        loaded.model.save(destination, safe_serialization=True)
+        loaded.model.save(destination)
         loaded.tokenizer.save(destination)
-        loaded = GPTQModel.load(str(destination), dtype=torch.float32, device="cpu", trust_remote_code=trust,
-                               attn_implementation="eager")
+        loaded = GPTQModel.load(str(destination), dtype=torch.float32, device="cpu", remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True),
+                               attn=EagerAttn())
     assert not marker.exists()
 
 
@@ -251,7 +251,7 @@ def test_safetensors_assignment_retry_generation_and_optional_outputs(tmp_path, 
         assert torch.equal(fresh.generate(ids, max_new_tokens=3, do_sample=False), model.generate(ids, max_new_tokens=3, do_sample=False))
         assert torch.equal(fresh.generate(ids, max_new_tokens=3, num_beams=3, do_sample=False), model.generate(ids, max_new_tokens=3, num_beams=3, do_sample=False))
         torch.testing.assert_close(model(ids, return_dict=False, use_cache=False)[0], reference.logits, rtol=0, atol=0)
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     payload = tmp_path / "model.safetensors"
     original = payload.read_bytes()
     payload.write_bytes(b"bad header")
@@ -265,7 +265,7 @@ def test_safetensors_assignment_retry_generation_and_optional_outputs(tmp_path, 
         for name, value in model.state_dict().items():
             torch.testing.assert_close(restored.state_dict()[name], value, atol=0, rtol=0)
         assert not list(tmp_path.glob("*.bin"))
-        restored.save(tmp_path, safe_serialization=True)
+        restored.save(tmp_path)
 
 
 @pytest.mark.parametrize("offload", [False, True])
@@ -291,8 +291,8 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
     payload = tmp_path / "source/model.safetensors"
     save_file(load_file(payload) | extra, payload, metadata={"format": "pt"})
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(tmp_path / "source"), quantize_config=qcfg, backend=BACKEND.TORCH,
-                            dtype=torch.float16, attn_implementation="eager")
+    wrapper = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH,
+                            dtype=torch.float16, attn=EagerAttn())
     targets = {name for name, module in source.named_modules() if isinstance(module, torch.nn.Linear)
                and name.startswith("model.layers.") and not name.endswith(".router")}
     # Scale search folds into the decoder norms and compensates the router
@@ -358,7 +358,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
         for key, value in extra.items():
             torch.testing.assert_close(saved[key], value, rtol=0, atol=0)
         wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-                                attn_implementation="eager")
+                                attn=EagerAttn())
         assert {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)} == targets
         assert set(wrapper.model.state_dict()) == set(state)
         for name, value in wrapper.model.state_dict().items():
@@ -424,10 +424,10 @@ def test_public_corrupt_vocabulary_fails_then_repair_retries(tmp_path, monkeypat
     original = vocab.read_bytes()
     vocab.write_bytes(b"invalid proto")
     with pytest.raises(RuntimeError, match="Xing4_0Tokenizer.*tokenizer.model"):
-        GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtype=torch.float32)
     assert not marker.exists()
     vocab.write_bytes(original)
-    restored = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    restored = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True), device="cpu", dtype=torch.float32)
     assert restored.tokenizer.tokenizer.encode("A\x00B", add_special_tokens=False) == [465, 140, 124428]
     assert not marker.exists()
 
@@ -446,7 +446,7 @@ def test_multihead_multishared_hyperconnection_variants_and_left_padded_cache(he
         expected = source_oracle(model, ids, positions=positions, keep=keep)
         torch.testing.assert_close(output.logits[keep.bool()].double(), expected[keep.bool()], atol=4e-7, rtol=3e-5)
         first = model(ids[:, :3], attention_mask=keep[:, :3], position_ids=positions[:, :3], use_cache=True)
-        last = model(ids[:, 3:], attention_mask=keep, position_ids=positions[:, 3:], past_key_values=first.past_key_values)
+        last = model(ids[:, 3:], attention_mask=keep, position_ids=positions[:, 3:], cache=first.cache)
         torch.testing.assert_close(last.logits, output.logits[:, 3:], atol=4e-7, rtol=3e-5)
         embedded = model(inputs_embeds=model.model.token_embedding(ids), attention_mask=keep,
                          position_ids=positions, use_cache=False)
@@ -554,7 +554,7 @@ def test_no_native_mapping_and_public_actual_release_vocabulary_text_forward(tmp
     assert "xing4_0" not in CONFIG_MAPPING_NAMES
     assert "xing4_0" not in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
     source, marker = checkpoint(tmp_path, tiny_model(vocab_size=131072))
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     tokens = loaded.tokenizer("Hello 世界", return_tensors="pt")
     assert tokens["input_ids"].tolist() == [[29864, 34912]]
     with torch.no_grad():
@@ -580,3 +580,26 @@ def test_unweighted_rms_norm_preserves_cast_gradients(dtype):
     torch.testing.assert_close(
         torch.autograd.grad(actual, x, scale)[0], torch.autograd.grad(expected, x, scale)[0], atol=0, rtol=0,
     )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_negative_corrected_scores_cannot_reactivate_excluded_group(device):
+    from gptqmodel_torch.xing4_0 import _XingMoE
+
+    config = tiny_config(n_group=2, topk_group=1, routed_scaling_factor=2.5)
+    router = Xing4_0ForCausalLM(config).model.layers[1].mlp.router.to(device)
+    packed = _XingMoE({
+        "model_type": "xing4_0", "n_group": 2, "topk_group": 1, "experts_per_token": 2,
+        "n_routed_experts": 4, "n_shared_experts": 1, "hidden_size": 16, "moe_intermediate_size": 16,
+        "routed_scaling_factor": 2.5, "norm_topk_prob": True, "quantization_config": {"quant_method": "awq"},
+    }, 16).to(device)
+    router.weight.zero_()
+    router.e_score_correction_bias.copy_(torch.tensor([-0.6, -0.7, -0.8, -0.9]))
+    packed.router.e_score_correction_bias.copy_(router.e_score_correction_bias)
+    logits, weights, indices = router(torch.ones(3, 16, device=device))
+    for values, selected in ((weights, indices), packed.route(logits)):
+        assert torch.equal(selected.sort(stable=True).values, torch.tensor([[0, 1]], device=device).expand(3, 2))
+        torch.testing.assert_close(values, torch.full_like(values, 1.25))

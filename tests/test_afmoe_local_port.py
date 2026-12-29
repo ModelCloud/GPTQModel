@@ -12,13 +12,13 @@ from tokenizers.models import WordLevel
 from torch.nn import functional as F
 from transformers import AfmoeConfig, AfmoeForCausalLM, AutoConfig, AutoModelForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.afmoe import AfMoeQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.afmoe.configuration_afmoe import AfmoeConfig as VendoredAfmoeConfig
 from gptqmodel.models.ports.native.afmoe.modeling_afmoe import AfmoeForCausalLM as VendoredAfmoeForCausalLM
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 def tiny_config(**overrides):
@@ -62,8 +62,8 @@ def split_expert_checkpoint(model):
                 gate, up = expert.chunk(2, dim=0)
                 result[f"{prefix}.{index}.gate_proj.weight"] = gate.clone()
                 result[f"{prefix}.{index}.up_proj.weight"] = up.clone()
-        elif name.endswith(".experts.down_proj"):
-            prefix = name.removesuffix(".down_proj")
+        elif name.endswith((".experts.down_proj", ".experts.down")):
+            prefix = name.rsplit(".", 1)[0]
             for index, expert in enumerate(tensor):
                 result[f"{prefix}.{index}.down_proj.weight"] = expert.clone()
         else:
@@ -112,7 +112,7 @@ def test_public_load_ignores_malicious_auto_map(checkpoint, monkeypatch, trust, 
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     assert resolve_trust_remote_code(str(path), trust_remote_code=trust) is False
     assert type(load_model_config(str(path), trust_remote_code=trust)) is VendoredAfmoeConfig
-    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded) is AfMoeQModel
     assert type(loaded.model) is VendoredAfmoeForCausalLM
     assert not loaded.trust_remote_code
@@ -157,7 +157,7 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
         assert expected.std() > 0.01
         torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
         prefill = loaded(ids[:, :3], use_cache=True)
-        continued = loaded(ids[:, 3:], past_key_values=prefill.past_key_values, use_cache=True)
+        continued = loaded(ids[:, 3:], cache=prefill.cache, use_cache=True)
         torch.testing.assert_close(continued.logits, expected[:, 3:], rtol=1e-5, atol=1e-6)
         cached = loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=True, eos_token_id=None)
         uncached = loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False, use_cache=False, eos_token_id=None)
@@ -171,14 +171,14 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
     for key, value in source.items():
         torch.testing.assert_close(loaded.state_dict()[defused(key)], value, rtol=0, atol=0)
     output = tmp_path / "resaved"
-    loaded.save(output, safe_serialization=True)
+    loaded.save(output)
     assert (output / "model.safetensors").is_file()
     assert not list(output.glob("*.bin")) and not list(output.glob("*.pt"))
     reloaded = AfMoeQModel.loader.load(output).eval()
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(ids).logits, expected, rtol=1e-5, atol=1e-6)
     second_output = tmp_path / "resaved_again"
-    reloaded.save(second_output, safe_serialization=True)
+    reloaded.save(second_output)
     final = AfMoeQModel.loader.load(second_output).eval()
     final_convert = _checkpoint_key_converter(AfMoeQModel, final, to_runtime=True)
     for key, value in reference.state_dict().items():

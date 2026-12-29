@@ -110,7 +110,7 @@ class AXK1QModel(_PlainAWQ, DeepSeekV3QModel):
             },
         },
     ]
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[r"^model\.layers\.(\d+)\.mlp\.post_mlp_layernorm\.weight$"],
             target_patterns=[r"^model.layers.\1.post_mlp_layernorm.weight"],

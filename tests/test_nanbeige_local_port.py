@@ -9,10 +9,8 @@ import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import PreTrainedTokenizerFast
-from transformers.cache_utils import StaticCache
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.nanbeige import NanbeigeQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.nanbeige.configuration_nanbeige import NanbeigeConfig
@@ -21,10 +19,11 @@ from gptqmodel.models.ports.nanbeige.modeling_nanbeige import (
     NanbeigeHyperConnectionModule,
     NanbeigeRMSNorm,
 )
+from gptqmodel.models.ports.runtime import StaticCache, TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.fixture(autouse=True)
@@ -78,10 +77,10 @@ IDS = torch.tensor([[1, 7, 4, 11, 3, 9], [1, 8, 5, 6, 10, 12]])
 
 def tokenizer(path):
     raw = Tokenizer(WordLevel({f"t{i}": i for i in range(64)}, unk_token="t3"))
-    result = PreTrainedTokenizerFast(
+    result = TokenizersBackend(
         tokenizer_object=raw, pad_token="t0", bos_token="t1", eos_token="t2", unk_token="t3", model_max_length=32
     )
-    result.save_pretrained(path)
+    result.save(dst=path)
 
 
 def hostile_checkpoint(path, **kwargs):
@@ -396,18 +395,18 @@ def test_cache_prefill_single_chunk_generation_and_safetensors(tmp_path, dtype, 
     with torch.inference_mode():
         full = m(IDS, use_cache=False, output_hidden_states=True).logits
         prefix = m(IDS[:, :1], use_cache=True)
-        continuation = m(IDS[:, 1:5], past_key_values=prefix.past_key_values, use_cache=True)
-        final = m(IDS[:, 5:], past_key_values=continuation.past_key_values, use_cache=True)
+        continuation = m(IDS[:, 1:5], cache=prefix.cache, use_cache=True)
+        final = m(IDS[:, 5:], cache=continuation.cache, use_cache=True)
         torch.testing.assert_close(full[:, 1:5], continuation.logits, atol=atol, rtol=atol)
         torch.testing.assert_close(full[:, 5:], final.logits, atol=atol, rtol=atol)
-        assert final.past_key_values.get_seq_length() == IDS.shape[1]
+        assert final.cache.get_seq_length() == IDS.shape[1]
         expected_slots = (
             m.config.num_hidden_layers
             if m.config.loop_share_kv
             else len(m.model._get_layer_execution_order()) * m.model._get_num_loops()
         )
-        assert len(final.past_key_values.layers) == expected_slots
-        assert all(layer.keys.shape[-2] == IDS.shape[1] for layer in final.past_key_values.layers)
+        assert len(final.cache.layers) == expected_slots
+        assert all(layer.keys.shape[-2] == IDS.shape[1] for layer in final.cache.layers)
         greedy = m.generate(IDS[:1, :3], max_new_tokens=3, do_sample=False, eos_token_id=None)
         manual = IDS[:1, :3].clone()
         for _ in range(3):
@@ -440,19 +439,11 @@ def test_public_hostile_config_model_tokenizer_and_repaired_safetensors_retry(tm
             device="cpu",
             backend=BACKEND.TORCH,
             dtype=torch.float32,
-            trust_remote_code=trust,
-            code_revision="nonexistent",
-            subfolder="not-present",
+            hub=HubConfig(subfolder="not-present"), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="nonexistent"),
         )
     selected = load_model_config(str(tmp_path), trust_remote_code=trust, code_revision="nonexistent")
     assert type(selected) is NanbeigeConfig
-    kwargs = {
-        "device": "cpu",
-        "backend": BACKEND.TORCH,
-        "dtype": torch.float32,
-        "trust_remote_code": trust,
-        "code_revision": "nonexistent",
-    }
+    kwargs = {"device": "cpu", "backend": BACKEND.TORCH, "dtype": torch.float32, "remote": RemoteCodeConfig(model=trust, tokenizer=trust, revision="nonexistent")}
     wrapped = GPTQModel.load(str(tmp_path), **kwargs)
     assert type(wrapped) is NanbeigeQModel
     assert type(wrapped.model) is NanbeigeForCausalLM
@@ -479,29 +470,29 @@ def test_cache_and_input_failures_are_transactional_and_retryable():
     m = model(emb_neighbor_num=3, emb_split_num=2, ngram_vocab_size_ratio=1, emb_tp_num=1)
     with torch.inference_mode():
         out = m(IDS[:, :3], use_cache=True)
-    cache = out.past_key_values
+    cache = out.cache
     before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
     ngram = cache.ngram_context.clone()
     with pytest.raises(ValueError, match="mask"):
-        m(IDS[:, 3:4], past_key_values=cache, attention_mask=torch.ones(2, 99), use_cache=True)
+        m(IDS[:, 3:4], cache=cache, attention_mask=torch.ones(2, 99), use_cache=True)
     with pytest.raises(ValueError, match="hidden-state.*history"):
-        m(inputs_embeds=m.model.token_embedding(IDS[:, 3:4]), past_key_values=cache, use_cache=True)
+        m(inputs_embeds=m.model.token_embedding(IDS[:, 3:4]), cache=cache, use_cache=True)
     for i, pair in enumerate(before):
         torch.testing.assert_close(cache.layers[i].keys, pair[0], atol=0, rtol=0)
         torch.testing.assert_close(cache.layers[i].values, pair[1], atol=0, rtol=0)
     torch.testing.assert_close(cache.ngram_context, ngram, atol=0, rtol=0)
     with torch.inference_mode():
-        retry = m(IDS[:, 3:4], past_key_values=cache, use_cache=True)
+        retry = m(IDS[:, 3:4], cache=cache, use_cache=True)
         expected = m(IDS[:, :4], use_cache=False)
     torch.testing.assert_close(retry.logits, expected.logits[:, -1:], atol=5e-7, rtol=1e-5)
     with pytest.raises(ValueError, match="Dynamic"):
-        m(IDS, past_key_values=StaticCache(config=m.config, max_cache_len=32), use_cache=True)
+        m(IDS, cache=StaticCache(config=m.config, max_cache_len=32), use_cache=True)
     with pytest.raises(ValueError, match="Dynamic"):
-        m(IDS, past_key_values=(), use_cache=True)
+        m(IDS, cache=(), use_cache=True)
     with pytest.raises(ValueError, match="must be enabled"):
-        m(IDS[:, :1], past_key_values=cache, use_cache=False)
+        m(IDS[:, :1], cache=cache, use_cache=False)
     with pytest.raises(ValueError, match="no key/value history"):
-        m(IDS[:, :1], past_key_values=model()(IDS[:, :3], use_cache=True).past_key_values, use_cache=True)
+        m(IDS[:, :1], cache=model()(IDS[:, :3], use_cache=True).cache, use_cache=True)
     assert m(IDS, use_cache=False).logits.shape == (2, 6, 64)
 
 
@@ -588,7 +579,7 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
     tokenizer(path)
     original = {key: value.clone() for key, value in source.state_dict().items()}
     qconfig = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapped = GPTQModel.load(str(path), quantize_config=qconfig, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapped = GPTQModel.load(str(path), quant=qconfig, backend=BACKEND.TORCH, dtype=torch.float16)
     assert type(wrapped) is NanbeigeQModel
     assert wrapped.quantize_config.fallback is None
     captured = {i: [] for i in range(source.config.num_hidden_layers)}
@@ -704,7 +695,7 @@ def test_independent_ngram_hash_eos_embedding_and_layer_fusion(mode, prime, comp
         torch.testing.assert_close(actual_features, features, atol=1e-12, rtol=1e-12)
         torch.testing.assert_close(m(ids, use_cache=False).logits, reference_logits(m, ids), atol=5e-7, rtol=5e-6)
         first = m(ids[:, :4], use_cache=True)
-        last = m(ids[:, 4:], past_key_values=first.past_key_values, use_cache=True)
+        last = m(ids[:, 4:], cache=first.cache, use_cache=True)
         torch.testing.assert_close(last.logits, m(ids, use_cache=False).logits[:, 4:], atol=5e-7, rtol=5e-6)
 
 
@@ -736,7 +727,7 @@ def test_source_physical_depth_metadata_preserves_checkpoint_owners_after_legacy
     with torch.inference_mode():
         torch.testing.assert_close(normalized(IDS).logits, original(IDS).logits, atol=0, rtol=0)
         cached = normalized(IDS[:, :3], use_cache=True)
-        assert len(cached.past_key_values.layers) == 6
+        assert len(cached.cache.layers) == 6
     normalized.save(tmp_path)
     reloaded = NanbeigeForCausalLM.load(tmp_path)
     assert reloaded.config.num_physical_layers == 2
@@ -757,7 +748,7 @@ def test_released_non_llama_query_width_contract_has_independent_logits_and_cach
         expected = reference_logits(m, IDS)
         torch.testing.assert_close(m(IDS, use_cache=False).logits, expected, atol=4e-7, rtol=4e-6)
         prefix = m(IDS[:, :2], use_cache=True)
-        actual = m(IDS[:, 2:], use_cache=True, past_key_values=prefix.past_key_values).logits
+        actual = m(IDS[:, 2:], use_cache=True, cache=prefix.cache).logits
         torch.testing.assert_close(actual, expected[:, 2:], atol=4e-7, rtol=4e-6)
 
 
@@ -789,12 +780,10 @@ def test_public_local_port_loads_selected_subfolder_not_hostile_root(tmp_path, m
     (tmp_path / "evil.py").write_text('raise RuntimeError("root checkpoint Python executed")')
     wrapped = GPTQModel.load(
         str(tmp_path),
-        subfolder="owned",
+        hub=HubConfig(subfolder="owned"), remote=RemoteCodeConfig(model=trust, tokenizer=trust, revision="untrusted"),
         device="cpu",
         backend=BACKEND.TORCH,
         dtype=torch.float32,
-        trust_remote_code=trust,
-        code_revision="untrusted",
     )
     assert type(wrapped.model) is NanbeigeForCausalLM
     assert not marker.exists()

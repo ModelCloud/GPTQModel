@@ -19,13 +19,15 @@ Processor class for Qwen2Audio.
 
 import numpy as np
 
-from ...runtime import AudioInput
-from ...runtime import ProcessorMixin
-from ...runtime import ProcessingKwargs
-from ...runtime import Unpack
-from ...runtime import PreTokenizedInput, TextInput
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
+from ...runtime import (
+    AudioInput,
+    PreTokenizedInput,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    auto_docstring,
+)
 
 
 @auto_docstring
@@ -168,7 +170,5 @@ class Qwen2AudioProcessor(ProcessorMixin):
         )
         # fmt: on
 
-
-__getattr__ = deprecate_attr(__name__, rename={"Qwen2AudioProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["Qwen2AudioProcessor"]

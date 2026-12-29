@@ -23,7 +23,7 @@ from pathlib import Path
 
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel import CalibrationConfig, CheckpointConfig, CheckpointStopped, GPTQConfig, GPTQModel
+from gptqmodel import CheckpointConfig, CheckpointStopped, Quantize
 
 model_id = "meta-llama/Llama-3.2-1B-Instruct"
 output_path = Path("Llama-3.2-1B-Instruct-gptqmodel-4bit")
@@ -36,17 +36,10 @@ calibration_dataset = load_dataset(
     split="train",
 ).select(range(1024))["text"]
 
-quant_config = GPTQConfig(
-    bits=4,
-    group_size=128,
-    offload_to_disk=True,
-)
-
-model = GPTQModel.load(model_id, quant_config)
+job = Quantize("gptq:int4", model=model_id, data=calibration_dataset)
 
 try:
-    model.quantize(
-        CalibrationConfig(dataset=calibration_dataset, batch_size=1),
+    run = job.Run(
         checkpoint=CheckpointConfig(
             path=checkpoint_path,
             resume="auto",
@@ -58,7 +51,7 @@ except CheckpointStopped:
     print(f"Safe checkpoint committed to {checkpoint_path}; run this script again.")
     raise SystemExit(75)
 
-model.save(output_path)
+run.save(output_path)
 ```
 
 Run the same script again after a stop or crash. `resume="auto"` detects the

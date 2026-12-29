@@ -7,7 +7,8 @@ import pytest
 import torch
 import torch.nn as nn
 
-from gptqmodel.models.writer import ModelWriter
+from gptqmodel import ShardConfig
+from gptqmodel.models.base import BaseQModel
 from gptqmodel.quantization.config import FORMAT, METHOD
 from gptqmodel.utils.checkpoint_paths import CheckpointPathError
 from gptqmodel.weight_loader import load_into_existing
@@ -117,15 +118,15 @@ class _TinySplitModel(nn.Module):
 
 
 def _build_writer(tmp_path):
-    class _Base:
+    class _Base(BaseQModel):
         lm_head = "lm_head"
 
         @classmethod
         def extract_layers_node(cls):
             return ["model.layers"]
 
-    DummyWriter = ModelWriter(_Base)
-    instance = DummyWriter()
+    instance = _Base.__new__(_Base)
+    torch.nn.Module.__init__(instance)
     instance.quantized = True
     instance.quantize_config = _DummyQuantizeConfig()
     instance.quant_log = []
@@ -152,7 +153,7 @@ def test_save_quantized_split_by_layer_writes_per_layer_dirs(tmp_path, monkeypat
     _patch_writer_env(monkeypatch)
 
     save_dir = tmp_path / "save"
-    writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
+    writer.save(dst=save_dir, shard=ShardConfig(layout="per_layer", max_shard_size=None))
 
     assert (save_dir / "model.layers.0" / "layer.safetensors").exists()
     assert (save_dir / "model.layers.1" / "layer.safetensors").exists()
@@ -179,7 +180,7 @@ def test_save_quantized_split_by_layer_rejects_escaping_tensor_group(tmp_path, m
     writer = _build_writer(tmp_path)
     _patch_writer_env(monkeypatch)
     save_dir = tmp_path / "save"
-    writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
+    writer.save(dst=save_dir, shard=ShardConfig(layout="per_layer", max_shard_size=None))
     previous = {
         path.relative_to(save_dir): path.read_bytes()
         for path in save_dir.rglob("*")
@@ -198,8 +199,8 @@ def test_save_quantized_split_by_layer_rejects_escaping_tensor_group(tmp_path, m
         },
     )
 
-    with pytest.raises(CheckpointPathError, match="Unsafe split_by='layer' group"):
-        writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
+    with pytest.raises(CheckpointPathError, match="Unsafe per-layer group"):
+        writer.save(dst=save_dir, shard=ShardConfig(layout="per_layer", max_shard_size=None))
 
     assert not escaped_dir.exists()
     assert {
@@ -209,12 +210,32 @@ def test_save_quantized_split_by_layer_rejects_escaping_tensor_group(tmp_path, m
     } == previous
 
 
+@pytest.mark.parametrize("supports_shards", [True, False])
+def test_single_global_keeps_root_together_with_small_layer_limit(tmp_path, monkeypatch, supports_shards):
+    writer = _build_writer(tmp_path)
+    _patch_writer_env(monkeypatch)
+    writer.qlinear_kernel.SUPPORTS_SHARDS = supports_shards
+    shard = ShardConfig(layout="per_layer_with_single_global", max_shard_size=64)
+    dst = tmp_path / "save"
+    writer.save(dst=dst, shard=shard)
+
+    index = json.loads((dst / "model.safetensors.index.json").read_text())
+    files = index["weight_map"]
+    assert {name for key, name in files.items() if not key.startswith("model.layers.")} == {"global.safetensors"}
+    assert (dst / "global.safetensors").is_file()
+    layer = {files["model.layers.0.weight"], files["model.layers.0.bias"]}
+    assert len(layer) == (2 if supports_shards else 1)
+    assert all((dst / name).is_file() for name in layer)
+    assert shard.max_shard_size == 64
+    assert shard.layer_prefixes is None
+
+
 def test_save_quantized_split_by_layer_still_shards_large_layer(tmp_path, monkeypatch):
     writer = _build_writer(tmp_path)
     _patch_writer_env(monkeypatch)
 
     save_dir = tmp_path / "save"
-    writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=64)
+    writer.save(dst=save_dir, shard=ShardConfig(layout="per_layer", max_shard_size=64))
 
     layer0_dir = save_dir / "model.layers.0"
     layer0_shards = sorted(path.name for path in layer0_dir.glob("*.safetensors"))
@@ -239,7 +260,7 @@ def test_split_by_layer_index_loads_nested_layer_shards(tmp_path, monkeypatch):
     save_dir = tmp_path / "save"
     expected_state = {name: tensor.clone() for name, tensor in writer.model.state_dict().items()}
 
-    writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=64)
+    writer.save(dst=save_dir, shard=ShardConfig(layout="per_layer", max_shard_size=64))
 
     reloaded = _TinySplitModel()
     with torch.no_grad():
@@ -277,12 +298,12 @@ def test_save_quantized_split_by_layer_warns_once(tmp_path, monkeypatch):
     writer = _build_writer(tmp_path)
     _patch_writer_env(monkeypatch)
 
-    writer._save_quantized(save_dir=str(tmp_path / "save"), split_by="layer", max_shard_size=None)
+    writer.save(dst=tmp_path / "save", shard=ShardConfig(layout="per_layer", max_shard_size=None))
 
-    warnings = [message for message in recorder.warnings if "split_by='layer'" in message]
+    warnings = [message for message in recorder.warnings if "per-layer" in message]
     assert len(warnings) == 1
     assert "SGLang" in warnings[0]
-    assert "split_by=None" in warnings[0]
+    assert "shard=None" in warnings[0]
 
 
 def test_per_layer_layout_detection_and_load_log(tmp_path, monkeypatch):
@@ -313,7 +334,7 @@ def test_per_layer_layout_detection_and_load_log(tmp_path, monkeypatch):
 
     loader_module._log_per_layer_checkpoint_layout(str(nested / "model.safetensors.index.json"))
     assert len(recorder.infos) == 1
-    assert "split_by='layer'" in recorder.infos[0]
+    assert "per-layer" in recorder.infos[0]
     assert "SGLang" in recorder.infos[0]
     assert "loading bug" in recorder.infos[0]
 
@@ -329,11 +350,12 @@ def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
 
     source = _tiny_source(tmp_path / "source")
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
 
     destination = tmp_path / "checkpoint"
-    model.save(str(destination), split_by="layer", max_shard_size=None)
+    model.save(str(destination), shard=ShardConfig(max_shard_size="8KB"))
+    assert (destination / "global.safetensors").is_file()
     index = json.loads((destination / "model.safetensors.index.json").read_text())
     old_weights = {destination / name for name in index["weight_map"].values()}
     assert any(path.parent != destination for path in old_weights)
@@ -341,10 +363,10 @@ def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
     independent = destination / "keep.txt"
     independent.write_text("independent metadata")
 
-    model.save(str(destination), max_shard_size=shard_size)
+    model.save(str(destination), shard=ShardConfig(layout="flat", max_shard_size=shard_size))
     assert independent.read_text() == "independent metadata"
     reshaped = tmp_path / "reshard"
-    reshard(destination, reshaped, ShardLayout.SINGLE)
+    reshard(destination, reshaped, shard=ShardConfig(layout=ShardLayout.SINGLE))
     current_files = set(destination.rglob("*.safetensors"))
     assert current_files.isdisjoint(old_weights)
     if shard_size is None:

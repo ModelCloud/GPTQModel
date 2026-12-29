@@ -8,13 +8,13 @@ import sys
 import pytest
 import torch
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
 
 from gptqmodel.models.definitions.dream import DreamQModel
 from gptqmodel.models.ports.dream.configuration_dream import DreamConfig
 from gptqmodel.models.ports.dream.generation_utils import DreamGenerationConfig
 from gptqmodel.models.ports.dream.modeling_dream import DreamModel
-from gptqmodel.utils.hf import load_hf_tokenizer, load_model_config, resolve_trust_remote_code
+from gptqmodel.models.ports.runtime import DynamicCache
+from gptqmodel.utils.loading import load_model_config, load_tokenizer, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 from gptqmodel_torch.dream_sampling import sample_tokens
 
@@ -76,7 +76,7 @@ def test_package_owned_dream_tokenizer_ignores_checkpoint_python(tmp_path, monke
     config = _write_remote_tokenizer_checkpoint(tmp_path)
     monkeypatch.delenv(BYPASS_ENV, raising=False)
 
-    tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
+    tokenizer = load_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
 
     assert tokenizer("a b", add_special_tokens=False).input_ids == [4, 7]
     assert not any(name == "tokenization_dream" for name in sys.modules)
@@ -293,10 +293,10 @@ def test_explicit_cache_continuation_matches_pinned_incremental_semantics(implem
     cache = DynamicCache()
     prefix, continuation = torch.tensor([[1, 2, 3]]), torch.tensor([[4, 5]])
     expected, old = oracle(model, prefix)
-    torch.testing.assert_close(model(prefix, past_key_values=cache, use_cache=True).logits, expected, atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(model(prefix, cache=cache, use_cache=True).logits, expected, atol=2e-6, rtol=2e-6)
     assert cache.get_seq_length() == 3
     expected, new = oracle(model, continuation, past=old)
-    output = model(continuation, past_key_values=cache, use_cache=True)
+    output = model(continuation, cache=cache, use_cache=True)
     torch.testing.assert_close(output.logits, expected, atol=2e-6, rtol=2e-6)
     assert cache.get_seq_length() == 5
     for index, (keys, values) in enumerate(new):
@@ -305,7 +305,7 @@ def test_explicit_cache_continuation_matches_pinned_incremental_semantics(implem
     # Bidirectional old states cannot equal a recomputation with future context.
     assert not torch.allclose(output.logits, model(torch.cat([prefix, continuation], dim=1)).logits[:, -2:], atol=1e-5)
     cache.reset()
-    torch.testing.assert_close(model(prefix, past_key_values=cache).logits, oracle(model, prefix)[0], atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(model(prefix, cache=cache).logits, oracle(model, prefix)[0], atol=2e-6, rtol=2e-6)
 
 
 @pytest.mark.parametrize("algorithm", ["origin", "maskgit_plus", "topk_margin", "entropy"])
@@ -419,7 +419,7 @@ def test_public_checkpoint_load_uses_packaged_model_and_diffusion_generate(tmp_p
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     original = DreamModel(tiny_config()).eval()
     original.save(tmp_path)
@@ -435,7 +435,7 @@ def test_public_checkpoint_load_uses_packaged_model_and_diffusion_generate(tmp_p
         monkeypatch.setenv(BYPASS_ENV, "1")
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert isinstance(loaded, DreamQModel)
     assert isinstance(loaded.model, DreamModel)
     ids = torch.tensor([[1, 2, 3]])

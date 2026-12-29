@@ -148,7 +148,7 @@ def _calibration_texts(count: int = 8):
 def _quantized_checkpoint() -> str:
     source = _tiny_llama_dir()
     output = str(Path(tempfile.mkdtemp(prefix="requant_embed_5116_q_")) / "quantized")
-    model = GPTQModel.load(source, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     model.save(output)
     return output
@@ -159,7 +159,7 @@ def _awq_quantized_checkpoint() -> str:
     output = str(Path(tempfile.mkdtemp(prefix="requant_embed_5116_awq_")) / "quantized")
     model = GPTQModel.load(
         source,
-        QuantizeConfig(bits=4, group_size=32, quant_method=METHOD.AWQ, format=FORMAT.GEMM),
+        quant=QuantizeConfig(bits=4, group_size=32, quant_method=METHOD.AWQ, format=FORMAT.GEMM),
         device="cpu",
     )
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
@@ -171,7 +171,7 @@ def _requantize_input(model, *, device):
     _set_endpoint_dynamic(model)
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.INPUT,
+        embed=QuantizeEmbed.INPUT,
     )
     return torch.tensor([[4, 5, 6, 7]], device=device)
 
@@ -243,7 +243,7 @@ def test_requantize_output_rehomes_a_cuda_only_awq_kernel_before_replay():
 
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.OUTPUT,
+        embed=QuantizeEmbed.OUTPUT,
     )
 
     modules = [
@@ -280,7 +280,7 @@ def test_requantize_uses_the_recorded_placement_not_the_post_loop_probe(monkeypa
 
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.OUTPUT,
+        embed=QuantizeEmbed.OUTPUT,
     )
 
     with torch.inference_mode():
@@ -406,7 +406,7 @@ def test_requantize_default_loaded_checkpoint_runs_in_session(tmp_path, mode):
     _set_endpoint_dynamic(model)
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=mode,
+        embed=mode,
     )
 
     q_proj = model.model.model.layers[0].self_attn.q
@@ -455,7 +455,7 @@ def test_requantize_keeps_a_resident_dispatch_hook_module_in_place():
         _set_endpoint_dynamic(model)
         model.requantize(
             CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-            embed_quant_mode=QuantizeEmbed.OUTPUT,
+            embed=QuantizeEmbed.OUTPUT,
         )
 
         assert embedding.weight.device == execution_device
@@ -489,7 +489,7 @@ def test_requantized_endpoints_can_be_resaved(mode):
     model.quantize_config.dynamic = dynamic
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=mode,
+        embed=mode,
     )
     ids = torch.tensor([[4, 5, 6, 7]])
 

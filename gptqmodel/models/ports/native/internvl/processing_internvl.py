@@ -14,19 +14,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import numpy as np
 import pcre
 
-import numpy as np
-
-from ...runtime import BatchFeature
-from ...runtime import ImageInput, concatenate_list
-from ...runtime import ProcessorMixin
-from ...runtime import MultiModalData, ProcessingKwargs
-from ...runtime import Unpack
-from ...runtime import PreTokenizedInput, TextInput
-from ...runtime import auto_docstring
-from ...runtime import deprecate_attr
-from ...runtime import VideoInput
+from ...runtime import (
+    BatchFeature,
+    ImageInput,
+    MultiModalData,
+    PreTokenizedInput,
+    ProcessingKwargs,
+    ProcessorMixin,
+    TextInput,
+    Unpack,
+    VideoInput,
+    auto_docstring,
+    concatenate_list,
+)
 
 
 @auto_docstring
@@ -186,7 +189,5 @@ class InternVLProcessor(ProcessorMixin):
         image_processor_input_names = self.image_processor.model_input_names
         return tokenizer_input_names + image_processor_input_names
 
-
-__getattr__ = deprecate_attr(__name__, rename={"InternVLProcessorKwargs": (ProcessingKwargs, "5.29.0")})
 
 __all__ = ["InternVLProcessor"]

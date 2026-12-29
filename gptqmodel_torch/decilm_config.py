@@ -8,6 +8,9 @@ from .model_config import _positive_int
 
 
 def _attention(part, heads):
+    # Nested NAS checkpoint fields retain their published names.
+    if "num_sink_tokens" in part:
+        part["sink_tokens"] = part.pop("num_sink_tokens")
     part = {
         "window_length": None, "sink_tokens": None, "unshifted_sink": False,
         "use_prefill_window_in_sink_attention": False, **part,

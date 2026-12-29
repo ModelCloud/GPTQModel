@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2024-2025 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import threading
 
 import pytest
 import torch
@@ -41,9 +40,6 @@ def test_pack_gpu_raises_on_misaligned_qzeros():
         register_buffers=True,
     )
 
-    qModules = {layer_name: quant_module}
-    layers = {layer_name: linear}
-
     # Craft qzeros with a single column to reproduce the misalignment reported during pack_gpu.
     q_zeros = torch.zeros((1, out_features), dtype=torch.int32)
     q_scales = torch.ones((1, out_features), dtype=torch.float32)
@@ -60,27 +56,19 @@ def test_pack_gpu_raises_on_misaligned_qzeros():
         offload_to_disk=False,
     )
 
-    lock = threading.Lock()
-
-    # Currently, if `pack_module()` fails, it will fall back to calling `pack_original()`.
     pack_module(
+        module=quant_module,
+        layer=linear,
         name=layer_name,
-        qModules=qModules,
-        q_scales=q_scales,
-        q_zeros=q_zeros,
-        q_g_idx=q_g_idx,
-        layers=layers,
-        quant_linear_cls=TorchLinear,
-        lock=lock,
-        quantize_config=quant_config,
+        scales=q_scales,
+        zeros=q_zeros,
+        g_idx=q_g_idx,
+        quant=quant_config,
     )
 
-    packed_module = qModules[layer_name]
-
-    assert isinstance(packed_module, TorchLinear)
-    assert packed_module.qweight.shape == torch.Size([16, 16])
-    assert packed_module.qzeros.shape == torch.Size([16, 1])
-    assert packed_module.scales.shape == torch.Size([16, 1])
+    assert quant_module.qweight.shape == torch.Size([16, 16])
+    assert quant_module.qzeros.shape == torch.Size([16, 1])
+    assert quant_module.scales.shape == torch.Size([16, 1])
 
 
 def test_resolve_pack_device_keeps_the_assigned_device_ordinal():

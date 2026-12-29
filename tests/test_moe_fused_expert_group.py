@@ -393,7 +393,7 @@ class TestFusedExpertGroupMoEQuantization(ModelTest):
         cls.calibration_dataset = cls.load_dataset(cls.tokenizer, rows=cls.DATASET_SIZE)
 
     def quantize(self, quantize_config):
-        model = GPTQModel.load(self.NATIVE_MODEL_ID, quantize_config=quantize_config)
+        model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1))
         return model
 

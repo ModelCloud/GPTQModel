@@ -3,7 +3,7 @@
 
 """Module-replacement saves must keep the live generation settings (#5387).
 
-``save_quantized_embeddings`` copies the source checkpoint's auxiliary files and
+``_save_module_replacements`` copies the source checkpoint's auxiliary files and
 then rewrites the replaced tensors. It never serialized ``generation_config``,
 so a ``max_new_tokens`` edit made on the loaded model disappeared from the
 exported checkpoint.
@@ -15,14 +15,16 @@ from types import SimpleNamespace
 
 import torch
 from safetensors.torch import save_file
-from transformers import GenerationConfig, GenerationMixin, LlamaConfig, PreTrainedModel
 
+from gptqmodel import ModelBase
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.runtime import GenerationConfig, GenerationMixin
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import QuantizeConfig
 
 
-class _TinyModel(PreTrainedModel, GenerationMixin):
+class _TinyModel(ModelBase, GenerationMixin):
     def __init__(self) -> None:
         super().__init__(LlamaConfig(num_hidden_layers=1, hidden_size=32, is_decoder=True))
         self.norm = torch.nn.LayerNorm(32)
@@ -64,6 +66,7 @@ def _writer(tmp_path: Path, model_cls=_TinyModel) -> LlamaQModel:
         qlinear_kernel=TorchLinear,
         model_local_path=str(source),
     )
+    writer._model_free_weight_only_replacements_only = True
     writer._module_replacement_prefixes = {"proj"}
     writer._module_replacement_source = SimpleNamespace(
         root=str(source),
@@ -77,7 +80,7 @@ def test_module_replacement_save_writes_the_live_generation_config(tmp_path):
     writer.model.generation_config = GenerationConfig(max_new_tokens=23)
     output = tmp_path / "saved"
 
-    writer._save_module_replacements(str(output))
+    writer.save(dst=output)
 
     saved = json.loads((output / "generation_config.json").read_text(encoding="utf-8"))
     assert saved["max_new_tokens"] == 23
@@ -87,7 +90,7 @@ def test_module_replacement_save_does_not_invent_a_generation_config(tmp_path):
     writer = _writer(tmp_path, model_cls=_DenseModel)
     output = tmp_path / "saved"
 
-    writer._save_module_replacements(str(output))
+    writer.save(dst=output)
 
     assert not (output / "generation_config.json").exists()
 
@@ -106,7 +109,7 @@ def test_module_replacement_index_counts_exact_payload_bytes(tmp_path):
     writer._module_replacement_source.weight_map = weight_map
     output = tmp_path / "saved"
 
-    writer._save_module_replacements(str(output))
+    writer.save(dst=output)
 
     index = json.loads((output / "model.safetensors.index.json").read_text(encoding="utf-8"))
     assert "proj.weight" not in index["weight_map"]
@@ -151,7 +154,7 @@ def test_endpoint_export_refreshes_source_shards_without_precopy(tmp_path, monke
         writer._module_replacement_source.weight_map = weight_map
         writer.model.proj.scales.fill_(value)
 
-        writer._save_module_replacements(str(output))
+        writer.save(dst=output)
 
         rewritten = load_file(output / "model.safetensors")
         untouched = load_file(output / "untouched.safetensors")
@@ -171,7 +174,7 @@ def test_endpoint_export_rejects_shadowing_checkpoint_layout_before_writing(tmp_
     save_file({"previous.weight": torch.ones(4)}, previous)
     before = previous.read_bytes()
     with pytest.raises(ValueError, match="another checkpoint layout"):
-        writer._save_module_replacements(str(output))
+        writer.save(dst=output)
 
     assert list(output.iterdir()) == [previous]
     assert previous.read_bytes() == before

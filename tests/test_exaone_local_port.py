@@ -202,8 +202,8 @@ def test_matches_upstream_forward_and_rotated_key_cache(rope, dtype):
         expected, reference = upstream_computation(model.state_dict(), model.config, tokens[:, start:end],
                                                     positions[:, start:end], padding[:, :end], reference)
         actual = model(tokens[:, start:end], attention_mask=padding[:, :end], position_ids=positions[:, start:end],
-                       past_key_values=cache, use_cache=True)
-        cache = actual.past_key_values
+                       cache=cache, use_cache=True)
+        cache = actual.cache
         assert cache.get_seq_length() == end
         valid = padding[:, start:end].bool()
         torch.testing.assert_close(actual.logits[valid], expected[valid], atol=tolerance, rtol=tolerance)
@@ -220,8 +220,8 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
     tokens = torch.tensor([[1, 3, 7, 8, 9], [1, 5, 6, 4, 3]])
     baseline = model(tokens, use_cache=False).logits
     for cache in (PackageDynamicCache(config=model.config), PackageStaticCache(config=model.config, max_cache_len=10)):
-        model(tokens[:, :3], past_key_values=cache)
-        output = model(tokens[:, 3:], past_key_values=cache)
+        model(tokens[:, :3], cache=cache)
+        output = model(tokens[:, 3:], cache=cache)
         torch.testing.assert_close(output.logits, baseline[:, 3:], atol=2e-7, rtol=1e-5)
         assert cache.layers[0].keys.shape[1] == 2
     changed = tokens.clone()
@@ -273,18 +273,19 @@ def test_application_registered_attention_backend(monkeypatch):
 def write_tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "[EOS]": 2,
                                   **{str(i): i for i in range(3, 37)}}, unk_token="[UNK]"))
-    PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=backend, pad_token="[PAD]", unk_token="[UNK]", eos_token="[EOS]").save(path)
 
 
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 @torch.no_grad()
 def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel import GPTQModel, RemoteCodeConfig
+    from gptqmodel.utils.loading import load_model_config
     model = tiny_model()
     model.save(tmp_path)
     write_tokenizer(tmp_path)
@@ -296,12 +297,12 @@ def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path, monkeypatch
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
     (tmp_path / "config.json").write_text(json.dumps({**payload, "head_dim": 7}))
     with pytest.raises(ValueError, match="head_dim"):
-        GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert not marker.exists()
     (tmp_path / "config.json").write_text(json.dumps(payload))
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is ExaoneConfig
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert isinstance(loaded, ExaOneQModel)
     assert type(loaded.model) is ExaoneForCausalLM
     assert loaded.trust_remote_code is False and not marker.exists()
@@ -313,24 +314,24 @@ def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path, monkeypatch
 def test_cache_reorder_crop_reset_and_failed_mask_retry():
     model = tiny_model()
     ids = torch.tensor([[1, 7, 9], [1, 6, 8]])
-    cache = model(ids[:, :2]).past_key_values
+    cache = model(ids[:, :2]).cache
     before = [layer.keys.clone() for layer in cache.layers]
     with pytest.raises(ValueError, match="attention_mask"):
-        model(ids[:, 2:], past_key_values=cache, attention_mask=torch.ones(2, 2))
+        model(ids[:, 2:], cache=cache, attention_mask=torch.ones(2, 2))
     assert cache.get_seq_length() == 2
     for layer, keys in zip(cache.layers, before):
         assert torch.equal(layer.keys, keys)
-    output = model(ids[:, 2:], past_key_values=cache)
+    output = model(ids[:, 2:], cache=cache)
     torch.testing.assert_close(output.logits, model(ids).logits[:, -1:], atol=2e-7, rtol=1e-5)
     cache.reorder_cache(torch.tensor([1, 0, 1]))
     cache.crop(-1)
-    reordered = model(ids[[1, 0, 1], 2:], past_key_values=cache)
+    reordered = model(ids[[1, 0, 1], 2:], cache=cache)
     torch.testing.assert_close(reordered.logits, output.logits[[1, 0, 1]], atol=2e-7, rtol=1e-5)
     cache.reset()
     assert cache.get_seq_length() == 0
-    torch.testing.assert_close(model(ids, past_key_values=cache).logits, model(ids).logits)
-    with pytest.raises(TypeError, match="legacy tuple"):
-        model(ids, past_key_values=())
+    torch.testing.assert_close(model(ids, cache=cache).logits, model(ids).logits)
+    with pytest.raises(TypeError, match="GPT-QModel Cache"):
+        model(ids, cache=())
 
 
 @pytest.mark.parametrize("rope", ["dynamic", "longrope"])
@@ -349,7 +350,7 @@ def test_gradient_checkpointing_backward_disables_cache():
     model.gradient_checkpointing_enable()
     ids = torch.tensor([[1, 3, 7, 5]])
     output = model(ids, labels=ids, use_cache=True)
-    assert output.past_key_values is None and torch.isfinite(output.loss)
+    assert output.cache is None and torch.isfinite(output.loss)
     output.loss.backward()
     assert model.transformer.h[0].self_attn.attention.q.weight.grad.abs().sum() > 0
 
@@ -401,14 +402,14 @@ def test_invalid_4d_mask_retry_does_not_mutate_existing_cache(static, implementa
     model = tiny_model(attn_implementation=implementation)
     ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]])
     cache = PackageStaticCache(config=model.config, max_cache_len=8) if static else PackageDynamicCache(config=model.config)
-    model(ids[:, :2], past_key_values=cache)
+    model(ids[:, :2], cache=cache)
     before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
     with pytest.raises(ValueError, match="attention_mask"):
-        model(ids[:, 2:], past_key_values=cache, attention_mask=torch.zeros(2, 1, 2, 3))
+        model(ids[:, 2:], cache=cache, attention_mask=torch.zeros(2, 1, 2, 3))
     assert cache.get_seq_length() == 2
     for layer, (keys, values) in zip(cache.layers, before):
         assert torch.equal(layer.keys, keys) and torch.equal(layer.values, values)
-    actual = model(ids[:, 2:], past_key_values=cache)
+    actual = model(ids[:, 2:], cache=cache)
     torch.testing.assert_close(actual.logits, model(ids, use_cache=False).logits[:, 2:], atol=2e-7, rtol=1e-5)
 
 
@@ -449,7 +450,7 @@ def test_prefill_decode_requires_native_cache(device, family, cache_kind, setup)
             for layer in cache.layers
         ]
     output = model(ids[:, prefix_length:], cache=cache, use_cache=True)
-    assert output.past_key_values is cache
+    assert output.cache is cache
     assert cache.layers is layers
     assert cache.get_seq_length() == ids.shape[1]
     reference = model(ids, use_cache=False)
@@ -460,7 +461,7 @@ def test_prefill_decode_requires_native_cache(device, family, cache_kind, setup)
         else classes["dynamic"](config=model.config)
     )
     full = model(ids, cache=reference_cache, use_cache=True)
-    for layer, expected in zip(cache.layers, full.past_key_values.layers, strict=True):
+    for layer, expected in zip(cache.layers, full.cache.layers, strict=True):
         torch.testing.assert_close(layer.keys, expected.keys, atol=2e-7, rtol=1e-5)
         torch.testing.assert_close(layer.values, expected.values, atol=2e-7, rtol=1e-5)
     if cache_kind == "static" and setup == "populated":
@@ -475,10 +476,9 @@ def test_prefill_decode_requires_native_cache(device, family, cache_kind, setup)
     "container_subclass", "factory_subclass", "factory_kind", "factory_instance", "static_factory",
     "layer_subclass", "layer_kind", "layer_class", "offloaded",
 ])
-@pytest.mark.parametrize("keyword", ["cache", "past_key_values"])
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.no_grad()
-def test_unsupported_cache_rejected_before_first_write(device, family, kind, keyword):
+def test_unsupported_cache_rejected_before_first_write(device, family, kind):
     model = tiny_model().to(device)
     classes = cache_family_classes(family)
     ids = torch.tensor([[1, 7, 9]], device=device)
@@ -519,7 +519,7 @@ def test_unsupported_cache_rejected_before_first_write(device, family, kind, key
     states = [(layer, dict(vars(layer))) for layer in layers]
     error = TypeError if family == "framework" else ValueError
     with pytest.raises(error, match="EXAONE"):
-        model(ids, **{keyword: cache}, use_cache=True)
+        model(ids, cache=cache, use_cache=True)
     assert not updates
     assert cache.layers is layers
     assert cache.layer_class_to_replicate is factory
@@ -599,19 +599,19 @@ def test_failure_after_cache_writes_rolls_back_and_retries(
             if static:
                 assert (layer.keys.data_ptr(), layer.values.data_ptr()) == addresses
     actual = model(ids[:, prefix_length:], cache=cache)
-    assert actual.past_key_values is cache
+    assert actual.cache is cache
     torch.testing.assert_close(actual.logits, model(ids, use_cache=False).logits[:, prefix_length:], atol=2e-7, rtol=1e-5)
 
 
 @pytest.mark.parametrize("static", [False, True])
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.no_grad()
-def test_deprecated_past_key_values_keyword_still_guards_rollback(device, static):
+def test_cache_rollback_after_attention_write(device, static):
     model = tiny_model().to(device)
     classes = cache_family_classes("package")
     ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]], device=device)
     cache = classes["static"](config=model.config, max_cache_len=8) if static else classes["dynamic"](config=model.config)
-    model(ids[:, :2], past_key_values=cache)
+    model(ids[:, :2], cache=cache)
     before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
 
     def fail_after_write(*args, **kwargs):
@@ -621,7 +621,7 @@ def test_deprecated_past_key_values_keyword_still_guards_rollback(device, static
     handle = model.transformer.h[1].self_attn.attention.out.register_forward_hook(fail_after_write)
     try:
         with pytest.raises(RuntimeError, match="injected after cache write"):
-            model(ids[:, 2:], past_key_values=cache, return_dict=False)
+            model(ids[:, 2:], cache=cache, return_dict=False)
     finally:
         handle.remove()
     for layer, (keys, values) in zip(cache.layers, before, strict=True):

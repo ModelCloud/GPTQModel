@@ -70,7 +70,7 @@ __device__ __forceinline__ void fragments(const uint4 (&p)[WeightTraits<S>::kLoa
 // Four output rows share each packed group. The lane's bit 2 selects an
 // adjacent row, while each lane accumulates the two rows eight apart.
 template <WeightSource S, int Warps>
-__global__ void __launch_bounds__(Warps * 32) gemv_four_rows(
+__global__ void __launch_bounds__(Warps * 32) cutlass_gemv_four_rows(
     const __nv_bfloat16* x, const uint8_t* weights, const uint4* escapes, uint32_t base, uint32_t num_escapes,
     int kb, const __nv_bfloat16* bias, __nv_bfloat16* output, bool weights_ready) {
   using T = WeightTraits<S, true>;
@@ -174,7 +174,7 @@ __device__ __forceinline__ void row_fragments(const uint4 (&planes)[WeightTraits
 
 // A narrow output needs more CTAs. Decode only the selected row of each group.
 template <WeightSource S, int Warps>
-__global__ void __launch_bounds__(Warps * 32) gemv_one_row(
+__global__ void __launch_bounds__(Warps * 32) cutlass_gemv_one_row(
     const __nv_bfloat16* x, const uint8_t* weights, const uint4* escapes, uint32_t base, uint32_t num_escapes,
     int kb, const __nv_bfloat16* bias, __nv_bfloat16* output, bool weights_ready) {
   using T = WeightTraits<S, true>;
@@ -243,23 +243,23 @@ template <WeightSource S>
 Kernel select_kernel(const GemvConfig& config) {
   if (config.rows == 1) {
     switch (config.warps) {
-      case 4: return gemv_one_row<S, 4>;
-      case 8: return gemv_one_row<S, 8>;
-      case 12: return gemv_one_row<S, 12>;
-      case 14: return gemv_one_row<S, 14>;
-      case 16: return gemv_one_row<S, 16>;
+      case 4: return cutlass_gemv_one_row<S, 4>;
+      case 8: return cutlass_gemv_one_row<S, 8>;
+      case 12: return cutlass_gemv_one_row<S, 12>;
+      case 14: return cutlass_gemv_one_row<S, 14>;
+      case 16: return cutlass_gemv_one_row<S, 16>;
       default: return nullptr;
     }
   }
   if (config.rows == 4) {
     switch (config.warps) {
-      case 2: return gemv_four_rows<S, 2>;
-      case 3: return gemv_four_rows<S, 3>;
-      case 4: return gemv_four_rows<S, 4>;
-      case 6: return gemv_four_rows<S, 6>;
-      case 8: return gemv_four_rows<S, 8>;
-      case 12: return gemv_four_rows<S, 12>;
-      case 16: return gemv_four_rows<S, 16>;
+      case 2: return cutlass_gemv_four_rows<S, 2>;
+      case 3: return cutlass_gemv_four_rows<S, 3>;
+      case 4: return cutlass_gemv_four_rows<S, 4>;
+      case 6: return cutlass_gemv_four_rows<S, 6>;
+      case 8: return cutlass_gemv_four_rows<S, 8>;
+      case 12: return cutlass_gemv_four_rows<S, 12>;
+      case 16: return cutlass_gemv_four_rows<S, 16>;
       default: return nullptr;
     }
   }

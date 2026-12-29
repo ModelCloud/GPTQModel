@@ -19,8 +19,8 @@ import os
 
 import numpy as np
 
-from ....utils.hf import load_hf_tokenizer
 from ....utils.hub import cached_file
+from ....utils.loading import load_tokenizer
 from ..native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from ..native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
 from ..runtime import (
@@ -93,8 +93,8 @@ class InternS2PreviewProcessor(ProcessorMixin):
                 components[name] = component_class.load(src, **kwargs)
         if tokenizer is None:
             if model_config is None:
-                model_config = InternS2PreviewConfig.load(src, **transport)
-            tokenizer = load_hf_tokenizer(
+                model_config = InternS2PreviewConfig.load(src, **cls._component_options(transport))
+            tokenizer = load_tokenizer(
                 str(src), model_config=model_config, config=model_config,
                 trust_remote_code=False, **kwargs,
             )

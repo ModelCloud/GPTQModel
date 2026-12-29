@@ -21,7 +21,7 @@ from tokenizers.trainers import WordLevelTrainer
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 import gptqmodel.utils.model as model_utils
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, HubConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.bitsandbytes import (
     _BITSANDBYTES_4BIT_STATE_BUFFER_NAMES,
@@ -325,6 +325,7 @@ def test_bitsandbytes_int8_chunked_epilogue_matches_single_expression(
 
     # Force a ragged 5-row chunking so the boundary rows are exercised.
     monkeypatch.setattr(bnb_module, "_INT8_EPILOGUE_CHUNK_ELEMENTS", 5 * cols)
+    monkeypatch.setattr(bnb_module, "_INT8_EPILOGUE_SINGLE_CHUNK_MAX_ELEMENTS", 0)
     actual = _int8_chunked_fp32_epilogue(
         mm_out,
         x_stats,
@@ -1412,7 +1413,7 @@ def test_detect_and_dequantize_bitsandbytes_checkpoint(tmp_path, bits: int):
     assert detected == "bitsandbytes"
 
     output_dir = tmp_path / f"bnb_{bits}bit_dequantized"
-    dequantize_model(model_dir, output_dir, target_dtype=torch.float16)
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.float16)
 
     with safe_open(output_dir / "model.safetensors", framework="pt", device="cpu") as reader:
         weight = reader.get_tensor(f"{prefix}.weight")
@@ -1543,7 +1544,7 @@ def test_gptqmodel_load_reloads_bitsandbytes_4bit_checkpoint(tmp_path):
         backend=BACKEND.BITSANDBYTES,
         device="cpu",
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
 
     for name in quantized_names:

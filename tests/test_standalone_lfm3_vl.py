@@ -10,6 +10,8 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import ShardConfig
+
 
 def _source(root):
     from tests.test_lfm3_vl_local_port import legacy_checkpoint_state, media_inputs, native_model, tiny_processor
@@ -20,7 +22,7 @@ def _source(root):
     native.config.text_config.eos_token_id = None
     native.generation_config.eos_token_id = None
     native.config.auto_map = {"AutoModelForImageTextToText": "missing.Model"}
-    native.save(source, state_dict=legacy_checkpoint_state(native), max_shard_size="16KB")
+    native.save(source, state_dict=legacy_checkpoint_state(native), shard=ShardConfig(layout="flat", max_shard_size="16KB"))
     processor = tiny_processor()
     processor.save(source)
     image = dict(media_inputs(processor, "image"))

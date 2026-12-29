@@ -63,14 +63,17 @@ def _write_tokenizer(path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
     backend = Tokenizer(WordLevel({"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3,
                                    **{str(i): i for i in range(4, 48)}}, unk_token="<unk>"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", bos_token="<bos>",
-                                       eos_token="<eos>", unk_token="<unk>")
+    tokenizer = TokenizersBackend(
+        tokenizer_object=backend, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>", unk_token="<unk>",
+    )
     tokenizer.chat_template = "{% for m in messages %}{{m['role'] + ': ' + m['content'] + '\\n'}}{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}"
-    tokenizer.save_pretrained(path)
+    tokenizer.save(dst=path)
     return tokenizer
 
 
@@ -213,10 +216,10 @@ def test_image_cache_generation_and_safetensors_round_trip(tmp_path, tower, impl
     with torch.inference_mode():
         full = model(ids, images=images)
         prefix = model(ids[:, :3], images=images)
-        old_length = prefix.past_key_values.get_seq_length()
-        continued = model(ids[:, 3:], images=images, past_key_values=prefix.past_key_values)
+        old_length = prefix.cache.get_seq_length()
+        continued = model(ids[:, 3:], images=images, cache=prefix.cache)
         torch.testing.assert_close(continued.logits, full.logits[:, -1:], atol=tolerance, rtol=tolerance)
-        assert continued.past_key_values.get_seq_length() == old_length + 1
+        assert continued.cache.get_seq_length() == old_length + 1
         for beams in (1, 3):
             kwargs = {"max_new_tokens": 3, "num_beams": beams, "eos_token_id": None, "do_sample": False}
             cached = model.generate(ids[:, :3], images=images, **kwargs)
@@ -291,7 +294,7 @@ def test_bad_images_fail_before_cache_and_allow_corrected_retry():
         model(ids, images=images, attention_mask=torch.ones(1, 2))
     with torch.inference_mode():
         actual = model(ids, images=images)
-        assert actual.past_key_values.get_seq_length() == 6
+        assert actual.cache.get_seq_length() == 6
         assert torch.isfinite(actual.logits).all()
 
 
@@ -407,9 +410,9 @@ def test_input_capture_preserves_image_sentinel_but_sanitizes_real_invalid_token
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_config_model_tokenizer_and_processor_ignore_hostile_auto_maps(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
     from gptqmodel.models.auto import check_and_get_model_definition
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
     model = _model("clip")
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
@@ -429,7 +432,7 @@ def test_public_config_model_tokenizer_and_processor_ignore_hostile_auto_maps(tm
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     assert check_and_get_model_definition(str(tmp_path), trust_remote_code=trust) is LlavaQwen2QModel
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is LlavaConfig
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(loaded) is LlavaQwen2QModel
     assert type(loaded.model) is LlavaQwen2ForCausalLM
     assert type(loaded.processor) is LlavaQwen2Processor
@@ -482,7 +485,7 @@ def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path
                    image_grid_pinpoints=[[size, size]])
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtype=torch.float16)
     size = model.get_vision_tower().image_processor.crop_size["height"]
     conversation = [{"role": "user", "content": [{"type": "image", "image": Image.new("RGB", (size, size), (50, 100, 150))},

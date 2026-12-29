@@ -17,7 +17,7 @@ from tokenizers.trainers import WordLevelTrainer
 from torch import nn
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models.definitions.solar_open import SolarOpenQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -25,7 +25,7 @@ from gptqmodel.models.ports.native.solar_open.configuration_solar_open import So
 from gptqmodel.models.ports.native.solar_open.modeling_solar_open import SolarOpenForCausalLM
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import ExpertsRoutingOverride, MoEConfig, VramStrategy
-from gptqmodel.utils.hf import build_shell_model
+from gptqmodel.utils.loading import build_shell_model
 from gptqmodel.weight_loader.session import CheckpointSession
 from gptqmodel.weight_loader.source import CheckpointSource
 
@@ -155,7 +155,7 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
     expected_gate = source_expert.gate.weight.detach().clone()
     expected_up = source_expert.up.weight.detach().clone()
     expected_down = source_expert.down.weight.detach().clone()
-    source.save(tmp_path, safe_serialization=True)
+    source.save(tmp_path)
 
     shell = build_shell_model(
         SolarOpenQModel.loader,
@@ -167,9 +167,8 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
     turtle = CheckpointSource(
         session=CheckpointSession(str(tmp_path)),
         config=shell.config,
-        model_init_kwargs={},
         module_tree=SolarOpenQModel.module_tree,
-        hf_conversion_map_reversed=SolarOpenQModel.resolve_hf_conversion_map_reversed(shell),
+        checkpoint_map=SolarOpenQModel.resolve_checkpoint_map(shell),
         target_model=shell,
     )
 
@@ -191,7 +190,7 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
     native_dir = tmp_path / "native"
     quantized_dir = tmp_path / "quantized"
     source = _tiny_model()
-    source.save(native_dir, safe_serialization=True)
+    source.save(native_dir)
     tokenizer = _save_tiny_tokenizer(native_dir)
     calibration = []
     for text in CALIBRATION_TEXTS:
@@ -205,7 +204,7 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
 
     model = GPTQModel.load(
         str(native_dir),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4,
             group_size=16,
             desc_act=False,
@@ -213,7 +212,7 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
             moe=MoEConfig(routing=ExpertsRoutingOverride()),
         ),
         backend=BACKEND.TORCH,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     model.quantize(
         CalibrationConfig(

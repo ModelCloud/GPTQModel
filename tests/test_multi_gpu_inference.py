@@ -8,7 +8,8 @@ import os
 
 import pytest
 import torch
-from transformers import AutoTokenizer
+
+from gptqmodel import Tokenizer
 
 
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
@@ -18,7 +19,7 @@ import unittest  # noqa: E402
 
 from models.model_test import ModelTest  # noqa: E402
 
-from gptqmodel import BACKEND, GPTQModel  # noqa: E402
+from gptqmodel import BACKEND, GPTQModel, RemoteCodeConfig  # noqa: E402
 
 
 pytestmark = [pytest.mark.model, pytest.mark.slow]
@@ -28,7 +29,7 @@ class TestMultiGPUInference(unittest.TestCase):
     @classmethod
     def setUpClass(self):
         self.MODEL_PATH = "/monster/data/model/Qwen2.5-Coder-32B-Instruct-GPTQ-Int4"
-        self.tokenizer = AutoTokenizer.from_pretrained(self.MODEL_PATH, trust_remote_code=True)
+        self.tokenizer = Tokenizer.load(src=self.MODEL_PATH, trust_remote_code=True)
 
     def test_multi_gpu_inference(self):
         cuda_device_count = torch.cuda.device_count()
@@ -37,7 +38,7 @@ class TestMultiGPUInference(unittest.TestCase):
         model = GPTQModel.load(
             self.MODEL_PATH,
             backend=BACKEND.TORCH,
-            trust_remote_code=True,
+            remote=RemoteCodeConfig(model=True, tokenizer=True),
             placement="accel"
         )
 

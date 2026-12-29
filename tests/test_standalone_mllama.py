@@ -9,7 +9,6 @@ import pytest
 import torch
 
 from tests.test_standalone_llama import _worker, compare_decoding
-from tests.test_standalone_rwkv import write_tokenizer
 
 
 @pytest.fixture(
@@ -18,12 +17,14 @@ from tests.test_standalone_rwkv import write_tokenizer
     ids=["text-awq", "image-awq", "text-gptqv2", "image-gptqv2"],
 )
 def checkpoint(request, tmp_path_factory):
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.native.mllama.configuration_mllama import (
         MllamaConfig,
         MllamaTextConfig,
         MllamaVisionConfig,
     )
     from gptqmodel.models.ports.native.mllama.modeling_mllama import MllamaForCausalLM, MllamaForConditionalGeneration
+    from tests.test_standalone_rwkv import write_tokenizer
 
     family, conversion = request.param
     root = tmp_path_factory.mktemp(family)
@@ -66,13 +67,13 @@ def checkpoint(request, tmp_path_factory):
                 value.fill_(0.8)
             if name.startswith("model.multi_modal_projector"):
                 value.normal_(std=0.2)
-    model.half().eval().save(source, max_shard_size="24KB")
+    model.half().eval().save(source, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
     write_tokenizer(source)
     if family == "image":
         serialized = json.loads((source / "model.safetensors.index.json").read_text())["weight_map"]
         assert {
             "language_model.lm_head.weight",
-            "language_model.model.embed_tokens.weight",
+            "language_model.token_embedding.weight",
             "vision_model.patch_embedding.weight",
         } <= serialized.keys()
         from transformers import MllamaImageProcessor, MllamaProcessor, PreTrainedTokenizerFast
@@ -129,10 +130,10 @@ def media_worker(mode, packed, output, device):
 
         model = load_checkpoint(packed, device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
 
         model = GPTQModel.load(
-            str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
+            str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=EagerAttn()
         ).model.eval()
     inputs = load_file(packed.parent / "prompt.safetensors", device=str(device))
     ids = inputs.pop("input_ids")
@@ -193,7 +194,7 @@ if __name__ == "__main__":
 def test_11b_release_checkpoint_schema():
     import hashlib
 
-    from gptqmodel_torch.checkpoint import CheckpointIndexView, _source_shapes
+    from gptqmodel_torch.checkpoint import CheckpointIndexView, _model_index, _source_shapes
     from gptqmodel_torch.mllama import StandaloneMllama
 
     cfg = {
@@ -214,11 +215,17 @@ def test_11b_release_checkpoint_schema():
     with torch.device("meta"):
         model = StandaloneMllama(cfg)
     shapes, _ = _source_shapes(model)
-    assert shapes["model.language_model.embed_tokens.weight"] == (128264, 4096)
+    assert shapes["model.language_model.token_embedding.weight"] == (128264, 4096)
     assert shapes["lm_head.weight"] == (128256, 4096)
     assert shapes["model.vision_model.gated_positional_embedding.embedding"] == (1601, 1280)
     assert shapes["model.multi_modal_projector.weight"] == (4096, 7680)
     released = {}
+    released_names = {
+        "token_embedding": "embed_tokens",
+        "q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj",
+        "gate": "gate_proj", "up": "up_proj", "down": "down_proj",
+    }
+    vision_names = {"q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj"}
     for name, shape in shapes.items():
         if name.startswith("lm_head."):
             key = "language_model." + name
@@ -226,11 +233,12 @@ def test_11b_release_checkpoint_schema():
             key = "language_model.model." + name.removeprefix("model.language_model.")
         else:
             key = name.removeprefix("model.")
-        released[key] = shape
+        names = vision_names if key.startswith("vision_model.") else released_names
+        released[".".join(names.get(part, part) for part in key.split("."))] = shape
     # unsloth/Llama-3.2-11B-Vision-Instruct@677b0c1b7008230a0fb88708c5550748e72b9a83
     # SHA-256 of the sorted, newline-joined names in model.safetensors.index.json's weight_map.
     assert len(released) == 906
     assert hashlib.sha256("\n".join(sorted(released)).encode()).hexdigest() == (
         "f82d12b996e8393ee238c98f0126cee47725e12a934920bed856f94368fa439d"
     )
-    assert model.normalize_checkpoint_index(CheckpointIndexView(released)).refs == shapes
+    assert _model_index(CheckpointIndexView(released), model).refs == shapes

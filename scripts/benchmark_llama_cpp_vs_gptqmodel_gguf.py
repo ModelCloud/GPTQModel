@@ -16,7 +16,7 @@ import torch
 from llama_cpp import Llama
 from llama_cpp import llama_cpp as llama_low
 
-from gptqmodel import BACKEND, GGUFConfig, GPTQModel
+from gptqmodel import BACKEND, GGUFConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel_torch.tokenization._framework import TokenizerBase, load_tokenizer
 
 
@@ -148,8 +148,8 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
 
     model = GPTQModel.load(
         src=str(source_model),
-        quantize_config=qconfig,
-        trust_remote_code=False,
+        quant=qconfig,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     model.quantize(
         tokenizer=tokenizer,
@@ -183,7 +183,7 @@ def _load_gptqmodel(model_dir: Path, *, device: str):
         backend=BACKEND.GGUF_TORCH,
         device="cuda:0" if device == "cuda" else "cpu",
         dtype=dtype,
-        trust_remote_code=False,
+        remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     tokenizer = load_tokenizer(str(model_dir), use_fast=True)
     return model, tokenizer
@@ -230,15 +230,15 @@ def _gptq_decode(model, tokenizer, prompt: str, decode_tokens: int, device: str)
     def run_once() -> None:
         with torch.inference_mode():
             out = model.model(**inputs, use_cache=True)
-            past_key_values = out.past_key_values
+            cache = out.cache
             next_token = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
             for _ in range(decode_tokens):
                 out = model.model(
                     input_ids=next_token,
-                    past_key_values=past_key_values,
+                    cache=cache,
                     use_cache=True,
                 )
-                past_key_values = out.past_key_values
+                cache = out.cache
                 next_token = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
 
     return run_once, decode_tokens

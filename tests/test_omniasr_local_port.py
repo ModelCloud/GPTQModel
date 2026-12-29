@@ -8,11 +8,11 @@ import pytest
 import torch
 import transformers as oracle
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import TokenizersBackend
 
 from gptqmodel.models.definitions.omniasr import OmniASRQModel
 from gptqmodel.models.ports import omniasr
 from gptqmodel.models.ports.native.parakeet.tokenization_parakeet import ParakeetTokenizer
+from gptqmodel.models.ports.omniasr.tokenization_omniasr import TokenizersBackend
 
 
 def audio_spec():
@@ -164,7 +164,7 @@ def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monke
     model.save(source)
     make_processor().save(source)
     config = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None)
-    wrapper = GPTQModel.load(str(source), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=torch.float16)
     waveform = np.sin(np.arange(71, dtype=np.float32) * 0.2)
     conversation = [{"role": "user", "content": [{"type": "audio", "audio": waveform}]}]
     batch = wrapper.processor.apply_chat_template(conversation, tokenize=True, return_dict=True,
@@ -197,17 +197,19 @@ def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monke
         torch.testing.assert_close(restored.model(**batch, use_cache=False).logits, expected)
 
 
-def test_speech_encoder_training_dropout_attention_and_gradients():
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_speech_encoder_training_dropout_attention_and_gradients(dtype):
     spec = {**audio_spec(), "attn_implementation": "eager", "layerdrop": 0.1, "attention_dropout": 0.1}
-    reference = oracle.OmniASRAudioModel(oracle.OmniASRAudioConfig(**spec)).train()
-    local = omniasr.OmniASRAudioModel(omniasr.OmniASRAudioConfig(**spec)).train()
+    reference = oracle.OmniASRAudioModel(oracle.OmniASRAudioConfig(**spec)).to(dtype).train()
+    local = omniasr.OmniASRAudioModel(omniasr.OmniASRAudioConfig(**spec)).to(dtype).train()
     local.load_state_dict(_local_state_from(reference, local))
     signals, padding = waveforms()
     results = []
     for model in (reference, local):
         torch.manual_seed(34)
-        x = signals.clone().requires_grad_()
+        x = signals.to(dtype).clone().requires_grad_()
         result = model(x, padding_mask=padding, output_attentions=True, output_hidden_states=True)
         result.last_hidden_state.square().mean().backward()
         results.append((result.last_hidden_state, result.attentions, result.hidden_states, x.grad))
-    torch.testing.assert_close(results[0], results[1])
+    tolerances = {"rtol": 1e-12, "atol": 1e-14} if dtype == torch.float64 else {}
+    torch.testing.assert_close(results[0], results[1], **tolerances)

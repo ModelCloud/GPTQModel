@@ -50,14 +50,31 @@
  __all__ = ["Qwen2AudioConfig", "Qwen2AudioEncoderConfig"]
 --- a/qwen2_audio/processing_qwen2_audio.py
 +++ b/qwen2_audio/processing_qwen2_audio.py
-@@ -20,7 +20,9 @@
+@@ -19,11 +19,15 @@
+ 
  import numpy as np
  
- from ...runtime import AudioInput
+-from ...runtime import AudioInput
 -from ...runtime import ProcessingKwargs, ProcessorMixin, Unpack
-+from ...runtime import ProcessorMixin
-+from ...runtime import ProcessingKwargs
-+from ...runtime import Unpack
- from ...runtime import PreTokenizedInput, TextInput
- from ...runtime import auto_docstring
- from ...runtime import deprecate_attr
+-from ...runtime import PreTokenizedInput, TextInput
+-from ...runtime import auto_docstring
+-from transformers.utils.deprecation import deprecate_attr
++from ...runtime import (
++    AudioInput,
++    PreTokenizedInput,
++    ProcessingKwargs,
++    ProcessorMixin,
++    TextInput,
++    Unpack,
++    auto_docstring,
++)
+ 
+ 
+ @auto_docstring
+@@ -167,6 +171,4 @@
+         # fmt: on
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Qwen2AudioProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Qwen2AudioProcessor"]

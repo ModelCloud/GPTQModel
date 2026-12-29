@@ -188,3 +188,18 @@ def test_ada_dequant_dispatches_triton_with_ada_tile():
     module = _make_module(2048, 1024, torch.float16, bits=4)
     assert module._can_use_triton_dequant() is True
     assert launch_config(module.qweight.device) == _DEQUANT_LAUNCH_CONFIGS["ada"]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires accelerator dequantization")
+def test_int4_column_tiles_keep_parent_strides():
+    module = _make_module(256, 1088, torch.float16, desc_act=True)
+    reference = _oracle_weight(module, torch.float16)
+    operands = (
+        torch.float16, module.qweight, module.scales, module.qzeros, module.g_idx, 4, 32, 15,
+    )
+    for start, end in [(0, 512), (512, 1024), (1024, 1088)]:
+        tile = dequant(*operands, columns=(start, end))
+        torch.testing.assert_close(tile.cpu(), reference[:, start:end], rtol=0, atol=0)
+    for columns in [(-8, 64), (7, 64), (8, 8), (8, 63), (8, 1096)]:
+        with pytest.raises(ValueError, match="Column tiles"):
+            dequant(*operands, columns=columns)

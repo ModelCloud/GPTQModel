@@ -7,6 +7,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
 
@@ -63,7 +64,7 @@ def packed_falcon(request, tmp_path_factory):
                 value.uniform_(-0.07, 0.07)
             if ("ln_" in name or "layernorm" in name) and name.endswith(".weight"):
                 value.uniform_(0.6, 1.4)
-        model.save(dense, max_shard_size="40KB")
+        model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="40KB"))
     if family != "falcon":
         payload.update(architectures=["RWForCausalLM"], model_type=family)
         for old, new in (
@@ -120,12 +121,12 @@ def test_falcon_default_source_schema(family):
 
 @torch.inference_mode()
 def test_falcon_padding_and_cached_key_geometry(packed_falcon):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     model = load_checkpoint(packed_falcon, device="cpu", dtype=torch.float16)
     ref = GPTQModel.load(
-        str(packed_falcon), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+        str(packed_falcon), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[0, 0, 1, 2, 3, 4, 5], [1, 2, 0, 3, 0, 4, 5]])
     mask = ids.ne(0)

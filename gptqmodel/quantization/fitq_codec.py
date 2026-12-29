@@ -180,13 +180,37 @@ def _windows(words: torch.Tensor, n_bits: int, n_steps: int, step_bits: int, L: 
 
     device = words.device
     x = torch.arange(n_bits, device=device)
-    bits = (words[:, x >> 5] >> (31 - (x & 31))) & 1  # [R, n_bits]
+    # Keep the bit and gather intermediates in int32. The lower 32 bits of
+    # every word hold the stream, so an int64 input can be narrowed without
+    # changing the extracted bits; this halves the decode scratch.
+    bits = words.to(torch.int32)[:, x >> 5]
+    bits.bitwise_right_shift_(31 - (x & 31))
+    bits.bitwise_and_(1)
     t = torch.arange(n_steps, device=device).unsqueeze(1)
     i = torch.arange(L, device=device).unsqueeze(0)
     idx = torch.remainder((t + 1) * step_bits - L + i, n_bits)  # [n_steps, L]
-    gathered = bits[:, idx]  # [R, n_steps, L]
-    weights = torch.bitwise_left_shift(torch.ones(L, dtype=torch.int64, device=device), L - 1 - i.squeeze(0))
-    return (gathered * weights).sum(dim=-1)
+    rows = bits.shape[0]
+    low_bits = min(16, L)
+    high_bits = L - low_bits
+    gathered = bits.gather(1, idx.reshape(1, -1).expand(rows, -1)).view(rows, n_steps, L)
+
+    def weights(width: int) -> torch.Tensor:
+        return torch.bitwise_left_shift(
+            torch.ones(width, dtype=torch.int32, device=device),
+            torch.arange(width - 1, -1, -1, dtype=torch.int32, device=device),
+        )
+
+    # Split at 16 bits so each partial sum stays inside signed int32 and the
+    # high half can be shifted into place without overflowing.
+    low_part = gathered[..., high_bits:]
+    low_part.mul_(weights(low_bits))
+    value = low_part.sum(dim=-1, dtype=torch.int32)
+    if high_bits:
+        high_part = gathered[..., :high_bits]
+        high_part.mul_(weights(high_bits))
+        high = high_part.sum(dim=-1, dtype=torch.int32)
+        value = (high << low_bits) | value
+    return value.to(torch.int64) & _U32
 
 
 def fine_words(fine: torch.Tensor, n_steps: int, f_bits: int) -> torch.Tensor:
@@ -233,21 +257,10 @@ def check_pad_bits(code: FITQCode, words: torch.Tensor, n_values: int) -> torch.
     return (words[:, n_words - 1] & ((1 << pad) - 1)) == 0
 
 
-def decode_rings(words: torch.Tensor, code: FITQCode | str, n_values: int = TILE_VALUES) -> torch.Tensor:
-    """Decode rings ``[R, words]`` to stored values ``q`` ``[R, n_values]`` (uint8).
+_DECODE_RING_SCRATCH_BYTES = 256 << 20
 
-    ``n_values`` is 256 for a packed tile and ``32*m`` for a ``packedrow``
-    tail piece. Mirrors ``decode_ring`` of FORMAT.md §6.6.
-    """
 
-    code = get_code(code) if isinstance(code, str) else code
-    if n_values <= 0 or n_values % 32:
-        raise ValueError("FITQ: a ring holds a positive multiple of 32 values")
-    words = _as_u32(words)
-    if words.dim() != 2 or words.shape[1] != code.words_per_ring(n_values):
-        raise ValueError(
-            f"FITQ: `{code.name}` ring of {n_values} values needs {code.words_per_ring(n_values)} words"
-        )
+def _decode_ring_chunk(words: torch.Tensor, code: FITQCode, n_values: int) -> torch.Tensor:
     n_steps = n_values // VALUES_PER_STEP
     phase = torch.arange(n_steps, device=words.device) & 3
     if code.split:
@@ -261,6 +274,57 @@ def decode_rings(words: torch.Tensor, code: FITQCode | str, n_values: int = TILE
         state = _windows(words, n_steps * code.kS, n_steps, code.kS, code.L)
         value = syav_word(state, phase.unsqueeze(0))
     return word_bytes(value).to(torch.uint8)
+
+
+def decode_rings(words: torch.Tensor, code: FITQCode | str, n_values: int = TILE_VALUES) -> torch.Tensor:
+    """Decode rings ``[R, words]`` to stored values ``q`` ``[R, n_values]`` (uint8).
+
+    ``n_values`` is 256 for a packed tile and ``32*m`` for a ``packedrow``
+    tail piece. Mirrors ``decode_ring`` of FORMAT.md §6.6. Rings are decoded
+    in bounded chunks so the temporary bit-window buffers stay independent of
+    the full layer tile.
+    """
+
+    code = get_code(code) if isinstance(code, str) else code
+    if n_values <= 0 or n_values % 32:
+        raise ValueError("FITQ: a ring holds a positive multiple of 32 values")
+    words = _as_u32(words)
+    if words.dim() != 2 or words.shape[1] != code.words_per_ring(n_values):
+        raise ValueError(
+            f"FITQ: `{code.name}` ring of {n_values} values needs {code.words_per_ring(n_values)} words"
+        )
+    n_steps = n_values // VALUES_PER_STEP
+    n_bits = n_steps * code.trellis_kS
+    # ``_windows`` holds the int32 bit array and the gathered int32 windows,
+    # which it weights in place, then the uint8 value words. Size each chunk
+    # so those temporaries stay within a fixed scratch budget instead of
+    # scaling with the whole layer tile.
+    per_ring_bytes = (
+        4 * (n_bits + n_steps * (code.L + 1))
+        + n_values
+        + 256
+    )
+    ring_chunk = max(1, _DECODE_RING_SCRATCH_BYTES // per_ring_bytes)
+    out = torch.empty((words.shape[0], n_values), dtype=torch.uint8, device=words.device)
+    for start in range(0, words.shape[0], ring_chunk):
+        stop = min(start + ring_chunk, words.shape[0])
+        out[start:stop].copy_(_decode_ring_chunk(words[start:stop], code, n_values))
+    return out
+
+
+def _ring_values_owned(
+    q: torch.Tensor, code: FITQCode | str, unit: float, s_row: torch.Tensor
+) -> torch.Tensor:
+    """``ring_values`` for a freshly decoded ``q``; folds every step in place."""
+
+    code = get_code(code) if isinstance(code, str) else code
+    centre = torch.tensor(code.centre, dtype=torch.float32, device=q.device)
+    unit_t = torch.tensor(unit, dtype=torch.float32, device=q.device)
+    value = q.to(torch.float32)
+    value.sub_(centre)
+    value.mul_(unit_t)
+    value.mul_(s_row.to(torch.float32))
+    return value
 
 
 def ring_values(
@@ -315,7 +379,7 @@ def dequantize_rotated(
     """Rotated-basis weight ``W~`` ``[rows, cols]`` (fp32) of a packed record."""
 
     q = decode_packed_q(streams, code, rows, columns)
-    return ring_values(q, code, unit, s_row.reshape(rows, 1))
+    return _ring_values_owned(q, code, unit, s_row.reshape(rows, 1))
 
 
 def dequantize_rotated_rows(
@@ -373,14 +437,81 @@ def hadamard_blocks(x: torch.Tensor, block: int) -> torch.Tensor:
         raise ValueError(f"FITQ: Hadamard block {block} must be a power of two dividing {n}")
     shape = x.shape
     y = x.reshape(-1, n // block, block)
+    if torch.is_grad_enabled() and x.requires_grad:
+        h = 1
+        while h < block:
+            y = y.reshape(y.shape[0], y.shape[1], block // (2 * h), 2, h)
+            a = y[..., 0, :]
+            b = y[..., 1, :]
+            y = torch.stack((a + b, a - b), dim=-2).reshape(y.shape[0], y.shape[1], block)
+            h *= 2
+        return (y * (1.0 / math.sqrt(block))).reshape(shape)
+
+    # One working copy plus a half-size butterfly temp replaces the three
+    # full-size intermediates of the out-of-place path.
+    work = y.clone()
     h = 1
     while h < block:
-        y = y.reshape(y.shape[0], y.shape[1], block // (2 * h), 2, h)
-        a = y[..., 0, :]
-        b = y[..., 1, :]
-        y = torch.stack((a + b, a - b), dim=-2).reshape(y.shape[0], y.shape[1], block)
+        view = work.view(work.shape[0], work.shape[1], block // (2 * h), 2, h)
+        a = view[..., 0, :]
+        b = view[..., 1, :]
+        old_a = a.clone()
+        a.add_(b)
+        b.neg_()
+        b.add_(old_a)
+        del old_a
         h *= 2
-    return (y * (1.0 / math.sqrt(block))).reshape(shape)
+    work.mul_(1.0 / math.sqrt(block))
+    return work.reshape(shape)
+
+
+def _hadamard_blocks_owned(x: torch.Tensor, block: int) -> torch.Tensor:
+    """Apply ``hadamard_blocks`` to an owned tensor in place.
+
+    The caller must own ``x`` and must not need the pre-transform values. The
+    butterfly executes the same operations and summation tree as
+    ``hadamard_blocks``, so the result is bit-identical.
+    """
+
+    if block == 1:
+        return x
+    if not x.is_contiguous():
+        x = x.contiguous()
+    n = x.shape[-1]
+    if n % block or block & (block - 1):
+        raise ValueError(f"FITQ: Hadamard block {block} must be a power of two dividing {n}")
+    shape = x.shape
+    work = x.reshape(-1, n // block, block)
+    h = 1
+    while h < block:
+        view = work.view(work.shape[0], work.shape[1], block // (2 * h), 2, h)
+        a = view[..., 0, :]
+        b = view[..., 1, :]
+        old_a = a.clone()
+        a.add_(b)
+        b.neg_()
+        b.add_(old_a)
+        del old_a
+        h *= 2
+    work.mul_(1.0 / math.sqrt(block))
+    return work.reshape(shape)
+
+
+def _rotate_owned(x: torch.Tensor, signs: Optional[torch.Tensor], block: int) -> torch.Tensor:
+    """In-place ``rotate`` for a tensor the caller owns."""
+
+    if block == 1:
+        return x
+    x.mul_(signs)
+    return _hadamard_blocks_owned(x, block)
+
+
+def _unrotate_owned(y: torch.Tensor, signs: Optional[torch.Tensor], block: int) -> torch.Tensor:
+    """In-place ``unrotate`` for a tensor the caller owns."""
+
+    if block == 1:
+        return y
+    return _hadamard_blocks_owned(y, block).mul_(signs)
 
 
 def rotate(x: torch.Tensor, signs: Optional[torch.Tensor], block: int) -> torch.Tensor:

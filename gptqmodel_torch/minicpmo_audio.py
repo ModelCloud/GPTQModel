@@ -24,11 +24,11 @@ class MiniCPMOWaveformProcessor:
         self._whisper = WhisperWaveformProcessor(values)
 
     @classmethod
-    def from_checkpoint(cls, directory):
-        config = checkpoint_config(directory, "config.json")
+    def load(cls, src):
+        config = checkpoint_config(src, "config.json")
         if config.get("model_type") != "minicpmo":
             raise ValueError("Expected a MiniCPM-o checkpoint")
-        processor = checkpoint_config(directory, "preprocessor_config.json", optional=True) or {}
+        processor = checkpoint_config(src, "preprocessor_config.json", optional=True) or {}
         audio = processor.get("audio_processor", {})
         if not isinstance(audio, dict):
             raise ValueError("Expected a MiniCPM-o audio_processor configuration object")

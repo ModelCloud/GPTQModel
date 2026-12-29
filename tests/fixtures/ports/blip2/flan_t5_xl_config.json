@@ -1,0 +1,24 @@
+{
+  "architectures": ["Blip2ForConditionalGeneration"],
+  "image_token_index": 32100,
+  "model_type": "blip-2",
+  "num_query_tokens": 32,
+  "text_config": {
+    "bos_token_id": 1,
+    "d_ff": 5120,
+    "d_kv": 64,
+    "d_model": 2048,
+    "decoder_start_token_id": 0,
+    "dense_act_fn": "gelu",
+    "eos_token_id": 1,
+    "feed_forward_proj": "gated-gelu",
+    "model_type": "t5",
+    "num_decoder_layers": 24,
+    "num_heads": 32,
+    "num_layers": 24,
+    "pad_token_id": 0,
+    "tie_word_embeddings": false,
+    "vocab_size": 32128
+  },
+  "use_decoder_only_language_model": false
+}

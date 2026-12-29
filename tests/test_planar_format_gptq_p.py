@@ -187,7 +187,7 @@ def test_post_init_rejects_3bit_layout_format_mismatch(expect_planar: bool):
     model = nn.Sequential(_new_module(3, module_format))
     cfg = QuantizeConfig(bits=3, format=cfg_format)
     with pytest.raises(ValueError, match="not interchangeable"):
-        gptqmodel_post_init(model, use_act_order=False, quantize_config=cfg)
+        gptqmodel_post_init(model, quant=cfg)
 
 
 @pytest.mark.parametrize("bits", [5, 6, 7])
@@ -242,11 +242,11 @@ def test_planar_3bit_qzeros_v1_v2_conversion_roundtrip():
     qzeros_v2 = module.qzeros.clone()
     logical_v2 = planar_unpack_cols(qzeros_v2, 3)
 
-    convert_gptq_v2_to_v1_format_module(module, quantize_config=QuantizeConfig(bits=3))
+    convert_gptq_v2_to_v1_format_module(module)
     logical_v1 = planar_unpack_cols(module.qzeros, 3)
     assert torch.equal(logical_v1, (logical_v2 - 1) & 0x7)
 
-    convert_gptq_v1_to_v2_format_module(module, bits=3, pack_dtype=torch.int32)
+    convert_gptq_v1_to_v2_format_module(module)
     assert torch.equal(module.qzeros, qzeros_v2)
 
 
@@ -332,7 +332,7 @@ def test_tiny_model_gptq_p_lifecycle(bits: int, tmp_path: Path):
         device="cpu",
     )
 
-    model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     model.save(quantized_dir)
 

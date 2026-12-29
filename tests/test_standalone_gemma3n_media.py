@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_gemma4_unified import _media_tokenizer
 
 
@@ -74,7 +75,7 @@ def _source(root):
         model.model.audio_tower.conformer[0].self_attn.attn.per_dim_scale.fill_(0.25)
         for layer in model.model.language_model.layers:
             layer.altup.correct_output_scale.fill_(0.7)
-    model.save(root / "source", max_shard_size="2MB")
+    model.save(root / "source", shard=ShardConfig(layout="flat", max_shard_size="2MB"))
     processor = Gemma3nProcessor(
         tokenizer=_media_tokenizer(),
         image_processor=SiglipImageProcessor(size={"height": 64, "width": 64}),

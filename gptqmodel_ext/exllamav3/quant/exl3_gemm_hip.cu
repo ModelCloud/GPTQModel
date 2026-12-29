@@ -100,7 +100,7 @@ __device__ __forceinline__ void stage_b_fragment(half2* sw, int lane, FragB& f0,
 
 template <int bits, int cb, bool half_k, int MT>
 __global__ __launch_bounds__(EXL3_HIP_MAX_WARPS * 32)
-void exl3_hip_gemm_kernel
+void cutlass_exl3_hip_gemm_kernel
 (
     const half* __restrict__ A,      // [size_m, size_k], Hadamard-rotated
     const uint16_t* __restrict__ B,  // [size_k/16, size_n/16, 16*bits + 8*half_k]
@@ -206,7 +206,7 @@ void launch_native
     int size_m, int size_k, int size_n, int warps, dim3 grid, cudaStream_t stream
 )
 {
-    exl3_hip_gemm_kernel<bits, cb, half_k, EXL3_HIP_MT><<<grid, warps * 32, 0, stream>>>
+    cutlass_exl3_hip_gemm_kernel<bits, cb, half_k, EXL3_HIP_MT><<<grid, warps * 32, 0, stream>>>
     (
         a, b, c, size_m, size_k, size_n, (size_m + 15) >> 4
     );

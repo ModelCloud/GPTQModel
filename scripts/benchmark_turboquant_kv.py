@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import GPTQModel, TurboQuantConfig
+from gptqmodel import GPTQModel, HubConfig, TurboQuantConfig
 from gptqmodel.models.ports.runtime import DynamicCache
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_sync
@@ -101,12 +101,12 @@ def _prefill_perplexity(model, tokens: torch.Tensor, seq_len: int, policy) -> fl
         if policy is None:
             output = model(
                 window,
-                past_key_values=DynamicCache(config=model.config),
+                cache=DynamicCache(config=model.config),
                 use_cache=True,
             )
         else:
             cache = make_turboquant_cache(model.config, policy)
-            output = model(window, past_key_values=cache, use_cache=True)
+            output = model(window, cache=cache, use_cache=True)
         loss, count = _nll(output.logits[:, :-1], window[:, 1:])
         total_nll += loss
         total_tokens += count
@@ -122,13 +122,13 @@ def _decode_continuation(model, prompt: torch.Tensor, continuation: torch.Tensor
     else:
         cache = make_turboquant_cache(model.config, policy)
 
-    output = model(prompt, past_key_values=cache, use_cache=True)
+    output = model(prompt, cache=cache, use_cache=True)
     total_nll, count = _nll(output.logits[:, -1], continuation[:, 0])
     started = time.perf_counter()
     for index in range(continuation.shape[1] - 1):
         output = model(
             continuation[:, index : index + 1],
-            past_key_values=output.past_key_values,
+            cache=output.cache,
             use_cache=True,
         )
         loss, step_count = _nll(output.logits[:, -1], continuation[:, index + 1])
@@ -164,12 +164,12 @@ def _decode_throughput(model, prompt: torch.Tensor, steps: int, policy) -> float
         cache = DynamicCache(config=model.config)
     else:
         cache = make_turboquant_cache(model.config, policy)
-    output = model(prompt, past_key_values=cache, use_cache=True)
+    output = model(prompt, cache=cache, use_cache=True)
     token = output.logits[:, -1].argmax(dim=-1, keepdim=True)
     torch_sync(model.device)
     started = time.perf_counter()
     for _ in range(steps):
-        output = model(token, past_key_values=output.past_key_values, use_cache=True)
+        output = model(token, cache=output.cache, use_cache=True)
         token = output.logits[:, -1].argmax(dim=-1, keepdim=True)
     torch_sync(model.device)
     elapsed = time.perf_counter() - started
@@ -242,7 +242,7 @@ def main() -> None:
         args.model,
         device=args.device,
         dtype=dtype,
-        local_files_only=args.local_files_only,
+        hub=HubConfig(offline=args.local_files_only),
     )
     lengths = [int(item) for item in args.context_lengths.split(",") if item.strip()]
     dense_bytes = _dense_bytes(model.model, lengths, dtype)

@@ -62,7 +62,7 @@ def stage_fused_model(owner, model: nn.Module, *, logger=None) -> bool:
     and returns ``False``.
     """
 
-    from ...utils.hf import build_shell_model, load_model_config
+    from ...utils.loading import build_shell_model, load_model_config
     from ...weight_loader.source import CheckpointSource
 
     logger = logger or log
@@ -73,10 +73,7 @@ def stage_fused_model(owner, model: nn.Module, *, logger=None) -> bool:
         prefix="gptqmodel-ost-fused-", ignore_cleanup_errors=True
     )
     try:
-        model.save(
-            directory.name,
-            safe_serialization=True,
-        )
+        model.save(dst=directory.name)
         config = load_model_config(
             directory.name,
             trust_remote_code=trust_remote_code,
@@ -87,13 +84,13 @@ def stage_fused_model(owner, model: nn.Module, *, logger=None) -> bool:
             trust_remote_code=trust_remote_code,
             **init_kwargs,
         )
-        source = CheckpointSource.from_checkpoint(
-            model_local_path=directory.name,
+        source = CheckpointSource.load(
+            src=directory.name,
             config=config,
-            model_init_kwargs=init_kwargs,
+            dtype=init_kwargs.get("dtype"),
             module_tree=copy.deepcopy(getattr(definition, "module_tree", None)),
-            hf_conversion_map_reversed=copy.deepcopy(
-                definition.resolve_hf_conversion_map_reversed(target_model=shell)
+            checkpoint_map=copy.deepcopy(
+                definition.resolve_checkpoint_map(target_model=shell)
             ),
             target_model=shell,
             checkpoint_aliases=getattr(definition, "lazy_checkpoint_aliases", ()),

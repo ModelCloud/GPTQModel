@@ -97,9 +97,6 @@ CASES = {
     "zamba": (lambda: _fixture_config("zamba"), "AutoModelForCausalLM"),
 }
 
-# Defuser's own runtime patch breaks the forward of the *native* class here
-# (DbrxExperts with ffn_hidden_size != hidden_size); only the layout is compared.
-DEFUSED_FORWARD_BROKEN_UPSTREAM = {"dbrx"}
 
 PROCESSOR_MODEL_TYPES = {"gemma3", "hunyuan_vl", "lfm2_vl", "smolvlm"}
 
@@ -213,8 +210,6 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
     _convert_model_with_defuser(definition, model, cleanup_original=True)
     assert module_items(model) == module_items(native)
     assert parameter_items(model) == parameter_items(native)
-    if model_type in DEFUSED_FORWARD_BROKEN_UPSTREAM:
-        return
     with torch.no_grad():
         defused_actual = model(input_ids=input_ids).logits
         defused_expected = native(input_ids=input_ids).logits

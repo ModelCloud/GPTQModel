@@ -1,0 +1,10 @@
+MiniCPM-OCR 1.0 native binding
+Copyright 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+OpenBMB publishes the MiniCPM-OCR 1.0 weights and configuration under Apache-2.0.
+Pinned checkpoint: https://huggingface.co/openbmb/MiniCPM-OCR-1.0/tree/883ca368d17335b9ce5aa6fef4d000ef0684fcaa
+
+This package supports the published safetensors layout with the shared native
+MiniCPM vision and Qwen3.5 components. The OCR resize policy was implemented
+against observable processor behavior.

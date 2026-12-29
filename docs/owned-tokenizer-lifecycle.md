@@ -40,7 +40,7 @@ reusable normalization. Packaged tokenizer classes own source vocabularies,
 BOS/EOS behavior, and source-specific serialization.
 
 `LocalModelLoader.tokenicer_options` declares immutable normalization defaults
-as option pairs. `load_hf_tokenizer` merges them with `setdefault`: an explicit
+as option pairs. `load_tokenizer` merges them with `setdefault`: an explicit
 caller value, including `False` or `None`, wins. These options reach
 `Tokenicer.load` for owned, native and already-constructed tokenizers; they do
 not enter an owned tokenizer constructor. Options cannot replace the selected
@@ -50,13 +50,13 @@ hash. The in-tree tokenizer owns the conversion and its native-provider eligibil
 
 ```mermaid
 flowchart TD
-    A["load_hf_tokenizer: selected model_config"] --> O["Merge tokenicer_options defaults; explicit caller values win"]
+    A["load_tokenizer: selected model_config"] --> O["Merge tokenicer_options defaults; explicit caller values win"]
     O --> P{"Path or constructed instance?"}
     P -->|Instance| G
     P -->|Path| B{"Definition declares tokenizer_class?"}
     B -->|Yes| C["LocalModelLoader.load_tokenizer: strip checkpoint code selectors"]
     C --> D["Tokenicer.prepare_load_kwargs: selected JSON metadata only"]
-    D --> E["Owned class from_pretrained"]
+    D --> E["Owned class load"]
     D -->|Malformed selected metadata| F["Fail before construction; repair and retry"]
     E -->|Missing or corrupt assets| F
     E --> G["Tokenicer.load: normalize constructed instance once"]
@@ -171,7 +171,7 @@ without native CTRL support.
 
 ```mermaid
 flowchart TD
-    A["load_hf_tokenizer"] --> B["CTRLTokenizer"]
+    A["load_tokenizer"] --> B["CTRLTokenizer"]
     B --> C{"Native CTRL and standard token rules?"}
     C -->|Yes| D["TokeNicer encode or decode"]
     C -->|No| E["CTRLTokenizer reference BPE"]
@@ -268,7 +268,7 @@ with additional decoder stages use their existing provider.
 
 Tokenicer 0.0.21 added
 `register_transformers_equivalent` ([Tokenicer PR #68](https://github.com/ModelCloud/Tokenicer/pull/68)):
-`load_hf_tokenizer` declares each vendored `gptqmodel.models.ports.native` tokenizer
+`load_tokenizer` declares each vendored `gptqmodel.models.ports.native` tokenizer
 class an exact copy of the Transformers class of the same name, so Tokenicer's
 class-gated normalization (for example SentencePiece handling for `LlamaTokenizer`)
 applies unchanged. 0.0.20 added the legacy Metaspace
@@ -312,7 +312,7 @@ through its existing decoder.
 
 ```mermaid
 flowchart TD
-    A["FuyuTokenizer.from_pretrained or resolved Persimmon provider"] --> B{"Standard owned Unigram graph and native capability?"}
+    A["FuyuTokenizer.load or resolved Persimmon provider"] --> B{"Standard owned Unigram graph and native capability?"}
     B -->|Yes| C["OwnedByteFallbackDecode captures effective spellings"]
     B -->|Other providers or explicit pipeline| D["Existing tokenizer decode"]
     C --> E{"Warm table or first long row?"}
@@ -479,7 +479,7 @@ included. The graph was built by one longer row before the measurement.
 
 ## XVERSE Metaspace and ByteFallback decode
 
-`load_hf_tokenizer` attaches the shared ByteFallback decoder to package-owned
+`load_tokenizer` attaches the shared ByteFallback decoder to package-owned
 XVERSE BPE tokenizers with the saved `Metaspace` (`never`) and `ByteFallback`
 sequence. Legacy `add_prefix_space: false` resolves to the same sequence.
 Explicit pipeline overrides and installations without that native TokeNicer
@@ -504,7 +504,7 @@ An earlier combined suite passed **296 tests, no skips** in 24.34 seconds
 batch passes **288 tests, one optional PEFT skip** in 31.90 seconds. The
 profile-forwarding and tokenizer-consumer batch passes **48 tests, no skips**
 in 3.62 seconds. These batches overlap and are not additive.
-Restoring the prior `load_hf_tokenizer` implementation in memory produces
+Restoring the prior `load_tokenizer` implementation in memory produces
 **six intended failures and six controls passing in 0.19s**: package defaults
 are missing, or the profile option leaks into the owned constructor. The
 profile cases also pin native/owned/instance identity, explicit False/None,

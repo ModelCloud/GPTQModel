@@ -13,13 +13,13 @@ from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
 from transformers.cache_utils import DynamicCache
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.mimo import MimoQModel
 from gptqmodel.models.ports.mimo.configuration_mimo import MiMoConfig
 from gptqmodel.models.ports.mimo.modeling_mimo import MiMoForCausalLM
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.weight_loader import UnsafeCheckpointError
 
 
@@ -105,8 +105,8 @@ def test_public_load_local_model_and_tokenizer(tmp_path, monkeypatch, trust, byp
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                           attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+                           attn=EagerAttn())
     assert isinstance(loaded, MimoQModel)
     assert type(loaded.model) is MiMoForCausalLM
     assert type(loaded.model.config) is MiMoConfig
@@ -235,12 +235,12 @@ def test_native_qwen_parity_generation_cache_and_mtp_isolation(implementation, k
     with torch.inference_mode():
         full = model(ids, attention_mask=mask, use_cache=True)
         torch.testing.assert_close(full.logits, reference(ids, attention_mask=mask).logits, rtol=0, atol=0)
-        cache = model(ids[:, :1], attention_mask=mask[:, :1], use_cache=True).past_key_values
+        cache = model(ids[:, :1], attention_mask=mask[:, :1], use_cache=True).cache
         for start, end in [(1, 5), (5, 6)]:
-            out = model(ids[:, start:end], attention_mask=mask[:, :end], past_key_values=cache, use_cache=True)
+            out = model(ids[:, start:end], attention_mask=mask[:, :end], cache=cache, use_cache=True)
             tolerance = {torch.float32: 1e-6, torch.float16: 5e-4, torch.bfloat16: 4e-3}[dtype]
             torch.testing.assert_close(out.logits, full.logits[:, start:end], rtol=tolerance, atol=tolerance)
-            cache = out.past_key_values
+            cache = out.cache
         assert cache.get_seq_length() == ids.shape[1]
         changed = ids.clone()
         changed[:, -1] = 17
@@ -314,7 +314,7 @@ def test_mtp_equations_rotary_api_and_separate_cache(kv):
         for start, end in [(0, 1), (1, 5)]:
             out = mtp(embeds[:, start:end], hidden[:, start:end], mask[:, :, start:end, :end],
                       position_embeddings=tuple(v[:, start:end] for v in rotary),
-                      past_key_values=cache, use_cache=True)
+                      cache=cache, use_cache=True)
             torch.testing.assert_close(out, full[:, start:end], atol=3e-7, rtol=3e-6)
         assert cache.get_seq_length() == 5
 
@@ -324,7 +324,7 @@ def test_public_awq_scales_packs_every_decoder_and_preserves_dense_mtp(tmp_path,
     source = tmp_path / "source"
     expected, marker = checkpoint(source, num_key_value_heads=kv)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False)
-    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     # MTP, embeddings, the final norm and lm_head stay outside the decoder loop.
     dense = {k: v.clone() for k, v in model.model.state_dict().items() if not k.startswith("model.layers.")}
     decoder_norms = {k: v.clone() for k, v in model.model.state_dict().items()
@@ -387,11 +387,11 @@ def test_public_subfolder_selection_and_corrupt_config_repair_retry(tmp_path):
     contents = config_path.read_text()
     config_path.write_text("{invalid")
     with pytest.raises(OSError, match="JSON"):
-        GPTQModel.load(str(tmp_path), subfolder="nested", dtype=torch.float32, device="cpu")
+        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), dtype=torch.float32, device="cpu")
     assert not marker.exists()
     config_path.write_text(contents)
-    loaded = GPTQModel.load(str(tmp_path), subfolder="nested", dtype=torch.float32, device="cpu",
-                           attn_implementation="eager", trust_remote_code=True)
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=True, tokenizer=True), dtype=torch.float32, device="cpu",
+                           attn=EagerAttn(), )
     assert type(loaded.model) is MiMoForCausalLM
     with torch.inference_mode():
         ids = torch.tensor([[4, 5, 6]])
@@ -417,7 +417,7 @@ def test_optional_native_sliding_window_layout_cache_continuation(implementation
         full = model(ids).logits
         torch.testing.assert_close(full, reference(ids).logits, rtol=0, atol=0)
         first = model(ids[:, :1], use_cache=True)
-        continued = model(ids[:, 1:5], past_key_values=first.past_key_values, use_cache=True)
+        continued = model(ids[:, 1:5], cache=first.cache, use_cache=True)
         torch.testing.assert_close(continued.logits, full[:, 1:5], rtol=1e-5, atol=1e-7)
-        last = model(ids[:, 5:], past_key_values=continued.past_key_values, use_cache=True)
+        last = model(ids[:, 5:], cache=continued.cache, use_cache=True)
         torch.testing.assert_close(last.logits, full[:, 5:], rtol=1e-5, atol=1e-7)

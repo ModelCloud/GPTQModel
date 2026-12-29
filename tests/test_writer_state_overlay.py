@@ -113,11 +113,10 @@ def test_exl3_checkpoint_passthrough_preserves_native_source_identity(tmp_path):
     assert "runtime_alias" not in state
     writer.streaming_state_dict_to_shards(
         state,
-        save_dir=str(snapshot),
-        model_base_name="published",
-        single_file_name="published.safetensors",
-        metadata={"format": "pt"},
-        max_shard_size=None,
+        dst=str(snapshot),
+        stem="published",
+        meta={"format": "pt"},
+        limit=None,
     )
     with safe_open(
         snapshot / "published.safetensors", framework="pt", device="cpu"
@@ -145,7 +144,7 @@ def test_exl3_checkpoint_passthrough_accepts_reshard_per_layer_shards(tmp_path):
         source / "model.safetensors",
     )
     resharded = tmp_path / "resharded"
-    reshard(source, resharded, ShardConfig(layer_prefixes=["model.layers"]))
+    reshard(source, resharded, shard=ShardConfig(layer_prefixes=["model.layers"]))
     weight_map = json.loads(
         (resharded / "model.safetensors.index.json").read_text(encoding="utf-8")
     )["weight_map"]
@@ -191,11 +190,10 @@ def test_exl3_checkpoint_passthrough_accepts_reshard_per_layer_shards(tmp_path):
     published.mkdir()
     writer.streaming_state_dict_to_shards(
         state,
-        save_dir=str(published),
-        model_base_name="published",
-        single_file_name="published.safetensors",
-        metadata={"format": "pt"},
-        max_shard_size=None,
+        dst=str(published),
+        stem="published",
+        meta={"format": "pt"},
+        limit=None,
     )
     with safe_open(
         published / "published.safetensors", framework="pt", device="cpu"
@@ -355,7 +353,7 @@ def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
     )
 
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     model.out_of_model_tensors = {"prefixes": ["mtp"]}
     opened = []
@@ -367,7 +365,7 @@ def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
 
     monkeypatch.setattr(writer, "safe_open", track)
     destination = tmp_path / "export"
-    model.save(str(destination), max_shard_size=None)
+    model.save(str(destination), shard=ShardConfig(layout="single"))
     published = load_file(destination / "model.safetensors")
     torch.testing.assert_close(published[extra_key], expected, rtol=0, atol=0)
     owner = source / weight_map[extra_key]
@@ -375,5 +373,5 @@ def test_indexed_save_reads_only_auxiliary_tensor_owner(tmp_path, monkeypatch):
 
     owner.unlink()
     with pytest.raises(ValueError, match="missing from or unreadable"):
-        model.save(str(tmp_path / "missing"), max_shard_size=None)
+        model.save(str(tmp_path / "missing"), shard=ShardConfig(layout="single"))
     assert not (tmp_path / "missing").exists()

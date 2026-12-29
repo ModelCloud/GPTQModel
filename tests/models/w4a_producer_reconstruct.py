@@ -147,9 +147,9 @@ def run(checkpoint: Path, reference: Path, calibration: Path, output: Path, *, r
         if (checkpoint / name).read_bytes() != (reference / name).read_bytes():
             raise ValueError(f"Teacher tokenizer differs: {name}")
     from gptqmodel import BACKEND, GPTQModel
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
-    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
+    tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     fit = _calibration_ids(tokenizer, calibration, rows, sequence_length, partition="fit")
     # The selection partition is used here only for a save/reload probe.
     probe = _calibration_ids(tokenizer, calibration, 1, 128, partition="selection")[0][None].cuda()

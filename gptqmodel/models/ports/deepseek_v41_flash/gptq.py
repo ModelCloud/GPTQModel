@@ -226,6 +226,7 @@ def quantize_projections(wrapper, calibration, projections):
     if use_exl3:
         from ....exllamav3.modules.quant.exl3_lib.quantize import validate_exl3_quantization_geometry
         from ....looper.exllamav3_processor import clone_exllamav3_config_for_module
+        from ....quantization.exl3_solver import BestOf
         from .exl3 import ROUTED_CODEBOOKS, bind_q4nx_routing, is_routed_projection
 
     model = wrapper.model
@@ -247,6 +248,11 @@ def quantize_projections(wrapper, calibration, projections):
                 continue
             if resolved.codebook not in ROUTED_CODEBOOKS:
                 raise ValueError(f"DeepSeek V4.1 EXL3 requires one of the {ROUTED_CODEBOOKS} codebooks for {path}")
+            if isinstance(resolved.solver, BestOf):
+                raise ValueError(
+                    f"DeepSeek V4.1 projection calibration holds out no batches, so `BestOf` cannot choose for {path}; "
+                    "set one LDLQSolverConfig"
+                )
             if _source_name(model, path + ".scale") not in model.source_weight_map:
                 raise ValueError(f"Missing source FP4 scales for DeepSeek V4.1 projection {path}")
             _, device = _projection_devices(module, resolved)
@@ -264,6 +270,7 @@ def quantize_projections(wrapper, calibration, projections):
             if (
                 resolved.gptaq is not None
                 or resolved.foem is not None
+                or resolved.rescomp is not None
                 or resolved.jointq is not None
                 or resolved.adapter
             ):

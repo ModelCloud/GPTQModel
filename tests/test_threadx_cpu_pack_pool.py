@@ -9,6 +9,7 @@ import time
 import pytest
 
 from gptqmodel.utils import threadx
+from gptqmodel.utils.backend_config import RuntimeConfig, resolve_backend_config
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 from gptqmodel.utils.threadx import (
     CpuProcessPool,
@@ -66,18 +67,12 @@ def _clean_pool():
         configure_kernel(saved_kernel)
 
 
-def test_workers_config_override():
-    configure_kernel(KernelConfig(cpu_pack_workers=5))
-    assert cpu_pack_workers() == 5
-    assert cpu_pack_enabled() is True
-
-    configure_kernel(KernelConfig(cpu_pack_workers=0))
-    assert cpu_pack_workers() == 0
-    assert cpu_pack_enabled() is False
-
-    configure_kernel(KernelConfig(cpu_pack_workers=1))
-    assert cpu_pack_workers() == 1
-    assert cpu_pack_enabled() is False
+@pytest.mark.parametrize("workers", [0, 1, 5])
+def test_workers_config_override(workers):
+    _, policy = resolve_backend_config(None, runtime=RuntimeConfig(cpu_pack_workers=workers))
+    configure_kernel(policy)
+    assert cpu_pack_workers() == workers
+    assert cpu_pack_enabled() is (workers > 1)
 
 
 def test_start_method_comes_from_kernel_config():

@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, HubConfig
 from gptqmodel.utils.artifact_security import (
     UnsafeModelArtifactError,
     validate_chat_template,
@@ -32,7 +32,7 @@ def test_template_storage_formats_fail_before_model_initialization(tmp_path, fil
                 "dict": {"default": "Hello", "tool_use": source}}
     path.write_text(source if form == "standalone" else json.dumps({"chat_template": variants[form]}))
     with pytest.raises(UnsafeModelArtifactError, match="Unsafe chat template"):
-        GPTQModel.load(str(tmp_path), device="cpu", local_files_only=True)
+        GPTQModel.load(str(tmp_path), device="cpu", hub=HubConfig(offline=True))
 
 
 @pytest.mark.parametrize("source", [
@@ -58,6 +58,15 @@ def test_adjacent_jinja_string_literals_are_accepted():
         "{{ raise_exception(\n  'This role is unsupported. '\n  \"Pass a message instead.\"\n) }}",
         "adjacent literals",
     )
+
+
+def test_fromjson_filter_is_accepted():
+    validate_chat_template("{{ value | fromjson }}", "fromjson filter")
+
+
+def test_unknown_filter_is_rejected():
+    with pytest.raises(UnsafeModelArtifactError, match="cannot parse template"):
+        validate_chat_template("{{ value | unknownfilter }}", "unknown filter")
 
 
 def test_adjacent_jinja_string_literals_are_inspected_as_one_value():
@@ -94,7 +103,7 @@ def test_safetensors_index_refuses_wrong_format_or_escaping_paths(tmp_path, shar
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "llama"}))
     (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"weight": shard}}))
     with pytest.raises((UnsafeModelArtifactError, CheckpointPathError), match="checkpoint shard"):
-        GPTQModel.load(str(tmp_path), quantize_config=None, device="cpu", local_files_only=True)
+        GPTQModel.load(str(tmp_path), quant=None, device="cpu", hub=HubConfig(offline=True))
 
 
 def test_safetensors_rejects_overlay_in_nested_shard(tmp_path):
@@ -111,7 +120,7 @@ def test_safetensors_rejects_overlay_in_nested_shard(tmp_path):
 
 def test_no_unrestricted_pickle_option(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "llama"}))
-    with pytest.raises(UnsafeModelArtifactError, match="weights_only=True"):
+    with pytest.raises(TypeError, match="weights_only"):
         GPTQModel.load(str(tmp_path), device="cpu", weights_only=False)
 
 
@@ -123,8 +132,8 @@ def test_offline_hub_gguf_preflight_uses_selected_revision_and_subfolder(tmp_pat
     (selected.parent / "model.safetensors").touch()
     (selected / "model.gguf").write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0) + bytes(8) + b"marker")
     with pytest.raises(UnsafeModelArtifactError, match="Unsafe GGUF"):
-        GPTQModel.load("acme/tiny", device="cpu", cache_dir=str(tmp_path), revision=revision,
-                       subfolder="nested", local_files_only=True)
+        GPTQModel.load("acme/tiny", device="cpu", hub=HubConfig(cache_dir=str(tmp_path), revision=revision, subfolder="nested", offline=True),
+                       )
 
 
 def test_legacy_pickle_payload_is_refused_without_unpickling(tmp_path, monkeypatch):

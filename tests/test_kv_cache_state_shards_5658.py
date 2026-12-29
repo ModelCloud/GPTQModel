@@ -185,5 +185,5 @@ def test_zamba2_state_uses_its_declared_group_count():
     for tokens in (4, 32):
         with torch.no_grad(), eager_torch_ssm_kernels():
             output = model(torch.randint(3, 20, (1, tokens)), use_cache=True)
-        measured = _cache_bytes(output.past_key_values)
+        measured = _cache_bytes(output.cache)
         assert measured == estimate.kv_bytes_for(tokens), (tokens, measured, estimate.kv_bytes_for(tokens))

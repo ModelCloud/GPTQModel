@@ -57,6 +57,7 @@ that report.
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from typing import List, Optional, Sequence, Tuple, Union
 
@@ -64,6 +65,7 @@ import torch
 
 from ..nn_modules.qlinear._numerics import fp32_epilogue_context
 from ..quantization.quantizer import _neutralize_dead_columns
+from ..reshard import ShardConfig
 from .calibration import iter_calibration_windows
 from .metal_linalg import inv as _metal_inv
 from .metal_linalg import pinv as _metal_pinv
@@ -767,7 +769,6 @@ __all__ += [
     "load_blockfloat_into_model",
     "recompose_blockfloat",
     "expand_native_layer",
-    "load_native_checkpoint_into_dense_model",
     "read_blockfloat_checkpoint",
     "save_blockfloat_checkpoint",
     "collect_layer_hessians",
@@ -1076,7 +1077,7 @@ def _quantize_sequential(
                     {
                         k: v
                         for k, v in kwargs.items()
-                        if k not in ("hidden_states", "cache", "past_key_values", "past_key_value", "use_cache")
+                        if k not in ("hidden_states", "cache", "use_cache")
                     },
                 )
             )
@@ -1318,7 +1319,11 @@ def decompose_blockfloat(
     if blocked_codes is None:
         scale = torch.pow(2.0, chosen).unsqueeze(-1)
         blocked_codes = torch.round(blocked / scale * levels)
-    packed = (blocked_codes + offset).reshape(w.shape).to(torch.uint8)
+    # ``blocked_codes`` is a fresh tensor owned by this call, so the offset can
+    # be folded in place instead of materialising a second full float32 copy
+    # before the uint8 conversion.
+    blocked_codes.add_(offset)
+    packed = blocked_codes.reshape(w.shape).to(torch.uint8)
     return packed, chosen.to(torch.int8)
 
 
@@ -1330,8 +1335,12 @@ def recompose_blockfloat(
     levels = 1 << stored_mantissa_bits(bits)
     offset = 2 * levels - 1
     scale = torch.pow(2.0, exponents.to(torch.float32)).unsqueeze(-1)
-    blocked = codes.reshape(*exponents.shape, block).to(torch.float32)
-    return ((blocked - offset) / levels * scale).reshape_as(codes).contiguous()
+    # The decode is per-element and the staged tensor is local to this call, so
+    # fold the offset, level division and scale into it in place. The float32
+    # staging allocation is then the only weight-sized tensor in the function.
+    blocked = codes.reshape(*exponents.shape, block).to(torch.float32, copy=True)
+    blocked.sub_(offset).div_(levels).mul_(scale)
+    return blocked.reshape_as(codes).contiguous()
 
 
 def _pack_codes(codes: torch.Tensor, bits: int) -> torch.Tensor:
@@ -1407,10 +1416,10 @@ def _layer_bits(bits, layer_key: str) -> int:
 
 def save_blockfloat_checkpoint(
     model,
-    output_dir: str,
+    dst: str | os.PathLike[str],
     *,
     bits=4,
-    metadata: "Optional[dict]" = None,
+    meta: Optional[dict] = None,
 ) -> dict:
     """Write decoder linears as a bf4_b/bf8_b-native checkpoint.
 
@@ -1506,7 +1515,7 @@ def save_blockfloat_checkpoint(
                 tensors[f"{key}.bias"] = stored_bias
                 summary[key]["bias_dtype"] = _dtype_name(stored_bias)
 
-    os.makedirs(output_dir, exist_ok=True)
+    os.makedirs(dst, exist_ok=True)
     import tempfile
 
     from ..models.writer import _publish_staged_checkpoint
@@ -1515,7 +1524,7 @@ def save_blockfloat_checkpoint(
     # Caller metadata goes first: the format fields below describe how the payload
     # is encoded and are what the loader dispatches on, so they must win. A caller
     # that passed ``bits`` or ``layers`` would otherwise silently corrupt the file.
-    meta = dict(metadata or {})
+    meta = dict(meta or {})
     meta.update({
         "format": "tt-blockfloat",
         "version": BLOCKFLOAT_SAVE_FORMAT_VERSION,
@@ -1538,7 +1547,7 @@ def save_blockfloat_checkpoint(
     # new payload beside the old manifest, or a new manifest beside the old
     # payload.
     with tempfile.TemporaryDirectory(
-        prefix=".gptqmodel-blockfloat-payload-stage-", dir=output_dir
+        prefix=".gptqmodel-blockfloat-payload-stage-", dir=dst
     ) as stage:
         save_file(
             {key: value.contiguous() for key, value in tensors.items()},
@@ -1553,14 +1562,14 @@ def save_blockfloat_checkpoint(
         with open(os.path.join(stage, "blockfloat.json"), "w") as handle:
             json.dump(meta, handle, indent=1)
         _publish_staged_checkpoint(
-            stage, output_dir, BLOCKFLOAT_PAYLOAD, remove_index=False
+            stage, dst, BLOCKFLOAT_PAYLOAD, remove_index=False
         )
     # Count what actually reaches disk: packed codes and exponents, the dense
     # fallback weights, and every bias.
     total = sum(t.numel() * t.element_size() for t in tensors.values())
     dense_layers = len(summary) - len(quantized)
     log.info(
-        f"TTBlockFloat: wrote {len(summary)} layers to {output_dir} "
+        f"TTBlockFloat: wrote {len(summary)} layers to {dst} "
         f"({len(quantized)} block-float, {dense_layers} dense; "
         f"{total / 1024 / 1024:.2f} MiB payload, "
         f"{'/'.join(str(w) for w in widths) or 'none'}-bit)"
@@ -1574,18 +1583,18 @@ def save_blockfloat_checkpoint(
     }
 
 
-def _load_blockfloat_payload(checkpoint_dir: str) -> dict:
+def _load_blockfloat_payload(src: str | os.PathLike[str]) -> dict:
     """Read the safetensors tensor payload. A legacy pickle payload is refused."""
 
     import os
 
-    safetensors_path = os.path.join(checkpoint_dir, BLOCKFLOAT_PAYLOAD)
+    safetensors_path = os.path.join(src, BLOCKFLOAT_PAYLOAD)
     if os.path.isfile(safetensors_path):
         from gptqmodel.utils.safe import safetensors_load_file as load_file
 
         return load_file(safetensors_path)
 
-    legacy_path = os.path.join(checkpoint_dir, BLOCKFLOAT_PAYLOAD_LEGACY)
+    legacy_path = os.path.join(src, BLOCKFLOAT_PAYLOAD_LEGACY)
     if os.path.isfile(legacy_path):
         from ..weight_loader import UnsafeCheckpointError
 
@@ -1595,20 +1604,7 @@ def _load_blockfloat_payload(checkpoint_dir: str) -> dict:
             f"payloads; re-save the checkpoint so it ships {BLOCKFLOAT_PAYLOAD}."
         )
 
-    raise FileNotFoundError(f"no {BLOCKFLOAT_PAYLOAD} in {checkpoint_dir}")
-
-
-def load_blockfloat_into_model(model, checkpoint_dir: str) -> dict:
-    """Restore native grid weights into ``model`` from a saved checkpoint.
-
-    No quantisation happens here -- the codes are already on the hardware grid, so
-    this is arithmetic-free reconstruction and lands on the identical values.
-    """
-
-    # One implementation: the dense-restore path already resolves per-layer bit
-    # widths and validates the checkpoint header, so duplicating the unpack here
-    # would only be a second place to forget a mixed-width checkpoint.
-    return load_native_checkpoint_into_dense_model(model, checkpoint_dir)
+    raise FileNotFoundError(f"no {BLOCKFLOAT_PAYLOAD} in {src}")
 
 
 # --- serving a native checkpoint -------------------------------------------
@@ -1618,7 +1614,7 @@ def load_blockfloat_into_model(model, checkpoint_dir: str) -> dict:
 # directly, and provide a dense fallback so a native checkpoint is still usable
 # with ordinary PyTorch where a TT kernel is not appropriate.
 
-def read_blockfloat_checkpoint(checkpoint_dir: str) -> dict:
+def read_blockfloat_checkpoint(src: str | os.PathLike[str]) -> dict:
     """Read a native checkpoint into ``{layer_name: entry}``.
 
     Every layer the manifest lists is returned, including the ones stored dense
@@ -1630,13 +1626,13 @@ def read_blockfloat_checkpoint(checkpoint_dir: str) -> dict:
     import json
     import os
 
-    meta_path = os.path.join(checkpoint_dir, "blockfloat.json")
+    meta_path = os.path.join(src, "blockfloat.json")
     with open(meta_path) as handle:
         meta = json.load(handle)
     if meta.get("format") != "tt-blockfloat":
         raise ValueError(f"{meta_path} is not a tt-blockfloat checkpoint")
     bits = int(meta["bits"])
-    tensors = _load_blockfloat_payload(checkpoint_dir)
+    tensors = _load_blockfloat_payload(src)
     declared = meta.get("layers", {})
 
     layers = {}
@@ -1700,19 +1696,18 @@ def expand_native_layer(entry: dict) -> torch.Tensor:
     ).reshape(entry["shape"])
 
 
-def load_native_checkpoint_into_dense_model(model, checkpoint_dir: str) -> dict:
+def load_blockfloat_into_model(model, src: str | os.PathLike[str]) -> dict:
     """Populate a dense model from a native checkpoint.
 
     This is the bridge for paths that cannot consume codes directly: it reconstructs
-    the exact grid weights with no quantisation, so the result matches
-    :func:`load_blockfloat_into_model` bit-for-bit while allowing callers to build
-    the model however they like (for example on `meta` to skip a float allocation).
+    the exact grid weights without quantising again. Callers can construct
+    the target model on `meta` to skip a float allocation.
 
     Layers the manifest lists but the target model does not have are an error:
     a caller that gets a result back must not be left with un-restored weights.
     """
 
-    payload = read_blockfloat_checkpoint(checkpoint_dir)
+    payload = read_blockfloat_checkpoint(src)
     tensors = payload["layers"]
     blocks = _decoder_blocks(model)
     restored = {}
@@ -1730,7 +1725,7 @@ def load_native_checkpoint_into_dense_model(model, checkpoint_dir: str) -> dict:
                         # The checkpoint holds a bias this module cannot receive,
                         # so keeping the weight alone would drop saved state.
                         raise ValueError(
-                            f"{checkpoint_dir}: layer {key!r} stores a bias but the "
+                            f"{src}: layer {key!r} stores a bias but the "
                             "target module has none"
                         )
                     module.bias.copy_(entry["bias"].to(module.bias.dtype))
@@ -1741,7 +1736,7 @@ def load_native_checkpoint_into_dense_model(model, checkpoint_dir: str) -> dict:
         # caller would get a success while those weights stayed at their initial
         # values.
         raise ValueError(
-            f"{checkpoint_dir}: {len(unreachable)} checkpoint layer(s) have no "
+            f"{src}: {len(unreachable)} checkpoint layer(s) have no "
             f"target module in this model, e.g. {unreachable[:3]}"
         )
     return restored
@@ -1769,95 +1764,20 @@ SINGLE_SHARD_FILE = "model.safetensors"
 DEFAULT_MAX_SHARD_BYTES = 500 * 1024**2
 
 
-def _write_shards(
-    tensors: dict,
-    output_dir: str,
-    max_shard_bytes: int,
-    safetensors_metadata: "Optional[dict]" = None,
-    *,
-    model=None,
-    layer_prefixes: "Optional[list[str]]" = None,
-) -> dict:
-    """Write one authoritative safetensors layout and retire superseded weights."""
-
-    import json
-    import os
-    import tempfile
-
-    from ..models.writer import (
-        _publish_staged_checkpoint,
-        _read_safetensors_weight_map,
-        _remove_weight_files,
-        _retire_superseded_weight_shards,
-        _stream_state_dict_to_layer_dirs,
-        _tensor_source_from_tensor,
-    )
-    from .model import streaming_state_dict_to_shards
-
-    header_metadata = {str(key): str(value) for key, value in (safetensors_metadata or {}).items()}
-    header_metadata["format"] = "pt"
-    os.makedirs(output_dir, exist_ok=True)
-    previous = _read_safetensors_weight_map(output_dir) or {}
-    state_dict = {
-        name: _tensor_source_from_tensor(name, tensors[name])
-        for name in sorted(tensors)
-    }
-    # Stage every shard and the index before publishing any of them. A write
-    # failure (or a full disk) must leave the previous checkpoint loadable
-    # instead of replacing one shard of an older generation.
-    with tempfile.TemporaryDirectory(prefix=".gptqmodel-blockfloat-stage-", dir=output_dir) as stage:
-        if layer_prefixes is not None:
-            files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
-                state_dict,
-                save_dir=output_dir,
-                model_base_name="layer",
-                metadata=header_metadata,
-                max_shard_size=max_shard_bytes,
-                layer_prefixes=layer_prefixes,
-                model=model,
-                retire_old_shards=False,
-                staging_dir=stage,
-            )
-        else:
-            files, weight_map, total_bytes = streaming_state_dict_to_shards(
-                state_dict,
-                save_dir=output_dir,
-                model_base_name="model",
-                single_file_name=SINGLE_SHARD_FILE,
-                metadata=header_metadata,
-                max_shard_size=max_shard_bytes,
-                staging_dir=stage,
-            )
-
-        index_path = os.path.join(stage, INDEX_FILE)
-        os.makedirs(os.path.dirname(index_path), exist_ok=True)
-        with open(index_path, "w", encoding="utf-8") as handle:
-            json.dump(
-                {"metadata": {"total_size": total_bytes}, "weight_map": weight_map},
-                handle,
-                indent=2,
-            )
-        _publish_staged_checkpoint(stage, output_dir, INDEX_FILE, remove_index=False)
-
-    _remove_weight_files(output_dir, "model", keep=[*files, INDEX_FILE])
-    _retire_superseded_weight_shards(output_dir, previous.values(), files)
-    return {"weight_map": weight_map, "shards": len(files), "total_bytes": total_bytes}
-
-
-def read_hf_weight_map(checkpoint_dir: str) -> dict:
+def read_hf_weight_map(src: str | os.PathLike[str]) -> dict:
     """Read ``model.safetensors.index.json``, or synthesise one for a single file."""
 
     import json
     import os
 
-    index_path = os.path.join(checkpoint_dir, INDEX_FILE)
+    index_path = os.path.join(src, INDEX_FILE)
     if os.path.isfile(index_path):
         with open(index_path) as handle:
             weight_map = json.load(handle).get("weight_map") or {}
         if weight_map:
             return {str(key): str(value) for key, value in weight_map.items()}
 
-    single = os.path.join(checkpoint_dir, SINGLE_SHARD_FILE)
+    single = os.path.join(src, SINGLE_SHARD_FILE)
     if os.path.isfile(single):
         from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
@@ -1865,11 +1785,11 @@ def read_hf_weight_map(checkpoint_dir: str) -> dict:
             return dict.fromkeys(handle.keys(), SINGLE_SHARD_FILE)
 
     raise FileNotFoundError(
-        f"{checkpoint_dir} has no {INDEX_FILE} and no {SINGLE_SHARD_FILE}"
+        f"{src} has no {INDEX_FILE} and no {SINGLE_SHARD_FILE}"
     )
 
 
-def load_hf_state_dict(checkpoint_dir: str) -> dict:
+def load_hf_state_dict(src: str | os.PathLike[str]) -> dict:
     """Load every tensor named by the checkpoint's index.
 
     A checkpoint is a set of files, so a partial download is the ordinary
@@ -1883,17 +1803,17 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
 
     from ..weight_loader import safe_open
 
-    weight_map = read_hf_weight_map(checkpoint_dir)
+    weight_map = read_hf_weight_map(src)
     by_shard: dict = {}
     for name, shard in weight_map.items():
         by_shard.setdefault(shard, []).append(name)
 
     state = {}
     for shard, names in by_shard.items():
-        path = os.path.join(checkpoint_dir, shard)
+        path = os.path.join(src, shard)
         if not os.path.isfile(path):
             raise FileNotFoundError(
-                f"{checkpoint_dir}: the index references {shard!r}, but that file "
+                f"{src}: the index references {shard!r}, but that file "
                 "is missing, so the checkpoint is incomplete. Re-download it "
                 "rather than loading a partial directory."
             )
@@ -1905,12 +1825,12 @@ def load_hf_state_dict(checkpoint_dir: str) -> dict:
                     state.update((name, archive.get_tensor(name)) for name in names)
         except ValueError as exc:
             raise ValueError(
-                f"{checkpoint_dir}: {shard!r} is not a readable safetensors file "
+                f"{src}: {shard!r} is not a readable safetensors file "
                 f"({exc}). A truncated download is the usual cause."
             ) from exc
         if absent:
             raise ValueError(
-                f"{checkpoint_dir}: {shard!r} does not contain {len(absent)} "
+                f"{src}: {shard!r} does not contain {len(absent)} "
                 f"tensor(s) the index assigns to it, e.g. {absent[:3]}"
             )
     return state
@@ -2061,23 +1981,22 @@ def _modeling_base(model) -> "tuple[str, str]":
 
 def save_blockfloat_model(
     model,
-    output_dir: str,
+    dst: str | os.PathLike[str],
     *,
     bits=4,
     embed_bits: int = 8,
     tokenizer=None,
-    metadata: "Optional[dict]" = None,
-    safetensors_metadata: "Optional[dict]" = None,
-    max_shard_bytes: int = DEFAULT_MAX_SHARD_BYTES,
+    config_meta: Optional[dict] = None,
+    meta: Optional[dict] = None,
+    shard: ShardConfig | None = None,
     block_axis: "Optional[str]" = None,
-    layer_prefixes: "Optional[list[str]]" = None,
 ) -> dict:
     """Write a self-contained checkpoint in the standard HF layout.
 
     The directory is an ordinary HF model: ``model.safetensors`` shards plus
     ``model.safetensors.index.json``. There is no per-role payload file and no
-    sidecar manifest. The optional `layer_prefixes` groups the decoder
-    payload into layer directories while keeping one authoritative index.
+    sidecar manifest. Use ``shard`` to select the layout and file size limit.
+    ``meta`` sets safetensors headers and ``config_meta`` extends quantization_config.meta.
 
     Quantized tensors are named after the buffers their module owns
     (``<prefix>.codes`` / ``.exponents`` / ``.code_shape``). The embedding is
@@ -2092,9 +2011,15 @@ def save_blockfloat_model(
     """
 
     import json
-    import os
 
-    os.makedirs(output_dir, exist_ok=True)
+    from ..models.writer import _normalize_metadata, _write_checkpoint_shards
+
+    policy = ShardConfig.for_save(shard, DEFAULT_MAX_SHARD_BYTES)
+    header_metadata = _normalize_metadata(meta)
+    if config_meta is not None and not isinstance(config_meta, dict):
+        raise TypeError("config_meta must be a dictionary.")
+    json.dumps(config_meta)  # Validate before publishing any weights.
+    dst = os.fspath(dst)
     tensors: dict = {}
     bits_per_layer: dict = {}
     default_bits = _default_bits(bits)
@@ -2199,9 +2124,6 @@ def save_blockfloat_model(
 
     # Caller metadata must not claim a different encoding. The payload's own
     # format fields are authoritative, as they are in the native payload above.
-    header_metadata = {
-        str(key): str(value) for key, value in (safetensors_metadata or {}).items()
-    }
     header_metadata.update(
         {
             "format": "pt",
@@ -2210,9 +2132,9 @@ def save_blockfloat_model(
             "version": str(BLOCKFLOAT_SAVE_FORMAT_VERSION),
         }
     )
-    written = _write_shards(
-        tensors, output_dir, max_shard_bytes, header_metadata,
-        model=model, layer_prefixes=layer_prefixes,
+
+    written = _write_checkpoint_shards(
+        tensors, dst, shard=policy, meta=header_metadata, model=model,
     )
 
     config = model.config.to_dict()
@@ -2249,7 +2171,7 @@ def save_blockfloat_model(
         "lm_head_tied_to_embedding": tied,
         "embed_bits": stored_embed_bits,
         "bits_per_layer": bits_per_layer,
-        "meta": {**inherited_meta, **dict(metadata or {})},
+        "meta": {**inherited_meta, **dict(config_meta or {})},
     }
     if len(widths) > 1:
         quantization_config["mixed_bits"] = True
@@ -2272,13 +2194,13 @@ def save_blockfloat_model(
     # loader named by ``auto_map``, so the documented transformers entry point
     # is not refused along with bare packed checkpoints that have no loader.
     quantization_config["shipped_modeling_file"] = MODELING_FILE
-    with open(os.path.join(output_dir, "config.json"), "w") as handle:
+    with open(os.path.join(dst, "config.json"), "w") as handle:
         json.dump(config, handle, indent=2)
-    with open(os.path.join(output_dir, MODELING_FILE), "w") as handle:
+    with open(os.path.join(dst, MODELING_FILE), "w") as handle:
         handle.write(modeling_source)
 
     if tokenizer is not None:
-        tokenizer.save(output_dir)
+        tokenizer.save(dst)
 
     return {
         "layers": len(bits_per_layer),
@@ -2492,7 +2414,7 @@ def _materialize_dense_blockfloat_slots(model, state):
 
 
 def build_blockfloat_model(
-    checkpoint_dir: str, *, dtype=None
+    src: str | os.PathLike[str], *, dtype=None
 ) -> "tuple":
     """Build the torch model for a checkpoint directory.
 
@@ -2512,11 +2434,11 @@ def build_blockfloat_model(
 
     # Read the index first: a directory with no standard HF weight files is not a
     # checkpoint at all, and saying so is more useful than a config parse error.
-    state = load_hf_state_dict(checkpoint_dir)
+    state = load_hf_state_dict(src)
     if not state:
-        raise ValueError(f"{checkpoint_dir} has no tensors in its index")
+        raise ValueError(f"{src} has no tensors in its index")
 
-    config = NativeConfig.load(checkpoint_dir)
+    config = NativeConfig.load(src)
     dtype = resolve_blockfloat_dtype(dtype, config)
     quantization_config = getattr(config, "quantization_config", None) or {}
     if not isinstance(quantization_config, dict):
@@ -2525,7 +2447,7 @@ def build_blockfloat_model(
     widths = _resolve_layer_widths(state, quantization_config)
     if not widths:
         raise ValueError(
-            f"{checkpoint_dir} has no block-float tensors; it is a dense checkpoint"
+            f"{src} has no block-float tensors; it is a dense checkpoint"
         )
 
     # Build through the vendored concrete class so a checkpoint's own
@@ -2533,7 +2455,7 @@ def build_blockfloat_model(
     model_class = MODEL_FOR_CAUSAL_LM_MAPPING.get(config.model_type)
     if model_class is None:
         raise ValueError(
-            f"{checkpoint_dir} has unsupported model_type `{config.model_type}`"
+            f"{src} has unsupported model_type `{config.model_type}`"
         )
     # Build through the dtype-aware constructor, then cast per tensor. A blanket
     # ``.to(dtype)`` would also narrow Llama's float32 rotary ``inv_freq``, which
@@ -2548,7 +2470,7 @@ def build_blockfloat_model(
     block_axis = str(quantization_config.get("block_axis", "in"))
     if block_axis not in ("in", "out"):
         raise ValueError(
-            f"{checkpoint_dir}: quantization_config.block_axis must be 'in' or "
+            f"{src}: quantization_config.block_axis must be 'in' or "
             f"'out', got {block_axis!r}"
         )
     # A checkpoint may store a quantized module's bias in a wider dtype than its
@@ -2584,7 +2506,7 @@ def build_blockfloat_model(
     ]
     if unexpected:
         raise ValueError(
-            f"{checkpoint_dir} contains tensors this config has no home for: "
+            f"{src} contains tensors this config has no home for: "
             f"{sorted(unexpected)[:5]}"
         )
     required = [
@@ -2592,7 +2514,7 @@ def build_blockfloat_model(
     ]
     if required:
         raise ValueError(
-            f"{checkpoint_dir} does not supply {len(required)} required tensors, "
+            f"{src} does not supply {len(required)} required tensors, "
             f"e.g. {sorted(required)[:5]}"
         )
 
@@ -2611,7 +2533,7 @@ def build_blockfloat_model(
 
 
 def load_blockfloat_model(
-    checkpoint_dir: str, *, dtype=None
+    src: str | os.PathLike[str], *, dtype=None
 ) -> "tuple":
     """Load a checkpoint written by :func:`save_blockfloat_model`.
 
@@ -2622,7 +2544,7 @@ def load_blockfloat_model(
     ``dtype`` follows the same rule as :func:`build_blockfloat_model`.
     """
 
-    model, restored, _info = build_blockfloat_model(checkpoint_dir, dtype=dtype)
+    model, restored, _info = build_blockfloat_model(src, dtype=dtype)
     return model, restored
 
 

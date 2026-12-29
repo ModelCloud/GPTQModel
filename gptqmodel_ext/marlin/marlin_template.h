@@ -56,7 +56,7 @@ template <typename scalar_t,  // compute dtype, half or nv_float16
                                      // with a separate quantization scale
           const bool is_zp_float     // is zero point of float16 type?
           >
-__global__ void Marlin(
+__global__ void cutlass_Marlin(
     const int4* __restrict__ A,  // fp16 input matrix of shape mxk
     const int4* __restrict__ B,  // 4bit quantized weight matrix of shape kxn
     int4* __restrict__ C,        // fp16 output buffer of shape mxn
@@ -233,7 +233,7 @@ template <typename scalar_t,  // compute dtype, half or nv_float16
           const bool hybrid  // hybrid tile-then-stripe schedule (#5222); the
                              // host enables it only for large M
           >
-__global__ void Marlin(
+__global__ void cutlass_Marlin(
     const int4* __restrict__ A0,  // fp16 input matrix of shape mxk
     const int4* __restrict__ B,   // 4bit quantized weight matrix of shape kxn
     int4* __restrict__ C0,        // fp16 output buffer of shape mxn

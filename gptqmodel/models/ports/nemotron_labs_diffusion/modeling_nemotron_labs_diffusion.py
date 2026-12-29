@@ -10,7 +10,7 @@ import torch
 from torch import nn
 from torch.nn import CrossEntropyLoss
 
-from ..runtime import BaseModelOutput, Cache, ModelOutput, can_return_tuple, deprecate_kwarg
+from ..runtime import BaseModelOutput, Cache, ModelOutput, can_return_tuple
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 from .generation import DiffusionGenerationMixin
 from .modeling_ministral import Ministral3Model, Ministral3ModelBase
@@ -84,7 +84,6 @@ class NemotronLabsDiffusionModel(Ministral3ModelBase, DiffusionGenerationMixin):
 
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor,
@@ -141,7 +140,7 @@ class NemotronLabsDiffusionModel(Ministral3ModelBase, DiffusionGenerationMixin):
             noisy_inputs = torch.cat([noisy_inputs, input_ids], dim=1)
 
         enc_out  = self.encoder(
-            past_key_values=cache,
+            cache=cache,
             input_ids=noisy_inputs,
             attention_mask=attention_mask,
             position_ids=position_ids,
@@ -228,7 +227,7 @@ class NemotronLabsDiffusionModel(Ministral3ModelBase, DiffusionGenerationMixin):
             loss=loss if not is_teacher else logits,
             logits=logits,
             causal_logits=causal_logits,
-            past_key_values=enc_out.past_key_values,
+            cache=enc_out.cache,
             hidden_states=enc_out.hidden_states,
             attentions=enc_out.attentions,
         )

@@ -14,11 +14,11 @@ import tempfile  # noqa: E402
 
 import torch  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
-from transformers import AutoTokenizer  # noqa: E402
 
 from gptqmodel import (
     CalibrationConfig,
     GPTQModel,  # noqa: E402
+    Tokenizer,  # noqa: E402
 )
 from gptqmodel.quantization import QuantizeConfig  # noqa: E402
 
@@ -50,7 +50,7 @@ class TestQuantBatch(ModelTest):
 
     @classmethod
     def setUpClass(self):
-        self.tokenizer = AutoTokenizer.from_pretrained(self.NATIVE_MODEL_ID, use_fast=True)
+        self.tokenizer = Tokenizer.load(src=self.NATIVE_MODEL_ID)
 
         if not self.tokenizer.pad_token_id:
             self.tokenizer.pad_token_id = self.tokenizer.eos_token_id
@@ -65,7 +65,7 @@ class TestQuantBatch(ModelTest):
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
 
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1))
@@ -86,7 +86,7 @@ class TestQuantBatch(ModelTest):
 
             model = GPTQModel.load(
                 self.NATIVE_MODEL_ID,
-                quantize_config=quantize_config,
+                quant=quantize_config,
             )
 
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=256))

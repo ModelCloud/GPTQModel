@@ -12,7 +12,7 @@ from torch import nn
 from gptqmodel import CalibrationConfig
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.utils.model import load_weights
 from gptqmodel.weight_loader import Placement, load_offloaded_weight
 
 
@@ -103,8 +103,8 @@ def test_native_policy_restores_exact_dense_values_without_widening_packed_state
     # Quantization metadata follows its own checkpoint dtype, even if a native
     # policy's broad regex also matches the packed module.
     kwargs = {"key_converter": lambda name: name.removeprefix(prefix)} if prefix else {}
-    load_checkpoint_in_model_then_tie_weights(
-        model, checkpoint=checkpoint, dtype=dtype, placement=Placement.single("cpu"), **kwargs,
+    load_weights(
+        model, src=checkpoint, dtype=dtype, placement=Placement.single("cpu"), **kwargs,
     )
     assert model.state_dict().keys() == values.keys()
     for name, value in values.items():
@@ -121,8 +121,8 @@ def test_native_policy_disk_offload_keeps_payload_and_index_consistent(tmp_path,
     checkpoint, values = write_checkpoint(tmp_path, source_dtype=source_dtype, sharded=True, prefix="upstream_")
     model = PolicyModel().to(dtype=dtype)
     folder = tmp_path / "offloaded"
-    load_checkpoint_in_model_then_tie_weights(
-        model, checkpoint=checkpoint, dtype=dtype,
+    load_weights(
+        model, src=checkpoint, dtype=dtype,
         placement=Placement({"block.gate": "disk>cpu", "block.moe_statics": "disk>cpu", "": "cpu"}),
         offload_dir=folder, offload_buffers=offload_buffers,
         key_converter=lambda name: name.removeprefix("upstream_"),
@@ -151,9 +151,9 @@ def test_native_policy_rejects_invalid_regex_then_retries_same_model(tmp_path, d
     model = PolicyModel().to(dtype=dtype)
     model._keep_in_fp32_modules_strict = ["["]
     with pytest.raises(ValueError, match="native FP32"):
-        load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
+        load_weights(model, src=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
     model._keep_in_fp32_modules_strict = PolicyModel._keep_in_fp32_modules_strict
-    load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
+    load_weights(model, src=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
     torch.testing.assert_close(model.block.gate.weight, values["block.gate.weight"], rtol=0, atol=0)
 
 
@@ -165,7 +165,7 @@ def test_native_policy_matches_transformers_unanchored_regex_semantics(tmp_path,
     # equality. Here an unanchored rule deliberately includes not_gate.weight.
     model._keep_in_fp32_modules_strict = ["gate.weight"]
     model._keep_in_fp32_modules = None
-    load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
+    load_weights(model, src=checkpoint, dtype=dtype, placement=Placement.single("cpu"))
     for name in ("block.gate.weight", "block.not_gate.weight"):
         module_name, _, leaf = name.rpartition(".")
         torch.testing.assert_close(getattr(model.get_submodule(module_name), leaf), values[name], rtol=0, atol=0)
@@ -175,8 +175,8 @@ def test_native_policy_matches_transformers_unanchored_regex_semantics(tmp_path,
 def test_native_policy_keeps_an_existing_fp16_override(tmp_path):
     checkpoint, values = write_checkpoint(tmp_path, prefix="upstream_")
     model = PolicyModel().half()
-    load_checkpoint_in_model_then_tie_weights(
-        model, checkpoint=checkpoint, placement=Placement.single("cpu"), dtype=torch.float16,
+    load_weights(
+        model, src=checkpoint, placement=Placement.single("cpu"), dtype=torch.float16,
         keep_in_fp32_modules=["block.projection"], key_converter=lambda name: name.removeprefix("upstream_"),
     )
     torch.testing.assert_close(model.block.gate.weight, values["block.gate.weight"], rtol=0, atol=0)
@@ -194,10 +194,10 @@ def test_native_policy_missing_tensor_cleans_remap_then_retries_same_model(tmp_p
     kwargs = {"dtype": dtype, "placement": Placement.single("cpu"),
               "key_converter": lambda name: name.removeprefix("upstream_")}
     with pytest.raises(RuntimeError, match="missing from checkpoint.*block.moe_statics.correction"):
-        load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, **kwargs)
+        load_weights(model, src=checkpoint, **kwargs)
     assert not list(tmp_path.glob("gptqmodel-key-remap-*"))
     save_file(stored, checkpoint, metadata={"format": "pt"})
-    load_checkpoint_in_model_then_tie_weights(model, checkpoint=checkpoint, **kwargs)
+    load_weights(model, src=checkpoint, **kwargs)
     for name, value in values.items():
         torch.testing.assert_close(model.state_dict()[name], value.to(expected_dtype(name, value, dtype)),
                                    rtol=0, atol=0, msg=name)
@@ -209,7 +209,7 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     # checkpoint/tokenizer fixture, not a mocked model or loader.
     from test_ernie4_5_moe_local_port import checkpoint
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import AWQConfig
 
     source = tmp_path / "source"
@@ -219,8 +219,8 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     bias.copy_(torch.tensor([0.001234567, -0.1234567, 0.2345678]))
     reference.save_pretrained(source)
     model = GPTQModel.load(
-        str(source), quantize_config=AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False),
-        backend=BACKEND.TORCH, dtype=dtype, attn_implementation="eager",
+        str(source), quant=AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False),
+        backend=BACKEND.TORCH, dtype=dtype, attn=EagerAttn(),
     )
     ids = torch.tensor([[1, 4, 5, 6, 7, 8, 9, 10]])
     model.quantize(
@@ -238,7 +238,7 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     payload = payloads[0]
     stored = load_file(payload)
     verified = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
-                             dtype=dtype, attn_implementation="eager")
+                             dtype=dtype, attn=EagerAttn())
     torch.testing.assert_close(verified.model.state_dict()[bias_name], bias, rtol=0, atol=0)
     # ERNIE AWQ folds post_attention_layernorm scales into the routed experts
     # and compensates the native-fp32 router, so the saved router equals the
@@ -253,12 +253,12 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     default_dtype = torch.get_default_dtype()
     with pytest.raises(RuntimeError, match="missing from checkpoint.*e_score_correction_bias"):
         GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
-                      dtype=dtype, attn_implementation="eager")
+                      dtype=dtype, attn=EagerAttn())
     assert torch.get_default_dtype() == default_dtype
     assert not list(destination.glob("gptqmodel-key-remap-*"))
     save_file(stored, payload, metadata={"format": "pt"})
     restored = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
-                             dtype=dtype, attn_implementation="eager")
+                             dtype=dtype, attn=EagerAttn())
     assert restored.model.state_dict().keys() == expected.keys()
     for name, value in expected.items():
         torch.testing.assert_close(restored.model.state_dict()[name], value, rtol=0, atol=0, msg=name)

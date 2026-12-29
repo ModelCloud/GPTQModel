@@ -5,10 +5,10 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import use_experts_implementation
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import topk_softmax
+from gptqmodel_torch.router_loss import load_balancing_loss_func
 
 from ...runtime import (
     GradientCheckpointingLayer,
@@ -16,8 +16,9 @@ from ...runtime import (
     MoeModelOutputWithPast,
     OutputRecorder,
     can_return_tuple,
-    deprecate_kwarg,
+    use_experts_implementation,
 )
+from ...runtime import initialization as init
 from ..granite.modeling_granite import (
     GraniteAttention,
     GraniteForCausalLM,
@@ -41,9 +42,9 @@ class GraniteMoeTopKRouter(nn.Module):
         self.weight = nn.Parameter(torch.empty(self.num_experts, config.hidden_size))
 
     def forward(self, hidden_states):
-        scores = F.linear(hidden_states, self.weight)
-        selected, indices = scores.topk(self.top_k, dim=-1)
-        return scores, selected.softmax(dim=-1, dtype=torch.float32).to(hidden_states.dtype), indices
+        scores = F.linear(hidden_states, self.weight).float()
+        weights, indices = topk_softmax(scores, self.top_k, stable=False)
+        return scores, weights.to(hidden_states.dtype), indices
 
 
 @use_experts_implementation
@@ -154,23 +155,6 @@ class GraniteMoeModel(GraniteModel, GraniteMoeModelBase):
     output_class = MoeModelOutputWithPast
 
 
-def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_mask=None):
-    if not isinstance(gate_logits, tuple):
-        return 0
-    device = gate_logits[0].device
-    probabilities = torch.cat([layer.to(device) for layer in gate_logits]).softmax(-1)
-    experts = probabilities.topk(top_k, dim=-1).indices
-    choices = F.one_hot(experts, num_classes=num_experts).float()
-    if attention_mask is None:
-        frequency = choices.mean(0)
-        mass = probabilities.mean(0)
-    else:
-        valid = attention_mask.reshape(-1).to(device).repeat(len(gate_logits)).unsqueeze(-1)
-        frequency = (choices * valid.unsqueeze(-1)).sum(0) / valid.sum()
-        mass = (probabilities * valid).sum(0) / valid.sum()
-    return (frequency * mass).sum() * num_experts
-
-
 class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoeModelBase):
     _can_set_experts_implementation_cached_value = True
     config_class = GraniteMoeConfig
@@ -183,7 +167,6 @@ class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoeModelBase):
         self.router_aux_loss_coef = config.router_aux_loss_coef
         self.logits_scaling = config.logits_scaling
 
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     @can_return_tuple
     def forward(self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None,
                 labels=None, output_router_logits=None, logits_to_keep=0, **kwargs):

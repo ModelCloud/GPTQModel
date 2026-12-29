@@ -113,18 +113,35 @@
  # Adapted from gptqmodel.models.ports.native.hunyuan_vl.image_processing_hunyuan_vl.HunYuanVLImageProcessorKwargs
 --- a/hunyuan_vl/processing_hunyuan_vl.py
 +++ b/hunyuan_vl/processing_hunyuan_vl.py
-@@ -16,9 +16,12 @@
+@@ -15,14 +15,16 @@
+ # limitations under the License.
  import pcre
  
- from ...runtime import ImageInput
+-from ...runtime import ImageInput
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
-+from ...runtime import Unpack
- from ...runtime import PreTokenizedInput, TextInput
+-from ...runtime import PreTokenizedInput, TextInput
 -from ...runtime import auto_docstring, logging
-+from ...runtime import auto_docstring
-+from ...runtime import logging
- from ...runtime import deprecate_attr
+-from transformers.utils.deprecation import deprecate_attr
+-
+-
+-logger = logging.get_logger(__name__)
++from ...runtime import (
++    ImageInput,
++    MultiModalData,
++    PreTokenizedInput,
++    ProcessingKwargs,
++    ProcessorMixin,
++    TextInput,
++    Unpack,
++    auto_docstring,
++)
  
  
+ @auto_docstring
+@@ -151,6 +153,4 @@
+         return super().model_input_names + ["mm_token_type_ids"]
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"HunYuanVLProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["HunYuanVLProcessor"]

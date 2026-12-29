@@ -15,7 +15,7 @@ from gptqmodel.models.loader import (
 from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 from gptqmodel.models.ports.native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from gptqmodel.models.ports.runtime.checkpoint_io import _construction_context
-from gptqmodel.utils.hf import assert_loaded_model_state
+from gptqmodel.utils.loading import assert_loaded_model_state
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -215,7 +215,7 @@ def test_concurrent_native_construction_does_not_break_quantized_loads(tmp_path)
     quantized = tmp_path / "quantized"
     model = GPTQModel.load(
         str(source),
-        RTNConfig(bits=4, group_size=32),
+        quant=RTNConfig(bits=4, group_size=32),
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float16,

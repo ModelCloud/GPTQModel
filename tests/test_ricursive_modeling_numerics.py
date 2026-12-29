@@ -131,7 +131,7 @@ def test_eviction_and_blocks(cache_kind, window, mask_kind, chunks):
         block_mask = None if mask is None else mask if mask_kind == "capacity" else mask[:, :end]
         out = model(
             ids[:, start:end],
-            past_key_values=cache,
+            cache=cache,
             attention_mask=block_mask,
             use_cache=True,
         )

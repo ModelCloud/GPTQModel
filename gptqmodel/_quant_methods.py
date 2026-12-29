@@ -30,7 +30,11 @@ SINQ_EXPORT_QUANT_METHOD = "gptqmodel_sinq"
 #: checkpoint as GPTQ; the internal method is preserved separately in ``meta``.
 EXPORTED_QUANT_METHOD_NAMES = {
     "admmq": "gptq",
+    "quantease": "gptq",
+    "signround": "gptq",
+    "vqround": "gptq",
     "ostquant": "gptq",
+    "tsgo": "gptq",
     "sinq": SINQ_EXPORT_QUANT_METHOD,
 }
 
@@ -83,6 +87,9 @@ REFUSED_HF_QUANT_METHODS = {
     "tetra": "Tetra",
     "llvq": "LLVQ",
     "fitq": "FITQ",
+    "cdquant": "CDQuant",
+    "kronq": "KronQ",
+    "recast": "ReCast",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 
@@ -109,6 +116,9 @@ REFUSED_HF_QUANT_METHOD_REMEDIES = {
     "tetra": "`GPTQModel.load`",
     "llvq": "`GPTQModel.load`",
     "fitq": "`GPTQModel.load`",
+    "cdquant": "`GPTQModel.load`",
+    "kronq": "`GPTQModel.load`",
+    "recast": "`GPTQModel.load`",
     SINQ_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
     GGUF_EXPORT_QUANT_METHOD: "`GPTQModel.load`",
 }
@@ -130,6 +140,9 @@ REFUSED_HF_QUANT_METHOD_SUPPORT_ROWS = {
     "tetra": "[Tetra](tetra.md)",
     "llvq": "[LLVQ](llvq.md)",
     "fitq": "[FITQ](fitq.md)",
+    "cdquant": "[CDQuant](cdquant.md)",
+    "kronq": "[KronQ](kronq.md)",
+    "recast": "[ReCast](recast.md)",
     SINQ_EXPORT_QUANT_METHOD: "SINQ",
 }
 

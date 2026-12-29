@@ -58,12 +58,22 @@ def frame_patch_rows(frames, patch, merge, *, temporal_repeat=1):
     return tiles.reshape(-1, channels * temporal_repeat * patch**2), (count, height // patch, width // patch)
 
 
-def patch_position_ids(mask, side):
+def patch_position_ids(mask, side, *, reciprocal_step=False):
     height = mask[:, :, 0].sum(-1).clamp_min(1)
     width = mask[:, 0, :].sum(-1).clamp_min(1)
-    buckets = torch.arange(1, side, device=mask.device).float() / side
-    rows = torch.arange(mask.size(1), device=mask.device)[None] / height[:, None]
-    cols = torch.arange(mask.size(2), device=mask.device)[None] / width[:, None]
+    if reciprocal_step:
+        # Idefics indexes a normalized grid with two FP32 step sizes.
+        # CUDA division can place a coordinate below its own bucket boundary.
+        step = 1.0 / side
+        buckets = torch.arange(step, 1.0, step, dtype=torch.float32, device=mask.device)
+        rows = torch.arange(mask.size(1), dtype=torch.float32, device=mask.device)
+        cols = torch.arange(mask.size(2), dtype=torch.float32, device=mask.device)
+        rows = (height.float().reciprocal()[:, None] * rows).clamp_max(1 - 1e-6)
+        cols = (width.float().reciprocal()[:, None] * cols).clamp_max(1 - 1e-6)
+    else:
+        buckets = torch.arange(1, side, device=mask.device).float() / side
+        rows = torch.arange(mask.size(1), device=mask.device)[None] / height[:, None]
+        cols = torch.arange(mask.size(2), device=mask.device)[None] / width[:, None]
     y = torch.bucketize(rows, buckets, right=True)
     x = torch.bucketize(cols, buckets, right=True)
     return (y[:, :, None] * side + x[:, None]).masked_fill(~mask.bool(), 0).flatten(1)

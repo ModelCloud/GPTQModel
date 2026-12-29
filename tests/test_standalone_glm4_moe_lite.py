@@ -63,7 +63,7 @@ def test_glm4_moe_lite_latent_cache_and_router(packed):
 
     path, idx = packed
     model = load_checkpoint(path, dtype=torch.float16)
-    gate = model.model.layers[idx].mlp.gate
+    gate = model.model.layers[idx].mlp.router
     assert gate.weight.dtype == gate.e_score_correction_bias.dtype == torch.float32
     cache = model(torch.tensor([[1, 7, 18]]), use_cache=True).cache
     latent, position_key = cache.layers[0]

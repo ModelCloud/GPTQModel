@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 import torch
 from torch import nn
 
-from ..dimensions import checkpoint_dimensions
 from .. import checkpoint
+from ..dimensions import checkpoint_dimensions
 from ..gptq import GPTQLinear
 from ..mx import decode_weight
 from .layers import V41PackedLinear
@@ -119,17 +119,9 @@ def load(config, directory, index, device, dtype):
         value = value.to(device=device, dtype=slot.dtype)
         setattr(module, leaf, nn.Parameter(value, requires_grad=False) if isinstance(slot, nn.Parameter) else value)
     if tables:
-        from tokenizers import Tokenizer
+        from tokenicer.compat.models.deepseek_v41_tokenizer import Vocabulary
 
-        tokenizer = Tokenizer.from_file(str(checkpoint._source_file(directory, "tokenizer.json")))
-
-        class Vocabulary:
-            backend_tokenizer = tokenizer
-
-            def __len__(self):
-                return tokenizer.get_vocab_size(with_added_tokens=True)
-
-        model.initialize_engram(Vocabulary())
+        model.initialize_engram(Vocabulary(checkpoint._source_file(directory, "tokenizer.json")))
     return model.eval()
 
 

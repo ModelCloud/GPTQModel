@@ -2724,7 +2724,7 @@ def test_sinq_quantize_save_reload_round_trip(
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
     model.quantize(None)
 
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]])
@@ -2832,7 +2832,7 @@ def test_sinq_dense_fp64_export_preserves_scale_product(tmp_path, affine_scale, 
     save_file(packed, source / "model.safetensors")
 
     output = tmp_path / "dense"
-    dequantize_checkpoint(source, output, target_dtype=torch.float64)
+    dequantize_checkpoint(src=source, dst=output, dtype=torch.float64)
     weight = load_file(output / "model.safetensors")["proj.weight"]
     reference = torch.zeros(3, 8, dtype=torch.float64)
     reference[:, 0] = expected
@@ -2877,7 +2877,7 @@ def test_sinq_dense_checkpoint_export_folds_column_scale(tmp_path, sharded):
         save_file(packed, source / "model.safetensors")
 
     output = tmp_path / "dense"
-    dequantize_checkpoint(source, output, target_dtype=torch.float32)
+    dequantize_checkpoint(src=source, dst=output, dtype=torch.float32)
     weights = {}
     for shard in output.glob("*.safetensors"):
         weights.update(load_file(shard))
@@ -2897,7 +2897,7 @@ def test_sinq_dense_checkpoint_export_folds_column_scale(tmp_path, sharded):
         save_file({column_key: packed[column_key]}, output / column_shard)
         manifest["completed"].append(column_shard)
     manifest_path.write_text(json.dumps(manifest))
-    dequantize_checkpoint(source, output, target_dtype=torch.float32, resume=True)
+    dequantize_checkpoint(src=source, dst=output, dtype=torch.float32, resume=True)
     torch.testing.assert_close(load_file(weight_file)["proj.weight"], expected, rtol=0, atol=0)
     if sharded:
         assert not (output / column_shard).exists()
@@ -2911,7 +2911,7 @@ def test_sinq_dense_checkpoint_export_folds_column_scale(tmp_path, sharded):
         del packed["proj.sinq_scale"]
         save_file(packed, source / "model.safetensors")
     with pytest.raises(KeyError, match="sinq_scale"):
-        dequantize_checkpoint(source, tmp_path / "incomplete", target_dtype=torch.float32)
+        dequantize_checkpoint(src=source, dst=tmp_path / "incomplete", dtype=torch.float32)
 
 
 @pytest.mark.parametrize(("codebook", "bits"), [("nf4", 4), ("nf3", 3)])
@@ -2942,7 +2942,7 @@ def test_sinq_nf_dense_checkpoint_export_matches_effective_weight(
     save_file(tensors, source / "model.safetensors")
 
     output = tmp_path / "dense"
-    dequantize_checkpoint(source, output, target_dtype=torch.float32)
+    dequantize_checkpoint(src=source, dst=output, dtype=torch.float32)
     weight = load_file(output / "model.safetensors")["proj.weight"]
     expected = module.effective_weight().T.float()
     torch.testing.assert_close(weight, expected, rtol=0, atol=0)
@@ -2983,7 +2983,7 @@ def test_sinq_dense_checkpoint_export_applies_2d_row_blocks(tmp_path):
     save_file(packed, source / "model.safetensors")
 
     output = tmp_path / "dense"
-    dequantize_checkpoint(source, output, target_dtype=torch.float32)
+    dequantize_checkpoint(src=source, dst=output, dtype=torch.float32)
     weight = load_file(output / "model.safetensors")["proj.weight"]
 
     expected = torch.zeros((10, 9), dtype=torch.float32)
@@ -4430,7 +4430,7 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(tmp_path), qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float32)
     dense_targets = {
         name: module
         for name, module in model.model.named_modules()
@@ -4543,7 +4543,7 @@ def test_sinq_awq_tiny_model_requires_and_uses_calibration(tmp_path):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(tmp_path), qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float32)
     with pytest.raises(ValueError, match="requires CalibrationConfig.dataset"):
         model.quantize()
 

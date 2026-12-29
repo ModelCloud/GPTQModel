@@ -29,7 +29,9 @@ at::Tensor vptq_dequantize_cuda(
     int64_t norm_dim,
     bool preserve_half_range,
     bool validate_on_device,
-    c10::optional<at::ScalarType> out_dtype);
+    c10::optional<at::ScalarType> out_dtype,
+    int64_t index_start,
+    int64_t index_end);
 
 at::Tensor vptq_linear_cuda(
     const at::Tensor& x,

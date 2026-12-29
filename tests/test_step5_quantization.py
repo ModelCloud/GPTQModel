@@ -19,7 +19,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.ports.step5 import (
     Step5Config,
     Step5ForCausalLM,
@@ -277,10 +277,10 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
     source_state = _write_source(source, multimodal=False)
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         dtype=torch.float16,
         backend=backend,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     expected = _expected_packed()
     excluded = _excluded_snapshot(wrapper.model, expected)
@@ -416,7 +416,7 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
     _write_source(source, multimodal=True)
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=GPTQConfig(
+        quant=GPTQConfig(
             bits=4,
             group_size=16,
             device="cpu",
@@ -425,7 +425,7 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
         ),
         dtype=torch.float16,
         backend=BACKEND.TORCH,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     expected = _expected_packed()
     excluded = _excluded_snapshot(wrapper.model, expected)
@@ -534,7 +534,7 @@ _STANDALONE_BODY = textwrap.dedent(
     ids = torch.tensor([[3, 8, 7, 12, 33, 9, 14]])
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=GPTQConfig(
+        quant=GPTQConfig(
             bits=4,
             group_size=16,
             device="cpu",

@@ -66,8 +66,7 @@ The Flash-family reference is
 `tests/module_tree/test_flash_model_tree_consumption.py`. A missing optional
 remote implementation may skip its real-model test with a precise reason,
 but must still run the registry contract. Do not blanket-skip exceptions or
-report a skipped case as validated. Unsupported registry sentinels such as
-original `dbrx` require an explicit rejection test, not positive coverage.
+state a skipped case as validated. Native DBRX requires fused-bank forward parity before and after defusion and public packed reload tests.
 
 Run the registry contract, the new model-specific test, and affected consumer
 tests. Record the exact commands, pass/skip counts, dependency limitations,

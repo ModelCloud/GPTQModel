@@ -170,7 +170,7 @@ class ConditionalDispatchAdapter:
             processor_inputs = {}
         if not isinstance(processor_inputs, Mapping):
             raise TypeError("processor_inputs must be a mapping of model input names to values")
-        reserved = {"cache", "past_key_values", "cache_position", "use_cache", "return_dict", "labels"}
+        reserved = {"cache", "cache_position", "use_cache", "return_dict", "labels"}
         conflicts = reserved.intersection(processor_inputs)
         if conflicts:
             raise ValueError(f"Dispatcher owns generation arguments {sorted(conflicts)}")

@@ -193,7 +193,7 @@ def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dty
         tol = .002 if dtype == torch.float16 else .02 if dtype == torch.bfloat16 else 2e-5
         torch.testing.assert_close(actual.logits, expected, atol=tol, rtol=tol)
         next_ids = torch.tensor([[7, 8, 9, 10]])
-        continued = model(input_ids=next_ids, past_key_values=actual.past_key_values, use_cache=True).logits
+        continued = model(input_ids=next_ids, cache=actual.cache, use_cache=True).logits
         full_inputs = dict(inputs, input_ids=torch.cat([inputs["input_ids"], next_ids], -1))
         full_inputs.pop("attention_mask")
         torch.testing.assert_close(continued, model(**full_inputs, use_cache=False).logits[:, -4:], atol=tol, rtol=tol)
@@ -215,7 +215,7 @@ def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dty
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
 def test_public_hostile_maps_processor_and_repaired_checkpoint_retry(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     model = _model()
     model.save(tmp_path)
@@ -240,9 +240,9 @@ def test_public_hostile_maps_processor_and_repaired_checkpoint_retry(tmp_path, m
     original = checkpoint.read_bytes()
     checkpoint.write_bytes(b"broken safetensors")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|deserializ"):
-        GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     checkpoint.write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded) is Ovis2_5QModel and type(loaded.model) is Ovis2_5
     assert type(loaded.processor) is Ovis2_5Processor
     assert loaded.model.text_tokenizer is loaded.tokenizer.tokenizer is loaded.processor.tokenizer
@@ -416,7 +416,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
         "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
         "mlp.gate", "mlp.up", "mlp.down")}
     dense = {k: v.clone() for k, v in model.state_dict().items() if k not in quantized_weights}
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(
         device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload")), backend=BACKEND.TORCH, dtype=torch.float16)
     image = Image.fromarray(np.arange(192, dtype=np.uint8).reshape(8, 8, 3))

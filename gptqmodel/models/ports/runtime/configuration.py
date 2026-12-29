@@ -845,7 +845,7 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
-        token: str | bool | None = None,
+        auth: str | None = None,
         revision: str = "main",
         **kwargs,
     ) -> ConfigT:
@@ -870,9 +870,8 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
             proxies (`dict[str, str]`, *optional*):
                 A dictionary of proxy servers to use by protocol or endpoint, e.g., `{'http': 'foo.bar:3128',
                 'http://hostname': 'foo.bar:4012'}.` The proxies are used on each request.
-            token (`str` or `bool`, *optional*):
-                The token to use as HTTP bearer authorization for remote files. If `True`, or not specified, will use
-                the token generated when running `hf auth login` (stored in `~/.huggingface`).
+            auth (`str`, *optional*):
+                Non-empty Hub credential for the selected checkpoint.
             revision (`str`, *optional*, defaults to `"main"`):
                 The specific model version to use. It can be a branch name, a tag name, or a commit id, since we use a
                 git-based system for storing models and other artifacts on huggingface.co, so `revision` can be any
@@ -906,13 +905,15 @@ class ConfigBase(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfig
         ```python
         from gptqmodel import ModelConfig
 
-        config = ModelConfig.load("./checkpoint")
-        config.save("./export")
+        config = ModelConfig.load(src="./checkpoint")
+        config.save(dst="./export")
         ```"""
+        from ..native.auto import _hub_options
+
         kwargs["cache_dir"] = cache_dir
         kwargs["force_download"] = force_download
         kwargs["local_files_only"] = local_files_only
-        kwargs["token"] = token
+        kwargs = _hub_options(auth, kwargs)
         kwargs["revision"] = revision
 
         config_dict, kwargs = cls.get_config_dict(src, **kwargs)

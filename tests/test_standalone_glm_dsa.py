@@ -5,6 +5,7 @@
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
 
@@ -39,7 +40,7 @@ def packed(tmp_path_factory, request):
     if shared:
         settings.update(num_hidden_layers=4, first_k_dense_replace=3, index_topk_pattern="FSFS")
     model = GlmMoeDsaForCausalLM(GlmMoeDsaConfig(**settings))
-    model.save(source, max_shard_size="32KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     save_tokenizer(source)
     return convert_sharded(source, path / "packed", request.param.removeprefix("shared_")), 48 if shared else 32
 
@@ -57,7 +58,7 @@ def test_glm_router_excludes_inactive_negative_groups():
 
     model = StandaloneGlmMoeDsa({**_TINY, "quantization_config": _PACKED})
     mlp = model.model.layers[1].mlp
-    mlp.gate.e_score_correction_bias.copy_(torch.tensor([-1.0, -1.1, -2.0, -2.1]))
+    mlp.router.e_score_correction_bias.copy_(torch.tensor([-1.0, -1.1, -2.0, -2.1]))
     weights, experts = mlp.route(torch.zeros(2, 4))
     assert torch.equal(experts.sort(-1).values, torch.tensor([[0, 1], [0, 1]]))
     torch.testing.assert_close(weights, torch.full((2, 2), 1.25))

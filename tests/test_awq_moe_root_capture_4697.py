@@ -136,7 +136,7 @@ def test_declared_moe_root_capture_drives_gate_up_group(
     )
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         dtype=torch.float16,
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=4, min_length=1))
@@ -184,7 +184,7 @@ def test_empty_declared_root_uses_a_captured_expert(tmp_path):
     _build_tiny_model("granitemoe", model_dir)
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=AWQConfig(
+        quant=AWQConfig(
             bits=4,
             group_size=32,
             format=FORMAT.GEMM,

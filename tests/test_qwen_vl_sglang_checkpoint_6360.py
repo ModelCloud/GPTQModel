@@ -21,7 +21,7 @@ import torch
 from safetensors import safe_open
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
 from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLConfig
@@ -145,10 +145,10 @@ def _quantize(definition, source, monkeypatch):
     quantize_config = QuantizeConfig(bits=4, group_size=16, desc_act=False, lm_head=False, device="cpu")
     model = GPTQModel.load(
         str(source),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     inputs = _text_inputs()
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -279,7 +279,7 @@ def test_saved_checkpoint_uses_source_layout_and_excludes_dense_vision_tower(
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     torch.testing.assert_close(_logits(reloaded.model, inputs), expected, atol=0, rtol=0)
 
@@ -325,6 +325,6 @@ def test_definition_without_checkpoint_hooks_saves_runtime_layout(tmp_path, monk
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     torch.testing.assert_close(_logits(reloaded.model, inputs), expected, atol=0, rtol=0)

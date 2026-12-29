@@ -11,11 +11,13 @@ never registers anything with Transformers.
 
 from copy import deepcopy
 from importlib import import_module
+from typing import Literal
 
 from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth, validate_checkpoint_load_options
 from gptqmodel_torch.tokenization._framework import register_asset_loaders as _register_asset_loaders
 from gptqmodel_torch.tokenization._hf_assets import (
     register_owned_providers as _register_owned_providers,
@@ -208,7 +210,8 @@ _CLASS_INDEX = {}
 for _table in (
     _local.CONFIG, _local.MODEL, _local.CAUSAL_LM, _local.IMAGE_TEXT_TO_TEXT,
     _local.MULTIMODAL_LM, _local.PRETRAINING, _registry.TEXT_TO_WAVEFORM, _local.PROCESSOR,
-    _local.TOKEN_CLASSIFICATION, _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION, _local.SPEECH_SEQ2SEQ,
+    _local.TOKEN_CLASSIFICATION, _local.TEXT_RECOGNITION, _local.DECISION, _local.CTC, _local.AUDIO_TOKENIZATION,
+    _local.SPEECH_SEQ2SEQ,
     _local.TOKENIZER, _local.IMAGE_PROCESSOR, _local.VIDEO_PROCESSOR, _local.FEATURE_EXTRACTOR,
 ):
     for _module, _name in _table.values():
@@ -327,12 +330,21 @@ def _checkpoint_model_type(src, **kwargs):
     if payload is None:
         payload, _ = ConfigBase.get_config_dict(src, **selection)
     # LeRobot's published PI05 policy uses `type` as its discriminator.
-    from ....local import is_legacy_lighton_ocr, is_legacy_ministral
+    from ....local import (
+        is_donut_vision_checkpoint,
+        is_legacy_lighton_ocr,
+        is_legacy_ministral,
+        is_trocr_vision_checkpoint,
+    )
 
     if is_legacy_ministral(payload):
         return "ministral"
     if is_legacy_lighton_ocr(payload):
         return "lighton_ocr"
+    if is_donut_vision_checkpoint(payload):
+        return "donut"
+    if is_trocr_vision_checkpoint(payload):
+        return "trocr_vision"
     # An explicit Transformers model_type always takes precedence.
     if "model_type" not in payload and payload.get("type") == "pi05":
         return "pi05"
@@ -352,6 +364,12 @@ def _require_vendored_config(config):
         )
 
 
+def _hub_options(auth, kwargs):
+    """Keep credential names local to the Hub transport."""
+    validate_checkpoint_load_options(auth, kwargs)
+    return {**kwargs, "token": auth} if auth is not None else kwargs.copy()
+
+
 class NativeConfig:
     """Load the checkpoint config with the vendored config class for its model_type."""
 
@@ -360,11 +378,11 @@ class NativeConfig:
         return CONFIG_MAPPING[model_type](*args, **kwargs)
 
     @classmethod
-    def load(cls, src, **kwargs):
-        source_model_type = _checkpoint_model_type(src, **kwargs)
+    def load(cls, src, *, auth: str | None = None, **kwargs):
+        source_model_type = _checkpoint_model_type(src, **_hub_options(auth, kwargs))
         model_type = _canonical_model_type(source_model_type)
         config_class = CONFIG_MAPPING[model_type]
-        config = config_class.load(src, **kwargs)
+        config = config_class.load(src, auth=auth, **kwargs)
         if getattr(config, "model_type", None) != model_type:
             config.model_type = model_type
         config.gptqmodel_source_model_type = source_model_type
@@ -408,10 +426,13 @@ class _NativeModel:
         return model_class.build(cls._task_config(model_class, config), **kwargs)
 
     @classmethod
-    def load(cls, src, *, config=None, **kwargs):
+    def load(cls, src, *, config=None, dtype=None, auth: str | None = None, **kwargs):
+        validate_checkpoint_auth(auth)
+        if dtype is not None:
+            kwargs["dtype"] = dtype
         if config is None:
             selection = {k: v for k, v in kwargs.items() if k in _SELECTION_KEYS or k == "gguf_file"}
-            config = NativeConfig.load(src, **selection)
+            config = NativeConfig.load(src, auth=auth, **selection)
         model_class = cls._model_class(config)
         if cls._table is _local.CAUSAL_LM:
             from ....auto import MODEL_MAP
@@ -423,7 +444,7 @@ class _NativeModel:
                 "NativeForCausalLM", model_class.__name__,
             ):
                 loader.validate_checkpoint(config)
-        return model_class.load(src, config=cls._task_config(model_class, config), **kwargs)
+        return model_class.load(src, config=cls._task_config(model_class, config), auth=auth, **kwargs)
 
 
 class NativeModel(_NativeModel):
@@ -444,6 +465,24 @@ class NativeForMultimodalLM(_NativeModel):
 
 class NativeForAudioTokenization(_NativeModel):
     _table, _kind = _local.AUDIO_TOKENIZATION, "audio codec"
+
+
+class NativeForTextRecognition(_NativeModel):
+    _table, _kind = _local.TEXT_RECOGNITION, "text recognition model"
+
+    @classmethod
+    def load(cls, src, *, config=None, dtype=None, auth: str | None = None, **kwargs):
+        from ....auto import MODEL_MAP
+
+        validate_checkpoint_auth(auth)
+        if config is None:
+            selection = {key: value for key, value in kwargs.items() if key in _SELECTION_KEYS}
+            config = NativeConfig.load(src, auth=auth, **selection)
+        cls._model_class(config)
+        if dtype is not None:
+            kwargs["dtype"] = dtype
+        loader = MODEL_MAP[_canonical_model_type(config.model_type)].loader
+        return loader.load(src, config=config, auth=auth, **kwargs)
 
 
 class NativeForCTC(_NativeModel):
@@ -517,6 +556,7 @@ _TOKENIZER_HUB_CLASS_OVERRIDES = {
     "qwen3_5_moe_text",
     "qwen4_exp",
     "siglip2",
+    "idefics3",
     "smolvlm",
     "step3_vl",
     "vipllava"
@@ -687,6 +727,13 @@ class NativeTokenizer:
         ):
             # LlamaTokenizer hardcodes Metaspace; a ByteLevel tokenizer.json needs the backend.
             return TokenizersBackend
+        if (
+            model_type == "fuyu"
+            and declared in {"GPT2Tokenizer", "GPT2TokenizerFast"}
+            and TokenizersBackend._tokenizer_json_has_byte_level(src, **selection)
+        ):
+            # Fuyu's ByteFallback default does not apply to a declared GPT-2 ByteLevel graph.
+            return _prefer_fast_tokenizer(_tokenizer_by_name(declared), kwargs.get("use_fast"))
         if hub_class is not None and registered_name is not None and registered_name.removesuffix("Fast") != hub_class.removesuffix("Fast"):
             if registered_name.removesuffix("Fast") not in _GENERIC_TOKENIZER_NAMES:
                 found = registered if overridden else _tokenizer_by_name(hub_class) or registered
@@ -722,10 +769,11 @@ class NativeTokenizer:
         return default
 
     @classmethod
-    def load(cls, src, *, model_type=None, **kwargs):
+    def load(cls, src, *, model_type=None, auth: str | None = None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
+        kwargs = _hub_options(auth, kwargs)
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None)
         tokenizer_class = cls.tokenizer_class(src, model_type=model_type, config=config, **kwargs)
@@ -771,6 +819,10 @@ def _image_processor_by_name(name, backend):
     ``XPil`` the PIL backend, and a legacy ``XFast`` means ``X``. The requested
     backend is tried first, then the other one (as ``_load_class_with_fallback``)."""
 
+    if backend is None:
+        from ...runtime import is_torchvision_available
+
+        backend = "torchvision" if is_torchvision_available() else "pil"
     base = name.removesuffix("Fast")
     base = base.removesuffix("Pil") if base.endswith("ImageProcessorPil") else base
     torchvision_class = _by_name(base)
@@ -827,23 +879,11 @@ def _declared_sub_processor_class(attribute, src, config, backend, **kwargs):
     return None
 
 
-def _resolve_backend(backend, use_fast):
-    if backend is None and use_fast is not None:
-        backend = "torchvision" if use_fast else "pil"
-    if backend is None:
-        from ...runtime import is_torchvision_available
-
-        backend = "torchvision" if is_torchvision_available() else "pil"
-    return backend
-
-
-def _image_processor_from_table(table, model_type, backend):
-    """Resolve a vendored image processor for the requested backend."""
-
-    entry = table.get(model_type)
-    if entry is None:
-        return None
-    return _image_processor_by_name(entry[1], _resolve_backend(backend, None))
+def _validate_processor_options(backend, kwargs):
+    if "use_fast" in kwargs:
+        raise TypeError("Unexpected processor option `use_fast`. Select `backend` instead.")
+    if backend is not None and backend not in ("pil", "torchvision"):
+        raise ValueError("Image processor backend must be 'pil' or 'torchvision'.")
 
 
 class NativeProcessor:
@@ -858,38 +898,42 @@ class NativeProcessor:
         ``<attribute>_class`` name. Never a ``transformers.models`` class.
         """
 
-        sub_class = _declared_sub_processor_class(attribute, src, config, _resolve_backend(backend, None), **kwargs)
+        sub_class = _declared_sub_processor_class(attribute, src, config, backend, **kwargs)
         if sub_class is not None:
             return sub_class
         table, kind = _SUB_PROCESSOR_TABLES[attribute]
         if model_type in table:
             if attribute == "image_processor":
-                found = _image_processor_from_table(table, model_type, backend)
+                found = _image_processor_by_name(table[model_type][1], backend)
                 if isinstance(found, type):
                     return found
             return _resolve(table, model_type, kind)
         declared = getattr(processor_class, f"{attribute}_class", None)
-        sub_class = _by_name(declared) if isinstance(declared, str) else None
-        if sub_class is not None:
-            return sub_class
-        if attribute == "image_processor":
-            found = _image_processor_from_table(table, model_type, backend)
-            if isinstance(found, type):
+        if isinstance(declared, str):
+            found = _image_processor_by_name(declared, backend) if attribute == "image_processor" else _by_name(declared)
+            if found is not None:
                 return found
         return _resolve(table, model_type, kind)
 
     @classmethod
-    def load(cls, src, *, config=None, tokenizer=None, **kwargs):
+    def load(
+        cls, src, *, config=None, tokenizer=None, auth: str | None = None,
+        backend: Literal["pil", "torchvision"] | None = None, **kwargs,
+    ):
+        """Load a processor, optionally selecting its preferred image backend."""
+        _validate_processor_options(backend, kwargs)
         kwargs.pop("trust_remote_code", None)
-        model_type = getattr(config, "model_type", None) or _checkpoint_model_type(src, **kwargs)
+        hub_options = _hub_options(auth, kwargs)
+        model_type = getattr(config, "model_type", None) or _checkpoint_model_type(src, **hub_options)
         model_type = _canonical_model_type(model_type)
         if model_type in _local.PROCESSOR_LOADERS:
             processor = _resolve(_local.PROCESSOR_LOADERS, model_type, "processor")
-            return processor.load(src, config=config, tokenizer=tokenizer, **kwargs)
-        backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
+            if backend is not None:
+                kwargs["backend"] = backend
+            return processor.load(src, config=config, tokenizer=tokenizer, auth=auth, **kwargs)
         declared = None
         for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json"):
-            declared = _checkpoint_json(src, filename, **kwargs).get("processor_class")
+            declared = _checkpoint_json(src, filename, **hub_options).get("processor_class")
             if isinstance(declared, str) and declared:
                 break
         processor_class = _by_name(declared) if declared else None
@@ -897,21 +941,23 @@ class NativeProcessor:
             if model_type not in _local.PROCESSOR and model_type in CONFIG_MAPPING:
                 if model_type in _local.FEATURE_EXTRACTOR:
                     extractor = _resolve(_local.FEATURE_EXTRACTOR, model_type, "feature extractor")
-                    return extractor.load(src, **kwargs)
-                if _checkpoint_json(src, "tokenizer_config.json", **kwargs):
-                    return tokenizer if tokenizer is not None else NativeTokenizer.load(src, **kwargs)
+                    return extractor.load(src, auth=auth, **kwargs)
+                if _checkpoint_json(src, "tokenizer_config.json", **hub_options):
+                    return tokenizer if tokenizer is not None else NativeTokenizer.load(src, auth=auth, **kwargs)
             processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
-        arguments = []
+        components = {}
         for attribute in processor_class.get_attributes():
             if "tokenizer" in attribute:
-                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer.load(src, **kwargs))
+                components[attribute] = tokenizer if tokenizer is not None else NativeTokenizer.load(
+                    src, auth=auth, **kwargs
+                )
                 continue
             sub_class = cls.sub_processor_class(
-                processor_class, attribute, src, model_type=model_type, config=config, backend=backend, **kwargs
+                processor_class, attribute, src, model_type=model_type, config=config, backend=backend, **hub_options
             )
-            arguments.append(sub_class.load(src, **kwargs))
-        processor_dict, extra = processor_class.get_processor_dict(src, **kwargs)
-        return processor_class.from_args_and_dict(arguments, processor_dict, **extra)
+            components[attribute] = sub_class.load(src, auth=auth, **kwargs)
+        processor_dict, extra = processor_class.get_processor_dict(src, **hub_options)
+        return processor_class.from_dict(processor_dict, **{**extra, **components})
 
 
 _register_tokenizer_class_resolver(_by_name)
@@ -923,6 +969,7 @@ __all__ = [
     "NativeConfig",
     "NativeForAudioTokenization",
     "NativeForCTC",
+    "NativeForTextRecognition",
     "NativeForCausalLM",
     "NativeForDecision",
     "NativeForSpeechSeq2Seq",

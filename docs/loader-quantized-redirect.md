@@ -4,14 +4,30 @@
 # Loading and saving checkpoints
 
 Use `src` to read a checkpoint and `dst` to write one. The same calls work
-for dense and packed models. Pass `quantize_config=` to prepare a model for
+for dense and packed models. Pass `quant=` to prepare a model for
 quantization. Packed checkpoints supply their own settings.
+Options after `src` and `dst` are keyword-only. For a gated repository, pass
+`auth=os.environ["HF_TOKEN"]` to supply a credential string. Omit `auth`
+to use the Hub client’s default credential handling.
+Use [`dtypes=`](#weight-storage-and-compute) for mixed precision. Saves default to flat output. Import
+`ShardConfig` from `gptqmodel` to select a layout and size limit, for example
+`model.save(dst="./output", shard=ShardConfig(layout="flat", max_shard_size="4GB"))`.
+Use `layout="single"` for a single file or `layout="per_layer"` for layer directories.
+An explicit `ShardConfig()` groups non-layer tensors in one `global.safetensors`.
+Pass `meta={"author": "ModelCloud"}` to add custom safetensors header fields.
+
+
+For a dense text model, save the tokenizer alongside the weights so the
+export can be loaded on its own. For a multimodal model, save its processor
+as well. The packed checkpoint writer already saves the attached assets.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, Tokenizer
 
 model = GPTQModel.load(src="./checkpoint")
 model.save(dst="./export")
+Tokenizer.load(src="./checkpoint").save(dst="./export")
+reloaded = GPTQModel.load(src="./export")
 ```
 
 | Operation | Keyword migration |
@@ -20,7 +36,7 @@ model.save(dst="./export")
 | Quantization config loading | Replace `save_dir=` with `src=` |
 | Saving checkpoints and assets | Replace `save_dir=`, `save_directory=`, `path=` or `directory=` with `dst=` |
 | MLX quantization | Use `GPTQModel.quantize_mlx(src=..., dst=...)` |
-| Adapter generation | Use `src=` for the reference model and `quantized_src=` for the checkpoint to compare |
+| Adapter generation | Use `src=` for the reference model and `packed=` for the checkpoint to compare |
 
 The old keywords have been removed. Positional load and save calls keep
 their argument order. A loader that requires local files still needs a
@@ -56,16 +72,205 @@ Downstream Transformers callers continue to own their own integration APIs.
 
 Load individual assets from a local directory without constructing the network.
 Use a checkpoint with processor metadata for the processor example.
+For private tokenizers, call `Tokenizer.load(src=repo_id, auth=credential)`. Definition loaders also accept `loader.load_tokenizer(src=repo_id, auth=credential)`. Pass a non-empty credential string or omit `auth`.
+
+For a private configuration, call `ModelConfig.load(src=repo_id, auth=credential)`. Native configuration classes use the same arguments. The loader consumes the credential during file resolution and excludes it from the saved configuration and unused options.
+
+For private repositories, pass a non-empty credential string with `Processor.load(src=repo_id, auth=credential)`. The processor forwards it to nested tokenizer and media downloads. Native image processors, video processors, and audio feature extractors also accept `load(src=repo_id, auth=credential)` directly.
 
 ```python
 from gptqmodel import ModelConfig, Processor, Tokenizer
 
+directory = "./checkpoint"
+output = "./export"
 config = ModelConfig.load(src=directory)
 tokenizer = Tokenizer.load(src=directory)
 processor = Processor.load(src=directory, config=config, tokenizer=tokenizer)
 config.save(dst=output)
 processor.save(dst=output)
 ```
+
+### Checkpoint selection, permissions and offload
+
+Previously, `GPTQModel.load` forwarded individual Hub and trust keywords.
+It now rejects them before reading the checkpoint, even for `None`.
+Import `HubConfig` and `RemoteCodeConfig` from `gptqmodel`, and `Placement`
+from `gptqmodel.weight_loader`. Keep `src`, `auth`, `dtypes`, `device`, `backend`
+and `quant` on the load call.
+
+| Former load keyword | Current spelling |
+| --- | --- |
+| `revision`, `subfolder`, `cache_dir` | `hub=HubConfig(revision="v1", subfolder="packed", cache_dir="/models")` |
+| `local_files_only`, `force_download` | `HubConfig(offline=True)` or `HubConfig(force=True)` |
+| Snapshot controls such as `max_workers` | `HubConfig(max_workers=4)` |
+| `trust_remote_code`, `tokenizer_trust_remote_code` | `remote=RemoteCodeConfig(model=False, tokenizer=False)` |
+| `code_revision` | `RemoteCodeConfig(revision="code-ref")` for model code |
+| `offload_dir` | `placement=Placement({"": "cpu", "model.layers.0": "disk>cpu"}, offload_dir="/tmp/offload")` |
+
+Omit `remote` to deny both permissions. Enabling one never enables the other.
+Checkpoint Python also requires the [existing safety bypass](trust-remote-code-isolation.md).
+A model code revision is separate from the weights revision. Package-owned
+implementations continue to ignore checkpoint Python.
+
+Use `HubConfig(revision=...)` for a commit pin. Remove `_commit_hash`,
+`resume_download`, `proxies`, `_fast_init`, `low_cpu_mem_usage`, `weights_only`
+and `use_safetensors`. The loader controls initialization and safe weight loading.
+
+```mermaid
+flowchart LR
+    A[Load arguments] --> B{Legacy keyword?}
+    B -->|Yes| C[TypeError before I/O]
+    B -->|No| D[Validate typed controls]
+    D --> E[Select one checkpoint]
+    E --> F[Resolve model and tokenizer permissions separately]
+    F --> G[Load dense or packed weights]
+    G --> H[Bind placement with its offload directory]
+```
+
+### Weight storage and compute
+
+Previously, a single `dtype=` controlled both model construction and floating
+weight conversion. It remains available during migration and emits a
+`DeprecationWarning`. Pass either that keyword or `dtypes=`. Omitting both
+preserves existing automatic selection.
+
+```python
+import torch
+from gptqmodel import DtypeConfig, GPTQModel, KernelConfig, RuntimeConfig
+
+model = GPTQModel.load(
+    "./checkpoint",
+    device="cpu",
+    dtypes=DtypeConfig(
+        compute=torch.bfloat16,
+        weights=torch.float16,
+        dynamic={"model.layers.*.input_layernorm": torch.float32},
+    ),
+    runtime=RuntimeConfig(cpu_workers=2),
+    kernel=KernelConfig(cpu_bf16x3_matmul=False),
+)
+```
+
+- `compute` selects the model's execution dtype. Individual kernels retain
+  their accumulation rules.
+- On native dense loads, `weights` casts eligible linear and embedding weights.
+  Omit it to keep the stored dtype for matching checkpoint keys. Use
+  `DtypeConfig(compute=t, weights=t)` for a dense conversion to `t`.
+- `dynamic` matches canonical module paths with shell globs. The first match
+  wins. Unmatched patterns and conflicting tied-weight requests raise errors.
+  Normalization parameters can be selected explicitly. Protected FP32 and
+  checkpoint-owned parameters stay under model control.
+- Supported requests are FP16, BF16 and FP32. A linear layer whose weight
+  differs from its input casts the weight for that operation. This can cost
+  additional time and temporary memory. Placement budgets describe resident storage.
+- For quantization, packed checkpoints and specialized loaders such as DeepSeek
+  V4.1 Flash, request only `compute`. Their format controls storage. On Torch
+  models, inspect `model.dtypes.compute` and `model.dtypes.for_tensor(name)`
+  after loading. Reapply the policy when reloading.
+
+```mermaid
+flowchart TD
+    A[DtypeConfig] --> B[Resolve compute for device and backend]
+    B --> C{Native dense source?}
+    C -->|Yes| D[Resolve eligible module storage before reading weights]
+    C -->|No| E[Keep format-owned storage]
+    D --> F[Materialize tensors and bind placement]
+    E --> G[Specialized loader]
+    F --> H[Inspect resolved dtypes]
+    G --> H
+```
+
+When a checkpoint saves only one copy of a tied embedding and output head,
+both names inherit its storage dtype. Explicitly conflicting dtypes still fail.
+
+```mermaid
+flowchart LR
+    A[Missing tied weight] -->|Before| B[Assume compute dtype]
+    A -->|Now| C{Shared copy saved?}
+    C -->|Yes| D[Infer storage from saved copy]
+    C -->|No| B
+```
+
+After loading, `model.dtypes` reports storage under every registered name
+for a shared parameter or buffer. These names refer to the same tensor.
+
+```mermaid
+flowchart LR
+    A[Shared FP16 weight] -->|Before| B[Embedding reports FP16, head falls back to compute]
+    A -->|Now| C[Embedding and head both report FP16]
+```
+
+Standard `torch.nn.LayerNorm` can keep FP16 or BF16 parameters when the
+input uses a different dtype. The layer casts its weight and optional bias
+for each call. Custom LayerNorm subclasses retain their own forward methods
+and require parameter storage in the compute dtype or FP32.
+
+```mermaid
+flowchart LR
+    A[FP16 LayerNorm and FP32 input] -->|Before| B[Load error]
+    A -->|Now| C[Keep FP16 parameters]
+    C --> D[Cast affine parameters to FP32 for this call]
+```
+
+Standard Linear and LayerNorm layers infer weight and bias storage independently
+from the checkpoint. An explicit module conversion applies to both eligible
+parameters. A forward call casts each parameter to the input dtype as needed.
+
+```mermaid
+flowchart LR
+    A[FP16 weight and FP32 bias] -->|Before| B[Both stored as FP16]
+    A -->|Now| C[FP16 weight and FP32 bias retained]
+```
+
+### Selecting attention
+
+Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string
+directly to the loader. That keyword now raises `TypeError`, even when set to
+`None`. Select a backend with an `AttnConfig` subclass for dense or packed
+checkpoints. `SDPAttn()` selects scaled dot product attention (`sdpa`).
+Use `EagerAttn()` for eager attention or `Flash2Attn()` for FlashAttention 2.
+
+```python
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load(src="./checkpoint", attn=SDPAttn())
+```
+
+Omit `attn` to keep the loader's default selection. Checkpoint files need no changes.
+
+```mermaid
+flowchart LR
+    A[GPTQModel.load] --> B{Attention option}
+    B -->|attn_implementation| C[TypeError before checkpoint access]
+    B -->|AttnConfig| D[Forward implementation name]
+    B -->|Omitted or None| E[Use loader defaults]
+    D --> F[Dense or packed loader]
+    E --> F
+```
+
+### Processor options
+
+Use `Processor.load(src=directory, backend="pil")` or `backend="torchvision"`
+to select the preferred image processor. By default the loader prefers torchvision
+when installed. If the model provides only one implementation, the loader uses it.
+This choice leaves the tokenizer and video processor unchanged.
+
+Pass processor controls directly to the processor. For example,
+`processor(text=prompt, images=image, return_mm_token_type_ids=True, text_kwargs={"padding": True})`
+requests multimodal token types and enables tokenizer padding.
+
+| Scope | Options |
+| --- | --- |
+| Shared processor controls | `return_mm_token_type_ids`, `return_text_replacement_offsets` |
+| Qwen Omni | `load_audio_from_video`, `seconds_per_chunk`, `position_id_per_seconds` |
+| Qwen3 Omni | `n_window` controls audio encoding and token counting |
+| GOT-OCR2 | `format`, `box`, `color`, `num_image_tokens`, `multi_page` |
+| LFM2-VL | `use_image_special_tokens` |
+| MiniCPM-V 4.6 | `use_image_id` |
+
+Use `text_kwargs`, `images_kwargs`, `audio_kwargs` and `videos_kwargs` for
+options specific to each component. Native processor implementations use
+`ProcessingKwargs` for shared fields and extend it for model-specific controls.
 
 ### Constructing a model from a configuration
 
@@ -112,6 +317,34 @@ flowchart LR
     D -->|Yes| E[Export model source]
     D -->|No| F[Skip source export]
 ```
+
+## Reuse a native model cache
+
+For native decoders that support caching, request `use_cache=True` on
+the first call. Read the returned state as `output.cache` or
+`output["cache"]`. The forward and generation keyword is `cache`.
+For original Qwen, reuse the returned `QWenCache` so the rotary scaling
+factors stay with their corresponding keys and values.
+
+Pass `cache=output.cache` and only the new tokens on the next forward call.
+If you supply an attention mask, cover both the cached prefix and the new
+tokens. Count expanded image tokens when sizing a multimodal mask.
+
+Nemotron Labs Diffusion reads the prefix during denoising. Use
+`cache=output.cache` with `use_cache=True` on the pass that commits
+the completed block. Raon1 Mini returns a hybrid cache that also holds
+convolution and recurrent state. Reuse it across chunks of the same request.
+
+## Generation and KV controls
+
+Keep request options on `model.generate`. For quantized KV caches,
+`_prepare_kv_quant_cache` resolves explicit arguments first, then the supplied
+`generation_config`, then model defaults. `use_cache=False` bypasses cache
+creation. Only dynamic caches are supported with KV quantization. A supplied
+`cache` must match the configured cache type. Compiled generation and static
+caches are incompatible with this path. Keep `kv=` on `GPTQModel.load` for
+the quantization policy. Moving `cache_implementation` into that policy would
+change per-request overrides and affect users who generate without KV quantization.
 
 ## Generation settings during checkpoint loading
 

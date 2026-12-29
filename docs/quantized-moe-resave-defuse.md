@@ -18,9 +18,9 @@ Introduced for #4589 (regression from #4495).
 flowchart TD
     A[GPTQModel.load quantized MoE] --> B[model.save]
     B --> C[get_model_with_quantize]
-    C --> D[from_config keeps fused 3-D experts]
+    C --> D[build keeps fused 3-D experts]
     D --> E[make_quant finds no per-expert nn.Linear]
-    E --> F[load_checkpoint_in_model treats experts.N.* keys as orphans]
+    E --> F[load_weights treats experts.N.* keys as orphans]
     F --> G[save writes fused zero gate_up_proj and down_proj]
     style F fill:#ffebee
     style G fill:#ffebee
@@ -38,18 +38,18 @@ skipped and the fused zero placeholder was serialized.
 flowchart TD
     A[GPTQModel.load quantized MoE] --> B[model.save]
     B --> C[get_model_with_quantize]
-    C --> D[from_config keeps fused 3-D experts]
+    C --> D[build keeps fused 3-D experts]
     D --> E["_defuse_export_shell<br/>fused projections -> meta, split experts,<br/>empty host storage"]
     E --> S["_select_export_shell_modules<br/>declared leaves, embeddings, lm_head"]
     S --> H[make_quant replaces per-expert nn.Linear]
-    H --> I[load_checkpoint_in_model fills packed weights]
+    H --> I[load_weights fills packed weights]
     I --> J{checkpoint quantized key<br/>has no shell slot?}
     J -- yes --> K[raise ValueError<br/>no checkpoint written]
     J -- no --> L[save writes every expert payload]
     style K fill:#ffebee
 ```
 
-`from_quantized` and `get_model_with_quantize` call the same two helpers in
+`_load_quantized` and `get_model_with_quantize` call the same two helpers in
 `gptqmodel/models/loader.py`, so the load and re-save shells cannot drift.
 `_defuse_export_shell` moves the fused tensor shells to `meta`, splits them
 into per-expert linears, then gives those shells empty host storage. `_select_export_shell_modules` picks the modules

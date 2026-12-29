@@ -23,11 +23,12 @@ _NEW_TOKENS = 4
 def test_chatglm_packed_checkpoint_and_dispatch(tmp_path, ratio, checkpoint_format, wide, device):
     from safetensors.torch import load_file
 
+    from gptqmodel import ShardConfig
     from tests.test_chatglm_local_port import _model, _poison
 
     source = tmp_path / "source"
     original = _model(rope_ratio=ratio, fp32_residual_connection=wide, attn_implementation="sdpa").half().eval()
-    original.save(source, max_shard_size="16KB")
+    original.save(source, shard=ShardConfig(layout="flat", max_shard_size="16KB"))
     marker = _poison(source)
     for mode in ("standalone", "reference"):
         subprocess.run([sys.executable, "-m", __name__, mode, str(tmp_path), checkpoint_format, device], check=True, timeout=180)

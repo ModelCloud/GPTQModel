@@ -159,7 +159,7 @@ def _cached_wikitext_probe(model, tokens, device):
         ids = torch.tensor([tokens[start:start + context + 1]], dtype=torch.long, device=device)
         prefill = model(input_ids=ids[:, :-1], use_cache=True)
         total_nll += _summed_nll(prefill.logits, ids[:, 1:])
-        step = model(input_ids=ids[:, -1:], past_key_values=prefill.past_key_values, use_cache=True)
+        step = model(input_ids=ids[:, -1:], cache=prefill.cache, use_cache=True)
         decode_logits.append(step.logits[0, 0].float().cpu())
     return math.exp(total_nll / (len(starts) * context)), torch.stack(decode_logits)
 
@@ -179,7 +179,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     from datashoal import ArrowIPC
     from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, SDPAttn
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
     from gptqmodel.quantization.config import EXL3Config
@@ -187,7 +187,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
     source = _local_directory("GPTQMODEL_EXL3_E2E_MODEL_DIR")
     data_dir = _local_directory("GPTQMODEL_EXL3_E2E_DATA_DIR")
     checkpoint = tmp_path / "exl3-llama-1b-w35"
-    options = {"dtype": torch.bfloat16, "attn_implementation": "sdpa"}
+    options = {"dtype": torch.bfloat16, "attn": SDPAttn()}
 
     tokenizer = AutoTokenizer.from_pretrained(source, local_files_only=True)
     tokenizer.pad_token = tokenizer.pad_token or tokenizer.eos_token
@@ -210,7 +210,7 @@ def test_llama3_2_1b_instruct_exl3_w35_quantize_reload_and_quality(tmp_path):
 
     torch.manual_seed(_CALIBRATION_SEED)
     config = EXL3Config(bits=_BITS, codebook="mul1", offload_to_disk=False)
-    quantized = GPTQModel.load(str(source), quantize_config=config, device=str(device), dtype=torch.bfloat16)
+    quantized = GPTQModel.load(str(source), quant=config, device=str(device), dtype=torch.bfloat16)
     quantized.quantize(CalibrationConfig(dataset=_calibration_rows(data_dir, tokenizer), batch_size=8))
     quantized.save(str(checkpoint))
     del quantized

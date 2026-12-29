@@ -3,12 +3,15 @@
 """Native PyTorch decoder and prediction heads for Glm4 checkpoints."""
 
 from torch import nn
-from ...runtime import GenerationMixin
-from ...runtime import GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...runtime import GradientCheckpointingLayer
+from ...runtime import (
+    GenerationMixin,
+    GenericForSequenceClassification,
+    GenericForTokenClassification,
+    GradientCheckpointingLayer,
+)
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward
@@ -56,7 +59,6 @@ class Glm4DecoderLayer(GradientCheckpointingLayer):
         self.post_self_attn_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_mlp_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(
         self,
         hidden_states,

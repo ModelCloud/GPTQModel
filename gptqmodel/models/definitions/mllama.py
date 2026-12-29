@@ -30,7 +30,7 @@ class MLlamaQModel(BaseQModel):
     pre_lm_head_norm_module = "model.language_model.norm"
     # Current Transformers shells use `model.language_model.*`, while the
     # released Mllama checkpoints store those tensors under `language_model.model.*`.
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[r"model\.language_model"],
             target_patterns=[r"^language_model.model"],
@@ -152,7 +152,7 @@ class MLlamaQModel(BaseQModel):
         *,
         text_config,
         inputs_embeds,
-        past_key_values,
+        cache,
         position_ids,
     ):
         if attention_mask is None or not torch.is_tensor(attention_mask):
@@ -176,7 +176,7 @@ class MLlamaQModel(BaseQModel):
             config=text_config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            cache=cache,
             position_ids=position_ids,
         )
 
@@ -188,7 +188,7 @@ class MLlamaQModel(BaseQModel):
         language_model = self._core_language_model()
         attention_mask = example.get("attention_mask")
         position_ids = example.get("position_ids")
-        past_key_values = example.get("past_key_values")
+        cache = example.get("cache")
 
         embedding_weight = getattr(language_model.token_embedding, "weight", None)
         if torch.is_tensor(embedding_weight) and input_ids.device != embedding_weight.device:
@@ -202,7 +202,7 @@ class MLlamaQModel(BaseQModel):
             raise RuntimeError("Mllama input capture produced meta inputs_embeds after materializing token_embedding.")
 
         if position_ids is None:
-            past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
             position_ids = position_ids.unsqueeze(0)
         elif position_ids.device != inputs_embeds.device:
@@ -213,7 +213,7 @@ class MLlamaQModel(BaseQModel):
             attention_mask,
             text_config=language_model.config,
             inputs_embeds=inputs_embeds,
-            past_key_values=past_key_values,
+            cache=cache,
             position_ids=position_ids,
         )
 
@@ -221,7 +221,7 @@ class MLlamaQModel(BaseQModel):
             inputs_embeds,
             attention_mask=first_layer_attention_mask,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             use_cache=use_cache,
             position_embeddings=position_embeddings,
         )

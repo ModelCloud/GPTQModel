@@ -13,9 +13,13 @@ import logging  # noqa: E402
 import tempfile  # noqa: E402
 import unittest  # noqa: E402
 
-from transformers import AutoTokenizer  # noqa: E402
-
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    CalibrationConfig,
+    GPTQModel,
+    QuantizeConfig,
+    Tokenizer,  # noqa: E402
+)
 from gptqmodel.nn_modules.qlinear.bitblas import BitBLASLinear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear  # noqa: E402
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear  # noqa: E402
@@ -73,7 +77,7 @@ class TestBits(unittest.TestCase):
             self.skipTest("Triton/Marlin kernels are CUDA-only")
         # quantize
         model_id = "/monster/data/model/Qwen2.5-0.5B-Instruct"
-        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        tokenizer = Tokenizer.load(src=model_id)
         calibration_dataset = ["gptqmodel is an easy-to-use model quantization library with user-friendly apis, based on GPTQ algorithm."]
 
         for quant_backend in self.pack_backends:
@@ -99,14 +103,14 @@ class TestBits(unittest.TestCase):
     def quant_and_eval(self, calibration_dataset, model_id, quant_backend, quantize_config, tokenizer):
         model = GPTQModel.load(
             model_id,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=calibration_dataset), backend=quant_backend)
         with tempfile.TemporaryDirectory() as tmp_dir:
             model.save(
                 tmp_dir,
             )
-            tokenizer.save_pretrained(tmp_dir)
+            tokenizer.save(dst=tmp_dir)
 
             del model
 

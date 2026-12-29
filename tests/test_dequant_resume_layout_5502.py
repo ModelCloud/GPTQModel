@@ -65,10 +65,10 @@ def test_rebuild_removes_a_stale_single_file_export(tmp_path):
     sharded = _sharded(_source(tmp_path / "sharded_src", bits=8), tmp_path / "sharded", _packed_only)
 
     out = tmp_path / "out"
-    dequantize_model(single, out, target_dtype=torch.float32)
+    dequantize_model(src=single, dst=out, dtype=torch.float32)
     assert (out / "model.safetensors").is_file()
 
-    dequantize_model(sharded, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=sharded, dst=out, dtype=torch.float32, resume=True)
 
     assert not (out / "model.safetensors").exists(), (
         "a stale single-file export wins over the new sharded index in from_pretrained"
@@ -79,7 +79,7 @@ def test_rebuild_removes_a_stale_single_file_export(tmp_path):
     ]
 
     control = tmp_path / "control"
-    dequantize_model(sharded, control, target_dtype=torch.float32)
+    dequantize_model(src=sharded, dst=control, dtype=torch.float32)
     _assert_close(_exported(out), _exported(control))
 
 
@@ -90,16 +90,16 @@ def test_rebuild_removes_orphan_shards_from_the_previous_layout(tmp_path):
     single = _source(tmp_path / "single", bits=4)
 
     out = tmp_path / "out"
-    dequantize_model(sharded, out, target_dtype=torch.float32)
+    dequantize_model(src=sharded, dst=out, dtype=torch.float32)
     stale_shards = sorted(p.name for p in out.glob("model-*.safetensors"))
     assert len(stale_shards) == 2
 
-    dequantize_model(single, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=single, dst=out, dtype=torch.float32, resume=True)
 
     assert sorted(p.name for p in out.glob("*.safetensors")) == ["model.safetensors"]
 
     control = tmp_path / "control"
-    dequantize_model(single, control, target_dtype=torch.float32)
+    dequantize_model(src=single, dst=control, dtype=torch.float32)
     _assert_close(_exported(out), _exported(control))
 
 
@@ -110,12 +110,68 @@ def test_rebuild_keeps_files_the_manifest_does_not_list(tmp_path):
     sharded = _sharded(_source(tmp_path / "sharded_src", bits=8), tmp_path / "sharded", _packed_only)
 
     out = tmp_path / "out"
-    dequantize_model(single, out, target_dtype=torch.float32)
+    dequantize_model(src=single, dst=out, dtype=torch.float32)
 
     unrelated = out / "user-extra.safetensors"
     save_file({"user": torch.zeros(1)}, str(unrelated))
 
-    dequantize_model(sharded, out, target_dtype=torch.float32, resume=True)
+    dequantize_model(src=sharded, dst=out, dtype=torch.float32, resume=True)
 
     assert unrelated.is_file(), "a file the resume manifest never listed must not be deleted"
     assert not (out / "model.safetensors").exists()
+
+
+def test_rebuild_removes_stale_shards_after_an_interrupted_retry(tmp_path, monkeypatch):
+    from gptqmodel.utils import model_dequant
+
+    single = _source(tmp_path / "single", bits=4)
+    sharded = _sharded(_source(tmp_path / "sharded_src", bits=8), tmp_path / "sharded", _packed_only)
+    out = tmp_path / "out"
+    dequantize_model(src=single, dst=out, dtype=torch.float32)
+
+    def fail_second_shard(tensors, filename):
+        if filename.endswith("model-00002-of-00002.safetensors"):
+            raise OSError("interrupted rebuild")
+        save_file(tensors, filename)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(model_dequant, "save_file", fail_second_shard)
+        with pytest.raises(OSError, match="interrupted rebuild"):
+            dequantize_model(src=sharded, dst=out, dtype=torch.float32, resume=True)
+
+    first_shard = out / "model-00001-of-00002.safetensors"
+    first_mtime = first_shard.stat().st_mtime_ns
+    assert (out / "model.safetensors").is_file()
+
+    dequantize_model(src=sharded, dst=out, dtype=torch.float32, resume=True)
+    assert first_shard.stat().st_mtime_ns == first_mtime
+    assert not (out / "model.safetensors").exists()
+
+    fresh = tmp_path / "fresh"
+    dequantize_model(src=sharded, dst=fresh, dtype=torch.float32)
+    _assert_close(_exported(out), _exported(fresh))
+
+
+@pytest.mark.parametrize("change_layout", [False, True])
+def test_retry_original_config_after_interrupted_overwrite(tmp_path, monkeypatch, change_layout):
+    from gptqmodel.utils import model_dequant
+
+    single = _source(tmp_path / "source")
+    src = _sharded(single, tmp_path / "sharded", _packed_only) if change_layout else single
+    out = tmp_path / "out"
+    dequantize_model(src=src, dst=out, dtype=torch.float32)
+    original = _exported(out)
+
+    def interrupt_after_write(tensors, filename):
+        save_file(tensors, filename)
+        raise OSError("interrupted before progress update")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(model_dequant, "save_file", interrupt_after_write)
+        with pytest.raises(OSError, match="interrupted before progress update"):
+            dequantize_model(src=single, dst=out, dtype=torch.float16, resume=True)
+
+    dequantize_model(src=src, dst=out, dtype=torch.float32, resume=True)
+    if change_layout:
+        assert not (out / "model.safetensors").exists()
+    _assert_close(_exported(out), original)

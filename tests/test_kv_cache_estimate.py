@@ -345,12 +345,12 @@ def test_deepseek_v4_estimate_matches_port_cache(attention, dtype):
     input_ids = torch.arange(3, 11).unsqueeze(0)
     with torch.inference_mode():
         for tokens in (1, 3, 4, 5, 8):
-            cache = model(input_ids[:, :tokens], use_cache=True).past_key_values
+            cache = model(input_ids[:, :tokens], use_cache=True).cache
             measured = _retained_cache_bytes(cache.layers[0])
             assert estimate.kv_bytes_for(tokens) == measured, (tokens, measured)
 
-        cache = model(input_ids[:, :7], use_cache=True).past_key_values
-        cache = model(input_ids[:, 7:], cache=cache, use_cache=True).past_key_values
+        cache = model(input_ids[:, :7], use_cache=True).cache
+        cache = model(input_ids[:, 7:], cache=cache, use_cache=True).cache
         assert cache.get_seq_length() == 8
         assert _retained_cache_bytes(cache.layers[0]) < estimate.kv_bytes_for(8)
 

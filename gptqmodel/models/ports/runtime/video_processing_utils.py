@@ -150,7 +150,7 @@ class VideoProcessorMixin(BaseImageProcessor):
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
-        token: str | bool | None = None,
+        auth: str | None = None,
         revision: str = "main",
         **kwargs,
     ):
@@ -177,9 +177,8 @@ class VideoProcessorMixin(BaseImageProcessor):
             proxies (`dict[str, str]`, *optional*):
                 A dictionary of proxy servers to use by protocol or endpoint, e.g., `{'http': 'foo.bar:3128',
                 'http://hostname': 'foo.bar:4012'}.` The proxies are used on each request.
-            token (`str` or `bool`, *optional*):
-                The token to use as HTTP bearer authorization for remote files. If `True`, or not specified, will use
-                the token generated when running `hf auth login` (stored in `~/.huggingface`).
+            auth (`str`, *optional*):
+                Non-empty Hub credential for fetching video processor settings.
             revision (`str`, *optional*, defaults to `"main"`):
                 The specific model version to use. It can be a branch name, a tag name, or a commit id, since we use a
                 git-based system for storing models and other artifacts on huggingface.co, so `revision` can be any
@@ -206,30 +205,18 @@ class VideoProcessorMixin(BaseImageProcessor):
                 controlled by the `return_unused_kwargs` keyword parameter.
 
         Returns:
-            A video processor of type [`~video_processing_utils.ImagVideoProcessorBase`].
+            An instance of the requested video processor class.
 
-        Examples:
+        Example:
 
         ```python
-        # We can't instantiate directly the base class *VideoProcessorBase* so let's show the examples on a
-        # derived class: *LlavaOnevisionVideoProcessor*
-        video_processor = LlavaOnevisionVideoProcessor.from_pretrained(
-            "llava-hf/llava-onevision-qwen2-0.5b-ov-hf"
-        )  # Download video_processing_config from huggingface.co and cache.
-        video_processor = LlavaOnevisionVideoProcessor.from_pretrained(
-            "./test/saved_model/"
-        )  # E.g. video processor (or model) was saved using *save_pretrained('./test/saved_model/')*
-        video_processor = LlavaOnevisionVideoProcessor.from_pretrained("./test/saved_model/video_preprocessor_config.json")
-        video_processor = LlavaOnevisionVideoProcessor.from_pretrained(
-            "llava-hf/llava-onevision-qwen2-0.5b-ov-hf", do_normalize=False, foo=False
-        )
-        assert video_processor.do_normalize is False
-        video_processor, unused_kwargs = LlavaOnevisionVideoProcessor.from_pretrained(
-            "llava-hf/llava-onevision-qwen2-0.5b-ov-hf", do_normalize=False, foo=False, return_unused_kwargs=True
-        )
-        assert video_processor.do_normalize is False
-        assert unused_kwargs == {"foo": False}
+        from gptqmodel.models.ports.native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
+
+        processor = Qwen2VLVideoProcessor.load(src="./checkpoint", do_normalize=False)
         ```"""
+        from ..native.auto import _hub_options
+
+        kwargs = _hub_options(auth, kwargs)
         kwargs["cache_dir"] = cache_dir
         kwargs["force_download"] = force_download
         kwargs["local_files_only"] = local_files_only
@@ -237,13 +224,10 @@ class VideoProcessorMixin(BaseImageProcessor):
         kwargs["revision"] = resolve_revision(
             src,
             revision,
-            token=token,
+            token=auth,
             local_files_only=local_files_only,
             cache_dir=cache_dir,
         )
-
-        if token is not None:
-            kwargs["token"] = token
 
         video_processor_dict, kwargs = cls.get_video_processor_dict(src, **kwargs)
 
@@ -252,7 +236,7 @@ class VideoProcessorMixin(BaseImageProcessor):
     def save(self, dst: str | os.PathLike, push_to_hub: bool = False, **kwargs):
         """
         Save an video processor object to the directory `dst`, so that it can be re-loaded using the
-        [`~video_processing_utils.VideoProcessorBase.from_pretrained`] class method.
+        [`~video_processing_utils.VideoProcessorMixin.load`] class method.
 
         Args:
             dst (`str` or `os.PathLike`):

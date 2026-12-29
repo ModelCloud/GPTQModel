@@ -8,7 +8,7 @@ Each constructor supplies its method and default checkpoint format.
 | --- | --- |
 | GPTQ and related solvers | `GPTQConfig`, `ADMMQConfig`, `OstQuantConfig`, `QQQConfig`, `TWLAConfig` |
 | AWQ and rotation-based methods | `AWQConfig`, `ParoConfig` |
-| Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config` |
+| Vector and trellis formats | `VPTQConfig`, `TetraConfig`, `LLVQConfig`, `FITQConfig`, `CPTCConfig`, `EXL3Config`, `CDQuantConfig`, `KronQConfig`, `ReCastConfig` |
 | Floating-point and block formats | `MacaqConfig`, `NVFP4Config`, `NF12Config`, `TTBlockfloatConfig`, `FP8Config` |
 | Other weight formats and encoders | `RTNConfig`, `SINQConfig`, `GGUFConfig`, `BitsAndBytesConfig` |
 
@@ -78,7 +78,7 @@ flowchart TD
 | base classes | `None`, coerced to `GPTQ` | `()` | `None` |
 | GPTQ, RTN | `GPTQ` | `()` | `None` (RTN: `_normalize_rtn_kwargs`) |
 | ADMMQ, AWQ, CPTC | own method | `()` | `None` |
-| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3 | own method | `<X>_EXPORT_FORMATS` | `None` |
+| Paro, QQQ, VPTQ, NF12, TT block-float, EXL3, CDQuant, KronQ, ReCast | own method | `<X>_EXPORT_FORMATS` | `None` |
 | MACaQ | `MACAQ` | `MACAQ_EXPORT_FORMATS` | `None` |
 | FP8, BitsAndBytes, GGUF | own method | `()` | `_normalize_{fp8,bitsandbytes,gguf}_kwargs` |
 
@@ -133,13 +133,14 @@ flowchart TD
     class X fail
 ```
 
-VPTQ, MACaQ, FP8, BnB and EXL3 declare `_OUTPUT_FIELDS`; Paro and ADMM-Q
-declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
+VPTQ, MACaQ, FP8, BnB, EXL3, CDQuant, KronQ and ReCast declare `_OUTPUT_FIELDS`; Paro, ADMM-Q,
+VQRound and TSGO declare `_META_FIELDS`; EXL3 and GGUF declare `_STRIP_META_KEYS`
 (`_EXECUTION_ONLY_META_KEYS`, plus `fallback` for GGUF).
 
 `_lift_serialized_meta_fields` reads `_SERIALIZED_META_FIELD_NAMES`, which
-includes `_PARO_OPT_FIELDS` and `_ADMMQ_SOLVER_FIELDS`. A name added to either
-tuple is therefore written to `meta` and lifted back by both
+includes `_PARO_OPT_FIELDS`, `_ADMMQ_SOLVER_FIELDS`, `_VQROUND_META_KEYS`, and
+`_TSGO_META_KEYS`. A name added to any of these tuples is therefore written to
+`meta` and lifted back by both
 `from_quant_config` and `QuantizeConfig(**config.to_dict())`.
 
 ## EXL3 normalisation
@@ -165,7 +166,7 @@ re-save raised `TypeError: asdict() should be called on dataclass instances`.
 
 ```mermaid
 flowchart TD
-    A["from_quantized device and device_map"] --> B["_normalize_requested_device_map"]
+    A["_load_quantized device and device_map"] --> B["_normalize_requested_device_map"]
     B -->|"device_map is cpu or cuda:N string"| C["map to empty-key device map"]
     B -->|"Accelerate-style keyword"| D["keep keyword string"]
     B --> E{"device also set?"}
@@ -241,7 +242,7 @@ Measured with the commands in the pull request:
 
 ## Quantized load keyword validation (#4945)
 
-`from_quantized` consumes its options with `pop`. A keyword that no `pop`
+`_load_quantized` consumes its options with `pop`. A keyword that no `pop`
 touched used to reach `QuantizeConfig.load`, which ignored it, so a
 typo of a real option changed nothing. The loader now records every consumed
 key and rejects the rest, deriving the accepted set from the function's own
@@ -250,7 +251,7 @@ signature and pops instead of a hand-written allow-list.
 ```mermaid
 flowchart TD
     A["GPTQModel.load(path, **kwargs)"] --> B{"checkpoint has a GPTQModel<br/>quantization config?"}
-    B -- yes --> C{"quantize_config= also passed?"}
+    B -- yes --> C{"quant= also passed?"}
     C -- yes --> D["ValueError: config comes<br/>from the checkpoint"]
     C -- no --> E["ModelLoader._load_quantized<br/>(_TrackedKwargs records every pop)"]
     E --> F{"backend is VLLM or SGLang?"}
@@ -258,7 +259,7 @@ flowchart TD
     F -- no --> H{"kwargs left after<br/>normalisation?"}
     H -- no --> I["continue the load"]
     H -- yes --> J["TypeError naming each key,<br/>difflib hint when close"]
-    B -- no --> K["from_pretrained: HF constructor<br/>already raises for unknown keys"]
+    B -- no --> K["load: HF constructor<br/>already raises for unknown keys"]
 ```
 
 ## AWQ `zero_point` / `sym` export (#6168)
@@ -350,7 +351,7 @@ flowchart TD
 Canonical `format` now controls checkpoint family and pack dtype independent of
 mapping order. A valid payload that only has the AutoAWQ `version` spelling
 continues through the legacy branch. `from_quant_config()` and its public
-`from_pretrained()` sidecar path share the same decision.
+`load()` sidecar path share the same decision.
 
 | Test | Invariant |
 | --- | --- |
@@ -362,6 +363,6 @@ continues through the legacy branch. `from_quant_config()` and its public
 
 `QuantizeConfig(method="gptq", format="gemm")` still auto-selects AWQ with a
 warning. That is a separate dispatch contract. `GPTQModel.load(quantized_path,
-quantize_config=X)` now raises instead of ignoring `X`: a quantized
+quant=X)` now raises instead of ignoring `X`: a quantized
 checkpoint's bits/group_size/method/format come from the checkpoint itself
 (#4945).

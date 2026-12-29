@@ -20,7 +20,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import CalibrationConfig
-from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.utils.model import load_weights
 from gptqmodel.utils.torch import release_pinned_host_cache
 from gptqmodel.weight_loader import Placement
 
@@ -86,9 +86,9 @@ def test_checkpoint_loader_releases_pinned_host_cache(tmp_path):
     checkpoint = tmp_path / "model.safetensors"
     save_file({name: value.detach().clone() for name, value in model.state_dict().items()}, str(checkpoint))
 
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         model,
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         placement=Placement.single("cpu"),
     )
 
@@ -142,7 +142,7 @@ def test_quantize_releases_pinned_host_cache(tmp_path, monkeypatch):
 
     model = GPTQModel.load(
         str(source),
-        QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
         device="cpu",
         dtype=torch.float32,
     )

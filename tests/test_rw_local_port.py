@@ -15,7 +15,7 @@ from gptqmodel.models.definitions.rw import FalconQModel
 from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
 from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconForCausalLM
 from gptqmodel.models.ports.rw import RWConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -168,8 +168,8 @@ def test_source_equations_dtype_cache_generation_and_safetensors(tmp_path, layou
         start = 0
         for chunk in (1, 4, 1, 1):
             end = start + chunk
-            out = model(ids[:, start:end], attention_mask=mask[:, :end], past_key_values=cached, use_cache=True)
-            cached = out.past_key_values
+            out = model(ids[:, start:end], attention_mask=mask[:, :end], cache=cached, use_cache=True)
+            cached = out.cache
             valid = mask[:, start:end].bool()
             torch.testing.assert_close(out.logits[valid], full[:, start:end][valid], atol=atol, rtol=rtol)
             assert cached.get_seq_length() == end
@@ -179,7 +179,7 @@ def test_source_equations_dtype_cache_generation_and_safetensors(tmp_path, layou
         state = {k: v.clone() for k, v in model.state_dict().items()}
         for cycle in range(2):
             dest = tmp_path / str(cycle)
-            model.save(dest, safe_serialization=True)
+            model.save(dest)
             assert list(dest.glob("*.safetensors"))
             assert not list(dest.glob("*.bin"))
             model = FalconQModel.loader.load(dest, dtype=dtype, attn_implementation=backend).eval()
@@ -216,9 +216,9 @@ def test_alibi_non_power_two_heads_padding_and_attention_outputs(backend, heads,
                                            expected_probs.transpose(1, 2)[mask.bool()], atol=3e-8, rtol=3e-8)
         past = None
         for start, end in ((0, 1), (1, 5), (5, 6)):
-            step = model(ids[:, start:end], attention_mask=mask[:, :end], past_key_values=past,
+            step = model(ids[:, start:end], attention_mask=mask[:, :end], cache=past,
                          use_cache=True, output_attentions=output_attentions)
-            past = step.past_key_values
+            past = step.cache
             valid = mask[:, start:end].bool()
             torch.testing.assert_close(step.logits[valid], expected[:, start:end][valid], atol=3e-8, rtol=3e-8)
 
@@ -228,18 +228,20 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import Whitespace
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     torch.manual_seed(943)
     config = tiny_config(layout)
     model = FalconQModel.loader.build(config).eval()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                     **{f"t{i}": i for i in range(4, 64)}}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",
-                                       eos_token="[EOS]", unk_token="[UNK]")
-    tokenizer.save_pretrained(path)
+    tokenizer = TokenizersBackend(
+        tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
+    )
+    tokenizer.save(dst=path)
     payload = json.loads((path / "config.json").read_text())
     if model_type and model_type != "falcon":
         payload["model_type"] = model_type
@@ -265,14 +267,14 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
                                                ("mha", "falcon"), ("mqa", "falcon"), ("gqa", "falcon")])
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 def test_public_hostile_load_model_and_tokenizer_policy(tmp_path, monkeypatch, layout, model_type, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel, RemoteCodeConfig
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     reference, marker = save_tiny_checkpoint(tmp_path, layout, model_type, hostile=True)
-    wrapped = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, attn_implementation="eager", dtype=torch.float32)
+    wrapped = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn(), dtype=torch.float32)
     assert not marker.exists()
     assert isinstance(wrapped.model, FalconForCausalLM)
     if not reference.config.alibi:
@@ -323,7 +325,7 @@ def test_failure_repair_retry_subfolder_and_assign(tmp_path, layout, alias):
     ("mha", "refinedWebModel", False), ("mqa", "refinedWebModel", True), ("gqa", "refinedWeb", False),
     ("mha", "falcon", True), ("mqa", "falcon", False), ("gqa", "falcon", True)])
 def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tmp_path, layout, alias, offload):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import FORMAT, METHOD
 
@@ -333,8 +335,8 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", method=METHOD.AWQ,
                           format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
                           offload_to_disk_path=str(tmp_path / "offload"))
-    wrapped = GPTQModel.load(str(original_dir), quantize_config=qcfg, backend=BACKEND.TORCH,
-                            attn_implementation="eager", dtype=torch.float16)
+    wrapped = GPTQModel.load(str(original_dir), quant=qcfg, backend=BACKEND.TORCH,
+                            attn=EagerAttn(), dtype=torch.float16)
     # Actual public calibration, AWQ scale search, and packing.
     calibration = [{"input_ids": [1, 4, 6, 9, 3, 8, 5, 7] * 4, "attention_mask": [1] * 32},
                    {"input_ids": [1, 7, 5, 9, 8, 6, 4, 3] * 4, "attention_mask": [1] * 32}]
@@ -364,7 +366,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
         assert list(dest.glob("*.safetensors"))
         assert not list(dest.glob("*.bin"))
         wrapped = GPTQModel.load(str(dest), device="cpu", backend=BACKEND.TORCH,
-                                attn_implementation="eager", dtype=torch.float16)
+                                attn=EagerAttn(), dtype=torch.float16)
         restored = wrapped.model.state_dict()
         assert restored.keys() == state.keys()
         for key, tensor in state.items():

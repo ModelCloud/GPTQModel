@@ -6,11 +6,12 @@
 The looper processors consume the same class; there is no second definition.
 
 ```python
-from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel, SinkTokenPolicy
+from gptqmodel import CalibrationConfig, Quantize, SinkTokenPolicy
 
-model = GPTQModel.load("Qwen/Qwen3-0.6B", GPTQConfig(bits=4, group_size=128))
-model.quantize(
-    CalibrationConfig(
+job = Quantize(
+    "gptq:int4",
+    model="Qwen/Qwen3-0.6B",
+    data=CalibrationConfig(
         dataset=calibration_texts,  # strings, token ids, input_ids rows, HF datasets, ...
         concat_size=2048,           # optional fixed-length packing
         sort="desc",                # "asc", "desc", "shuffle", or None (input order)
@@ -26,8 +27,8 @@ model.quantize(
         #     SinkTokenPolicy(token_id=128000, weight=16.0),
         # ],
     ),
-    backend=BACKEND.AUTO,
 )
+run = job.Run()
 ```
 
 | field | default | validation (`__post_init__`) |
@@ -67,12 +68,12 @@ and AWQ 4-bit `g128` (626 tensors) are bitwise identical to `main` at
 `2ed6a6e4f` calling `quantize(texts, batch_size=1)`, `quantize_config.json` included.
 
 `requantize(calibration, *, ...)` and
-`GPTQModel.adapter.generate(adapter, model, quantized_model, calibration, *, ...)`
+`GPTQModel.adapter.generate(src, *, packed, adapter, calibration, ...)`
 take the same object. `quantize()` keeps `tokenizer=`, `backend=`, `adapter=`,
-`embed_quant_config=`, `embed_quant_mode=`, `checkpoint=` and `fuse=` as
+`embed=`, `checkpoint=` and `fuse=` as
 keyword-only arguments: none of them describes calibration data.
 
-* `embed_quant_config=` / `embed_quant_mode=` select endpoint quantization and
+* `embed=` selects endpoint quantization and
   are only accepted by `requantize()` on a loaded quantized checkpoint. A fresh
   `quantize()` refuses `INPUT`/`BOTH` and refuses `OUTPUT`/`BOTH` on a tied
   head before calibration; `OUTPUT` on an untied head still works. See
@@ -220,7 +221,7 @@ flowchart LR
 | `partial(self.prepare_dataset, calibration_data_min_length=...)` (`base.py:2897`) | `LoopProcessor` forwards `calibration.min_length` (`gptqmodel/looper/loop_processor.py:569`) |
 | EoRA config rebuilt from `adapter_calibration_dataset` (`base.py:2945`) | `calibration_config.bind(dataset=adapter_dataset or dataset, attention_sink=())` (`base.py:2895`) |
 | `requantize(calibration, embed_quant_config, calibration_concat_size, ...)` (`base.py:2629`) | `requantize(calibration: CalibrationConfig, *, ...)` (`base.py:2630`) |
-| `GPTQModel.adapter.generate(..., calibration_dataset, calibration_dataset_concat_size, calibration_dataset_sort=None, batch_size, tokenizer, calibration_concat_separator)` (`gptqmodel/models/auto.py:1338`) | `generate(adapter, src, quantized_src, calibration: CalibrationConfig, *, tokenizer, ...)` (`auto.py:1344`) |
+| `GPTQModel.adapter.generate(..., calibration_dataset, calibration_dataset_concat_size, calibration_dataset_sort=None, batch_size, tokenizer, calibration_concat_separator)` (`gptqmodel/models/auto.py:1338`) | `generate(src, *, packed, adapter, calibration: CalibrationConfig, auth, tokenizer, ...)` (`auto.py:1344`) |
 | `quantize_llama_gsq_public(..., calibration_concat_size, calibration_sort, calibration_data_min_length, calibration_concat_separator, ...)` (`gptqmodel/looper/gsq_training_model.py:661`) | `quantize_llama_gsq_public(wrapper, *, calibration, tokenizer, backend, unsupported)` |
 | a bare list, an old keyword, or an old positional (`quantize(data, 2048)`) was accepted | `TypeError` (no alias, shim or deprecation path) |
 
@@ -231,7 +232,7 @@ flowchart LR
 ## Failure paths
 
 * `quantize(["text"])`, `quantize(calibration=dataset)`, `requantize(["text"], ...)`
-  and `adapter.generate(..., ["text"])` raise `TypeError` naming
+  and `adapter.generate(..., calibration=["text"])` raise `TypeError` naming
   `CalibrationConfig`.
 * Any removed keyword (`calibration_concat_size`, `calibration_sort`,
   `batch_size`, `calibration_data_min_length`, `calibration_concat_separator`,
@@ -243,14 +244,14 @@ flowchart LR
   dataset preparation.
 * `adapter_dataset` without a `Lora` adapter raises `ValueError` before any
   layer is quantized (previously the samples were silently ignored).
-* `quantize(embed_quant_mode=QuantizeEmbed.INPUT)` (or `BOTH`) raises
-  `NotImplementedError` before calibration; `quantize(embed_quant_mode=QuantizeEmbed.OUTPUT)`
+* `quantize(embed=QuantizeEmbed.INPUT)` (or `BOTH`) raises
+  `NotImplementedError` before calibration; `quantize(embed=QuantizeEmbed.OUTPUT)`
   (or `BOTH`) on a tied head raises the tied-head `NotImplementedError`.
   `requantize()` is unaffected.
 * Norm tuning (`requantize(norm=...)`) and post-quantization EoRA generation
   reject `attention_sink` and `adapter_dataset`, which they cannot
   apply.
-* A combined `requantize(embed_quant_mode=..., norm=...)` validates the whole
+* A combined `requantize(embed=..., norm=...)` validates the whole
   norm half first: the calibration flags, a non-empty
   `norm_module_names(norm.types, norm.skip)` selection, the tokenizer type and
   the teacher path/id. Those checks run before the embeddings are re-packed, so

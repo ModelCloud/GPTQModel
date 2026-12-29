@@ -12,7 +12,7 @@ Pass a local model path or Hugging Face repository to `GPTQModel.load`:
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("prism-ml/Bonsai-1.7B-gguf")
+model = GPTQModel.load(src="prism-ml/Bonsai-1.7B-gguf")
 # or: model = GPTQModel.load("prism-ml/Bonsai-1.7B-gguf", profile="low_memory")
 
 tokens = model.generate(

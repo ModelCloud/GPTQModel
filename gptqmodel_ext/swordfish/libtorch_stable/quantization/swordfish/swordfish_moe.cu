@@ -35,7 +35,7 @@ namespace swordfish {
 namespace {
 
 template <aphrodite::ScalarTypeId type_id, bool W8 = false, int M_TILES = 1>
-__global__ void swordfish_decode_moe_kernel(
+__global__ void cutlass_swordfish_decode_moe_kernel(
     const typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ A,
     const int32_t* __restrict__ B,
     const typename marlin::MarlinScalarType<type_id>::scalar_t* __restrict__ S,
@@ -330,9 +330,9 @@ void launch_moe(const void* a, const int32_t* b, const void* s, void* c,
     // 32-token blocks fuse two m16 tiles per weight fetch, amortizing the
     // dequant for batched shapes.
     const int ctas_per_sm2 = cached_occupancy_for_device(
-        device_index, swordfish_decode_moe_kernel<type_id, W8, 2>,
+        device_index, cutlass_swordfish_decode_moe_kernel<type_id, W8, 2>,
         kDecodeThreads, 2);
-    swordfish_decode_moe_kernel<type_id, W8, 2>
+    cutlass_swordfish_decode_moe_kernel<type_id, W8, 2>
         <<<grid(ctas_per_sm2), kDecodeThreads, 0, stream>>>(
             reinterpret_cast<const scalar_t*>(a), b,
             reinterpret_cast<const scalar_t*>(s),
@@ -342,8 +342,8 @@ void launch_moe(const void* a, const int32_t* b, const void* s, void* c,
     return;
   }
   const int ctas_per_sm = cached_occupancy_for_device(
-      device_index, swordfish_decode_moe_kernel<type_id, W8>, kDecodeThreads, 2);
-  swordfish_decode_moe_kernel<type_id, W8>
+      device_index, cutlass_swordfish_decode_moe_kernel<type_id, W8>, kDecodeThreads, 2);
+  cutlass_swordfish_decode_moe_kernel<type_id, W8>
       <<<grid(ctas_per_sm), kDecodeThreads, 0, stream>>>(
           reinterpret_cast<const scalar_t*>(a), b,
           reinterpret_cast<const scalar_t*>(s), reinterpret_cast<scalar_t*>(c),

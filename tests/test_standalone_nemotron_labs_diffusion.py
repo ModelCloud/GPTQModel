@@ -55,7 +55,7 @@ def test_packed_nemotron_labs_diffusion_matches_encoder_and_sampler(source, tmp_
 
     prefix, draft = ids[:, :4], ids[:, 4:]
     own = model(prefix, use_cache=True, diffusion_lm=False).cache
-    oracle = reference(prefix, use_cache=True, diffusion_lm=False).past_key_values
+    oracle = reference(prefix, use_cache=True, diffusion_lm=False).cache
     expected = reference(draft, cache=oracle, use_cache=False, diffusion_lm=True).logits
     committed = [(layer.keys.clone(), layer.values.clone()) for layer in own.layers]
     torch.testing.assert_close(model(draft, cache=own, diffusion_lm=True).logits, expected, atol=3e-5, rtol=2e-5)
@@ -161,7 +161,7 @@ def test_nemotron_prefill_cache_matches_block_logits_across_cohorts(source, tmp_
 def test_nemotron_sequential_gptq_replays_checkpoint_attention(tmp_path, mode):
     directory = tmp_path / "source"
     oracle = tiny_model(hidden_size=32, intermediate_size=64, dlm_paradigm=mode)
-    oracle.save_pretrained(directory)
+    oracle.save(dst=directory)
     ids = torch.tensor([[4, 6, 8, 5, 10, 13, 9]])
     packed = quantize_checkpoint(
         directory, tmp_path / "calibrated", group_size=16, checkpoint_format="gptq_v2",

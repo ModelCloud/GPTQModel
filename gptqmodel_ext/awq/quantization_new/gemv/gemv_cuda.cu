@@ -97,7 +97,7 @@ __device__ __forceinline__ int make_divisible(int c, int divisor){
 }
 
 template <int NPerBlock, int Batch, int BlockSize, int GroupSize, typename output_t>
-__global__ void gemv_kernel(
+__global__ void cutlass_gemv_kernel(
   const half* inputs, const uint32_t* weight, const half* scales, const half* zeros, output_t* outputs, 
   const int IC, const int OC)
 {
@@ -268,37 +268,37 @@ static void launch_gemv_forward_decode(
     switch (m)
     {
     case 1:
-      gemv_kernel<N_PER_BLOCK, 1, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
+      cutlass_gemv_kernel<N_PER_BLOCK, 1, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
         in_feats, kernel, scaling_factors, zeros, out_feats, k, n
       );
       break;
     case 2:
-      gemv_kernel<N_PER_BLOCK, 2, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
+      cutlass_gemv_kernel<N_PER_BLOCK, 2, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
         in_feats, kernel, scaling_factors, zeros, out_feats, k, n
       );
       break;
     case 3:
-      gemv_kernel<N_PER_BLOCK, 3, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
+      cutlass_gemv_kernel<N_PER_BLOCK, 3, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
         in_feats, kernel, scaling_factors, zeros, out_feats, k, n
       );
       break;
     case 4:
-      gemv_kernel<N_PER_BLOCK, 4, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
+      cutlass_gemv_kernel<N_PER_BLOCK, 4, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
         in_feats, kernel, scaling_factors, zeros, out_feats, k, n
       );
       break;
     case 5:
-      gemv_kernel<N_PER_BLOCK, 5, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
+      cutlass_gemv_kernel<N_PER_BLOCK, 5, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
         in_feats, kernel, scaling_factors, zeros, out_feats, k, n
       );
       break;
     case 6:
-      gemv_kernel<N_PER_BLOCK, 6, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
+      cutlass_gemv_kernel<N_PER_BLOCK, 6, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
         in_feats, kernel, scaling_factors, zeros, out_feats, k, n
       );
       break;
     case 7:
-      gemv_kernel<N_PER_BLOCK, 7, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
+      cutlass_gemv_kernel<N_PER_BLOCK, 7, BLOCK_SIZE, 128, output_t><<<num_blocks, num_threads, smem_size, stream>>>(
         in_feats, kernel, scaling_factors, zeros, out_feats, k, n
       );
       break;

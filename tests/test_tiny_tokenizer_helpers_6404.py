@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """The tiny tokenizer helpers must survive the #6386 checkpoint load path.
 
-``load_hf_tokenizer`` rejects a checkpoint tokenizer that cannot encode
+``load_tokenizer`` rejects a checkpoint tokenizer that cannot encode
 ordinary text (#6361/#6386), and it inspects the tokenizer ``Tokenicer``
 rebuilds from the saved files rather than the in-memory object. A fixture that
 looks usable in memory can therefore fail the moment it is written to disk.
-Every helper must round-trip through ``load_hf_tokenizer``.
+Every helper must round-trip through ``load_tokenizer``.
 """
 
 import pytest
 
 from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
-from gptqmodel.utils.hf import load_hf_tokenizer, tokenizer_is_usable
+from gptqmodel.utils.loading import load_tokenizer, tokenizer_is_usable
 from tests.tiny_remote_models import build_wordlevel_tokenizer
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -25,7 +25,7 @@ def _load_back(tmp_path, vocab_size):
 
     config = Qwen2Config(vocab_size=vocab_size, hidden_size=64, intermediate_size=128)
     config.save(tmp_path)
-    return config, load_hf_tokenizer(str(tmp_path), model_config=config)
+    return config, load_tokenizer(str(tmp_path), model_config=config)
 
 
 @pytest.mark.parametrize("vocab_size", [128, 64, 32])

@@ -17,23 +17,24 @@
 
 import numpy as np
 
-from ...runtime import AudioInput
-from ...runtime import BatchFeature
-from ...runtime import ImageInput
-from ...runtime import OmniModalProcessorMixin
-from ...runtime import MultiModalData, OmniModalProcessingKwargs, ProcessingKwargs, VideosKwargs
-from ...runtime import Unpack
-from ...runtime import PreTokenizedInput, TextInput
-from ...runtime import auto_docstring
-from ...runtime import logging
-from ...runtime import deprecate_attr
-from ...runtime import VideoInput
+from ...runtime import (
+    AudioInput,
+    BatchFeature,
+    ImageInput,
+    MultiModalData,
+    OmniModalProcessingKwargs,
+    OmniModalProcessorMixin,
+    PreTokenizedInput,
+    ProcessingKwargs,
+    TextInput,
+    Unpack,
+    VideoInput,
+    VideosKwargs,
+    auto_docstring,
+)
 
 
-logger = logging.get_logger(__name__)
-
-
-class DeprecatedQwen3OmniMoeVideosKwargs(VideosKwargs, total=False):
+class Qwen3OmniMoeVideoOptions(VideosKwargs, total=False):
     """
     min_pixels (`int`, *optional*):
         Minimum number of pixels (height × width) for video frames after resizing. Frames smaller than this
@@ -56,22 +57,6 @@ class DeprecatedQwen3OmniMoeVideosKwargs(VideosKwargs, total=False):
     max_frames (`int`, *optional*):
         Maximum number of frames to extract from the video. Longer videos will be truncated or sampled to fit
         within this limit.
-    load_audio_from_video (`bool`, *optional*, defaults to `False`):
-        Deprecated, use [`Qwen3OmniMoeProcessorKwargs.load_audio_from_video`] instead.
-        Whether to incorporate audio information when processing videos. When enabled, audio tokens are
-        interleaved with video tokens based on temporal alignment, creating a unified multimodal representation.
-    use_audio_in_video (`bool`, *optional*, defaults to `False`):
-        Deprecated, use [`Qwen3OmniMoeProcessorKwargs.load_audio_from_video`] instead.
-        Whether to incorporate audio information when processing videos. When enabled, audio tokens are
-        interleaved with video tokens based on temporal alignment, creating a unified multimodal representation.
-    seconds_per_chunk (`float`, *optional*, defaults to `2.0`):
-        Deprecated, use [`Qwen3OmniMoeProcessorKwargs.seconds_per_chunk`] instead.
-        The duration (in seconds) of each video chunk when splitting long videos. This parameter controls how
-        videos are divided into temporal segments for processing.
-    position_id_per_seconds (`int` or `float`, *optional*, defaults to `25`):
-        Deprecated, use [`Qwen3OmniMoeProcessorKwargs.position_id_per_seconds`] instead.
-        The number of position IDs allocated per second of video. This parameter controls the temporal resolution
-        of position embeddings and is used to align video tokens with audio tokens when `use_audio_in_video=True`.
     """
 
     min_pixels: int
@@ -81,10 +66,6 @@ class DeprecatedQwen3OmniMoeVideosKwargs(VideosKwargs, total=False):
     merge_size: int
     min_frames: int
     max_frames: int
-    use_audio_in_video: bool
-    load_audio_from_video: bool
-    seconds_per_chunk: float
-    position_id_per_seconds: int | float
 
 
 class Qwen3OmniMoeProcessorKwargs(OmniModalProcessingKwargs, total=False):
@@ -99,7 +80,7 @@ class Qwen3OmniMoeProcessorKwargs(OmniModalProcessingKwargs, total=False):
         The audio encoder window size. This should match `n_window` in the model configuration.
     """
 
-    videos_kwargs: DeprecatedQwen3OmniMoeVideosKwargs
+    videos_kwargs: Qwen3OmniMoeVideoOptions
 
     seconds_per_chunk: float
     position_id_per_seconds: int | float
@@ -162,39 +143,13 @@ class Qwen3OmniMoeProcessor(OmniModalProcessorMixin):
         audio: AudioInput | None = None,
         **kwargs: Unpack[Qwen3OmniMoeProcessorKwargs],
     ) -> BatchFeature:
-        audio_kwargs = dict(kwargs.pop("audio_kwargs", {}))
-        if "n_window" in audio_kwargs:
-            logger.warning_once(
-                "Passing `n_window` in `audio_kwargs` is deprecated "
-                "and will be removed in v5.29.0. Pass it directly to the processor instead."
-            )
-        # "audio_kwargs" has priority for backwards compatibility. The omni hooks read it from "audio_kwargs"
-        audio_kwargs.setdefault("n_window", kwargs.pop("n_window", self.n_window))
-        videos_kwargs = dict(kwargs.pop("videos_kwargs", {}))
-        for key in ("seconds_per_chunk", "position_id_per_seconds"):
-            if key in videos_kwargs:
-                logger.warning_once(
-                    f"Passing `{key}` in `videos_kwargs` is deprecated "
-                    "and will be removed in v5.29.0. "
-                    "Pass it directly to the processor instead."
-                )
-                # "videos_kwargs" has priority for backwards compatibility
-                kwargs[key] = videos_kwargs.pop(key)
+        return super().__call__(images=images, text=text, videos=videos, audio=audio, **kwargs)
 
-        if kwargs.pop("use_audio_in_video", False) or videos_kwargs.pop("use_audio_in_video", False):
-            logger.warning(
-                "`use_audio_in_video` is depreacted and will be removed in v5.25, use `load_audio_from_video` instead"
-            )
-            kwargs["load_audio_from_video"] = True
-        return super().__call__(
-            images=images,
-            text=text,
-            videos=videos,
-            audio=audio,
-            audio_kwargs=audio_kwargs,
-            videos_kwargs=videos_kwargs,
-            **kwargs,
-        )
+    def _merge_kwargs(self, *args, **kwargs):
+        merged = super()._merge_kwargs(*args, **kwargs)
+        # Audio encoding and token counting must use the same window.
+        merged["audio_kwargs"]["n_window"] = merged["n_window"]
+        return merged
 
     def validate_inputs(
         self,
@@ -426,10 +381,6 @@ class Qwen3OmniMoeProcessor(OmniModalProcessorMixin):
             `MultiModalData`: A `MultiModalData` object holding number of tokens per each of the provided
             input modalities, along with other useful data.
         """
-        if "n_window" in kwargs:
-            kwargs["audio_kwargs"] = dict(kwargs.get("audio_kwargs", {}))
-            kwargs["audio_kwargs"].setdefault("n_window", kwargs.pop("n_window"))
-
         vision_data = {}
         merged_kwargs = self._merge_kwargs(**kwargs)
         if image_sizes is not None:
@@ -492,9 +443,5 @@ class Qwen3OmniMoeProcessor(OmniModalProcessorMixin):
     def apply_chat_template(self, conversations, chat_template=None, **kwargs):
         return super().apply_chat_template(conversations, chat_template, **kwargs)
 
-
-__getattr__ = deprecate_attr(
-    __name__, remove={"Qwen3OmniMoeVideosKwargs": (DeprecatedQwen3OmniMoeVideosKwargs, "5.29.0")}
-)
 
 __all__ = ["Qwen3OmniMoeProcessor"]

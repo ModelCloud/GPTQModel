@@ -155,7 +155,7 @@ def test_quantized_loader_meta_izes_fused_experts_before_defuser(tmp_path, monke
 
     monkeypatch.setattr(loader_module, "_convert_model_with_defuser", fake_convert)
     monkeypatch.setattr(loader_module, "get_model_local_path", lambda path, **kwargs: str(path))
-    monkeypatch.setattr(loader_module, "load_hf_tokenizer", lambda *args, **kwargs: None)
+    monkeypatch.setattr(loader_module, "load_tokenizer", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         loader_module,
         "get_checkpoints",

@@ -17,7 +17,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -163,10 +163,10 @@ def test_step3p5_quantization_round_trip_preserves_exclusions_and_mtp(
     mtp_state = _write_source(source, mtp=True)
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         dtype=torch.float16,
         backend=backend,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     expected = _expected_packed()
     excluded = _excluded_snapshot(wrapper, expected)
@@ -289,7 +289,7 @@ _STANDALONE_BODY = textwrap.dedent(
     ids = torch.tensor([[1, 8, 7, 12, 33, 9, 14]])
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=GPTQConfig(
+        quant=GPTQConfig(
             bits=4,
             group_size=16,
             device="cpu",

@@ -13,12 +13,12 @@ import torch.nn.functional as F
 from awq_neutrality import assert_awq_folds_neutral
 from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import NativeConfig, NativeForCausalLM
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 from tests.port_assets import read_port_asset, read_port_json
 
@@ -272,7 +272,7 @@ def test_native_cache_causality_generation_and_safetensors(tmp_path, model_type,
         out = model(ids[:, :1], use_cache=True)
         pieces = [out.logits]
         for a, z in [(1, 5), (5, 7)]:
-            out = model(ids[:, a:z], past_key_values=out.past_key_values, use_cache=True)
+            out = model(ids[:, a:z], cache=out.cache, use_cache=True)
             pieces.append(out.logits)
         torch.testing.assert_close(torch.cat(pieces, 1), whole, rtol=tolerance, atol=tolerance)
         perturbed = ids.clone()
@@ -287,7 +287,7 @@ def test_native_cache_causality_generation_and_safetensors(tmp_path, model_type,
         assert torch.equal(generated, manual)
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        model.save(path, safe_serialization=True)
+        model.save(path)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         config = load_model_config(path)
         restored = MODEL_MAP[model_type].loader.load(path, config=config, dtype=dtype).eval()
@@ -388,25 +388,25 @@ def test_original_cache_layouts_beam_reset_and_foreign_cache(layout):
     model = tiny_model("minimax", layout=layout)
     with torch.inference_mode():
         start = model(IDS[:, :3], use_cache=True)
-        cache = start.past_key_values
+        cache = start.cache
         # Only softmax-attention KV layers carry a token count; recurrent-only caches report none.
         tracked = 0 if layout == "linear" else 1
         assert cache.get_seq_length() == 3 * tracked
         index = torch.tensor([1, 0, 1])
         cache.reorder_cache(index)
-        actual = model(IDS[index, 3:6], past_key_values=cache, use_cache=True).logits
+        actual = model(IDS[index, 3:6], cache=cache, use_cache=True).logits
         expected = model(IDS[index, :6], use_cache=False).logits[:, 3:]
         torch.testing.assert_close(actual, expected, rtol=2e-5, atol=3e-7)
         assert cache.get_seq_length() == 6 * tracked
         cache.reset()
         assert cache.get_seq_length() == 0 and not cache.linear_cache
-        retry = model(IDS[:1], past_key_values=cache, use_cache=True).logits
+        retry = model(IDS[:1], cache=cache, use_cache=True).logits
         torch.testing.assert_close(retry, model(IDS[:1], use_cache=False).logits, rtol=2e-5, atol=3e-7)
         generated = model.generate(IDS[:1, :3], num_beams=2, max_new_tokens=3)
         expected = model.generate(IDS[:1, :3], num_beams=2, max_new_tokens=3, use_cache=False)
         assert torch.equal(generated, expected)
     with pytest.raises(ValueError, match="foreign or M2"):
-        model(IDS, past_key_values=DynamicCache(), use_cache=True)
+        model(IDS, cache=DynamicCache(), use_cache=True)
 
 
 def test_released_rotary_width_64_of_128_has_independent_source_equations():
@@ -465,11 +465,10 @@ def test_public_hostile_selection_and_retry(tmp_path, monkeypatch, model_type, t
     assert config.model_type == model_type
     wrapper = GPTQModel.load(
         str(root),
-        subfolder="nested",
+        hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         device="cpu",
         dtype=torch.float32,
         backend=BACKEND.TORCH,
-        trust_remote_code=trust,
     )
     assert type(wrapper.model) is type(expected)
     assert set(wrapper.model.state_dict()) == set(expected.state_dict())
@@ -484,15 +483,14 @@ def test_public_hostile_selection_and_retry(tmp_path, monkeypatch, model_type, t
     data = weight_file.read_bytes()
     weight_file.write_bytes(b"broken")
     with pytest.raises(Exception, match="[Hh]eader|safetensor|buffer"):
-        GPTQModel.load(str(root), subfolder="nested", device="cpu", backend=BACKEND.TORCH, trust_remote_code=trust)
+        GPTQModel.load(str(root), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", backend=BACKEND.TORCH)
     weight_file.write_bytes(data)
     retry = GPTQModel.load(
         str(root),
-        subfolder="nested",
+        hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         device="cpu",
         dtype=torch.float32,
         backend=BACKEND.TORCH,
-        trust_remote_code=trust,
     )
     with torch.inference_mode():
         torch.testing.assert_close(
@@ -555,7 +553,7 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
     path = tmp_path / "native"
     original, marker = hostile_checkpoint(path, model_type, shared=shared, postnorm=postnorm)
     config = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload, fallback=None)
-    wrapper = GPTQModel.load(str(path), quantize_config=config, dtype=torch.float16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(path), quant=config, dtype=torch.float16, backend=BACKEND.TORCH)
     wrapper.quantize(
         CalibrationConfig(dataset=[{"input_ids": row[None], "attention_mask": torch.ones_like(row)[None]} for row in IDS], batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -589,7 +587,7 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
         logits = wrapper.model(IDS, use_cache=False).logits
         assert torch.isfinite(logits).all()
         prefill = wrapper.model(IDS[:, :1], use_cache=True)
-        continued = wrapper.model(IDS[:, 1:], past_key_values=prefill.past_key_values, use_cache=True).logits
+        continued = wrapper.model(IDS[:, 1:], cache=prefill.cache, use_cache=True).logits
         torch.testing.assert_close(continued, logits[:, 1:], rtol=0.01, atol=0.002)
     for cycle in range(2):
         target = tmp_path / f"awq-{cycle}"

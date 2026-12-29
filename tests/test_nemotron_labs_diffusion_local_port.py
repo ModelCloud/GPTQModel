@@ -9,9 +9,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn.functional as F
-from transformers.cache_utils import DynamicCache, StaticCache
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel as Definition
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionConfig as Config
 from gptqmodel.models.ports.nemotron_labs_diffusion import NemotronLabsDiffusionModel as Model
@@ -21,7 +20,8 @@ from gptqmodel.models.ports.nemotron_labs_diffusion.generation import (
     _get_transfer_index,
 )
 from gptqmodel.models.ports.nemotron_labs_diffusion.modeling_ministral import attention_keep_mask
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.fixture(autouse=True)
@@ -171,24 +171,24 @@ def test_prefix_cache_read_only_then_commit_and_safetensors(tmp_path, dtype, imp
     model = tiny_model(attn_implementation=impl).to(dtype)
     ids = torch.tensor([[1, 7, 8, 9, 10, 11]])
     full = model(ids, use_causal_mask=True).logits
-    cache = model(ids[:, :1], use_cache=True, use_causal_mask=True).past_key_values
+    cache = model(ids[:, :1], use_cache=True, use_causal_mask=True).cache
     saved = [(l.keys.clone(), l.values.clone()) for l in cache.layers]
     for _ in range(2):
-        draft = model(ids[:, 1:5], past_key_values=cache, use_cache=False).logits
+        draft = model(ids[:, 1:5], cache=cache, use_cache=False).logits
         assert torch.isfinite(draft).all() and cache.get_seq_length() == 1
         for layer, (k, v) in zip(cache.layers, saved):
             assert torch.equal(layer.keys, k) and torch.equal(layer.values, v)
-    out = model(ids[:, 1:5], past_key_values=cache, use_cache=True, use_causal_mask=True)
+    out = model(ids[:, 1:5], cache=cache, use_cache=True, use_causal_mask=True)
     tolerance = 5e-3 if dtype != torch.float32 else 2e-6
     torch.testing.assert_close(out.logits, full[:, 1:5], rtol=tolerance, atol=tolerance)
     assert cache.get_seq_length() == 5
-    tail = model(ids[:, 5:], past_key_values=cache, use_cache=True, use_causal_mask=True)
+    tail = model(ids[:, 5:], cache=cache, use_cache=True, use_causal_mask=True)
     torch.testing.assert_close(tail.logits, full[:, 5:], rtol=tolerance, atol=tolerance)
     expected = model(ids).logits
     state = {k: v.clone() for k, v in model.state_dict().items()}
     for cycle in range(2):
         destination = tmp_path / str(cycle)
-        model.save(destination, safe_serialization=True)
+        model.save(destination)
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         model = Definition.loader.load(destination, dtype=dtype, attn_implementation=impl).eval()
         for key, value in model.state_dict().items():
@@ -222,7 +222,7 @@ def test_public_package_owner_ignores_hostile_auto_map(tmp_path, monkeypatch, tr
     selected = load_model_config(path, trust_remote_code=trust)
     assert type(selected) is Config
     loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype,
-                           trust_remote_code=trust, attn_implementation="eager")
+                           remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn())
     assert isinstance(loaded, Definition) and type(loaded.model) is Model
     reference = tiny_model().to(dtype)
     for key, value in loaded.model.state_dict().items():
@@ -270,8 +270,8 @@ def independent_block_generate(model, ids, tokens, width, causal):
             if not masked.any():
                 break
             # Materialize exactly the per-layer causal prefix separately, not a bidirectional whole-sequence shortcut.
-            prefix = model(output, use_cache=True, use_causal_mask=causal).past_key_values
-            logits = model(block, past_key_values=prefix, use_cache=False).logits
+            prefix = model(output, use_cache=True, use_causal_mask=causal).cache
+            logits = model(block, cache=prefix, use_cache=False).logits
             prediction = logits.argmax(-1)
             probabilities = logits.softmax(-1).gather(-1, prediction[..., None]).squeeze(-1)
             for row in range(ids.shape[0]):
@@ -316,10 +316,10 @@ def test_foreign_cache_fails_before_mutation_then_dynamic_retry():
     ids = torch.tensor([[1, 7, 8]])
     cache = StaticCache(config=model.config, max_cache_len=8)
     with pytest.raises(ValueError, match="full DynamicCache"):
-        model(ids, past_key_values=cache, use_cache=True)
+        model(ids, cache=cache, use_cache=True)
     assert cache.get_seq_length() == 0
-    output = model(ids, past_key_values=DynamicCache(), use_cache=True, use_causal_mask=True)
-    assert output.past_key_values.get_seq_length() == ids.shape[1]
+    output = model(ids, cache=DynamicCache(), use_cache=True, use_causal_mask=True)
+    assert output.cache.get_seq_length() == ids.shape[1]
     torch.testing.assert_close(output.logits, model(ids, use_causal_mask=True).logits, rtol=0, atol=0)
 
 
@@ -487,10 +487,10 @@ def test_ar_generate_stops_when_rows_finish_on_different_steps():
         config = SimpleNamespace(eos_token_id=2)
         diffusion_head = torch.nn.Identity()
 
-        def encoder(self, input_ids, past_key_values, **kwargs):
+        def encoder(self, input_ids, cache, **kwargs):
             table = torch.tensor([0, 2, 3, 3, 5, 2])
             logits = torch.nn.functional.one_hot(table[input_ids], 6).float()
-            return SimpleNamespace(last_hidden_state=logits, past_key_values=past_key_values)
+            return SimpleNamespace(last_hidden_state=logits, cache=cache)
 
     model = Toy()
     first, first_nfe = model.ar_generate(torch.tensor([[1]]), max_new_tokens=5)
@@ -516,7 +516,7 @@ def test_diffusion_batch_keeps_denoising_rows_without_eos():
             logits[input_ids[:, 0] == 9, 0, 3] = 20
             if batch == 2:
                 logits[0, 0, 2] = 30
-            return SimpleNamespace(logits=logits, past_key_values=None)
+            return SimpleNamespace(logits=logits, cache=None)
 
     model = Toy()
     batched = model.generate(
@@ -547,8 +547,8 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
                                                                      "post_attention_layernorm.weight"))}
     marker = hostile_checkpoint(path, model)
     config = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload, fallback=None)
-    loaded = GPTQModel.load(str(path), quantize_config=config, backend=BACKEND.TORCH,
-                           dtype=torch.float16, attn_implementation="eager")
+    loaded = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH,
+                           dtype=torch.float16, attn=EagerAttn())
     rows = [{"input_ids": torch.tensor([[1, 4, 7, 9, 10, 12, 15, 2]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)},
             {"input_ids": torch.tensor([[1, 3, 6, 8, 11, 13, 16, 2]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}]
     loaded.quantize(
@@ -580,7 +580,7 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
         loaded.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         loaded = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
-                                dtype=torch.float16, attn_implementation="eager")
+                                dtype=torch.float16, attn=EagerAttn())
         actual = loaded.model.state_dict()
         assert set(actual) == set(state)
         for key, expected_value in state.items():
@@ -600,10 +600,10 @@ def test_cached_causal_decode_with_llama4_scale_matches_full_forward():
     with torch.inference_mode():
         full = model(ids, use_causal_mask=True).logits
         cache = DynamicCache()
-        prefix = model.encoder(input_ids=ids[:, :3], past_key_values=cache, use_cache=True, diffusion_lm=False)
+        prefix = model.encoder(input_ids=ids[:, :3], cache=cache, use_cache=True, diffusion_lm=False)
         steps = [model.diffusion_head(prefix.last_hidden_state)]
         for index in range(3, ids.shape[1]):
-            out = model.encoder(input_ids=ids[:, index:index + 1], past_key_values=cache, use_cache=True,
+            out = model.encoder(input_ids=ids[:, index:index + 1], cache=cache, use_cache=True,
                                 diffusion_lm=False)
             steps.append(model.diffusion_head(out.last_hidden_state))
         assert cache.get_seq_length() == ids.shape[1]

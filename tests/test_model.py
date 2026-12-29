@@ -6,8 +6,7 @@
 import os
 import tempfile
 
-from transformers import AutoTokenizer
-
+from gptqmodel import Tokenizer
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.utils.dataset_loader import load_dataset
 from gptqmodel.utils.torch import torch_empty_cache
@@ -140,7 +139,7 @@ def test_dequantize_model_fp8_infers_block_size(tmp_path, format_name: str):
     )
     write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv"])
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         weight_out = reader.get_tensor("linear.weight")
@@ -179,7 +178,7 @@ def test_dequantize_model_fp8(tmp_path, format_name: str):
     )
     write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale_inv", "linear.bias"])
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         assert "linear.weight" in reader.keys()
@@ -229,7 +228,7 @@ def test_dequantize_model_nvfp4_float4_storage(tmp_path):
     )
     write_index(model_dir, shard_name, ["linear.weight", "linear.weight_scale"])
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         assert "linear.weight" in reader.keys()
@@ -282,7 +281,7 @@ def test_dequantize_model_awq(tmp_path):
         ["layer.qweight", "layer.qzeros", "layer.scales", "layer.bias"],
     )
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.bfloat16, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.bfloat16, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         keys = list(reader.keys())
@@ -415,7 +414,7 @@ def test_dequantize_model_compressed_tensors_pack(tmp_path):
     )
     assert detected == "compressed-pack"
 
-    dequantize_model(model_dir, output_dir, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=model_dir, dst=output_dir, dtype=torch.float32, device="cpu")
 
     with safe_open(output_dir / shard_name, framework="pt", device="cpu") as reader:
         keys = set(reader.keys())
@@ -490,7 +489,7 @@ class TestModelSave(unittest.TestCase):
     def setUpClass(cls):
         cls.pretrained_model_id = "/monster/data/model/Llama-3.2-1B-Instruct" # "meta-llama/Llama-3.2-1B-Instruct"
 
-        cls.tokenizer = AutoTokenizer.from_pretrained(cls.pretrained_model_id, use_fast=True)
+        cls.tokenizer = Tokenizer.load(src=cls.pretrained_model_id)
 
         traindata = load_dataset(path="/monster/data/model/dataset/nm-calibration", name="LLM", split="train")
         cls.calibration_dataset = traindata.select(range(1))
@@ -507,7 +506,7 @@ class TestModelSave(unittest.TestCase):
 
         model = GPTQModel.load(
             self.pretrained_model_id,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1))
         with tempfile.TemporaryDirectory() as tmp_dir_name:
@@ -529,7 +528,7 @@ class TestModelSave(unittest.TestCase):
 
         model = GPTQModel.load(
             "/monster/data/model/Qwen3-30B-A3B-layers-1/",
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
 
         assert len(self.calibration_dataset) == 1

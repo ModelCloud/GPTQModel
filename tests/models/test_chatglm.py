@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 from model_test import ModelTest
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.chatglm import ChatGLMQModel
 from gptqmodel.models.ports.chatglm.configuration_chatglm import ChatGLMConfig
 from gptqmodel.weight_loader import init_empty_weights
@@ -45,8 +45,8 @@ class TestChatGlm(ModelTest):
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=None,
-            trust_remote_code=False,
+            quant=None,
+            remote=RemoteCodeConfig(model=False, tokenizer=False),
             device="cuda:0",
         )
         self._assert_generate(model)

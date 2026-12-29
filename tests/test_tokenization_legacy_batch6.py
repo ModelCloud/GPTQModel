@@ -139,7 +139,7 @@ def test_batch6_class_resolution_prefers_package(class_name, module_name):
 
     expected = legacy.legacy_tokenizer_class(class_name)
     assert expected is not None
-    assert expected.__module__ == f"gptqmodel_torch.tokenization.{module_name}"
+    assert expected.__module__ == f"tokenicer.compat.tokenization.{module_name}"
     assert package_tokenizer_class_from_name(class_name) is expected
     assert _tokenizer_by_name(class_name) is expected
     assert tokenizer_class_from_name(class_name) is expected
@@ -176,7 +176,7 @@ def test_canine_matches_framework(tmp_path):
     package = legacy.load_legacy_tokenizer(str(path))
     framework = transformers.CanineTokenizer.from_pretrained(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_canine"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_canine"
     _assert_tokenizers_match(package, framework, ("Hello world!", "A b C", "日本語"))
     assert package("Hello", "world") == framework("Hello", "world")
     assert package.get_special_tokens_mask([65, 66]) == framework.get_special_tokens_mask(
@@ -197,7 +197,7 @@ def test_clvp_matches_framework(tmp_path):
     package = legacy.load_legacy_tokenizer(str(path))
     framework = transformers.ClvpTokenizer.from_pretrained(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_clvp"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_clvp"
     texts = (
         "Hello world!",
         " Mr. Smith paid $12.50 on the 21st of May, 1,234 times.",
@@ -269,7 +269,7 @@ def test_esm_matches_framework(tmp_path):
     package = legacy.load_legacy_tokenizer(str(path))
     framework = transformers.EsmTokenizer.from_pretrained(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_esm"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_esm"
     texts = ("ACD A C", "AC", "A C D", "ACDEFG", "unknown Z")
     _assert_tokenizers_match(package, framework, texts)
     assert package("AC", "DE") == framework("AC", "DE")
@@ -329,7 +329,7 @@ def test_esmc_matches_framework(tmp_path):
     package = legacy.load_legacy_tokenizer(str(path))
     framework = transformers.EsmcTokenizer.from_pretrained(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_esmc"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_esmc"
     texts = (
         "ACDEFGHIKLMNPQRSTVWY",
         "ACD|EFG",
@@ -371,17 +371,17 @@ def test_esmc_serialized_tokenizer_round_trip(tmp_path):
     package = legacy.load_legacy_tokenizer(str(saved))
     reloaded = transformers.EsmcTokenizer.from_pretrained(str(saved))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_esmc"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_esmc"
     assert package.encode("ACD|EFG") == reloaded.encode("ACD|EFG")
     assert package("ACD", "EFG") == reloaded("ACD", "EFG")
 
 
 def test_esmfold2_model_type_uses_esmc_tokenizer(tmp_path):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization import legacy_esmc
 
     path = _write_esmc_checkpoint(tmp_path / "esmfold2", model_type="esmfold2")
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is legacy_esmc.EsmcTokenizer
@@ -397,10 +397,10 @@ def test_esmfold2_model_type_uses_esmc_tokenizer(tmp_path):
         ("esmc", "legacy_esmc"),
     ),
 )
-def test_load_hf_tokenizer_routes_batch6_to_package(
+def test_load_tokenizer_routes_batch6_to_package(
     tmp_path, model_type, expected_module
 ):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     if model_type == "canine":
         path = _write_canine_checkpoint(tmp_path / model_type)
@@ -411,11 +411,11 @@ def test_load_hf_tokenizer_routes_batch6_to_package(
     else:
         path = _write_esmc_checkpoint(tmp_path / model_type)
 
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer).__module__ == (
-        f"gptqmodel_torch.tokenization.{expected_module}"
+        f"tokenicer.compat.tokenization.{expected_module}"
     )
 
 
@@ -440,7 +440,7 @@ class BlockTransformers(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockTransformers())
 
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel_torch.tokenization import _tokenizer_classes
 
 expected = {
@@ -452,12 +452,12 @@ expected = {
 for name, module in expected.items():
     resolved = _tokenizer_classes.tokenizer_class_from_name(name)
     assert resolved is not None
-    assert resolved.__module__ == f"gptqmodel_torch.tokenization.{module}"
+    assert resolved.__module__ == f"tokenicer.compat.tokenization.{module}"
     assert _tokenizer_classes.tokenizer_class_from_name(name + "Fast") is resolved
 
 paths = dict(zip(("canine", "clvp", "esm", "esmc"), sys.argv[1:]))
 tokenizers = {
-    name: load_hf_tokenizer(
+    name: load_tokenizer(
         path, local_files_only=True, return_tokenicer=True
     ).tokenizer
     for name, path in paths.items()

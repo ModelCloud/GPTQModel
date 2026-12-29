@@ -123,7 +123,7 @@ class DiffusionGenerationMixin:
         if causal_context:
             diffusion_lm = False
         output = self(prompt_ids, diffusion_lm=diffusion_lm, use_cache=True, use_causal_mask=causal_context, cache=initial_cache)
-        past_key_values = output.past_key_values
+        cache = output.cache
         if causal_context:
             diffusion_lm = True
 
@@ -179,7 +179,7 @@ class DiffusionGenerationMixin:
                 nfe += 1
                 logits_block = self(diffusion_lm=diffusion_lm,
                     input_ids=x_accum[:, block_slice],
-                    past_key_values=past_key_values,
+                    cache=cache,
                     use_cache=False,
                 ).logits
 
@@ -210,11 +210,11 @@ class DiffusionGenerationMixin:
                 diffusion_lm = False
             output = self(diffusion_lm=diffusion_lm,
                 input_ids=x_accum[:, block_slice],
-                past_key_values=past_key_values,
+                cache=cache,
                 use_cache=True,
                 use_causal_mask=causal_context,
             )
-            past_key_values = output.past_key_values
+            cache = output.cache
             nfe += 1
 
             if causal_context:
@@ -268,16 +268,16 @@ class DiffusionGenerationMixin:
         device = prompt_ids.device
         batch_size, prompt_len = prompt_ids.shape
 
-        past_key_values = DynamicCache()
+        cache = DynamicCache()
         position_ids = torch.arange(prompt_len, device=device).unsqueeze(0).expand(batch_size, -1)
 
         enc_out = self.encoder(diffusion_lm=diffusion_lm,
             input_ids=prompt_ids,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             use_cache=True,
         )
-        past_key_values = enc_out.past_key_values
+        cache = enc_out.cache
         next_logit = self.diffusion_head(enc_out.last_hidden_state[:, -1:, :]).squeeze(1)
 
         generated_tokens = []
@@ -329,10 +329,10 @@ class DiffusionGenerationMixin:
                 enc_out = self.encoder(diffusion_lm=diffusion_lm,
                     input_ids=next_token,
                     position_ids=step_pos_ids,
-                    past_key_values=past_key_values,
+                    cache=cache,
                     use_cache=True,
                 )
-                past_key_values = enc_out.past_key_values
+                cache = enc_out.cache
                 next_logit = self.diffusion_head(enc_out.last_hidden_state[:, -1:, :]).squeeze(1)
 
         all_generated = torch.cat(generated_tokens, dim=1)
@@ -392,11 +392,11 @@ class DiffusionGenerationMixin:
         _toggle_adapters(False)
         enc_out = self.encoder(diffusion_lm=diffusion_lm,
             input_ids=prompt_ids,
-            past_key_values=DynamicCache(),
+            cache=DynamicCache(),
             use_cache=True,
             use_causal_mask=True,
         )
-        past_key_values = enc_out.past_key_values
+        cache = enc_out.cache
         last_logit = self.diffusion_head(enc_out.last_hidden_state[:, -1:, :]).squeeze(1)
         nfe = 1
 
@@ -416,7 +416,7 @@ class DiffusionGenerationMixin:
         total_gen = 1
 
         while total_gen < max_new_tokens:
-            cache_len = past_key_values.get_seq_length()
+            cache_len = cache.get_seq_length()
 
             block = torch.full((1, block_length), token_mask_id, dtype=torch.long, device=device)
             block[0, 0] = next_token.item()
@@ -428,7 +428,7 @@ class DiffusionGenerationMixin:
             diffusion_lm = True
             _toggle_adapters(True)
             while is_mask.any():
-                enc_out = self.encoder(diffusion_lm=diffusion_lm, input_ids=block, past_key_values=past_key_values, use_cache=False)
+                enc_out = self.encoder(diffusion_lm=diffusion_lm, input_ids=block, cache=cache, use_cache=False)
                 nfe += 1
 
                 draft_logits = self.diffusion_head(enc_out.last_hidden_state)
@@ -477,11 +477,11 @@ class DiffusionGenerationMixin:
             _toggle_adapters(False)
             enc_out = self.encoder(diffusion_lm=diffusion_lm,
                 input_ids=block,
-                past_key_values=past_key_values,
+                cache=cache,
                 use_cache=True,
                 use_causal_mask=True,
             )
-            past_key_values = enc_out.past_key_values
+            cache = enc_out.cache
             nfe += 1
 
             verify_logits = self.diffusion_head(enc_out.last_hidden_state)
@@ -534,7 +534,7 @@ class DiffusionGenerationMixin:
             generated.append(accepted_toks)
             total_gen += accepted
 
-            _crop_dynamic_cache(past_key_values, cache_len + accepted)
+            _crop_dynamic_cache(cache, cache_len + accepted)
             next_token = accepted_toks[:, accepted - 1 : accepted]
 
             if eos_token_id is not None:

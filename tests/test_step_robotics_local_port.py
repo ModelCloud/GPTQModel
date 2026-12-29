@@ -20,11 +20,10 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.step_robotics import StepRoboticsQModel
-from gptqmodel.models.ports.runtime import DynamicCache
+from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 from gptqmodel.models.ports.step_robotics import (
     Step3VL10BForCausalLM,
     Step3VLImageProcessor,
@@ -637,7 +636,7 @@ def _black_image(width: int, height: int) -> Image.Image:
     return Image.new("RGB", (width, height), (0, 0, 0))
 
 
-def _synthetic_tokenizer() -> PreTrainedTokenizerFast:
+def _synthetic_tokenizer() -> TokenizersBackend:
     special = [
         "<pad>",
         "<s>",
@@ -655,7 +654,7 @@ def _synthetic_tokenizer() -> PreTrainedTokenizerFast:
     vocab = {token: index for index, token in enumerate(special)}
     backend = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
     backend.pre_tokenizer = Whitespace()
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=backend,
         pad_token="<pad>",
         bos_token="<s>",
@@ -834,14 +833,14 @@ def test_generate_accepts_cropped_processor_output(use_cache):
     assert torch.equal(actual, expected)
 
 
-def test_processor_from_pretrained_preserves_tokenizer_and_template():
+def test_processor_load_preserves_tokenizer_and_template():
     path = _artifact("processor-checkpoint")
     tokenizer = _synthetic_tokenizer()
     tokenizer.chat_template = "TOKENIZER_TEMPLATE"
-    tokenizer.save_pretrained(path)
+    tokenizer.save(dst=path)
     StepRoboticsConfig.load(str(FIXTURES)).save(path)
 
-    processor = Step3VLProcessor.load(path)
+    processor = Step3VLProcessor.load(path, auth="fixture-credential")
     assert processor.chat_template == "TOKENIZER_TEMPLATE"
     assert processor.tokenizer.chat_template == "TOKENIZER_TEMPLATE"
     image_token_id = processor.tokenizer.convert_tokens_to_ids("<im_patch>")
@@ -894,10 +893,10 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
     )
     model = GPTQModel.load(
         str(source),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         dtype=torch.float16,
         backend=BACKEND.TORCH,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert type(model.model) is Step3VL10BForCausalLM
     assert isinstance(model.processor, Step3VLProcessor)

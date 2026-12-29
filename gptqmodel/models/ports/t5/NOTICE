@@ -1,0 +1,22 @@
+T5, FLAN-T5, mT5, and UMT5
+Independent GPT-QModel implementation of the T5 encoder-decoder architecture.
+
+Architecture
+Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer
+https://jmlr.org/papers/v21/20-074.html
+
+Published checkpoint inventories
+https://huggingface.co/google-t5/t5-small/tree/df1b051c49625cf57a3d0d8d3863ed4d13564fe4
+https://huggingface.co/google-t5/t5-base/tree/a9723ea7f1b39c1eae772870f3b547bf6ef7e6c1
+https://huggingface.co/google/flan-t5-small/tree/0fc9ddf78a1e988dac52e2dac162b0ede4fd74ab
+https://huggingface.co/google/flan-t5-base/tree/7bcac572ce56db69c1ea7c8af255c5d7c9672fc2
+https://huggingface.co/google/mt5-small/tree/ac245b7b0958fe4b841d4a8d606664045eaee9a8
+https://huggingface.co/google/mt5-base/tree/cd38c4262b2b5b92de8c0443cb1e4f0a497f324c
+https://huggingface.co/csebuetnlp/mT5_multilingual_XLSum/tree/2437a524effdbadc327ced84595508f1e32025b3
+https://huggingface.co/google/umt5-small/tree/8c63c2b77efbf8e41206a2c8d994846cc9392360
+https://huggingface.co/google/umt5-base/tree/0de9394d54f8975e71838d309de1cb496c894ab9
+
+Tests use Transformers v5.26.0 as a behavioral reference.
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/t5
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/mt5
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/umt5

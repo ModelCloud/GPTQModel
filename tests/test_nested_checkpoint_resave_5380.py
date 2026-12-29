@@ -18,7 +18,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, HubConfig
 from gptqmodel.quantization.config import RTNConfig
 from tests.test_adapter_targets import _write_tiny_llama_tokenizer
 
@@ -46,7 +46,7 @@ def _nested_quantized_checkpoint(root):
     _write_tiny_llama_tokenizer(nested)
 
     model = GPTQModel.load(
-        str(nested), RTNConfig(bits=4, group_size=32, offload_to_disk=True)
+        str(nested), quant=RTNConfig(bits=4, group_size=32, offload_to_disk=True)
     )
     model.quantize()
     model.save(str(nested))
@@ -72,7 +72,7 @@ def test_nested_checkpoint_saves_and_reloads_the_same_packed_tensors(tmp_path):
     _nested_quantized_checkpoint(tmp_path)
 
     loaded = GPTQModel.load(
-        str(tmp_path), subfolder="gptq", device="cpu", backend=BACKEND.GPTQ_TORCH
+        str(tmp_path), hub=HubConfig(subfolder="gptq"), device="cpu", backend=BACKEND.GPTQ_TORCH
     )
     assert loaded.quantized is True
     # The wrapper keeps the directory the load selected (#5380).

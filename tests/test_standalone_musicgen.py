@@ -7,6 +7,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
+from gptqmodel import ShardConfig
 from tests.test_musicgen_dispatch import _model
 from tests.test_standalone_beam import unpack_weights
 
@@ -29,7 +30,7 @@ def test_packed_musicgen_conditioning_and_dispatch(tmp_path, melody, fmt, channe
     reference = _model(melody, channels)
     source = tmp_path / "source"
     if melody:
-        reference.save(source, max_shard_size="32KB")
+        reference.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
         convert = quantize_checkpoint
     else:
         source.mkdir()
@@ -133,7 +134,7 @@ def test_sequential_musicgen_calibration(tmp_path, melody):
     torch.manual_seed(41)
     reference = _model(melody)
     source = tmp_path / "source"
-    reference.save(source, max_shard_size="32KB")
+    reference.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     samples = [
         {"input_ids": torch.randint(32, (4, 6)), "encoder_hidden_states": torch.randn(1, 3, 32)},
         {"input_ids": torch.randint(32, (2, 4, 7)), "encoder_hidden_states": torch.randn(2, 5, 32)},
@@ -151,13 +152,18 @@ def test_sequential_musicgen_calibration(tmp_path, melody):
     fit = _inverse_factor(features.T @ features / features.size(0), 0.01, True)
     expected = _quantize_projection(original.weight, *fit, 16, "gptq_v2")
     packed = quantize_musicgen_decoder_checkpoint(
-        source, tmp_path / "packed", group_size=16, checkpoint_format="gptq_v2", calibration_data=samples, desc_act=True,
+        src=source, dst=tmp_path / "packed", group_size=16, checkpoint_format="gptq_v2", calibration_data=samples, desc_act=True,
     )
     tensors = dict(checkpoint_tensors(packed))
     for suffix, values in expected.items():
         torch.testing.assert_close(tensors[f"{key}.{suffix}"], values, rtol=0, atol=0)
     reference.load_state_dict(unpack_weights(tensors, "gptq_v2", 16, torch.float32))
     model = load_checkpoint(packed)
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    (settings / "generation_config.json").write_text(json.dumps({"guidance_scale": 2.75}))
+    model.load_generation_settings(src=settings)
+    assert model.generation_config.guidance_scale == 2.75
     for sample in samples:
         ids = sample["input_ids"].flatten(0, -2)
         condition = sample["encoder_hidden_states"]

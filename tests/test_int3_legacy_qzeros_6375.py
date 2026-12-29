@@ -28,7 +28,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, GPTQModel, HubConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.model import convert_gptq_v1_to_v2_format_module
@@ -203,7 +203,7 @@ def _load(path):
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
 
 
@@ -352,12 +352,10 @@ def test_conversion_flag_is_int3_only():
         expected = _correct_gptq_v1_qzeros(canonical, bits)
 
         plain = _module_with_qzeros(bits, canonical)
-        convert_gptq_v1_to_v2_format_module(plain, bits, torch.int32)
+        convert_gptq_v1_to_v2_format_module(plain)
 
         flagged = _module_with_qzeros(bits, canonical)
-        convert_gptq_v1_to_v2_format_module(
-            flagged, bits, torch.int32, legacy_int3_producer="6.0.3"
-        )
+        convert_gptq_v1_to_v2_format_module(flagged, legacy_int3_producer='6.0.3')
 
         assert torch.equal(plain.qzeros, expected)
         assert torch.equal(flagged.qzeros, expected)
@@ -373,13 +371,11 @@ def test_conversion_flag_restores_legacy_int3():
 
     # Without producer metadata the canonical path is unchanged.
     plain = _module_with_qzeros(BITS, legacy)
-    convert_gptq_v1_to_v2_format_module(plain, BITS, torch.int32)
+    convert_gptq_v1_to_v2_format_module(plain)
     assert not torch.equal(plain.qzeros, logical)
 
     flagged = _module_with_qzeros(BITS, legacy)
-    convert_gptq_v1_to_v2_format_module(
-        flagged, BITS, torch.int32, legacy_int3_producer="6.0.3"
-    )
+    convert_gptq_v1_to_v2_format_module(flagged, legacy_int3_producer='6.0.3')
     assert torch.equal(flagged.qzeros, logical)
 
 

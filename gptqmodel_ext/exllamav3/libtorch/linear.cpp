@@ -1,4 +1,6 @@
 #include "linear.h"
+#include <algorithm>
+#include <limits>
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <torch/extension.h>
@@ -53,17 +55,73 @@ int64_t bc_linear_exl3_run_configured
                     "EXL3 GEMM requires 16-byte aligned buffers");
     }
 
+    const int64_t rows = x.numel() / x.size(-1);
+    const int64_t size_k = x.size(-1);
+    const int64_t size_n = y.size(-1);
+    TORCH_CHECK(y.numel() == rows * size_n, "inconsistent EXL3 input and output rows");
+    TORCH_CHECK(std::max(x.numel(), y.numel()) <= std::numeric_limits<int>::max(),
+                "EXL3 kernel supports up to INT32_MAX activation elements");
+
     // The Hadamard-rotated input is written by the GEMM for the duration of
     // this call only.  It used to come from a process-wide per-shape buffer
     // shared by every module with the same in_features (the bsz == 1 decode
     // path), so two modules on different streams overwrote each other's
     // rotated input (#4619).  Allocate it per call for every batch size; the
     // caching allocator reuses the block for ordered work on the same stream.
-    at::Tensor xh = at::empty_like(x);
     // Packed GEMM uses its destination for cross-block partial sums, and
     // Q4NX normalizes those sums in the output Hadamard. Keep the destination
     // wide through split-K, the Hadamard and the output scale.
     const bool half_output = y.scalar_type() == at::kHalf;
+#if !defined(__HIP_PLATFORM_AMD__) && !defined(USE_ROCM)
+    // A prefill row tile owns one FP32 accumulation buffer and one rotated
+    // input.  Bound both instead of allocating [rows, N] FP32 and [rows, K]
+    // FP16 for the whole batch: a single full-batch Q4NX call at M=2048,
+    // K=N=4096 peaks at 64 MiB, while 1024-row tiles peak at 40 MiB.  The
+    // kernel already tiles M internally, so each tile runs the same
+    // per-tile code and the split-K counter array stays bounded.
+    const int64_t weight_elements = size_k * size_n;
+    const bool ampere_expanded =
+        x.is_cuda() && q4nx && !fused_gemm && !r4nx
+        && DevCtx::instance().get_cc(x.get_device()) == CC_AMPERE
+        && weight_elements >= 4LL * 1024 * 1024
+        && weight_elements <= 24LL * 1024 * 1024
+        && rows >= (weight_elements <= 12LL * 1024 * 1024 ? 64 : 128);
+    // Cap the FP32 accumulation buffer at 16 MiB, clamped to [64, 1024] rows
+    // and rounded down to the kernel's 16-row tile granularity.
+    int64_t row_chunk = (16LL * 1024 * 1024) / (std::max<int64_t>(1, size_n) * 4);
+    row_chunk = std::min<int64_t>(1024, std::max<int64_t>(64, row_chunk));
+    row_chunk &= ~15LL;
+    if (rows > row_chunk && rows >= 128 && !ampere_expanded)
+    {
+        const int64_t chunks = (rows + row_chunk - 1) / row_chunk;
+        // Balance the tiles so a short remainder never drops below the fused
+        // kernel's multi-row shape threshold.
+        const int64_t per_chunk = (rows + chunks - 1) / chunks;
+        const at::Tensor x2d = x.view({rows, size_k});
+        at::Tensor y2d = y.view({rows, size_n});
+        at::Tensor xh = at::empty({per_chunk, size_k}, x.options());
+        at::Tensor accum = half_output
+            ? at::empty({per_chunk, size_n}, y.options().dtype(at::kFloat))
+            : at::Tensor();
+        int64_t dispatch = 0;
+        for (int64_t start = 0; start < rows; start += per_chunk)
+        {
+            const int64_t count = std::min(per_chunk, rows - start);
+            const at::Tensor xc = x2d.narrow(0, start, count);
+            at::Tensor yc = y2d.narrow(0, start, count);
+            const at::Tensor xhc = xh.narrow(0, 0, count);
+            at::Tensor ac = half_output ? accum.narrow(0, 0, count) : yc;
+            dispatch = exl3_gemm(xc, trellis, ac, suh, xhc, svh, mcg, mul1,
+                                 fp16_gemv, int8_gemv, fused_gemm, q4nx, r4nx);
+            if (bias)
+                at::add_out(yc, ac, bias.value());
+            else if (half_output)
+                yc.copy_(ac);
+        }
+        return dispatch;
+    }
+#endif
+    at::Tensor xh = at::empty_like(x);
     at::Tensor accum = half_output ? at::empty_like(y, y.options().dtype(at::kFloat)) : y;
     const auto dispatch = exl3_gemm(x, trellis, accum, suh, xh, svh, mcg, mul1,
                                    fp16_gemv, int8_gemv, fused_gemm, q4nx, r4nx);

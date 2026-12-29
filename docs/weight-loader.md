@@ -17,7 +17,7 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
   `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=` and
   `offload_buffers=`. Use `placement=` (a `Placement`, a target string such as
   `"accel"` / `"accel:0"` / `"cpu>accel:0"`, a rules dict, or
-  `Placement.budget({...})`) and `offload_dir=` for `disk>` targets.
+  `Placement.budget({...})`) with `offload_dir=` on the placement for `disk>` targets.
 - **External callers** own Accelerate dispatch when they load a checkpoint
   through Transformers or Optimum. See [Accelerate scope](#accelerate-scope).
 
@@ -26,10 +26,10 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("facebook/s2t-large-librispeech-asr", auto_bin_to_safetensor=True)
+model = GPTQModel.load(src="./checkpoint", convert_bin=True)
 ```
 
-`auto_bin_to_safetensor` defaults to `False`. Set it on a source load for
+`convert_bin` defaults to `False`. Set it on a source load for
 inference or before quantization, or when loading an older packed checkpoint.
 It recognizes `pytorch_model.bin` and `pytorch_model.bin.index.json` in the
 selected directory or Hub snapshot. The directory must be writable and have
@@ -66,6 +66,15 @@ flowchart TD
     D -->|Invalid| E
     P --> V
 ```
+
+## Remote adapters
+
+For a quantized checkpoint, pass a local adapter directly as `adapter=`.
+To authorize a Hub adapter, wrap it in `RemoteAdapter` from `gptqmodel`.
+For example, use `adapter=RemoteAdapter(lora, revision=commit, sha256=digest)`.
+Use a verified 40-character hexadecimal Hub commit and the 64-character SHA-256
+digest of `adapter_model.safetensors`. Both are required. Checkpoint metadata
+cannot authorize downloads.
 
 ## Placement
 
@@ -200,7 +209,7 @@ and `device=`:
 | `placement={"": "accel:0", "model.layers.[16:]": "accel:1"}` | those rules (the Placement language) |
 | `placement=Placement.budget({...})` | budget packing (quantized loads use GPT-QModel's deterministic layer-wise builder under the budget) |
 | `device="accel:1"` / `"cuda:1"` / `("accel:0", "accel:1")` | one device (whole model) or a device pool (layer-wise split) |
-| `offload_dir=...` | directory for `disk>` targets of an explicit placement |
+| `placement=Placement(rules, offload_dir=...)` | directory for `disk>` targets, retained when binding a policy |
 
 Passing `device_map=`, `max_memory=`, `offload_folder=`, `offload_state_dict=`
 or `offload_buffers=` raises `TypeError` naming the replacement: there is no
@@ -210,7 +219,7 @@ A dense load never hands a placement to Transformers (Transformers needs
 Accelerate for any `device_map`). It loads on CPU and `WeightLoader.place()`
 applies the placement. With no `device` and no `placement` a dense load binds
 `accel:auto`; a device pool is split with `plan_layers`. Quantized loads
-(`from_quantized`) build GPT-QModel's own layer-wise assignment (or bind the
+(`_load_quantized`) build GPT-QModel's own layer-wise assignment (or bind the
 explicit placement to the meta model) and execute it through the same loader
 and hooks.
 
@@ -278,11 +287,18 @@ loader = WeightLoader(
     key_converter=None,             # source name -> runtime name, or None to skip a tensor
     strict=False,                   # True raises on missing or unexpected keys
 )
-report = loader.load(model, "/path/to/checkpoint")  # model built on meta
+report = loader.load(model, src="/path/to/checkpoint")  # model built on meta
 loader.dispatch(model)
 ```
 
-- `load(model, checkpoint)` validates every shard (below) before the model is
+- `CheckpointSession(src=path)` accepts a directory, a Safetensors file, or a
+  shard index. Directory discovery prefers a single file. An explicit index
+  selects its own shards even when a single file is present. Relative shard
+  paths resolve under the directory containing the selected index.
+- `checkpoint_files(src)` lists the selected shards. `read_checkpoint(src)` and
+  `loader.read(src)` honor the tensor names in an explicit index. To read every
+  tensor in one physical shard, use `load_state_dict(src=shard_path)`.
+- `load(model, src)` validates every shard (below) before the model is
   touched. It opens each safetensors shard once per storage device, so
   accelerator tensors are read straight onto their device. It then casts
   floating tensors to `dtype` (except `keep_in_fp32` matches), writes `disk>`
@@ -297,7 +313,7 @@ loader.dispatch(model)
   single hook, and offloaded subtrees get per-module offload hooks. The root
   hook returns outputs on the input device. `model.hf_device_map` publishes
   storage tiers (`"cpu"`, `"disk"` or the device), the form transformers reads.
-- `load_into_existing(model, checkpoint)` copies each tensor onto the device
+- `load_into_existing(model, src)` copies each tensor onto the device
   and dtype its model slot already has (no placement to apply).
 
 
@@ -499,7 +515,7 @@ See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).
 The publisher checkpoint stores E4M3 projections and sibling
 `qscale_weight` block multipliers in the consolidated safetensors index.
 The loader recognizes that basename at the selected checkpoint location.
-`MistralLarge4Config.from_pretrained` validates local FP8 headers and supplies
+`MistralLarge4Config.load` validates local FP8 headers and supplies
 missing metadata in memory. Explicit quantization declarations and sidecar
 files retain their precedence.
 
@@ -512,7 +528,7 @@ files retain their precedence.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load"] --> B["MistralLarge4Config.from_pretrained"]
+    A["GPTQModel.load"] --> B["MistralLarge4Config.load"]
     B --> C{"FP8 headers match the declared layout?"}
     C -->|Invalid FP8 inventory| X["Raise checkpoint error"]
     C -->|Valid or ordinary safetensors| D{"Requantization requested?"}
@@ -525,7 +541,7 @@ flowchart TD
     class X,Y failure
 ```
 
-`MistralLarge4ForConditionalGeneration.save_pretrained` writes canonical paths.
+`MistralLarge4ForConditionalGeneration.save` writes canonical paths.
 Use `save_original_format=True` when a dense export needs the publisher's
 weight names. Both formats load through the native checkpoint adapter.
 
@@ -560,6 +576,10 @@ flowchart TD
     H --> J["Zero padded attention rows and apply the output projection"]
     I --> J
 ```
+
+Native checkpoint-backed shells consume model geometry and execution options
+from the resolved config. Hub selection options such as `local_files_only`,
+`revision`, and `subfolder` stay on the checkpoint and processor lookup path.
 
 ## Canonical names after native checkpoint conversion
 

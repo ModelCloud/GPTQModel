@@ -22,7 +22,7 @@ def test_minicpmo_pcm_matches_whisper_chunks_and_prompt_rows(tmp_path, device):
     (tmp_path / "preprocessor_config.json").write_text(json.dumps({
         "audio_processor": {"feature_extractor_type": "MiniCPMAAudioProcessor", "chunk_length": 1},
     }))
-    processor = MiniCPMOWaveformProcessor.from_checkpoint(tmp_path)
+    processor = MiniCPMOWaveformProcessor.load(src=tmp_path)
     reference = WhisperFeatureExtractor(chunk_length=1, feature_size=8)
     long = torch.sin(torch.arange(16321) / 13)
     first = (torch.arange(650) * 73 - 9000).to(torch.int16)
@@ -50,7 +50,7 @@ def test_minicpmo_pcm_matches_whisper_chunks_and_prompt_rows(tmp_path, device):
 
 def test_minicpmo_pcm_accepts_single_recording_and_empty_prompts(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "minicpmo"}))
-    processor = MiniCPMOWaveformProcessor.from_checkpoint(tmp_path)
+    processor = MiniCPMOWaveformProcessor.load(src=tmp_path)
     single = processor(torch.zeros(321), sampling_rate=16000)
     assert single["audio_features"].shape == (1, 80, 3)
     assert single["audio_feature_lens"][0].tolist() == [3]

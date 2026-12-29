@@ -13,7 +13,7 @@ from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.klear import KlearQModel
 from gptqmodel.models.ports.klear.configuration_klear import KlearConfig
 from gptqmodel.models.ports.klear.modeling_klear import KlearMoeForCausalLM
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -31,7 +31,7 @@ def tiny_config(**kwargs):
 
 def poison_checkpoint(path, model_type="Klear"):
     model = KlearMoeForCausalLM(tiny_config()).eval()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     marker = path / "EXECUTED"
     (path / "evil.py").write_text(
         "from pathlib import Path\n"
@@ -183,10 +183,10 @@ def test_cached_continuation_generation_padding_and_causality(implementation, kv
     with torch.inference_mode():
         full = model(ids, attention_mask=mask, use_cache=False).logits
         prefix = model(ids[:, :4], attention_mask=mask[:, :4], use_cache=True)
-        cache = prefix.past_key_values
+        cache = prefix.cache
         assert cache.get_seq_length() == 4
         for index in range(4, 6):
-            continued = model(ids[:, index:index + 1], attention_mask=mask[:, :index + 1], past_key_values=cache)
+            continued = model(ids[:, index:index + 1], attention_mask=mask[:, :index + 1], cache=cache)
             torch.testing.assert_close(continued.logits, full[:, index:index + 1], atol=2e-6, rtol=2e-5)
         assert cache.get_seq_length() == 6
         modified = ids.clone()
@@ -218,7 +218,7 @@ def test_safetensors_roundtrip_outputs_and_direct_state_replacement(tmp_path, dt
     assert model.lm_head.weight is model.model.token_embedding.weight if tied else model.lm_head.weight is not model.model.token_embedding.weight
     for attempt in range(2):
         path = tmp_path / str(attempt)
-        model.save(path, safe_serialization=True)
+        model.save(path)
         assert (path / "model.safetensors").is_file()
         assert not list(path.glob("*.bin")) and not list(path.glob("*.pt"))
         restored = KlearQModel.loader.load(path, dtype=dtype, attn_implementation="eager").eval()
@@ -250,21 +250,21 @@ def test_invalid_inputs_and_failed_load_do_not_poison_retry(tmp_path, monkeypatc
     restored = loader.load(tmp_path, trust_remote_code=False, attn_implementation="eager").eval()
     ids = torch.tensor([[1, 5, 7]])
     with torch.inference_mode():
-        cache = restored(ids[:, :2], use_cache=True).past_key_values
+        cache = restored(ids[:, :2], use_cache=True).cache
         with pytest.raises(ValueError, match="exactly one"):
-            restored(input_ids=ids, inputs_embeds=restored.get_input_embeddings()(ids), past_key_values=cache)
+            restored(input_ids=ids, inputs_embeds=restored.get_input_embeddings()(ids), cache=cache)
         assert cache.get_seq_length() == 2
-        continued = restored(ids[:, 2:], past_key_values=cache).logits
+        continued = restored(ids[:, 2:], cache=cache).logits
         torch.testing.assert_close(continued, model(ids, use_cache=False).logits[:, 2:], atol=2e-6, rtol=2e-5)
         with pytest.raises(TypeError, match="Cache"):
-            restored(ids, past_key_values=((torch.zeros(1), torch.zeros(1)),))
+            restored(ids, cache=((torch.zeros(1), torch.zeros(1)),))
     assert not marker.exists()
 
 
 @pytest.mark.parametrize("model_type", ["Klear", "klear", "KLEAR"])
 @pytest.mark.parametrize("trust,bypass", [(False, False), (True, True)])
 def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, model_type, trust, bypass):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.quantization.config import AWQConfig
     from tests.test_tiny_moe_quant_smoke import _build_local_tokenizer
 
@@ -275,9 +275,9 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, model_type
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
     loaded = GPTQModel.load(
-        str(tmp_path), trust_remote_code=trust, dtype=torch.float16, backend=BACKEND.TORCH,
-        quantize_config=AWQConfig(bits=4, group_size=8, device="cpu", offload_to_disk=False),
-        attn_implementation="eager",
+        str(tmp_path), remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float16, backend=BACKEND.TORCH,
+        quant=AWQConfig(bits=4, group_size=8, device="cpu", offload_to_disk=False),
+        attn=EagerAttn(),
     )
     assert type(loaded) is KlearQModel
     assert type(loaded.model) is KlearMoeForCausalLM
@@ -323,7 +323,7 @@ def test_left_padding_loss_tuple_and_logits_selection():
 def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
     from safetensors.torch import load_file, save_file
 
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel, RemoteCodeConfig
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     from tests.test_tiny_moe_quant_smoke import _build_calibration_dataset, _build_local_tokenizer
@@ -340,12 +340,12 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
             if hasattr(layer.mlp, "expert_bias"):
                 layer.mlp.expert_bias.copy_(torch.tensor([0.00391319, -0.002332191, 0.001397211]))
     path = tmp_path / "native"
-    source.save(path, safe_serialization=True)
+    source.save(path)
     tokenizer = _build_local_tokenizer(path)
     calibration = _build_calibration_dataset(tokenizer)
     qcfg = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False, fallback=None)
-    model = GPTQModel.load(str(path), quantize_config=qcfg, backend=BACKEND.TORCH,
-                          dtype=torch.float16, attn_implementation="eager", trust_remote_code=False)
+    model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH,
+                          dtype=torch.float16, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
     # AWQ folds its scales into the two decoder norms and compensates the
     # router/mixer inputs; every other dense tensor must stay bit-identical.
     folded = ("q.weight", "k.weight", "v.weight", "out.weight",
@@ -388,12 +388,12 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
             default_dtype = torch.get_default_dtype()
             with pytest.raises(RuntimeError, match="missing from checkpoint.*expert_bias"):
                 GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu",
-                               dtype=torch.float16, attn_implementation="eager", trust_remote_code=False)
+                               dtype=torch.float16, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
             assert torch.get_default_dtype() == default_dtype
             assert not list(destination.glob("gptqmodel-key-remap-*"))
             save_file(stored, payload, metadata={"format": "pt"})
         restored = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu",
-                                 dtype=torch.float16, attn_implementation="eager", trust_remote_code=False)
+                                 dtype=torch.float16, attn=EagerAttn(), remote=RemoteCodeConfig(model=False, tokenizer=False))
         for name, value in model.model.state_dict().items():
             torch.testing.assert_close(restored.model.state_dict()[name], value, rtol=0, atol=0, msg=name)
             if name.endswith("expert_bias"):
@@ -401,3 +401,19 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
         with torch.inference_mode():
             torch.testing.assert_close(restored.model(ids, use_cache=False).logits, before, rtol=0, atol=0)
         model = restored
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA required",
+))])
+@torch.inference_mode()
+def test_tied_routing_preserves_expert_order_and_branch_mix(device):
+    from gptqmodel.models.ports.klear.modeling_klear import KlearSparseMoeBlock
+
+    block = KlearSparseMoeBlock(tiny_config(num_experts=4)).to(device).eval()
+    block.router.weight.zero_()
+    hidden = torch.randn(2, 3, 16, device=device)
+    mix = block.coefficient(hidden).softmax(-1)
+    routed = (block.experts[0](hidden) + block.experts[1](hidden)) * 0.5
+    expected = routed * mix[..., :1] + block.shared_experts(hidden) * mix[..., 1:]
+    torch.testing.assert_close(block(hidden)[0], expected)

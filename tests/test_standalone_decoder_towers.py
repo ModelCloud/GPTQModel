@@ -70,7 +70,7 @@ def test_standalone_checkpoint_decoder_and_plan(tmp_path, family):
     ("inkling2", 51), ("inkling2_loop", 102), ("minimax_m3_vl", 26),
 ])
 def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import AWQConfig
     from tests.test_llama_local_port import save_tokenizer
@@ -98,8 +98,8 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
     save_tokenizer(src)
     qcfg = AWQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=True,
                      offload_to_disk_path=str(tmp_path / "offload"))
-    wrapper = GPTQModel.load(str(src), quantize_config=qcfg, backend=BACKEND.TORCH,
-                             dtype=torch.float16, attn_implementation="eager")
+    wrapper = GPTQModel.load(str(src), quant=qcfg, backend=BACKEND.TORCH,
+                             dtype=torch.float16, attn=EagerAttn())
     assert type(wrapper) is DEFINITIONS[family]
     ids = torch.tensor([[1, 3, 8, 4, 9, 12, 8, 2]])
     batches = [{"input_ids": values} for values in (ids, ids.flip(-1))]
@@ -121,7 +121,7 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
     assert torch.isfinite(expected).all()
     wrapper.save(str(out))
     restored = GPTQModel.load(str(out), device="cpu", backend=BACKEND.AWQ_TORCH,
-                              dtype=torch.float16, attn_implementation="eager")
+                              dtype=torch.float16, attn=EagerAttn())
     assert packed_names(restored.model) == packed
     with torch.inference_mode():
         torch.testing.assert_close(restored.model(ids, use_cache=False).logits, expected, rtol=0, atol=0)

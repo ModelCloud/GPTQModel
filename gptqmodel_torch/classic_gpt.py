@@ -540,7 +540,7 @@ class StandaloneMoss(StandaloneCodeGen):
     def __init__(self, config):
         super().__init__(config)
         self.auxiliary_tensor_keys = tuple(
-            f"transformer.h.{i}.attn.causal_mask" for i in range(len(self.layer_windows))
+            f"transformer.h.{i}.self_attn.causal_mask" for i in range(len(self.layer_windows))
         )
 
     def configure(self, config):

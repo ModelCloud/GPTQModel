@@ -113,11 +113,12 @@ class TestCalibrationDataDeviceConfig(unittest.TestCase):
 # ============================================================================
 
 
-def test_stage_inputs_capture_detects_deepseek_images_key():
+def test_stage_inputs_capture_detects_vision_input_keys():
     from gptqmodel.looper.stage_inputs_capture import _has_vision_inputs
 
     assert _has_vision_inputs({"pixel_values": torch.zeros(1)})
     assert _has_vision_inputs({"images": torch.zeros(1)})
+    assert _has_vision_inputs({"flattened_patches": torch.zeros(1)})
     assert not _has_vision_inputs({"input_ids": torch.zeros(1)})
 
 
@@ -1188,9 +1189,9 @@ class TestCalibrationDataDeviceIntegration:
         # Skip if model is missing (matching test_failsafe.py pattern)
         _skip_if_model_missing(self.NATIVE_MODEL_ID)
 
-        from transformers import AutoTokenizer
+        from gptqmodel import Tokenizer
 
-        self.tokenizer = AutoTokenizer.from_pretrained(self.NATIVE_MODEL_ID, use_fast=True)
+        self.tokenizer = Tokenizer.load(src=self.NATIVE_MODEL_ID)
         if not self.tokenizer.pad_token_id:
             self.tokenizer.pad_token_id = self.tokenizer.eos_token_id
 
@@ -1245,7 +1246,7 @@ class TestCalibrationDataDeviceIntegration:
 
         quantize_config = self._create_quantize_config(calibration_data_device="cpu")
 
-        model = GPTQModel.load(self.NATIVE_MODEL_ID, quantize_config=quantize_config)
+        model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
         model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1))
 
         save_path = str(tmp_path / "quantized")
@@ -1270,7 +1271,7 @@ class TestCalibrationDataDeviceIntegration:
 
         quantize_config = self._create_quantize_config(calibration_data_device="balanced")
 
-        model = GPTQModel.load(self.NATIVE_MODEL_ID, quantize_config=quantize_config)
+        model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
         model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1))
 
         save_path = str(tmp_path / "quantized_balanced")
@@ -1334,7 +1335,7 @@ def test_run_input_capture_replaces_out_of_range_input_ids():
             compute_device_filter=compute_device_filter,
         )
 
-        model = GPTQModel.load(self.NATIVE_MODEL_ID, quantize_config=quantize_config)
+        model = GPTQModel.load(self.NATIVE_MODEL_ID, quant=quantize_config)
         model.quantize(CalibrationConfig(dataset=self.calibration_data, batch_size=1))
 
         save_path = str(tmp_path / "quantized_cuda1")

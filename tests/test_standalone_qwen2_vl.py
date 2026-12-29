@@ -263,7 +263,7 @@ def _source(path, family, *, rope_theta=10000.0, include_mixed=False):
         image_processor=Qwen2VLImageProcessor(**kwargs),
         video_processor=(Qwen3VLVideoProcessor if third else Qwen2VLVideoProcessor)(**kwargs),
     )
-    processor.save(path / "source")
+    processor.save_pretrained(path / "source")
     if fourth and family != "qwen4_exp":
         source = path / "source"
         compat = source / "tokenizer-compat"
@@ -622,14 +622,14 @@ def _worker(mode, root, device):
     elif family in _GLM_VISION:
         model = _glm_vision_packed_reference(root, device, family)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
 
         model = GPTQModel.load(
             str(root / "packed"),
             backend=BACKEND.TORCH,
             device=device,
             dtype=torch.float16,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         ).model.eval()
         if calibrate and device == "cpu":
             rows = _qwen_vl_calibration_rows(root)
@@ -928,7 +928,7 @@ def _compare_packed(tmp_path, device, *, calibrate=False):
 def production_qwen3_vl(tmp_path_factory, request):
     from safetensors import safe_open
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization import AWQConfig
 
     root = tmp_path_factory.mktemp("production_qwen3_vl")
@@ -936,10 +936,10 @@ def production_qwen3_vl(tmp_path_factory, request):
     quant = AWQConfig(bits=4, group_size=16, sym=False, device="cpu", offload_to_disk=False, fallback=None)
     model = GPTQModel.load(
         str(root / "source"),
-        quantize_config=quant,
+        quant=quant,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     rows = torch.randint(8, 63, (4, 32), generator=torch.Generator().manual_seed(929))
     calibration = [{"input_ids": row[None], "attention_mask": torch.ones_like(row[None])} for row in rows]

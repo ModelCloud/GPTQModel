@@ -20,7 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from itertools import accumulate
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeVar, is_typeddict
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, is_typeddict
 
 import numpy as np
 import pcre
@@ -28,6 +28,7 @@ from huggingface_hub import is_offline_mode
 from huggingface_hub.dataclasses import validate_typed_dict
 from huggingface_hub.utils import EntryNotFoundError
 
+from ....utils.checkpoint_paths import native_load_options
 from ....utils.hub import (
     CHAT_TEMPLATE_DIR,
     CHAT_TEMPLATE_FILE,
@@ -285,13 +286,8 @@ class ProcessorMixin(PushToHubMixin):
         text_inputs = {}
         return_tensors = merged_kwargs["text_kwargs"].get("return_tensors", None)
         if getattr(self, "tokenizer", None) is not None and text is not None:
-            # text_kwargs has priority for backwards compatibility. Remove in v5.29.0.
-            return_mm_token_type_ids = merged_kwargs["text_kwargs"].pop(
-                "return_mm_token_type_ids", merged_kwargs["return_mm_token_type_ids"]
-            )
-            return_text_replacement_offsets = merged_kwargs["text_kwargs"].pop(
-                "return_text_replacement_offsets", merged_kwargs["return_text_replacement_offsets"]
-            )
+            return_mm_token_type_ids = merged_kwargs["return_mm_token_type_ids"]
+            return_text_replacement_offsets = merged_kwargs["return_text_replacement_offsets"]
 
             text, text_replacement_offsets = self.get_text_with_replacements(
                 text,
@@ -348,6 +344,9 @@ class ProcessorMixin(PushToHubMixin):
 
         return images, text, videos, audio
 
+    def _image_prompt_token(self):
+        return getattr(self, "image_token", None)
+
     def validate_inputs(
         self,
         images: ImageInput | None = None,
@@ -376,18 +375,18 @@ class ProcessorMixin(PushToHubMixin):
             ):
                 raise ValueError("`text` must be a string or list of strings.")
 
-            if getattr(self, "image_token", None) is not None:
-                n_images_in_text = [sample.count(self.image_token) for sample in text]
+            if (image_token := self._image_prompt_token()) is not None:
+                n_images_in_text = [sample.count(image_token) for sample in text]
                 if images is not None:
                     images = make_flat_list_of_images(images)
                     if sum(n_images_in_text) != len(images):
                         raise ValueError(
-                            f"The total number of {self.image_token} tokens in the prompts should be the same as the number of images passed."
-                            f" Found total {sum(n_images_in_text)} {self.image_token} tokens and {len(images)} images."
+                            f"The total number of {image_token} tokens in the prompts should be the same as the number of images passed."
+                            f" Found total {sum(n_images_in_text)} {image_token} tokens and {len(images)} images."
                         )
                 elif any(n_images_in_text):
                     raise ValueError(
-                        f"Found {sum(n_images_in_text)} {self.image_token} tokens in the text but no images were passed."
+                        f"Found {sum(n_images_in_text)} {image_token} tokens in the text but no images were passed."
                     )
 
             if getattr(self, "video_token", None) is not None:
@@ -489,7 +488,7 @@ class ProcessorMixin(PushToHubMixin):
 
         # Use named regex so we can extract groups later and replace
         token_groups = []
-        if len(images_replacements) > 0 and (image_token := getattr(self, "image_token", None)) is not None:
+        if len(images_replacements) > 0 and (image_token := self._image_prompt_token()) is not None:
             token_groups.append(f"(?P<image>{_UNMARKED}{pcre.escape(image_token)})")
         if len(videos_replacements) > 0 and (video_token := getattr(self, "video_token", None)) is not None:
             token_groups.append(f"(?P<video>{_UNMARKED}{pcre.escape(video_token)})")
@@ -1031,56 +1030,10 @@ class ProcessorMixin(PushToHubMixin):
             audio_tokenizer_class = cls.get_possibly_dynamic_module(audio_tokenizer_dict["audio_tokenizer_class"])
             audio_tokenizer_path = audio_tokenizer_dict["audio_tokenizer_name_or_path"]
             processor_dict["audio_tokenizer"] = audio_tokenizer_class.load(
-                audio_tokenizer_path, **audio_tokenizer_kwargs
+                audio_tokenizer_path, **cls._component_options(audio_tokenizer_kwargs)
             )
 
         return processor_dict, kwargs
-
-    @classmethod
-    def from_args_and_dict(cls, args, processor_dict: dict[str, Any], **kwargs):
-        """
-        Instantiates a type of [`~processing_utils.ProcessingMixin`] from a Python dictionary of parameters.
-        """
-        logger.warning_once(
-            "`ProcessorMixin.from_args_and_dict` is deprecated and will be removed in future versions. "
-            "Call `ProcessorMixin.from_dict` instead with keyword-only arguments!"
-        )
-
-        processor_dict = processor_dict.copy()
-        return_unused_kwargs = kwargs.pop("return_unused_kwargs", False)
-
-        # We have to pop up some unused (but specific) kwargs and then validate that it doesn't contain unused kwargs
-        # If we don't pop, some specific kwargs will raise a warning or error
-        for unused_kwarg in cls.get_attributes() + ["auto_map", "processor_class"]:
-            processor_dict.pop(unused_kwarg, None)
-
-        # override processor_dict with given kwargs
-        processor_dict.update(kwargs)
-
-        # check if there is an overlap between args and processor_dict
-        accepted_args_and_kwargs = cls.__init__.__code__.co_varnames[: cls.__init__.__code__.co_argcount][1:]
-
-        # validate both processor_dict and given kwargs
-        unused_kwargs, valid_kwargs = cls.validate_init_kwargs(
-            processor_config=processor_dict, valid_kwargs=accepted_args_and_kwargs
-        )
-
-        # update args that are already in processor_dict to avoid duplicate arguments
-        args_to_update = {
-            i: valid_kwargs.pop(arg)
-            for i, arg in enumerate(accepted_args_and_kwargs)
-            if (arg in valid_kwargs and i < len(args))
-        }
-        args = [args_to_update.get(i, arg) for i, arg in enumerate(args)]
-
-        # instantiate processor with used (and valid) kwargs only
-        processor = cls(*args, **valid_kwargs)
-
-        logger.info(f"Processor {processor}")
-        if return_unused_kwargs:
-            return processor, unused_kwargs
-        else:
-            return processor
 
     @classmethod
     def from_dict(cls, processor_dict: dict[str, Any], **kwargs):
@@ -1194,18 +1147,14 @@ class ProcessorMixin(PushToHubMixin):
         for modality in map_preprocessor_kwargs:
             output_kwargs[modality].update(common_kwargs)
 
-        # BC: processor kwargs that used to be text kwargs. Remove in v5.29.0.
-        mirrored_text_kwargs = ("return_mm_token_type_ids", "return_text_replacement_offsets")
-
         # kwargs passed by user
         for key, value in kwargs.items():
             if key in modality_valid_kwargs:
                 # 2) key is modality-specific kwarg, e.g. "text_kwargs"
                 modality = key
                 for subkey, subvalue in value.items():
-                    # BC: Remove in v5.29.0
-                    if subkey in mirrored_text_kwargs and kwargs.get(subkey) == subvalue:
-                        continue
+                    if subkey in ModelProcessorKwargs.__annotations__:
+                        raise TypeError(f"Pass `{subkey}` directly to the processor, outside `{modality}`.")
                     if subkey in kwargs and subkey in modality_valid_kwargs[modality]:
                         raise ValueError(
                             f"Keyword argument {subkey} was passed two times:\n"
@@ -1223,18 +1172,6 @@ class ProcessorMixin(PushToHubMixin):
                 logger.warning_once(
                     f"Keyword argument `{key}` is not a valid argument for this processor and will be ignored."
                 )
-
-        # BC: Copy legacy kwargs into text_kwargs. Remove in v5.29.0.
-        for key in mirrored_text_kwargs:
-            if key in kwargs.get("text_kwargs", {}) and key not in kwargs:
-                logger.warning_once(
-                    f"Passing `{key}` in `text_kwargs` is deprecated and will be removed in v5.29.0. "
-                    "Pass it directly to the processor instead."
-                )
-            if key in kwargs:
-                output_kwargs["text_kwargs"][key] = output_kwargs[key]
-            elif key in output_kwargs["text_kwargs"]:
-                output_kwargs[key] = output_kwargs["text_kwargs"][key]
 
         # Validate flat processor kwargs
         flat_kwargs = {
@@ -1268,13 +1205,19 @@ class ProcessorMixin(PushToHubMixin):
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
-        token: str | bool | None = None,
+        auth: str | None = None,
         revision: str = "main",
+        *,
+        backend: Literal["pil", "torchvision"] | None = None,
         **kwargs,
     ) -> SpecificProcessorType:
         """
-        Instantiate a processor associated with a pretrained model.
+        Load a processor and its components from a checkpoint using optional Hub credentials.
         """
+        from ..native.auto import _hub_options, _validate_processor_options
+
+        _validate_processor_options(backend, kwargs)
+        kwargs = _hub_options(auth, kwargs)
         kwargs["cache_dir"] = cache_dir
         kwargs["force_download"] = force_download
         kwargs["local_files_only"] = local_files_only
@@ -1282,21 +1225,21 @@ class ProcessorMixin(PushToHubMixin):
         kwargs["revision"] = resolve_revision(
             src,
             revision,
-            token=token,
+            token=auth,
             local_files_only=local_files_only,
             cache_dir=cache_dir,
         )
 
-        if token is not None:
-            kwargs["token"] = token
-
         original_kwargs = kwargs.copy()
+        if backend is not None:
+            original_kwargs["backend"] = backend
 
         # Get processor_dict first so we can use it to instantiate non-tokenizer sub-processors
         processor_dict, kwargs = cls.get_processor_dict(src, **kwargs)
         processor_dict, kwargs = cls._resolve_subprocessors(
             src, processor_dict, **original_kwargs
         )
+        kwargs.pop("token", None)
         return cls.from_dict(processor_dict, **kwargs)
 
     @classmethod
@@ -1326,6 +1269,8 @@ class ProcessorMixin(PushToHubMixin):
 
         return attributes
 
+    _component_options = staticmethod(native_load_options)
+
     @classmethod
     def _load_tokenizer(
         cls, sub_processor_type, src, subfolder="", **kwargs
@@ -1334,19 +1279,19 @@ class ProcessorMixin(PushToHubMixin):
         Load a tokenizer attribute from given `model_id`. If processor has custom tokenizer,
         try loading it from subfolder with fallback to `model_id` root.
         """
-        from ..native.auto import NativeTokenizer as auto_processor_class
+        from ..native.auto import NativeTokenizer
 
         if sub_processor_type == "tokenizer":
             # Primary tokenizer: load from root
-            tokenizer = auto_processor_class.load(
-                src, subfolder=subfolder, **kwargs
+            tokenizer = NativeTokenizer.load(
+                src, subfolder=subfolder, **cls._component_options(kwargs)
             )
         else:
             # Additional tokenizer: load from subfolder (e.g., "decoder_tokenizer")
             tokenizer_subfolder = os.path.join(subfolder, sub_processor_type) if subfolder else sub_processor_type
             try:
-                tokenizer = auto_processor_class.load(
-                    src, subfolder=tokenizer_subfolder, **kwargs
+                tokenizer = NativeTokenizer.load(
+                    src, subfolder=tokenizer_subfolder, **cls._component_options(kwargs)
                 )
             except (OSError, ValueError):
                 fallback_folder = "the root directory" if not subfolder else f"subfolder `{subfolder}`"
@@ -1355,13 +1300,13 @@ class ProcessorMixin(PushToHubMixin):
                     f"Falling back to loading from {fallback_folder}. "
                     f"This behavior is deprecated and will be removed in a future version."
                 )
-                tokenizer = auto_processor_class.load(
-                    src, subfolder=subfolder, **kwargs
+                tokenizer = NativeTokenizer.load(
+                    src, subfolder=subfolder, **cls._component_options(kwargs)
                 )
         return tokenizer
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         """
         Identify and instantiate the subcomponents of Processor classes, such as image processors, tokenizers,
         and feature extractors.
@@ -1388,10 +1333,9 @@ class ProcessorMixin(PushToHubMixin):
                 from ..native.auto import NativeProcessor
 
                 config = kwargs.get("config")
-                backend = kwargs.get("backend")
                 model_type = kwargs.get("model_type") or getattr(config, "model_type", None)
                 sub_processor_kwargs = {
-                    key: value for key, value in kwargs.items() if key not in {"config", "backend", "model_type"}
+                    key: value for key, value in kwargs.items() if key not in {"config", "model_type"}
                 }
                 sub_processor_class = NativeProcessor.sub_processor_class(
                     cls,
@@ -1402,18 +1346,9 @@ class ProcessorMixin(PushToHubMixin):
                     backend=backend,
                     **sub_processor_kwargs,
                 )
-                if hasattr(cls, sub_processor_type + "_class"):
-                    declared = getattr(cls, sub_processor_type + "_class")
-                    if isinstance(declared, str):
-                        logger.warning_once(
-                            f"`{cls.__name__}` defines `{sub_processor_type}_class = '{declared}'`, "
-                            "which is deprecated. Register the correct mapping in the package auto registry instead.",
-                        )
-                        sub_processor_class = cls.get_possibly_dynamic_module(declared)
-
                 sub_processor = sub_processor_class.load(
                     src,
-                    **{**kwargs, "return_unused_kwargs": True},
+                    **{**cls._component_options(kwargs), "return_unused_kwargs": True},
                 )
                 # Sub-processors may not support `return_unused_kwargs` and return the bare object:
                 # then none of the kwargs counts as used.
@@ -1915,18 +1850,7 @@ class OmniModalProcessorMixin(ProcessorMixin):
             **kwargs,
         )
 
-        if "load_audio_from_video" in merged_kwargs["videos_kwargs"]:
-            logger.warning_once(
-                "Passing `load_audio_from_video` in `videos_kwargs` is deprecated "
-                "and will be removed in v5.29.0. "
-                "Pass it directly to the processor instead."
-            )
-        # "videos_kwargs" has priority for backwards compatibility
-        # Without videos there is no audio track to load, so `audio` is processed as usual
-        load_audio_from_video = (
-            merged_kwargs["videos_kwargs"].pop("load_audio_from_video", merged_kwargs["load_audio_from_video"])
-            and videos is not None
-        )
+        load_audio_from_video = merged_kwargs["load_audio_from_video"] and videos is not None
         merged_kwargs["load_audio_from_video"] = load_audio_from_video
 
         # Audio of a video has no placeholder in text, so only standalone slots are counted against it
@@ -1968,13 +1892,8 @@ class OmniModalProcessorMixin(ProcessorMixin):
         text_inputs = {}
         return_tensors = merged_kwargs["text_kwargs"].get("return_tensors", None)
         if getattr(self, "tokenizer", None) is not None and text is not None:
-            # text_kwargs has priority for backwards compatibility. Remove in v5.29.0.
-            return_mm_token_type_ids = merged_kwargs["text_kwargs"].pop(
-                "return_mm_token_type_ids", merged_kwargs["return_mm_token_type_ids"]
-            )
-            return_text_replacement_offsets = merged_kwargs["text_kwargs"].pop(
-                "return_text_replacement_offsets", merged_kwargs["return_text_replacement_offsets"]
-            )
+            return_mm_token_type_ids = merged_kwargs["return_mm_token_type_ids"]
+            return_text_replacement_offsets = merged_kwargs["return_text_replacement_offsets"]
 
             text, text_replacement_offsets = self.get_text_with_replacements(
                 text,

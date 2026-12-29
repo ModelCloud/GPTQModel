@@ -36,8 +36,8 @@ LeapQuant uses three training-free mechanisms:
 from gptqmodel import GPTQModel, LeapQuantConfig
 
 model = GPTQModel.load(
-    "Kimi/Kimi-K3",
-    state_quant=LeapQuantConfig(bits=8, window=16, rank=4),
+    src="Kimi/Kimi-K3",
+    state=LeapQuantConfig(bits=8, window=16, rank=4),
 )
 out = model.generate("...", max_new_tokens=128)
 ```
@@ -79,6 +79,13 @@ to Mamba-style selective SSMs.
 GDN permits fewer key heads than value heads. The quantizer repeats each key
 head across its value-head group in the same order as the port's delta-rule
 kernel, and each value head keeps an independent packed state.
+
+## Continue a cached sequence
+
+For Qwen3.5, Qwen3.5-MoE, Qwen3-Next, Kimi K3 and GLM-5.3, run the prefix with
+`use_cache=True`. Pass `cache=output.cache` with the new tokens on the next
+forward call. Reuse the same cache to keep its packed recurrent state and
+quantization policy. Start a new cache to apply a different policy.
 
 ## Flow
 
@@ -128,7 +135,7 @@ flowchart TD
 | Cache ownership | A Transformers `LinearAttentionLayer` or `KimiDeltaCacheLayer` stores the dense recurrent tensor. | `LeapQuantLinearAttentionLayer` or `KimiDeltaCacheLayer(state_quant=...)` stores packed codes, scales, Compensator factors, and the window buffer; the dense slot stays empty. |
 | Prefill | The port kernel writes the final dense state. | The same dense kernel runs, then `LeapQuantState.quantize_` checkpoints the final state and clears the window. |
 | Invalid cache inputs | Ports process input masks and cache operations for their dense recurrence. | The packed path rejects padding, packed sequence boundaries, crop, live batch expansion, and a changed state shape before updating the cache. |
-| Default | Dense FP32 recurrent state. | Unchanged: `state_quant=None` returns the original cache and kernel path. |
+| Default | Dense FP32 recurrent state. | Unchanged: `state=None` returns the original cache and kernel path. |
 
 Prefill uses the port's existing FP32 delta-rule kernel: the packed checkpoint
 is materialized for the call, the prompt runs in the model dtype, and the final
@@ -340,3 +347,89 @@ The per-token kernel and record commit are about 1.5x the dense step on the
 first accelerator; the once-per-window fit accounts for most of the remaining
 average. The fit still uses the accelerator eigendecomposition for the small
 Gram matrix, while the sketch orthonormalization is fused.
+
+## Scratch and tensor lifetimes
+
+`LeapQuantState` keeps only the packed checkpoint and the window buffer
+between calls. The dense `[B, H, K, V]` state is transient: the Torch path
+builds it in place from a single residual/checkpoint buffer, and the fused
+Triton path materializes it only at a window boundary. Before this change,
+`launch_step` cached the full FP32 `next_state` in `LeapQuantState._scratch`,
+so every cache layer retained a dense state-sized tensor for the lifetime of
+the cache even though the boundary consumer only needed it for one call.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: retained boundary scratch"]
+        A1["window boundary"] --> A2["allocate next_state<br/>[B, H, K, V] FP32"]
+        A2 --> A3["quantize_ from next_state"]
+        A3 --> A4["keep next_state in state._scratch"]
+        A4 -.-> A5["retained per cache layer"]
+    end
+    subgraph NEW["New: boundary-local scratch"]
+        B1["window boundary"] --> B2["allocate next_state<br/>[B, H, K, V] FP32"]
+        B2 --> B3["quantize_ from next_state"]
+        B3 --> B4["release next_state when step returns"]
+        B4 -.-> B5["only bounded staging scratch retained"]
+    end
+```
+
+The other transient reductions are:
+
+- `quantize_` writes the residual, normalization, rounding, and clamping into
+  one reused FP32 buffer; the CUDA key scale uses a fused L1 norm and the value
+  scale uses an infinity-norm reduction instead of full-size `abs()` copies.
+- `dequantize` and the Torch `step`/`_replay_window` path update the residual
+  and dense state in place, avoiding two extra `[B, H, K, V]` FP32
+  temporaries per step.
+- `_pack_codes` and `_unpack_codes` work in `uint8`/`int8` views instead of
+  materializing `int16` stacks and then casting.
+- `_check_finite` checks inputs in bounded chunks above 8 MiB of FP32 state
+  instead of asking `torch.isfinite` for a full-tensor boolean workspace.
+- `prefill` writes token outputs into one preallocated `[B, T, H, V]` tensor
+  instead of retaining a Python list and then allocating a second tensor with
+  `torch.stack`.
+
+The fused kernel no longer stores its unused per-token update vector to a
+global buffer; the staged key and rounded update remain the only per-token
+records it writes.
+
+Measured with `scripts/benchmark_leapquant_memory.py` on an idle RTX 5090,
+torch 2.15.0+cu132, Triton 3.9.0. Values are MiB above the pre-call
+`torch.cuda.memory_allocated()` baseline; `8x16x128x128` has an 8 MiB FP32
+state, and `1x8x128x128` has a 0.5 MiB state. Small-state peaks are dominated
+by the ~8 MiB cuBLAS/cuSOLVER workspace floor, which is why their totals are
+unchanged even though the retained bytes and large-state peaks drop.
+
+| Operation | Shape (B x H x K x V) | Before | After | Change |
+| --- | --- | ---: | ---: | ---: |
+| `quantize_` peak | 8x16x128x128 | 40.379 | 36.695 | -3.684 |
+| `dequantize` / `materialize` peak | 8x16x128x128 | 24.000 | 16.625 | -7.375 |
+| Torch `step` peak | 8x16x128x128 | 32.000 | 16.625 | -15.375 |
+| Triton boundary `step` peak | 8x16x128x128 | 48.438 | 44.753 | -3.685 |
+| Triton scratch retained after boundary | 8x16x128x128 | 8.062 | 0.062 | -8.000 |
+| `quantize_` peak | 4x16x128x128 | 20.191 | 18.350 | -1.841 |
+| Torch `step` peak | 4x16x128x128 | 16.000 | 12.375 | -3.625 |
+| Triton boundary `step` peak | 4x16x128x128 | 24.219 | 22.377 | -1.842 |
+| Triton scratch retained after boundary | 4x16x128x128 | 4.031 | 0.031 | -4.000 |
+| `prefill` (T=512) peak | 1x8x128x128 | 11.899 | 11.403 | -0.496 |
+
+The latency probe uses the same shapes. Alternating before/after runs on an
+idle device kept every path inside run-to-run noise; the median timings below
+are representative of the paired runs.
+
+| Operation | Shape (B x H x K x V) | Before | After |
+| --- | --- | ---: | ---: |
+| `quantize_` | 4x16x128x128 | 932.7 µs | 916.5 µs |
+| `dequantize` | 4x16x128x128 | 61.0 µs | 56.8 µs |
+| `materialize` | 4x16x128x128 | 62.8 µs | 58.4 µs |
+| Triton boundary `step` | 4x16x128x128 | 990.3 µs | 997.3 µs |
+| Triton steady `step` | 4x16x128x128 | 73.3 µs | 73.0 µs |
+| Torch 16-token cycle | 4x16x128x128 | 8.71–8.82 ms | 8.50–8.67 ms |
+| Triton 16-token cycle | 4x16x128x128 | 2.03–2.09 ms | 2.03–2.08 ms |
+
+Reproduce the peak-memory and latency probe with:
+
+```bash
+python scripts/benchmark_leapquant_memory.py --device cuda
+```

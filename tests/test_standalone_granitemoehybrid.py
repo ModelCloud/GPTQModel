@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_falcon_h1 import compare_hybrid_checkpoint
 from tests.test_standalone_llama import convert_sharded
@@ -66,7 +67,7 @@ def packed(request, tmp_path_factory):
             .replace(".mlp.router.weight", ".block_sparse_moe.router.layer.weight"): v
             for k, v in weights.items()
         }
-    model.save(root / "dense", max_shard_size="64KB", state_dict=weights, save_original_format=False)
+    model.save(root / "dense", shard=ShardConfig(layout="flat", max_shard_size="64KB"), state_dict=weights, save_original_format=False)
     save_tokenizer(root / "dense")
     if released:
         path = root / "dense/config.json"

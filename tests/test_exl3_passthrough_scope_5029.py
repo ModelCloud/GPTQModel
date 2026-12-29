@@ -155,11 +155,10 @@ def test_unloaded_source_layers_are_not_republished(tmp_path):
     published.mkdir()
     writer.streaming_state_dict_to_shards(
         state,
-        save_dir=str(published),
-        model_base_name="published",
-        single_file_name="published.safetensors",
-        metadata={"format": "pt"},
-        max_shard_size=None,
+        dst=str(published),
+        stem="published",
+        meta={"format": "pt"},
+        limit=None,
     )
     with safe_open(
         published / "published.safetensors", framework="pt", device="cpu"

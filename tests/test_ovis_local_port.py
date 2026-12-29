@@ -11,7 +11,7 @@ import torch
 from PIL import Image
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.ovis import OvisQModel
 from gptqmodel.models.ports.ovis.configuration_ovis import OvisConfig
 from gptqmodel.models.ports.ovis.modeling_ovis import Ovis
@@ -61,11 +61,15 @@ def tiny_tokenizer():
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import WhitespaceSplit
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
     vocab = {"<pad>": 0, "<bos>": 1, "<eos>": 2, "<unk>": 3, **{f"token{i}": i for i in range(4, 64)}}
     backend = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
     backend.pre_tokenizer = WhitespaceSplit()
-    return PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>", unk_token="<unk>")
+    return TokenizersBackend(
+        tokenizer_object=backend, pad_token="<pad>", bos_token="<bos>", eos_token="<eos>", unk_token="<unk>",
+    )
 
 
 def inputs_for(model):
@@ -78,7 +82,7 @@ def inputs_for(model):
 def write_checkpoint(path, model=None, hostile=False):
     model = model or tiny_model()
     model.save(path)
-    tiny_tokenizer().save_pretrained(path)
+    tiny_tokenizer().save(dst=path)
     marker = path / "EXECUTED_CHECKPOINT_PYTHON"
     if hostile:
         for filename, auto_map in (
@@ -192,10 +196,10 @@ def test_dtype_native_cache_beam_generation_and_two_safetensors_cycles(tmp_path,
     ids, pixels = inputs_for(model)
     with torch.no_grad():
         first = model(ids, pixel_values=pixels, use_cache=True)
-        assert first.past_key_values.get_seq_length() == first.logits.shape[1]
+        assert first.cache.get_seq_length() == first.logits.shape[1]
         continuation = torch.tensor([[7, 8, 9, 10]])
         mask = torch.ones(1, first.logits.shape[1] + 4, dtype=torch.long)
-        cached = model(continuation, attention_mask=mask, past_key_values=first.past_key_values, use_cache=True)
+        cached = model(continuation, attention_mask=mask, cache=first.cache, use_cache=True)
         full = model(torch.cat((ids, continuation), -1), pixel_values=pixels, use_cache=False)
         tolerance = 8e-3 if dtype == torch.bfloat16 else (8e-4 if dtype == torch.float16 else 2e-5)
         torch.testing.assert_close(cached.logits, full.logits[:, -4:], atol=tolerance, rtol=tolerance)
@@ -268,7 +272,7 @@ def test_public_model_config_tokenizer_processor_ignore_hostile_checkpoint_pytho
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     marker = write_checkpoint(tmp_path, tiny_model(layout), hostile=True)
-    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert type(wrapper) is OvisQModel
     assert type(wrapper.model) is Ovis
     assert type(wrapper.model.config) is OvisConfig
@@ -351,7 +355,7 @@ def test_released_generation_policy_public_load_and_two_safetensors_cycles(tmp_p
     (path / "generation_config.json").write_text(json.dumps(policy))
     expected = None
     for index in range(3):
-        wrapper = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+        wrapper = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
         generation = wrapper.model.generation_config
         for name, value in policy.items():
             assert getattr(generation, name) == value
@@ -472,7 +476,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_and_two_exact_reload_cycl
     source = tiny_model(layout).half()
     write_checkpoint(tmp_path, source)
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtype=torch.float16)
     ids, pixels = inputs_for(source)
     image = Image.fromarray(np.arange(11 * 13 * 3, dtype=np.uint8).reshape(11, 13, 3))
     calibration = [{"image": image, "conversations": [{"from": "human", "value": "<image> token4 token5 token6"},
@@ -555,7 +559,7 @@ def test_quantized_load_accepts_multimodal_max_length_override(tmp_path):
     write_checkpoint(tmp_path, source)
     wrapper = GPTQModel.load(
         str(tmp_path),
-        quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )

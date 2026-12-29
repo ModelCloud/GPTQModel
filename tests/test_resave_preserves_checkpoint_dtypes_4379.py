@@ -20,7 +20,7 @@ from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer, models, pre_tokenizers, trainers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.models.writer import _quantization_config_for_model_config
 from gptqmodel.nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from gptqmodel.quantization import FORMAT
@@ -116,7 +116,7 @@ def test_gptq_resave_preserves_fp16_biases_under_bf16_config(tmp_path):
 
     model = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4, group_size=32, desc_act=False, device="cpu"
         ),
         backend=BACKEND.TORCH,
@@ -273,34 +273,35 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
 
     source = _tiny_source(tmp_path / "source")
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
 
     destination = tmp_path / "published"
     model.model.generation_config.eos_token_id = 2
-    model.save(str(destination), max_shard_size=None)
+    model.save(str(destination), shard=ShardConfig(layout="single"), meta={"author": "ModelCloud"})
+    with safe_open(destination / "model.safetensors", framework="pt") as handle:
+        assert handle.metadata()["author"] == "ModelCloud"
     names = ("generation_config.json", "config.json", "quantize_config.json", "model.safetensors")
     before = {name: (destination / name).read_bytes() for name in names}
     assert json.loads(before["generation_config.json"])["eos_token_id"] == 2
 
     model.model.generation_config.eos_token_id = 17
     for invalid, error in (
-        ({"split_by": "layre"}, "split_by"),
-        ({"max_shard_size": "invalid"}, "shard"),
-        ({"safetensors_metadata": 42}, "safetensors_metadata"),
+        ({"shard": "invalid"}, "shard"),
+        ({"meta": 42}, "meta"),
     ):
         with pytest.raises((TypeError, ValueError), match=error):
             model.save(str(destination), **invalid)
         assert {name: (destination / name).read_bytes() for name in names} == before
 
-    model.save(str(destination), max_shard_size=None)
+    model.save(str(destination), shard=ShardConfig(layout="single"))
     assert json.loads((destination / "generation_config.json").read_text())["eos_token_id"] == 17
 
 
 def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
     source = _tiny_source(tmp_path / "source")
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     live = model.model
     runtime_config = live.config
@@ -309,13 +310,13 @@ def test_quantized_save_keeps_live_decoder_configuration_shared(tmp_path):
 
     runtime_config.use_cache = True
     with torch.inference_mode():
-        assert live(ids).past_key_values is not None
+        assert live(ids).cache is not None
     target = tmp_path / "published"
-    model.save(str(target), max_shard_size=None)
+    model.save(str(target), shard=ShardConfig(layout="single"))
 
     live.config.use_cache = False
     with torch.inference_mode():
-        assert live(ids).past_key_values is None
+        assert live(ids).cache is None
     assert live.config is live.model.config is runtime_config
     saved = json.loads((target / "config.json").read_text(encoding="utf-8"))
     assert saved["quantization_config"]["bits"] == 4

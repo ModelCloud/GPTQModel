@@ -114,12 +114,12 @@ def _gptq_source(tmp_path: Path) -> Path:
 def test_sharded_gptq_export_matches_the_single_file_export(tmp_path):
     source = _gptq_source(tmp_path)
     single_out = tmp_path / "single"
-    dequantize_model(source, single_out, target_dtype=torch.float32)
+    dequantize_model(src=source, dst=single_out, dtype=torch.float32)
     expected = _export_weights(single_out)
 
     sharded = _split_source(source, tmp_path / "sharded", _gptq_assign)
     sharded_out = tmp_path / "sharded_out"
-    dequantize_model(sharded, sharded_out, target_dtype=torch.float32)
+    dequantize_model(src=sharded, dst=sharded_out, dtype=torch.float32)
     actual = _export_weights(sharded_out)
 
     assert set(actual) == set(expected)
@@ -150,7 +150,7 @@ def test_sharded_awq_export_matches_the_single_file_export(tmp_path):
     (source / "config.json").write_text(json.dumps(config), encoding="utf-8")
 
     single_out = tmp_path / "awq_single"
-    dequantize_model(source, single_out, target_dtype=torch.float32)
+    dequantize_model(src=source, dst=single_out, dtype=torch.float32)
     expected = _export_weights(single_out)
     torch.testing.assert_close(
         expected[f"{AWQ_PREFIX}.weight"], expected_weight, rtol=0.0, atol=0.0
@@ -158,7 +158,7 @@ def test_sharded_awq_export_matches_the_single_file_export(tmp_path):
 
     sharded = _split_source(source, tmp_path / "awq_sharded", _awq_assign)
     sharded_out = tmp_path / "awq_sharded_out"
-    dequantize_model(sharded, sharded_out, target_dtype=torch.float32)
+    dequantize_model(src=sharded, dst=sharded_out, dtype=torch.float32)
     actual = _export_weights(sharded_out)
 
     assert set(actual) == set(expected)
@@ -185,4 +185,4 @@ def test_a_genuinely_incomplete_module_still_fails(tmp_path):
     index_path.write_text(json.dumps(index), encoding="utf-8")
 
     with pytest.raises(KeyError, match="Incomplete GPTQ buffers"):
-        dequantize_model(sharded, tmp_path / "out", target_dtype=torch.float32)
+        dequantize_model(src=sharded, dst=tmp_path / "out", dtype=torch.float32)

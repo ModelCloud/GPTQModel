@@ -26,7 +26,6 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
     merge_with_config_defaults,
 )
 from ..runtime import initialization as init
@@ -174,7 +173,7 @@ class XverseAttention(nn.Module):
         self.out = nn.Linear(config.hidden_size, config.hidden_size, bias=config.attention_bias)
         self.rotary_emb = XverseRotaryEmbedding(config)
 
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None, **kwargs):
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, **kwargs):
         b, t, _ = hidden_states.shape
 
         def project(layer, heads):
@@ -189,11 +188,11 @@ class XverseAttention(nn.Module):
         q = project(self.q, self.num_heads)
         k = project(self.k, self.num_key_value_heads)
         v = project(self.v, self.num_key_value_heads)
-        length = t + (past_key_values.get_seq_length(self.layer_idx) if past_key_values is not None else 0)
+        length = t + (cache.get_seq_length(self.layer_idx) if cache is not None else 0)
         cos, sin = self.rotary_emb(v, position_ids, length)
         q, k = q * cos + _rotate(q) * sin, k * cos + _rotate(k) * sin
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             "eager" if kwargs.get("output_attentions") else self.config._attn_implementation, eager_attention_forward
         )
@@ -222,11 +221,11 @@ class XverseDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = XverseRMSNorm(config)
         self.post_attention_layernorm = XverseRMSNorm(config)
 
-    def forward(self, hidden_states, attention_mask=None, position_ids=None, past_key_values=None,
+    def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
                 use_cache=False, **kwargs):
         attended, _ = self.self_attn(
             self.input_layernorm(hidden_states), attention_mask=attention_mask, position_ids=position_ids,
-            past_key_values=past_key_values, **kwargs,
+            cache=cache, **kwargs,
         )
         hidden_states = hidden_states + attended
         mlp = self.mlp(self.post_attention_layernorm(hidden_states))
@@ -284,7 +283,6 @@ class XverseModel(XverseModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -325,7 +323,7 @@ class XverseModel(XverseModelBase):
             raise ValueError("Invalid XVERSE attention_mask shape")
         for layer in self.layers:
             x = layer(
-                x, attention_mask=mask, position_ids=position_ids, past_key_values=active_cache, use_cache=use_cache,
+                x, attention_mask=mask, position_ids=position_ids, cache=active_cache, use_cache=use_cache,
                 **kwargs,
             )
         x = self.norm(x)
@@ -416,7 +414,6 @@ class XverseForCausalLM(XverseModelBase, GenerationMixin):
         return tokenizer.decode(result[0, ids.shape[-1] :], skip_special_tokens=True)
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -454,7 +451,7 @@ class XverseForCausalLM(XverseModelBase, GenerationMixin):
         values = {
             "loss": loss,
             "logits": logits,
-            "past_key_values": output.past_key_values,
+            "cache": output.cache,
             "hidden_states": output.hidden_states,
             "attentions": output.attentions,
         }

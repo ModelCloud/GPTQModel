@@ -72,7 +72,7 @@ class PI05Processor(ProcessorMixin):
         self.chunk_size = chunk_size
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         kwargs.pop("config", None)
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
@@ -125,7 +125,7 @@ class PI05Processor(ProcessorMixin):
                 }
                 try:
                     tokenizer = NativeTokenizer.load(
-                        _PALIGEMMA_TOKENIZER, model_type="paligemma", revision=_PALIGEMMA_REVISION, **access
+                        _PALIGEMMA_TOKENIZER, model_type="paligemma", revision=_PALIGEMMA_REVISION, **cls._component_options(access)
                     )
                 except (OSError, ValueError) as error:
                     raise OSError(
@@ -133,9 +133,9 @@ class PI05Processor(ProcessorMixin):
                         "tokenizer, or grant access to the PaliGemma repository and cache its tokenizer files."
                     ) from error
         if tokenizer is None:
-            tokenizer = NativeTokenizer.load(src, **selection)
+            tokenizer = NativeTokenizer.load(src, **cls._component_options(selection))
         if image_processor is None:
-            image_processor = PI05ImageProcessor.load(src, **selection)
+            image_processor = PI05ImageProcessor.load(src, **cls._component_options(selection))
         processor_dict.update(tokenizer=tokenizer, image_processor=image_processor)
         return processor_dict, kwargs
 

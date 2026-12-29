@@ -176,11 +176,11 @@ int tile_smem(WeightSource s, bool split) {
 template <class C, Loop L, WeightSource S>
 constexpr auto kernel_of() {
   if constexpr (L == Loop::kStream)
-    return &mma::large_m_stream_kernel<C, S, DenseProblem>;
+    return &mma::cutlass_large_m_stream_kernel<C, S, DenseProblem>;
   else if constexpr (L == Loop::kBudget)
-    return &mma::large_m_budget_kernel<C, S, DenseProblem>;
+    return &mma::cutlass_large_m_budget_kernel<C, S, DenseProblem>;
   else
-    return &mma::large_m_staged_kernel<C, S, DenseProblem>;
+    return &mma::cutlass_large_m_staged_kernel<C, S, DenseProblem>;
 }
 
 // Split-K reduces through clusters on SM90+, or workspace and a second
@@ -213,7 +213,7 @@ cudaError_t launch_as(const MmaParams& p, const LinearArgs& a, int splits, int t
   err = cudaLaunchKernelEx(&cfg, kernel, p);
   if (err != cudaSuccess || splits == 1 || cluster) return err;
 
-  constexpr auto reduce = &mma::large_m_split_reduce_kernel<C, DenseProblem>;
+  constexpr auto reduce = &mma::cutlass_large_m_split_reduce_kernel<C, DenseProblem>;
   static std::atomic<int> granted_reduce[64];
   const int reduce_smem = C::BM * C::kStagingStride * 2;
   err = mma::ensure_smem(reinterpret_cast<const void*>(reduce), granted_reduce, a.dev->device, reduce_smem);

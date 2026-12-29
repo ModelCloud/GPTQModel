@@ -100,7 +100,7 @@ def _run(mode, root, device):
 
         model = load_checkpoint(root / "packed", device=device, dtype=torch.float16)
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
         from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
         model = GPTQModel.load(
@@ -108,7 +108,7 @@ def _run(mode, root, device):
             backend=BACKEND.TORCH,
             device=device,
             dtype=torch.float16,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         ).model.eval()
         assert type(model).__name__ == architecture
         assert sum(isinstance(layer, BaseQuantLinear) for layer in model.modules()) == 12
@@ -117,7 +117,7 @@ def _run(mode, root, device):
     if mode == "standalone" and not causal:
         from gptqmodel_torch.whisper_audio import WhisperWaveformProcessor
 
-        processor = WhisperWaveformProcessor.from_checkpoint(root / "packed")
+        processor = WhisperWaveformProcessor.load(src=root / "packed")
         for i, reference in enumerate(sources):
             pcm = load_file(root / f"pcm{i}.safetensors", device=device)["pcm"]
             source = processor(pcm, sampling_rate=16000)

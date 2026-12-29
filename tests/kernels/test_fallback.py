@@ -97,11 +97,7 @@ def _quantize_to_torch_linear(
         zeros=zeros.to(device="cpu"),
         g_idx=g_idx.to(device="cpu"),
     )
-    convert_gptq_v1_to_v2_format_module(
-        module=qlinear,
-        bits=qcfg.bits,
-        pack_dtype=qcfg.pack_dtype,
-    )
+    convert_gptq_v1_to_v2_format_module(qlinear)
     qlinear = qlinear.to(device=device)
     qlinear.post_init()
     qlinear.eval()

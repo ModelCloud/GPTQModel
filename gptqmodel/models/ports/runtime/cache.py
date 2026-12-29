@@ -2752,6 +2752,11 @@ class QuantizedCache(Cache):
         super().__init__(layers=layers)
 
 
+def cross_attention_is_cached(cache, layer_count):
+    """All decoder layers must have populated cross-attention keys and values."""
+    return isinstance(cache, EncoderDecoderCache) and all(cache.is_updated.get(i, False) for i in range(layer_count))
+
+
 class EncoderDecoderCache(Cache):
     """
     Base, abstract class for all encoder-decoder caches. Can be used to hold combinations of self-attention and
@@ -2909,9 +2914,6 @@ class EncoderDecoderCache(Cache):
     def get_recurrent_states_to_keep(self, layer_idx: int | None = None) -> int:
         return self.self_attention_cache.get_recurrent_states_to_keep(layer_idx)
 
-
-# Deprecated alias: SlidingWindowCache was removed in transformers v5. StaticCache is the replacement.
-SlidingWindowCache = StaticCache
 
 
 class MtpCache(DynamicCache):

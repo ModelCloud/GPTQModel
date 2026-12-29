@@ -130,7 +130,7 @@ def test_omni_conversion_map_resolves_thinker_runtime_paths():
     # lazy disk loader cannot find the towers or `embed_tokens` and leaves them
     # on META.
     renamings = CheckpointTranslator._normalize_runtime_to_checkpoint_renamings(
-        Qwen2_5_OmniGPTQ.resolve_hf_conversion_map_reversed()
+        Qwen2_5_OmniGPTQ.resolve_checkpoint_map()
     )
 
     def resolve(key):
@@ -176,7 +176,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
         format=FORMAT.GPTQ, dynamic=dynamic,
     )
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -215,7 +215,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
 def test_omni_lm_head_rejects_shared_weights(tiny_omni_checkpoint, method):
     config_cls = QuantizeConfig if method == "gptq" else RTNConfig
     qcfg = config_cls(bits=4, group_size=32, lm_head=True, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH)
     embedding = thinker_text_model(model.model).token_embedding
     assert not embedding.weight.is_meta
     model.model.thinker.lm_head.weight = embedding.weight
@@ -249,7 +249,7 @@ def test_omni_saved_checkpoint_uses_source_hf_layout(tiny_omni_checkpoint, tmp_p
         bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ,
     )
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -354,7 +354,7 @@ def test_omni_save_copies_speaker_dictionary(tiny_omni_checkpoint, tmp_path, met
         bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ,
     )
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -390,7 +390,7 @@ def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint
 
     qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ)
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -417,7 +417,7 @@ def test_omni_load_accepts_runtime_layout_checkpoint_keys(tiny_omni_checkpoint, 
 
     qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ)
     model = GPTQModel.load(
-        str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+        str(tiny_omni_checkpoint), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
     )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
     model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
@@ -433,3 +433,27 @@ def test_omni_load_accepts_runtime_layout_checkpoint_keys(tiny_omni_checkpoint, 
     reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     loaded = thinker_multimodal_model(reloaded.model).audio_tower.conv1.weight
     torch.testing.assert_close(loaded, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("with_info", [False, True])
+def test_native_speaker_asset_uses_checkpoint_auth(tiny_omni_checkpoint, monkeypatch, with_info):
+    from gptqmodel.models.ports.native.qwen2_5_omni import modeling_qwen2_5_omni as omni
+
+    cached_file = omni.cached_file
+    requests = []
+
+    def resolve(src, filename, **options):
+        requests.append((src, filename, options.get("token")))
+        return cached_file(src, filename, **options)
+
+    monkeypatch.setattr(omni, "cached_file", resolve)
+    result = omni.Qwen2_5OmniForConditionalGeneration.load(
+        src=tiny_omni_checkpoint, auth="fixture-auth", local_files_only=True, output_loading_info=with_info,
+    )
+    if with_info:
+        model, info = result
+        assert isinstance(info, dict)
+    else:
+        model = result
+    assert requests == [(tiny_omni_checkpoint, "spk_dict.pt", "fixture-auth")]
+    assert model.speaker_map == {"Chelsie": {}}

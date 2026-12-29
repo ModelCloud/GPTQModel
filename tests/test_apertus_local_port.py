@@ -22,7 +22,7 @@ from gptqmodel.models.ports.apertus.modeling_apertus1p5 import (
 from gptqmodel.models.ports.native.apertus.configuration_apertus import ApertusConfig
 from gptqmodel.models.ports.native.apertus.modeling_apertus import ApertusForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -125,7 +125,7 @@ def save_processor(path):
 
 def poisoned_checkpoint(path, kind):
     model = tiny_model(kind)
-    model.save(path, safe_serialization=True)
+    model.save(path)
     marker = path / "EXECUTED"
     (path / "hostile.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('remote')\n")
     payload = json.loads((path / "config.json").read_text())
@@ -167,7 +167,7 @@ def test_checkpoint_code_never_replaces_definition(tmp_path, monkeypatch, kind, 
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_public_load_uses_native_or_package_owned_class(tmp_path, monkeypatch, kind, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     original, marker = poisoned_checkpoint(tmp_path, kind)
     if kind.removesuffix("_pruned") == "apertus1p5":
@@ -178,7 +178,7 @@ def test_public_load_uses_native_or_package_owned_class(tmp_path, monkeypatch, k
         monkeypatch.setenv(BYPASS_ENV, "1")  # Both opt-ins still cannot supersede the owned definition.
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", remote=RemoteCodeConfig(model=trust, tokenizer=trust), dtype=torch.float32)
     assert type(loaded.model) is type(original)
     if kind.removesuffix("_pruned") == "apertus1p5":
         assert loaded.processor.tokenizer is loaded.tokenizer.tokenizer
@@ -200,15 +200,15 @@ def test_forward_cache_generation_and_safetensors(tmp_path, kind, implementation
     with torch.inference_mode():
         full = model(ids, attention_mask=mask, use_cache=False).logits
         prefix = model(ids[:, :3], attention_mask=mask[:, :3], use_cache=True)
-        continuation = model(ids[:, 3:], attention_mask=mask, past_key_values=prefix.past_key_values, use_cache=True)
+        continuation = model(ids[:, 3:], attention_mask=mask, cache=prefix.cache, use_cache=True)
         torch.testing.assert_close(continuation.logits, full[:, 3:], atol=2e-6, rtol=2e-5)
-        assert continuation.past_key_values.get_seq_length() == ids.shape[1]
+        assert continuation.cache.get_seq_length() == ids.shape[1]
         cached = model.generate(ids, attention_mask=mask, max_new_tokens=3, do_sample=False, use_cache=True)
         uncached = model.generate(ids, attention_mask=mask, max_new_tokens=3, do_sample=False, use_cache=False)
         assert torch.equal(cached, uncached)
         assert full.shape == (2, 5, 48 if kind.endswith("_pruned") else 96)
         assert torch.isfinite(model(ids, attention_mask=mask, labels=ids, use_cache=False).loss)
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     assert not list(tmp_path.glob("*.bin"))
     with safe_open(tmp_path / "model.safetensors", framework="pt") as saved:
         assert set(saved.keys()) == set(model.state_dict())
@@ -277,13 +277,13 @@ def test_multimodal_image_audio_splice_cache_and_failure_retry(tmp_path, kind):
         torch.testing.assert_close(model(ids, **media, use_cache=False).logits, reference, rtol=0, atol=0)
         next_id = torch.tensor([[13]])
         extended = model(torch.cat((discrete, next_id), dim=1), use_cache=False).logits[:, -1:]
-        continued = model(next_id, past_key_values=actual.past_key_values, use_cache=True).logits
+        continued = model(next_id, cache=actual.cache, use_cache=True).logits
         torch.testing.assert_close(continued, extended, atol=2e-6, rtol=2e-5)
         for beams in (1, 2):
             generated = model.generate(ids, **media, num_beams=beams, max_new_tokens=2, do_sample=False)
             expected = model.generate(discrete, num_beams=beams, max_new_tokens=2, do_sample=False)
             assert torch.equal(generated[:, ids.shape[1]:], expected[:, ids.shape[1]:])
-        model.save(tmp_path, safe_serialization=True)
+        model.save(tmp_path)
         restored = Apertus1p5ForConditionalGeneration.load(tmp_path).eval()
         torch.testing.assert_close(restored(ids, **media, use_cache=False).logits, reference, rtol=0, atol=0)
 
@@ -366,7 +366,7 @@ def test_tied_pruned_head_mutation_rejected_at_constructor(kind, outer_tied, inn
 
 @pytest.mark.parametrize("kind,outer_tied,inner_tied", PRUNED_TYING_CASES)
 def test_public_load_rejects_tied_pruned_head_and_retries(tmp_path, monkeypatch, kind, outer_tied, inner_tied):
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, RemoteCodeConfig
 
     original, marker = poisoned_checkpoint(tmp_path, kind + "_pruned")
     if kind == "apertus1p5":
@@ -380,13 +380,13 @@ def test_public_load_rejects_tied_pruned_head_and_retries(tmp_path, monkeypatch,
     (tmp_path / "config.json").write_text(json.dumps(payload))
     monkeypatch.setenv(BYPASS_ENV, "1")
     with pytest.raises(StrictDataclassClassValidationError, match="tie_word_embeddings.*pruned"):
-        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True)
+        GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
     payload["tie_word_embeddings"] = False
     if kind == "apertus1p5":
         payload["text_config"]["tie_word_embeddings"] = False
     (tmp_path / "config.json").write_text(json.dumps(payload))
-    restored = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=True).model
+    restored = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True)).model
     with torch.inference_mode():
         ids = torch.tensor([[1, 12, 13]])
         result = restored(ids, labels=ids, use_cache=False)
@@ -427,7 +427,7 @@ def test_supported_head_tying_width_loss_and_safetensors_roundtrip(tmp_path, kin
 
     reference = check(model)
     for path in (tmp_path, tmp_path / "resaved"):
-        model.save(path, safe_serialization=True)
+        model.save(path)
         assert (path / "model.safetensors").is_file()
         assert not list(path.glob("*.bin"))
         restored, info = type(model).load(path, output_loading_info=True)

@@ -1,0 +1,6 @@
+GPT-QModel independently implements Switch Transformers using its native T5 stack.
+
+Behavior and configuration references:
+- Fedus, Zoph, and Shazeer (2022), https://arxiv.org/abs/2101.03961
+- https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/switch_transformers
+- https://huggingface.co/google/switch-base-8/tree/92fe2d22b024d9937146fe097ba3d3a7ba146e1b

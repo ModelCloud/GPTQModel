@@ -6,22 +6,22 @@ with custom settings. See [Backend selection and configuration](backend-selectio
 for the complete API, available types, resolution diagrams and compatibility rules.
 
 ```python
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, Quantize
 from gptqmodel.backend import BACKEND, MarlinConfig, RuntimeConfig
 from gptqmodel.quantization import GPTQConfig
 
 qcfg = GPTQConfig(
     bits=4,
     group_size=128,
-    runtime=RuntimeConfig(max_packers=2),
+    runtime=RuntimeConfig(cpu_pack_workers=2),
 )
-model = GPTQModel.load("org/model", backend=BACKEND.MARLIN)  # Default settings
-model = GPTQModel.load("org/model", backend=MarlinConfig(fp32=False))
+model = GPTQModel.load(src="org/model", backend=BACKEND.MARLIN)  # Default settings
+job = Quantize(qcfg, model="org/unquantized-model", data=calibration, backend=MarlinConfig(fp32=False))
 ```
 
 `BackendConfig` is the abstract base for the concrete, immutable backend
 configurations. A caller cannot give `MarlinConfig` another backend identity.
-`RuntimeConfig` holds shared quantizer and host controls, and is accepted by
+`RuntimeConfig` holds worker and host resource controls, and is accepted by
 loaders as `runtime=` or on `QuantizeConfig` as above.
 
 The remaining fields below describe the legacy `KernelConfig` adapter.
@@ -33,17 +33,16 @@ from gptqmodel.backend import BACKEND
 from gptqmodel.utils.kernel import KernelConfig
 
 model = GPTQModel.load(
-    "org/model",
+    src="org/model",
     backend=BACKEND.MARLIN,
     kernel=KernelConfig(marlin_fp32=False, torch_streaming=True),
 )
 ```
 
 A plain mapping with the same keys is accepted anywhere a `KernelConfig` is.
-Combining a typed backend configuration or `runtime=` with legacy `kernel=`
-raises `ValueError`; it would supply two competing policies. The rule is the
-same whether each one is a call argument or a `QuantizeConfig.kernel` /
-`QuantizeConfig.runtime` field. `configure_kernel(KernelConfig(...))` installs
+Typed backend, runtime and kernel controls compose. Different non-default
+values for one field raise `ValueError` before the policy is installed.
+`configure_kernel(KernelConfig(...))` installs
 a process-wide policy directly, and `None` restores the documented defaults.
 Every `GPTQModel.load` and both quantization loopers install the policy their
 own config resolves to, so a policy installed by hand before them does not
@@ -117,7 +116,7 @@ flowchart LR
 | `GPTQMODEL_EXL3_*` | `exl3_lib/quantize.py:136`, `exllamav3_processor.py:127-130`, `utils/exl3_capture_*.py` | `KernelConfig.exl3_*` |
 | `GPTQMODEL_EXL3_ERROR_JOURNAL` | `utils/exl3_error_ledger.py:25`, read by `exllamav3_processor.py` | none: the per-projection EXL3 error journal and the saved error ledger were removed |
 | `GPTQMODEL_ROCM_QUANT_BLAS`, `GPTQMODEL_NO_ROCM_LLC` | `utils/rocm.py`, `rocm_llc.py:414` | `KernelConfig.rocm_quant_blas`; `GPTQMODEL_NO_ROCM_LLC` has no replacement (the torch patch was removed) |
-| `GPTQMODEL_FLOATX_CPU_THREADS`, `GPTQMODEL_MAX_PACKERS`, `GPTQMODEL_CPU_WORKERS`, `GPTQMODEL_CUDA_WORKERS` | `dtype.py:166`, `utils/model.py:1493`, `__init__.py:394,411` | `KernelConfig.floatx_cpu_threads`, `max_packers`, `cpu_workers`, `cuda_workers` |
+| `GPTQMODEL_FLOATX_CPU_THREADS`, `GPTQMODEL_CPU_PACK_WORKERS`, `GPTQMODEL_CPU_WORKERS`, `GPTQMODEL_CUDA_WORKERS` | `dtype.py:166`, `utils/threadx.py`, `__init__.py:394,411` | `KernelConfig.floatx_cpu_threads`, `cpu_pack_workers`, `cpu_workers`, `cuda_workers` |
 | `GPTQMODEL_CPU_BF16X3`, `GPTQMODEL_EXL3_CPU_BF16X3` | `utils/cpu_features.py:17,103`, `nn_modules/exllamav3_torch.py:35,46` | `KernelConfig.cpu_bf16x3_matmul` |
 | `GPTQMODEL_FLOATX_CPU_DISABLE_AVX2`, `_AVX512` read inside `floatx_cpu.cpp` | `gptqmodel_ext/floatx_cpu.cpp:371-386` | `dequantize_fp8_cpu` / `dequantize_fp4_cpu` `simd_level` argument |
 | `GPTQMODEL_AWQ_DISABLE_FUSED_SPLITK_REDUCE` | `gptqmodel_ext/awq/quantization/gemm_cuda_gen.cu:160` | `fused_splitk_reduce` argument on `gemm_forward` and `gemm_forward_fp32_reduce` |
@@ -209,7 +208,7 @@ representation, not another machine's kernel tuning.
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `torch_streaming` | `False` | Stream dequantized tiles instead of materializing the whole weight. |
+| `torch_streaming` | `False` | Stream dequantized tiles. Eligible fused GEMV and small-M GEMM take precedence when their workspace fits the streaming tile buffer budget. |
 | `torch_stream_tile` | `512` | Column width of one streamed tile. |
 | `torch_triton_dequant` | `None` | Triton dequantization. `None` follows availability. |
 | `torch_rocm_gemv` | `True` | Allow the ROCm GEMV path. |
@@ -361,11 +360,10 @@ sccache 0.18.0 or later to keep the compile cache. Details:
 | --- | --- | --- |
 | `cpu_workers` | `None` | CPU worker count. |
 | `cuda_workers` | `None` | Per-device worker count on CUDA/ROCm. |
-| `max_packers` | `None` | Threads that pack completed modules after quantization. |
+| `cpu_pack_workers` | `None` | CPU packing processes. Set 0 or 1 for serial packing. |
 | `pool_intraop_threads` | `None` | Torch intra-op pool per device-pool worker. `None` splits the process pool across the pool's workers; `0` keeps the inherited pool. |
 
-`None` keeps the platform-derived defaults. `max_packers` is the number of
-threads that pack completed modules after quantization. All four are
+`None` keeps the platform-derived defaults. All four are
 `RuntimeConfig` fields. The device pool is built once per process; a later load
 whose policy changes `cpu_workers`, `cuda_workers` or `pool_intraop_threads`
 rebuilds it before the load continues.

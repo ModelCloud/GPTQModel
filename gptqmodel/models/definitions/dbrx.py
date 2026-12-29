@@ -13,5 +13,21 @@ class DbrxQModel(BaseQModel):
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
     )
 
-    info = {"notes": "Use a defused `dbrx_converted` checkpoint from https://hf.co/ModelCloud with the package-owned loader."}
+    awq_groups_from_tree_order = True
+    dynamic_expert_index = "moe_num_experts"
+    pre_lm_head_norm_module = "transformer.final_layernorm"
 
+    module_tree = [
+        "transformer", "blocks", "#",
+        {
+            "norm_attn_norm": {
+                "norm_1": ("norm_1:!",),
+                "self_attn": ("fused_qkv:0", "out:1"),
+                "norm_2": ("norm_2:!",),
+            },
+            "ffn:moe": {
+                "router": {"layer": ("layer:!",)},
+                "experts": {"#": ("gate:0", "up:0", "down:1")},
+            },
+        },
+    ]

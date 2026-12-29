@@ -9,6 +9,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel import ShardConfig
 from tests.test_llama_local_port import save_tokenizer
 from tests.test_standalone_llama import convert_sharded
 
@@ -41,7 +42,7 @@ def xmod_checkpoints(request, tmp_path_factory):
                     norm.bias.uniform_(-0.1, 0.1)
     root = tmp_path_factory.mktemp(f"xmod-{mode}")
     dense = root / "dense"
-    model.save(dense, max_shard_size="15KB")
+    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="15KB"))
     save_tokenizer(dense)
     fmt = "convert_gptq_v2" if mode == "pre-separate" else "convert"
     return dense, convert_sharded(dense, root / "packed", fmt)
@@ -56,14 +57,14 @@ def _check_logits(candidate, reference, atol=1.5e-3):
 ))])
 @torch.inference_mode()
 def test_xmod_packed_adapter_state_and_paged_dispatch(xmod_checkpoints, device):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import checkpoint_tensors
 
     dense, packed = xmod_checkpoints
     model = load_checkpoint(packed, device=device)
     reference = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16,
-                               attn_implementation="eager").model.eval()
+                               attn=EagerAttn()).model.eval()
     dense_tensors = dict(checkpoint_tensors(dense))
     packed_tensors = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in packed_tensors) == 12

@@ -8,6 +8,7 @@ import pytest
 import torch
 from datashoal import SafeTensors
 
+from gptqmodel import ShardConfig
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors
 from gptqmodel_torch.qwen_delta import recurrent_delta
@@ -67,7 +68,7 @@ def solar_checkpoint(request, tmp_path_factory):
         kda_gate_lower_bound=-20.0 if full else -0.3,
         linear_attn_config={"head_dim": 8, "num_heads": 4, "num_kv_heads": 2, "short_conv_kernel_size": 3},
     ).half()
-    model.save(source, max_shard_size="4KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="4KB"))
     write_tokenizer(source)
     mode = "convert_gptq_v2" if full else "convert"
     return convert_sharded(source, root / "packed", mode)
@@ -137,11 +138,11 @@ def _assert_dispatch(model, device):
 @pytest.mark.parametrize("device", _DEVICE)
 @torch.inference_mode()
 def test_solar_open2_packed_paged_and_append(solar_checkpoint, device):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, SDPAttn
 
     actual = load_checkpoint(solar_checkpoint, device=device)
     reference = GPTQModel.load(
-        str(solar_checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="sdpa",
+        str(solar_checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
     ).model.eval()
     ids = torch.tensor([[0, 0, 3, 7, 5, 9], [1, 5, 9, 8, 6, 7]], device=device)
     valid = ids.ne(0)
@@ -178,7 +179,7 @@ def kimi_checkpoint(request, tmp_path_factory):
     with torch.no_grad():
         model.model.layers[1].mlp.gate.e_score_correction_bias.copy_(torch.tensor([0.20, 0.08, -0.10, -0.25]))
     source = root / "source"
-    model.save(source, max_shard_size="6KB", save_original_format=False)
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="6KB"), save_original_format=False)
     if request.param:
         state = dict(checkpoint_tensors(source))
         prefix = "model.layers.0.self_attn."

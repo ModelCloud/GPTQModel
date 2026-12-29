@@ -14,16 +14,15 @@ Zhou, [arXiv:2609.31009](https://arxiv.org/abs/2609.31009). This is a
 clean-room implementation from the paper; the authors' code was not copied.
 
 ```python
-from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import G2PTQConfig, GPTQConfig
+from gptqmodel import GPTQConfig, Quantize
+from gptqmodel.quantization.config import G2PTQConfig
 
 config = GPTQConfig(
     bits=4,
     group_size=128,
     g2ptq=G2PTQConfig(alpha_mse=0.01, alpha_kl=0.05, num_groups=4, seed=0),
 )
-model = GPTQModel.load("model-path", config)
-model.quantize(calibration)
+run = Quantize(config, model="model-path", data=calibration).Run()
 ```
 
 ## What changes relative to plain GPTQ
@@ -262,7 +261,7 @@ flowchart TD
   warning and uses block-wise MSE instead.
 - **Embedding endpoints.** A token-id embedding table has no float activation
   block to differentiate, so `quantize()`/`requantize()` with
-  `embed_quant_mode=INPUT` or `BOTH` quantizes it with plain GPTQ. A linear
+  `embed=QuantizeEmbed.INPUT` or `BOTH` quantizes it with plain GPTQ. A linear
   output head still uses the KL block refresh when it is requantized.
 - **Group count.** `num_groups` must divide the module's output channels. When
   it does not (for example a vocabulary-sized head), one group is used and a

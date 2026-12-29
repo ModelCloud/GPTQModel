@@ -7,10 +7,8 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask
 
-from ...runtime import BaseModelOutputWithPooling, capture_outputs, deprecate_kwarg
+from ...runtime import BaseModelOutputWithPooling, GenerationMixin, capture_outputs, create_bidirectional_mask
 from ..clip.modeling_clip import eager_attention_forward as simple_eager_attention_forward
 from ..phi3.modeling_phi3 import (
     Phi3Attention as Phi4MultimodalAttention,
@@ -57,8 +55,8 @@ from .audio_encoder import (
     Phi4MultimodalAudioMeanVarianceNormLayer,
     Phi4MultimodalAudioMLP,
     Phi4MultimodalAudioModel,
-    Phi4MultimodalAudioNemoConvSubsampling,
     Phi4MultimodalAudioModelBase,
+    Phi4MultimodalAudioNemoConvSubsampling,
     Phi4MultimodalAudioRelativeAttentionBias,
     adaptive_enc_mask,
     unfold_tensor,
@@ -269,7 +267,6 @@ class Phi4MultimodalModel(Phi3Model, Phi4MultimodalModelBase):
         self.embed_tokens_extend = Phi4MultimodalFeatureEmbedding(config)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -318,7 +315,6 @@ class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalModelBase):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
-    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -355,7 +351,6 @@ class Phi4MultimodalForCausalLM(Phi3ForCausalLM, Phi4MultimodalModelBase):
             **kwargs,
         )
 
-    @deprecate_kwarg("past_key_values", "5.40", new_name="cache")
     def prepare_inputs_for_generation(
         self,
         input_ids,

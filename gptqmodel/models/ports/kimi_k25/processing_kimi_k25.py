@@ -40,7 +40,7 @@ class Kimi_K25Processor(NativeKimiProcessor):
         super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, src, processor_dict, *, backend=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)
@@ -54,7 +54,7 @@ class Kimi_K25Processor(NativeKimiProcessor):
             from .tokenization_kimi import TikTokenTokenizer
 
             if config is None:
-                config = Kimi_K25Config.load(src, **kwargs)
+                config = Kimi_K25Config.load(src, **cls._component_options(kwargs))
             tokenizer = TikTokenTokenizer.load(src, **kwargs)
             tokenizer = Tokenicer.load(
                 tokenizer, model_config=config, trust_remote_code=False
@@ -71,8 +71,8 @@ class Kimi_K25Processor(NativeKimiProcessor):
                     video_processor = Kimi_K25VideoProcessor(**video_options)
             else:
                 if image_processor is None:
-                    image_processor = Kimi_K25ImageProcessor.load(src, **kwargs)
+                    image_processor = Kimi_K25ImageProcessor.load(src, **cls._component_options(kwargs))
                 if video_processor is None:
-                    video_processor = Kimi_K25VideoProcessor.load(src, **kwargs)
+                    video_processor = Kimi_K25VideoProcessor.load(src, **cls._component_options(kwargs))
         processor_dict.update(image_processor=image_processor, tokenizer=tokenizer, video_processor=video_processor)
         return processor_dict, kwargs

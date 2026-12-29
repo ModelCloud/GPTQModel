@@ -70,19 +70,24 @@
  class Glm46VImageProcessorKwargs(ImagesKwargs, total=False):
 --- a/glm46v/processing_glm46v.py
 +++ b/glm46v/processing_glm46v.py
-@@ -16,8 +16,10 @@
+@@ -16,9 +16,7 @@
  
  import numpy as np
  
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
 -from ...runtime import auto_docstring, logging
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
-+from ...runtime import auto_docstring
-+from ...runtime import logging
- from ...runtime import deprecate_attr
+-from transformers.utils.deprecation import deprecate_attr
++from ...runtime import MultiModalData, ProcessorMixin, auto_docstring, logging
  
  
+ logger = logging.get_logger(__name__)
+@@ -182,6 +180,4 @@
+         return f"<|begin_of_image|>{self.image_token * num_image_tokens}<|end_of_image|>{timestamp_sec:.1f} seconds"
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Glm46VProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Glm46VProcessor"]
 --- a/glm46v/video_processing_glm46v.py
 +++ b/glm46v/video_processing_glm46v.py
 @@ -21,9 +21,13 @@

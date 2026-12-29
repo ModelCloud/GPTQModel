@@ -75,10 +75,20 @@ _INT8_NATIVE_EPILOGUE_MAX_ELEMENTS = 2**31 - 1
 # context down with it (#5205). The quantizer is row-local, so above this limit
 # it is run over bounded row chunks instead of one launch.
 _INT8_NATIVE_QUANT_MAX_ELEMENTS = 2**31 - 1
-# Elements per FP32 epilogue chunk: bounds the transient scratch at roughly two
-# 2**25-element tiles (the FP32 chunk and its INT32 exponent) regardless of the
+# Elements per FP32 activation-quantization chunk: bounds the transient FP32
+# activation scratch to one bounded tile regardless of the activation width.
+_INT8_FP32_QUANT_CHUNK_ELEMENTS = 1 << 24
+# Below this size the out-of-place expression is faster (fewer launches) and
+# its transient scratch is small enough to keep. Larger activations take the
+# bounded, in-place path.
+_INT8_FP32_QUANT_COMPACT_MAX_ELEMENTS = 1 << 22
+# Elements per FP32 epilogue chunk: bounds the transient scratch to a few
+# 2**21-element tiles (the FP32 chunk and its INT32 exponent) regardless of the
 # output width.
-_INT8_EPILOGUE_CHUNK_ELEMENTS = 1 << 25
+_INT8_EPILOGUE_CHUNK_ELEMENTS = 1 << 21
+# Outputs no larger than this are computed in one chunk; splitting them only
+# adds kernel launches without a meaningful scratch reduction.
+_INT8_EPILOGUE_SINGLE_CHUNK_MAX_ELEMENTS = 1 << 22
 
 
 def _is_bitsandbytes_available() -> bool:
@@ -381,17 +391,66 @@ def _int8_vectorwise_quant_fp32(
     65504 became inf. Compute the row absmax and codes in FP32 instead. The
     returned statistics match the native op (the row absmax, not the divided
     scale), so the shared dequant epilogue stays valid.
+
+    Rows are visited in bounded chunks and the FP32 working tile is updated in
+    place, so a prefill activation never materializes the full row-scale
+    intermediates more than once. The operations are row-local and elementwise,
+    so every code and row absmax is bitwise identical to the unchunked form.
     """
 
-    x_fp32 = x.to(torch.float32).reshape(-1, x.shape[-1])
-    row_absmax = x_fp32.abs().amax(dim=1)
-    # Normalize by the row absmax before applying the code range. Computing
-    # ``row_absmax / 127`` first underflows to zero for a subnormal row and
-    # then selects the unit denominator meant for a genuinely zero row, which
-    # erases every finite code. A zero row keeps the unit denominator so its
-    # codes stay zero.
-    safe_absmax = torch.where(row_absmax == 0, torch.ones_like(row_absmax), row_absmax)
-    codes = (x_fp32 / safe_absmax[:, None] * 127.0).round().clamp(-127, 127).to(torch.int8)
+    flat = x.reshape(-1, x.shape[-1])
+    if (
+        flat.numel() <= _INT8_FP32_QUANT_COMPACT_MAX_ELEMENTS
+        or (torch.is_grad_enabled() and flat.requires_grad)
+    ):
+        # Small decode/attention activations stay on the original expression:
+        # its few extra full-width temporaries are negligible here and it
+        # avoids the extra launch overhead of the bounded path. A grad-enabled
+        # activation also keeps the out-of-place differentiable expression.
+        x_fp32 = flat.to(torch.float32)
+        row_absmax = x_fp32.abs().amax(dim=1)
+        safe_absmax = torch.where(
+            row_absmax == 0, torch.ones_like(row_absmax), row_absmax
+        )
+        codes = (
+            (x_fp32 / safe_absmax[:, None] * 127.0)
+            .round()
+            .clamp(-127, 127)
+            .to(torch.int8)
+        )
+        return codes, row_absmax, None
+
+    rows, cols = flat.shape
+    chunk_rows = max(1, _INT8_FP32_QUANT_CHUNK_ELEMENTS // max(cols, 1))
+
+    def _quantize_chunk(src: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        # Absmax over the source dtype is exact: FP16/BF16/FP32 magnitudes are
+        # representable in FP32, and the max is an element of the row. This
+        # avoids a full-width FP32 abs temporary.
+        absmax = src.abs().amax(dim=1)
+        if absmax.dtype != torch.float32:
+            absmax = absmax.to(torch.float32)
+        # Normalize by the row absmax before applying the code range. Computing
+        # ``row_absmax / 127`` first underflows to zero for a subnormal row and
+        # then selects the unit denominator meant for a genuinely zero row,
+        # which erases every finite code. A zero row keeps the unit denominator
+        # so its codes stay zero. ``copy=True`` keeps an FP32 input untouched.
+        safe = torch.where(absmax == 0, torch.ones_like(absmax), absmax)
+        work = src.to(dtype=torch.float32, copy=True)
+        work.div_(safe[:, None]).mul_(127.0).round_().clamp_(-127, 127)
+        return work.to(torch.int8), absmax
+
+    if rows <= chunk_rows:
+        codes, row_absmax = _quantize_chunk(flat)
+        return codes, row_absmax, None
+
+    codes = torch.empty(flat.shape, dtype=torch.int8, device=flat.device)
+    row_absmax = torch.empty((rows,), dtype=torch.float32, device=flat.device)
+    for start in range(0, rows, chunk_rows):
+        end = min(start + chunk_rows, rows)
+        chunk_codes, chunk_absmax = _quantize_chunk(flat[start:end])
+        codes[start:end] = chunk_codes
+        row_absmax[start:end] = chunk_absmax
     return codes, row_absmax, None
 
 
@@ -416,14 +475,31 @@ def _int8_fp32_epilogue_scale(
 
     row_mant, row_exp = torch.frexp(x_stats.to(torch.float32).reshape(-1, 1))
     col_mant, col_exp = torch.frexp(weight_scb.to(torch.float32).reshape(1, -1))
+    needs_autograd = torch.is_grad_enabled() and (
+        mm_out.requires_grad or x_stats.requires_grad or weight_scb.requires_grad
+    )
+    if needs_autograd:
+        # ``ldexp(out=...)`` has no autograd formula; keep the differentiable
+        # out-of-place expression when any operand requires gradients.
+        scaled = mm_out.to(torch.float32) * (row_mant / 127.0) * (col_mant / 127.0)
+        with tensor_device_context(scaled):
+            return torch.ldexp(scaled, row_exp + col_exp)
     # The ``/ 127**2`` rides on the sub-unit mantissas so the integer dot is
-    # multiplied by values below one: no intermediate can overflow.
-    scaled = mm_out.to(torch.float32) * (row_mant / 127.0) * (col_mant / 127.0)
+    # multiplied by values below one: no intermediate can overflow. Applying
+    # both factors in place keeps one full-width FP32 tile instead of one per
+    # multiplication while preserving the exact left-to-right rounding order.
+    # ``copy=True`` keeps a float32 ``mm_out`` from being mutated in place by
+    # the scaling below; an INT32 input always allocates here anyway.
+    scaled = mm_out.to(torch.float32, copy=True)
+    scaled.mul_(row_mant / 127.0).mul_(col_mant / 127.0)
     # ``ldexp`` launches on the *current* CUDA device and faults when the
     # operands live on another one (a multi-device placement, or a caller that
     # left ``cuda:0`` current while this layer sits on ``cuda:1``) (#5263).
     with tensor_device_context(scaled):
-        return torch.ldexp(scaled, row_exp + col_exp)
+        # Writing the result back into ``scaled`` avoids a second full-width
+        # FP32 allocation; the elementwise exponent scaling cannot alias rows.
+        torch.ldexp(scaled, row_exp + col_exp, out=scaled)
+    return scaled
 
 
 def _int8_chunked_fp32_epilogue(
@@ -444,6 +520,25 @@ def _int8_chunked_fp32_epilogue(
     """
 
     rows, cols = mm_out.shape
+    needs_autograd = torch.is_grad_enabled() and (
+        mm_out.requires_grad
+        or x_stats.requires_grad
+        or weight_scb.requires_grad
+        or (bias is not None and bias.requires_grad)
+    )
+    if needs_autograd:
+        # Keep the pre-existing differentiable expression; in-place chunk
+        # assignment does not participate in autograd.
+        chunk = _int8_fp32_epilogue_scale(mm_out, x_stats, weight_scb)
+        if bias is not None:
+            chunk = chunk + bias.to(torch.float32)
+        return chunk if chunk.dtype == out_dtype else chunk.to(out_dtype)
+    if rows * cols <= _INT8_EPILOGUE_SINGLE_CHUNK_MAX_ELEMENTS:
+        chunk = _int8_fp32_epilogue_scale(mm_out, x_stats, weight_scb)
+        if bias is not None:
+            chunk.add_(bias.to(torch.float32))
+        return chunk if chunk.dtype == out_dtype else chunk.to(out_dtype)
+
     chunk_rows = max(1, _INT8_EPILOGUE_CHUNK_ELEMENTS // max(cols, 1))
 
     out = torch.empty((rows, cols), dtype=out_dtype, device=mm_out.device)
@@ -457,8 +552,10 @@ def _int8_chunked_fp32_epilogue(
             weight_scb,
         )
         if bias is not None:
-            chunk = chunk + bias.to(torch.float32)
-        out[start:end] = chunk.to(out_dtype)
+            chunk.add_(bias.to(torch.float32))
+        # ``copy_`` performs the output cast inside the assignment, avoiding an
+        # extra full-chunk destination-dtype temporary.
+        out[start:end].copy_(chunk)
     return out
 
 
@@ -931,13 +1028,15 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
                     self.weight[:, start:end],
                     self.weight_scb,
                 )
-                output = output + torch.matmul(
-                    x_flat[:, start:end].to(torch.float32),
-                    weight.t(),
+                output.add_(
+                    torch.matmul(
+                        x_flat[:, start:end].to(torch.float32),
+                        weight.t(),
+                    )
                 )
 
         if bias is not None:
-            output = output + bias.to(torch.float32)
+            output.add_(bias.to(torch.float32))
         return output.reshape(x.shape[:-1] + (self.out_features,)).to(x.dtype)
 
     def _cpu_int8_tiled_forward(
@@ -1305,18 +1404,13 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
             # The native fused epilogue is safe without a bias: there is no
             # later cancellation that could be destroyed by its FP16 rounding.
             out = bnb.functional.int8_mm_dequant(mm_out, x_stats, self.weight_scb)
-        elif fits_native_epilogue:
+        else:
             # ``int8_mm_dequant`` runs its epilogue in FP16, which rounds (or
             # overflows) the partial sum before a cancelling bias is added. Keep
-            # the row/column scales and the bias in FP32 and round once.
-            out = _int8_fp32_epilogue_scale(mm_out, x_stats, self.weight_scb)
-            if bias is not None:
-                out = out + bias.to(torch.float32)
-        else:
-            # #5097: at 2**31 output elements and above the native epilogue
-            # fails with ``Error invalid argument`` from ops.cu, which exits the
-            # interpreter instead of raising. Apply the same FP32 epilogue, in
-            # row chunks, for every dtype and bias case at that size.
+            # the row/column scales and the bias in FP32 and round once, in
+            # bounded row chunks. #5097: at 2**31 output elements the native
+            # epilogue also fails with ``Error invalid argument`` from ops.cu,
+            # which exits the interpreter instead of raising.
             out = _int8_chunked_fp32_epilogue(
                 mm_out,
                 x_stats,

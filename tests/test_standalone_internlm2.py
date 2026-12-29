@@ -5,6 +5,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.piece_model_fixture import write_test_piece_model
 from tests.test_standalone_llama import compare_decoding, convert_sharded
 
@@ -37,7 +38,7 @@ def packed(tmp_path_factory, request):
                 param.uniform_(-0.03, 0.03)
             elif "norm.weight" in name:
                 param.uniform_(0.7, 1.3)
-        model.save(dense, max_shard_size="24KB")
+        model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="24KB"))
     write_test_piece_model(dense / "tokenizer.model")
     (dense / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "InternLM2Tokenizer"}))
     mode = {"default": "convert", "linear": "calibrate_gptq_v2", "dynamic": "convert_gptq_v2"}[kind]

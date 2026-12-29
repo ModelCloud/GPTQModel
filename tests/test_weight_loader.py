@@ -173,6 +173,7 @@ class _TensorSplit(nn.Module):
         return self.child(x * self.w)
 
 
+@pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
 def test_tensor_level_placement_survives_dispatch(tmp_path):
     """A tensor rule outranks the module/root rule during dispatch too (#9683)."""
 
@@ -198,6 +199,7 @@ def test_tensor_level_placement_survives_dispatch(tmp_path):
     torch.testing.assert_close(model(x), reference(x))
 
 
+@pytest.mark.skipif(CUDA_COUNT < 2, reason="needs 2 CUDA devices")
 def test_dispatch_rejects_tensor_rules_that_split_one_module(tmp_path):
     """One module cannot execute on two devices; fail instead of collapsing."""
 
@@ -300,8 +302,8 @@ def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
     ckpt.mkdir()
     _save(reference, str(ckpt))
     model = _meta_model()
-    placement = Placement({"": "cpu", "layers.[1:3]": "disk>cpu"})
-    loader = WeightLoader(placement, offload_dir=str(tmp_path / "off"))
+    placement = Placement({"": "cpu", "layers.[1:3]": "disk>cpu"}, offload_dir=tmp_path / "off")
+    loader = WeightLoader(placement)
     report = loader.load(model, str(ckpt))
     assert any(name.startswith("layers.1.") for name in report.offloaded)
     assert model.layers[1].proj.weight.device.type == "meta"
@@ -787,7 +789,7 @@ def test_tied_copies_resolve_before_dtype_cast_across_loaders(tmp_path, dtype, t
             source = CheckpointSource(
                 session=CheckpointSession(str(ckpt)),
                 config=model.config,
-                model_init_kwargs={"dtype": dtype},
+                dtype=dtype,
                 target_model=model,
             )
             source.sync_all_meta(shell_model=model)
@@ -859,7 +861,7 @@ def test_tied_one_key_checkpoint_stays_tied_under_lossy_cast(tmp_path, dtype):
             source = CheckpointSource(
                 session=CheckpointSession(str(ckpt)),
                 config=model.config,
-                model_init_kwargs={"dtype": dtype},
+                dtype=dtype,
                 target_model=model,
             )
             source.sync_all_meta(shell_model=model)
@@ -1981,7 +1983,7 @@ def test_weight_norm_parametrization_list_keeps_its_placement_rule(tmp_path):
 
 
 def test_explicit_index_limits_public_loads_to_its_declared_weights(tmp_path):
-    from gptqmodel.weight_loader import read_checkpoint
+    from gptqmodel.weight_loader import checkpoint_files, load_state_dict, read_checkpoint
 
     declared = torch.full((2, 2), 3.0)
     extra = torch.full((2, 2), 7.0)
@@ -1990,21 +1992,25 @@ def test_explicit_index_limits_public_loads_to_its_declared_weights(tmp_path):
     index = tmp_path / "model.safetensors.index.json"
     index.write_text(json.dumps({"weight_map": {"left.weight": shared.name}}), encoding="utf-8")
 
-    indexed = read_checkpoint(index)
+    assert checkpoint_files(src=index) == [str(shared)]
+    assert set(load_state_dict(src=shared)) == {"left.weight", "right.weight"}
+    loader = WeightLoader(Placement.single("cpu"))
+    indexed = read_checkpoint(src=index)
+    assert set(loader.read(src=index)) == {"left.weight"}
     assert set(indexed) == {"left.weight"}
     assert torch.equal(indexed["left.weight"], declared)
     with pytest.raises(KeyError, match="right.weight"):
         read_checkpoint(index, ["right.weight"])
     assert set(read_checkpoint(shared)) == {"left.weight", "right.weight"}
 
-    for load in (WeightLoader(Placement.single("cpu")).load, load_into_existing):
+    for load in (loader.load, load_into_existing):
         target = nn.ModuleDict({
             "left": nn.Linear(2, 2, bias=False),
             "right": nn.Linear(2, 2, bias=False),
         })
         with torch.no_grad():
             target["right"].weight.zero_()
-        report = load(target, index)
+        report = load(target, src=index)
         assert report.loaded == ["left.weight"]
         assert report.missing == ["right.weight"]
         assert torch.equal(target["left"].weight, declared)
@@ -2024,13 +2030,50 @@ def test_checkpoint_session_uses_weight_loader_layout_precedence(tmp_path, singl
         encoding="utf-8",
     )
 
-    session = CheckpointSession(str(tmp_path))
+    session = CheckpointSession(src=tmp_path)
     assert session.weight_map == {"weight": single_name}
     assert session.read(["weight"])["weight"].item() == 1.0
     assert read_checkpoint(str(tmp_path), ["weight"])["weight"].item() == 1.0
 
-    explicit = CheckpointSession(str(tmp_path), checkpoint_file=str(index))
+    direct = CheckpointSession(src=shard)
+    assert direct.weight_map == {"weight": shard.name}
+    assert direct.read(["weight"])["weight"].item() == 2.0
+
+    explicit = CheckpointSession(src=index)
     assert explicit.read(["weight"])["weight"].item() == 2.0
+
+
+def test_checkpoint_session_explicit_index_disambiguates_directory(tmp_path):
+    from gptqmodel.weight_loader import CheckpointSession
+
+    for name, value in (("left", 1.0), ("right", 2.0)):
+        shard = tmp_path / f"{name}.safetensors"
+        save_file({"weight": torch.tensor([value])}, shard)
+        (tmp_path / f"{name}.safetensors.index.json").write_text(
+            json.dumps({"weight_map": {"weight": shard.name}}), encoding="utf-8",
+        )
+
+    with pytest.raises(ValueError, match="more than one"):
+        CheckpointSession(src=tmp_path)
+    session = CheckpointSession(src=tmp_path / "right.safetensors.index.json")
+    assert session.read(["weight"])["weight"].item() == 2.0
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_checkpoint_session_header_index_rejects_ambiguous_inventory(tmp_path, duplicate):
+    from gptqmodel.weight_loader import CheckpointSession
+
+    a = tmp_path / "a.safetensors"
+    b = tmp_path / "b.safetensors"
+    save_file({"weight": torch.tensor([1.0])}, a)
+    name = "weight" if duplicate else "extra"
+    save_file({name: torch.tensor([2.0])}, b)
+    index = tmp_path / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"weight": a.name, "other": b.name}}), encoding="utf-8")
+
+    error = "appears in both" if duplicate else "declare different tensor names"
+    with pytest.raises(ValueError, match=error):
+        CheckpointSession(src=index, index_from_shard_headers=True)
 
 
 @pytest.mark.parametrize("placed", [False, True], ids=["in-place", "placement"])

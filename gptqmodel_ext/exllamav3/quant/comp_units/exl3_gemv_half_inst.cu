@@ -13,7 +13,7 @@ void* exl3_gemv_select_kernel_half(int bits, bool c_fp32, int mmode, int cfg, bo
 {
     #define SEL(bits_, fp32_, mm_, cfg_, sm_) \
         if (bits == bits_ && c_fp32 == fp32_ && mmode == mm_ && cfg == cfg_ && smem == sm_) \
-            return (void*) exl3_gemv_kernel<bits_, fp32_, 2, mm_, cfg_, sm_, true>;
+            return (void*) cutlass_exl3_gemv_kernel<bits_, fp32_, 2, mm_, cfg_, sm_, true>;
     #define SEL_GRID(bits_, sm_) \
         SEL(bits_, false, 0, 0, sm_) SEL(bits_, false, 0, 1, sm_) \
         SEL(bits_, false, 1, 0, sm_) SEL(bits_, false, 1, 1, sm_) \
@@ -33,7 +33,7 @@ void* exl3_gemv_select_kernel_q4nx(int bits, bool half_k, int mmode, int cfg)
 {
     #define SEL(bits_, half_, rows_, cfg_) \
         if (bits == bits_ && half_k == half_ && mmode == rows_ && cfg == cfg_) \
-            return (void*) exl3_gemv_kernel<bits_, true, EXL3_Q4NX_CODEBOOK, rows_, cfg_, false, half_, true>;
+            return (void*) cutlass_exl3_gemv_kernel<bits_, true, EXL3_Q4NX_CODEBOOK, rows_, cfg_, false, half_, true>;
     #define SEL_RATE(bits_, half_) \
         SEL(bits_, half_, 0, 0) SEL(bits_, half_, 0, 1) SEL(bits_, half_, 1, 0) SEL(bits_, half_, 1, 1)
     SEL_RATE(2, true)

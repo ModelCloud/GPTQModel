@@ -1,0 +1,5 @@
+The GPT-QModel Janus understanding implementation was independently written
+against the released deepseek-community/Janus-Pro-1B checkpoint
+(1655280bb75959cc1cb85529a2a8b26e7016072e) and behavioral references from
+Hugging Face Transformers v5.26.0 JanusForConditionalGeneration, JanusProcessor
+and JanusImageProcessor.

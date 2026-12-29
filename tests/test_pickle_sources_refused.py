@@ -48,4 +48,4 @@ def test_lazy_turtle_refuses_a_pickle_only_source(tmp_path, monkeypatch):
     torch.save({"w": torch.ones(2)}, tmp_path / "pytorch_model.bin")
     _no_unpickling(monkeypatch)
     with pytest.raises(UnsafeCheckpointError, match="convert the checkpoint to safetensors first"):
-        CheckpointSource(session=CheckpointSession(str(tmp_path)), config=None, model_init_kwargs={})
+        CheckpointSource(session=CheckpointSession(str(tmp_path)), config=None)

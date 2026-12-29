@@ -1,13 +1,9 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Dependency-free tiktoken BPE engine, owned by Tokenicer."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from tokenicer.engines.tiktoken import (
-    Encoding,
-    byte_pair_encode,
-    load_tiktoken_bpe,
-    read_file,
-)
+import sys
+from importlib import import_module
 
 
-__all__ = ["Encoding", "byte_pair_encode", "load_tiktoken_bpe", "read_file"]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.engines.tiktoken")

@@ -208,7 +208,7 @@ def audit(checkpoint: Path, variant: str, *, require_full_coverage: bool = True,
     from gptqmodel.nn_modules.qlinear.w4a_activation import W4AActivation
     from gptqmodel.nn_modules.qlinear.w4a_floatx import W4AFP8Linear
     from gptqmodel.nn_modules.qlinear.w4a_nvfp4 import W4ANVFP4Linear
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
 
     backend = {
         "w4afp8": BACKEND.GPTQ_W4AFP8,
@@ -216,7 +216,7 @@ def audit(checkpoint: Path, variant: str, *, require_full_coverage: bool = True,
     }[variant]
     model = GPTQModel.load(str(checkpoint), backend=backend, device="cuda:0", dtype=torch.bfloat16)
     model.model.eval()
-    tokenizer = load_hf_tokenizer(checkpoint, local_files_only=True)
+    tokenizer = load_tokenizer(checkpoint, local_files_only=True)
     if prompt_result is None:
         input_ids = tokenizer("The capital of France is", return_tensors="pt")["input_ids"].to("cuda:0")
     else:

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_mixtral import check_packed_moe
 
 
@@ -38,7 +39,7 @@ def packed(tmp_path_factory):
     torch.manual_seed(321)
     model = DeepseekV4ForCausalLM(cfg)
     model.model.layers[0].mlp.router.tid2eid.copy_(torch.arange(192).reshape(96, 2) % 3)
-    model.save(source, max_shard_size="32KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     save_tokenizer(source)
     subprocess.run(
         [sys.executable, "-m", "tests.test_standalone_deepseek", str(source), str(output)],
@@ -60,12 +61,12 @@ def test_packed_v4(packed, tmp_path, device):
 
 @torch.inference_mode()
 def test_v4_cache_streams(packed):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     standalone = load_checkpoint(packed, dtype=torch.float16)
     production = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[0, 0, 2, 7, 5, 8, 4, 2], [3, 1, 6, 8, 9, 4, 1, 0]])
     cache = oracle_cache = None
@@ -84,12 +85,12 @@ def test_v4_cache_streams(packed):
 
 @torch.inference_mode()
 def test_v4_chunk_crossing_compression_boundary(packed):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     standalone = load_checkpoint(packed, dtype=torch.float16)
     production = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[0, 0, 2, 7, 5, 8, 4, 2], [3, 1, 6, 8, 9, 4, 1, 0]])
     mask = (ids != 0).long()

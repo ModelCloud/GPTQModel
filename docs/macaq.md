@@ -206,6 +206,24 @@ before the final checkpoint module is created.
 | Numerics | Both modes normalize by multiplying by the exact FP32 inverse power of two, including `2**127` for scale byte 0. RNE extracts the exact peak exponent and uses nearest-even midpoint comparisons. Reference mode uses the floored log2 of the peak and rounds midpoint magnitudes up. Exact-zero groups use scale byte 85 for RNE and 58 for reference. Non-finite groups use byte 255. |
 | Execution | All launches use the operand device and its current stream. The rounding mode is a compile-time specialization of the Triton packers. Warmed kernels support graph capture. |
 
+### Activation quantization scratch
+
+The portable Torch fallback decodes the packed weight and quantizes W4A4
+activations in bounded row tiles. A 256-entry pair table decodes both nibbles
+of a packed byte without the int64 low/high/code planes, and activation
+quantization skips the discarded full `[rows, in_features]` FP32 scale plane.
+The dense weight and quantized activation remain per-forward temporaries; only
+the packed weights, scales and transform buffers are retained. See
+[MACaQ Torch fallback scratch](kernel-scratch-lifecycle.md#macaq-torch-fallback-scratch)
+for the flow diagram and before/after measurements.
+
+The Triton W4A4 path likewise avoids whole-activation copies: the direct packer
+rounds FP16/FP32 activations to BF16 in registers, row-strided inputs with unit
+column stride are read in place, and the non-32-block rotation fallback reuses
+one owned FP32 plane for pre-scale and rotation. See
+[MACaQ Triton activation scratch](kernel-scratch-lifecycle.md#macaq-triton-activation-scratch)
+for the flow diagram and measurements.
+
 ### Activation row offsets are 64-bit
 
 `_quant_mxfp4_kernel`, `_rot_scale_quant_kernel`, and
@@ -595,24 +613,21 @@ python scripts/benchmark_macaq_quantization.py \
 
 ```python
 import torch
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import MacaqConfig
+from gptqmodel import BACKEND, DtypeConfig, MacaqConfig, Quantize
 
-model = GPTQModel.load(
-    "meta-llama/Llama-3.2-1B-Instruct",
-    quantize_config=MacaqConfig(
+job = Quantize(
+    MacaqConfig(
         n_flip_iters=256,
         had_block=32,
         pre_alpha=0.75,
         activation_precision="w4a4",
     ),
+    model="meta-llama/Llama-3.2-1B-Instruct",
+    data=calibration_texts,
     device="cuda:0",
-    dtype=torch.bfloat16,
+    dtypes=DtypeConfig(compute=torch.bfloat16),
 )
-model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1), backend=BACKEND.AUTO)
-model.save("./llama-3.2-1b-macaq")
-
-quantized = GPTQModel.load("./llama-3.2-1b-macaq", backend=BACKEND.MACAQ_TRITON)
+quantized = job.Run().save("./llama-3.2-1b-macaq").load(backend=BACKEND.MACAQ_TRITON)
 ```
 
 `activation_precision="w4a16"` keeps full-precision activations and stores only the

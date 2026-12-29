@@ -149,7 +149,7 @@ def measure(args):
     adapter = adapter_for(config_cls(bits=options[0], **settings, offload_to_disk=False), options=options)
     device = resolve_torch_device(args.device)
     dtype = getattr(torch, args.dtype)
-    wrapper = GPTQModel.load(args.model, quantize_config=adapter.qcfg, device=device, dtype=dtype)
+    wrapper = GPTQModel.load(args.model, quant=adapter.qcfg, device=device, dtype=dtype)
     model = wrapper.model.to(device).eval()
     names = list(discover_projections(wrapper))
     if args.limit:
@@ -222,7 +222,7 @@ def measure(args):
 def exl3_error(weight, bits, hessian, device, config=None):
     """Score the native reconstruction against the original weight and Hessian."""
     from gptqmodel.exllamav3.modules.quant.exl3_lib.quantize import quantize_exl3
-    from gptqmodel.looper.exllamav3_processor import _EXL3_SIGMA_REG, _OUT_SCALES_TO_ARG
+    from gptqmodel.looper.exllamav3_processor import build_exl3_quant_args
     from gptqmodel.quantization.config import EXL3Config
     from gptqmodel.quantization.rco_formats import relative_reconstruction_error
 
@@ -235,17 +235,9 @@ def exl3_error(weight, bits, hessian, device, config=None):
         hessian = hessian.to(device=device, dtype=torch.float32)
     # `finalize_capture_H` mutates H in place, so every option needs its own copy.
     h_data = {"H": hessian.clone(), "count": 1, "finalized": False}
-    # Mirror `EXL3Processor._build_quant_args` so a measured width scores exactly
-    # the way the real quantizer will pack it.
-    quant_args = {
-        "K": int(bits),
-        "devices": [device],
-        "apply_out_scales": _OUT_SCALES_TO_ARG.get(config.out_scales, None),
-        "sigma_reg": _EXL3_SIGMA_REG,
-        "seed": 787,
-    }
-    if config.codebook in {"mcg", "mul1"}:
-        quant_args[config.codebook] = True
+    # The real quantizer's own arguments, so a measured width scores exactly the
+    # way it will be packed.
+    quant_args = build_exl3_quant_args(config, bits=int(bits), device=device)
     restored, _, _ = quantize_exl3(
         weight.to(device).t().contiguous().clone(), h_data, quant_args, True
     )
@@ -360,7 +352,7 @@ def quantize(args):
         backend = BACKEND.AWQ_TORCH
         print(f"RUNTIME: {plan.runtime_note}", flush=True)
     wrapper = GPTQModel.load(
-        args.model, quantize_config=config, dtype=dtype
+        args.model, quant=config, dtype=dtype
     )
     names = discover_projections(wrapper)
     if set(names) != set(plan.names) or not plan.shapes:

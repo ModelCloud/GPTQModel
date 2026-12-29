@@ -108,7 +108,7 @@ def test_package_auto_tokenizer_loads_package_owned_class(tmp_path, monkeypatch)
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", classmethod(fail))
     path = _write_tokenizer_checkpoint(tmp_path / "qwen2", "qwen2", "Qwen2Tokenizer")
     tokenizer = _framework.load_tokenizer(str(path))
-    assert type(tokenizer).__module__.startswith("gptqmodel.models.ports.")
+    assert type(tokenizer).__module__.startswith("tokenicer.compat.models.")
     assert tokenizer("a b")["input_ids"] == [4, 5]
 
 

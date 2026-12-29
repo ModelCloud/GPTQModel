@@ -18,13 +18,16 @@ by `tests/test_fitq_codec.py`.
 ## Usage
 
 ```python
-from gptqmodel import CalibrationConfig, FITQConfig, GPTQModel
+from gptqmodel import CalibrationConfig, FITQConfig, Quantize
 
-model = GPTQModel.load("ibm-granite/granite-3.1-1b-a400m-instruct", FITQConfig(bits=3))
-model.quantize(CalibrationConfig(dataset=calibration, batch_size=4))
-model.save("granite-fitq-t3")
+job = Quantize(
+    FITQConfig(bits=3),
+    model="ibm-granite/granite-3.1-1b-a400m-instruct",
+    data=CalibrationConfig(dataset=calibration, batch_size=4),
+)
+artifact = job.Run().save("granite-fitq-t3")
 
-model = GPTQModel.load("granite-fitq-t3")  # AUTO: native kernels on CUDA/ROCm, native CPU decoder
+model = artifact.load()  # AUTO: native kernels on CUDA/ROCm, native CPU decoder
 ```
 
 | `bits` | Code type | Family | Default beam (`keep`) |
@@ -212,6 +215,16 @@ activation, then decodes `W~` one row tile at a time, multiplies the tile, and
 releases it before decoding the next. A tile holds at most 2^22 FP32 values
 (~16 MiB), so the transient decode is bounded by the tile budget instead of
 `out_features x in_features`.
+
+The decode itself no longer materializes every ring's int64 bit window and
+weighted product at once: `decode_rings` decodes in chunks under a 256 MiB
+scratch budget and keeps the bit windows and gathers in int32. The Torch
+forward owns one FP32 activation copy, folds the input-sign multiply and
+Hadamard butterfly into it, and writes each rounded tile into a single output
+buffer when multiple tiles are needed. On an RTX 4090 at 4096 x 4096, BF16
+M=64/512/2048 peaks fell from 620.8/633.0/675.0 MiB to 209.0/223.0/271.0 MiB
+with lower latency and bit-identical outputs. See
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#cptc-and-fitq-inference-scratch).
 
 | State | Before | After |
 | --- | --- | --- |

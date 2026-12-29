@@ -131,13 +131,13 @@ def _checkpoint_session(path: str, *, subfolder: str | None = None) -> Checkpoin
             for basename in ("model", "pytorch_model", *CHECKPOINT_BASENAMES):
                 checkpoint = os.path.join(target, basename + extension)
                 if os.path.isfile(checkpoint):
-                    return CheckpointSession(target, checkpoint_file=checkpoint)
+                    return CheckpointSession(src=checkpoint)
         return None
     if os.path.isfile(target):
         if not target.endswith(".safetensors") and not target.endswith(".index.json"):
             return _checkpoint_session(os.path.dirname(target) or ".")
         try:
-            return CheckpointSession(os.path.dirname(target) or ".", checkpoint_file=target)
+            return CheckpointSession(src=target)
         except (OSError, ValueError):
             return None
     return None

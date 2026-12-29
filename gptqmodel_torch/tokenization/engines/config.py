@@ -1,11 +1,9 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Engine configuration, owned by Tokenicer."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from tokenicer.engines.config import (
-    EngineConfig,
-    RuntimeConfig,
-    default_threads,
-)
+import sys
+from importlib import import_module
 
 
-__all__ = ["EngineConfig", "RuntimeConfig", "default_threads"]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.engines.config")

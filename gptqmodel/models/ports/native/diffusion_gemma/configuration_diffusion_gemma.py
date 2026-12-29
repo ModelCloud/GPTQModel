@@ -22,11 +22,9 @@ from huggingface_hub.dataclasses import strict
 from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
 
 from ...configuration import ModelingConfig
-from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
+from ...gemma4_text_configuration import Gemma4TextConfigMixin
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
-
-
-logger = logging.get_logger(__name__)
 
 
 def self_conditioning_size(config):
@@ -39,7 +37,7 @@ def self_conditioning_size(config):
 
 @auto_docstring(checkpoint="google/diffusiongemma-26B-A4B-it")
 @strict
-class DiffusionGemmaTextConfig(ModelingConfig):
+class DiffusionGemmaTextConfig(Gemma4TextConfigMixin, ModelingConfig):
     r"""
     use_bidirectional_attention (`str`, *optional*):
         Controls bidirectional attention behavior. When set to `"vision"`, vision tokens
@@ -102,64 +100,12 @@ class DiffusionGemmaTextConfig(ModelingConfig):
     layer_types: list[str] | None = None
     final_logit_softcapping = 30.0
     use_bidirectional_attention: Literal["all", "vision"] | None = None
+
+    _requires_tied_kv_for_global_heads = False
     num_experts: int | None = None
     top_k_experts: int | None = None
     moe_intermediate_size: int | None = None
 
-    def __post_init__(self, **kwargs):
-        if self.use_bidirectional_attention == "all":
-            self.is_causal = False
-            self.sliding_window = (self.sliding_window // 2) + 1  # due to fa we set exclusive bounds
-
-        if self.layer_types is None:
-            sliding_window_pattern = 6  # by default 5:1
-            self.layer_types = [
-                "sliding_attention" if bool((i + 1) % sliding_window_pattern) else "full_attention"
-                for i in range(self.num_hidden_layers)
-            ]
-
-        if self.layer_types and (last_layer_type := self.layer_types[-1]) != "full_attention":
-            logger.warning(
-                f"Last layer must use `full_attention`, but got `{last_layer_type}`. Forcing last layer to `full_attention`."
-            )
-            self.layer_types[-1] = "full_attention"
-
-        default_rope_params: dict[Literal["full_attention", "sliding_attention"], dict[str, Any]] = {
-            "sliding_attention": {"rope_type": "default", "rope_theta": 10_000.0},
-            "full_attention": {"rope_type": "proportional", "partial_rotary_factor": 0.25, "rope_theta": 1_000_000.0},
-        }
-        if self.rope_parameters is None:
-            self.rope_parameters = default_rope_params
-
-        global_head_dim = kwargs.pop("global_head_dim", 512)
-        num_global_key_value_heads = kwargs.pop("num_global_key_value_heads", None)
-        if "per_layer_config" not in kwargs:
-            layer_overrides: dict[str, Any] = {"head_dim": global_head_dim}
-            # `attention_k_eq_v` gates the kv-head override for the models that declare it;
-            # models that drop the attribute entirely are ungated, hence the `True` fallback.
-            num_key_value_heads = num_global_key_value_heads if getattr(self, "attention_k_eq_v", True) else None
-            if num_key_value_heads is not None:
-                layer_overrides["num_key_value_heads"] = num_key_value_heads
-            kwargs["per_layer_config"] = {
-                layer_idx: layer_overrides
-                for layer_idx, layer_type in enumerate(self.layer_types)
-                if layer_type == "full_attention"
-            }
-
-        super().__post_init__(**kwargs)
-
-    def to_dict(self) -> dict[str, Any]:
-        output = super().to_dict()
-        # Serialize the value `__post_init__` converted *from*, so that a reload converts once more
-        # instead of halving the already-halved window. Configs that inherit this one without the
-        # flag never convert, hence the `None` fallback.
-        if getattr(self, "use_bidirectional_attention", None) == "all":
-            output["sliding_window"] = (self.sliding_window - 1) * 2
-        return output
-
-    def convert_rope_params_to_dict(self, **kwargs):
-        # No need to handle BC for new models, because they have no old-format `rope_scaling`
-        return kwargs
 
 
 @auto_docstring(checkpoint="google/diffusiongemma-26B-A4B-it")
@@ -231,7 +177,7 @@ class DiffusionGemmaConfig(ModelingConfig):
             data.get("self_conditioning_intermediate_size"),
         )
         if width is None and Path(src).is_dir():
-            from gptqmodel.utils.hf import resolve_checkpoint_subfolder
+            from gptqmodel.utils.loading import resolve_checkpoint_subfolder
             from gptqmodel_torch.checkpoint import _checkpoint_index
             from gptqmodel_torch.checkpoint_metadata import source_file
 
@@ -247,7 +193,7 @@ class DiffusionGemmaConfig(ModelingConfig):
         data, unused = super().get_config_dict(src, **kwargs)
         width = kwargs.get("self_conditioning_intermediate_size", data.get("self_conditioning_intermediate_size"))
         if width is None and Path(src).is_dir():
-            from gptqmodel.utils.hf import resolve_checkpoint_subfolder
+            from gptqmodel.utils.loading import resolve_checkpoint_subfolder
             from gptqmodel_torch.checkpoint import _checkpoint_index
             from gptqmodel_torch.checkpoint_metadata import source_file
 

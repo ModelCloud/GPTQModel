@@ -334,7 +334,8 @@ class W4AFP8Linear(PackableQuantLinear):
         (~157 MiB per K=8192 layer). Measured on a quiet RTX 4090 with both forms
         interleaved, at 2048x8192: 374.7 us -> 175.1 us (2.14x) and at
         8192x2048: 374.6 us -> 175.3 us (2.14x), byte-identical output, and the
-        transient peak falls from 8 B/weight to exactly 5 B/weight.
+        nibble-decode transient peak falls from 8 B/weight to one uint8 plane
+        (1 B/weight); the centered int16 result is widened once in place.
 
         This Torch form is no longer the inference path on CUDA. It is the
         reference the fused kernel is pinned against and the fallback for CPU
@@ -342,7 +343,7 @@ class W4AFP8Linear(PackableQuantLinear):
         ``w4a_triton.unpack_int4_to_e4m3`` when the packed words live on a CUDA
         device, and that kernel reads ``qweight`` and writes E4M3 in one pass,
         so no intermediate plane is allocated at all (1 B/weight peak instead
-        of 5). Keep this decode exact and readable; it is the oracle.
+        of 3). Keep this decode exact and readable; it is the oracle.
 
         Validation only runs for instances of this class, so the checkpoint
         audits can keep calling it on a ``TorchLinear``:
@@ -361,8 +362,10 @@ class W4AFP8Linear(PackableQuantLinear):
         if owned:
             # post_init()/`_weights_are_current()` already proved every zero
             # point is 8. Re-checking here would be a device sync on every
-            # decode step, so subtract the scalar unconditionally.
-            return codes.to(torch.int16) - 8
+            # decode step, so subtract the scalar unconditionally. Subtract in
+            # place on the widened plane instead of allocating a second int16
+            # copy while the uint8 codes are still live.
+            return codes.to(torch.int16).sub_(8)
         # A foreign GPTQ module (checkpoint audit) has no helper of ours and has
         # not been through post_init(), so decode its zero points inline.
         # ``qzeros`` packs its eight nibbles along the *output* axis
@@ -419,7 +422,10 @@ class W4AFP8Linear(PackableQuantLinear):
             from .w4a_triton import unpack_int4_to_e4m3
 
             return unpack_int4_to_e4m3(
-                self.qweight.contiguous(),
+                # The fused unpack kernel already addresses packed words through
+                # their strides, so a non-contiguous checkpoint view needs no
+                # full int32 contiguous copy before the E4M3 staging plane.
+                self.qweight,
                 torch.empty(
                     (self.in_features, self.out_features),
                     device=self.qweight.device,
@@ -504,19 +510,30 @@ def unpack_int4_codes(packed: torch.Tensor) -> torch.Tensor:
     for ``qzeros``; both hold eight 4-bit codes per int32 word, low nibble
     first. The result is ``[rows, out]`` in ``[0, 15]``.
 
-    Going through a ``uint8`` view instead of shifting the int32 values
-    keeps every intermediate at 1 B/weight. The int32 form materializes a
-    4 B/weight plane for both the shift and the mask, which dominates the
-    per-forward staging cost on large projections and is pure bandwidth --
-    see ``_centered_int4_codes`` for the measured split.
+    The nibbles are written straight into the returned ``uint8`` plane through
+    a byte view, so no stacked or transposed intermediate plane is allocated.
+    Shifting the int32 values instead materializes a 4 B/weight plane for both
+    the shift and the mask, which dominates the per-forward staging cost on
+    large projections and is pure bandwidth -- see ``_centered_int4_codes``
+    for the measured split.
     """
     words, out = packed.shape
+    result = torch.empty((words * 8, out), dtype=torch.uint8, device=packed.device)
+    if not result.numel():
+        return result
+    if not packed.is_contiguous():
+        # The output is row-major and the nibbles are written straight into it,
+        # so a strided packed view is first copied into one bounded input plane.
+        packed = packed.contiguous()
     # One int32 word is four bytes holding eight nibbles, low nibble first.
     # Little-endian byte order is exactly the nibble order of the word, so
     # byte 0 carries nibbles 0 and 1, byte 1 carries nibbles 2 and 3, ...
-    viewed = packed.view(torch.uint8).reshape(words, out, 4)
-    nibbles = torch.stack((viewed & 0x0F, viewed >> 4), dim=-1).reshape(
-        words, out, 8
-    )
-    # [word, out, nibble] -> [word, nibble, out] -> [rows, out].
-    return nibbles.permute(0, 2, 1).reshape(words * 8, out)
+    # Rows are ordered [word, byte, low/high nibble], so the output is a
+    # contiguous (words, 4, 2, out) view.  Writing both nibbles of all four
+    # bytes in two strided bitwise ops needs only the returned uint8 plane;
+    # the old stack/permute path kept two full uint8 planes live.
+    nibbles = result.view(words, 4, 2, out)
+    bytes_view = packed.view(torch.uint8).reshape(words, out, 4).permute(0, 2, 1)
+    torch.bitwise_and(bytes_view, 0x0F, out=nibbles[:, :, 0, :])
+    torch.bitwise_right_shift(bytes_view, 4, out=nibbles[:, :, 1, :])
+    return result

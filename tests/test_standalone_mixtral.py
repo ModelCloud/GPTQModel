@@ -50,13 +50,13 @@ def test_blocked_mixtral_matches_production(mixtral_sources, tmp_path, device):
 
 @torch.inference_mode()
 def check_packed_moe(packed, tmp_path, device, projection_count, *, attention="eager"):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, AttnConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     path = tmp_path / "outputs"
     _worker("standalone", packed, device, path)
     model = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation=attention
+        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=AttnConfig(attention)
     ).model.eval()
     assert sum(isinstance(module, BaseQuantLinear) for module in model.modules()) == projection_count
     ids = torch.tensor([[1] + [(7 * i + 13) % 95 for i in range(37)]], device=device)
@@ -65,13 +65,19 @@ def check_packed_moe(packed, tmp_path, device, projection_count, *, attention="e
         torch.testing.assert_close(actual, expected, atol=1e-3, rtol=2e-3)
     generated = json.loads(path.read_text())
     for key, prompt in _PROMPTS.items():
-        ids = torch.tensor([prompt], device=device)
-        tokens = []
-        for _ in range(_NEW_TOKENS):
-            token = model(ids, use_cache=False).logits[:, -1].argmax(-1, keepdim=True)
-            tokens.append(token.item())
-            ids = torch.cat([ids, token], dim=1)
-        assert tokens == generated[key]
+        tokens = generated[key]
+        assert len(tokens) == _NEW_TOKENS
+        # Replay the actual prefix so even the steps after a rounding tie are checked.
+        ids = torch.tensor([prompt + tokens], device=device)
+        for step, token in enumerate(tokens, start=len(prompt)):
+            scores = model(ids[:, :step], use_cache=False).logits[0, -1]
+            assert 0 <= token < scores.numel()
+            best = scores.max()
+            # Packed FP16 projections can move a tied score by one representable value.
+            if model.config.model_type == "mixtral":
+                assert scores[token] >= torch.nextafter(best, best.new_tensor(-torch.inf)), (key, step, token, best)
+            else:
+                assert token == scores.argmax().item(), (key, step, token, best)
 
 
 def test_mixtral_split_experts_and_alias_conflicts(mixtral_sources, tmp_path):
@@ -110,7 +116,7 @@ def test_mixtral_split_experts_and_alias_conflicts(mixtral_sources, tmp_path):
 @pytest.mark.parametrize("checkpoint_format", ["gptq", "gptq_v2"])
 @torch.inference_mode()
 def test_mixtral_gptq_projection_formats(mixtral_sources, tmp_path, checkpoint_format):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import quantize_checkpoint
 
@@ -120,7 +126,7 @@ def test_mixtral_gptq_projection_formats(mixtral_sources, tmp_path, checkpoint_f
     )
     standalone = load_checkpoint(path, dtype=torch.float16)
     oracle = GPTQModel.load(
-        str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+        str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=EagerAttn()
     ).model.eval()
     ids = torch.tensor([[1, 3, 9, 12, 32, 85], [4, 9, 5, 24, 62, 14]])
     torch.testing.assert_close(standalone(ids).logits, oracle(ids, use_cache=False).logits, atol=1e-3, rtol=2e-3)
@@ -133,7 +139,10 @@ def test_mixtral_gptq_projection_formats(mixtral_sources, tmp_path, checkpoint_f
 def test_mixtral_equal_router_scores_resolve_by_expert_index(device):
     from torch import nn
 
+    from gptqmodel.models.ports.native.mixtral.configuration_mixtral import MixtralConfig
+    from gptqmodel.models.ports.native.mixtral.modeling_mixtral import MixtralTopKRouter
     from gptqmodel_torch.mixtral import SparseExpertMLP
+    from gptqmodel_torch.router_loss import load_balancing_loss_func
 
     config = {
         "hidden_size": 16,
@@ -145,7 +154,16 @@ def test_mixtral_equal_router_scores_resolve_by_expert_index(device):
     moe = SparseExpertMLP(config, 16).eval().to(device)
     # Vary the expert outputs while all router logits are exactly equal.
     with torch.no_grad():
-        moe.gate.weight.zero_()
+        moe.router.weight.zero_()
+        native = MixtralTopKRouter(MixtralConfig(hidden_size=16, num_local_experts=4, num_experts_per_tok=2)).to(device)
+        native.weight.copy_(moe.router.weight)
+        inputs = torch.ones(6, 16, device=device)
+        logits, weights, indices = native(inputs)
+        torch.testing.assert_close((weights, indices), moe.route(logits))
+        # A second, nonuniform row makes the first row's tie choice observable in the loss.
+        logits[1, :2] = 2
+        loss = load_balancing_loss_func((logits[:2],), 4, 2, stable=True)
+        torch.testing.assert_close(loss, logits[:2].softmax(-1)[:, :2].sum(-1).mean() * 4)
         for index in range(4):
             expert = nn.Linear(16, 16, bias=False, device=device)
             expert.weight.copy_(torch.eye(16, device=device) * (1 + index))

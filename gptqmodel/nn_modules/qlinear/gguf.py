@@ -32,10 +32,16 @@ from ...utils.kernel import resolve_kernel_config
 from ...utils.logger import setup_logger
 from ...utils.mlx_runtime import mlx_quantization_available as _mlx_quantization_available
 from ...utils.tensor import _weight_to_matrix
-from ...utils.torch import _torch_left_shift, _torch_right_shift
+from ...utils.torch import _torch_right_shift
 from . import WeightOnlyQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import linear_wide_bias, matmul_fp32_reduce, repair_nonfinite_linear_output
+from ._numerics import (
+    fp32_bias_operand,
+    fp32_epilogue_context,
+    linear_wide_bias,
+    matmul_fp32_reduce,
+    repair_nonfinite_linear_output,
+)
 from ._runtime_cache import tensor_cache_key
 
 
@@ -1737,7 +1743,11 @@ def _decode_gguf_bf16(data: np.ndarray) -> np.ndarray:
         rows = np.ascontiguousarray(array).view(np.uint16)
     else:
         rows = np.asarray(array, dtype=np.uint16)
-    return np.left_shift(rows.astype(np.uint32), np.uint32(16)).view(np.float32)
+    # One owned uint32 buffer: fill it in place instead of allocating a
+    # uint32 copy and a second left-shift result.
+    output = np.empty(rows.shape, dtype=np.uint32)
+    np.left_shift(rows, np.uint32(16), out=output)
+    return output.view(np.float32)
 
 
 def _dequantize_q5_0_numpy(data: np.ndarray) -> np.ndarray:
@@ -2240,11 +2250,18 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             d = d.to(target_dtype)
 
         qs = blocks[..., 2:]
-        low = torch.bitwise_and(qs, 0x0F)
-        high = _torch_right_shift(qs, 4)
-        values = torch.cat((low, high), dim=-1).to(torch.int16) - 8
-
-        weight = d.unsqueeze(-1) * values.to(target_dtype)
+        half = self.gguf_block_size // 2
+        # Fill one target-dtype tensor in place instead of materializing low,
+        # high, their concatenation and an int16 code tensor together.
+        weight = torch.empty(
+            (rows, num_blocks, self.gguf_block_size),
+            dtype=target_dtype,
+            device=blocks.device,
+        )
+        weight[..., :half].copy_(torch.bitwise_and(qs, 0x0F))
+        weight[..., half:].copy_(_torch_right_shift(qs, 4))
+        weight.sub_(8)
+        weight.mul_(d.unsqueeze(-1))
         return weight.reshape(rows, num_blocks * self.gguf_block_size)
 
     def _dequantize_q8_0(
@@ -2270,9 +2287,16 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         if d.dtype != target_dtype:
             d = d.to(target_dtype)
 
-        x = blocks[..., 2:].contiguous().view(torch.int8).to(target_dtype)
-
-        weight = d.unsqueeze(-1) * x
+        # Reinterpret the packed code bytes in place and cast once into the
+        # output buffer; the old cast-then-multiply allocated both.
+        codes = blocks.view(torch.int8)[..., 2:]
+        weight = torch.empty(
+            (rows, num_blocks, self.gguf_block_size),
+            dtype=target_dtype,
+            device=blocks.device,
+        )
+        weight.copy_(codes)
+        weight.mul_(d.unsqueeze(-1))
         return weight.reshape(rows, num_blocks * self.gguf_block_size)
 
     def _dequantize_sign_only(
@@ -2333,9 +2357,14 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             q,
             self._u8_shift((0, 4), device=blocks.device).view(1, 1, 1, 2, 1),
         )
-        q = torch.bitwise_and(q, 0x0F).reshape(rows, num_blocks, 8, 32)
+        q.bitwise_and_(0x0F)
+        q = q.reshape(rows, num_blocks, 8, 32)
 
-        weight = d.unsqueeze(-1) * q.to(compute_dtype) - dm.unsqueeze(-1)
+        weight = torch.empty_like(q, dtype=compute_dtype)
+        weight.copy_(q)
+        del q
+        weight.mul_(d.unsqueeze(-1))
+        weight.sub_(dm.unsqueeze(-1))
         if weight.dtype != target_dtype:
             weight = weight.to(target_dtype)
         return weight.reshape(rows, num_blocks * 256)
@@ -2366,16 +2395,23 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             ql,
             self._u8_shift((0, 4), device=blocks.device).view(1, 1, 1, 2, 1),
         )
-        ql = torch.bitwise_and(ql, 0x0F).reshape(rows, num_blocks, 8, 32)
+        ql.bitwise_and_(0x0F)
+        ql = ql.reshape(rows, num_blocks, 8, 32)
 
         qh = _torch_right_shift(
             qh.unsqueeze(-2),
             self._u8_shift(tuple(range(8)), device=blocks.device).view(1, 1, 8, 1),
         )
-        qh = torch.bitwise_and(qh, 0x01).reshape(rows, num_blocks, 8, 32)
-        q = torch.bitwise_or(ql, _torch_left_shift(qh, 4))
+        qh.bitwise_and_(0x01)
+        qh.mul_(16)
+        ql.bitwise_or_(qh)
+        del qh
 
-        weight = d.unsqueeze(-1) * q.to(compute_dtype) - dm.unsqueeze(-1)
+        weight = torch.empty_like(ql, dtype=compute_dtype)
+        weight.copy_(ql)
+        del ql
+        weight.mul_(d.unsqueeze(-1))
+        weight.sub_(dm.unsqueeze(-1))
         if weight.dtype != target_dtype:
             weight = weight.to(target_dtype)
         return weight.reshape(rows, num_blocks * 256)
@@ -2393,16 +2429,23 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             ql,
             self._u8_shift((0, 4), device=blocks.device).view(1, 1, 1, 2, 1),
         )
-        ql = torch.bitwise_and(ql, 0x0F).reshape(rows, num_blocks, 8, 32)
+        ql.bitwise_and_(0x0F)
+        ql = ql.reshape(rows, num_blocks, 8, 32)
 
         qh = qh.reshape(rows, num_blocks, 2, 1, 32)
         qh = _torch_right_shift(
             qh,
             self._u8_shift((0, 2, 4, 6), device=blocks.device).view(1, 1, 1, 4, 1),
         )
-        qh = torch.bitwise_and(qh, 0x03).reshape(rows, num_blocks, 8, 32)
+        qh.bitwise_and_(0x03)
+        qh = qh.reshape(rows, num_blocks, 8, 32)
+        qh.mul_(16)
+        ql.bitwise_or_(qh)
+        del qh
 
-        q = torch.bitwise_or(ql, _torch_left_shift(qh, 4)).to(torch.int16) - 32
+        q = ql.to(torch.int16)
+        del ql
+        q.sub_(32)
         # Multiply the two exact integer factors first: |q| <= 32 and
         # |scales| <= 127, so the int16 product cannot overflow and a zero
         # code stays exactly zero. Only then widen to the target dtype, where
@@ -2410,8 +2453,12 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         # 0 * inf into NaN. Keeping both operands int16 also avoids the much
         # slower mixed int16 x int8 broadcast on ROCm.
         scales_i16 = scales.to(torch.int16)
-        q = (q.reshape(rows, num_blocks, 16, 16) * scales_i16.unsqueeze(-1)).to(target_dtype)
-        return (q * d.unsqueeze(-1).unsqueeze(-1)).reshape(rows, num_blocks * 256)
+        q = q.reshape(rows, num_blocks, 16, 16)
+        q.mul_(scales_i16.unsqueeze(-1))
+        weight = q.to(target_dtype)
+        del q
+        weight.mul_(d.unsqueeze(-1).unsqueeze(-1))
+        return weight.reshape(rows, num_blocks * 256)
 
     def dequantize_weight(
         self,
@@ -2458,7 +2505,11 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
                 dtype=dtype,
             )
 
-        return weight[:, : self.in_features].to(output_dtype).transpose(0, 1).contiguous()
+        weight = weight[:, : self.in_features].transpose(0, 1)
+        if weight.dtype != output_dtype:
+            # One copy both casts and materializes the transposed view.
+            return weight.to(output_dtype, memory_format=torch.contiguous_format)
+        return weight.contiguous()
 
     def _is_fused_k_forward_candidate(self, x_flat: torch.Tensor) -> bool:
         if x_flat.device.type == "cuda":
@@ -2537,15 +2588,69 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
             output = (output + bias.float()).to(x_flat.dtype)
             return repair_nonfinite_linear_output(output, x_flat, weight, bias)
         if self._use_fp32_gguf_weight(x_flat.dtype, device=x_flat.device):
-            # Keep the temporary dense fallback wide until the output
-            # (including bias) is rounded once, even under an ambient autocast.
+            return self._forward_wide_dequant(x_flat, bias)
+        weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
+        return matmul_fp32_reduce(x_flat, weight, bias=bias)
+
+    def _forward_wide_dequant(
+        self, x_flat: torch.Tensor, bias: torch.Tensor | None
+    ) -> torch.Tensor:
+        """Wide FP32 fallback with in-place bias add and released weight.
+
+        The dense FP32 weight and FP32 output are already the largest live
+        tensors of this fallback.  Adding the bias out of place allocated a
+        second full FP32 output while the first was still alive; the bias add
+        is elementwise and produces identical bits when applied in place.  On
+        non-CPU devices the weight is released before that add and the final
+        output cast, so it cannot overlap either stage.  Autograd keeps the
+        original out-of-place path.
+        """
+
+        needs_wide_autograd = torch.is_grad_enabled() and (
+            x_flat.requires_grad
+            or (bias is not None and bias.requires_grad)
+        )
+        if needs_wide_autograd:
             weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
             output = linear_wide_bias(x_flat, weight.t(), bias)
             if bias is not None and x_flat.device.type == "cpu":
                 output = repair_nonfinite_linear_output(output, x_flat, weight, bias)
             return output
-        weight = self.dequantize_weight(device=x_flat.device, dtype=x_flat.dtype)
-        return matmul_fp32_reduce(x_flat, weight, bias=bias)
+
+        # Keep the temporary dense fallback wide until the output (including
+        # bias) is rounded once, even under an ambient autocast.
+        weight = self.dequantize_weight(device=x_flat.device, dtype=torch.float32)
+        with fp32_epilogue_context(x_flat.device.type):
+            if bias is not None and bias.device != x_flat.device:
+                bias = bias.to(device=x_flat.device)
+            bias_addend = None if bias is None else fp32_bias_operand(bias)
+            compute_dtype = torch.promote_types(
+                torch.promote_types(x_flat.dtype, weight.dtype), torch.float32
+            )
+            if bias_addend is not None:
+                compute_dtype = torch.promote_types(compute_dtype, bias_addend.dtype)
+            if (
+                x_flat.device.type == "cuda"
+                and compute_dtype == torch.float32
+                and x_flat.dtype == weight.dtype
+                and x_flat.dtype in (torch.float16, torch.bfloat16)
+            ):
+                output = torch.mm(x_flat, weight, out_dtype=torch.float32)
+            else:
+                output = torch.mm(
+                    x_flat.to(compute_dtype), weight.to(compute_dtype)
+                )
+            needs_repair = bias is not None and x_flat.device.type == "cpu"
+            if not needs_repair:
+                # The GEMM no longer needs the reconstructed weight; releasing
+                # it keeps the bias add and cast from overlapping it.
+                del weight
+            if bias_addend is not None:
+                output.add_(bias_addend)
+            output = output.to(x_flat.dtype)
+            if needs_repair:
+                output = repair_nonfinite_linear_output(output, x_flat, weight, bias)
+            return output
 
     def _fused_chunk_blocks(self, num_blocks: int, compute_dtype: torch.dtype) -> int:
         if self.gguf_fused_chunk_blocks > 0:

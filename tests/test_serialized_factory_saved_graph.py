@@ -37,7 +37,7 @@ def test_telechat_serialized_factory_uses_the_owned_saved_graph(tmp_path, monkey
     _write_serialized(tmp_path)
     tokenizer = TelechatTokenizerFactory.load(tmp_path)
 
-    assert type(tokenizer).__module__.startswith("gptqmodel_torch.tokenization")
+    assert type(tokenizer).__module__.startswith("tokenicer.compat.tokenization")
     _assert_saved_graph(tokenizer, monkeypatch)
 
 
@@ -55,5 +55,5 @@ def test_deepseek_serialized_factory_uses_the_owned_saved_graph(tmp_path, monkey
     })
     tokenizer = DeepseekV3Tokenizer.load(tmp_path)
 
-    assert type(tokenizer).__module__.startswith("gptqmodel_torch.tokenization")
+    assert type(tokenizer).__module__.startswith("tokenicer.compat.tokenization")
     _assert_saved_graph(tokenizer, monkeypatch)

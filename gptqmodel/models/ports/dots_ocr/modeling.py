@@ -28,7 +28,6 @@ from ..runtime import (
     GenerationMixin,
     GradientCheckpointingLayer,
     can_return_tuple,
-    deprecate_kwarg,
     get_vision_position_ids,
     slice_logits_to_keep,
 )
@@ -407,7 +406,6 @@ class DotsOCRForCausalLM(Qwen2ModelBase, GenerationMixin):
         flat_embeds[positions] = features
         return flat_embeds.reshape_as(embeds)
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @can_return_tuple
     def forward(
         self,

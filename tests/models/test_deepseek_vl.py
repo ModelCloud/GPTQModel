@@ -207,15 +207,14 @@ def test_deepseek_vl_lazy_turtle_resolves_siglip_vision_model_prefix(tmp_path):
     config = AutoConfig.from_pretrained(MODEL_PATH, trust_remote_code=False)
     with init_empty_weights(include_buffers=True):
         reference_shell = AutoModelForImageTextToText.from_config(config, trust_remote_code=False)
-    conversion_map = DeepSeekVLQModel.resolve_hf_conversion_map_reversed(target_model=reference_shell)
+    conversion_map = DeepSeekVLQModel.resolve_checkpoint_map(target_model=reference_shell)
     assert conversion_map is not None
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(model_dir),
+    turtle = CheckpointSource.load(
+        src=str(model_dir),
         config=SimpleNamespace(_experts_implementation=None),
-        model_init_kwargs={},
         module_tree=DeepSeekVLQModel.module_tree,
-        hf_conversion_map_reversed=conversion_map,
+        checkpoint_map=conversion_map,
         target_model=shell,
     )
 

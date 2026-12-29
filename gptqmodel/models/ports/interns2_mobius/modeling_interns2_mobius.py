@@ -43,7 +43,6 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    deprecate_kwarg,
     get_vision_attention_seqlens,
     get_vision_interpolation_indices_and_weights,
     get_vision_position_ids,
@@ -298,7 +297,6 @@ class InternS2MobiusTextModel(InternS2MobiusModelBase):
                 return index
         return None
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -826,7 +824,6 @@ class InternS2MobiusModel(InternS2MobiusModelBase):
             ),
         )
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @can_return_tuple
     def forward(
         self,
@@ -1073,7 +1070,6 @@ class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2M
             updated[-3:, :, -num_new_tokens:] = multimodal_next.unsqueeze(0)
         return model_kwargs
 
-    @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
     @can_return_tuple
     def forward(
         self,

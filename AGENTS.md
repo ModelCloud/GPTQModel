@@ -80,6 +80,12 @@ changed instructions or examples.
 
 ## Repository-wide rules
 
+- Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
+  `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
+  for automatic symbol naming. For native, generated, embedded and standalone
+  sources run `python scripts/prefix_kernels.py --write`, review callers and
+  verify with `python scripts/prefix_kernels.py`. Keep host APIs unchanged.
+
 - **PyPcre is the only regular-expression engine.** Use `pypcre` (`import pcre`)
   for Python patterns and PyPcre's ABI for native patterns. This applies to
   runtime code, tests, and repository tools. Do not use Python's `re`, the
@@ -100,7 +106,7 @@ changed instructions or examples.
   A definition-owned `LocalModelLoader` takes precedence over both.
   Remove behaviour switches in code you touch; report others in the PR.
 - **Transformers 5.26 ABI only.** Transformers is optional for tests/parity
-  (`requirements/test.txt`, `transformers>=5.26.0`). Minor upgrades require
+  (`requirements/test.txt`, `transformers>=5.26.0,<5.27`). Minor upgrades require
   re-vendoring and [parity](docs/transformers5-model-ports.md). Every `MODEL_MAP`
   entry uses a `LocalModelLoader` and package-owned config and modeling in
   `gptqmodel/models/ports/`, including upstream-supported models. No runtime

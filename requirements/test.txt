@@ -1,3 +1,4 @@
 # Test and parity dependencies. Transformers is the reference implementation
-# for package-owned runtime tests; it is not a runtime dependency.
-transformers[chat-template]>=5.26.0
+# for package-owned runtime tests; it is not a runtime dependency. Parity tests
+# compare with 5.26 exactly, so raise the cap together with the vendored ports.
+transformers[chat-template]>=5.26.0,<5.27

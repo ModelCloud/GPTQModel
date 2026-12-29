@@ -5,9 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache, EncoderDecoderCache
-from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask, create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import encoder_eager_attention as eager_attention_forward
@@ -18,6 +15,9 @@ from ...runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     BaseModelOutputWithPoolingAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MaskedLMOutput,
     MultipleChoiceModelOutput,
@@ -26,7 +26,8 @@ from ...runtime import (
     TokenClassifierOutput,
     can_return_tuple,
     capture_outputs,
-    deprecate_kwarg,
+    create_bidirectional_mask,
+    create_causal_mask,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -70,7 +71,7 @@ class RobertaEmbeddings(nn.Module):
 
 
 class _ProjectedAttention(nn.Module):
-    def __init__(self, config, is_causal=False, layer_idx=None):
+    def __init__(self, config, is_causal=False, layer_idx=None, *, source_width=None):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
@@ -79,8 +80,10 @@ class _ProjectedAttention(nn.Module):
         self.is_causal = is_causal
         self.scaling = self.head_dim**-0.5
         self.attention_head_size = self.head_dim
-        for name in ("q", "k", "v"):
-            setattr(self, name, nn.Linear(config.hidden_size, config.hidden_size))
+        source_width = config.hidden_size if source_width is None else source_width
+        self.q = nn.Linear(config.hidden_size, config.hidden_size)
+        self.k = nn.Linear(source_width, config.hidden_size)
+        self.v = nn.Linear(source_width, config.hidden_size)
         self.dropout = nn.Dropout(config.attention_probs_dropout_prob)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, encoder_hidden_states=None, **kwargs):
@@ -146,10 +149,10 @@ class RobertaFFNOutput(RobertaOutput):
 
 
 class RobertaAttention(nn.Module):
-    def __init__(self, config, is_causal=False, layer_idx=None, is_cross_attention=False):
+    def __init__(self, config, is_causal=False, layer_idx=None, is_cross_attention=False, *, source_width=None):
         super().__init__()
         kind = RobertaCrossAttention if is_cross_attention else RobertaSelfAttention
-        self.self = kind(config, is_causal=is_causal, layer_idx=layer_idx)
+        self.self = kind(config, is_causal=is_causal, layer_idx=layer_idx, source_width=source_width)
         self.output = RobertaOutput(config, config.hidden_size)
 
     def forward(
@@ -277,7 +280,6 @@ class RobertaModel(RobertaModelBase):
     def set_input_embeddings(self, value):
         self.embeddings.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(
@@ -358,7 +360,6 @@ class _RobertaLanguageModel(RobertaModelBase):
 
 
 class RobertaForCausalLM(_RobertaLanguageModel, GenerationMixin):
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

@@ -12,14 +12,14 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
-from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel
+from gptqmodel import DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig, ShardConfig
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
-from gptqmodel.utils.hf import INTERNAL_CHECKPOINT_SELECTION_KWARG, CheckpointSelection
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
+from gptqmodel.utils.loading import INTERNAL_CHECKPOINT_SELECTION_KWARG, CheckpointSelection
 from gptqmodel.weight_loader import Placement
 
 
@@ -166,15 +166,25 @@ def v41_checkpoint(tmp_path, request):
     vocab = {"<s>": 0, "</s>": 1, "<pad>": 2, "<unk>": 3}
     vocab.update({f"t{i}": i for i in range(4, 32)})
     tokenizer = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, bos_token="<s>", eos_token="</s>", pad_token="<pad>", unk_token="<unk>",
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
     return tmp_path
 
 
 @pytest.fixture
 def model(v41_checkpoint):
     return GPTQModel.load(v41_checkpoint, device="cpu")
+
+
+def test_v41_dtype_policy_preserves_packed_storage(v41_checkpoint):
+    model = GPTQModel.load(v41_checkpoint, device="cpu", dtypes=DtypeConfig(compute=torch.bfloat16))
+    assert model.dtypes.compute == torch.bfloat16
+    assert model.dtypes.for_module("layers.0.mlp.experts.0.gate") == torch.int8
+    assert model.dtypes.for_module("layers.0.self_attn.wq_a") == torch.float8_e4m3fn
+    assert model.dtypes.for_tensor("layers.0.self_attn.wq_a.scale") == torch.float8_e8m0fnu
+    with pytest.raises(ValueError, match="own weight storage"):
+        GPTQModel.load(v41_checkpoint, device="cpu", dtypes=DtypeConfig(weights=torch.float16))
 
 
 def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
@@ -184,7 +194,7 @@ def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
     config_path.write_text(json.dumps(config), encoding="utf-8")
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
 
-    model = GPTQModel.load(v41_checkpoint, device="cpu", trust_remote_code=True, code_revision="unused")
+    model = GPTQModel.load(v41_checkpoint, device="cpu", remote=RemoteCodeConfig(model=True, tokenizer=True, revision="unused"))
 
     assert isinstance(model, DeepSeekV41FlashQModel)
     assert type(model.model) is DeepSeekV41FlashForCausalLM
@@ -198,10 +208,10 @@ def test_v41_load_accepts_an_explicit_tokenizer(v41_checkpoint):
     read, so the ``tokenizer=`` override added by #6361 has to be popped before
     that check. A supplied tokenizer replaces the checkpoint's own.
     """
-    checkpoint_tokenizer = AutoTokenizer.from_pretrained(v41_checkpoint)
+    checkpoint_tokenizer = TokenizersBackend.load(str(v41_checkpoint))
     assert checkpoint_tokenizer.pad_token_id == 2
 
-    explicit = AutoTokenizer.from_pretrained(v41_checkpoint)
+    explicit = TokenizersBackend.load(str(v41_checkpoint))
     explicit.pad_token = "t20"
     assert explicit.pad_token_id == 20
 
@@ -230,7 +240,7 @@ def test_v41_load_reuses_the_public_checkpoint_selection(v41_checkpoint, tmp_pat
     (parent / "config.json").write_text(json.dumps(root_config), encoding="utf-8")
     shutil.copytree(v41_checkpoint, parent / "nested")
 
-    model = GPTQModel.load(str(parent), subfolder="nested", device="cpu")
+    model = GPTQModel.load(str(parent), hub=HubConfig(subfolder="nested"), device="cpu")
 
     assert isinstance(model, DeepSeekV41FlashQModel)
     assert model.model_local_path == str(parent / "nested")
@@ -285,11 +295,11 @@ def test_v41_attention_variants_and_chunked_cache(model):
 
     tokens = torch.tensor([[4, 7, 9, 13, 16, 5, 6], [6, 5, 16, 13, 9, 7, 4]])
     full = model(tokens, use_cache=False).logits
-    cache = model(tokens[:, :1]).past_key_values
+    cache = model(tokens[:, :1]).cache
     assert cache.layers[1].compressed.length == 0
     assert cache.layers[1].pool_tail.size(1) == 1
-    second = model(tokens[:, 1:5], past_key_values=cache)
-    assert second.past_key_values is cache
+    second = model(tokens[:, 1:5], cache=cache)
+    assert second.cache is cache
     assert cache.get_seq_length() == 5
     assert cache.layers[1].compressed.length == 2
     assert cache.layers[3].index_keys.length == 5
@@ -299,12 +309,12 @@ def test_v41_attention_variants_and_chunked_cache(model):
     assert estimate.kv_bytes_per_token == 384
     # Peak across chunk sizes: four groups followed by one grow to eight slots.
     assert estimate.kv_bytes_for(5) == 6 * 3 * 32 * 2 + (2 + 8) * 64 * 2 + 2 * 32 * 4
-    split_cache = model(tokens[:, :4]).past_key_values
-    model(tokens[:, 4:5], past_key_values=split_cache)
+    split_cache = model(tokens[:, :4]).cache
+    model(tokens[:, 4:5], cache=split_cache)
     assert split_cache.layers[3].compressed.storage.size(1) == 8
     assert split_cache.layers[3].index_keys.storage.size(1) == 8
-    final = model(tokens[:, 5:], past_key_values=cache)
-    assert final.past_key_values.get_seq_length() == 7
+    final = model(tokens[:, 5:], cache=cache)
+    assert final.cache.get_seq_length() == 7
     assert torch.isfinite(full).all()
     torch.testing.assert_close(second.logits, full[:, 1:5], atol=0.012, rtol=0.015)
     torch.testing.assert_close(final.logits, full[:, 5:], atol=0.012, rtol=0.015)
@@ -350,7 +360,7 @@ def test_v41_engram_hash_uses_request_history_and_stops_at_images(model):
 
     tokens = torch.tensor([[4, 7, 9]])
     result = net(tokens)
-    tail = result.past_key_values.engram_tail
+    tail = result.cache.engram_tail
     assert tail.tolist() == [[7, 9]]
     assert not list(engram.embed.parameters()) and not list(engram.embed.buffers())
     torch.testing.assert_close(
@@ -364,13 +374,13 @@ def test_v41_mtp_forward_is_explicit_and_disabled_during_calibration(model):
     next_token = torch.tensor([[11]])
     plain = net(prefix)
     assert plain.mtp_features is None
-    assert plain.past_key_values.draft_windows == ()
+    assert plain.cache.draft_windows == ()
     prompt = net(prefix, output_mtp_features=True)
-    cache = prompt.past_key_values
+    cache = prompt.cache
     assert prompt.mtp_features.shape == (1, 3, 64)
     assert net.forward_spec(next_token[:, 0], prompt.mtp_features, cache=cache) is None
     assert cache.draft_length == 3 and len(cache.draft_windows) == len(net.mtp)
-    continuation = net(next_token, past_key_values=cache, output_mtp_features=True)
+    continuation = net(next_token, cache=cache, output_mtp_features=True)
     with net.calibration():
         assert net(prefix, output_mtp_features=True).mtp_features is None
         with pytest.raises(RuntimeError, match="draft execution is disabled"):
@@ -435,7 +445,7 @@ def test_v41_load_reports_missing_source_projection(v41_checkpoint):
 
 def test_v41_partial_forward_does_not_advance_cache(model):
     tokens = torch.tensor([[4, 7, 9, 13, 16, 5]])
-    cache = model(tokens[:, :3]).past_key_values
+    cache = model(tokens[:, :3]).cache
     tail = cache.engram_tail.clone()
 
     def fail(*args):
@@ -444,7 +454,7 @@ def test_v41_partial_forward_does_not_advance_cache(model):
     handle = model.model.layers[4].register_forward_pre_hook(fail)
     try:
         with pytest.raises(RuntimeError, match="after compression"):
-            model(tokens[:, 3:], past_key_values=cache)
+            model(tokens[:, 3:], cache=cache)
     finally:
         handle.remove()
     assert cache.get_seq_length() == 3
@@ -453,9 +463,9 @@ def test_v41_partial_forward_does_not_advance_cache(model):
     assert cache.layers[3].compressed.length == 3
     torch.testing.assert_close(cache.engram_tail, tail)
 
-    retried = model(tokens[:, 3:], past_key_values=cache).logits
-    fresh_cache = model(tokens[:, :3]).past_key_values
-    expected = model(tokens[:, 3:], past_key_values=fresh_cache).logits
+    retried = model(tokens[:, 3:], cache=cache).logits
+    fresh_cache = model(tokens[:, :3]).cache
+    expected = model(tokens[:, 3:], cache=fresh_cache).logits
     torch.testing.assert_close(retried, expected, rtol=0, atol=0)
 
 
@@ -579,7 +589,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
 
     wrapped = GPTQModel.load(
         v41_checkpoint, device="cpu",
-        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
     )
     calibration = CalibrationConfig(dataset=[[4, 7, 8, 9, 11, 12], [21, 20, 16, 15, 10, 13]], min_length=0)
     for projection in ("layers.0.engram.wkv", "mtp.0.self_attn.wq_a"):
@@ -610,7 +620,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
             assert not projection.training, path
 
     output = tmp_path / "gptq"
-    wrapped.save(output, max_shard_size=11000)
+    wrapped.save(output, shard=ShardConfig(layout="flat", max_shard_size=11000))
     source_map = json.loads((v41_checkpoint / "model.safetensors.index.json").read_text())["weight_map"]
     saved_map = json.loads((output / "model.safetensors.index.json").read_text())["weight_map"]
     for name in source_map:
@@ -635,7 +645,7 @@ def test_v41_q4nx_rejects_shared_expert_projection(v41_checkpoint):
     from gptqmodel.quantization.config import CalibrationConfig, EXL3Config
 
     config = EXL3Config(bits=3, codebook="q4nx", offload_to_disk=False)
-    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quantize_config=config)
+    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quant=config)
     path = "layers.0.mlp.shared_experts.gate"
     source = wrapped.model.get_submodule(path)
     calibration = CalibrationConfig(dataset=[[4, 7, 8]], min_length=0)
@@ -664,7 +674,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         bits=3.5, codebook="q4nx", device="cuda:0", offload_to_disk=False,
         dynamic={path: {"bits": bits} for path, bits in paths.items()},
     )
-    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quantize_config=config)
+    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quant=config)
     tokens = torch.tensor([[4, 11, 9]])
     assert torch.isfinite(wrapped(tokens).logits).all()
     untouched = wrapped.model.layers[1].mlp.experts[1].gate
@@ -720,7 +730,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         torch.testing.assert_close(layer(x), expected, atol=2e-3, rtol=2e-3)
 
     output = tmp_path / "exl3"
-    wrapped.save(output, max_shard_size=30000)
+    wrapped.save(output, shard=ShardConfig(layout="flat", max_shard_size=30000))
     serialized = json.loads((output / "model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
     reloaded = GPTQModel.load(output, device="cpu")
     assert reloaded.quantized and reloaded.quantize_config.codebook == "q4nx"
@@ -868,7 +878,7 @@ def test_v41_q4nx_indexed_projection_load_save(v41_checkpoint, tmp_path):
     assert isinstance(mlp.experts[0].gate, ExllamaV3TorchLinear)
     assert mlp.experts[0].up.fp4
     output = tmp_path / "q4nx"
-    model.save(output, max_shard_size=11000)
+    model.save(output, shard=ShardConfig(layout="flat", max_shard_size=11000))
     restored = GPTQModel.load(output, device="cpu", backend="exl3_torch")
     for name, source in tensors.items():
         module, _, leaf = name.rpartition(".")

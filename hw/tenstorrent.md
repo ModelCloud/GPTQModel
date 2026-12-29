@@ -948,7 +948,7 @@ A third, less subtle: `payload_bytes` initially reported the *unpacked* code cou
 ### Serving from the native checkpoint
 
 `read_blockfloat_checkpoint` / `expand_native_layer` expose the saved codes, and
-`load_native_checkpoint_into_dense_model` populates any model without quantising.
+`load_blockfloat_into_model` populates any model without quantising.
 Measured on the saved OPT-125M:
 
 | | |

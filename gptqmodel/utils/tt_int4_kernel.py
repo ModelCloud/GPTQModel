@@ -151,31 +151,77 @@ void kernel_main() {
 """
 
 
+#: Codes handled per packing chunk.  The packed words are the only full-size
+#: tensor; the uint8 staging plane stays bounded by this many codes.
+_PACK_CHUNK_CODES = 1 << 22
+#: Words decoded per reference chunk; the broadcast staging plane is bounded
+#: to this many words instead of a whole-layer stack.
+_DEQUANT_CHUNK_WORDS = 1 << 15
+
+
 def pack_codes_to_words(codes: torch.Tensor) -> torch.Tensor:
     """Pack logical 4-bit codes (low nibble first) into uint32 words."""
-    flat = codes.reshape(-1).to(torch.int64)
-    if flat.numel() % 8:
-        raise ValueError(f"need a multiple of 8 codes, got {flat.numel()}")
-    words = torch.zeros(flat.numel() // 8, dtype=torch.int64)
-    for lane in range(8):
-        words |= (flat[lane::8] & 0xF) << (4 * lane)
-    return words.to(torch.int32)
+
+    n = codes.numel()
+    if n % 8:
+        raise ValueError(f"need a multiple of 8 codes, got {n}")
+    nwords = n // 8
+    words = torch.empty(nwords, dtype=torch.int32, device=codes.device)
+    if nwords == 0:
+        return words
+
+    flat = codes.reshape(-1)
+    for start in range(0, n, _PACK_CHUNK_CODES):
+        stop = min(start + _PACK_CHUNK_CODES, n)
+        part = flat[start:stop]
+        if part.dtype != torch.uint8:
+            # Narrow per chunk instead of widening the whole layer to int64.
+            part = part.to(torch.uint8)
+        part = part & 15
+        groups = part.reshape(-1, 8)
+        # An int32 word is four uint8 bytes; writing into the word's own storage
+        # keeps the nibble assembly off full-layer int64 lane planes.
+        bytes_ = words[start // 8: stop // 8].view(torch.uint8).reshape(-1, 4)
+        bytes_[:, 0] = groups[:, 0] | (groups[:, 1] << 4)
+        bytes_[:, 1] = groups[:, 2] | (groups[:, 3] << 4)
+        bytes_[:, 2] = groups[:, 4] | (groups[:, 5] << 4)
+        bytes_[:, 3] = groups[:, 6] | (groups[:, 7] << 4)
+    return words
 
 
 def bf16_truncate(values: torch.Tensor) -> torch.Tensor:
     """Match the kernel's float->BF16 truncation (it drops the low 16 bits)."""
 
-    bits = values.to(torch.float32).view(torch.int32).to(torch.int64) & 0xFFFFFFFF
-    return ((bits >> 16) << 16).to(torch.int32).view(torch.float32)
+    return (values.to(torch.float32).view(torch.int32) & -65536).view(torch.float32)
 
 
 def reference_dequant(words: torch.Tensor, scale: float, zero: int) -> torch.Tensor:
     """Independent torch reference for what the kernel must produce."""
 
-    flat = words.reshape(-1).to(torch.int64) & 0xFFFFFFFF
-    lanes = [((flat >> (4 * lane)) & 0xF).to(torch.float32) for lane in range(8)]
-    codes = torch.stack(lanes, dim=1).reshape(-1)
-    return bf16_truncate(scale * (codes - float(zero)))
+    flat_words = words.reshape(-1)
+    nwords = flat_words.numel()
+    out = torch.empty(nwords * 8, dtype=torch.float32, device=words.device)
+    shifts = torch.arange(0, 32, 4, dtype=torch.int32, device=words.device)
+    for start in range(0, nwords, _DEQUANT_CHUNK_WORDS):
+        stop = min(start + _DEQUANT_CHUNK_WORDS, nwords)
+        word = flat_words[start:stop].to(torch.int32)
+        chunk = out[start * 8: stop * 8].reshape(-1, 8)
+        chunk.copy_((word[:, None] >> shifts) & 0xF)
+    out.sub_(float(zero)).mul_(float(scale))
+    out.view(torch.int32).bitwise_and_(-65536)
+    return out
+
+
+def _pack_tile_words(
+    codes: torch.Tensor, nk: int, tile_order: torch.Tensor
+) -> torch.Tensor:
+    """Pack ``nk`` 32x32 code tiles, already in tile memory order, into words."""
+
+    words = torch.empty(nk * 128, dtype=torch.int32, device=codes.device)
+    for k in range(nk):
+        mem = codes[k * 1024:(k + 1) * 1024][tile_order]
+        words[k * 128:(k + 1) * 128] = pack_codes_to_words(mem)
+    return words
 
 
 def dequantize_on_device(
@@ -381,7 +427,34 @@ def _GRID_WEIGHT_CACHE_KEY(codes, nk, gw, gh, device):
 def clear_grid_weight_cache() -> None:
     """Drop cached packed grid weights (call on device close or weight mutation)."""
 
+    entries = list(_GRID_WEIGHT_CACHE.values())
     _GRID_WEIGHT_CACHE.clear()
+    if not entries:
+        return
+    try:
+        from .ttnn_runtime import current_mesh, import_ttnn
+
+        # ``close_mesh`` clears this cache after the device is already gone;
+        # there is nothing to deallocate then. A clear while the mesh is live
+        # must release the device buffers, not only drop the Python handles.
+        if current_mesh() is None:
+            return
+        ttnn = import_ttnn()
+    except Exception:
+        return
+    for value in entries:
+        _release_grid_entry(ttnn, value)
+
+
+def _release_grid_entry(ttnn, value) -> None:
+    """Release one cached grid operand without masking teardown errors."""
+
+    tensors = value if isinstance(value, tuple) else (value,)
+    for tensor in tensors:
+        try:
+            ttnn.deallocate(tensor)
+        except Exception:  # pragma: no cover - teardown must not mask errors
+            pass
 
 
 FUSED_GRID_READER = r"""
@@ -516,15 +589,16 @@ def run_fused_gemm_grid(act, codes, scale, zero, *, device, grid=(8, 8)):
         order_t = tile_order_indices()
         wd = []
         for n in range(nt):
-            rows = torch.stack([
-                pack_codes_to_words(codes[n, k][order_t]) for k in range(nk)
-            ]).to(torch.int32)
+            rows = torch.empty((nk, 128), dtype=torch.int32, device=codes.device)
+            for k in range(nk):
+                rows[k] = pack_codes_to_words(codes[n, k][order_t])
             wd.append(ttnn.to_device(ttnn.from_torch(rows, dtype=ttnn.uint32,
                                                     layout=ttnn.ROW_MAJOR_LAYOUT), device))
         _GRID_WEIGHT_CACHE[cache_key] = tuple(wd)
         _GRID_WEIGHT_CACHE.move_to_end(cache_key)
         while len(_GRID_WEIGHT_CACHE) > _GRID_WEIGHT_CACHE_MAX:
-            _GRID_WEIGHT_CACHE.popitem(last=False)
+            _, evicted = _GRID_WEIGHT_CACHE.popitem(last=False)
+            _release_grid_entry(ttnn, evicted)
     actd = ttnn.to_device(ttnn.from_torch(act.to(torch.bfloat16).reshape(1, m, nk * 32),
                                           dtype=ttnn.bfloat16,
                                           layout=ttnn.TILE_LAYOUT), device)
@@ -540,7 +614,8 @@ def run_fused_gemm_grid(act, codes, scale, zero, *, device, grid=(8, 8)):
         _GRID_WEIGHT_CACHE[lut_key] = lutd
         _GRID_WEIGHT_CACHE.move_to_end(lut_key)
         while len(_GRID_WEIGHT_CACHE) > _GRID_WEIGHT_CACHE_MAX:
-            _GRID_WEIGHT_CACHE.popitem(last=False)
+            _, evicted = _GRID_WEIGHT_CACHE.popitem(last=False)
+            _release_grid_entry(ttnn, evicted)
     # TILE_LAYOUT is required: the writer pushes raw tile bytes.
     out = ttnn.allocate_tensor_on_device(ttnn.Shape([nt, nm, 32, 32]), ttnn.bfloat16,
                                          ttnn.TILE_LAYOUT, device, ttnn.DRAM_MEMORY_CONFIG)
@@ -1099,15 +1174,10 @@ def run_fused_gemm(
     if act.shape != (32, nk * 32):
         raise ValueError(f"act must be [32, {nk * 32}], got {tuple(act.shape)}")
 
-    words = torch.zeros(nk * 128, dtype=torch.int64)
-    tile_order = tile_order_indices()
-    for k in range(nk):
-        mem = codes[k * 1024:(k + 1) * 1024][tile_order]
-        for lane in range(8):
-            words[k * 128:(k + 1) * 128] |= (mem[lane::8] & 0xF) << (4 * lane)
+    words = _pack_tile_words(codes, nk, tile_order_indices())
 
     inp = ttnn.to_device(
-        ttnn.from_torch(words.to(torch.int32).reshape(nk, 128), dtype=ttnn.uint32,
+        ttnn.from_torch(words.reshape(nk, 128), dtype=ttnn.uint32,
                         layout=ttnn.ROW_MAJOR_LAYOUT),
         device,
     )
@@ -1287,15 +1357,10 @@ def run_fused_gemm_lut(
     if act.shape != (32, nk * 32):
         raise ValueError(f"act must be [32, {nk * 32}], got {tuple(act.shape)}")
 
-    words = torch.zeros(nk * 128, dtype=torch.int64)
-    tile_order = tile_order_indices()
-    for k in range(nk):
-        mem = codes[k * 1024:(k + 1) * 1024][tile_order]
-        for lane in range(8):
-            words[k * 128:(k + 1) * 128] |= (mem[lane::8] & 0xF) << (4 * lane)
+    words = _pack_tile_words(codes, nk, tile_order_indices())
 
     inp = ttnn.to_device(
-        ttnn.from_torch(words.to(torch.int32).reshape(nk, 128), dtype=ttnn.uint32,
+        ttnn.from_torch(words.reshape(nk, 128), dtype=ttnn.uint32,
                         layout=ttnn.ROW_MAJOR_LAYOUT),
         device,
     )
@@ -1512,15 +1577,10 @@ def run_fused_gemm_m(
         raise ValueError(f"M={m} must be a multiple of the 32-row tile")
     nm = m // 32
 
-    words = torch.zeros(nk * 128, dtype=torch.int64)
-    tile_order = tile_order_indices()
-    for k in range(nk):
-        mem = codes[k * 1024:(k + 1) * 1024][tile_order]
-        for lane in range(8):
-            words[k * 128:(k + 1) * 128] |= (mem[lane::8] & 0xF) << (4 * lane)
+    words = _pack_tile_words(codes, nk, tile_order_indices())
 
     inp = ttnn.to_device(
-        ttnn.from_torch(words.to(torch.int32).reshape(nk, 128), dtype=ttnn.uint32,
+        ttnn.from_torch(words.reshape(nk, 128), dtype=ttnn.uint32,
                         layout=ttnn.ROW_MAJOR_LAYOUT),
         device,
     )

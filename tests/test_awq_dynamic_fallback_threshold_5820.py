@@ -89,7 +89,7 @@ def _quantize(path: str, fallback: Fallback, dynamic=None):
         fallback=fallback,
         dynamic=dynamic,
     )
-    model = GPTQModel.load(path, config, dtype=torch.float16, backend=BACKEND.AWQ_TORCH)
+    model = GPTQModel.load(path, quant=config, dtype=torch.float16, backend=BACKEND.AWQ_TORCH)
     if dynamic is not None:
         # The public config must resolve the override before quantization runs.
         assert model.quantize_config.resolve_module_config(RUNTIME_TARGET).get("fallback") == dynamic[RUNTIME_TARGET]["fallback"]

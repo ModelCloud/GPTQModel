@@ -17,33 +17,8 @@ from typing import Any, Iterable
 
 import torch
 
-from .compiler import is_tracing
-from .logging import get_logger
 
-
-logger = get_logger(__name__)
 _registered_model_output_types: set[type] = set()
-
-
-def _rename_kwargs_for_bc(kwargs: dict) -> dict:
-    """Rename ``past_key_values``/``cache_params`` to ``cache`` in place."""
-    log_warning = False
-    if "past_key_values" in kwargs:
-        if "cache" not in kwargs:
-            kwargs["cache"] = kwargs.pop("past_key_values")
-            log_warning = True
-        else:
-            raise ValueError("You cannot specify both `cache` and `past_key_values`. use `cache` only.")
-    elif "cache_params" in kwargs:
-        if "cache" not in kwargs:
-            kwargs["cache"] = kwargs.pop("cache_params")
-            log_warning = True
-        else:
-            raise ValueError("You cannot specify both `cache` and `cache_params`. use `cache` only.")
-
-    if log_warning and not is_tracing():
-        logger.warning_once("`past_key_values`/`cache_params` are deprecated. Use `cache` instead.")
-    return kwargs
 
 
 def _model_output_flatten(output: ModelOutput) -> tuple[list[Any], list[str]]:
@@ -79,26 +54,7 @@ def _register_model_output_pytree_node(output_type: type[ModelOutput]) -> None:
     _registered_model_output_types.add(output_type)
 
 
-class _BCCacheNameMeta(type):
-    """Allow the old ``past_key_values``/``cache_params`` constructor names."""
-
-    def __setattr__(cls, name, value):
-        if name == "__init__" and all(
-            deprecated not in getattr(cls, "__dataclass_fields__", {})
-            for deprecated in ("past_key_values", "cache_params")
-        ):
-            init = value
-
-            @functools.wraps(init)
-            def __init__(self, *args, **kwargs):
-                _rename_kwargs_for_bc(kwargs)
-                init(self, *args, **kwargs)
-
-            value = __init__
-        super().__setattr__(name, value)
-
-
-class ModelOutput(OrderedDict, metaclass=_BCCacheNameMeta):
+class ModelOutput(OrderedDict):
     """Base class for the ports' dataclass model outputs.
 
     Behaves like an ``OrderedDict`` of non-``None`` fields while exposing the
@@ -180,30 +136,16 @@ class ModelOutput(OrderedDict, metaclass=_BCCacheNameMeta):
 
     def __getitem__(self, key):
         if isinstance(key, str):
-            return super().__getitem__(self._replace_old_cache_name(key))
+            return super().__getitem__(key)
         return self.to_tuple()[key]
 
     def __setattr__(self, name, value):
-        name = self._replace_old_cache_name(name)
         field_names = {field.name for field in fields(self)}
         if name in field_names and value is not None:
             super().__setitem__(name, value)
         super().__setattr__(name, value)
 
-    @property
-    def past_key_values(self):
-        if not is_tracing():
-            logger.warning_once("`past_key_values`/`cache_params` are deprecated. Use `cache` instead.")
-        return self.cache
-
-    @property
-    def cache_params(self):
-        if not is_tracing():
-            logger.warning_once("`past_key_values`/`cache_params` are deprecated. Use `cache` instead.")
-        return self.cache
-
     def __setitem__(self, key, value):
-        key = self._replace_old_cache_name(key)
         super().__setitem__(key, value)
         super().__setattr__(key, value)
 
@@ -217,19 +159,5 @@ class ModelOutput(OrderedDict, metaclass=_BCCacheNameMeta):
     def to_tuple(self) -> tuple:
         """Return a tuple of the non-``None`` fields in declaration order."""
         return tuple(self[key] for key in self.keys())
-
-    def __contains__(self, key):
-        return super().__contains__(self._replace_old_cache_name(key))
-
-    def get(self, key, default=None):
-        return super().get(self._replace_old_cache_name(key), default)
-
-    def _replace_old_cache_name(self, key: str) -> str:
-        if key in ("past_key_values", "cache_params") and key not in getattr(self, "__dataclass_fields__", {}):
-            if not is_tracing():
-                logger.warning_once("`past_key_values`/`cache_params` are deprecated. Use `cache` instead.")
-            return "cache"
-        return key
-
 
 __all__ = ["ModelOutput"]

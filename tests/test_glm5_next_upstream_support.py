@@ -216,12 +216,11 @@ def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
         shell = Glm5NextQModel.loader.build(config).eval()
     assert _convert_model_with_defuser(Glm5NextQModel, shell, cleanup_original=False) is True
 
-    turtle = CheckpointSource.from_checkpoint(
-        model_local_path=str(tmp_path),
+    turtle = CheckpointSource.load(
+        src=str(tmp_path),
         config=shell.config,
-        model_init_kwargs={},
         module_tree=Glm5NextQModel.module_tree,
-        hf_conversion_map_reversed=Glm5NextQModel.resolve_hf_conversion_map_reversed(
+        checkpoint_map=Glm5NextQModel.resolve_checkpoint_map(
             target_model=shell
         ),
         target_model=shell,

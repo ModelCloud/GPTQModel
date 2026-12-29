@@ -34,7 +34,7 @@ class TestQuantTime(ModelTest):
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
         tokenizer = model.tokenizer
 

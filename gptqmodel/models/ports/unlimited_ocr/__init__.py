@@ -19,8 +19,10 @@ class UnlimitedOcrConfigLoader:
     """Canonicalize only the published legacy alias before native conversion lookup."""
 
     @classmethod
-    def load(cls, src, **kwargs):
-        payload, kwargs = ConfigBase.get_config_dict(src, **kwargs)
+    def load(cls, src, *, auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
+
+        payload, kwargs = ConfigBase.get_config_dict(src, **_hub_options(auth, kwargs))
         if payload.get("model_type") not in {"unlimited_ocr", "unlimited-ocr"}:
             raise ValueError("Unlimited-OCR requires unlimited_ocr or unlimited-ocr model_type")
         payload["model_type"] = "unlimited_ocr"

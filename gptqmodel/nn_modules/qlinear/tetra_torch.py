@@ -26,19 +26,43 @@ from ._compile_support import COMPILE_LEVEL
 from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context
 
 
-def _wht(x: torch.Tensor) -> torch.Tensor:
-    """Scaled Walsh-Hadamard transform along the last axis."""
+def _wht(x: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
+    """Scaled Walsh-Hadamard transform along the last axis.
+
+    ``inplace`` lets a caller that owns ``x`` donate its storage as one of the
+    two butterfly buffers. The differentiable path ignores it so autograd
+    keeps the original functional graph.
+    """
 
     n = x.shape[-1]
+    if n == 1:
+        return x / math.sqrt(n)
+    # Autograd and Dynamo's tracing rules both need the functional graph.
+    if (torch.is_grad_enabled() and x.requires_grad) or torch.compiler.is_compiling():
+        width = 1
+        while width < n:
+            x = x.reshape(*x.shape[:-1], n // (2 * width), 2, width)
+            left = x[..., 0, :]
+            right = x[..., 1, :]
+            x = torch.stack((left + right, left - right), dim=-2)
+            x = x.reshape(*x.shape[:-3], n)
+            width *= 2
+        return x / math.sqrt(n)
+    source = x if x.is_contiguous() else x.contiguous()
+    shape = source.shape
+    current = source
+    result = torch.empty_like(source)
+    spare = source if inplace else torch.empty_like(source)
     width = 1
     while width < n:
-        x = x.reshape(*x.shape[:-1], n // (2 * width), 2, width)
-        left = x[..., 0, :]
-        right = x[..., 1, :]
-        x = torch.stack((left + right, left - right), dim=-2)
-        x = x.reshape(*x.shape[:-3], n)
+        src = current.view(*shape[:-1], n // (2 * width), 2, width)
+        dst = result.view(*shape[:-1], n // (2 * width), 2, width)
+        torch.add(src[..., 0, :], src[..., 1, :], out=dst[..., 0, :])
+        torch.sub(src[..., 0, :], src[..., 1, :], out=dst[..., 1, :])
+        current = result
+        result, spare = spare, result
         width *= 2
-    return x / math.sqrt(n)
+    return current.div_(math.sqrt(n))
 
 
 class TetraLinear(WeightOnlyQuantLinear):
@@ -524,7 +548,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             rotated = decoded.reshape(rows, self.rotation_k, self.rotation_m)
             if self.rotation_k > 1:
                 rotated = (rotated.transpose(1, 2) @ small).transpose(1, 2)
-            restored = _wht(rotated).reshape(rows, self.in_features) * signs
+            restored = _wht(rotated, inplace=True).reshape(rows, self.in_features) * signs
             weight[start:stop].copy_(cast_fp64_to_dtype(restored, target_dtype))
         return weight
 
@@ -532,7 +556,7 @@ class TetraLinear(WeightOnlyQuantLinear):
         shape = x.shape
         y = x.reshape(-1, self.in_features) * self.rotation_signs
         y = y.reshape(y.shape[0], self.rotation_k, self.rotation_m)
-        y = _wht(y)
+        y = _wht(y, inplace=True)
         if self.rotation_k > 1:
             y = y.transpose(1, 2) @ self.rotation_small.t()
             y = y.transpose(1, 2)

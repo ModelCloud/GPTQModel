@@ -22,7 +22,7 @@ FILE_TAIL = "}\n"
 
 TEMPLATE = (
     "{% for kernel in kernels %}"
-    "template __global__ void Marlin<"
+    "template __global__ void cutlass_Marlin<"
     "{{ kernel.scalar_t }}, "
     "{{ kernel.w_type_id }}, "
     "{{ kernel.s_type_id }}, "

@@ -22,7 +22,7 @@ from safetensors.torch import save_file
 from torch import nn
 
 import gptqmodel.utils.model as gm
-from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.utils.model import load_weights
 from gptqmodel.weight_loader import Placement
 
 
@@ -52,9 +52,9 @@ def _write_legacy_checkpoint(directory: Path) -> Path:
 
 
 def _load_legacy(checkpoint: Path, offload_dir: Path) -> None:
-    load_checkpoint_in_model_then_tie_weights(
+    load_weights(
         _Tiny(),
-        checkpoint=str(checkpoint),
+        src=str(checkpoint),
         dtype=torch.float32,
         # A `disk>` target takes the copy fallback instead of the lazy
         # per-tensor reader, which is the path that writes key-remap scratch.
@@ -102,7 +102,7 @@ import torch
 from torch import nn
 
 import gptqmodel.utils.model as gm
-from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
+from gptqmodel.utils.model import load_weights
 from gptqmodel.weight_loader import Placement
 
 checkpoint, offload = sys.argv[1], sys.argv[2]
@@ -130,9 +130,9 @@ class Tiny(nn.Module):
         pass
 
 
-load_checkpoint_in_model_then_tie_weights(
+load_weights(
     Tiny(),
-    checkpoint=checkpoint,
+    src=checkpoint,
     dtype=torch.float32,
     placement=Placement({"": "disk>cpu"}),
     offload_dir=offload,

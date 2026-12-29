@@ -650,7 +650,7 @@ void exl3_gemm_kernel_inner
 
 template<EXL3_GEMM_T_ARGS>
 __global__ __launch_bounds__(EXL3_GEMM_BASE_THREADS * TILESIZE_K / 16)
-void exl3_gemm_kernel(EXL3_GEMM_ARGS)
+void cutlass_exl3_gemm_kernel(EXL3_GEMM_ARGS)
 {
     auto grid = cg::this_grid();
 

@@ -17,6 +17,7 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 #include <torch/extension.h>
+#include <algorithm>
 #include <limits>
 #include <type_traits>
 
@@ -130,7 +131,7 @@ __device__ __forceinline__ float reconstructed_weight(
 }
 
 template <typename scalar_t, typename weight_t, bool PreserveHalfRange>
-__global__ void vptq_dequantize_kernel(
+__global__ void cutlass_vptq_dequantize_kernel(
     scalar_t* output,
     const int32_t* indices,
     const weight_t* centroids,
@@ -157,13 +158,16 @@ __global__ void vptq_dequantize_kernel(
     bool has_residual,
     bool has_outlier,
     bool has_perm,
-    bool has_norm) {
-  const int64_t total = static_cast<int64_t>(out_features) * in_features;
+    bool has_norm,
+    int row_start,
+    int output_rows) {
+  const int64_t total = static_cast<int64_t>(output_rows) * in_features;
   for (int64_t linear = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
        linear < total;
        linear += static_cast<int64_t>(blockDim.x) * gridDim.x) {
-    const int row = linear / in_features;
-    const int channel = linear - static_cast<int64_t>(row) * in_features;
+    const int local_row = linear / in_features;
+    const int row = row_start + local_row;
+    const int channel = linear - static_cast<int64_t>(local_row) * in_features;
     float w = reconstructed_weight<weight_t>(
         row, channel, indices, centroids, res_centroids, outlier_indices,
         outlier_centroids, inverse_perm, weight_scale, weight_bias,
@@ -179,7 +183,7 @@ __global__ void vptq_dequantize_kernel(
 }
 
 template <typename scalar_t, typename weight_t>
-__global__ void vptq_linear_kernel(
+__global__ void cutlass_vptq_linear_kernel(
     const scalar_t* x,
     scalar_t* output,
     const int32_t* indices,
@@ -259,7 +263,7 @@ __global__ void vptq_linear_kernel(
 // with each thread traversing input channels and accumulating all components.
 // This decodes each packed index once for the vector instead of once per output.
 template <typename scalar_t, typename weight_t>
-__global__ void vptq_linear_vec4_kernel(
+__global__ void cutlass_vptq_linear_vec4_kernel(
     const scalar_t* x,
     scalar_t* output,
     const int32_t* indices,
@@ -389,10 +393,10 @@ void launch_dequantize(
     int64_t group_size, int64_t in_features, int64_t out_features,
     int64_t vector_len, int64_t outlier_size, int64_t outlier_vector_len,
     int64_t num_centroids, int64_t num_res_centroids, int64_t index_bits,
-    int64_t res_bits, int64_t norm_dim) {
-  const int64_t n = in_features * out_features;
+    int64_t res_bits, int64_t norm_dim, int64_t row_start, int64_t output_rows) {
+  const int64_t n = in_features * output_rows;
   const int blocks = static_cast<int>((n + kThreads - 1) / kThreads);
-  vptq_dequantize_kernel<scalar_t, weight_t, PreserveHalfRange>
+  cutlass_vptq_dequantize_kernel<scalar_t, weight_t, PreserveHalfRange>
       <<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       output.data_ptr<scalar_t>(), indices.data_ptr<int32_t>(),
       centroids.data_ptr<weight_t>(), res_centroids.has_value() ? res_centroids->data_ptr<weight_t>() : nullptr,
@@ -405,7 +409,8 @@ void launch_dequantize(
       outlier_vector_len, num_centroids, num_res_centroids, index_bits,
       res_bits, norm_dim, indices.size(2), outlier_indices.has_value() ? outlier_indices->size(1) : 0,
       (out_features + vector_len - 1) / vector_len, res_centroids.has_value(),
-      outlier_indices.has_value(), inverse_perm.has_value(), weight_scale.has_value());
+      outlier_indices.has_value(), inverse_perm.has_value(), weight_scale.has_value(),
+      static_cast<int>(row_start), static_cast<int>(output_rows));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -428,7 +433,7 @@ void launch_linear(
   const bool vectorized = vector_len == 4 && !outlier_indices.has_value();
   if (vectorized) {
     const dim3 blocks((out_features + 3) / 4, batch);
-    vptq_linear_vec4_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+    cutlass_vptq_linear_vec4_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       x.data_ptr<scalar_t>(), output.data_ptr<scalar_t>(), indices.data_ptr<int32_t>(),
       centroids.data_ptr<weight_t>(), res_centroids.has_value() ? res_centroids->data_ptr<weight_t>() : nullptr,
       inverse_perm.has_value() ? inverse_perm->data_ptr<int32_t>() : nullptr,
@@ -442,7 +447,7 @@ void launch_linear(
   } else {
     const int64_t n = batch * out_features;
     const int blocks = static_cast<int>(n);
-    vptq_linear_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+    cutlass_vptq_linear_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       x.data_ptr<scalar_t>(), output.data_ptr<scalar_t>(), indices.data_ptr<int32_t>(),
       centroids.data_ptr<weight_t>(), res_centroids.has_value() ? res_centroids->data_ptr<weight_t>() : nullptr,
       outlier_indices.has_value() ? outlier_indices->data_ptr<int32_t>() : nullptr,
@@ -469,7 +474,7 @@ __device__ void record_packed_bounds_error(int32_t* flag) {
   }
 }
 
-__global__ void check_index_vector_kernel(const int32_t* values, int64_t count, int64_t bound, bool permutation) {
+__global__ void cutlass_check_index_vector_kernel(const int32_t* values, int64_t count, int64_t bound, bool permutation) {
   const int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (index < count) {
     const int32_t value = values[index];
@@ -487,13 +492,13 @@ static void check_index_vector_on_stream(const at::Tensor& values, int64_t bound
   const int64_t count = values.numel();
   if (count == 0) return;
   const int64_t blocks = (count + kThreads - 1) / kThreads;
-  check_index_vector_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
+  cutlass_check_index_vector_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
                               at::cuda::getCurrentCUDAStream()>>>(
       values.data_ptr<int32_t>(), count, bound, permutation);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-__global__ void check_packed_indices_kernel(
+__global__ void cutlass_check_packed_indices_kernel(
     const int32_t* indices,
     int32_t* out_of_range,
     int main_channels,
@@ -598,7 +603,7 @@ static void check_packed_indices_bounds(
   const int64_t total = main_channels * expected_num_indices;
   auto flag = device_checks ? at::Tensor() : at::zeros({1}, indices.options().dtype(at::kInt));
   const int64_t blocks = (total + kThreads - 1) / kThreads;
-  check_packed_indices_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
+  cutlass_check_packed_indices_kernel<<<static_cast<unsigned int>(blocks), kThreads, 0,
                                 at::cuda::getCurrentCUDAStream()>>>(
       indices.data_ptr<int32_t>(),
       device_checks ? nullptr : flag.data_ptr<int32_t>(),
@@ -764,7 +769,8 @@ at::Tensor vptq_dequantize_cuda(
     int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
     int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
     int64_t norm_dim, bool preserve_half_range, bool validate_on_device,
-    c10::optional<at::ScalarType> out_dtype) {
+    c10::optional<at::ScalarType> out_dtype, int64_t index_start,
+    int64_t index_end) {
   TORCH_CHECK(indices.is_cuda(), "VPTQ CUDA indices must be a CUDA tensor");
   c10::cuda::CUDAGuard guard(indices.device());
   validate_vptq_inputs(
@@ -772,6 +778,15 @@ at::Tensor vptq_dequantize_cuda(
       inverse_perm, weight_scale, weight_bias, group_size, in_features,
       out_features, vector_len, outlier_size, outlier_vector_len, num_centroids,
       num_res_centroids, index_bits, res_bits, norm_dim, validate_on_device);
+  const int64_t num_indices = (out_features + vector_len - 1) / vector_len;
+  const int64_t resolved_index_end = index_end < 0 ? num_indices : index_end;
+  TORCH_CHECK(index_start >= 0 && index_start <= resolved_index_end &&
+                  resolved_index_end <= num_indices,
+              "VPTQ CUDA index range [", index_start, ", ", resolved_index_end,
+              ") is outside [0, ", num_indices, ")");
+  const int64_t row_start = std::min(out_features, index_start * vector_len);
+  const int64_t row_end = std::min(out_features, resolved_index_end * vector_len);
+  const int64_t output_rows = row_end - row_start;
 
   // An explicit target requests one direct conversion. The legacy FP32
   // carrier keeps the codebook rounding, including its FP16 overflow escape.
@@ -783,7 +798,10 @@ at::Tensor vptq_dequantize_cuda(
       target_dtype == at::kFloat || target_dtype == at::kHalf ||
           target_dtype == at::kBFloat16 || target_dtype == at::kDouble,
       "VPTQ CUDA dequantize output dtype must be a floating-point dtype");
-  auto out = at::empty({out_features, in_features}, centroids.options().dtype(target_dtype));
+  auto out = at::empty({output_rows, in_features}, centroids.options().dtype(target_dtype));
+  if (output_rows == 0) {
+    return out;
+  }
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, centroids.scalar_type(), "vptq_dequantize", [&] {
     using weight_t = scalar_t;
     if constexpr (std::is_same_v<weight_t, c10::Half> || std::is_same_v<weight_t, c10::BFloat16>) {
@@ -791,7 +809,8 @@ at::Tensor vptq_dequantize_cuda(
         launch_dequantize<float, weight_t, true>(out, indices, centroids, res_centroids,
             outlier_indices, outlier_centroids, inverse_perm, weight_scale, weight_bias,
             group_size, in_features, out_features, vector_len, outlier_size,
-            outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim);
+            outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim,
+            row_start, output_rows);
         return;
       }
     }
@@ -799,7 +818,8 @@ at::Tensor vptq_dequantize_cuda(
       launch_dequantize<scalar_t, weight_t>(out, indices, centroids, res_centroids,
           outlier_indices, outlier_centroids, inverse_perm, weight_scale, weight_bias,
           group_size, in_features, out_features, vector_len, outlier_size,
-          outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim);
+          outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim,
+          row_start, output_rows);
     });
   });
   return out;

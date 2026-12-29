@@ -23,7 +23,6 @@ import torch
 from gptqmodel.utils.dataset_loader import load_calibration_documents as documents
 
 
-
 DEFAULT_BATCH_SIZE = 4
 DEFAULT_BATCH_TOKENS = 2048
 
@@ -187,7 +186,7 @@ def main():
         if not arm.exists():
             raise SystemExit(f'Width database arm is missing: {arm}')
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, SDPAttn
     from gptqmodel.quantization import FORMAT, GPTQConfig
     from gptqmodel.quantization.rco import (
         InterpolatedLlamaLayers,
@@ -209,8 +208,8 @@ def main():
     config = GPTQConfig(bits=options[-1], group_size=args.group_size, sym=True, desc_act=False,
                         act_group_aware=False, format=FORMAT.GPTQ_V2, device=device,
                         offload_to_disk=False)
-    wrapper = GPTQModel.load(args.model, quantize_config=config, dtype=torch.bfloat16,
-                            attn_implementation='sdpa')
+    wrapper = GPTQModel.load(args.model, quant=config, dtype=torch.bfloat16,
+                            attn=SDPAttn())
     wrapper.model.to(device).eval().requires_grad_(False)
     blocks = discover_blocks(wrapper)
     layers = len(blocks)

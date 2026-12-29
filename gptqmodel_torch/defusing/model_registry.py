@@ -141,6 +141,15 @@ MODEL_CONFIG = {
     },
     "qwen3_5_moe": {},
     "qwen3_5_moe_text": {},
+    "iquest_q1": {
+        PATCH.EXPERTS_DEFUSE: [
+            {
+                "module_class": "gptqmodel.models.ports.iquest_q1.modeling_iquest_q1.IQuestQ1Experts",
+                "forward_impl": "linear_loop",
+                "preserve_routing_weights_dtype": True,
+            }
+        ],
+    },
     "step3p5": {
         PATCH.EXPERTS_DEFUSE: [
             {
@@ -158,23 +167,16 @@ MODEL_CONFIG = {
             }
         ],
     },
-    "step5": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.step5.modeling_step5.Step5Experts",
-                "forward_impl": "linear_loop",
-                "preserve_routing_weights_dtype": True,
-            }
-        ],
-    },
-    "step5_vl": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": "gptqmodel.models.ports.step5.modeling_step5.Step5Experts",
-                "forward_impl": "linear_loop",
-                "preserve_routing_weights_dtype": True,
-            }
-        ],
+    **{
+        family: {
+            PATCH.EXPERTS_DEFUSE: [
+                {
+                    "module_class": "gptqmodel.models.ports.step5.modeling_step5.Step5Experts",
+                    "forward_impl": "step5",
+                }
+            ],
+        }
+        for family in ("step5", "step5_vl")
     },
     "qwen3_next": {
         PATCH.REPLACE_MODULE: [

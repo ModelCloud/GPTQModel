@@ -337,7 +337,7 @@ configured schedule on every layer.
 ## Configuration
 
 ```python
-from gptqmodel import ADMMQConfig, CalibrationConfig, GPTQModel
+from gptqmodel import ADMMQConfig, Quantize
 
 qcfg = ADMMQConfig(
     bits=4,
@@ -353,9 +353,8 @@ qcfg = ADMMQConfig(
     pairswap_mode="always",
     pairswap_rounds=5,
 )
-model = GPTQModel.load("Qwen/Qwen2.5-0.5B-Instruct", qcfg, device="cuda")
-model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1))
-model.save("qwen-admmq-4bit")
+job = Quantize(qcfg, model="Qwen/Qwen2.5-0.5B-Instruct", data=calibration_texts, device="cuda")
+job.Run().save("qwen-admmq-4bit")
 ```
 
 | Field | Default | Meaning |

@@ -139,6 +139,8 @@ def vptq_cuda_dequantize(
     preserve_half_range: bool = False,
     validate_on_device: bool = False,
     out_dtype: torch.dtype | None = None,
+    index_start: int = 0,
+    index_end: int | None = None,
 ):
     return _extension_api().op("vptq", "vptq_dequantize")(
         indices,
@@ -163,6 +165,8 @@ def vptq_cuda_dequantize(
         preserve_half_range,
         validate_on_device,
         out_dtype,
+        index_start,
+        -1 if index_end is None else index_end,
     )
 
 

@@ -119,7 +119,7 @@ def test_offload_keeps_open_file_backed_mappings_bounded(tmp_path, method, monke
         else QuantizeConfig(desc_act=False, **common)
     )
     try:
-        model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
         model.quantize(
             CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
             backend=BACKEND.TORCH,
@@ -154,7 +154,7 @@ def test_checkpoint_load_keeps_open_mappings_bounded(tmp_path):
         offload_to_disk=False,
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
-    model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,

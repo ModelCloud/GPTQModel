@@ -21,7 +21,7 @@ namespace marlin {
 
 template <int const num_threads, int const num_bits, bool const has_perm,
           bool is_a_8bit>
-__global__ void gptq_marlin_repack_kernel(
+__global__ void cutlass_gptq_marlin_repack_kernel(
     uint32_t const* __restrict__ b_q_weight_ptr,
     uint32_t const* __restrict__ perm_ptr, uint32_t* __restrict__ out_ptr,
     int size_k, int size_n) {
@@ -281,10 +281,10 @@ __global__ void gptq_marlin_repack_kernel(
   else if (num_bits == NUM_BITS && has_perm == HAS_PERM &&                  \
            is_a_8bit == IS_A_8BIT) {                                        \
     cudaFuncSetAttribute(                                                   \
-        marlin::gptq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS, \
+        marlin::cutlass_gptq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS, \
                                           HAS_PERM, IS_A_8BIT>,             \
         cudaFuncAttributeMaxDynamicSharedMemorySize, max_shared_mem);       \
-    marlin::gptq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS,     \
+    marlin::cutlass_gptq_marlin_repack_kernel<marlin::repack_threads, NUM_BITS,     \
                                       HAS_PERM, IS_A_8BIT>                  \
         <<<blocks, marlin::repack_threads, max_shared_mem, stream>>>(       \
             b_q_weight_ptr, perm_ptr, out_ptr, size_k, size_n);             \

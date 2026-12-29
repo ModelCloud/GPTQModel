@@ -115,7 +115,7 @@ def test_cache_entries(variant, backend, cache_kind, inputs):
     steps = []
     for idx, (start, end) in enumerate([(0, 4), (4, 6), (6, 12)]):
         logits = model(ids[:, start:end], attention_mask=mask[:, :end], position_ids=pos[:, start:end],
-                       past_key_values=cache, use_cache=True).logits
+                       cache=cache, use_cache=True).logits
         _matches_reference(logits, expected[f"{backend}.cache_{cache_kind}.step{idx}"])
         steps.append(logits)
     if cache_kind == "dynamic":

@@ -116,7 +116,7 @@ __device__ __forceinline__ double scale_div(double a, double b) { return __ddiv_
 
 template <typename InputT, typename ScaleT>
 __global__ __launch_bounds__(kThreads)
-void bf16_prescale_kernel
+void cutlass_bf16_prescale_kernel
 (
     const InputT* __restrict__ x,
     const __half* __restrict__ suh,
@@ -200,7 +200,7 @@ void bf16_prescale_kernel
 
 template <typename ResultT, typename BiasT, typename OutputT, typename ScaleT>
 __global__ __launch_bounds__(kThreads)
-void bf16_rescale_kernel
+void cutlass_bf16_rescale_kernel
 (
     const ResultT* __restrict__ result,
     const ScaleT* __restrict__ scale,
@@ -258,7 +258,7 @@ void launch_bf16_rescale_typed(
 
     if (!bias.has_value())
     {
-        bf16_rescale_kernel<ResultT, float, OutputT, ScaleT><<<grid, kThreads, 0, stream>>>(
+        cutlass_bf16_rescale_kernel<ResultT, float, OutputT, ScaleT><<<grid, kThreads, 0, stream>>>(
             result_ptr, scale_ptr, nullptr, out_ptr, n_cols, result_stride, n_cols, false);
         return;
     }
@@ -267,15 +267,15 @@ void launch_bf16_rescale_typed(
     switch (b.scalar_type())
     {
         case at::kHalf:
-            bf16_rescale_kernel<ResultT, at::Half, OutputT, ScaleT><<<grid, kThreads, 0, stream>>>(
+            cutlass_bf16_rescale_kernel<ResultT, at::Half, OutputT, ScaleT><<<grid, kThreads, 0, stream>>>(
                 result_ptr, scale_ptr, b.data_ptr<at::Half>(), out_ptr, n_cols, result_stride, n_cols, result_has_bias);
             break;
         case at::kBFloat16:
-            bf16_rescale_kernel<ResultT, at::BFloat16, OutputT, ScaleT><<<grid, kThreads, 0, stream>>>(
+            cutlass_bf16_rescale_kernel<ResultT, at::BFloat16, OutputT, ScaleT><<<grid, kThreads, 0, stream>>>(
                 result_ptr, scale_ptr, b.data_ptr<at::BFloat16>(), out_ptr, n_cols, result_stride, n_cols, result_has_bias);
             break;
         case at::kFloat:
-            bf16_rescale_kernel<ResultT, float, OutputT, ScaleT><<<grid, kThreads, 0, stream>>>(
+            cutlass_bf16_rescale_kernel<ResultT, float, OutputT, ScaleT><<<grid, kThreads, 0, stream>>>(
                 result_ptr, scale_ptr, b.data_ptr<float>(), out_ptr, n_cols, result_stride, n_cols, result_has_bias);
             break;
         default:
@@ -326,17 +326,17 @@ std::tuple<at::Tensor, at::Tensor> bf16_prescale(
         ? reinterpret_cast<const __half*>(suh->data_ptr<at::Half>()) : nullptr;
     AT_DISPATCH_SWITCH(x.scalar_type(), "bf16_prescale",
         AT_DISPATCH_CASE(at::kHalf, [&] {
-            bf16_prescale_kernel<at::Half, float><<<rows, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+            cutlass_bf16_prescale_kernel<at::Half, float><<<rows, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
                 x.data_ptr<at::Half>(), suh_ptr, reinterpret_cast<__half*>(out.data_ptr<at::Half>()),
                 scale.data_ptr<float>(), n_cols, static_cast<float>(bound));
         })
         AT_DISPATCH_CASE(at::kBFloat16, [&] {
             if (wide_scale)
-                bf16_prescale_kernel<at::BFloat16, double><<<rows, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+                cutlass_bf16_prescale_kernel<at::BFloat16, double><<<rows, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
                     x.data_ptr<at::BFloat16>(), suh_ptr, reinterpret_cast<__half*>(out.data_ptr<at::Half>()),
                     scale.data_ptr<double>(), n_cols, bound);
             else
-                bf16_prescale_kernel<at::BFloat16, float><<<rows, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+                cutlass_bf16_prescale_kernel<at::BFloat16, float><<<rows, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
                     x.data_ptr<at::BFloat16>(), suh_ptr, reinterpret_cast<__half*>(out.data_ptr<at::Half>()),
                     scale.data_ptr<float>(), n_cols, static_cast<float>(bound));
         })

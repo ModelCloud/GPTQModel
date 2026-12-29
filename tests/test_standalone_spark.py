@@ -36,7 +36,7 @@ def spark_checkpoint(request, tmp_path_factory):
     source = tmp_path_factory.mktemp("spark-checkpoint")
     state = oracle.state_dict()
     legacy = {
-        name.replace(".self_attn.qkv.", ".self_attn.q_k_v_proj."): value
+        name.replace(".self_attn.fused_qkv.", ".self_attn.q_k_v_proj."): value
         for name, value in state.items() if name != "lm_head.weight"
     }
     save_file(legacy, source / "model.safetensors")
@@ -54,13 +54,13 @@ def spark_checkpoint(request, tmp_path_factory):
     quantize_checkpoint(source, packed, group_size=16, checkpoint_format=kind, **options)
     tensors = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in tensors) == 10
-    assert "model.layers.0.self_attn.qkv.qweight" in tensors
+    assert "model.layers.0.self_attn.fused_qkv.qweight" in tensors
     assert not any(".self_attn.q_k_v_proj." in name for name in tensors)
     for name in state:
         if name.endswith(".g_proj.weight"):
             assert torch.equal(state[name], tensors[name])
     if mode == "calibrated":
-        assert not torch.equal(tensors["model.layers.0.self_attn.qkv.g_idx"], torch.arange(32) // 16)
+        assert not torch.equal(tensors["model.layers.0.self_attn.fused_qkv.g_idx"], torch.arange(32) // 16)
     dense = unpack_weights(tensors, kind, 16, torch.float32)
     dense["lm_head.weight"] = dense["model.embedding.weight"]
     oracle.load_state_dict(dense, strict=True)
@@ -78,9 +78,9 @@ def test_mixed_windows_prefill_append_and_continuous_dispatch(spark_checkpoint, 
     oracle.to(device)
     model = load_checkpoint(path, device=device, dtype=torch.float32)
     for decoder in (model, oracle):
-        projection = decoder.model.layers[0].self_attn.qkv
-        assert projection.node_name == "qkv"
-        assert projection.node_path == ".text.layer.0.attention.qkv"
+        projection = decoder.model.layers[0].self_attn.fused_qkv
+        assert projection.node_name == "fused_qkv"
+        assert projection.node_path == ".text.layer.0.attention.fused_qkv"
     assert model.lm_head.weight is model.model.embedding.weight
     first, second = list(range(4, 15)), list(range(4, 18))
     expected = {}

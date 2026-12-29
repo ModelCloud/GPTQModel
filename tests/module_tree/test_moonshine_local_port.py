@@ -89,6 +89,11 @@ def test_moonshine_waveform_masks_and_cache(tmp_path, checkpoint):
     dense = model(**audio, decoder_input_ids=ids, use_cache=False)
     expected = source(**audio, decoder_input_ids=ids, use_cache=False)
     torch.testing.assert_close(dense.logits, expected.logits)
+    labeled = model(encoder_outputs=encoded, decoder_input_ids=ids, labels=ids, logits_to_keep=1, use_cache=False)
+    torch.testing.assert_close(labeled.logits, dense.logits)
+    torch.testing.assert_close(labeled.loss, torch.nn.functional.cross_entropy(dense.logits.transpose(1, 2), ids))
+    replay = model(encoder_outputs=encoded.to_tuple(), decoder_input_ids=ids, use_cache=False, logits_to_keep=1)
+    torch.testing.assert_close(replay.logits, dense.logits[:, -1:])
     prefill = model(encoder_outputs=encoded, decoder_input_ids=ids[:, :-1], use_cache=True)
     cross_cache = prefill.cache.cross_attention_cache.layers[0].keys
     step = model(encoder_outputs=encoded, decoder_input_ids=ids[:, -1:], cache=prefill.cache, use_cache=True)
@@ -119,7 +124,7 @@ def test_moonshine_decoder_quantization_and_reload(tmp_path, checkpoint, method)
     calibration = processor(wave(3230), text="transcribe this clip", sampling_rate=16000)
     assert int(calibration.labels.max()) < initial.config.vocab
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))

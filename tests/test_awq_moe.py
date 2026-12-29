@@ -12,8 +12,8 @@ import unittest
 
 from models.model_test import ModelTest
 from parameterized import parameterized
-from transformers import AutoTokenizer
 
+from gptqmodel import Tokenizer
 from gptqmodel.nn_modules.qlinear.gemm_awq import AwqGEMMLinear
 from gptqmodel.quantization import FORMAT, METHOD, QUANT_CONFIG_FILENAME
 from gptqmodel.utils.dataset_loader import load_dataset
@@ -35,7 +35,7 @@ class TestGroupSize(unittest.TestCase):
     def setUpClass(self):
         self.pretrained_model_id = "/monster/data/model/Qwen3-30B-A3B"
 
-        self.tokenizer = AutoTokenizer.from_pretrained(self.pretrained_model_id, use_fast=True)
+        self.tokenizer = Tokenizer.load(src=self.pretrained_model_id)
 
         traindata = load_dataset("json", data_files="/monster/data/model/dataset/c4-train.00000-of-01024.json.gz", split="train")
         self.calibration_dataset = traindata.select(range(512))
@@ -62,7 +62,7 @@ class TestGroupSize(unittest.TestCase):
 
         model = GPTQModel.load(
             self.pretrained_model_id,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1, concat_size=2048))
         with tempfile.TemporaryDirectory() as tmp_dir_name:

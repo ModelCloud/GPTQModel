@@ -46,16 +46,14 @@ def engines(tmp_path_factory):
     llama_cpp = pytest.importorskip("llama_cpp")
     if not torch.cuda.is_available():
         pytest.skip("the end-to-end comparison needs a CUDA device")
-    from transformers import AutoTokenizer
-
-    from gptqmodel import GPTQModel
+    from gptqmodel import GPTQModel, Tokenizer
     from gptqmodel.quantization import GGUFConfig
 
     root = tmp_path_factory.mktemp("gguf-package-e2e")
     checkpoint = root / "checkpoint"
     model = GPTQModel.load(
         str(MODEL_ID),
-        GGUFConfig(bits="q4_k_m", offload_to_disk=False),
+        quant=GGUFConfig(bits="q4_k_m", offload_to_disk=False),
         device="cuda:0",
         dtype=torch.float16,
     )
@@ -67,7 +65,7 @@ def engines(tmp_path_factory):
     packaged = package(
         GGUFPackageConfig(model_path=str(checkpoint), out_path=str(root / "packaged.gguf"))
     )
-    tokenizer = AutoTokenizer.from_pretrained(str(checkpoint), local_files_only=True)
+    tokenizer = Tokenizer.load(src=str(checkpoint), local_files_only=True)
     prompt = tokenizer.apply_chat_template(
         MESSAGES, tokenize=False, add_generation_prompt=True, enable_thinking=False
     )

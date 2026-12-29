@@ -180,7 +180,7 @@ it remains valid.
 
 ```mermaid
 flowchart TD
-    A["from_quantized(device_map)"] --> B["_device_map_uses_cpu(explicit_device_map)"]
+    A["_load_quantized(device_map)"] --> B["_device_map_uses_cpu(explicit_device_map)"]
     B --> C{"any CPU entry, or a cpu<br/>max_memory budget?"}
     C -- "no" --> D["cpu_offload = False"]
     C -- "yes" --> E["cpu_offload = True"]
@@ -200,6 +200,11 @@ flowchart TD
 `gptq_exllamav2` request with a CPU-offload map raises with the same message.
 
 ### Kernel declarations that pick the post-init, offload and pack route
+
+Processors pass the new kernel and the original layer directly to
+`pack_module(module, layer, name=name, scales=scales, zeros=zeros, g_idx=g_idx, quant=quant)`.
+The kernel class determines the packing arguments. The processor owns any
+parent lock and installs the kernel only after packing succeeds.
 
 `gptqmodel_post_init`, `_reselect_offloaded_marlin_kernels`,
 `_offload_replacement_class` and `pack_module` read class attributes declared
@@ -375,7 +380,7 @@ named ones, and places units in order:
 ```mermaid
 flowchart TD
     A["GPTQModel.load(max_memory=...)"]
-    A --> B["from_quantized pops max_memory"]
+    A --> B["_load_quantized pops max_memory"]
     B --> C["_normalize_max_memory"]
     C --> D["ordered list of<br/>device string and byte budget"]
     D --> E["build_layerwise_device_map<br/>device_strs = budget devices"]
@@ -393,7 +398,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["from_quantized(device, device_map, max_memory)"] --> B["_normalize_explicit_placement"]
+    A["_load_quantized(device, device_map, max_memory)"] --> B["_normalize_explicit_placement"]
     B --> C{"explicit device_map dict<br/>and max_memory?"}
     C -- "yes" --> D["ValueError:<br/>pass one, not both"]
     C -- "no" --> E{"indexed device and<br/>no max_memory?"}

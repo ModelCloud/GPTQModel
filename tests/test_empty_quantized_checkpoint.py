@@ -30,7 +30,7 @@ def source(tmp_path):
 def _load(source, dynamic=None, rotation=None, config=QuantizeConfig):
     return GPTQModel.load(
         str(source[0]), backend=BACKEND.TORCH, dtype=torch.float16,
-        quantize_config=config(
+        quant=config(
             bits=8, group_size=32, device="cpu", offload_to_disk=False,
             dynamic=dynamic, rotation=rotation,
         ),
@@ -97,9 +97,9 @@ def test_rotated_empty_run_retry_refuses_before_mutation(source, monkeypatch, co
         _quantize(model, source)
     calibration = CalibrationConfig(dataset=source[1], batch_size=1, min_length=1)
     with pytest.raises(EnvironmentError, match="rotated the weights"):
-        model.quantize(calibration, embed_quant_mode=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)
+        model.quantize(calibration, embed=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)
     with pytest.raises(EnvironmentError, match="rotated the weights"):
-        model.requantize(calibration, embed_quant_mode=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)
+        model.requantize(calibration, embed=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)
     with pytest.raises(EnvironmentError, match="rotated the weights"):
         model.requantize(calibration, norm=NormConfig(teacher=str(source[0])), backend=BACKEND.TORCH)
     assert len(rotated) == 1
@@ -150,7 +150,7 @@ def test_completed_rotation_skips_second_fusion(source, monkeypatch):
 
     monkeypatch.setattr(base, "fuse_layer_norms", unexpected_fusion)
     calibration = CalibrationConfig(dataset=source[1], batch_size=1, min_length=1)
-    model.quantize(calibration, embed_quant_mode=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)
+    model.quantize(calibration, embed=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)
     assert torch.equal(model.model.get_input_embeddings().weight, weight)
     assert "lm_head.qweight" in model.model.state_dict()
 
@@ -168,4 +168,4 @@ def test_rotation_failure_after_finalize_blocks_endpoint_retry(source, monkeypat
     assert model.quantized
     calibration = CalibrationConfig(dataset=source[1], batch_size=1, min_length=1)
     with pytest.raises(EnvironmentError, match="rotated the weights"):
-        model.requantize(calibration, embed_quant_mode=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)
+        model.requantize(calibration, embed=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)

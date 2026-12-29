@@ -12,6 +12,7 @@ from torch.nn import functional as F
 
 from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.mla import deepseek_v3_topk
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix, rotate_pairs
 from gptqmodel_torch.vision_patches import patch_windows
@@ -209,14 +210,13 @@ class _MoEMLP(nn.Module):
         return F.linear(flat.float(), self.router.weight.float())
 
     def route(self, logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        probabilities = torch.sigmoid(logits.float())
-        corrected = probabilities + self.router.e_score_correction_bias.to(probabilities)
-        selected = corrected.argsort(dim=-1, descending=True, stable=True)[..., : self.top_k]
-        weights = probabilities.gather(-1, selected)
-        if self.normalize_topk:
-            weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
-        weights = weights * self.scale
-        return weights, selected
+        logits = logits.float()
+        return deepseek_v3_topk(
+            logits, self.router.e_score_correction_bias.to(logits),
+            groups=1, keep=1, top_k=self.top_k,
+            normalize=self.top_k > 1 and self.normalize_topk,
+            scale=self.scale, stable=True,
+        )
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
         tokens = hidden.reshape(-1, hidden.size(-1))

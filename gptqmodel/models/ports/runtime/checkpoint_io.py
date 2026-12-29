@@ -17,12 +17,14 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import pcre
 import torch
 from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_load_options
 
 from ...._model_global_state import model_global_state_lock
 from .checkpoint import (
@@ -84,6 +86,8 @@ class LoadStateDictConfig:
     weight_mapping: list | None = None
     disable_mmap: bool | None = None
     checkpoint_sidecar: CheckpointSidecar | None = None
+    dense_dtypes: DtypeConfig | None = None
+    storage_dtypes: dict = field(default_factory=dict)
 
     @property
     def is_quantized(self) -> bool:
@@ -471,7 +475,8 @@ def get_model_conversion_mapping(model, key_mapping=None, hf_quantizer=None, add
         and model_type not in USER_REGISTERED_MAPPINGS
     ):
         conversions = get_checkpoint_conversion_mapping(class_name)
-        if conversions is None and model_type:
+        # An owned loader can retain checkpoint layouts that the framework mapping splits.
+        if conversions is None and model_type and not getattr(model, "_owns_checkpoint_key_normalization", False):
             conversions = get_checkpoint_conversion_mapping(model_type)
         if conversions is not None:
             weight_conversions.extend(conversions)
@@ -800,6 +805,11 @@ def load_checkpoint_weights(model, state_dict, checkpoint_files, load_config):
     if from_files:
         _fill_checkpoint_sidecar(model, state_dict, load_config)
 
+    if getattr(load_config, "dense_dtypes", None) is not None:
+        from ....dtypes import DtypePlan
+
+        model.dtypes = DtypePlan.resolve(model, load_config.dense_dtypes, load_config.dtype, state_dict)
+        load_config = replace(load_config, storage_dtypes=model.dtypes.parameters)
     loading_info, _ = convert_and_load_state_dict_in_model(
         model=model,
         state_dict=state_dict,
@@ -986,13 +996,15 @@ def load(
     ignore_mismatched_sizes=False,
     force_download=False,
     local_files_only=False,
-    token=None,
+    auth: str | None = None,
+    dtype=None,
     revision="main",
     use_safetensors=None,
     weights_only=True,
     fusion_config=None,
     disable_mmap=None,
     _checkpoint_sidecar: CheckpointSidecar | None = None,
+    _dense_dtypes: DtypeConfig | None = None,
     **kwargs,
 ):
     """Instantiate ``cls`` and load a local or hub checkpoint into it."""
@@ -1001,7 +1013,7 @@ def load(
     proxies = kwargs.pop("proxies", None)
     kwargs.pop("tqdm_class", None)
     output_loading_info = kwargs.pop("output_loading_info", False)
-    dtype = kwargs.pop("dtype", None)
+    validate_checkpoint_load_options(auth, kwargs)
     device_map = kwargs.pop("device_map", None)
     kwargs.pop("max_memory", None)
     kwargs.pop("offload_folder", None)
@@ -1060,15 +1072,16 @@ def load(
     if dtype is None:
         dtype = "auto"
 
-    download_kwargs = {
+    download_options = {
         "cache_dir": cache_dir,
         "force_download": force_download,
         "proxies": proxies,
         "local_files_only": local_files_only,
-        "token": token,
         "revision": revision,
         "subfolder": subfolder,
     }
+
+    download_kwargs = {**download_options, "token": auth}
 
     from .configuration import ConfigBase
 
@@ -1080,7 +1093,7 @@ def load(
                 f"{cls.__name__} does not define `config_class`; pass an explicit config to `load`."
             )
         config, model_kwargs = config_class.load(
-            config_path, return_unused_kwargs=True, **download_kwargs, **kwargs
+            config_path, return_unused_kwargs=True, auth=auth, **download_options, **kwargs
         )
     else:
         config = copy.deepcopy(config)
@@ -1146,9 +1159,14 @@ def load(
         use_safetensors=use_safetensors,
         disable_mmap=disable_mmap,
         checkpoint_sidecar=_checkpoint_sidecar,
+        dense_dtypes=_dense_dtypes,
     )
     loading_info = model._load_checkpoint_weights(state_dict, checkpoint_files, load_config)
     loading_info = _finalize_model_loading(model, load_config, loading_info)
+    if _dense_dtypes is not None:
+        if not hasattr(model, "dtypes"):
+            raise ValueError(f"{cls.__name__} uses a custom checkpoint reader without dense dtype support")
+        model.dtypes.install(model)
     model.eval()
     model.use_kernels = False
 
@@ -1156,7 +1174,7 @@ def load(
         model.configure_generation(
             generation_config,
             src,
-            download_kwargs=download_kwargs,
+            download_kwargs={**download_options, "auth": auth},
         )
 
     if hf_quantizer is not None:
@@ -1336,6 +1354,11 @@ def _resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None
 
     if pad_to_multiple_of is not None:
         new_num_tokens = new_embeddings.weight.shape[0]
+    resize_output_embeddings(model, new_num_tokens, mean_resizing)
+    return model.get_input_embeddings()
+
+
+def resize_output_embeddings(model, new_num_tokens, mean_resizing=True):
     if model.get_output_embeddings() is not None:
         old_lm_head = model.get_output_embeddings()
         if isinstance(old_lm_head, nn.Embedding):
@@ -1351,7 +1374,6 @@ def _resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None
         old_lm_head_requires_grad = old_lm_head.weight.requires_grad
         new_lm_head.requires_grad_(old_lm_head_requires_grad)
         model.set_output_embeddings(new_lm_head)
-    return model.get_input_embeddings()
 
 
 def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None, mean_resizing=True):
@@ -1367,22 +1389,40 @@ def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None,
     return model_embeds
 
 
+if TYPE_CHECKING:
+    from ....dtypes import DtypeConfig
+    from ....reshard import ShardConfig
+
+
 def save(
     model,
     dst,
+    *,
     is_main_process=True,
     state_dict=None,
     push_to_hub=False,
-    max_shard_size="50GB",
+    shard: ShardConfig | None = None,
+    meta: dict[str, str] | None = None,
     variant=None,
-    token=None,
     save_peft_format=True,
     save_original_format=True,
     distributed_checkpoint=False,
-    **kwargs,
 ):
     """Save the model's config, generation config and safetensors weights."""
 
+    from ....reshard import ShardConfig
+    from ...writer import (
+        _normalize_metadata,
+        _read_safetensors_weight_map,
+        _retire_superseded_weight_shards,
+        _write_checkpoint_shards,
+    )
+
+    policy = ShardConfig.for_save(shard, "50GB")
+    if variant and policy.per_layer:
+        raise ValueError("variant is not supported with per-layer shards")
+
+    metadata = {**_normalize_metadata(meta), "format": "pt"}
     if push_to_hub:
         raise NotImplementedError("GPT-QModel does not upload checkpoints from `save`.")
     if distributed_checkpoint:
@@ -1410,12 +1450,17 @@ def save(
     if save_original_format:
         state_dict = revert_weight_conversion(model, state_dict)
 
+    if policy.per_layer:
+        _write_checkpoint_shards(state_dict, dst, shard=policy, meta=metadata, model=model)
+        return
+
     weights_name = _add_variant("model.safetensors", variant)
     filename_pattern = weights_name.replace(".safetensors", "{suffix}.safetensors")
     from huggingface_hub import split_torch_state_dict_into_shards
 
+    previous = {} if variant else (_read_safetensors_weight_map(dst) or {})
     state_dict_split = split_torch_state_dict_into_shards(
-        state_dict, filename_pattern=filename_pattern, max_shard_size=max_shard_size
+        state_dict, filename_pattern=filename_pattern, max_shard_size=policy.limit or (1 << 63) - 1
     )
 
     weights_no_suffix = weights_name.replace(".safetensors", "")
@@ -1431,7 +1476,6 @@ def save(
         ):
             os.remove(full_filename)
 
-    metadata = {"format": "pt"}
     for shard_file, tensor_names in state_dict_split.filename_to_tensors.items():
         shard_state_dict = {}
         for tensor_name in tensor_names:
@@ -1439,6 +1483,7 @@ def save(
             shard_state_dict[tensor_name] = tensor.detach().contiguous()
         _save_safetensors(shard_state_dict, os.path.join(dst, shard_file), metadata=metadata)
 
+    save_index_file = os.path.join(dst, _add_variant("model.safetensors.index.json", variant))
     if state_dict_split.is_sharded:
         index = {
             "metadata": {
@@ -1447,9 +1492,13 @@ def save(
             },
             "weight_map": state_dict_split.tensor_to_filename,
         }
-        save_index_file = os.path.join(dst, _add_variant("model.safetensors.index.json", variant))
         with open(save_index_file, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
+    elif os.path.isfile(save_index_file):
+        os.remove(save_index_file)
+    if state_dict_split.is_sharded and os.path.isfile(os.path.join(dst, weights_name)):
+        os.remove(os.path.join(dst, weights_name))
+    _retire_superseded_weight_shards(dst, previous.values(), state_dict_split.filename_to_tensors)
 
 
 def _save_safetensors(tensors: dict, filename: str, metadata=None) -> None:

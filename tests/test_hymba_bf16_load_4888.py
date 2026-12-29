@@ -15,7 +15,7 @@ Two independent generic defects:
   The package-owned port declares ``A_log`` in
   ``_keep_in_fp32_modules_strict``, so transformers keeps it fp32 and the guard
   exempts it through that declaration, without GPT-QModel hooking
-  ``PreTrainedModel.post_init``.
+  ``ModelBase.post_init``.
 
 The tests use small synthetic fixtures: the real Hymba needs remote code with
 ``mamba_ssm``/``causal_conv1d``/``flash_attn``.
@@ -28,11 +28,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn as nn
-from transformers import LlamaConfig, PreTrainedModel
 
+from gptqmodel import ModelBase
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.definitions.hymba import HymbaQModel
-from gptqmodel.utils.hf import assert_loaded_model_state
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.utils.loading import assert_loaded_model_state
 
 
 class _RootBareParameterModel(nn.Module):
@@ -86,7 +87,7 @@ class _GuardConfig(LlamaConfig):
     model_type = "guard_hymba_4888"
 
 
-class _GuardModel(PreTrainedModel):
+class _GuardModel(ModelBase):
     """One parameter constructed bf16 and one the constructor allocates in fp32."""
 
     config_class = _GuardConfig
@@ -144,7 +145,7 @@ def test_dtype_guard_still_rejects_corrupted_fp32():
         )
 
 
-class _UndeclaredFp32Model(PreTrainedModel):
+class _UndeclaredFp32Model(ModelBase):
     """A constructor-made fp32 parameter that the model never declared."""
 
     config_class = _GuardConfig
@@ -174,8 +175,8 @@ class _TinyConfig(LlamaConfig):
     model_type = "tiny_hymba_4888"
 
 
-class _TinyHymbaLikeModel(PreTrainedModel):
-    """A real ``from_pretrained`` load with one construction-time fp32 param."""
+class _TinyHymbaLikeModel(ModelBase):
+    """A real ``load`` load with one construction-time fp32 param."""
 
     config_class = _TinyConfig
     _keep_in_fp32_modules_strict = ["A_log"]
@@ -198,28 +199,28 @@ def test_real_bf16_load_keeps_the_construction_fp32_parameter(tmp_path):
         num_hidden_layers=1,
         num_attention_heads=2,
     )
-    _TinyHymbaLikeModel(config).to(torch.bfloat16).save_pretrained(tmp_path)
+    _TinyHymbaLikeModel(config).to(torch.bfloat16).save(dst=tmp_path)
 
-    loaded = _TinyHymbaLikeModel.from_pretrained(tmp_path, dtype=torch.bfloat16)
+    loaded = _TinyHymbaLikeModel.load(src=tmp_path, dtype=torch.bfloat16)
 
     assert loaded.A_log.dtype is torch.float32
     assert loaded.linear.weight.dtype is torch.bfloat16
     assert_loaded_model_state(
         loaded,
-        api_name="_TinyHymbaLikeModel.from_pretrained",
+        api_name="_TinyHymbaLikeModel.load",
         expected_dtype=torch.bfloat16,
         require_uniform_dtype=True,
     )
 
 
 def test_hymba_port_pins_a_log_to_fp32():
-    from gptqmodel.models.ports.hymba.modeling_hymba import HymbaPreTrainedModel
+    from gptqmodel.models.ports.hymba.modeling_hymba import HymbaModelBase
 
-    assert "A_log" in HymbaPreTrainedModel._keep_in_fp32_modules_strict
+    assert "A_log" in HymbaModelBase._keep_in_fp32_modules_strict
 
 
-def test_load_never_wraps_pretrained_model_post_init():
-    original = PreTrainedModel.post_init
+def test_load_never_wraps_model_base_post_init():
+    original = ModelBase.post_init
     _construct(_GuardModel)
-    assert PreTrainedModel.post_init is original
+    assert ModelBase.post_init is original
     assert not hasattr(_construct(_GuardModel), "_gptqmodel_construction_parameter_dtypes")

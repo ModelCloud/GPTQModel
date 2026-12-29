@@ -116,7 +116,17 @@ try:
 except BaseException:
     pass
 
-from gptqmodel import BACKEND, DEBUG_ON, CalibrationConfig, GPTQModel, SinkTokenPolicy  # noqa: E402
+from gptqmodel import (  # noqa: E402
+    BACKEND,
+    DEBUG_ON,
+    CalibrationConfig,
+    EagerAttn,
+    Flash2Attn,
+    GPTQModel,
+    RemoteCodeConfig,
+    ShardConfig,
+    SinkTokenPolicy,
+)
 from gptqmodel.looper.module_looper import StopMainLoop  # noqa: E402
 from gptqmodel.models.base import BaseQModel  # noqa: E402
 from gptqmodel.models.ports.native.auto import NativeProcessor  # noqa: E402
@@ -138,7 +148,7 @@ from gptqmodel.quantization.config import (  # noqa: E402
     WeightOnlyConfig,
     resolve_quant_format,
 )
-from gptqmodel.utils.hf import load_hf_tokenizer  # noqa: E402
+from gptqmodel.utils.loading import load_tokenizer  # noqa: E402
 from gptqmodel.utils.logger import render_table  # noqa: E402
 from gptqmodel.utils.model import MODALITY  # noqa: E402
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
@@ -308,7 +318,7 @@ def _checkpoint_is_prequantized(
         _is_supported_quantization_config,
     )
     from gptqmodel.models.loader import native_floatx_source_format
-    from gptqmodel.utils.hf import load_model_config
+    from gptqmodel.utils.loading import load_model_config
 
     try:
         src = os.fspath(src).strip()
@@ -435,7 +445,7 @@ class ModelTest(unittest.TestCase):
     PARO_TRAIN_SAMPLES = None
 
     SAVE_PATH = None  # default is temp folder
-    SPLIT_BY: Optional[str] = None
+    SHARD: Optional[ShardConfig] = None
 
     USE_FLASH_ATTN = True
 
@@ -1603,7 +1613,7 @@ class ModelTest(unittest.TestCase):
 
     @classmethod
     def load_tokenizer(cls, src, trust_remote_code=False):
-        return load_hf_tokenizer(src, trust_remote_code=trust_remote_code)
+        return load_tokenizer(src, trust_remote_code=trust_remote_code)
 
     @classmethod
     def load_dataset(cls, tokenizer=None, rows: int = 0):
@@ -1825,11 +1835,11 @@ class ModelTest(unittest.TestCase):
 
         if self.USE_FLASH_ATTN:
             if is_flash_attn_2_available():
-                args["attn_implementation"] = "flash_attention_2"
+                args["attn"] = Flash2Attn()
             else:
                 log.warn("flash-attn requested but not available; falling back to framework defaults")
         else:
-            args["attn_implementation"] = "eager"
+            args["attn"] = EagerAttn()
 
 
         log.info(f"args: {args}")
@@ -1851,7 +1861,7 @@ class ModelTest(unittest.TestCase):
             # below the continuous-batching cache budget used during
             # evaluation, so keep small models on one device end to end.
             quantize_config.compute_device_filter = _first_cuda_device_filter
-        load_kwargs = dict(trust_remote_code=trust_remote_code, dtype=dtype, **args)
+        load_kwargs = dict(remote=RemoteCodeConfig(model=trust_remote_code, tokenizer=trust_remote_code), dtype=dtype, **args)
         if "placement" not in load_kwargs and "device" not in load_kwargs:
             if self.LOAD_BACKEND == torch_fused_backend:
                 load_kwargs["placement"] = "cpu"
@@ -1869,7 +1879,7 @@ class ModelTest(unittest.TestCase):
             trust_remote_code=trust_remote_code,
             load_kwargs=load_kwargs,
         ):
-            load_call_kwargs["quantize_config"] = quantize_config
+            load_call_kwargs["quant"] = quantize_config
         model = GPTQModel.load(src, **load_call_kwargs)
 
         self._layer_stop_callback = None
@@ -1974,7 +1984,7 @@ class ModelTest(unittest.TestCase):
                     os.makedirs(path, exist_ok=True)
                     self.clear_directory(path)
 
-                    model.save(path, split_by=self.SPLIT_BY)
+                    model.save(path, shard=self.SHARD)
                     self._print_post_quant_artifacts(path)
 
                     if not reload_after_save:
@@ -2050,11 +2060,11 @@ class ModelTest(unittest.TestCase):
 
         if self.USE_FLASH_ATTN:
             if is_flash_attn_2_available():
-                load_kwargs["attn_implementation"] = "flash_attention_2"
+                load_kwargs["attn"] = Flash2Attn()
             else:
                 log.warn("flash-attn requested but not available; falling back to framework defaults")
         else:
-            load_kwargs["attn_implementation"] = "eager"
+            load_kwargs["attn"] = EagerAttn()
 
         active_backend = backend if backend is not None else self._current_load_backend()
         torch_fused_backend = self._torch_fused_backend()
@@ -2086,7 +2096,7 @@ class ModelTest(unittest.TestCase):
 
         model = GPTQModel.load(
             src,
-            trust_remote_code=trust_remote_code,
+            remote=RemoteCodeConfig(model=trust_remote_code, tokenizer=trust_remote_code),
             backend=active_backend,
             adapter=self.EORA,
             **load_kwargs

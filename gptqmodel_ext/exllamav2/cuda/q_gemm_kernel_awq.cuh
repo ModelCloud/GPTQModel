@@ -43,7 +43,7 @@ typedef void (*fp_gemm_half_q_half_gptq_kernel)
 );
 
 template <bool first_block, int m_count>
-__global__ void gemm_half_q_half_gptq_kernel
+__global__ void cutlass_gemm_half_q_half_gptq_kernel
 (
     const half* __restrict__ a,
     const uint32_t* __restrict__ b_q_weight,
@@ -220,28 +220,28 @@ __global__ void gemm_half_q_half_gptq_kernel
 fp_gemm_half_q_half_gptq_kernel pick_gemm_half_q_half_gptq_kernel(bool first_block, const int m_count)
 {
     #if BLOCK_M_SIZE_MAX >= 1
-    if (m_count == 1) return gemm_half_q_half_gptq_kernel<true, 1>;
+    if (m_count == 1) return cutlass_gemm_half_q_half_gptq_kernel<true, 1>;
     #endif
     #if BLOCK_M_SIZE_MAX >= 2
-    if (m_count == 2) return gemm_half_q_half_gptq_kernel<true, 2>;
+    if (m_count == 2) return cutlass_gemm_half_q_half_gptq_kernel<true, 2>;
     #endif
     #if BLOCK_M_SIZE_MAX >= 3
-    if (m_count == 3) return gemm_half_q_half_gptq_kernel<true, 3>;
+    if (m_count == 3) return cutlass_gemm_half_q_half_gptq_kernel<true, 3>;
     #endif
     #if BLOCK_M_SIZE_MAX >= 4
-    if (m_count == 4) return gemm_half_q_half_gptq_kernel<true, 4>;
+    if (m_count == 4) return cutlass_gemm_half_q_half_gptq_kernel<true, 4>;
     #endif
     #if BLOCK_M_SIZE_MAX >= 5
-    if (m_count == 5) return gemm_half_q_half_gptq_kernel<true, 5>;
+    if (m_count == 5) return cutlass_gemm_half_q_half_gptq_kernel<true, 5>;
     #endif
     #if BLOCK_M_SIZE_MAX >= 6
-    if (m_count == 6) return gemm_half_q_half_gptq_kernel<true, 6>;
+    if (m_count == 6) return cutlass_gemm_half_q_half_gptq_kernel<true, 6>;
     #endif
     #if BLOCK_M_SIZE_MAX >= 7
-    if (m_count == 7) return gemm_half_q_half_gptq_kernel<true, 7>;
+    if (m_count == 7) return cutlass_gemm_half_q_half_gptq_kernel<true, 7>;
     #endif
     #if BLOCK_M_SIZE_MAX >= 8
-    if (m_count == 8) return gemm_half_q_half_gptq_kernel<true, 8>;
+    if (m_count == 8) return cutlass_gemm_half_q_half_gptq_kernel<true, 8>;
     #endif
     return NULL;
 }

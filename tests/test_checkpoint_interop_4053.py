@@ -33,7 +33,7 @@ from transformers import (
     MistralForCausalLM,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, HubConfig
 from gptqmodel.nn_modules.qlinear.exllamav2 import ExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.gemv_fast_awq import pack_intweight
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
@@ -252,7 +252,7 @@ def _build_gptq_v1_checkpoint(path, tiny_model=None):
         zeros = torch.full_like(scales, 8)
         quant.pack_original(linear, scales, zeros)
         model.set_submodule(name, quant)
-    convert_gptq_v2_to_v1_format(model, qcfg, TorchLinear)
+    convert_gptq_v2_to_v1_format(model)
     # The module was constructed for the v2 export format; after the explicit
     # conversion it holds v1 words and must emit them under the v1 label.
     for module in model.modules():
@@ -274,7 +274,7 @@ def _load(path, backend=BACKEND.GPTQ_TORCH, device="cpu"):
         backend=backend,
         device=device,
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
 
 
@@ -537,7 +537,7 @@ def _build_legacy_qzeros_checkpoint(tmp_path):
 
     wrapped = GPTQModel.load(
         str(current_dir),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=BITS, group_size=GROUP, desc_act=False, sym=True, device="cpu",
         ),
         backend=BACKEND.GPTQ_TORCH,
@@ -816,7 +816,7 @@ def test_native_writer_still_saves_runtime_layout_kernel(tmp_path, backend):
         backend=backend,
         device="cuda:0",
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
     reference = _logits(model.model)
 
@@ -827,7 +827,7 @@ def test_native_writer_still_saves_runtime_layout_kernel(tmp_path, backend):
         backend=backend,
         device="cuda:0",
         dtype=torch.float16,
-        local_files_only=True,
+        hub=HubConfig(offline=True),
     )
     assert _relative_error(reference, _logits(reloaded.model)) < 1e-5
 

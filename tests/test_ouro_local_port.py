@@ -10,11 +10,11 @@ from awq_neutrality import assert_awq_folds_neutral
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, RemoteCodeConfig, ShardConfig
 from gptqmodel.models.definitions.ouro import OuroQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.ouro import OuroConfig, OuroForCausalLM, UniversalTransformerCache
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 
 
 @pytest.fixture(autouse=True)
@@ -165,8 +165,8 @@ def test_recurrent_decoder_matches_independent_equations(kv_heads, steps, slidin
     assert len(actual.hidden_states) == steps * 2 + 1
     # sdpa returns no attention weights, so nothing is captured for it.
     assert len(actual.attentions) == (0 if backend == "sdpa" else steps * 2)
-    assert len(actual.past_key_values.layers) == steps * 2
-    for layer, (k, v) in zip(actual.past_key_values.layers, cache_expected):
+    assert len(actual.cache.layers) == steps * 2
+    for layer, (k, v) in zip(actual.cache.layers, cache_expected):
         torch.testing.assert_close(layer.keys.double(), k, atol=3e-5, rtol=2e-4)
         torch.testing.assert_close(layer.values.double(), v, atol=3e-5, rtol=2e-4)
 
@@ -222,9 +222,9 @@ def test_padded_cache_continuation_generation_and_safetensors(tmp_path, dtype, b
                 ids[:, offset:end],
                 attention_mask=mask[:, :end],
                 position_ids=positions[:, offset:end],
-                past_key_values=cache,
+                cache=cache,
             )
-            cache = out.past_key_values
+            cache = out.cache
             parts.append(out.logits)
             assert all(cache.get_seq_length(i) == end for i in range(8))
             offset = end
@@ -245,7 +245,7 @@ def test_padded_cache_continuation_generation_and_safetensors(tmp_path, dtype, b
         assert torch.equal(greedy, manual)
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, max_shard_size="20KB")
+            model.save(path, shard=ShardConfig(layout="flat", max_shard_size="20KB"))
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OuroQModel.loader.load(path, dtype=dtype, attn_implementation=backend).eval()
             for key, value in model.state_dict().items():
@@ -266,14 +266,15 @@ def write_checkpoint(path, **config_kwargs):
     model.save(path)
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     tokenizer = Tokenizer(
         WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "a": 4, "b": 5, "c": 6, "d": 7}, unk_token="[UNK]")
     )
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]"
-    ).save_pretrained(path)
+    ).save(dst=path)
     cfg = json.loads((path / "config.json").read_text())
     cfg["auto_map"] = {"AutoConfig": "hostile.Bad", "AutoModelForCausalLM": "hostile.Bad"}
     (path / "config.json").write_text(json.dumps(cfg))
@@ -302,8 +303,8 @@ def test_public_owned_loader_hostile_metadata_and_same_path_retry(tmp_path, monk
         expected = source(ids, use_cache=False).logits
     loaded = GPTQModel.load(
         str(tmp_path),
-        quantize_config=None,
-        trust_remote_code=trust,
+        quant=None,
+        remote=RemoteCodeConfig(model=trust, tokenizer=trust),
         device="cpu",
         dtype=torch.float32,
         backend=BACKEND.TORCH,
@@ -339,21 +340,21 @@ def test_cache_failure_clear_rebuild_and_depth_contract(monkeypatch):
 
     monkeypatch.setattr(layer, "forward", fail)
     with pytest.raises(RuntimeError, match="injected"):
-        model(ids, past_key_values=cache)
+        model(ids, cache=cache)
     assert fired and cache.get_seq_length() == 3
     monkeypatch.setattr(layer, "forward", original)
     with pytest.raises(ValueError, match="Incomplete"):
-        model(ids, past_key_values=cache)
+        model(ids, cache=cache)
     cache.clear()
     with torch.inference_mode():
-        retried = model(ids, past_key_values=cache).logits
+        retried = model(ids, cache=cache).logits
         torch.testing.assert_close(retried, model(ids, use_cache=False).logits)
     with pytest.raises(ValueError, match="depth"):
-        model(ids, past_key_values=UniversalTransformerCache(6))
+        model(ids, cache=UniversalTransformerCache(6))
     with pytest.raises(ValueError, match="dynamic recurrent"):
-        model(ids, past_key_values=object())
+        model(ids, cache=object())
     with pytest.raises(ValueError, match="use_cache"):
-        model(ids, past_key_values=cache, use_cache=False)
+        model(ids, cache=cache, use_cache=False)
 
 
 @pytest.mark.parametrize("configured", [False, True])
@@ -364,15 +365,15 @@ def test_source_native_dynamic_cache_input_and_continuation(configured):
     ids = torch.tensor([[4, 5, 6, 7, 8]])
     supplied = DynamicCache(config=model.config) if configured else DynamicCache()
     with torch.inference_mode():
-        output = model(ids[:, :3], past_key_values=supplied)
+        output = model(ids[:, :3], cache=supplied)
         if not configured:
-            assert output.past_key_values is supplied
+            assert output.cache is supplied
         else:
-            assert type(output.past_key_values) is UniversalTransformerCache
-        continuation = model(ids[:, 3:], past_key_values=output.past_key_values)
+            assert type(output.cache) is UniversalTransformerCache
+        continuation = model(ids[:, 3:], cache=output.cache)
         reference = model(ids, use_cache=False)
         torch.testing.assert_close(continuation.logits, reference.logits[:, 3:], atol=3e-5, rtol=2e-4)
-        assert all(continuation.past_key_values.get_seq_length(i) == 5 for i in range(8))
+        assert all(continuation.cache.get_seq_length(i) == 5 for i in range(8))
 
 
 @pytest.mark.parametrize("assign", [False, True])
@@ -488,7 +489,7 @@ def test_public_awq_all_reused_linears_two_exact_reloads(tmp_path, kv_heads, off
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload") if offload else None,
     )
-    loaded = GPTQModel.load(str(source_dir), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    loaded = GPTQModel.load(str(source_dir), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     assert (loaded.checkpoint_source is not None) is offload
     assert any(parameter.is_meta for parameter in loaded.model.parameters()) is offload
     calibration = [
@@ -574,7 +575,7 @@ def test_public_gptq_eora_calibrates_each_processor_on_its_own_capture(tmp_path)
 
     def quantize(adapter, **calibration):
         qcfg = QuantizeConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False, adapter=adapter)
-        loaded = GPTQModel.load(str(source_dir), quantize_config=qcfg, backend=BACKEND.TORCH)
+        loaded = GPTQModel.load(str(source_dir), quant=qcfg, backend=BACKEND.TORCH)
         loaded.quantize(CalibrationConfig(batch_size=1, min_length=1, **calibration), backend=BACKEND.TORCH)
         packed = {
             name: value.clone()

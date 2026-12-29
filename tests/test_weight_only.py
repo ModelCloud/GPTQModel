@@ -29,7 +29,6 @@ from gptqmodel.quantization.config import (
     AutoModuleDecoderConfig,
     GGUFBits,
     GGUFConfig,
-    QuantizeConfig,
     RTNConfig,
     SmoothMAD,
     quant_bits_width,
@@ -224,15 +223,8 @@ def _build_rtn_gptq_module(case: dict[str, torch.Tensor | int | torch.dtype | to
     #
     # This helper intentionally performs that round-trip so the microbench
     # validates export + reload behavior, not just the raw in-memory pack path.
-    convert_gptq_v2_to_v1_format_module(
-        module,
-        QuantizeConfig(bits=module.bits, quant_method=METHOD.GPTQ),
-    )
-    convert_gptq_v1_to_v2_format_module(
-        module,
-        bits=module.bits,
-        pack_dtype=module.pack_dtype,
-    )
+    convert_gptq_v2_to_v1_format_module(module)
+    convert_gptq_v1_to_v2_format_module(module)
     # Skip the compile-heavy TorchLinear override; the microbench only
     # needs unpack buffers initialized for numerical comparisons.
     PackableQuantLinear.post_init(module)
@@ -320,7 +312,7 @@ def test_rtn_batched_fit_preserves_saved_checkpoint(tmp_path, monkeypatch):
             patch.setattr(rtn.RTN, "_quantize_plain_group_batches", observe_batches)
             config = RTNConfig(bits=4, group_size=32, offload_to_disk=False, device=device,
                                compute_device_filter=lambda devices: [d for d in devices if d == device])
-            model = GPTQModel.load(str(source), config, dtype=torch.float16)
+            model = GPTQModel.load(str(source), quant=config, dtype=torch.float16)
             model.quantize(backend=BACKEND.TORCH)
         assert batch_calls == ([device] * 7 if name == "batched" else [])
         target = tmp_path / name
@@ -382,11 +374,7 @@ def test_baseqmodel_quantize_uses_weight_only_rtn_pipeline():
 
         dequant_module = copy.deepcopy(qmodule)
         if dequant_module.qzero_format() == 1:
-            convert_gptq_v1_to_v2_format_module(
-                dequant_module,
-                bits=dequant_module.bits,
-                pack_dtype=dequant_module.pack_dtype,
-            )
+            convert_gptq_v1_to_v2_format_module(dequant_module)
         if not hasattr(dequant_module, "wf_unsqueeze_zero"):
             dequant_module.post_init()
 

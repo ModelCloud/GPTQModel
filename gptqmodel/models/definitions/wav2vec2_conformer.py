@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Quantize split attention and Macaron MLP projections in Conformer CTC."""
+
+from ..local import DecoderCheckpointLoader
+from ..ports.wav2vec2_conformer.checkpoint import checkpoint_key
+from .wav2vec2 import Wav2Vec2CTCQModel
+
+
+class Wav2Vec2ConformerCTCQModel(Wav2Vec2CTCQModel):
+    loader = DecoderCheckpointLoader(
+        config_class="gptqmodel.models.ports.wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
+        model_class="gptqmodel.models.ports.wav2vec2_conformer.modeling.Wav2Vec2ConformerForCTC",
+        processor_class="gptqmodel.models.ports.wav2vec2_conformer.processing.Wav2Vec2ConformerProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    module_tree = ["wav2vec2_conformer", "encoder", "layers", "#", {
+        "mlp_before_layernorm:!": (),
+        "mlp_before": ("up:0", "down:1"),
+        "self_attn_layer_norm:!": (),
+        # The rotary variant shares rotated inputs between q and k. Values use the original inputs.
+        "self_attn:!": {"": ("q:2", "k:2", "v:3", "out:4", "relative_k_proj:!")},
+        "conv": ("layernorm:!", "up_conv:!", "depth_conv:!", "batchnorm:!", "down_conv:!"),
+        "mlp_layernorm:!": (),
+        "mlp": ("up:5", "down:6"),
+        "final_layernorm:!": (),
+    }]
+
+    @classmethod
+    def _load_source(cls, src, *args, **kwargs):
+        instance = super()._load_source(src, *args, **kwargs)
+        source = instance.checkpoint_source
+        rotary = getattr(instance.model.base_model.encoder, "rotary_emb", None)
+        if source is not None and rotary is not None and rotary.inv_freq.is_meta:
+            owner = f"{instance.model.base_model_prefix}.encoder.rotary_emb"
+            if source.resolve_tensor_source(owner, "inv_freq")[0] is None:
+                rotary.inv_freq, _ = rotary.compute_frequencies(device="cpu")
+        return instance

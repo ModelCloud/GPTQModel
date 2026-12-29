@@ -15,7 +15,7 @@ from transformers.models.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig as
 from transformers.models.qwen2_vl.configuration_qwen2_vl import Qwen2VLTextConfig as OracleQwen2VLTextConfig
 from transformers.models.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor as OracleQwen2VLProcessor
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import AttnConfig, CalibrationConfig, EagerAttn, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.ports import qwen2_vl
 from gptqmodel.models.ports.native.auto import NativeForCausalLM, NativeForImageTextToText, NativeModel
@@ -25,7 +25,7 @@ from gptqmodel.models.ports.native.qwen2_vl.modeling_qwen2_vl import Qwen2VLForC
 from gptqmodel.models.ports.native.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor
 from gptqmodel.models.ports.native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
 from gptqmodel.models.ports.runtime import TokenizersBackend
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.port_assets import read_port_asset, read_port_json
 
 
@@ -126,7 +126,7 @@ def _tiny_tokenizer(chat_template: str) -> TokenizersBackend:
 def save_fixture(path, text=False, hostile=False, legacy=False):
     torch.manual_seed(317)
     model = native_model(tiny_config(text, tied=legacy))
-    model.save(path, safe_serialization=True)
+    model.save(path)
     if legacy:
         from safetensors.torch import save_file
 
@@ -243,7 +243,7 @@ def test_selected_native_classes_and_public_security(tmp_path, monkeypatch, text
     config = load_model_config(path, trust_remote_code=trust)
     assert type(config) is type(reference.config)
     model = GPTQModel.load(
-        str(path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
+        str(path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust), attn=EagerAttn()
     )
     assert type(model.model) is type(reference)
     assert set(model.model.state_dict()) == set(reference.state_dict())
@@ -275,8 +275,8 @@ def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads,
         expected = output_tensor(reference, ids)
         torch.testing.assert_close(output_tensor(model, ids), expected)
         first = model(ids[:, :2], use_cache=True)
-        continued = model(ids[:, 2:5], past_key_values=first.past_key_values, use_cache=True)
-        tail = model(ids[:, 5:], past_key_values=continued.past_key_values, use_cache=True)
+        continued = model(ids[:, 2:5], cache=first.cache, use_cache=True)
+        tail = model(ids[:, 5:], cache=continued.cache, use_cache=True)
         actual = tail.last_hidden_state if text else tail.logits
         torch.testing.assert_close(
             actual,
@@ -284,7 +284,7 @@ def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads,
             atol=0.004 if dtype != torch.float32 else 1e-6,
             rtol=0.02 if dtype != torch.float32 else 1e-5,
         )
-        assert tail.past_key_values.get_seq_length() == 6
+        assert tail.cache.get_seq_length() == 6
         if not text:
             for beams in (1, 3):
                 assert torch.equal(
@@ -294,7 +294,7 @@ def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads,
         state = {k: v.clone() for k, v in model.state_dict().items()}
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, safe_serialization=True)
+            model.save(path)
             assert not list(path.glob("*.bin"))
             config = Qwen2VLQModel.loader.load_config(path)
             model = Qwen2VLQModel.loader.load(
@@ -332,11 +332,10 @@ def test_direct_assignment_and_subfolder_public_reload(tmp_path, text, assign):
     torch.testing.assert_close(output_tensor(model, ids), output_tensor(expected, ids))
     actual = GPTQModel.load(
         str(path.parent),
-        subfolder="nested",
+        hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=False, tokenizer=False),
         dtype=torch.float32,
         device="cpu",
-        trust_remote_code=False,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     torch.testing.assert_close(output_tensor(actual.model, ids), output_tensor(expected, ids))
 
@@ -352,7 +351,7 @@ def test_public_corrupt_safetensors_then_repaired_retry(tmp_path, text):
     with pytest.raises((ValueError, OSError, SafetensorError), match="(?i)(header|safetensor)"):
         GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32)
     checkpoint.write_bytes(good)
-    actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    actual = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     ids = torch.tensor([[1, 9, 4, 16]])
     torch.testing.assert_close(output_tensor(actual.model, ids), output_tensor(expected, ids))
 
@@ -370,7 +369,7 @@ def test_native_image_video_cache_and_generation(tmp_path, dtype, implementation
     from PIL import Image
 
     save_fixture(tmp_path)
-    model = GPTQModel.load(str(tmp_path), device="cpu", dtype=dtype, attn_implementation=implementation)
+    model = GPTQModel.load(str(tmp_path), device="cpu", dtype=dtype, attn=AttnConfig(implementation))
     image = Image.fromarray(((np.arange(8 * 8 * 3).reshape(8, 8, 3) * 7 + 13) % 256).astype(np.uint8))
     video = [image, image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)]
     inputs = model.processor(
@@ -383,7 +382,7 @@ def test_native_image_video_cache_and_generation(tmp_path, dtype, implementation
     with torch.no_grad():
         first = model.model(**inputs, use_cache=True)
         last_token = torch.tensor([[11]])
-        continued = model.model(input_ids=last_token, past_key_values=first.past_key_values, use_cache=True)
+        continued = model.model(input_ids=last_token, cache=first.cache, use_cache=True)
         extended = dict(inputs)
         extended["input_ids"] = torch.cat([inputs.input_ids, last_token], -1)
         extended["attention_mask"] = torch.cat([inputs.attention_mask, torch.ones(1, 1, dtype=torch.long)], -1)
@@ -492,7 +491,7 @@ def test_real_pinned_tokenizer_and_media_processor(tmp_path, text):
         Qwen2VLVideoProcessor(
             patch_size=14, temporal_patch_size=2, merge_size=2, min_pixels=3136, max_pixels=3136
         ).save(source)
-    model = GPTQModel.load(str(source), dtype=torch.float32, device="cpu", attn_implementation="eager")
+    model = GPTQModel.load(str(source), dtype=torch.float32, device="cpu", attn=EagerAttn())
     for oracle in assets["oracles"]:
         assert model.tokenizer.encode(oracle["text"], add_special_tokens=False) == oracle["ids"]
         assert model.tokenizer.decode(oracle["ids"], skip_special_tokens=False) == oracle["text"]
@@ -561,7 +560,7 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     wrapper = GPTQModel.load(
-        str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+        str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
     )
     calibration = [
         {"input_ids": torch.tensor([[1, 4, 7, 13, 9, 12, 6, 8]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}
@@ -634,7 +633,7 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
                 # dense, so the AWQ writer must publish it for external loaders.
                 assert declared and all(name.startswith("model.visual") for name in declared)
             wrapper = GPTQModel.load(
-                str(path), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+                str(path), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn()
             )
             assert set(wrapper.model.state_dict()) == set(state)
             for key, value in state.items():

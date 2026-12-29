@@ -86,13 +86,21 @@
  # Adapted from gptqmodel.models.ports.native.ovis2.image_processing_ovis2.Ovis2ImageProcessorKwargs
 --- a/ovis2/processing_ovis2.py
 +++ b/ovis2/processing_ovis2.py
-@@ -15,7 +15,8 @@
+@@ -15,9 +15,7 @@
  # limitations under the License.
  
  
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
- from ...runtime import auto_docstring
- from ...runtime import deprecate_attr
+-from ...runtime import auto_docstring
+-from transformers.utils.deprecation import deprecate_attr
++from ...runtime import MultiModalData, ProcessorMixin, auto_docstring
  
+ 
+ @auto_docstring
+@@ -88,6 +86,4 @@
+         return ["grids"]
+ 
+ 
+-__getattr__ = deprecate_attr(__name__, rename={"Ovis2ProcessorKwargs": (ProcessingKwargs, "5.29.0")})
+-
+ __all__ = ["Ovis2Processor"]

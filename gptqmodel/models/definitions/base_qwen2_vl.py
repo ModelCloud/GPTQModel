@@ -41,7 +41,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
     # and `lm_head.*` (the `Qwen2VLForConditionalGeneration` conversion map).
     # Write and read that source layout so SGLang and vLLM, which only map the
     # checkpoint layout, can load a GPT-QModel checkpoint (issue #6360).
-    HF_CONVERSION_MAP_REVERSED = (
+    CHECKPOINT_MAP = (
         SimpleNamespace(
             source_patterns=[r"^model\.visual\.(.+)$"],
             target_patterns=[r"^visual.\1"],
@@ -83,7 +83,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
         from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
         from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
-        released = CheckpointTranslator.convert_hf_checkpoint_key(name, cls.HF_CONVERSION_MAP_REVERSED)
+        released = CheckpointTranslator.convert_checkpoint_key(name, cls.CHECKPOINT_MAP)
         if name.startswith("model.language_model."):
             return default_checkpoint_leaf(default_checkpoint_attention_key(released))
         if released.startswith("visual.blocks."):
@@ -109,9 +109,9 @@ class BaseQwen2VLGPTQ(BaseQModel):
         # also match those names, so keep them verbatim.
         if name.startswith(("model.language_model.", "model.visual.")):
             return name
-        return CheckpointTranslator.convert_hf_checkpoint_key(
+        return CheckpointTranslator.convert_checkpoint_key(
             name,
-            cls.HF_CONVERSION_MAP_REVERSED,
+            cls.CHECKPOINT_MAP,
             to_runtime=True,
         )
 
@@ -190,11 +190,11 @@ class BaseQwen2VLGPTQ(BaseQModel):
         language_model,
         inputs_embeds: torch.Tensor,
         position_ids: Optional[torch.Tensor],
-        past_key_values: Any,
+        cache: Any,
     ) -> tuple[torch.Tensor, Optional[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]:
         layer_position_ids = position_ids
         if layer_position_ids is None:
-            past_seen_tokens = past_key_values.get_seq_length() if past_key_values is not None else 0
+            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
             layer_position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
             layer_position_ids = layer_position_ids.view(1, 1, -1).expand(3, inputs_embeds.shape[0], -1)
         elif layer_position_ids.ndim == 2:
@@ -229,7 +229,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
         *,
         text_config,
         inputs_embeds: torch.Tensor,
-        past_key_values: Any,
+        cache: Any,
         position_ids: Optional[torch.Tensor],
     ) -> Optional[torch.Tensor]:
         if attention_mask is None or not torch.is_tensor(attention_mask):
@@ -253,7 +253,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
             config=text_config,
             inputs_embeds=inputs_embeds,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            cache=cache,
             position_ids=position_ids,
         )
 
@@ -267,7 +267,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
         core_model = self._core_multimodal_model()
         attention_mask = example.get("attention_mask")
         position_ids = example.get("position_ids")
-        past_key_values = example.get("past_key_values")
+        cache = example.get("cache")
         image_grid_thw = example.get("image_grid_thw")
         video_grid_thw = example.get("video_grid_thw")
         mm_token_type_ids = example.get("mm_token_type_ids")
@@ -312,7 +312,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
                 image_grid_thw=image_grid_thw,
                 video_grid_thw=video_grid_thw,
                 attention_mask=attention_mask,
-                past_key_values=past_key_values,
+                cache=cache,
                 mm_token_type_ids=mm_token_type_ids,
             )
 
@@ -321,7 +321,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
             "input_ids",
             "attention_mask",
             "position_ids",
-            "past_key_values",
+            "cache",
             "pixel_values",
             "pixel_values_videos",
             "image_grid_thw",
@@ -338,13 +338,13 @@ class BaseQwen2VLGPTQ(BaseQModel):
             language_model=language_model,
             inputs_embeds=inputs_embeds,
             position_ids=position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
         )
         first_layer_attention_mask = self._prepare_first_layer_attention_mask(
             attention_mask,
             text_config=getattr(self.model.config, "text_config", self.model.config),
             inputs_embeds=inputs_embeds,
-            past_key_values=past_key_values,
+            cache=cache,
             position_ids=text_position_ids,
         )
 
@@ -352,7 +352,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
             inputs_embeds,
             attention_mask=first_layer_attention_mask,
             position_ids=text_position_ids,
-            past_key_values=past_key_values,
+            cache=cache,
             use_cache=use_cache,
             position_embeddings=position_embeddings,
             **passthrough_kwargs,

@@ -16,7 +16,7 @@ from tokenizers.models import WordLevel
 from transformers import GenerationConfig, PreTrainedTokenizerFast, Qwen3_5ForConditionalGeneration
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5Config as NativeQwen3_5Config
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, HubConfig, RemoteCodeConfig
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.definitions.qwen_drive import QwenDriveQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -24,7 +24,7 @@ from gptqmodel.models.ports.qwen_drive import QwenDriveConfig, QwenDriveForCondi
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 from gptqmodel.weight_loader import UnsafeCheckpointError
 from tests.port_assets import read_port_asset
 
@@ -176,8 +176,8 @@ def test_native_exact_owner_and_forward_cache(layout, kv_heads, bias):
             return
         cache = None
         for start, end in [(0, 1), (1, 5), (5, 6)]:
-            output = model(ids[:, start:end], past_key_values=cache, use_cache=True)
-            cache = output.past_key_values
+            output = model(ids[:, start:end], cache=cache, use_cache=True)
+            cache = output.cache
             torch.testing.assert_close(output.logits, full[:, start:end], rtol=1e-4, atol=2e-6)
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
@@ -207,8 +207,8 @@ def test_media_native_parity_cache_and_greedy_beam(dtype, attention, kind):
             torch.testing.assert_close(model.generate(**inputs, **options), reference.generate(**inputs, **options))
         continuation = torch.tensor([[12]])
         torch.testing.assert_close(
-            model(continuation, past_key_values=actual.past_key_values, use_cache=True).logits,
-            reference(continuation, past_key_values=expected.past_key_values, use_cache=True).logits,
+            model(continuation, cache=actual.cache, use_cache=True).logits,
+            reference(continuation, cache=expected.cache, use_cache=True).logits,
             rtol=0, atol=0,
         )
 
@@ -224,7 +224,7 @@ def test_dense_two_cycles_assignment_failure_repair_retry(tmp_path, dtype, assig
         expected = original(**inputs, use_cache=False).logits
     for index in range(2):
         directory = tmp_path / str(index)
-        copied.save(directory, safe_serialization=True)
+        copied.save(directory)
         assert not list(directory.glob("*.bin"))
         payload = directory / "model.safetensors"
         if index == 0:
@@ -314,7 +314,7 @@ def test_public_hostile_maps_never_import_official_or_checkpoint_python(tmp_path
     monkeypatch.setattr(builtins, "__import__", deny_official)
     assert type(load_model_config(source, trust_remote_code=trust)) is QwenDriveConfig
     assert resolve_trust_remote_code(source, trust_remote_code=trust) is False
-    loaded = GPTQModel.load(str(source), trust_remote_code=trust, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(source), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float32)
     assert type(loaded.model) is QwenDriveForConditionalGeneration
     assert loaded.trust_remote_code is False
     inputs = media_inputs()
@@ -334,7 +334,7 @@ def test_public_image_awq_all_linears_and_two_exact_reloads(tmp_path, monkeypatc
     original, marker = write_checkpoint(source, layout)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
                      offload_to_disk_path=str(tmp_path / "offload") if offload else None)
-    loaded = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    loaded = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     inputs = media_inputs(dtype=torch.float16)
     # Construct at the load dtype so native RoPE keeps its FP32 frequency buffers.
     reference = native_reference(original, load_dtype=torch.float16)
@@ -414,9 +414,9 @@ def test_public_subfolder_failed_config_repair_retry(tmp_path):
     contents = config_file.read_bytes()
     config_file.write_text("{bad-json")
     with pytest.raises(OSError, match="JSON"):
-        GPTQModel.load(str(tmp_path), subfolder="nested", device="cpu", dtype=torch.float32)
+        GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), device="cpu", dtype=torch.float32)
     config_file.write_bytes(contents)
-    loaded = GPTQModel.load(str(tmp_path), subfolder="nested", trust_remote_code=True, device="cpu", dtype=torch.float32)
+    loaded = GPTQModel.load(str(tmp_path), hub=HubConfig(subfolder="nested"), remote=RemoteCodeConfig(model=True, tokenizer=True), device="cpu", dtype=torch.float32)
     with torch.inference_mode():
         inputs = media_inputs()
         torch.testing.assert_close(loaded(**inputs, use_cache=False).logits, expected(**inputs, use_cache=False).logits,
@@ -493,7 +493,7 @@ def test_real_released_tokenizer_public_ids_chat_media_and_two_reloads(tmp_path,
     expected_chat = "<|im_start|>user\nWhat should the ego car do?<|im_end|>\n<|im_start|>assistant\n<think>\n"
     expected_chat_ids = [248045, 846, 198, 3710, 1220, 279, 35075, 1740, 635, 30, 248046, 198, 248045, 74455, 198, 248068, 198]
     for cycle in range(3):
-        loaded = GPTQModel.load(str(source), trust_remote_code=trust, device="cpu", dtype=torch.float16)
+        loaded = GPTQModel.load(str(source), remote=RemoteCodeConfig(model=trust, tokenizer=trust), device="cpu", dtype=torch.float16)
         assert loaded.trust_remote_code is False
         for text, expected_ids, decoded in REAL_TOKEN_CASES:
             assert loaded.tokenizer.encode(text) == expected_ids
@@ -509,7 +509,7 @@ def test_real_released_tokenizer_public_ids_chat_media_and_two_reloads(tmp_path,
                 assert loaded.generate(**inputs, max_new_tokens=1, do_sample=False).shape == (1, 6)
         if cycle < 2:
             destination = tmp_path / str(cycle)
-            loaded.model.save(destination, safe_serialization=True)
+            loaded.model.save(destination)
             loaded.tokenizer.save(destination)
             source = destination
     assert not marker.exists()

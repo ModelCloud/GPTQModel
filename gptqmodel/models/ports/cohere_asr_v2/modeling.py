@@ -2,25 +2,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """Autoregressive decoder and speech conditioning for Cohere Transcribe 2."""
 
-from dataclasses import dataclass
-
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from gptqmodel_torch.nn import rotate_half
 
 from ..configuration import ModelingConfig
 from ..model_entry import TypedModelBase
+from ..native.bart.modeling_bart import shift_tokens_right
 from ..rotary import RotaryEmbedding
 from ..runtime import (
-    BaseModelOutput,
+    ALL_ATTENTION_FUNCTIONS,
     DynamicCache,
     EncoderDecoderCache,
     GenerationMixin,
     Seq2SeqLMOutput,
     create_causal_mask,
 )
+from ..runtime.cache import cross_attention_is_cached
+from ..runtime.loss import seq2seq_logits_and_loss
+from ..runtime.outputs import SpeechEncoderOutput
 from .alignment import AlignmentHead, alignment_key
 from .encoder import CohereAsrV2Encoder, FeedForward, encoder_key
 
@@ -117,6 +118,7 @@ class DecoderAttention(nn.Module):
         self.cross = cross
         self.heads = cfg.attention_heads
         self.kv_heads = self.heads if cross else cfg.key_value_heads
+        self.num_key_value_groups = self.heads // self.kv_heads
         self.dim = cfg.head_dim
         self.q = nn.Linear(cfg.hidden_size, self.heads * self.dim, bias=cfg.attention_bias)
         self.k = nn.Linear(cfg.hidden_size, self.kv_heads * self.dim, bias=cfg.attention_bias)
@@ -142,11 +144,8 @@ class DecoderAttention(nn.Module):
                 k, v = selected.update(k, v, self.index)
                 if self.cross:
                     cache.is_updated[self.index] = True
-        groups = self.heads // self.kv_heads
-        if groups != 1:
-            k, v = k.repeat_interleave(groups, dim=1), v.repeat_interleave(groups, dim=1)
-        context = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
-        return self.out(context.transpose(1, 2).flatten(2))
+        context, _ = ALL_ATTENTION_FUNCTIONS["sdpa"](self, q, k, v, mask, is_causal=not self.cross)
+        return self.out(context.flatten(2))
 
 
 class DecoderLayer(nn.Module):
@@ -185,18 +184,14 @@ class CohereAsrV2Decoder(nn.Module):
         self_mask = create_causal_mask(
             config=self.config, inputs_embeds=x, attention_mask=mask,
             cache=cache.self_attention_cache if cache is not None else None,
-            position_ids=position_ids, allow_is_causal_skip=False,
+            position_ids=position_ids,
         )
         tables = self.rotary_emb(x, position_ids)
-        memory_mask = memory_mask[:, None, None, :].bool()
+        if memory_mask is not None:
+            memory_mask = memory_mask[:, None, None, :].bool()
         for layer in self.layers:
             x = layer(x, memory=memory, attention_mask=self_mask, memory_mask=memory_mask, tables=tables, cache=cache)
         return self.final_layernorm(x)
-
-
-@dataclass
-class SpeechEncoderOutput(BaseModelOutput):
-    attention_mask: torch.Tensor | None = None
 
 
 class SpeechEncoder(CohereAsrV2Encoder):
@@ -229,6 +224,8 @@ class CohereAsrV2ForConditionalGeneration(TypedModelBase, GenerationMixin):
 
     @torch.no_grad()
     def generate(self, inputs=None, *, return_alignment_logits=False, return_word_timestamp_logits=False, **kwargs):
+        if isinstance(kwargs.get("encoder_outputs"), (tuple, list)):
+            kwargs["encoder_outputs"] = SpeechEncoderOutput.from_tuple(kwargs["encoder_outputs"])
         if not (return_alignment_logits or return_word_timestamp_logits):
             return super().generate(inputs, **kwargs)
         features = kwargs.pop("input_features", inputs)
@@ -258,20 +255,26 @@ class CohereAsrV2ForConditionalGeneration(TypedModelBase, GenerationMixin):
 
     def forward(self, input_features=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
                 encoder_outputs=None, cache=None, decoder_inputs_embeds=None, decoder_position_ids=None,
-                use_cache=None, labels=None, *, input_ids=None, **kwargs):
+                use_cache=None, labels=None, *, input_ids=None, logits_to_keep=0, **kwargs):
         if decoder_input_ids is None and decoder_inputs_embeds is None:
             decoder_input_ids = input_ids
             if labels is not None and input_ids is None:
-                tokens = labels.masked_fill(labels == -100, self.config.pad_token_id)
-                decoder_input_ids = F.pad(tokens[:, :-1], (1, 0), value=self.config.decoder_start_token_id)
+                decoder_input_ids = shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
         if encoder_outputs is None:
-            encoder_outputs = self.encoder(input_features, attention_mask)
+            encoder_outputs = self.encoder(input_features, attention_mask, output_hidden_states=kwargs.get("output_hidden_states", False))
+        elif isinstance(encoder_outputs, (tuple, list)):
+            encoder_outputs = SpeechEncoderOutput.from_tuple(encoder_outputs)
         if cache is None and (self.config.use_cache if use_cache is None else use_cache):
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache())
-        memory = self.encoder_bridge(encoder_outputs.last_hidden_state)
-        hidden = self.decoder(decoder_input_ids, memory, encoder_outputs.attention_mask, decoder_attention_mask,
+        memory = None
+        if not cross_attention_is_cached(cache, len(self.decoder.layers)):
+            memory = self.encoder_bridge(encoder_outputs.last_hidden_state)
+        keep = encoder_outputs.get("attention_mask")
+        if keep is None and attention_mask is not None:
+            keep = attention_mask[:, ::self.encoder.factor]
+        hidden = self.decoder(decoder_input_ids, memory, keep, decoder_attention_mask,
                               cache, decoder_inputs_embeds, decoder_position_ids)
-        logits = self.lm_head(hidden)
-        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        logits, loss = seq2seq_logits_and_loss(self.lm_head, hidden, labels, logits_to_keep)
         return Seq2SeqLMOutput(logits=logits, cache=cache, loss=loss,
-                               encoder_last_hidden_state=encoder_outputs.last_hidden_state)
+                               encoder_last_hidden_state=encoder_outputs.last_hidden_state,
+                               encoder_hidden_states=encoder_outputs.hidden_states)

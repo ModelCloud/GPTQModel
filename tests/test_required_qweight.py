@@ -8,7 +8,7 @@ import torch
 from safetensors.torch import load_file, save_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, EagerAttn, GPTQModel, HubConfig, QuantizeConfig
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT
 from gptqmodel.utils.model import (
@@ -64,7 +64,7 @@ def _save_checkpoint(path, format, sharded, missing=None, tied=False, stale_inde
         quant.pack_original(linear, scales, torch.full_like(scales, 8))
         model.set_submodule(name, quant)
     if format == FORMAT.GPTQ:
-        convert_gptq_v2_to_v1_format(model, qcfg, TorchLinear)
+        convert_gptq_v2_to_v1_format(model)
     state = {name: value.clone() for name, value in model.state_dict().items()}
     keys = list(state)
     if missing is not None:
@@ -101,8 +101,8 @@ def _load_checkpoint(path):
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
         dtype=torch.float16,
-        attn_implementation="eager",
-        local_files_only=True,
+        attn=EagerAttn(),
+        hub=HubConfig(offline=True),
     ).model
 
 

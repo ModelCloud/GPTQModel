@@ -19,6 +19,7 @@ from tests.test_standalone_llama import convert_sharded
 def checkpoint(request, tmp_path_factory):
     from tokenizers import Tokenizer, models
 
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.runtime import TokenizersBackend
     from tests.test_hymba_local_port import tiny_model
 
@@ -44,7 +45,7 @@ def checkpoint(request, tmp_path_factory):
         calc_logits_for_entire_prompt=True,
     ).half()
     dense = root / "dense"
-    model.save(dense, max_shard_size="4KB")
+    model.save(dense, shard=ShardConfig(layout="flat", max_shard_size="4KB"))
     TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(37)}, unk_token="0")),
         unk_token="0", pad_token="0", bos_token="1",
@@ -72,7 +73,9 @@ def test_packed_hymba_append_batched_and_radix(checkpoint, device, tmp_path):
 
 
 def test_hymba_released_dense_and_packed_projection_inventory():
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
     from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
     from gptqmodel_torch.hymba import StandaloneHymba
 
     metadata = Path(__file__).parent / "fixtures" / "ports" / "hymba" / "upstream_config.json"
@@ -82,11 +85,13 @@ def test_hymba_released_dense_and_packed_projection_inventory():
         model = StandaloneHymba(config)
     shapes, projections = _source_shapes(model)
     del shapes["lm_head.weight"]  # The release serializes the tied embedding once.
-    digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    released = {default_checkpoint_leaf(default_checkpoint_attention_key(name)): shape for name, shape in shapes.items()}
+    assert len(released) == len(shapes)
+    digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     # Independently audited from both NVIDIA safetensors headers.
     assert len(shapes) == 611
     assert digest == "5feca650c966d932355c705dd2139a9f616b6fc199bcf41cd593dd78ae5635ca"
-    expected = {"mamba.in_proj", "mamba.out_proj", *(f"moe.experts.0.{p}_proj" for p in ("gate", "up", "down"))}
+    expected = {"mamba.in_proj", "mamba.out_proj", *(f"moe.experts.0.{p}" for p in ("gate", "up", "down"))}
     assert projections == {f"model.layers.{index}.{name}.weight" for name in expected for index in range(32)}
 
 
@@ -199,10 +204,10 @@ def _worker(checkpoint, device, mode, path):
 
     torch.set_num_threads(1)
     if mode == "reference":
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, GPTQModel, SDPAttn
 
         model = GPTQModel.load(
-            checkpoint, backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="sdpa",
+            checkpoint, backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
         ).model.eval()
     else:
         from tests.test_standalone_llama import _block_model_dependencies

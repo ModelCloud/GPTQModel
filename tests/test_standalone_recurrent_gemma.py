@@ -8,6 +8,7 @@ from hashlib import sha256
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from gptqmodel_torch import load_checkpoint
 from tests.test_standalone_llama import convert_sharded
 
@@ -57,7 +58,7 @@ def packed(request, tmp_path_factory):
                 layer.temporal_block.conv_1d.bias.uniform_(-0.1, 0.1)
             else:
                 layer.temporal_block.out.bias.uniform_(-0.1, 0.1)
-    model.save(source, max_shard_size="12KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="12KB"))
     save_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
 
@@ -69,10 +70,10 @@ def _check(x, y):
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
 def test_recurrent_gemma_matches_native_packed_prefill(packed, device):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, SDPAttn
 
     oracle = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="sdpa",
+        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn(),
     ).model.eval()
     model = load_checkpoint(packed, device=device)
     ids = torch.tensor([[2, 5, 7, 8, 11, 3, 4, 9], [2, 6, 12, 5, 13, 15, 8, 19]], device=device)

@@ -7,6 +7,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.nn import laguna_route
+from gptqmodel_torch.router_loss import load_balancing_loss_func
 
 from ...runtime import (
     GradientCheckpointingLayer,
@@ -37,16 +39,11 @@ class LagunaTopKRouter(Lfm2MoeTopKRouter):
         super().__init__(c)
         self.e_score_correction_bias = nn.Parameter(torch.zeros(c.experts), requires_grad=False)
         self.softcap = c.moe_router_logit_softcapping
-        self.factor = c.moe_routed_scaling_factor
 
     def forward(self, x):
-        logits = F.linear(x.float(), self.weight.float())
-        if self.softcap:
-            logits = (logits / self.softcap).tanh() * self.softcap
-        scores = logits.sigmoid()
-        indices = (scores + self.e_score_correction_bias).topk(self.top_k, dim=-1).indices
-        weights = scores.gather(-1, indices)
-        return logits, weights / weights.sum(-1, keepdim=True) * self.factor, indices
+        return laguna_route(
+            F.linear(x, self.weight), self.e_score_correction_bias, self.top_k, self.softcap, self.normalize
+        )
 
 
 class LagunaSparseMoeBlock(nn.Module):
@@ -56,6 +53,7 @@ class LagunaSparseMoeBlock(nn.Module):
         self.experts.act_fn = ACT2FN[c.hidden_act]
         self.experts.weight_on_input = c.moe_apply_router_weight_on_input
         self.router = LagunaTopKRouter(c)
+        self.scale = c.moe_routed_scaling_factor
         self.has_shared_experts = bool(c.shared_expert_intermediate_size)
         if self.has_shared_experts:
             self.shared_experts = LagunaMLP(c, c.shared_expert_intermediate_size)
@@ -63,7 +61,7 @@ class LagunaSparseMoeBlock(nn.Module):
     def forward(self, x):
         tokens = x.reshape(-1, x.size(-1))
         _, weights, indices = self.router(tokens)
-        out = self.experts(tokens, indices, weights).reshape_as(x)
+        out = self.experts(tokens, indices, weights).reshape_as(x) * self.scale
         return out + self.shared_experts(x) if self.has_shared_experts else out
 
 
@@ -118,18 +116,11 @@ class LagunaForCausalLM(Lfm2MoeForCausalLM, LagunaModelBase):
     def make_output(self, out, loss, logits, attention_mask):
         aux = None
         if out.router_logits:
-            scores = F.softmax(torch.cat(out.router_logits), dim=-1)
-            chosen = F.one_hot(scores.topk(self.config.experts_per_token).indices, self.config.experts).float()
-            if attention_mask is None:
-                token_fraction = chosen.mean(0)
-                probability = scores.mean(0)
-            else:
-                mask = attention_mask.reshape(-1).repeat(len(out.router_logits)).float()
-                token_fraction = (chosen * mask[:, None, None]).sum(0) / mask.sum()
-                probability = (scores * mask[:, None]).sum(0) / mask.sum()
-            aux = self.config.experts * (token_fraction * probability).sum()
+            aux = load_balancing_loss_func(
+                out.router_logits, self.config.experts, self.config.experts_per_token, attention_mask
+            )
             if loss is not None:
-                loss = loss + aux * self.config.router_aux_loss_coef
+                loss = loss + aux.to(loss.device) * self.config.router_aux_loss_coef
         return MoeCausalLMOutputWithPast(
             loss=loss,
             aux_loss=aux,

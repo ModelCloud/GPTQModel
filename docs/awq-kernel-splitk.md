@@ -120,6 +120,74 @@ never affected. When the memory after the last row is finite the over-read is
 usually harmless because the padded scale row is zero, which is why the bug
 appeared as an intermittent NaN row (`0 * NaN`) rather than a stable error.
 
+## 3. Bounded split-K partial buffers
+
+The split-K kernels write one FP32 partial per `(split, row, output column)`
+before reducing across splits. Allocating the whole `[split_k, M, N]` tensor
+in one call made transient VRAM grow with the batch size: `M = 512, N = 11008,
+split_k = 8` needs 172 MiB for a single FP32 partial buffer, on top of the
+activation and output.
+
+Both the legacy GEMM and `gemmv2` now cap the transient partial buffer by
+processing rows in chunks. The target is 64 MiB
+(`kAwqSplitScratchBytes`), rounded down to a whole CTA row tile so the launched
+row tiles do not grow with chunking: 16 rows for the legacy `m16n64/m16n128`
+GEMM and 128 rows for `gemmv2`. If one row tile alone exceeds the target, the
+chunk is still one row tile. Chunks are reduced into their slice of the output,
+so the final reduction order per output element is unchanged and the result is
+bitwise identical to the single-chunk path.
+
+```mermaid
+flowchart TD
+    A["awq_chunk_rows(rows, cols, splits, elem_bytes, row_tile)"] --> B{"full partials within 64 MiB?"}
+    B -- Yes --> C["Single chunk<br/>allocate full partials<br/>reduce once"]
+    B -- No --> D["chunk_rows = floor(64 MiB / row_bytes)<br/>round down to row_tile<br/>at least one row_tile"]
+    D --> E["Allocate [splits, chunk_rows, cols] partials"]
+    E --> F["Launch split-K on row chunk"]
+    F --> G["Reduce into output slice<br/>fused kernel or sum(0)"]
+    G --> H{"rows left?"}
+    H -- Yes --> E
+    H -- No --> I["Return output"]
+```
+
+| Before | After |
+| --- | --- |
+| One `[split_k, M, N]` partial tensor per call; VRAM grows with `M` | At most one bounded row-chunk partial tensor per call |
+| `gemmv2` allocated a full-size FP32 partial and then a full output | Chunked fused reduction writes each output slice directly |
+| FP32 prefill allocated a separate FP32 `partials` buffer | FP32 output serves as the semaphore-ordered partial buffer |
+
+The legacy GEMM keeps its original single-chunk path when the full partial
+buffer fits under the cap. Otherwise `launch_awq_gemm_chunk` runs on each row
+chunk and `reduce_splitk_fp32_into` writes the matching output slice. The
+GEMMV2 path already fused its split-K reduction; the chunked path calls
+`reduce_splitk_fp32_into` on the slice instead of allocating a full-size
+intermediate reduction tensor.
+
+The short-prefill FP32 path in `gemm_cuda.cu` (`num_in_feats <= 32`) also used
+to allocate a separate FP32 `partials` tensor alongside the FP32 output. The
+semaphore-ordered reduction already writes each element in place, so the FP32
+output tensor now serves as its own partial buffer.
+
+Measured on RTX 4090 (SM89), torch 2.15.0+cu132, `M = 512, K = 4096, N = 11008,
+split_k = 8`:
+
+| Kernel path | Peak before | Peak after | Min time before | Min time after |
+| --- | ---: | ---: | ---: | ---: |
+| Legacy AWQ GEMM, FP32 output | 193.50 MiB | 80.62 MiB | 0.6614 ms | 0.5376 ms |
+| Legacy AWQ GEMM, FP16 output | 107.50 MiB | 91.04 MiB | 0.6175 ms | 0.5980 ms |
+| GEMMV2, FP32 output | 215.00 MiB | 86.00 MiB | 0.7322 ms | 0.5908 ms |
+| GEMMV2, FP16 output | 193.50 MiB | 64.50 MiB | 0.7250 ms | 0.5827 ms |
+
+`GEMV_FAST` FP32 prefill (`M = 32, N = 8192`) also drops from 2.00 MiB to
+1.00 MiB of transient partial storage. The chunked kernels remain capturable:
+replaying a captured graph produced bitwise-identical output to eager
+execution.
+
+`tests/kernels/test_awq_splitk_scratch.py` pins the bounded peaks and compares
+every path against an independent float64 dequantize-then-matmul oracle. The
+same matrix of shapes, dtypes, and split counts was also checked against the
+unmodified build and produced identical output hashes.
+
 ## Contracts
 
 - A split-K launch covers every K tile exactly once.
@@ -128,6 +196,8 @@ appeared as an intermittent NaN row (`0 * NaN`) rather than a stable error.
   `(offset + iter * tile) / group_size`.
 - A split with no tile runs zero iterations and still participates in the
   semaphore reduction.
+- A split-K partial buffer is bounded to a 64 MiB target (at least one CTA row
+  tile) and reduced per chunk without changing output bits.
 
 ## Failure paths
 

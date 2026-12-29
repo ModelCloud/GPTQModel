@@ -27,7 +27,7 @@ from transformers import (
     WhisperFeatureExtractor,
 )
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
 from gptqmodel.models import auto
 from gptqmodel.models import base as base_module
 from gptqmodel.models.definitions.qwen2_audio import Qwen2AudioGPTQ
@@ -147,7 +147,7 @@ def test_lazy_turtle_maps_nested_qwen2_audio_model_keys_to_checkpoint():
     with torch.device("meta"):
         model = NativeQwen2AudioForConditionalGeneration(config)
 
-    renamings = CheckpointTranslator.infer_hf_conversion_map_reversed(target_model=model)
+    renamings = CheckpointTranslator.infer_checkpoint_map(target_model=model)
 
     def to_checkpoint(name):
         for renaming in renamings:
@@ -348,7 +348,7 @@ def test_qwen2_audio_feature_dtype_boundary(tmp_path, device, dtype):
     inputs = processor(text=f"tok5 {AUDIO_TOKEN} tok10", audio=[_synthetic_audio()],
                        sampling_rate=16000, return_tensors="pt").to(device)
     assert inputs["input_features"].dtype == torch.float32
-    options = {"backend": BACKEND.TORCH, "device": device, "dtype": dtype, "attn_implementation": "eager"}
+    options = {"backend": BACKEND.TORCH, "device": device, "dtype": dtype, "attn": EagerAttn()}
     reference_model = GPTQModel.load(str(tmp_path), **options).model.eval()
     reference_inputs = dict(inputs, input_features=inputs["input_features"].to(dtype))
     expected = reference_model(**reference_inputs, use_cache=False).logits
@@ -380,7 +380,7 @@ def test_tiny_qwen2_audio_gptq_quantization_smoke(tmp_path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
         backend=BACKEND.TORCH,
     )
     model.quantize(

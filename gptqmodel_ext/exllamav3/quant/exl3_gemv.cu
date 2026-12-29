@@ -50,8 +50,8 @@ static void* exl3_gemv_select_kernel(int bits, int cb, bool c_fp32, int mmode, i
 {
     #define SEL(bits_, cb_, fp32_, mm_, cfg_, sm_) \
         if (bits == bits_ && cb == cb_ && c_fp32 == fp32_ && mmode == mm_ && cfg == cfg_ && smem == sm_) \
-            return (cfg_ == 0 && bound) ? (void*) exl3_gemv_kernel<bits_, fp32_, cb_, mm_, cfg_, sm_, false, cfg_ == 0> \
-                                        : (void*) exl3_gemv_kernel<bits_, fp32_, cb_, mm_, cfg_, sm_>;
+            return (cfg_ == 0 && bound) ? (void*) cutlass_exl3_gemv_kernel<bits_, fp32_, cb_, mm_, cfg_, sm_, false, cfg_ == 0> \
+                                        : (void*) cutlass_exl3_gemv_kernel<bits_, fp32_, cb_, mm_, cfg_, sm_>;
     #define SEL_GRID(bits_, cb_, sm_) \
         SEL(bits_, cb_, false, 0, 0, sm_) SEL(bits_, cb_, false, 0, 1, sm_) \
         SEL(bits_, cb_, false, 1, 0, sm_) SEL(bits_, cb_, false, 1, 1, sm_) \
@@ -213,13 +213,13 @@ bool exl3_gemv_try_launch
     if (c_fp32)
     {
         if (q4nx)
-            exl3_gemv_epilogue_kernel<true, true><<<epilogue_blocks, epilogue_threads, 0, stream>>>(C_ptr, size_m, size_n, svh_ptr);
+            cutlass_exl3_gemv_epilogue_kernel<true, true><<<epilogue_blocks, epilogue_threads, 0, stream>>>(C_ptr, size_m, size_n, svh_ptr);
         else
-            exl3_gemv_epilogue_kernel<true, false><<<epilogue_blocks, epilogue_threads, 0, stream>>>(C_ptr, size_m, size_n, svh_ptr);
+            cutlass_exl3_gemv_epilogue_kernel<true, false><<<epilogue_blocks, epilogue_threads, 0, stream>>>(C_ptr, size_m, size_n, svh_ptr);
     }
     else
     {
-        exl3_gemv_epilogue_kernel<false, false><<<epilogue_blocks, epilogue_threads, 0, stream>>>(C_ptr, size_m, size_n, svh_ptr);
+        cutlass_exl3_gemv_epilogue_kernel<false, false><<<epilogue_blocks, epilogue_threads, 0, stream>>>(C_ptr, size_m, size_n, svh_ptr);
     }
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return true;
@@ -273,7 +273,7 @@ bool exl3_hip_gemv_arch_ok(int device)
 template <int bits, int cb, bool c_fp32, int MMODE, int WK, int WT, bool HALF>
 inline void* gemv_instance()
 {
-    return reinterpret_cast<void*>(exl3_gemv_hip_kernel<bits, cb, c_fp32, MMODE, WK, WT, HALF>);
+    return reinterpret_cast<void*>(cutlass_exl3_gemv_hip_kernel<bits, cb, c_fp32, MMODE, WK, WT, HALF>);
 }
 
 template <int bits, int cb, bool c_fp32, int MMODE, bool HALF>
@@ -388,7 +388,7 @@ bool exl3_gemv_try_launch
     const float out_scale = q4nx ? R_SCALE * EXL3_Q4NX_ALPHA : R_SCALE;
     const HipGemvCfg geometry = cfg == 0 ? HipGemvCfg{8, 2} : HipGemvCfg{4, 4};
 
-    exl3_gemv_hip_had_in_kernel<<<(warps_in + 7) / 8, 256, 0, stream>>>
+    cutlass_exl3_gemv_hip_had_in_kernel<<<(warps_in + 7) / 8, 256, 0, stream>>>
     (
         A, A_had, *(const half**) kernel_args[7], size_k, warps_in * 128
     );
@@ -408,12 +408,12 @@ bool exl3_gemv_try_launch
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 
     if (c_fp32)
-        exl3_gemv_hip_had_out_kernel<true><<<(warps_out + 7) / 8, 256, 0, stream>>>
+        cutlass_exl3_gemv_hip_had_out_kernel<true><<<(warps_out + 7) / 8, 256, 0, stream>>>
         (
             *(void**) kernel_args[2], *(void**) kernel_args[2], svh, size_n, warps_out * 128, out_scale
         );
     else
-        exl3_gemv_hip_had_out_kernel<false><<<(warps_out + 7) / 8, 256, 0, stream>>>
+        cutlass_exl3_gemv_hip_had_out_kernel<false><<<(warps_out + 7) / 8, 256, 0, stream>>>
         (
             *(void**) kernel_args[2], *(void**) kernel_args[2], svh, size_n, warps_out * 128, out_scale
         );

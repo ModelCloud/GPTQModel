@@ -61,7 +61,13 @@ class _AXK2Attention(_IndexedAttention):
         return split_gated_query(projected, self.key_width + self.rope_width, self.value_width)
 
 
+class _AXK2Experts(_RoutedMLP):
+    # A.X-K2 explicitly fills inactive groups with zero.
+    inactive_router_score = 0
+
+
 class _AXK2Layer(_IndexedLayer):
+    routed_mlp_class = _AXK2Experts
     attention_class = _AXK2Attention
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):

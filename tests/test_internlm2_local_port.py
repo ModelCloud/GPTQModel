@@ -9,11 +9,11 @@ import torch
 import torch.nn.functional as F
 from safetensors import safe_open
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.internlm2 import InternLM2QModel
 from gptqmodel.models.ports.internlm2 import InternLM2Config, InternLM2ForCausalLM
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -171,14 +171,14 @@ def test_cache_prefill_continue_reset_and_generation(implementation, cache_class
     positions = (mask.cumsum(-1) - 1).clamp(min=0)
     full = model(ids, attention_mask=mask, position_ids=positions, use_cache=False).logits
     cache = cache_class(config=c, **({"max_cache_len": 12} if cache_class is StaticCache else {}))
-    prefix = model(ids[:, :4], attention_mask=mask[:, :4], position_ids=positions[:, :4], past_key_values=cache)
-    assert prefix.past_key_values is cache and cache.get_seq_length() == 4
+    prefix = model(ids[:, :4], attention_mask=mask[:, :4], position_ids=positions[:, :4], cache=cache)
+    assert prefix.cache is cache and cache.get_seq_length() == 4
     for end in (5, 6):
-        out = model(ids[:, end - 1:end], attention_mask=mask[:, :end], position_ids=positions[:, end - 1:end], past_key_values=cache)
+        out = model(ids[:, end - 1:end], attention_mask=mask[:, :end], position_ids=positions[:, end - 1:end], cache=cache)
         torch.testing.assert_close(out.logits, full[:, end - 1:end], atol=1e-7, rtol=1e-5)
     assert cache.get_seq_length() == 6
     cache.reset()
-    again = model(ids, attention_mask=mask, position_ids=positions, past_key_values=cache)
+    again = model(ids, attention_mask=mask, position_ids=positions, cache=cache)
     torch.testing.assert_close(again.logits[mask.bool()], full[mask.bool()], atol=1e-7, rtol=1e-5)
     generation = {"attention_mask": mask, "max_new_tokens": 3, "min_new_tokens": 3, "do_sample": False}
     generated = model.generate(ids, **generation)
@@ -274,7 +274,7 @@ def test_public_dense_load_never_dispatches_checkpoint_python(tmp_path, monkeypa
     original.save(tmp_path)
     write_tokenizer(tmp_path)
     marker = hostile_checkpoint(tmp_path, c)
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust))
     assert isinstance(loaded, InternLM2QModel)
     assert type(loaded.model) is InternLM2ForCausalLM and type(loaded.model.config) is InternLM2Config
     assert loaded.lm_head == "output" and loaded.module_plan().find("self_attn.fused_qkv").quantize
@@ -307,7 +307,7 @@ def test_public_awq_scales_quantizes_packs_and_reloads(tmp_path, heads, bias):
     norms = {k: v.half() for k, v in original.state_dict().items() if k.startswith("model.layers.") and "norm" in k}
     write_tokenizer(tmp_path)
     config = AWQConfig(device="cpu", group_size=16, fallback=None)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH, dtype=torch.float16)
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     wrapper.quantize(

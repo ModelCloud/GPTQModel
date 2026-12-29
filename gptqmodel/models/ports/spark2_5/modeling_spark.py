@@ -43,7 +43,6 @@ from ..runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     logging,
     merge_with_config_defaults,
 )
@@ -181,7 +180,7 @@ class Spark2_5Attention(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: torch.Tensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor]:
         input_shape = hidden_states.shape[:-1]
@@ -203,8 +202,8 @@ class Spark2_5Attention(nn.Module):
         q = apply_rotary_pos_emb(q, cos, sin)
         k = apply_rotary_pos_emb(k, cos, sin)
 
-        if past_key_values is not None:
-            k, v = past_key_values.update(k, v, self.layer_idx)
+        if cache is not None:
+            k, v = cache.update(k, v, self.layer_idx)
 
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -259,7 +258,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: torch.Tensor | None = None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         position_ids: torch.LongTensor | None = None,
         use_cache: bool | None = False,
         **kwargs: Unpack[TransformersKwargs],
@@ -275,7 +274,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
             hidden_states=hidden_states,
             position_embeddings=position_embeddings,
             attention_mask=attention_mask,
-            past_key_values=past_key_values,
+            cache=cache,
             position_ids=position_ids,
             **kwargs,
         )
@@ -353,7 +352,6 @@ class Spark2_5Model(Spark2_5ModelBase):
 
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
@@ -368,7 +366,7 @@ class Spark2_5Model(Spark2_5ModelBase):
         if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise TypeError("Spark2.5 supports native DynamicCache only")
         if cache is not None and not use_cache:
-            raise ValueError("past_key_values requires use_cache=True")
+            raise ValueError("cache requires use_cache=True")
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError(
                 "You cannot specify both input_ids and inputs_embeds at the same time, and must specify either one"
@@ -393,7 +391,7 @@ class Spark2_5Model(Spark2_5ModelBase):
                 "config": self.config,
                 "inputs_embeds": inputs_embeds,
                 "attention_mask": attention_mask,
-                "past_key_values": cache,
+                "cache": cache,
                 "position_ids": position_ids,
             }
             causal_mask_mapping = {
@@ -428,7 +426,7 @@ class Spark2_5Model(Spark2_5ModelBase):
                 hidden_states,
                 position_embeddings=position_embeddings,
                 attention_mask=layer_attention_mask,
-                past_key_values=cache,
+                cache=cache,
                 position_ids=position_ids,
                 use_cache=use_cache,
                 **kwargs,
@@ -439,7 +437,7 @@ class Spark2_5Model(Spark2_5ModelBase):
 
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=cache if use_cache else None,
+            cache=cache if use_cache else None,
         )
 
 
@@ -473,7 +471,6 @@ class Spark2_5ForCausalLM(Spark2_5ModelBase, GenerationMixin):
         return self.model
 
     @can_return_tuple
-    @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
         input_ids: torch.LongTensor = None,
@@ -491,7 +488,7 @@ class Spark2_5ForCausalLM(Spark2_5ModelBase, GenerationMixin):
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,
-            past_key_values=cache,
+            cache=cache,
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             **kwargs,
@@ -514,7 +511,7 @@ class Spark2_5ForCausalLM(Spark2_5ModelBase, GenerationMixin):
         return CausalLMOutputWithPast(
             loss=loss,
             logits=logits,
-            past_key_values=outputs.past_key_values,
+            cache=outputs.cache,
             hidden_states=outputs.hidden_states,
             attentions=outputs.attentions,
         )

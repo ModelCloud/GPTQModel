@@ -13,6 +13,7 @@ from torch.amp import custom_bwd, custom_fwd
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from ...utils.arch import normalize_arch, tuning_family
+from ...utils.rocm import IS_ROCM
 from ...utils.torch import HAS_XPU
 from ..qlinear._numerics import matmul_fp32_reduce
 
@@ -98,14 +99,18 @@ def dequant_kernel(
     num_groups: tl.constexpr,
     X_BLOCK: tl.constexpr,
     implicit_zero: tl.constexpr,
+    tile_width: tl.constexpr = 0,
 ):
     # 1. block indexing
     xoffset = tl.program_id(0) * X_BLOCK
     x_index = xoffset + tl.arange(0, X_BLOCK)
     xmask = x_index < numels
 
-    row_idx = x_index // out_features
-    col_idx = x_index % out_features
+    # Pointers for a column tile already start at its first packed word.
+    # The input rows retain the parent pitch, only the destination is dense.
+    width: tl.constexpr = tile_width if tile_width else out_features
+    row_idx = x_index // width
+    col_idx = x_index % width
 
     pack_scale: tl.constexpr = pack_bits // bits
     qzero_ncols: tl.constexpr = out_features // pack_scale  # only 2/4/8bit
@@ -309,7 +314,7 @@ def torch_dtype_to_triton(dtype):
     else:
         raise ValueError(f"Unsupported dtype: {dtype}")
 
-def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, implicit_zero=False):
+def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, implicit_zero=False, columns=None):
     """
     Launcher for triton dequant kernel. Supports bits = 2, 3, 4, 8
     """
@@ -325,7 +330,26 @@ def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, imp
     qzeros = qzeros.contiguous()
     g_idx = g_idx.contiguous()
 
-    out = torch.empty((in_features, out_features), device=qweight.device, dtype=dtype)
+    width = out_features
+    if columns is not None:
+        start, end = columns
+        if not (
+            bits == 4 and pack_bits == 32 and not implicit_zero
+            and 0 <= start < end <= out_features
+            and start % 8 == end % 8 == out_features % 8 == 0
+            and qweight.shape == (triton.cdiv(in_features, 8), out_features)
+            and qzeros.shape == (num_groups, out_features // 8)
+            and g_idx.ndim == 1 and in_features > 0
+            and qweight.device == scales.device == qzeros.device == g_idx.device
+            and max(in_features * (end - start), qweight.numel(), scales.numel()) < 2**31
+        ):
+            raise ValueError("Column tiles require complete INT4 words and matching row strides")
+        width = end - start
+        qweight = qweight[:, start:end]
+        scales = scales[:, start:end]
+        qzeros = qzeros[:, start // 8:end // 8]
+
+    out = torch.empty((in_features, width), device=qweight.device, dtype=dtype)
     out_dtype = dtype
 
     cfg = launch_config(qweight.device)
@@ -348,6 +372,7 @@ def dequant(dtype, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, *, imp
             num_groups=num_groups,
             X_BLOCK=cfg.x_block,
             implicit_zero=implicit_zero,
+            tile_width=width if columns is not None else 0,
             num_warps=cfg.num_warps,
             num_stages=cfg.num_stages,
         )
@@ -361,6 +386,24 @@ def quant_matmul(input, qweight, scales, qzeros, g_idx, bits, pack_bits, maxq, t
     # FP32 and round once at the epilogue. A plain `input @ W` accumulates in
     # the activation dtype and loses ~1 ulp per output element versus the Torch
     # backend, which uses the same FP32-reduce helper.
+    if (
+        bias is None
+        and input.device.type == "cuda"
+        and not IS_ROCM
+        and input.dtype in (torch.float16, torch.bfloat16)
+        and weight.dtype == input.dtype
+        and not (torch.is_grad_enabled() and (input.requires_grad or weight.requires_grad))
+    ):
+        # Release the dequantized weight before rounding the wide result down
+        # to the activation dtype. The FP32 product is already complete; the
+        # subsequent output cast does not read the weight.
+        shape = input.shape[:-1] + (weight.shape[-1],)
+        output = torch.mm(
+            input.reshape(-1, input.shape[-1]), weight, out_dtype=torch.float32
+        )
+        del W, weight
+        output = output.to(input.dtype)
+        return output if output.shape == shape else output.reshape(shape)
     return matmul_fp32_reduce(input, weight, bias=bias)
 
 class QuantLinearFunction(torch.autograd.Function):

@@ -7,13 +7,12 @@ New encodings use the canonical `(nc, fine_bits)` fine step from the FTQ format.
 ## Quantize and reload a model
 
 ```python
-from gptqmodel import FTQConfig, GPTQModel
+from gptqmodel import FTQConfig, Quantize
 
-model = GPTQModel.load("unsloth/Llama-3.2-1B", FTQConfig(bits=4, device="cuda:0"))
-model.quantize()
-model.save("llama-3.2-1b-ftq")
+job = Quantize(FTQConfig(bits=4, device="cuda:0"), model="unsloth/Llama-3.2-1B")
+artifact = job.Run().save("llama-3.2-1b-ftq")
 
-model = GPTQModel.load("llama-3.2-1b-ftq", device="cuda:0")
+model = artifact.load(device="cuda:0")
 ```
 
 FTQ uses the weight-only looper to pack the projections declared by the model's module plan. It applies a signed 128-column Hadamard rotation before encoding and stores the signs with the packed weights. It needs no calibration set. The GPT-QModel checkpoint stores the packed payload and row scales in Safetensors. `BACKEND.FTQ` selects GB10 execution when available and uses the portable PyTorch path on other supported devices. `BACKEND.FTQ_TORCH` selects the portable path explicitly.
@@ -26,11 +25,13 @@ from gptqmodel import FTQLinear
 
 dense = torch.nn.Linear(384, 128, bias=True)
 packed = FTQLinear.from_linear(dense, bits=3.125)
-packed.save_safetensors("projection.safetensors", "proj.weight")
+packed.save(dst="projection.safetensors", key="proj.weight")
 
-projection = FTQLinear.from_safetensors("projection.safetensors", "proj.weight")
+projection = FTQLinear.load(src="projection.safetensors", key="proj.weight")
 result = projection(torch.randn(2, 384))
 ```
+
+Both `save` and `load` default to `key="weight"`. For a named projection, pass the same key to both calls.
 
 The stand-alone reader accepts FTQ Safetensors v1 entries for 16×16 tiles, including per-band rates, custom codebooks, and input/output rotation. Binary blobs, row-lookup tiles, and tensor-parallel fragments are outside this interface. The `backend` argument accepts `"auto"`, `"torch"`, and `"gb10"` for individual and grouped projections.
 
@@ -70,7 +71,7 @@ flowchart TD
     A[FTQConfig or FTQLinear.from_linear] --> B[WeightOnlyProcessor or direct pack]
     B --> C[GB10 beam or portable beam]
     C --> D[Packed FTQ payload and row scales]
-    E[FTQLinear.from_safetensors] --> F[Validate manifest and packed sections]
+    E[FTQLinear.load] --> F[Validate manifest and packed sections]
     F -->|Invalid or unsupported| G[Raise error]
     F -->|Valid| D
     D --> H[FTQLinear or FTQModelLinear forward]
@@ -87,3 +88,68 @@ flowchart TD
 | Encode weights | Encode one PyTorch linear | Pack projections through the weight-only looper |
 | Decode or prefill | Decode bands with PyTorch | Fuse weight reconstruction into GB10 projection kernels |
 | Execute routed experts | Call each projection independently | Process grouped tokens with optional fused SiLU and multiply |
+
+## Portable forward scratch
+
+The portable PyTorch path decodes bounded row bands and projects them into the
+logical output. Before this change it also materialized a full FP32 output,
+another full FP32 tensor for the bias add, and a final cast copy. Input rotation
+used an out-of-place Hadamard butterfly with four full-size activation copies,
+and grouped experts collected FP32 results and concatenated them before casting.
+
+The portable path now:
+
+- rotates a single owned padded FP32 activation with a half-size butterfly
+  temporary; the gradient-enabled path keeps the out-of-place butterfly,
+- writes each projected chunk into the output tensor in the activation dtype,
+  adding the bias in FP32 before that cast, and
+- writes grouped expert results into one preallocated activation-dtype output
+  instead of concatenating FP32 per-expert results.
+
+The output dtype and rounding order are unchanged: bias and gated SiLU are still
+evaluated in FP32 before the single cast to the input dtype, and output-side
+rotations still use an FP32 tensor.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old portable forward"]
+        X1["_FTQExecution._forward"] --> P1["F.pad(x.float(), ...)"]
+        P1 --> H1["hadamard_blocks<br/>four full-size copies"]
+        H1 --> L1["_linear_columns FP32 output"]
+        L1 --> B1["output + bias FP32 copy"]
+        B1 --> C1["output.to(x.dtype)"]
+        G1["FTQGroupedLinear.forward"] --> R1["FP32 expert outputs in result"]
+        R1 --> J1["torch.cat(result)"]
+        J1 --> C1
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New portable forward"]
+        X2["_FTQExecution._forward"] --> P2["_pad_to_fp32(x, _padded_cols)"]
+        P2 --> H2["hadamard_blocks<br/>working copy plus half-size temp"]
+        H2 --> L2["_linear_columns(..., out=output, bias=bias)"]
+        B2["FP32 bias"] --> L2
+        L2 --> C2["output in x.dtype"]
+        G2["FTQGroupedLinear.forward"] --> L3["_project_fallback(..., out=output slice)"]
+        L3 --> C2
+    end
+```
+
+Measured on an idle RTX 4090 (SM89) with PyTorch 2.15.0+cu132 using
+`scripts/benchmark_ftq_memory.py` (`--pack` for the encoding row):
+
+| Case | Before | After | Change |
+| --- | --- | --- | --- |
+| `FTQLinear` rotated FP16/BF16, `M=2048, K=4096, N=8192`, bias on or off | 160.0 MiB | 85.6 MiB | -46.5% |
+| `FTQLinear` plain FP16/BF16, `M=2048, K=4096, N=8192`, bias on | 160.0 MiB | 85.6 MiB | -46.5% |
+| `FTQGroupedLinear` rotated FP16, 2 experts, `M=1024, K=2048, N=4096`, bias on | 56.0 MiB | 26.6 MiB | -52.5% |
+| `FTQModelLinear.pack_original`, `2048x2048` FP16 source | 80.0 MiB | 71.9 MiB | -10.1% |
+
+Peaks are `torch.cuda.max_memory_allocated()` deltas around one call, excluding
+the resident packed buffers. The same-process alternating latency comparison in
+`scripts/benchmark_ftq_memory.py --ab` measured 1.04x for rotated no-bias,
+0.97x for rotated bias, 1.00x for plain bias, and 0.98x for grouped, against
+4.2%–8.5% noise floors: all within noise. The `bench_ab` arms are bitwise equal
+to the old implementation on the benchmark shapes.

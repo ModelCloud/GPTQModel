@@ -73,11 +73,11 @@ def test_t5_tokenizer_class_resolution():
 def test_t5_tokenizer_matches_framework(tmp_path):
     from transformers import T5Tokenizer as FrameworkT5Tokenizer
 
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
     path = _write_t5_checkpoint(tmp_path / "t5")
-    package_tokenizer = load_hf_tokenizer(
+    package_tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(package_tokenizer) is T5Tokenizer
@@ -101,7 +101,7 @@ def test_t5_tokenizer_matches_framework(tmp_path):
     (serialized / "config.json").write_text(
         json.dumps({"model_type": "t5"}), encoding="utf-8"
     )
-    reloaded = load_hf_tokenizer(
+    reloaded = load_tokenizer(
         str(serialized), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(reloaded) is T5Tokenizer
@@ -110,10 +110,10 @@ def test_t5_tokenizer_matches_framework(tmp_path):
 
 @pytest.mark.parametrize(
     "model_type",
-    ("t5", "mt5", "musicgen", "musicgen_melody", "switch_transformers"),
+    ("t5", "mt5", "longt5", "musicgen", "musicgen_melody", "switch_transformers"),
 )
 def test_t5_family_model_types_load_package_tokenizer(tmp_path, model_type):
-    from gptqmodel.utils.hf import load_hf_tokenizer
+    from gptqmodel.utils.loading import load_tokenizer
     from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
     path = tmp_path / model_type
@@ -122,7 +122,7 @@ def test_t5_family_model_types_load_package_tokenizer(tmp_path, model_type):
     (path / "config.json").write_text(
         json.dumps({"model_type": model_type}), encoding="utf-8"
     )
-    tokenizer = load_hf_tokenizer(
+    tokenizer = load_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer) is T5Tokenizer
@@ -147,7 +147,7 @@ from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from
 from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
 assert tokenizer_class_from_name("T5Tokenizer") is T5Tokenizer
-tokenizer = T5Tokenizer.from_pretrained(sys.argv[1])
+tokenizer = T5Tokenizer.load(sys.argv[1])
 assert tokenizer("hello world!")["input_ids"] == [4, 5, 2, 1]
 assert tokenizer.tokenize("hello world!") == ["▁hello", "▁world", "!"]
 assert "transformers" not in sys.modules

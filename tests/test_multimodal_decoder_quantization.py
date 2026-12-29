@@ -5,9 +5,8 @@ import pytest
 import torch
 import transformers
 from test_llama_local_port import save_tokenizer
-from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.ports.fuyu.processing import FuyuImageProcessor, FuyuProcessor
 from gptqmodel.models.ports.git.processing import GitProcessor
 from gptqmodel.models.ports.moss_transcribe_diarize.processing import (
@@ -15,6 +14,7 @@ from gptqmodel.models.ports.moss_transcribe_diarize.processing import (
     MossTranscribeDiarizeProcessor,
 )
 from gptqmodel.models.ports.native.clip.image_processing_clip import CLIPImageProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import AWQConfig
 
@@ -22,7 +22,7 @@ from gptqmodel.quantization import AWQConfig
 def _checkpoint_and_row(source, family):
     source.mkdir()
     save_tokenizer(source)
-    tokenizer = PreTrainedTokenizerFast.from_pretrained(source)
+    tokenizer = TokenizersBackend.load(source)
     text = {"hidden_size": 32, "num_attention_heads": 4, "num_hidden_layers": 2,
             "intermediate_size": 64, "vocab_size": 64, "bos_token_id": 1, "eos_token_id": 2, "pad_token_id": 0}
     ids = torch.arange(16)[None]
@@ -73,8 +73,8 @@ def test_public_multimodal_decoder_calibration_and_awq_reload(tmp_path, family):
     ref.save_pretrained(source, save_original_format=False)
     del ref
     quant = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None)
-    model = GPTQModel.load(str(source), quantize_config=quant, backend=BACKEND.TORCH,
-                           dtype=torch.float16, attn_implementation="eager")
+    model = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH,
+                           dtype=torch.float16, attn=EagerAttn())
     calls = []
     handle = model.model.get_submodule(frontend).register_forward_hook(lambda *_: calls.append(True))
     text_row = {"input_ids": torch.arange(16)[None]}
@@ -89,7 +89,7 @@ def test_public_multimodal_decoder_calibration_and_awq_reload(tmp_path, family):
     out = tmp_path / "packed"
     model.save(str(out))
     saved = GPTQModel.load(str(out), device="cpu", backend=BACKEND.AWQ_TORCH,
-                           dtype=torch.float16, attn_implementation="eager")
+                           dtype=torch.float16, attn=EagerAttn())
     assert {k for k, v in saved.model.named_modules() if isinstance(v, AwqTorchLinear)} == packed
     with torch.inference_mode():
         actual = saved.model(**row).logits

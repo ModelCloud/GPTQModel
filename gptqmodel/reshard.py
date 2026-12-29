@@ -40,6 +40,7 @@ from .utils.sharding import parse_max_shard_size
 log = setup_logger()
 
 _LAYOUT_ALIASES = {
+    "flat": "flat",
     "single": "single",
     "single_file": "single",
     "none": "single",
@@ -101,7 +102,7 @@ _SAFETENSORS_DTYPE_BYTES = {
 class ShardLayout(str, Enum):
     """Output shard layout for :func:`reshard`.
 
-    All three layouts copy tensor payloads byte-for-byte and never dequantize.
+    All layouts copy tensor payloads byte-for-byte and never dequantize.
     They differ in exactly two ways:
 
     1. whether transformer layers get a directory each, and
@@ -113,6 +114,9 @@ class ShardLayout(str, Enum):
     A single tensor is never split across files, so an oversized tensor simply
     occupies a shard of its own.
     """
+
+    #: Size-bounded shards at the checkpoint root, without layer directories.
+    FLAT = "flat"
 
     #: One safetensors file for the entire checkpoint.
     #:
@@ -195,6 +199,7 @@ class ShardConfig:
     =================================  ==========================================
     Layout                             Root non-layer group
     =================================  ==========================================
+    ``FLAT``                           split all tensors into size-bounded root shards
     ``SINGLE``                         ignored; one ``model.safetensors``
     ``PER_LAYER``                      split into size-bounded root shards
     ``PER_LAYER_WITH_SINGLE_GLOBAL``   ignored; one ``global.safetensors``
@@ -209,6 +214,27 @@ class ShardConfig:
     #: Optional explicit layer prefixes such as ``["model.layers"]``. When omitted,
     #: GPT-QModel derives them from the checkpoint config and tensor names.
     layer_prefixes: Optional[Sequence[str]] = None
+
+    @property
+    def per_layer(self) -> bool:
+        return self.layout in (ShardLayout.PER_LAYER, ShardLayout.PER_LAYER_WITH_SINGLE_GLOBAL)
+
+    @property
+    def single_global(self) -> bool:
+        return self.layout is ShardLayout.PER_LAYER_WITH_SINGLE_GLOBAL
+
+    @property
+    def limit(self) -> Optional[int]:
+        """Effective byte limit for root shards."""
+        return self.max_shard_size if self.layout in (ShardLayout.FLAT, ShardLayout.PER_LAYER) else None
+
+    @classmethod
+    def for_save(cls, shard: Optional["ShardConfig"], default_size=DEFAULT_MAX_SHARD_SIZE) -> "ShardConfig":
+        if shard is None:
+            return cls(layout=ShardLayout.FLAT, max_shard_size=default_size)
+        if not isinstance(shard, cls):
+            raise TypeError("shard must be a ShardConfig or None")
+        return cls(layout=shard.layout, max_shard_size=shard.max_shard_size, layer_prefixes=shard.layer_prefixes)
 
     def __post_init__(self):
         self.layout = ShardLayout.coerce(self.layout)
@@ -241,9 +267,9 @@ def _read_safetensors_header(path: str) -> Tuple[Dict[str, object], int]:
     return layout.wire.header(), layout.wire.data_start
 
 
-def _resolve_source_input(from_model) -> Tuple[str, Optional[str]]:
-    if isinstance(from_model, (str, os.PathLike)):
-        path = os.fspath(from_model)
+def _resolve_source_input(src) -> Tuple[str, Optional[str]]:
+    if isinstance(src, (str, os.PathLike)):
+        path = os.fspath(src)
         if os.path.isdir(path):
             return path, None
         if os.path.isfile(path) and path.endswith((".safetensors", ".safetensors.index.json")):
@@ -253,13 +279,13 @@ def _resolve_source_input(from_model) -> Tuple[str, Optional[str]]:
             if indexed is not None:
                 source_dir, _ = indexed
             return source_dir, selected_file
-        raise FileNotFoundError(f"`from_model` is not a checkpoint directory or safetensors file: {path!r}")
+        raise FileNotFoundError(f"`src` is not a checkpoint directory or safetensors file: {path!r}")
 
-    local_path = getattr(from_model, "model_local_path", None)
+    local_path = getattr(src, "model_local_path", None)
     if local_path is not None and os.path.isdir(os.fspath(local_path)):
         return os.fspath(local_path), None
     raise TypeError(
-        "`from_model` must be a checkpoint directory/path or a loaded GPTQModel with a local `model_local_path`."
+        "`src` must be a checkpoint directory/path or a loaded GPTQModel with a local `model_local_path`."
     )
 
 
@@ -520,17 +546,17 @@ def _extend_prefixes(prefixes: List[str], value: object) -> None:
 
 
 def _resolve_layer_prefixes(
-    from_model,
+    src,
     source_dir: str,
-    config: ShardConfig,
+    shard: ShardConfig,
     trust_remote_code: bool,
     names: Sequence[str],
 ) -> List[str]:
-    if config.layer_prefixes:
-        return _dedupe_prefixes(config.layer_prefixes)
+    if shard.layer_prefixes:
+        return _dedupe_prefixes(shard.layer_prefixes)
 
     prefixes: List[str] = []
-    extractor = getattr(from_model, "extract_layers_node", None)
+    extractor = getattr(src, "extract_layers_node", None)
     if callable(extractor):
         try:
             _extend_prefixes(prefixes, extractor())
@@ -580,7 +606,7 @@ def _group_tensors(
     prefixes: Sequence[str],
     layout: ShardLayout,
 ) -> List[Tuple[str, List[_TensorRef]]]:
-    if layout is ShardLayout.SINGLE:
+    if layout in (ShardLayout.SINGLE, ShardLayout.FLAT):
         # No per-layer directories: every tensor is one group written to a
         # single root model.safetensors.
         return [("", [refs[name] for name in sorted(refs)])]
@@ -791,52 +817,50 @@ def _validate_paths(source_dir: str, target_dir: str) -> None:
     source_real = os.path.realpath(source_dir)
     target_real = os.path.realpath(target_dir)
     if source_real == target_real:
-        raise ValueError("`to_model_path` must differ from the source checkpoint directory.")
+        raise ValueError("`dst` must differ from the source checkpoint directory.")
     try:
         common = os.path.commonpath([source_real, target_real])
     except ValueError:
         return
     if common == source_real:
-        raise ValueError("`to_model_path` must not be inside the source checkpoint directory.")
+        raise ValueError("`dst` must not be inside the source checkpoint directory.")
     if common == target_real:
-        raise ValueError("The source checkpoint must not be inside `to_model_path`.")
+        raise ValueError("The source checkpoint must not be inside `dst`.")
 
 
 def _validate_destination(target_dir: str, overwrite: bool) -> None:
     if not os.path.lexists(target_dir):
         return
     if os.path.islink(target_dir):
-        raise ValueError(f"`to_model_path` must not be a symbolic link: {target_dir}")
+        raise ValueError(f"`dst` must not be a symbolic link: {target_dir}")
     if not os.path.isdir(target_dir):
-        raise NotADirectoryError(f"`to_model_path` exists and is not a directory: {target_dir}")
+        raise NotADirectoryError(f"`dst` exists and is not a directory: {target_dir}")
     if os.listdir(target_dir) and not overwrite:
         raise FileExistsError(
-            f"`to_model_path` already exists and is not empty: {target_dir}. Pass overwrite=True to replace it."
+            f"`dst` already exists and is not empty: {target_dir}. Pass overwrite=True to replace it."
         )
 
 
 def reshard(
-    from_model,
-    to_model_path: Union[str, os.PathLike],
-    config: Optional[ShardConfig] = None,
+    src,
+    dst: Union[str, os.PathLike],
     *,
-    shard_config: Optional[ShardConfig] = None,
+    shard: Optional[ShardConfig] = None,
     overwrite: bool = False,
     trust_remote_code: bool = False,
 ) -> str:
     """Rewrite an existing checkpoint into a new shard layout.
 
     Args:
-        from_model: Source checkpoint directory, a specific ``.safetensors``
+        src: Source checkpoint directory, a specific ``.safetensors``
             or ``.safetensors.index.json`` path, or a loaded ``GPTQModel``
             whose ``model_local_path`` points at the checkpoint. A standalone
             file selects only itself; an indexed shard retains the complete
             checkpoint, and a named index selects its own shards.
-        to_model_path: Destination directory. Weights are copied byte-for-byte;
+        dst: Destination directory. Weights are copied byte-for-byte;
             config, tokenizer, and other non-weight files are copied alongside.
-        config: :class:`ShardConfig`. Defaults to
+        shard: :class:`ShardConfig`. Defaults to
             ``ShardConfig(layout=ShardLayout.PER_LAYER_WITH_SINGLE_GLOBAL)``.
-        shard_config: Alias for ``config``.
         overwrite: Replace an existing non-empty destination directory.
         trust_remote_code: Allow remote code while reading ``config.json`` to
             derive layer prefixes. Name-based detection is used when disabled.
@@ -852,39 +876,32 @@ def reshard(
     prefer that single-file name over ``model.safetensors.index.json`` and would
     otherwise ignore every layer shard.
     """
-    if shard_config is not None:
-        if config is not None:
-            raise TypeError("Pass either `config` or `shard_config`, not both.")
-        config = shard_config
-    if config is None:
-        config = ShardConfig()
-    elif not isinstance(config, ShardConfig):
-        if isinstance(config, (str, ShardLayout)):
-            config = ShardConfig(layout=config)
-        else:
-            raise TypeError("`config` must be a ShardConfig instance.")
+    if shard is None:
+        shard = ShardConfig()
+    elif not isinstance(shard, ShardConfig):
+        raise TypeError("shard must be a ShardConfig or None")
 
-    source_dir, selected_file = _resolve_source_input(from_model)
-    target_dir = os.fspath(to_model_path)
+    source_dir, selected_file = _resolve_source_input(src)
+    target_dir = os.fspath(dst)
     _validate_paths(source_dir, target_dir)
     _validate_destination(target_dir, overwrite)
 
     adapter_files = _adapter_weight_files(source_dir, _referenced_local_adapters(source_dir))
     refs, metadata = _scan_checkpoint(source_dir, selected_file, adapter_files=adapter_files)
     prefixes = _resolve_layer_prefixes(
-        from_model,
+        src,
         source_dir,
-        config,
+        shard,
         trust_remote_code,
         list(refs),
     )
-    if config.layout is not ShardLayout.SINGLE and not prefixes:
+    if shard.per_layer and not prefixes:
         raise ValueError(
             "Unable to detect transformer layer prefixes. Pass "
             "ShardConfig(layer_prefixes=['model.layers']) explicitly."
         )
 
-    groups = _group_tensors(refs, prefixes, config.layout)
+    groups = _group_tensors(refs, prefixes, shard.layout)
     has_layer_groups = any(group_name for group_name, _ in groups)
     # A per-layer layout always writes an index, so the global shard must not
     # shadow it with the single-file checkpoint name.
@@ -920,14 +937,14 @@ def reshard(
                 # PER_LAYER also bounds the root group by max_shard_size, so the
                 # non-layer tensors can span several model-0000N-of-0000M files.
                 # PER_LAYER_WITH_SINGLE_GLOBAL keeps them in exactly one file.
-                max_shard_size = config.max_shard_size if config.layout is ShardLayout.PER_LAYER else None
+                max_shard_size = shard.limit
             else:
                 # One directory per layer stack, e.g. model.layers.0/. Both
                 # per-layer layouts apply max_shard_size inside each directory.
                 directory = os.path.join(staging_dir, group_name)
                 base_name = "layer"
                 single_file_name = "layer.safetensors"
-                max_shard_size = config.max_shard_size
+                max_shard_size = shard.max_shard_size
 
             _, group_map, group_size = _write_group(
                 entries,
@@ -999,7 +1016,7 @@ def reshard(
         "Resharded `%s` -> `%s` (layout=%s, tensors=%d, size=%.2f MiB)",
         source_dir,
         target_dir,
-        config.layout.value,
+        shard.layout.value,
         len(refs),
         total_size / (1024 * 1024),
     )

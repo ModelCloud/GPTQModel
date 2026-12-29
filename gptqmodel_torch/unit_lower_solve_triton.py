@@ -44,7 +44,7 @@ _LAUNCH_LOCK = threading.Lock()
 
 
 @triton.jit
-def _forward_kernel(L, B, X, D, C: tl.constexpr, BD: tl.constexpr):
+def cutlass_forward_kernel(L, B, X, D, C: tl.constexpr, BD: tl.constexpr):
     n = tl.program_id(0).to(tl.int64)
     rows = tl.arange(0, C)
     cols = tl.program_id(1) * BD + tl.arange(0, BD)
@@ -62,7 +62,7 @@ def _forward_kernel(L, B, X, D, C: tl.constexpr, BD: tl.constexpr):
 
 
 @triton.jit
-def _backward_kernel(L, X, G, GB, GL, D, N, C: tl.constexpr, BD: tl.constexpr):
+def cutlass_backward_kernel(L, X, G, GB, GL, D, N, C: tl.constexpr, BD: tl.constexpr):
     n = tl.program_id(0).to(tl.int64)
     block_col = tl.program_id(1).to(tl.int64)
     rows = tl.arange(0, C)
@@ -126,7 +126,7 @@ class _UnitLowerSolve(torch.autograd.Function):
         grid = (systems, triton.cdiv(width, block))
         if systems and width:
             with torch.cuda.device(system.device), _LAUNCH_LOCK:
-                _forward_kernel[grid](lower, b, x, width, C=chunk, BD=block, num_warps=_WARPS)
+                cutlass_forward_kernel[grid](lower, b, x, width, C=chunk, BD=block, num_warps=_WARPS)
         ctx.save_for_backward(lower, x)
         ctx.shapes = (system.shape, rhs.shape)
         return x
@@ -145,7 +145,7 @@ class _UnitLowerSolve(torch.autograd.Function):
             return _reduce(torch.zeros_like(lower), system_shape), _reduce(grad_rhs, rhs_shape)
         grad_system = lower.new_empty((parts, *lower.shape))
         with torch.cuda.device(lower.device), _LAUNCH_LOCK:
-            _backward_kernel[(systems, parts)](
+            cutlass_backward_kernel[(systems, parts)](
                 lower, x, g, grad_rhs, grad_system, width, systems, C=chunk, BD=block, num_warps=_WARPS_BACKWARD
             )
         grad_system = grad_system[0] if parts == 1 else grad_system.sum(0)

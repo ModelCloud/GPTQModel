@@ -24,7 +24,7 @@ os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # from models.model_test import ModelTest  # noqa: E402
 from eora_calibration_data_construction import construct_c4, construct_mmlu
 
-from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel  # noqa: E402
+from gptqmodel import CalibrationConfig, GPTQConfig, Quantize  # noqa: E402
 from gptqmodel.adapter.adapter import Lora
 from gptqmodel.utils.torch import torch_empty_cache  # noqa: E402
 
@@ -103,39 +103,21 @@ if __name__ == '__main__':
         adapter=eora
     )
 
-    model = GPTQModel.load(
-        src=NATIVE_MODEL_ID,
-        quantize_config=quant_config,
+    data = CalibrationConfig(
+        dataset=calibration_dataset,
+        batch_size=batch_size,
+        concat_size=calibration_dataset_concat_size,
+        # With C4, EoRA is trained on the same samples as the quantization.
+        adapter_dataset=None if args.eora_dataset == "c4" else construct_mmlu(),
     )
-
-    if args.eora_dataset == "c4":
-        model.quantize(
-            CalibrationConfig(
-                dataset=calibration_dataset,
-                batch_size=batch_size,
-                concat_size=calibration_dataset_concat_size,
-            ),
-        )  #
-    else:
-
-        eora_calibration_dataset = construct_mmlu()
-
-        model.quantize(
-            CalibrationConfig(
-                dataset=calibration_dataset,
-                batch_size=batch_size,
-                concat_size=calibration_dataset_concat_size,
-                adapter_dataset=eora_calibration_dataset,
-            ),
-        )  #
-
+    run = Quantize(quant_config, model=NATIVE_MODEL_ID, data=data).Run()
 
     # EoRA adapter is saved according to Lora.path property
     # if Lora.path is not set, we will save the lora as "lora.safetensors" in the same path as quant model
-    # You can also pass `eora_path` to `model.save()` to override this save path
-    model.save(quant_path)
+    # You can also pass `eora_path` to `run.save()` to override this save path
+    run.save(quant_path)
 
-    del model
+    del run
     torch_empty_cache()
 
 

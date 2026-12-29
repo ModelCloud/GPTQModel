@@ -243,7 +243,7 @@ def test_initialize_distributed_mesh_rejects_tp_on_mps(monkeypatch):
         runtime_distributed.initialize_distributed_mesh(DistributedConfig(tp_size=2))
 
 
-def test_from_pretrained_converts_distributed_config_mapping(tmp_path):
+def test_load_converts_distributed_config_mapping(tmp_path):
     from ricursive_test_utils import make_model
 
     model = make_model()

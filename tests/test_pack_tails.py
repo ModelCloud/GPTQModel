@@ -52,15 +52,13 @@ def _pack_linear(
         offload_to_disk=False,
     )
     pack_module(
-        "linear",
-        {"linear": module},
-        scales.T.contiguous(),
-        zeros.T.contiguous(),
-        g_idx,
-        {"linear": linear},
-        TorchLinear,
-        None,
-        quantize_config=config,
+        module=module,
+        layer=linear,
+        name="linear",
+        scales=scales.T.contiguous(),
+        zeros=zeros.T.contiguous(),
+        g_idx=g_idx,
+        quant=config,
     )
     return module, linear
 

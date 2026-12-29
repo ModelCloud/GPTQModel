@@ -15,14 +15,12 @@ Albert Tseng, Qingyao Sun, David Hou, and Christopher De Sa. [QTIP paper](https:
 ## Quantize and load
 
 ```python
-from gptqmodel import CPTCConfig, GPTQModel
+from gptqmodel import CPTCConfig, Quantize
 
 qcfg = CPTCConfig(bits=4, trellis_depth=16, block_size=128, device="cuda:0")
-model = GPTQModel.load("path/to/dense-model", quantize_config=qcfg)
-model.quantize()
-model.save("path/to/cptc-checkpoint")
+artifact = Quantize(qcfg, model="path/to/dense-model").Run().save("path/to/cptc-checkpoint")
 
-model = GPTQModel.load("path/to/cptc-checkpoint", device="cuda:0")
+model = artifact.load(device="cuda:0")
 ```
 
 `bits` accepts 1–6. `trellis_depth` ranges from `bits` to 16, and `table_q`
@@ -110,12 +108,11 @@ Another Quantization Algorithm (YAQA), introduced by Albert Tseng, Zhaofeng
 Sun, and Christopher De Sa. [YAQA paper](https://arxiv.org/abs/2505.22988) · [YAQA reference implementation](https://github.com/Cornell-RelaxML/yaqa-quantization)
 
 ```python
-from gptqmodel import CPTCConfig, CalibrationConfig, GPTQModel
+from gptqmodel import CPTCConfig, CalibrationConfig, Quantize
 
 qcfg = CPTCConfig(bits=3, block_size=256, yaqa=True, yaqa_seed=2718, device="cuda:0")
-model = GPTQModel.load("path/to/dense-model", quantize_config=qcfg)
-model.quantize(CalibrationConfig(dataset=calibration_samples, batch_size=8))
-model.save("path/to/calibrated-cptc")
+data = CalibrationConfig(dataset=calibration_samples, batch_size=8)
+Quantize(qcfg, model="path/to/dense-model", data=data).Run().save("path/to/calibrated-cptc")
 ```
 
 `yaqa=True` gathers input and output partial-trace Fisher sketches from the
@@ -246,7 +243,7 @@ flowchart TD
     C --> D["Fit a BF16 codebook or compute E2M5 block scales, then run Viterbi"]
     D -->|Finite weights| Q{"Decoded block values finite?"}
     D -->|Nonfinite weights| E
-    Q -->|Yes| P["pack_states and save_quantized write the CPTC payload"]
+    Q -->|Yes| P["pack_states and _save_quantized write the CPTC payload"]
     Q -->|No| E
     P --> L["GPTQModel.load creates CPTCLinear"]
     L -->|Complete payload| F["CPTCLinear.post_init checks layout"]
@@ -587,6 +584,18 @@ MMA. Compiled or graph-captured YAQA FP16/BF16 calls also use tiled decode.
 Prefill holds a decoded tile only for its matmul. Every path retains the
 four packed checkpoint tensors and optional bias between forwards. The
 projection-fusion inventory classifies CPTC as a separate format.
+
+The Torch fallback also bounds its activation scratch. YAQA creates one owned
+FP32 activation copy, folds the input-sign multiply and Hadamard butterfly into
+it, and releases the FP32 output buffer after the final cast. When the visible
+output is larger than a decoded weight tile, each output tile is written into
+one FP32 buffer instead of retaining every tile and a concatenated copy;
+smaller outputs keep the tiled list so the preallocated buffer cannot overlap
+the weight-tile peak. The CPU Hadamard uses a ping-pong buffer rather than
+three full-size intermediates. On a 2048 x 2048 CPU YAQA layer the live peak
+falls from 90.1 MiB to 66.1 MiB, and on an RTX 4090 4096 x 4096 BF16 prefill
+the M=2048 peak falls from 160.0 MiB to 96.1 MiB with bit-identical output.
+See [kernel scratch lifecycle](kernel-scratch-lifecycle.md#cptc-and-fitq-inference-scratch).
 
 ### Apple Silicon MLX/Metal
 

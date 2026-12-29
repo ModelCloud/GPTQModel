@@ -1,0 +1,199 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""VPTQ portable packing and decoding scratch bounds.
+
+The portable path must not keep a second full-size index, codebook, or FP32
+weight temporary alive while it builds the result.  These tests measure the
+live storage of tensors allocated by the operation and pin the bound so a full
+copy cannot silently return.
+"""
+
+from __future__ import annotations
+
+import weakref
+
+import torch
+from torch.utils._python_dispatch import TorchDispatchMode
+
+from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
+from gptqmodel.utils.vptq import (
+    pack_vptq_indices,
+    unpack_vptq_indices,
+)
+from tests.test_torch_weight_storage import state_tensors
+
+
+class LiveBytes(TorchDispatchMode):
+    """Peak live storage bytes for tensors allocated inside the block."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+        self.peak = 0
+
+    def _clean(self):
+        for ptr, (ref, _) in list(self._refs.items()):
+            if ref() is None:
+                del self._refs[ptr]
+
+    def _live(self):
+        self._clean()
+        return sum(size for _, size in self._refs.values())
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._clean()
+
+        def walk(value):
+            if isinstance(value, torch.Tensor):
+                yield value
+            elif isinstance(value, (tuple, list)):
+                for item in value:
+                    yield from walk(item)
+
+        for tensor in walk(result):
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._ignore or ptr in self._refs:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, self._live())
+        return result
+
+
+def _packed_module(
+    in_features=4096,
+    out_features=4096,
+    dtype=torch.float16,
+    seed=6101,
+):
+    module = VPTQLinear(
+        bits=4,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        vector_lens=(-1, 8),
+        num_centroids=(-1, 4096),
+        num_res_centroids=(-1, 16),
+        npercent=0.0,
+        group_size=-1,
+        dtype=dtype,
+    )
+    generator = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        module.centroids.weight.copy_(
+            (torch.randn(module.centroids.weight.shape, generator=generator) * 0.1).to(
+                dtype
+            )
+        )
+        module.res_centroids.weight.copy_(
+            (torch.randn(module.res_centroids.weight.shape, generator=generator) * 0.01).to(
+                dtype
+            )
+        )
+        main = torch.randint(
+            0,
+            module.num_centroids,
+            (module.group_num, module.num_indices, module.group_size),
+            generator=generator,
+            dtype=torch.int64,
+        )
+        residual = torch.randint(
+            0,
+            module.num_res_centroids,
+            (module.group_num, module.num_indices, module.group_size),
+            generator=generator,
+            dtype=torch.int64,
+        )
+        packed = torch.stack(
+            [
+                pack_vptq_indices(
+                    main[group],
+                    module.index_bits,
+                    res_indices=residual[group],
+                    res_bits=module.res_index_bits,
+                )
+                for group in range(module.group_num)
+            ]
+        )
+        module.indices.copy_(packed)
+    module._refresh_codebook_bound()
+    module.optimized = True
+    return module
+
+
+def test_vptq_pack_does_not_widen_narrow_indices_full_size():
+    """Packing int32 codes must widen only a bounded column block."""
+
+    rows, columns = 512, 4096
+    generator = torch.Generator().manual_seed(701)
+    indices = torch.randint(
+        0, 1 << 12, (rows, columns), generator=generator, dtype=torch.int32
+    )
+    residual = torch.randint(
+        0, 1 << 4, (rows, columns), generator=generator, dtype=torch.int32
+    )
+    probe = LiveBytes(ignore=(indices, residual))
+    with probe:
+        packed = pack_vptq_indices(
+            indices, 12, res_indices=residual, res_bits=4
+        )
+    # The int64 accumulator plus bounded column-block conversions stay under
+    # 40 MiB; widening both full int32 inputs first would add another 16 MiB.
+    assert packed.shape == (rows, columns * 16 // 32)
+    assert packed.dtype == torch.int32
+    assert probe.peak < 44 * 1024 * 1024, (
+        f"pack_vptq_indices live peak {probe.peak / 2**20:.1f} MiB exceeded "
+        "the bounded column-block budget"
+    )
+
+
+def test_vptq_unpack_reuses_extraction_scratch():
+    """Unpacking must not hold a third full-size int64 field buffer."""
+
+    packed = torch.randint(
+        0,
+        2**31 - 1,
+        (1, 512, 2048),
+        generator=torch.Generator().manual_seed(702),
+        dtype=torch.int32,
+    )
+    probe = LiveBytes(ignore=(packed,))
+    with probe:
+        indices, residual = unpack_vptq_indices(
+            packed, 12, 4096, res_bits=4
+        )
+    assert indices.shape == (1, 512, 4096)
+    assert residual is not None and residual.shape == indices.shape
+    # Both int64 outputs are 16 MiB each. A separate merged/field temporary
+    # would raise the live peak to 64 MiB; the in-place split stays at ~40 MiB.
+    assert probe.peak < 48 * 1024 * 1024, (
+        f"unpack_vptq_indices live peak {probe.peak / 2**20:.1f} MiB exceeded "
+        "two output fields"
+    )
+
+
+def test_vptq_dequantize_bounds_residual_and_index_scratch():
+    """A residual FP16 layer must not add a full FP32 residual weight copy."""
+
+    module = _packed_module()
+    state = state_tensors(module)
+    probe = LiveBytes(ignore=state)
+    with torch.inference_mode(), probe:
+        weight = module.dequantize(dtype=torch.float16)
+    assert weight.shape == (4096, 4096)
+    assert weight.dtype == torch.float16
+    # The 32 MiB output plus the 64 MiB main FP32 gather is the minimum live
+    # set here. A full residual gather would add another 64 MiB (144 MiB total).
+    assert probe.peak < 112 * 1024 * 1024, (
+        f"dequantize live peak {probe.peak / 2**20:.1f} MiB exceeded the "
+        "bounded residual-tile budget"
+    )

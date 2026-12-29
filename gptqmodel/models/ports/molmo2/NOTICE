@@ -1,0 +1,7 @@
+Molmo2 native runtime implementation
+
+Architecture and checkpoint reference: Allen Institute for AI,
+allenai/Molmo2-4B revision 042abfa7a38879a376cec03d949eff0aefaa0600.
+Independent executable reference: Hugging Face Transformers 5.26.0,
+transformers.models.molmo2. Native modeling and preprocessing use
+GPT-QModel primitives without loading reference or remote Python code.

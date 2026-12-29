@@ -62,7 +62,7 @@ def test_quantization_reload(tmp_path, model, method):
     data = prepared(tmp_path, model, suffix="an image")
     model.save(tmp_path)
     cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    wrapped = GPTQModel.load(str(tmp_path), quantize_config=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
     wrapped.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapped.save(str(dest))

@@ -53,8 +53,8 @@ def shell_and_checkpoint(path, layout, dtype):
                     state[f"block.experts.gate_proj{packed_suffix}"].fill_(500)
     save_file(state, path / "model.safetensors")
     turtle = CheckpointSource(session=CheckpointSession(str(path)), config=SimpleNamespace(),
-                        model_init_kwargs={"dtype": dtype}, target_model=shell,
-                        hf_conversion_map_reversed={})
+                        dtype=dtype, target_model=shell,
+                        checkpoint_map={})
     return shell, turtle, expected
 
 
@@ -132,7 +132,7 @@ def test_real_native_separate_and_gated_experts_retain_values_and_forward(tmp_pa
                                                4 if name == "down_proj" else 6, bias=False, device="meta"))
         shell.block.experts.append(expert)
     turtle = CheckpointSource(session=CheckpointSession(str(tmp_path)), config=SimpleNamespace(),
-                        target_model=shell, hf_conversion_map_reversed={})
+                        target_model=shell, checkpoint_map={})
     restore(turtle, shell, "recursive")
     for i, expert in enumerate(shell.block.experts):
         for name in projections:

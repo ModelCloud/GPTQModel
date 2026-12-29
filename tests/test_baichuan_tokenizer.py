@@ -12,11 +12,11 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AddedToken, AutoConfig, AutoTokenizer
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.baichuan import BaiChuanQModel
 from gptqmodel.models.ports.baichuan.configuration_baichuan import BaichuanConfig
 from gptqmodel.models.ports.baichuan.modeling_baichuan import BaichuanForCausalLM
-from gptqmodel.utils.hf import load_hf_tokenizer
+from gptqmodel.utils.loading import load_tokenizer
 from gptqmodel.utils.security import BYPASS_ENV
 
 
@@ -44,7 +44,7 @@ def _tiny_checkpoint(path, case, hidden_size=8):
     )
     torch.manual_seed(1807)
     model = BaichuanForCausalLM(config).eval()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     return model
 
 
@@ -52,7 +52,7 @@ def test_public_load_real_tokenizer(real_assets, tmp_path):
     assets, case = real_assets
     shutil.copytree(assets, tmp_path, dirs_exist_ok=True)
     reference = _tiny_checkpoint(tmp_path, case)
-    loaded = GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32, trust_remote_code=False)
+    loaded = GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=False, tokenizer=False))
     sample = case['samples'][0]
     ids = loaded.tokenizer(sample['text'], return_tensors='pt').input_ids
     assert ids.tolist() == [sample['ids']]
@@ -63,7 +63,7 @@ def test_public_load_real_tokenizer(real_assets, tmp_path):
 
 def test_real_source_oracle_ids_and_special_tokens(real_assets):
     assets, case = real_assets
-    tokenizer = load_hf_tokenizer(assets, model_config=BaichuanConfig.load(assets), local_files_only=True)
+    tokenizer = load_tokenizer(assets, model_config=BaichuanConfig.load(assets), local_files_only=True)
     for sample in case['samples']:
         assert tokenizer.encode(sample['text']) == sample['ids']
         assert tokenizer.decode(sample['ids']) == sample['decoded']
@@ -139,7 +139,7 @@ def test_public_real_hostile_trust_combinations(real_assets, tmp_path, monkeypat
         monkeypatch.delenv(BYPASS_ENV, raising=False)
     _forbid_discovery(monkeypatch)
     loaded = GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32,
-                            trust_remote_code=trust, code_revision='untrusted')
+                            remote=RemoteCodeConfig(model=trust is True, tokenizer=trust is True, revision='untrusted'))
     assert isinstance(loaded.tokenizer.tokenizer, BaichuanTokenizer)
     sample = case['samples'][0]
     ids = loaded.tokenizer(sample['text'], return_tensors='pt').input_ids
@@ -157,7 +157,7 @@ def test_real_pair_bos_eos_masks_and_overrides(real_assets, tmp_path):
     assert BaiChuanTokenizer is BaichuanTokenizer
     assets, case = real_assets
     for pair in case['pairs']:
-        tokenizer = load_hf_tokenizer(
+        tokenizer = load_tokenizer(
             assets, model_config=BaichuanConfig.load(assets),
             add_bos_token=pair['add_bos_token'], add_eos_token=pair['add_eos_token'],
             model_max_length=81, padding_side='left', sp_model_kwargs={'enable_sampling': False},
@@ -169,7 +169,7 @@ def test_real_pair_bos_eos_masks_and_overrides(real_assets, tmp_path):
         assert tokenizer.sp_model_kwargs == {'enable_sampling': False}
         saved = tmp_path / f"{pair['add_bos_token']}-{pair['add_eos_token']}"
         tokenizer.save(saved)
-        restored = load_hf_tokenizer(saved, model_config=BaichuanConfig.load(assets), local_files_only=True)
+        restored = load_tokenizer(saved, model_config=BaichuanConfig.load(assets), local_files_only=True)
         assert dict(restored('你好', text_pair='Hello', return_special_tokens_mask=True, return_token_type_ids=True)) == pair['encoded']
         assert restored.model_max_length == 81 and restored.padding_side == 'left'
 
@@ -178,7 +178,7 @@ def test_real_live_flags_and_missing_source_vocabulary_save(real_assets, tmp_pat
     assets, case = real_assets
     source = tmp_path / 'source'
     shutil.copytree(assets, source)
-    tokenizer = load_hf_tokenizer(source, model_config=BaichuanConfig.load(source), local_files_only=True)
+    tokenizer = load_tokenizer(source, model_config=BaichuanConfig.load(source), local_files_only=True)
     # Persist the live state after initialization, not stale init kwargs.
     tokenizer.add_bos_token = True
     tokenizer.add_eos_token = True
@@ -186,7 +186,7 @@ def test_real_live_flags_and_missing_source_vocabulary_save(real_assets, tmp_pat
     saved = tmp_path / 'saved'
     tokenizer.save(saved)
     assert hashlib.sha256((saved / 'tokenizer.model').read_bytes()).hexdigest() == case['assets']['tokenizer.model']
-    restored = load_hf_tokenizer(saved, model_config=BaichuanConfig.load(assets), local_files_only=True)
+    restored = load_tokenizer(saved, model_config=BaichuanConfig.load(assets), local_files_only=True)
     assert restored.encode(case['samples'][0]['text']) == [1] + case['samples'][0]['ids'] + [2]
     prefixed = tmp_path / 'prefixed'
     tokenizer.save(prefixed, filename_prefix='audit')
@@ -197,7 +197,7 @@ def test_real_live_flags_and_missing_source_vocabulary_save(real_assets, tmp_pat
 @pytest.mark.parametrize('padding_side', ['left', 'right'])
 def test_real_batch_padding_and_attention_masks(real_assets, padding_side):
     assets, case = real_assets
-    tokenizer = load_hf_tokenizer(assets, model_config=BaichuanConfig.load(assets),
+    tokenizer = load_tokenizer(assets, model_config=BaichuanConfig.load(assets),
                                   padding_side=padding_side, local_files_only=True)
     samples = case['samples'][:2]
     batch = tokenizer([sample['text'] for sample in samples], padding=True, return_tensors='pt')
@@ -210,7 +210,7 @@ def test_real_batch_padding_and_attention_masks(real_assets, padding_side):
 
 def test_source_chat_assembly_and_explicit_template(real_assets):
     assets, case = real_assets
-    tokenizer = load_hf_tokenizer(assets, model_config=BaichuanConfig.load(assets), local_files_only=True)
+    tokenizer = load_tokenizer(assets, model_config=BaichuanConfig.load(assets), local_files_only=True)
     assert tokenizer.chat_template is None
     if 'chat' not in case:
         assert 'user_token_id' not in json.loads((assets / 'generation_config.json').read_text())
@@ -265,10 +265,10 @@ def test_broken_real_asset_public_repair_retry(real_assets, tmp_path, monkeypatc
     else:
         target.write_bytes(b'invalid asset {')
     with pytest.raises((ValueError, OSError, RuntimeError, TypeError)):
-        GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32, trust_remote_code=True)
+        GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert not marker.exists()
     target.write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32, trust_remote_code=True)
+    loaded = GPTQModel.load(str(tmp_path), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     sample = case['samples'][0]
     assert loaded.tokenizer(sample['text']).input_ids == sample['ids']
     assert loaded.tokenizer.decode(sample['ids']) == sample['decoded']
@@ -283,7 +283,7 @@ def test_public_real_save_reload_resave(real_assets, tmp_path, monkeypatch):
     marker = _hostile(source)
     monkeypatch.setenv(BYPASS_ENV, '1')
     _forbid_discovery(monkeypatch)
-    model = GPTQModel.load(str(source), device='cpu', dtype=torch.float32, trust_remote_code=True)
+    model = GPTQModel.load(str(source), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     ids = torch.tensor([case['samples'][0]['ids']])
     with torch.inference_mode():
         expected = model.model(ids).logits
@@ -293,13 +293,13 @@ def test_public_real_save_reload_resave(real_assets, tmp_path, monkeypatch):
         # Dense GPT-QModel.save is intentionally a quantized-only writer in
         # this repository. Exercise the actual native safetensors/tokenizer
         # writers and reload them through the public GPTQModel API.
-        model.model.save(target, safe_serialization=True)
+        model.model.save(target)
         model.tokenizer.save(target)
         assert (target / 'model.safetensors').is_file()
         assert not list(target.glob('*.bin'))
         assert not list(target.glob('*.py'))
         assert hashlib.sha256((target / 'tokenizer.model').read_bytes()).hexdigest() == case['assets']['tokenizer.model']
-        model = GPTQModel.load(str(target), device='cpu', dtype=torch.float32, trust_remote_code=True)
+        model = GPTQModel.load(str(target), device='cpu', dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
         for sample in case['samples']:
             assert model.tokenizer(sample['text']).input_ids == sample['ids']
             assert model.tokenizer.decode(sample['ids']) == sample['decoded']
@@ -321,8 +321,8 @@ def test_real_tokenizer_public_awq_pack_save_reload(real_assets, tmp_path, monke
     marker = _hostile(source)
     _forbid_discovery(monkeypatch)
     model = GPTQModel.load(
-        str(source), quantize_config=AWQConfig(device='cpu', group_size=16, fallback=None, offload_to_disk=False),
-        backend=BACKEND.TORCH, dtype=torch.float16, trust_remote_code=False,
+        str(source), quant=AWQConfig(device='cpu', group_size=16, fallback=None, offload_to_disk=False),
+        backend=BACKEND.TORCH, dtype=torch.float16, remote=RemoteCodeConfig(model=False, tokenizer=False),
     )
     expected = {f'model.layers.0.{name}' for name in (
         'self_attn.fused_qkv', 'self_attn.out', 'mlp.gate', 'mlp.up', 'mlp.down',

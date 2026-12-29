@@ -61,7 +61,7 @@ def quantized_checkpoint(tmp_path_factory) -> Path:
     output = tmp_path_factory.mktemp("tiny_llama_q4_6244") / "quantized"
     model = GPTQModel.load(
         str(source),
-        QuantizeConfig(bits=4, group_size=32),
+        quant=QuantizeConfig(bits=4, group_size=32),
         device="cpu",
         dtype=torch.float32,
     )
@@ -112,7 +112,7 @@ def test_requantized_output_head_is_declared_quantized(
     _set_endpoint_dynamic(model)
     model.requantize(
         CalibrationConfig(dataset=_CALIBRATION_TEXTS, batch_size=2),
-        embed_quant_mode=mode,
+        embed=mode,
     )
 
     # The live endpoint really is packed, so the saved flag has to say so.
@@ -146,7 +146,7 @@ def test_input_only_requantize_keeps_a_dense_head_flag(quantized_checkpoint, tmp
     _set_endpoint_dynamic(model)
     model.requantize(
         CalibrationConfig(dataset=_CALIBRATION_TEXTS, batch_size=2),
-        embed_quant_mode=QuantizeEmbed.INPUT,
+        embed=QuantizeEmbed.INPUT,
     )
 
     assert isinstance(model.get_input_embeddings(), BaseQuantLinear)

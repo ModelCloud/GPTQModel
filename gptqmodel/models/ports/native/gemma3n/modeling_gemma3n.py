@@ -61,7 +61,6 @@ from ...runtime import (
     capture_outputs,
     create_causal_mask,
     create_sliding_window_causal_mask,
-    deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -146,7 +145,6 @@ class Gemma3nTextAttention(nn.Module):
             self.v_norm = Gemma3nRMSNorm(self.head_dim, config.rms_norm_eps, with_scale=False)
         self.out = nn.Linear(width, config.hidden_size, bias=config.attention_bias)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(
         self, hidden_states, position_embeddings, attention_mask=None, cache=None, shared_kv_states=None, **kwargs
     ):
@@ -206,7 +204,6 @@ class Gemma3nTextDecoderLayer(GradientCheckpointingLayer):
         self.per_layer_projection = nn.Linear(config.ple.embed_dim, size, bias=False)
         self.post_per_layer_input_norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(
         self,
         hidden_states,
@@ -302,7 +299,6 @@ class Gemma3nTextModel(Gemma3nModelBase):
 
     _match_magnitude = staticmethod(match_magnitude)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs(tie_last_hidden_states=False)
     def forward(
@@ -410,7 +406,6 @@ class Gemma3nModel(MediaInputs, Gemma3nModelBase):
     get_image_features = can_return_tuple(MediaInputs.get_image_features)
     get_audio_features = can_return_tuple(MediaInputs.get_audio_features)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,
@@ -464,7 +459,6 @@ class Gemma3nForConditionalGeneration(Gemma3nModelBase, GenerationMixin):
     def set_per_layer_input_embeddings(self, value):
         self.model.set_per_layer_input_embeddings(value)
 
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     @can_return_tuple
     def forward(
         self,

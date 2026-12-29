@@ -17,7 +17,7 @@ from safetensors.torch import load_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
 from gptqmodel.quantization import NF12Config
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
@@ -56,7 +56,7 @@ def _source(tmp_path, *, bias=False):
 def _quantize(source):
     model = GPTQModel.load(
         str(source),
-        quantize_config=NF12Config(bits=12, device="cpu"),
+        quant=NF12Config(bits=12, device="cpu"),
         dtype=torch.float16,
         backend=BACKEND.NF12,
     )
@@ -91,12 +91,12 @@ def test_nf12_dense_export_matches_the_codec_weight(tmp_path, sharded):
     expected, _ = _kernel_state(model)
 
     checkpoint = tmp_path / "checkpoint"
-    save_kwargs = {"max_shard_size": "2KB"} if sharded else {}
-    model.save(str(checkpoint), **save_kwargs)
+    shard = ShardConfig(layout="flat", max_shard_size="2KB") if sharded else None
+    model.save(dst=checkpoint, shard=shard)
     assert detect_format(checkpoint, json.loads((checkpoint / "config.json").read_text())) == "nf12"
 
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     state = _read_dense(dense)
 
     for name, weight in expected.items():
@@ -112,9 +112,9 @@ def test_nf12_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint), max_shard_size="2KB")
+    model.save(dst=checkpoint, shard=ShardConfig(layout="flat", max_shard_size="2KB"))
     dense = tmp_path / "dense"
-    dequantize_model(checkpoint, dense, target_dtype=torch.float16, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float16, device="cpu")
 
     state = _read_dense(dense)
     for name, weight in expected.items():
@@ -141,12 +141,12 @@ def test_nf12_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
 def test_nf12_dense_export_resume_keeps_the_same_tensors(tmp_path):
     model = _quantize(_source(tmp_path))
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint))
+    model.save(dst=checkpoint)
     dense = tmp_path / "dense"
 
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu")
     first = _read_dense(dense)
-    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu", resume=True)
+    dequantize_model(src=checkpoint, dst=dense, dtype=torch.float32, device="cpu", resume=True)
     second = _read_dense(dense)
 
     assert set(first) == set(second)

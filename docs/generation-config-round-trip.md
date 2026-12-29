@@ -1,15 +1,17 @@
 # Generation config round trip
 
+To load generation settings directly, import `GenerationConfig` from `gptqmodel.models.ports.runtime` and call `GenerationConfig.load(src=repo_id, auth=credential)`. Pass a non-empty credential string or omit `auth`. The loader uses the credential for Hub requests and keeps it out of the saved settings.
+
 When a loaded quantized model is saved again, its `generation_config` is part
 of the checkpoint contract. The live model has the values read from the source
 `generation_config.json`; the save-time shell exists only to serialize the
 quantized model structure and may derive a different default from `config.json`.
-`BaseQModel.save_quantized()` therefore copies the live generation config onto
+`BaseQModel.save()` therefore copies the live generation config onto
 the shell before `_save_model_configs_without_weights()` serializes it.
 
 ```mermaid
 flowchart TD
-    A["BaseQModel.save_quantized()"] --> B{"load_quantized_model?"}
+    A["BaseQModel.save()"] --> B{"load_quantized_model?"}
     B -- "no" --> C["serialize self.model"]
     B -- "yes" --> D["get_model_with_quantize(...)"]
     D --> E["copy.deepcopy(self.model.generation_config)"]

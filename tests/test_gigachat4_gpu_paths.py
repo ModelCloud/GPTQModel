@@ -178,7 +178,7 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
 
     wrapper = GPTQModel.load(
         str(source_dir),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )
@@ -214,7 +214,6 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
         backend=BACKEND.TORCH,
         device="cuda:0",
         dtype=torch.float16,
-        offload_dir=tmp_path / f"load-{method}",
     )
     reloaded_packed = {
         name: module

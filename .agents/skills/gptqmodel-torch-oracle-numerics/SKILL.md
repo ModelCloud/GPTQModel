@@ -9,6 +9,14 @@ description: Validate quantization math, packed formats, and inference kernels a
 
 ## At a glance
 
+- Prefix every GPTQModel-owned CUDA, Triton and Gluon kernel entry with
+  `cutlass_`, including kernels unrelated to CUTLASS. Use the package Triton JIT
+  for automatic symbol naming. For native, generated, embedded and standalone
+  sources run `python scripts/prefix_kernels.py --write`, review callers and
+  verify with `python scripts/prefix_kernels.py`. Keep host APIs unchanged.
+- Check a compiled symbol against [the naming contract](../../../docs/kernel-names.md).
+  A `cutlass_` name alone proves neither library usage nor speedup.
+
 For changes or audits of quantizers, packers, inference kernels, dispatch,
 fusion and weight storage, compare the path with an independent Torch oracle:
 same inputs/configuration, separate arithmetic, never the kernel's outputs or
@@ -59,6 +67,10 @@ For changed inference/storage paths:
   the first forward. A dtype cast after a forward must raise
   ([forward dtype contract](../../../contracts/kernel/forward-dtype.md)). Exercise the shared
   explicit-clear contract for inference tensors without version counters.
+- Apply the same invalidation rule to quantization-time derived caches (for
+  example, a sanitized grid keyed on fitted scale/zero buffers): key on tensor
+  identity plus version counters, and rebuild without caching when a source
+  tensor has no version counter.
 - Report retained weight/cache bytes and temporary dequantization storage
   alongside accuracy and speed. Distinguish unchanged checkpoint storage,
   additional packed caches, and transient scratch. A historical dense-cache

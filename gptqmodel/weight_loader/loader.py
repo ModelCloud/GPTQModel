@@ -7,7 +7,7 @@
     placement = Placement.split("model.layers", 32, ["cuda:0", "cuda:1"],
                                 overrides={"lm_head": "cuda:1", "model.norm": "cuda:1"})
     loader = WeightLoader(placement, dtype=torch.bfloat16)
-    report = loader.load(model, "/path/to/checkpoint")   # model built on meta
+    report = loader.load(model, src="/path/to/checkpoint")   # model built on meta
     loader.dispatch(model)                                # execution hooks
 
 What ``load`` does, and nothing else:
@@ -76,50 +76,50 @@ class LoadReport:
     offloaded: List[str] = field(default_factory=list)
 
 
-def checkpoint_files(checkpoint: Union[str, os.PathLike]) -> List[str]:
+def checkpoint_files(src: Union[str, os.PathLike]) -> List[str]:
     """Shard files of a checkpoint file, index file or directory (validated as safe)."""
 
-    files, _ = _checkpoint_selection(checkpoint)
+    files, _ = _checkpoint_selection(src)
     return files
 
 
 def _checkpoint_directory_candidate(
-    checkpoint: Union[str, os.PathLike],
+    src: Union[str, os.PathLike],
 ) -> Optional[str]:
     """Select one local checkpoint layout, preferring a root single file."""
 
-    entries = os.listdir(checkpoint)
+    entries = os.listdir(src)
     for filename in _SAFE_WEIGHTS_NAMES:
         if filename in entries:
-            return os.path.join(checkpoint, filename)
+            return os.path.join(src, filename)
     indexes = [entry for entry in entries if entry.endswith(".safetensors.index.json")]
     if len(indexes) > 1:
-        raise ValueError(f"{checkpoint} contains more than one `.index.json` file: {sorted(indexes)}.")
-    return os.path.join(checkpoint, indexes[0]) if indexes else None
+        raise ValueError(f"{src} contains more than one `.index.json` file: {sorted(indexes)}.")
+    return os.path.join(src, indexes[0]) if indexes else None
 
 
 def _checkpoint_selection(
-    checkpoint: Union[str, os.PathLike],
+    src: Union[str, os.PathLike],
 ) -> Tuple[List[str], Optional[Dict[str, str]]]:
     """Resolve physical files and, for an index, each declared tensor owner."""
 
-    checkpoint = os.fspath(checkpoint)
+    src = os.fspath(src)
     index_file = None
-    if os.path.isfile(checkpoint):
-        if checkpoint.endswith(".json"):
-            index_file = checkpoint
+    if os.path.isfile(src):
+        if src.endswith(".json"):
+            index_file = src
         else:
-            return _safe([checkpoint]), None
-    elif os.path.isdir(checkpoint):
-        selected = _checkpoint_directory_candidate(checkpoint)
+            return _safe([src]), None
+    elif os.path.isdir(src):
+        selected = _checkpoint_directory_candidate(src)
         if selected is None:
-            entries = os.listdir(checkpoint)
+            entries = os.listdir(src)
             if WEIGHTS_NAME in entries or any(entry.endswith(".bin.index.json") for entry in entries):
                 raise UnsafeCheckpointError(
-                    f"{checkpoint} only has pickle-based weights; WeightLoader loads safetensors only."
+                    f"{src} only has pickle-based weights; WeightLoader loads safetensors only."
                 )
             raise ValueError(
-                f"{checkpoint} contains no recognized safetensors single file "
+                f"{src} contains no recognized safetensors single file "
                 "or `.safetensors.index.json`."
             )
         if selected.endswith(".safetensors"):
@@ -127,8 +127,8 @@ def _checkpoint_selection(
         index_file = selected
     else:
         raise ValueError(
-            "`checkpoint` must be a state-dict file, a shard index, or a folder containing either; "
-            f"got {checkpoint}."
+            "`src` must be a state-dict file, a shard index, or a folder containing either; "
+            f"got {src}."
         )
     with open(index_file, encoding="utf-8") as handle:
         index = json.load(handle)
@@ -138,8 +138,8 @@ def _checkpoint_selection(
     return _safe(sorted(set(owners.values()))), owners
 
 
-def _selected_checkpoint_index(checkpoint: Union[str, os.PathLike]) -> CheckpointIndex:
-    files, owners = _checkpoint_selection(checkpoint)
+def _selected_checkpoint_index(src: Union[str, os.PathLike]) -> CheckpointIndex:
+    files, owners = _checkpoint_selection(src)
     if owners is None:
         return CheckpointIndex(files)
 
@@ -154,7 +154,7 @@ def _selected_checkpoint_index(checkpoint: Union[str, os.PathLike]) -> Checkpoin
         shard = CheckpointIndex([path])
         for name in by_file[path]:
             if name not in shard:
-                raise ValueError(f"Tensor {name!r} declared in {checkpoint!s} is missing from {path!s}.")
+                raise ValueError(f"Tensor {name!r} declared in {src!s} is missing from {path!s}.")
             index.refs[name] = shard[name]
     return index
 
@@ -167,16 +167,16 @@ def _safe(files: List[str]) -> List[str]:
     return files
 
 
-def load_state_dict(checkpoint_file: str, device: Optional[DeviceLike] = None) -> Dict[str, torch.Tensor]:
+def load_state_dict(src: Union[str, os.PathLike], device: Optional[DeviceLike] = None) -> Dict[str, torch.Tensor]:
     """Read a whole (validated) safetensors shard onto ``device`` (default CPU, zero-copy views)."""
 
-    index = CheckpointIndex(_safe([os.fspath(checkpoint_file)]))
+    index = CheckpointIndex(_safe([os.fspath(src)]))
     target = torch.device("cpu") if device is None else torch.device(device)
     return {ref.name: tensor for ref, tensor in index.load(device=target)}
 
 
 def read_checkpoint(
-    checkpoint: Union[str, os.PathLike],
+    src: Union[str, os.PathLike],
     names: Optional[Iterable[str]] = None,
     *,
     device: DeviceLike = "cpu",
@@ -189,7 +189,7 @@ def read_checkpoint(
     released when they are freed; everything else is an owning copy.
     """
 
-    index = _selected_checkpoint_index(checkpoint)
+    index = _selected_checkpoint_index(src)
     wanted = list(index.keys()) if names is None else list(names)
     missing = [name for name in wanted if name not in index]
     if missing:
@@ -270,6 +270,8 @@ class WeightLoader:
             raise TypeError(f"WeightLoader needs a Placement, got {type(placement).__name__}.")
         if isinstance(dtype, str):
             dtype = getattr(torch, dtype.replace("torch.", ""))
+        if offload_dir is None:
+            offload_dir = placement.offload_dir
         if placement.needs_offload_dir and offload_dir is None:
             raise PlacementError("The placement stores tensors on disk; pass `offload_dir`.")
         self.placement = placement
@@ -324,13 +326,13 @@ class WeightLoader:
     def load(
         self,
         model: nn.Module,
-        checkpoint: Union[str, os.PathLike],
+        src: Union[str, os.PathLike],
         *,
         modules: Optional[Sequence[str]] = None,
     ) -> LoadReport:
-        """Load ``checkpoint`` into ``model``; with ``modules`` only tensors under those paths."""
+        """Load ``src`` into ``model``; with ``modules`` only tensors under those paths."""
 
-        index = _selected_checkpoint_index(checkpoint)  # validate owners before touching the model
+        index = _selected_checkpoint_index(src)  # validate owners before touching the model
         placement = self._bind(model, dtype=self.dtype)
         # A rule that names nothing is a typo, not an implicit fallback. Fail
         # before reading any payload so the misplaced weights are never
@@ -383,7 +385,7 @@ class WeightLoader:
         )
         if self.strict and (report.missing or report.unexpected):
             raise RuntimeError(
-                f"Strict load of {checkpoint} failed: missing={report.missing[:8]} "
+                f"Strict load of {src} failed: missing={report.missing[:8]} "
                 f"unexpected={report.unexpected[:8]}"
             )
 
@@ -448,7 +450,7 @@ class WeightLoader:
 
     def read(
         self,
-        checkpoint: Union[str, os.PathLike],
+        src: Union[str, os.PathLike],
         names: Optional[Iterable[str]] = None,
         *,
         device: DeviceLike = "cpu",
@@ -456,7 +458,7 @@ class WeightLoader:
     ) -> Dict[str, torch.Tensor]:
         """Raw tensors by checkpoint name through the same targeted mmaps (see :func:`read_checkpoint`)."""
 
-        return read_checkpoint(checkpoint, names, device=device, dtype=dtype, granularity=self.granularity)
+        return read_checkpoint(src, names, device=device, dtype=dtype, granularity=self.granularity)
 
     # ----------------------------------------------------------------- place
     def place(self, model: nn.Module, *, skip_keys=None) -> nn.Module:
@@ -978,7 +980,7 @@ def _subtree_targets(model: nn.Module, placement: Placement) -> Dict[str, Target
     return result
 
 
-def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter=None, skip=()) -> LoadReport:
+def load_into_existing(model, src, *, strict: bool = False, key_converter=None, skip=()) -> LoadReport:
     """Copy each checkpoint tensor onto the device and dtype its model tensor already has.
 
     For models whose tensors are already materialized where they belong (no
@@ -989,7 +991,7 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
     tied = find_tied_parameters(model)
     state = model.state_dict()
     skip = frozenset(skip)
-    index = _selected_checkpoint_index(checkpoint)
+    index = _selected_checkpoint_index(src)
     plan: Dict[str, List[str]] = {}
     runtime_names: Dict[str, str] = {}
     runtime_sources: Dict[str, Tuple[str, TensorRef]] = {}

@@ -67,8 +67,8 @@ def test_dispatch_routes_explicit_cache_and_rejects_classification_heads():
     class ExampleForCausalLM:
         config = SimpleNamespace(model_type="example")
 
-        def forward(self, input_ids, past_key_values):
-            return input_ids, past_key_values
+        def forward(self, input_ids, cache):
+            return input_ids, cache
 
     class ExampleForSequenceClassification(ExampleForCausalLM):
         pass

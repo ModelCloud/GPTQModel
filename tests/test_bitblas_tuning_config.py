@@ -91,8 +91,6 @@ def test_convert_to_bitblas_passes_configured_tuning(monkeypatch):
         model,
         _SourceQuantLinear,
         qcfg,
-        sym=True,
-        desc_act=False,
         repack=False,
         dtype=torch.bfloat16,
     )
@@ -108,3 +106,39 @@ def test_retired_env_var_is_reported(monkeypatch):
     monkeypatch.setenv("BITBLAS_ENABLE_TUNING", "1")
 
     assert "BITBLAS_ENABLE_TUNING" in gptqmodel.warn_retired_kernel_env_vars()
+
+
+@pytest.mark.parametrize(
+    "format_code,needs_load,order",
+    [
+        (FORMAT.BITBLAS, True, ["convert", "load"]),
+        (FORMAT.GPTQ, True, ["load", "repack"]),
+        (FORMAT.GPTQ, False, ["repack"]),
+    ],
+)
+def test_bitblas_checkpoint_load_order(monkeypatch, tmp_path, format_code, needs_load, order):
+    events = []
+    model = nn.Module()
+    converted = nn.Module()
+    src = tmp_path / "model.safetensors"
+    qcfg = _qcfg(format=format_code)
+
+    def load(target, *, src, dtype, placement):
+        assert target is (converted if format_code == FORMAT.BITBLAS else model)
+        assert src == tmp_path / "model.safetensors"
+        assert dtype == torch.bfloat16
+        events.append("load")
+
+    def convert(target, kernel, config, *, repack, dtype):
+        assert target is model and config is qcfg
+        events.append("repack" if repack else "convert")
+        return converted
+
+    monkeypatch.setattr(bitblas_utils, "load_weights", load)
+    monkeypatch.setattr(bitblas_utils, "convert_to_bitblas", convert)
+    result = bitblas_utils.prepare_model_for_bitblas_load(
+        model, src=src, qcfg=qcfg, quant_linear_class=nn.Linear,
+        dtype=torch.bfloat16, placement=None, needs_load=needs_load,
+    )
+    assert result is converted
+    assert events == order

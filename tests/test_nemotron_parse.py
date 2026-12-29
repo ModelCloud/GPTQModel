@@ -113,7 +113,7 @@ def test_document_quantization(tmp_path, method, tied):
     processor.save(tmp_path)
     data = processor(images=Image.new("RGB", (22, 30)), text="a b c " * 10)
     cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    wrapped = GPTQModel.load(str(tmp_path), quantize_config=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
     wrapped.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
     wrapped.save(str(output))

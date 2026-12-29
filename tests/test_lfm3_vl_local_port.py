@@ -11,19 +11,19 @@ import torch
 from PIL import Image
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel, RemoteCodeConfig
 from gptqmodel.models.definitions.lfm3_vl import LFM3VLQModel
 from gptqmodel.models.ports.lfm3_vl.native import Lfm3VlConfig, Lfm3VlForConditionalGeneration, Lfm3VlProcessor
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
 from gptqmodel.models.ports.native.lfm3_vl.configuration_lfm3_vl import Lfm3VlVisionConfig
 from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from gptqmodel.models.ports.native.qwen3_vl.video_processing_qwen3_vl import Qwen3VLVideoProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+from gptqmodel.utils.loading import load_model_config, resolve_trust_remote_code
 
 
 FIXTURES = Path(__file__).parent / "fixtures/ports/lfm3_vl"
@@ -61,7 +61,7 @@ def tiny_processor():
     vocab.update({"<|image_pad|>": 60, "<|video_pad|>": 61, "<|vision_start|>": 62, "<|vision_end|>": 63})
     backend = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]",
         unk_token="[UNK]", additional_special_tokens=list(vocab)[-4:],
     )
@@ -121,14 +121,14 @@ def test_public_native_load_ignores_hostile_checkpoint_code(tmp_path, monkeypatc
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     original = native_model()
-    original.save(tmp_path, safe_serialization=True)
+    original.save(tmp_path)
     tiny_processor().save(tmp_path)
     marker = hostile_metadata(tmp_path)
     assert not LFM3VLQModel.require_trust_remote_code
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is Lfm3VlConfig
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                           attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=trust, tokenizer=trust),
+                           attn=EagerAttn())
     assert type(loaded.model) is Lfm3VlForConditionalGeneration
     assert type(loaded.processor) is Lfm3VlProcessor
     inputs = media_inputs(loaded.processor)
@@ -141,7 +141,7 @@ def test_public_native_load_ignores_hostile_checkpoint_code(tmp_path, monkeypatc
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_native_media_cache_generation_and_safetensors(tmp_path, modality, dtype):
     initial = tmp_path / "initial"
-    native_model().save(initial, safe_serialization=True)
+    native_model().save(initial)
     model = Lfm3VlForConditionalGeneration.load(initial, dtype=dtype,
                                                          attn_implementation="eager").eval()
     processor = tiny_processor()
@@ -155,7 +155,7 @@ def test_native_media_cache_generation_and_safetensors(tmp_path, modality, dtype
         full_inputs["attention_mask"] = torch.ones_like(full_inputs["input_ids"])
         full = model(**full_inputs, use_cache=False).logits[:, -2:]
         tail = model(input_ids=continuation, attention_mask=full_inputs["attention_mask"],
-                     past_key_values=cached.past_key_values, use_cache=True).logits
+                     cache=cached.cache, use_cache=True).logits
         torch.testing.assert_close(tail, full, rtol=0.02 if dtype == torch.bfloat16 else 1e-5,
                                    atol=0.002 if dtype == torch.bfloat16 else 1e-6)
         generated = model.generate(**inputs, max_new_tokens=2, do_sample=False)
@@ -164,7 +164,7 @@ def test_native_media_cache_generation_and_safetensors(tmp_path, modality, dtype
         key = "pixel_values" if modality == "image" else "pixel_values_videos"
         changed[key] = inputs[key] + 2.0
         assert not torch.equal(model(**changed, use_cache=False).logits, expected)
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     processor.save(tmp_path)
     assert (tmp_path / "model.safetensors").exists()
     assert not list(tmp_path.glob("*.bin"))
@@ -220,8 +220,8 @@ def test_default_offload_to_disk_quantizes_legacy_lfm3_vl_checkpoint(tmp_path):
 
     qcfg = GPTQConfig(device="cpu", bits=4, group_size=16)
     assert qcfg.offload_to_disk is True
-    wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH,
-                             dtype=torch.float16, attn_implementation="eager")
+    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
+                             dtype=torch.float16, attn=EagerAttn())
     assert wrapper.checkpoint_source is not None
     samples = [[{"role": "user", "content": [
         {"type": "text", "text": "t5 t6 t7 t8"},
@@ -298,11 +298,11 @@ def test_pinned_native_media_metadata_against_pixel_and_grid_oracles(tmp_path):
 @pytest.mark.parametrize("kv_heads,bias", [(1, False), (4, True)])
 def test_public_awq_quantization_packs_all_decoder_linears(tmp_path, kv_heads, bias):
     source = tmp_path / "source"
-    native_model(kv_heads=kv_heads, bias=bias).save(source, safe_serialization=True)
+    native_model(kv_heads=kv_heads, bias=bias).save(source)
     tiny_processor().save(source)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH,
-                            dtype=torch.float16, attn_implementation="eager")
+    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
+                            dtype=torch.float16, attn=EagerAttn())
     expected_names = {f"model.language_model.layers.{i}.{name}" for i in range(3)
                       for name in (["conv.in_proj", "conv.out_proj"] if i == 0 else
                                    [f"self_attn.{p}" for p in ("q", "k", "v", "out")])}
@@ -343,7 +343,7 @@ def test_public_awq_quantization_packs_all_decoder_linears(tmp_path, kv_heads, b
     wrapper.save(str(destination))
     assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
     restored = GPTQModel.load(str(destination), device="cpu", backend=BACKEND.AWQ_TORCH,
-                             dtype=torch.float16, attn_implementation="eager")
+                             dtype=torch.float16, attn=EagerAttn())
     assert {name for name, module in restored.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected_names
     with torch.inference_mode():
         torch.testing.assert_close(restored.model(**inputs, use_cache=False).logits, expected, rtol=0, atol=0)

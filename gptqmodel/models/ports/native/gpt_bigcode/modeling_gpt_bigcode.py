@@ -5,9 +5,6 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import DynamicCache, EncoderDecoderCache
-from ...runtime import GenerationMixin
-from ...runtime import create_bidirectional_mask, create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
@@ -15,12 +12,16 @@ from gptqmodel_torch.attention import repeat_kv as repeat_kv
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPastAndCrossAttentions,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
     GenericForSequenceClassification,
     GenericForTokenClassification,
     GradientCheckpointingLayer,
     OutputRecorder,
     capture_outputs,
-    deprecate_kwarg,
+    create_bidirectional_mask,
+    create_causal_mask,
     merge_with_config_defaults,
 )
 from ...runtime import initialization as init
@@ -169,7 +170,6 @@ class GPTBigCodeModel(GPTBigCodeModelBase):
     def set_input_embeddings(self, value):
         self.token_embedding = value
 
-    @deprecate_kwarg("past_key_values", version="5.30", new_name="cache")
     @merge_with_config_defaults
     @capture_outputs
     def forward(

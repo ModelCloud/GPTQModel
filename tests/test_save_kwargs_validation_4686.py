@@ -13,6 +13,7 @@ without paying for a real quantization run.
 
 import pytest
 
+from gptqmodel import ShardConfig
 from gptqmodel.models.base import BaseQModel
 
 
@@ -31,11 +32,11 @@ def _quantized_stub(*, weight_only: bool = False):
 
 def test_quantized_save_rejects_a_typo_with_a_close_match_hint(tmp_path):
     with pytest.raises(TypeError, match="unexpected keyword argument") as excinfo:
-        BaseQModel.save(_quantized_stub(), str(tmp_path), max_shard_sise="20MB")
+        BaseQModel.save(_quantized_stub(), str(tmp_path), shrad="20MB")
 
     message = str(excinfo.value)
-    assert "`max_shard_sise`" in message
-    assert "did you mean `max_shard_size`" in message
+    assert "`shrad`" in message
+    assert "did you mean `shard`" in message
 
 
 @pytest.mark.parametrize(
@@ -65,26 +66,25 @@ def test_quantized_save_accepts_its_own_parameters(tmp_path):
     BaseQModel.save(
         stub,
         str(tmp_path),
-        safetensors_metadata={"a": "b"},
-        max_shard_size="20MB",
-        meta_quantizer="m",
-        eora_path="adapters",
-        split_by="size",
+        meta={"a": "b"},
+        shard=ShardConfig(layout="flat", max_shard_size="20MB"),
+        quantizer="m",
+        eora_dst="adapters",
     )
 
-    assert seen["max_shard_size"] == "20MB"
-    assert seen["meta_quantizer"] == "m"
-    assert seen["eora_path"] == "adapters"
-    assert seen["split_by"] == "size"
+    assert seen["meta"] == {"a": "b"}
+    assert seen["shard"] == ShardConfig(layout="flat", max_shard_size="20MB")
+    assert seen["quantizer"] == "m"
+    assert seen["eora_dst"] == "adapters"
 
 
-def test_weight_only_replacement_save_rejects_eora_path_and_split_by(tmp_path):
+def test_weight_only_replacement_save_rejects_eora_dst_and_shard(tmp_path):
     """The module-replacement writer cannot store adapters or split by size."""
 
     with pytest.raises(ValueError, match="not supported when saving a weight-only") as excinfo:
-        BaseQModel.save(_quantized_stub(weight_only=True), str(tmp_path), eora_path="adapters")
+        BaseQModel.save(_quantized_stub(weight_only=True), str(tmp_path), eora_dst="adapters")
 
-    assert "`eora_path`" in str(excinfo.value)
+    assert "`eora_dst`" in str(excinfo.value)
 
     with pytest.raises(ValueError, match="not supported when saving a weight-only"):
-        BaseQModel.save(_quantized_stub(weight_only=True), str(tmp_path), split_by="size")
+        BaseQModel.save(_quantized_stub(weight_only=True), str(tmp_path), shard=ShardConfig())

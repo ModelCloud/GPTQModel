@@ -16,7 +16,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.deepseek_v3.modeling_deepseek_v3 import DeepseekV3ForCausalLM
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel.utils.hf import load_model_config
+from gptqmodel.utils.loading import load_model_config
 from tests.test_deepseek_v3_local_port import checkpoint_state_dict, poison_checkpoint, tiny_payload, write_checkpoint
 
 
@@ -199,7 +199,7 @@ def test_public_awq_scale_search_quantizes_mla_and_moe_and_folds_norms(tmp_path)
         pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
     ).save_pretrained(tmp_path)
     wrapper = GPTQModel.load(
-        str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
         backend=BACKEND.TORCH, dtype=torch.float16,
     )
     norms = {key: value.half() for key, value in reference.state_dict().items() if key.endswith("layernorm.weight")}

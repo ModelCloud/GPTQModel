@@ -27,7 +27,7 @@ error for the whole package.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import torch
 
@@ -61,6 +61,7 @@ HUMMING_AWQ_BITS: Tuple[int, ...] = (4,)
 HUMMING_GROUP_SIZES: Tuple[int, ...] = (-1, 32, 64, 128)
 
 _HUMMING_IMPORT_ERROR: Optional[BaseException] = None
+_HUMMING_SPLIT_TRANSFORM = False
 
 try:
     from humming.forward import humming_forward as _humming_forward
@@ -69,11 +70,30 @@ try:
     from humming.transform import (
         prepare_and_transform_humming_tensors as _prepare_and_transform_humming_tensors,
     )
+    try:
+        from humming.transform import (
+            check_and_pad_tensors as _check_and_pad_tensors,
+        )
+        from humming.transform import (
+            prepare_layer_config as _prepare_layer_config,
+        )
+        from humming.transform import (
+            transform_humming_tensors as _transform_humming_tensors,
+        )
+
+        _HUMMING_SPLIT_TRANSFORM = True
+    except Exception:  # pragma: no cover - older humming releases
+        _check_and_pad_tensors = None
+        _prepare_layer_config = None
+        _transform_humming_tensors = None
 except Exception as exc:  # pragma: no cover - depends on the installed wheels
     _humming_forward = None
     _BaseWeightSchema = None
     _HummingInputSchema = None
     _prepare_and_transform_humming_tensors = None
+    _check_and_pad_tensors = None
+    _prepare_layer_config = None
+    _transform_humming_tensors = None
     # This import is often first attempted lazily from inside ``quantize()``
     # (kernel selection imports every qlinear module). Keeping the exception's
     # traceback would pin that whole caller stack -- including the model and
@@ -218,22 +238,50 @@ def _prepare_humming_tensors(
     param_dtype: torch.dtype,
     device: torch.device,
     has_bias: bool,
+    release_sources: Optional[Callable[[], None]] = None,
 ):
     """Convert one checkpoint layout into transformed humming operands."""
 
     _require_humming()
 
     schema = _BaseWeightSchema.from_config(weight_schema)
+    conversion_inputs = dict(source_tensors)
+    source_tensors.clear()
     humming_schema, tensors = schema.convert_humming(
-        tensors=source_tensors,
+        tensors=conversion_inputs,
         shape_n_stacks=[shape_n],
         shape_k_stacks=[shape_k],
         param_dtype=param_dtype,
         device=device,
+        allow_inplace=True,
     )
 
-    config, tensors = _prepare_and_transform_humming_tensors(
-        tensors=tensors,
+    if tensors is not conversion_inputs:
+        conversion_inputs.clear()
+    del conversion_inputs
+
+    # The checkpoint tensors are no longer needed once the converted operands
+    # exist. Drop the module's checkpoint fields before padding/repacking so
+    # the full-size buffers do not overlap.
+    if release_sources is not None:
+        release_sources()
+
+    if not _HUMMING_SPLIT_TRANSFORM:
+        config, tensors = _prepare_and_transform_humming_tensors(
+            tensors=tensors,
+            shape_n=shape_n,
+            shape_k=shape_k,
+            weight_schema=humming_schema,
+            input_schema=_HummingInputSchema(),
+            pad_n_to_multiple=HUMMING_PAD_N_TO_MULTIPLE,
+            pad_k_to_multiple=HUMMING_PAD_K_TO_MULTIPLE,
+            has_bias=has_bias,
+            torch_dtype=param_dtype,
+            device=device,
+        )
+        return config, humming_schema, tensors
+
+    config = _prepare_layer_config(
         shape_n=shape_n,
         shape_k=shape_k,
         weight_schema=humming_schema,
@@ -243,8 +291,20 @@ def _prepare_humming_tensors(
         has_bias=has_bias,
         torch_dtype=param_dtype,
         device=device,
+        tensors=tensors,
     )
-    return config, humming_schema, tensors
+    padded = _check_and_pad_tensors(config, tensors)
+
+    # Drop the converted-but-unpadded operands before repacking. Keeping this
+    # reference alive makes the converted, padded and repacked weight overlap.
+    del tensors
+    transformed = _transform_humming_tensors(
+        config,
+        padded,
+        already_padded=True,
+    )
+    del padded
+    return config, humming_schema, transformed
 
 
 def prepare_humming_gptq_tensors(
@@ -260,6 +320,7 @@ def prepare_humming_gptq_tensors(
     out_features: int,
     dtype: torch.dtype,
     device: torch.device,
+    release_sources: Optional[Callable[[], None]] = None,
 ):
     """Convert a GPTQ checkpoint layer into transformed humming operands.
 
@@ -281,6 +342,11 @@ def prepare_humming_gptq_tensors(
         source_tensors["qzeros"] = qzeros
     if bias is not None:
         source_tensors["bias"] = bias
+    has_bias = bias is not None
+
+    # Drop the argument references so ``_prepare_humming_tensors`` can release
+    # the source tensors as soon as the converted operands exist.
+    del qweight, scales, qzeros, bias
 
     return _prepare_humming_tensors(
         source_tensors=source_tensors,
@@ -295,7 +361,8 @@ def prepare_humming_gptq_tensors(
         shape_k=in_features,
         param_dtype=dtype,
         device=device,
-        has_bias=bias is not None,
+        has_bias=has_bias,
+        release_sources=release_sources,
     )
 
 
@@ -311,6 +378,7 @@ def prepare_humming_awq_tensors(
     out_features: int,
     dtype: torch.dtype,
     device: torch.device,
+    release_sources: Optional[Callable[[], None]] = None,
 ):
     """Convert a classic AWQ GEMM checkpoint layer into humming operands.
 
@@ -330,6 +398,9 @@ def prepare_humming_awq_tensors(
         source_tensors["qzeros"] = qzeros
     if bias is not None:
         source_tensors["bias"] = bias
+    has_bias = bias is not None
+
+    del qweight, scales, qzeros, bias
 
     return _prepare_humming_tensors(
         source_tensors=source_tensors,
@@ -343,7 +414,8 @@ def prepare_humming_awq_tensors(
         shape_k=in_features,
         param_dtype=dtype,
         device=device,
-        has_bias=bias is not None,
+        has_bias=has_bias,
+        release_sources=release_sources,
     )
 
 
@@ -358,6 +430,7 @@ def prepare_humming_fp8_tensors(
     out_features: int,
     dtype: torch.dtype,
     device: torch.device,
+    release_sources: Optional[Callable[[], None]] = None,
 ):
     """Convert an FP8 checkpoint layer into transformed humming operands.
 
@@ -404,6 +477,9 @@ def prepare_humming_fp8_tensors(
 
     if bias is not None:
         source_tensors["bias"] = bias
+    has_bias = bias is not None
+
+    del weight, weight_scale, bias
 
     return _prepare_humming_tensors(
         source_tensors=source_tensors,
@@ -412,7 +488,8 @@ def prepare_humming_fp8_tensors(
         shape_k=in_features,
         param_dtype=dtype,
         device=device,
-        has_bias=bias is not None,
+        has_bias=has_bias,
+        release_sources=release_sources,
     )
 
 
@@ -425,6 +502,7 @@ def prepare_humming_mxfp4_tensors(
     out_features: int,
     dtype: torch.dtype,
     device: torch.device,
+    release_sources: Optional[Callable[[], None]] = None,
 ):
     """Convert an OCP MXFP4 checkpoint layer into transformed humming operands.
 
@@ -444,6 +522,9 @@ def prepare_humming_mxfp4_tensors(
     }
     if bias is not None:
         source_tensors["bias"] = bias
+    has_bias = bias is not None
+
+    del weight, weight_scale, bias
 
     return _prepare_humming_tensors(
         source_tensors=source_tensors,
@@ -452,7 +533,8 @@ def prepare_humming_mxfp4_tensors(
         shape_k=in_features,
         param_dtype=dtype,
         device=device,
-        has_bias=bias is not None,
+        has_bias=has_bias,
+        release_sources=release_sources,
     )
 
 
