@@ -6,17 +6,22 @@ import math
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import encoder_eager_attention
+
+from ..runtime import ALL_ATTENTION_FUNCTIONS
 
 
 class TextAttention(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, attn_implementation="sdpa"):
         super().__init__()
         width = config["d_model"]
         self.heads = config["num_heads"]
         self.dim = config["d_kv"]
+        self.attn_implementation = attn_implementation
+        self.dropout = config.get("dropout_rate", 0.0)
+        self.is_causal = False
         inner = self.heads * self.dim
         self.q = nn.Linear(width, inner, bias=False)
         self.k = nn.Linear(width, inner, bias=False)
@@ -25,8 +30,12 @@ class TextAttention(nn.Module):
 
     def forward(self, x, bias):
         views = [p(x).unflatten(-1, (self.heads, self.dim)).transpose(1, 2) for p in (self.q, self.k, self.v)]
-        context = F.scaled_dot_product_attention(*views, attn_mask=bias, scale=1.0)
-        return self.out(context.transpose(1, 2).flatten(2))
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.attn_implementation, encoder_eager_attention)
+        context, _ = attend(
+            self, *views, None, scaling=1.0, dropout=self.dropout if self.training else 0.0,
+            position_bias=bias,
+        )
+        return self.out(context.flatten(2))
 
 
 class TextFeedForward(nn.Module):
@@ -50,9 +59,9 @@ class TextFeedForward(nn.Module):
 
 
 class TextLayer(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, attn_implementation="sdpa"):
         super().__init__()
-        self.self_attn = TextAttention(config)
+        self.self_attn = TextAttention(config, attn_implementation)
         self.mlp = TextFeedForward(config)
         self.input_layernorm = nn.RMSNorm(config["d_model"], eps=config["layer_norm_epsilon"])
         self.post_attention_layernorm = nn.RMSNorm(config["d_model"], eps=config["layer_norm_epsilon"])
@@ -64,14 +73,22 @@ class TextLayer(nn.Module):
 
 
 class MusicgenTextEncoder(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, attn_implementation="sdpa"):
         super().__init__()
+        self.attn_implementation = attn_implementation
         self.token_embedding = nn.Embedding(config["vocab_size"], config["d_model"])
         self.relative_attention_bias = nn.Embedding(config["relative_attention_num_buckets"], config["num_heads"])
-        self.layers = nn.ModuleList(TextLayer(config) for _ in range(config["num_layers"]))
+        self.layers = nn.ModuleList(
+            TextLayer(config, attn_implementation) for _ in range(config["num_layers"])
+        )
         self.final_layernorm = nn.RMSNorm(config["d_model"], eps=config["layer_norm_epsilon"])
         self.dropout = nn.Dropout(config["dropout_rate"])
         self.maximum_distance = config.get("relative_attention_max_distance", 128)
+
+    def set_attn_implementation(self, attn_implementation):
+        self.attn_implementation = attn_implementation
+        for layer in self.layers:
+            layer.self_attn.attn_implementation = attn_implementation
 
     def position_bias(self, positions):
         relative = positions[None, :] - positions[:, None]
