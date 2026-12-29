@@ -10,6 +10,7 @@ import torch
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.deit import DeiTQModel
 from gptqmodel.models.definitions.vit import ViTQModel
+from gptqmodel.models.definitions.vit_msn import ViTMSNQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.deit.checkpoint import checkpoint_key as deit_key
 from gptqmodel.models.ports.deit.configuration import DeiTConfig
@@ -17,6 +18,9 @@ from gptqmodel.models.ports.deit.modeling import DeiTForImageClassificationWithT
 from gptqmodel.models.ports.vit.checkpoint import checkpoint_key
 from gptqmodel.models.ports.vit.configuration import ViTConfig
 from gptqmodel.models.ports.vit.modeling import ViTForImageClassification
+from gptqmodel.models.ports.vit_msn.checkpoint import checkpoint_key as msn_key
+from gptqmodel.models.ports.vit_msn.configuration import ViTMSNConfig
+from gptqmodel.models.ports.vit_msn.modeling import ViTMSNModel
 from gptqmodel.weight_loader import safe_open
 
 
@@ -30,6 +34,17 @@ _TINY = {
     "num_labels": 5,
 }
 _PROJECTIONS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+_VARIANTS = pytest.mark.parametrize(
+    "config_cls,model_cls,key_fn,prefix,field",
+    [
+        (ViTConfig, ViTForImageClassification, checkpoint_key, "vit.", "logits"),
+        (DeiTConfig, DeiTForImageClassificationWithTeacher, deit_key, "deit.", "logits"),
+        (ViTMSNConfig, ViTMSNModel, msn_key, "", "last_hidden_state"),
+    ],
+    ids=["vit", "deit", "vit_msn"],
+)
 
 
 def test_deit_released_projection_plan():
@@ -47,6 +62,18 @@ def test_deit_released_projection_plan():
         DeiTConfig(architectures=["DeiTForImageClassification"])
 
 
+def test_vit_msn_released_projection_plan():
+    config = ViTMSNConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "vit_msn")
+    with torch.device("meta"):
+        model = ViTMSNModel(config)
+    assert len(model.state_dict()) == 198
+    assert model.get_input_embeddings().weight.shape == (384, 3, 16, 16)
+    plan = ModulePlan.from_tree(ViTMSNQModel.module_tree)
+    for layer in model.encoder.layers:
+        owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+        assert {name for name in owners if plan.find(name).quantize} == _PROJECTIONS
+
+
 def test_vit_released_projection_plan():
     config = ViTConfig.load(Path(__file__).parents[1] / "fixtures" / "ports" / "vit")
     with torch.device("meta"):
@@ -60,20 +87,15 @@ def test_vit_released_projection_plan():
         assert owners - _PROJECTIONS == {"input_layernorm", "post_attention_layernorm"}
 
 
-@pytest.mark.parametrize("distilled", [False, True], ids=["vit", "deit"])
+@_VARIANTS
 @torch.inference_mode()
-def test_vit_classifier_matches_reference(distilled):
+def test_vit_matches_reference(config_cls, model_cls, key_fn, prefix, field):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     opts = dict(**_TINY, attn_implementation="eager")
-    if distilled:
-        reference = oracle.DeiTForImageClassificationWithTeacher(oracle.DeiTConfig(**opts)).eval()
-        native = DeiTForImageClassificationWithTeacher(DeiTConfig(**opts)).eval()
-        translate = deit_key
-    else:
-        reference = oracle.ViTForImageClassification(oracle.ViTConfig(**opts)).eval()
-        native = ViTForImageClassification(ViTConfig(**opts)).eval()
-        translate = checkpoint_key
-    weights = {translate(key): value for key, value in reference.state_dict().items()}
+    reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts)).eval()
+    native = model_cls(config_cls(**opts)).eval()
+    assert prefix + "embeddings.cls_token" in reference.state_dict()
+    weights = {key_fn(key): value for key, value in reference.state_dict().items()}
     native.load_state_dict(weights, strict=True)
     for width in (16, 24):
         inputs = {
@@ -83,29 +105,26 @@ def test_vit_classifier_matches_reference(distilled):
             "output_attentions": True,
         }
         actual, expected = native(**inputs), reference(**inputs)
-        if distilled:
+        if prefix == "deit.":
             torch.testing.assert_close(actual.cls_logits, expected.cls_logits)
             torch.testing.assert_close(actual.distillation_logits, expected.distillation_logits)
-        for field in ("logits", "hidden_states", "attentions"):
-            torch.testing.assert_close(actual[field], expected[field], rtol=2e-5, atol=2e-6)
+        for name in (field, "hidden_states", "attentions"):
+            torch.testing.assert_close(actual[name], expected[name], rtol=2e-5, atol=2e-6)
 
 
-@pytest.mark.parametrize("prefix", ["vit", "deit"])
 @pytest.mark.parametrize("recipe", [GPTQConfig, AWQConfig])
-def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, prefix):
+@_VARIANTS
+def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, model_cls, key_fn, prefix, field):
     source = tmp_path / "variants/base"
-    if prefix == "deit":
-        dense = DeiTForImageClassificationWithTeacher(DeiTConfig(**_TINY))
-    else:
-        dense = ViTForImageClassification(ViTConfig(**_TINY))
-    dense = dense.eval().bfloat16()
+    dense = model_cls(config_cls(**_TINY)).eval().bfloat16()
     state = dense.state_dict()
-    state[f"{prefix}.embeddings.cls_token"] = state.pop(f"{prefix}.embedder.class_embedding")
-    state[f"{prefix}.encoder.layer.0.attention.attention.query.weight"] = state.pop(
-        f"{prefix}.encoder.layers.0.self_attn.q.weight"
+    state[prefix + "embeddings.cls_token"] = state.pop(prefix + "embedder.class_embedding")
+    state[prefix + "encoder.layer.0.attention.attention.query.weight"] = state.pop(
+        prefix + "encoder.layers.0.self_attn.q.weight"
     )
-    if prefix == "deit":
+    if prefix == "deit.":
         state["deit.embeddings.distillation_token"] = state.pop("deit.embedder.distillation_embedding")
+    assert set(map(key_fn, state)) == set(dense.state_dict())
     dense.save(source, state_dict=state)
     (source / "preprocessor_config.json").write_text(json.dumps({"size": 16, "crop_size": 16}), encoding="utf-8")
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
@@ -117,7 +136,7 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, prefix):
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     working.save(dest)
-    paths = {f"{prefix}.encoder.layers.{idx}.{name}" for idx in range(2) for name in _PROJECTIONS}
+    paths = {f"{prefix}encoder.layers.{idx}.{name}" for idx in range(2) for name in _PROJECTIONS}
     with safe_open(dest / "model.safetensors", framework="pt") as tensors:
         assert {name.removesuffix(".qweight") for name in tensors.keys() if name.endswith(".qweight")} == paths
         for key, weight in dense.state_dict().items():
@@ -128,4 +147,4 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, prefix):
     inputs = packed.processor(images[-1], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 3, 16, 16)
     with torch.inference_mode():
-        torch.testing.assert_close(packed(**inputs).logits, working(**inputs).logits, atol=0, rtol=0)
+        torch.testing.assert_close(packed(**inputs)[field], working(**inputs)[field], atol=0, rtol=0)

@@ -12,6 +12,7 @@
     "swin": "SwinQModel",
     "deit": "DeiTQModel",
     "vit": "ViTQModel",
+    "vit_msn": "ViTMSNQModel",
     "depth_anything": "DepthAnythingQModel",
     "dinov2": "Dinov2QModel",
     "dinov2_with_registers": "Dinov2WithRegistersQModel",
@@ -1372,6 +1373,17 @@
     },
     "DeiTQModel/gptq": {
       "layers": ["deit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ViTMSNQModel/gptq": {
+      "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
