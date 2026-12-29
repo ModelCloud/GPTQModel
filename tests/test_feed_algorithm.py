@@ -22,9 +22,6 @@ from gptqmodel.quantization.feed import (
 )
 
 
-pytestmark = [pytest.mark.cpu]
-
-
 class _LinearRouter(nn.Module):
     def __init__(self, weight, top_k: int):
         super().__init__()
@@ -78,6 +75,7 @@ def _fp64_feed_vector(weight_i, weight_j, gain, eps):
     return diff / torch.sqrt(diff.square().mean() + eps) * gain.double()
 
 
+@pytest.mark.cpu
 def test_feed_order_and_fp64_vector_oracle():
     weight = torch.tensor([[1.0, 0.0], [0.0, 1.0], [2.0, 2.0]])
     gain = torch.tensor([1.0, 2.0])
@@ -106,6 +104,7 @@ def test_feed_order_and_fp64_vector_oracle():
     assert torch.equal(hit, (expected_selected == targets[:, None]).any(dim=1))
 
 
+@pytest.mark.cpu
 def test_feed_skips_zero_differences_and_counts_them():
     weight = torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
     router = _LinearRouter(weight, top_k=1)
@@ -122,6 +121,7 @@ def test_feed_skips_zero_differences_and_counts_them():
     assert (vectors.abs().sum(dim=1) > 0).all()
 
 
+@pytest.mark.cpu
 def test_feed_router_tie_is_deterministic_and_reports_misses():
     weight = torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
     router = _LinearRouter(weight, top_k=1)
@@ -143,6 +143,23 @@ def test_feed_router_tie_is_deterministic_and_reports_misses():
     )
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required for FEED routing parity")
+def test_feed_router_boundary_ties_match_cpu():
+    # Three identical experts compete for two slots across chunk boundaries.
+    weight = torch.tensor([[1.0, 0.0]] * 3 + [[0.0, 1.0]] * 3)
+
+    def route(device):
+        router = _LinearRouter(weight.to(device), top_k=2)
+        norm = _RMSNorm(torch.ones(2, device=device), eps=1e-6)
+        chunks = list(iter_feed_chunks(router, norm, torch.float32, chunk_rows=5))
+        return torch.cat([chunk.selected for chunk in chunks]).cpu()
+
+    expected = torch.tensor([[0, 1]] * 9 + [[3, 4]] * 9)
+    assert torch.equal(route("cpu"), expected)
+    assert torch.equal(route("cuda"), expected)
+
+
+@pytest.mark.cpu
 def test_feed_top_k_two_matches_stable_sort_oracle():
     weight = torch.tensor([[1.0, 0.0], [0.0, 1.0], [0.8, 0.1], [0.1, 0.8]])
     router = _LinearRouter(weight, top_k=2)
@@ -162,6 +179,7 @@ def test_feed_top_k_two_matches_stable_sort_oracle():
     assert stats.hit_count == int(hit.sum().item())
 
 
+@pytest.mark.cpu
 def test_feed_activation_dtype_and_router_output_forms():
     weight = torch.tensor([[1.0, 0.0], [0.0, 1.0]], dtype=torch.float16)
     gain = torch.tensor([1.0, 2.0], dtype=torch.float32)
@@ -188,6 +206,7 @@ def test_feed_activation_dtype_and_router_output_forms():
     assert extract_router_logits(torch.zeros(2, 3)).shape == (2, 3)
 
 
+@pytest.mark.cpu
 def test_feed_rejects_nonfinite_and_invalid_inputs():
     router = _LinearRouter(torch.tensor([[float("nan"), 0.0], [0.0, 1.0]]), top_k=1)
     norm = _RMSNorm(torch.ones(2), eps=1e-6)
@@ -229,6 +248,7 @@ def test_feed_rejects_nonfinite_and_invalid_inputs():
         router_weight(bad_weight_router)
 
 
+@pytest.mark.cpu
 def test_feed_router_logits_validates_output_shape():
     router = _DictRouter(torch.tensor([[1.0, 0.5], [0.0, 0.0]]), top_k=1)
     logits = router_logits(router, torch.randn(3, 2), num_experts=2)
@@ -250,6 +270,7 @@ class _InterleavedGateExperts(nn.Module):
         return F.silu(fused[..., ::2]) * fused[..., 1::2]
 
 
+@pytest.mark.cpu
 def test_feed_intermediate_uses_actual_expert_activation():
     torch.manual_seed(0)
     gate = nn.Linear(4, 3, bias=False)
