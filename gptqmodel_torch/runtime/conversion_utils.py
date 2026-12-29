@@ -48,22 +48,24 @@ def build_glob_alternation(globs: list) -> tuple[pcre.Pattern, dict[str, str], d
     return pcre.compile("|".join(branches)), src_group_to_glob, tgt_group_to_glob
 
 
-def _parse_component(part):
-    if part.isdigit():
-        return (0, int(part))
+def _parse_text_component(part):
     text = part.rstrip("0123456789")
-    digits = part[len(text):]
-    return (1, text, int(digits)) if digits else (1, text)
+    if len(text) == len(part):
+        return (1, text)
+    return (1, text, int(part[len(text):]))
+
+
+def _parse_component(part):
+    return (0, int(part)) if part.isdigit() else _parse_text_component(part)
 
 
 class _ComponentCache(dict):
     """Parse only cache misses, bounding retained names per sort."""
 
     def __missing__(self, part):
-        if len(self) >= 4096:
-            # Large layer indices often miss on every remaining key.
-            return (0, int(part)) if part.isdigit() else _parse_component(part)
-        parsed = self[part] = _parse_component(part)
+        parsed = (0, int(part)) if part.isdigit() else _parse_text_component(part)
+        if len(self) < 4096:
+            self[part] = parsed
         return parsed
 
 

@@ -227,16 +227,16 @@ The loader sorts checkpoint names in natural order before fetching values.
 This avoids allocating a temporary pair for every name and tensor handle.
 During the sort, up to 4,096 distinct path components share parsed sort keys.
 The cache is released when sorting finishes, before tensor loading begins.
-Each lookup returns the parsed key directly. A missing component invokes
-the parser and enters the cache if capacity remains. Once full, the cache
-converts new numeric indices directly without retaining them.
+On a miss, the loader classifies the component once. It converts numeric
+indices directly and parses trailing digits on text components, so
+`expert2` precedes `expert10`. New entries stop accumulating at capacity.
 
 ```mermaid
 flowchart LR
-    A[Cache miss] -->|Before| B[General component parser]
-    A -->|Now| C{Full cache and numeric index?}
-    C -->|Yes| D[Convert index directly]
-    C -->|No| E[Parse and cache if space remains]
+    A[Miss with full cache] -->|Before| B[Repeat numeric check for text]
+    A -->|Now| C{Numeric component?}
+    C -->|Yes| D[Convert index]
+    C -->|No| E[Parse text and optional suffix]
 ```
 
 If no direct rename changes a lookup key, the dtype planner reads the

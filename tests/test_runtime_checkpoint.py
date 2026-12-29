@@ -1159,3 +1159,20 @@ def test_saturated_numeric_cache_skips_general_parser(monkeypatch):
     monkeypatch.setattr(utils, "_parse_component", unexpected)
     assert utils.dot_natural_key("0005000.5001", cache=cache) == [(0, 5000), (0, 5001)]
     assert len(cache) == 4096
+
+
+def test_full_cache_classifies_text_component_once():
+    from gptqmodel_torch.runtime.conversion_utils import _ComponentCache
+
+    class TrackedName(str):
+        checks = 0
+
+        def isdigit(self):
+            self.checks += 1
+            return super().isdigit()
+
+    cache = _ComponentCache.fromkeys(range(4096))
+    name = TrackedName("expert0042")
+    assert cache[name] == (1, "expert", 42)
+    assert name.checks == 1
+    assert name not in cache
