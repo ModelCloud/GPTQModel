@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **431 registered model types**: **75 qualified** and **356 not
+accounts for all **432 registered model types**: **75 qualified** and **357 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -481,6 +481,7 @@ layout alone does not authorize it.
 | `roberta-prelayernorm` | `RobertaPreLayerNormDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `roc_bert` | `RoCBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `roformer` | `RoFormerDecoderQModel` | Definition does not opt this model type into projection fusion. |
+| `rt_detr_v2` | `RTDetrV2QModel` | RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification. |
 | `rwkv` | `RwkvQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_mla` | `SarvamMLAQModel` | Definition does not opt this model type into projection fusion. |
 | `sarvam_moe` | `SarvamMoEQModel` | Definition does not opt this model type into projection fusion. |

@@ -4044,6 +4044,16 @@
       }
     }
   },
+  "rt_detr_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/rt_detr_v2/r18vd.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
   "rwkv": {
     "default": {
       "layers": {
