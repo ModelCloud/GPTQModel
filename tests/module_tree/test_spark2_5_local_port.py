@@ -27,6 +27,7 @@ CHECKPOINT_SHAPES_SHA256 = "27ce703dd46fc370956fe6f965ac05884377bf413ae1cd6ef509
 # Released checkpoint spellings. Runtime modules use the canonical vocabulary;
 # only the pinned safetensors headers keep the published names.
 _RELEASED_LEAVES = {
+    ".post_attn_layernorm.": ".post_attention_layernorm.",
     ".self_attn.fused_qkv.": ".self_attn.q_k_v_proj.",
     ".self_attn.out.": ".self_attn.out_proj.",
     ".mlp.gate.": ".mlp.gate_proj.",
