@@ -20,3 +20,12 @@ class ConvNextQModel(ViTQModel):
         "layernorm:!": (),
         "mlp": ("up:0", "down:1"),
     }]
+
+
+class ConvNextV2QModel(ConvNextQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.convnext.configuration.ConvNextV2Config",
+        model_class="gptqmodel.models.ports.convnext.modeling.ConvNextV2ForImageClassification",
+        processor_class="gptqmodel.models.ports.convnext.processing.ConvNextProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )

@@ -7,52 +7,87 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
-from gptqmodel.models.definitions.convnext import ConvNextQModel
+from gptqmodel.models.definitions.convnext import ConvNextQModel, ConvNextV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.convnext.checkpoint import checkpoint_key
-from gptqmodel.models.ports.convnext.configuration import ConvNextConfig
-from gptqmodel.models.ports.convnext.modeling import ConvNextForImageClassification
+from gptqmodel.models.ports.convnext.configuration import ConvNextConfig, ConvNextV2Config
+from gptqmodel.models.ports.convnext.modeling import (
+    ConvNextForImageClassification,
+    ConvNextV2ForImageClassification,
+    GlobalResponseNorm,
+)
 from gptqmodel.models.ports.convnext.processing import ConvNextImageProcessor
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
 
-_RELEASE = Path(__file__).parents[1] / "fixtures" / "ports" / "convnext"
+_PORTS = Path(__file__).parents[1] / "fixtures" / "ports"
+_VARIANTS = pytest.mark.parametrize(
+    "config_cls,model_cls",
+    [
+        (ConvNextConfig, ConvNextForImageClassification),
+        (ConvNextV2Config, ConvNextV2ForImageClassification),
+    ],
+    ids=["convnext", "convnextv2"],
+)
 _TINY = {"image_size": 64, "hidden_sizes": [32, 32, 64, 64], "num_labels": 5}
 _TARGETS = {"mlp.up", "mlp.down"}
 
 
-def test_convnext_released_layout_and_plan():
+@_VARIANTS
+def test_convnext_released_layout_and_plan(config_cls, model_cls):
+    variant = ConvNextV2QModel if config_cls is ConvNextV2Config else ConvNextQModel
     with torch.device("meta"):
-        model = ConvNextForImageClassification(ConvNextConfig.load(_RELEASE))
-    assert len(model.state_dict()) == 182
+        model = model_cls(config_cls.load(_PORTS / config_cls.model_type))
+    assert len(model.state_dict()) == (200 if config_cls is ConvNextV2Config else 182)
     assert model.classifier.weight.shape == (1000, 768)
     assert len(model.encoder.layers) == 18
-    plan = ModulePlan.from_tree(ConvNextQModel.module_tree)
+    plan = ModulePlan.from_tree(variant.module_tree)
     for index, layer in enumerate(model.encoder.layers):
         linear = {name for name, mod in layer.named_modules() if isinstance(mod, torch.nn.Linear)}
         assert linear == _TARGETS
         assert all(plan.find(name).quantize for name in linear)
+        if config_cls is ConvNextV2Config:
+            assert layer.grn.weight.shape == (1, 1, 1, layer.mlp.up.out_features)
+            assert not hasattr(layer, "layer_scale_parameter")
         assert layer.dwconv.groups == layer.dwconv.in_channels
         assert isinstance(layer.downsampling_layer, torch.nn.Sequential) == (index in {3, 6, 15})
     with pytest.raises(ValueError, match="depths"):
-        ConvNextConfig(depths=[3, 3, 27, 3])
+        config_cls(depths=[3, 3, 27, 3])
 
 
-def test_convnext_crops_resized_short_edge():
+def test_convnextv2_global_response_uses_per_image_channel_norms():
+    layer = GlobalResponseNorm(2)
+    with torch.no_grad():
+        layer.weight.fill_(1)
+        layer.bias.fill_(0.5)
+    tokens = torch.tensor([[[3., 0.], [4., 1.]], [[0., 0.], [0., 0.]]])
+    # The first image has channel norms 5 and 1. The second image contributes no response.
+    expected = tokens + 0.5
+    expected[0] += tokens[0] * torch.tensor([5., 1.]) / (3 + 1e-6)
+    torch.testing.assert_close(layer(tokens), expected)
+
+
+@pytest.mark.parametrize("family", ["convnext", "convnextv2"])
+def test_convnext_crops_resized_short_edge(family):
     image = torch.arange(3 * 128 * 211).reshape(3, 128, 211).byte()
-    processor = ConvNextImageProcessor.load(_RELEASE)
+    processor = ConvNextImageProcessor.load(_PORTS / family)
     assert processor.size.shortest_edge == 256
     pixels = processor(image, return_tensors="pt").pixel_values
     assert pixels.shape == (1, 3, 224, 224)
     assert torch.isfinite(pixels).all()
 
 
+@_VARIANTS
 @torch.inference_mode()
-def test_convnext_reference_including_partial_patches():
+def test_convnext_reference_including_partial_patches(config_cls, model_cls):
     oracle = pytest.importorskip("transformers", minversion="5.26.0")
     opts = dict(**_TINY, attn_implementation="eager")
-    reference = oracle.ConvNextForImageClassification(oracle.ConvNextConfig(**opts)).eval()
-    native = ConvNextForImageClassification(ConvNextConfig(**opts)).eval()
+    reference = getattr(oracle, model_cls.__name__)(getattr(oracle, config_cls.__name__)(**opts)).eval()
+    if config_cls is ConvNextV2Config:
+        for name, parameter in reference.named_parameters():
+            if ".grn." in name:
+                parameter.uniform_(-0.5, 0.5)
+    native = model_cls(config_cls(**opts)).eval()
     native.load_state_dict({checkpoint_key(k): v for k, v in reference.state_dict().items()}, strict=True)
     for width in (64, 81):
         pixels = torch.linspace(0, 1, 3 * 64 * width).reshape(1, 3, 64, width)
@@ -63,19 +98,20 @@ def test_convnext_reference_including_partial_patches():
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
-def test_convnext_packed_reload(tmp_path, method):
+@_VARIANTS
+def test_convnext_packed_reload(tmp_path, method, config_cls, model_cls):
     src = tmp_path / "assets"
     with torch.random.fork_rng():
         torch.manual_seed(33)
-        model = ConvNextForImageClassification(ConvNextConfig(**_TINY)).eval()
+        model = model_cls(config_cls(**_TINY)).eval()
     state = model.state_dict()
     for source, target in (
         ("stages.2.downsampling_layer.1.weight", "layers.6.downsampling_layer.1.weight"),
         ("stages.3.layers.2.pwconv2.weight", "layers.17.mlp.down.weight"),
     ):
-        state["convnext.encoder." + source] = state.pop("encoder." + target)
+        state[config_cls.model_type + ".encoder." + source] = state.pop("encoder." + target)
     model.save(src, state_dict=state)
-    ConvNextImageProcessor.load(_RELEASE, size=72, crop_size=64).save(src)
+    ConvNextImageProcessor.load(_PORTS / config_cls.model_type, size=72, crop_size=64).save(src)
     options = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtypes": DtypeConfig(compute=torch.bfloat16)}
     quant = method(bits=4, group_size=32, device="cpu", fallback=None)
     wrapper = GPTQModel.load(tmp_path, hub=HubConfig(subfolder="assets", offline=True), quant=quant, **options)

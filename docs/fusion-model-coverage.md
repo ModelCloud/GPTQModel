@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **457 registered model types**: **75 qualified** and **382 not
+accounts for all **458 registered model types**: **75 qualified** and **383 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -225,6 +225,7 @@ layout alone does not authorize it.
 | `cohere_asr_v2` | `CohereAsrV2QModel` | Cross-attention keys and values consume speech encoder features. |
 | `cohere_compass_text` | `CohereCompassTextQModel` | Definition does not opt this model type into projection fusion. |
 | `convnext` | `ConvNextQModel` | ConvNeXt has no attention projections. |
+| `convnextv2` | `ConvNextV2QModel` | ConvNeXt V2 has no attention projections. |
 | `cpmant` | `CpmAntQModel` | Definition does not opt this model type into projection fusion. |
 | `ctrl` | `CTRLQModel` | Definition does not opt this model type into projection fusion. |
 | `cvt` | `CvtQModel` | Cvt patch attention has no qualified fusion profile. |

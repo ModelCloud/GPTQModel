@@ -9,7 +9,7 @@ from ..model_entry import TypedModelBase
 from ..runtime import ImageClassifierOutput, can_return_tuple
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
-from .configuration import ConvNextConfig
+from .configuration import ConvNextConfig, ConvNextV2Config
 
 
 class ChannelNorm(nn.LayerNorm):
@@ -28,7 +28,7 @@ class PatchStem(nn.Module):
         return self.layernorm(self.patch_embeddings(pixels.to(self.patch_embeddings.weight.dtype)))
 
 
-class ConvNextBlock(nn.Module):
+class ConvNextBaseBlock(nn.Module):
     def __init__(self, config, width, previous=None):
         super().__init__()
         self.downsampling_layer = nn.Identity() if previous is None else nn.Sequential(
@@ -37,25 +37,56 @@ class ConvNextBlock(nn.Module):
         self.dwconv = nn.Conv2d(width, width, 7, padding=3, groups=width)
         self.layernorm = nn.LayerNorm(width, eps=1e-6)
         self.mlp = DonutVisionMLP(config, width)
-        self.layer_scale_parameter = nn.Parameter(torch.empty(width))
 
     def forward(self, hidden_states, **kwargs):
         residual = self.downsampling_layer(hidden_states)
         spatial = self.dwconv(residual)
         tokens = spatial.flatten(2).transpose(1, 2)
-        mixed = self.mlp(self.layernorm(tokens))
-        return residual + (mixed * self.layer_scale_parameter).transpose(1, 2).reshape_as(spatial)
+        mixed = self.mix_channels(self.layernorm(tokens))
+        return residual + mixed.transpose(1, 2).reshape_as(spatial)
+
+
+class ConvNextBlock(ConvNextBaseBlock):
+    def __init__(self, config, width, previous=None):
+        super().__init__(config, width, previous)
+        self.layer_scale_parameter = nn.Parameter(torch.empty(width))
+
+    def mix_channels(self, tokens):
+        return self.mlp(tokens) * self.layer_scale_parameter
+
+
+class GlobalResponseNorm(nn.Module):
+    def __init__(self, width):
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(1, 1, 1, width))
+        self.bias = nn.Parameter(torch.empty_like(self.weight))
+
+    def forward(self, tokens):
+        # Each channel competes with the mean response of the same image.
+        response = torch.linalg.vector_norm(tokens, dim=1, keepdim=True)
+        relative = response / (response.mean(dim=-1, keepdim=True) + 1e-6)
+        return tokens + (self.weight.flatten() * (tokens * relative) + self.bias.flatten())
+
+
+class ConvNextV2Block(ConvNextBaseBlock):
+    def __init__(self, config, width, previous=None):
+        super().__init__(config, width, previous)
+        self.grn = GlobalResponseNorm(self.mlp.up.out_features)
+
+    def mix_channels(self, tokens):
+        expanded = self.mlp.activation(self.mlp.up(tokens))
+        return self.mlp.down(self.grn(expanded))
 
 
 class ConvNextEncoder(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, block_class=ConvNextBlock):
         super().__init__()
         self.layers = nn.ModuleList()
         self.stage_ends = set()
         previous = None
         for width, depth in zip(config.hidden_sizes, config.depths):
-            self.layers.append(ConvNextBlock(config, width, previous))
-            self.layers.extend(ConvNextBlock(config, width) for _ in range(depth - 1))
+            self.layers.append(block_class(config, width, previous))
+            self.layers.extend(block_class(config, width) for _ in range(depth - 1))
             self.stage_ends.add(len(self.layers))
             previous = width
 
@@ -70,6 +101,7 @@ class ConvNextEncoder(nn.Module):
 
 class ConvNextForImageClassification(TypedModelBase):
     config_class = ConvNextConfig
+    block_class = ConvNextBlock
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
@@ -77,7 +109,7 @@ class ConvNextForImageClassification(TypedModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = PatchStem(config)
-        self.encoder = ConvNextEncoder(config)
+        self.encoder = ConvNextEncoder(config, self.block_class)
         self.layernorm = nn.LayerNorm(config.hidden_sizes[-1], eps=config.layer_norm_eps)
         self.classifier = nn.Linear(config.hidden_sizes[-1], config.num_labels)
         self.post_init()
@@ -97,3 +129,14 @@ class ConvNextForImageClassification(TypedModelBase):
         grid, states = self.encoder(self.embeddings(pixel_values), output_hidden_states)
         pooled = self.layernorm(grid.mean(dim=(-2, -1)))
         return ImageClassifierOutput(logits=self.classifier(pooled), hidden_states=states)
+
+
+class ConvNextV2ForImageClassification(ConvNextForImageClassification):
+    config_class = ConvNextV2Config
+    block_class = ConvNextV2Block
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, GlobalResponseNorm):
+            init.zeros_(module.weight)
+            init.zeros_(module.bias)
