@@ -417,3 +417,15 @@ def test_rtn_weak_selection_keeps_energy_order_at_fp32_extremes(magnitude):
     assert result.stats["fallback"]
     assert result.weak_indices.tolist() == [1]
     assert torch.equal(result.weak_weight[:, 0], linear.weight[:, 1])
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
+def test_rtn_weak_selection_preserves_mixed_energy_and_exact_ties(device):
+    linear = torch.nn.Linear(4, 1, bias=False, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(torch.tensor([[1.0, 1e25, 2.0, 2.0]], device=device))
+    task = OWQ(linear, OWQConfig(weak_columns=2, search_steps=2, offload_to_disk=False))
+
+    result, _, _ = task.quantize()
+
+    assert result.weak_indices.tolist() == [1, 2]

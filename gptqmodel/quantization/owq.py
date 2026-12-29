@@ -17,7 +17,6 @@ from typing import Any, Dict, Optional, Tuple
 
 import torch
 
-from ..utils.deterministic_order import deterministic_topk
 from ..utils.fallback import should_use_fallback
 from ..utils.logger import setup_logger
 from .config import OWQConfig
@@ -254,10 +253,8 @@ def _target_weak_columns(qcfg: OWQConfig, in_features: int, storage_dtype: torch
 
 
 def _select_weak_indices(scores: torch.Tensor, count: int) -> torch.Tensor:
-    # Energy and Hessian-weighted error can fall outside the FP32 range.
-    # Normalize in FP64 before converting to deterministic selection keys.
-    normalizer = scores.amax().clamp_min(torch.finfo(scores.dtype).tiny)
-    _, selected = deterministic_topk((scores / normalizer).float(), count, prefer_direct=True)
+    # Rank in FP64 so narrowing cannot turn distinct energies into ties.
+    selected = torch.argsort(scores, descending=True, stable=True)[:count]
     return torch.sort(selected, stable=True).values.to(torch.int32)
 
 

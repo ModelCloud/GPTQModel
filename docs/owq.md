@@ -71,8 +71,8 @@ and zero point per row, and no grouping. Supported widths are 3 and 4 bits.
    separately, cast to the model storage dtype.
 
 The solver uses deterministic top-k selection for weak columns and a
-strict-improvement tie rule in the grid search. Selection scores are normalized
-before conversion to FP32 keys to preserve ordering at extreme magnitudes.
+strict-improvement tie rule in the grid search. A stable FP64 sort preserves
+the order of distinct scores even when their magnitudes differ sharply.
 Scale storage is part of every
 grid candidate, so solver and reloaded values use the same rounded scale. An
 all-zero row uses the canonical `scale=1`, `zero=0`, `code=0` grid. Candidate
