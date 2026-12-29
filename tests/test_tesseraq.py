@@ -9,7 +9,9 @@ import pytest
 import torch
 
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
+from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.module_looper import _restrict_quant_devices_for_method
+from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.tesseraq_processor import TesseraQProcessor
 from gptqmodel.quantization.config import (
     FORMAT,
@@ -18,6 +20,7 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
     TesseraQConfig,
 )
+from gptqmodel.quantization.tesseraq import build_grid, finalize, initialize_state
 
 
 def test_tesseraq_config_defaults_and_round_trip():
@@ -200,3 +203,145 @@ def test_tesseraq_restricts_quantization_to_one_device():
         torch.device("cuda:0")
     ]
     assert _restrict_quant_devices_for_method(METHOD.GPTQ, devices) == devices
+
+
+def test_tesseraq_replay_kwargs_are_usable_by_autograd():
+    block = torch.nn.Identity()
+
+    def forward(hidden, position_embeddings, attention_mask, **kwargs):
+        cos, sin = position_embeddings
+        return (hidden * cos + sin).masked_fill(attention_mask, 0)
+
+    with torch.inference_mode():
+        rotary = (torch.tensor([2.0, 3.0]), torch.tensor([0.5, 0.5]))
+        mask = torch.tensor([False, True])
+    block.forward = forward
+    kwargs = TesseraQProcessor._replay_kwargs(
+        block=block,
+        captured={"position_embeddings": rotary},
+        attention_mask=mask,
+        position_ids=None,
+        device=torch.device("cpu"),
+    )
+    hidden = torch.ones(2, requires_grad=True)
+    block(hidden, **kwargs).sum().backward()
+    torch.testing.assert_close(hidden.grad, torch.tensor([2.0, 0.0]))
+
+
+def test_tesseraq_clean_replay_across_skipped_layer_and_branch(monkeypatch):
+    processor = TesseraQProcessor(tokenizer=None, qcfg=TesseraQConfig(), calibration=None)
+    clean_start = [[torch.tensor([1.0])]]
+    skipped_output = [[torch.tensor([2.0])]]
+    clean_target = [[torch.tensor([3.0])]]
+    noisy = [[torch.tensor([9.0])]]
+    processor.receive_input_cache(InputCache(clean_start, [{}], [None], [None]))
+    pristine = torch.nn.Identity()
+    selected = []
+    monkeypatch.setattr(processor, "_optimize_layer", lambda **kwargs: selected.append(kwargs["clean_inputs"]))
+
+    def train(layer_index, layer_inputs, targets):
+        processor.receive_pristine_layer_module(layer_index=layer_index, layer_module=pristine)
+        processor.receive_clean_layer_inputs(layer_index=layer_index, layer_inputs=targets)
+        processor.receive_layer_forward_context(
+            layer_index=layer_index,
+            layer_inputs=layer_inputs,
+            layer_input_kwargs=[{}],
+            layer_outputs=targets,
+        )
+
+    assert processor.clean_group_layer_inputs(layer_index=0, layer_inputs=noisy) is clean_start
+    train(0, noisy, clean_target)
+    # A fully excluded block replays clean outputs but has no optimization context.
+    assert processor.clean_group_layer_inputs(layer_index=1, layer_inputs=noisy) is clean_target
+    processor.receive_clean_layer_inputs(layer_index=1, layer_inputs=skipped_output)
+    assert processor.clean_group_layer_inputs(layer_index=2, layer_inputs=noisy) is skipped_output
+    train(2, noisy, clean_target)
+    # A new branch uses its captured inputs directly, even with consecutive indices.
+    train(3, noisy, clean_target)
+
+    assert len(selected) == 3
+    assert selected[0] is clean_start
+    assert selected[1] is skipped_output
+    assert selected[2] is noisy
+
+
+@pytest.mark.parametrize("value", [65472.0, 65504.0])
+def test_tesseraq_process_checks_replay_dtype_before_installing_weights(monkeypatch, value):
+    linear = torch.nn.Linear(2, 1, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        linear.weight.fill_(value)
+    module = NamedModule(linear, "proj", "layers.0.proj", 0)
+    source = linear.weight.detach().float()
+    grid = build_grid(source, bits=2, group_size=2)
+    result = finalize(source, grid, initialize_state(source, grid), use_scale_factor=False)
+    processor = TesseraQProcessor(tokenizer=None, qcfg=TesseraQConfig(), calibration=None)
+    processor.preprocess(module)
+    processor._layer_results[module.full_name] = result
+    monkeypatch.setattr(processor, "draw_progress", lambda *args: None)
+    monkeypatch.setattr(processor, "record_stat_row", lambda *args, **kwargs: None)
+
+    if value == 65504.0:
+        assert torch.isfinite(result.dequantized).all()
+        assert torch.isinf(result.dequantized.half()).all()
+        with pytest.raises(ValueError, match="layers.0.proj.*replay.*torch.float16"):
+            processor.process(module)
+        assert "pack_codes" not in module.state
+        torch.testing.assert_close(linear.weight, torch.full_like(linear.weight, value))
+    else:
+        processor.process(module)
+        assert linear.weight.dtype == torch.float16
+        torch.testing.assert_close(linear.weight, result.dequantized.half())
+        assert module.state["pack_codes"] is result.codes
+        assert module.name not in processor.tasks
+
+
+def test_tesseraq_pruning_releases_uncovered_block_result():
+    processor = TesseraQProcessor(tokenizer=None, qcfg=TesseraQConfig(), calibration=None)
+    module = NamedModule(torch.nn.Linear(4, 2), "proj", "layers.0.proj", 0)
+    processor.preprocess(module)
+    source = module.weight.detach()
+    grid = build_grid(source, bits=4, group_size=4)
+    processor._layer_results[module.full_name] = finalize(source, grid, initialize_state(source, grid))
+
+    processor.prune_uncovered_module(module)
+
+    assert module.name not in processor.tasks
+    assert module.full_name not in processor._layer_results
+
+
+def test_tesseraq_train_skips_optimizer_step_for_unrouted_batch():
+    class ConditionalBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(4, 1, bias=False)
+            with torch.no_grad():
+                self.proj.weight.copy_(torch.tensor([[-1.0, 0.2, 0.7, 0.9]]))
+
+        def forward(self, x, apply_projection):
+            return self.proj(x) if apply_projection else x[..., :1]
+
+    processor = TesseraQProcessor(
+        tokenizer=None,
+        qcfg=TesseraQConfig(rounds=1, thresholds=(0.8,), iterations=2, batch_size=1, seed=42),
+        calibration=None,
+    )
+    block = ConditionalBlock()
+    module = NamedModule(block.proj, "proj", "layers.0.proj", 0)
+    processor.preprocess(module)
+    x = torch.tensor([[[1.0, 2.0, -1.0, 0.5]]])
+    layer_inputs = [[x], [x]]
+    layer_kwargs = [{"apply_projection": False}, {"apply_projection": True}]
+    with torch.inference_mode():
+        targets = [[block(*batch, **kwargs)] for batch, kwargs in zip(layer_inputs, layer_kwargs, strict=True)]
+    processor.receive_pristine_layer_module(layer_index=0, layer_module=block)
+
+    processor.receive_layer_forward_context(
+        layer_index=0,
+        layer_inputs=layer_inputs,
+        layer_input_kwargs=layer_kwargs,
+        layer_outputs=targets,
+    )
+
+    result = processor._layer_results[module.full_name]
+    assert result.loss_after > 0
+    assert result.codes.shape == block.proj.weight.shape

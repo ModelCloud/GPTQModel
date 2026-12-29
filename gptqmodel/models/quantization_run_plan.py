@@ -260,8 +260,7 @@ class QuantizationRunPlan:
         )
 
         if self.method in (METHOD.OSTQUANT, METHOD.TSGO, METHOD.VQROUND, METHOD.TESSERAQ):
-            # Layer checkpoints omit OSTQuant's model-wide fusion and
-            # TSGO's solver state.
+            # These methods need quantization state beyond the layer checkpoint.
             return False
         roles = tuple(
             CheckpointSupport(

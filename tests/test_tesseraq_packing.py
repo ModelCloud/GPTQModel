@@ -234,10 +234,11 @@ def test_pack_with_codes_matches_independent_oracle(
         linear,
         scales=scales,
         zeros=zeros,
-        g_idx=g_idx,
+        g_idx=g_idx.to(torch.int64),
         codes=codes,
     )
 
+    assert module.g_idx.dtype == torch.int32
     _assert_matches_oracle(
         module, codes, scales, zeros, g_idx, linear_bias=linear.bias
     )
@@ -400,6 +401,9 @@ def test_pack_with_codes_rejects_bad_codes_and_affine_metadata():
     bad_zeros = zeros.float()
     bad_zeros[0, 0] = 0.5
     rejects(zeros=bad_zeros)
+    bad_zeros = zeros.double()
+    bad_zeros[0, 0] = 1.0 + 2**-30
+    rejects(zeros=bad_zeros)
     bad_zeros = zeros.clone()
     bad_zeros[0, 0] = -1
     rejects(zeros=bad_zeros)
@@ -410,6 +414,9 @@ def test_pack_with_codes_rejects_bad_codes_and_affine_metadata():
 
     rejects(g_idx=g_idx[:-1])
     rejects(g_idx=g_idx.to(torch.float32))
+    bad_g_idx = g_idx.to(torch.uint64)
+    bad_g_idx[-1:] = torch.tensor([2**64 - 1], dtype=torch.uint64)
+    rejects(g_idx=bad_g_idx)
     bad_g_idx = g_idx.clone()
     bad_g_idx[-1] = 2
     rejects(g_idx=bad_g_idx)

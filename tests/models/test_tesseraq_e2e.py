@@ -10,12 +10,12 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-from gptqmodel.quantization.config import METHOD, TesseraQConfig
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeEmbed
+from gptqmodel.adapter.adapter import Lora
+from gptqmodel.quantization.config import FORMAT, METHOD, TesseraQConfig
 
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-DTYPE = torch.float16
 
 
 def _tokenizer():
@@ -61,8 +61,11 @@ def _assert_no_dense_weight_cache(model):
         assert not hasattr(module, "_tesseraq_weight"), f"dense cache retained on {name}"
 
 
-@pytest.mark.parametrize("quant_out", [True, False])
-def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out):
+@pytest.mark.parametrize(
+    ("quant_out", "bits", "checkpoint_format"),
+    [(True, 2, FORMAT.GPTQ), (False, 3, FORMAT.GPTQ_V2), (True, 4, FORMAT.GPTQ)],
+)
+def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out, bits, checkpoint_format):
     torch.manual_seed(41)
     source = tmp_path / "source"
     saved = tmp_path / "quantized"
@@ -72,7 +75,7 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out):
         vocab_size=32,
         hidden_size=32,
         intermediate_size=64,
-        num_hidden_layers=1,
+        num_hidden_layers=2,
         num_attention_heads=2,
         num_key_value_heads=2,
         max_position_embeddings=64,
@@ -84,7 +87,8 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out):
     tokenizer.save_pretrained(source)
 
     qcfg = TesseraQConfig(
-        bits=2,
+        bits=bits,
+        format=checkpoint_format,
         group_size=16,
         rounds=2,
         thresholds=(0.8, 0.5),
@@ -93,20 +97,26 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out):
         quant_out=quant_out,
         offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), quant=qcfg, device=DEVICE, dtype=DTYPE)
+    model = GPTQModel.load(str(source), quant=qcfg, device=DEVICE, dtype=torch.float16)
     calibration = [
         "A short calibration sentence about a fox.",
-        "Another sentence about the moon.",
+        "Another sentence.",
     ]
-    model.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
-        backend=BACKEND.GPTQ_TORCH,
-    )
+    calibration_config = CalibrationConfig(dataset=calibration, batch_size=2, min_length=1)
+    if quant_out:
+        with pytest.raises(NotImplementedError, match="TesseraQ.*embed"):
+            model.quantize(calibration_config, embed=QuantizeEmbed.OUTPUT)
+    else:
+        with pytest.raises(NotImplementedError, match="TesseraQ.*adapter"):
+            model.quantize(calibration_config, adapter=Lora(rank=1))
+    assert not model.quantized
+    assert model.quantize_config.adapter is None
+    model.quantize(calibration_config, backend=BACKEND.GPTQ_TORCH)
 
     assert model.quantize_config.method is METHOD.TESSERAQ
     assert model.quantize_config.quant_out is quant_out
     selected = _packed_modules(model)
-    assert len(selected) == 7
+    assert len(selected) == 14
     expected = {name: _packed_state(module) for name, module in selected}
     _assert_no_dense_weight_cache(model)
 
@@ -115,7 +125,8 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out):
         saved_config = json.load(handle)["quantization_config"]
     assert saved_config["quant_method"] == "gptq"
     assert saved_config["method"] == "tesseraq"
-    assert saved_config["bits"] == 2
+    assert saved_config["bits"] == bits
+    assert saved_config["checkpoint_format"] == checkpoint_format.value
     assert saved_config["group_size"] == 16
     meta = saved_config["meta"]
     assert meta["rounds"] == 2
@@ -127,11 +138,11 @@ def test_tiny_llama_tesseraq_roundtrip(tmp_path, quant_out):
     assert meta["harden_direction"] == "high_score"
 
     loaded = GPTQModel.load(
-        str(saved), backend=BACKEND.GPTQ_TORCH, device=DEVICE, dtype=DTYPE
+        str(saved), backend=BACKEND.GPTQ_TORCH, device=DEVICE, dtype=torch.float16
     )
     assert isinstance(loaded.quantize_config, TesseraQConfig)
     assert loaded.quantize_config.method is METHOD.TESSERAQ
-    assert loaded.quantize_config.bits == 2
+    assert loaded.quantize_config.bits == bits
     assert loaded.quantize_config.group_size == 16
     assert loaded.quantize_config.rounds == 2
     assert tuple(loaded.quantize_config.thresholds) == (0.8, 0.5)

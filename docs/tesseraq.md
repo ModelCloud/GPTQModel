@@ -31,6 +31,28 @@ The exported checkpoint publishes `quant_method: gptq` with `method:
 tesseraq`, so existing GPTQ inference kernels and runtimes load it. The solver
 settings are stored under `meta`.
 
+## Quantization flow
+
+| Stage | Standard GPTQ | TesseraQ |
+| --- | --- | --- |
+| Calibration | Capture projection inputs and accumulate Hessians. | Replay each pristine decoder block to obtain clean targets. |
+| Fit | Quantize projections with Hessian-based error feedback. | Train rounding variables and group scales against block outputs. |
+| Pack | Recover integer codes from replay weights and the affine grid. | Pass the final integer codes and stored FP16 scales to the packer. |
+
+```mermaid
+flowchart TD
+    A["GPTQModel.quantize"] --> B{"Supported options?"}
+    B -->|No| X["Reject before calibration replay"]
+    B -->|Yes| C["Replay pristine block on clean inputs"]
+    C --> D["Fit FP32 block copy to clean targets"]
+    N["Use quantized prefix if quant_out is enabled"] --> D
+    D --> E["Harden codes and fold FP16 scales"]
+    E --> F{"Replay weights fit source dtype?"}
+    F -->|No| Y["Reject non-finite reconstruction"]
+    F -->|Yes| G["Replay quantized block and pack_with_codes"]
+    G --> H["Save GPTQ checkpoint"]
+```
+
 ## Algorithm
 
 For each linear layer the weight `w` is split into contiguous groups of
@@ -65,13 +87,16 @@ factor is folded into one FP16 scale per group:
 
 The exported code is computed directly from the final hard rounding decision
 and is never re-derived from the folded scale. Non-finite, overflowing, or
-underflow-to-zero folded scales are rejected. Bias values are preserved and
-added once by the GPTQ inference kernel.
+underflow-to-zero folded scales are rejected. A folded scale can fit FP16
+while the scale times a selected code overflows the model's replay dtype.
+The processor validates the reconstructed weight in that dtype before it
+installs the weight. Bias values are preserved and added once by the GPTQ
+inference kernel.
 
 ## Defaults and differences from the reference
 
-The default follows the released reference configuration where the paper and
-the reference disagree:
+The defaults follow the [released Llama 2 configuration](https://github.com/Intelligent-Computing-Lab-Yale/TesseraQ/blob/0013b479a71a0ce0a27fc1692f903062554ba805/configs/quantization/llama2/tesseraq_w2g128_L2_7b.yml)
+and [reference optimizer](https://github.com/Intelligent-Computing-Lab-Yale/TesseraQ/blob/0013b479a71a0ce0a27fc1692f903062554ba805/llmc/compression/quantization/tesseraq.py) where the paper and implementation differ:
 
 - rectified sigmoid instead of the paper's plain sigmoid;
 - high-score-first hardening (`harden_direction="high_score"`) instead of the
@@ -101,7 +126,7 @@ The following are deliberate clean-room choices or limitations:
 | Checkpoint resume | Not supported |
 | Activation quantization | Not supported |
 | `desc_act`, `sym=True`, `static_groups`, `mock_quantization` | Rejected |
-| Fallback, preprocessors/smoothers, disk offload, rotation, EoRA adapters, lm_head, MSE, GPTAQ/FOEM/G2PTQ/JointQ/MoEQuant/GSQ | Rejected |
+| Fallback, preprocessors/smoothers, disk offload, rotation, EoRA generation, embedding quantization, lm_head, MSE, GPTAQ/FOEM/G2PTQ/JointQ/MoEQuant/GSQ | Rejected |
 
 The 3-bit GPTQ packer requires both `in_features` and `out_features` to be
 divisible by 32. 2-bit and 4-bit packing supports partial trailing groups and
@@ -124,21 +149,24 @@ The repository tests cover:
   hardening direction and ties, fold-scale overflow/underflow, and final codes;
 - explicit-code packing byte oracles and GPTQ state-dict round trips;
 - config dispatch, serialization, validation, and dynamic `bits` overrides;
-- tiny-Llama quantize, save, reload, and forward on CPU and available
-  accelerators.
+- clean-stream continuity across skipped blocks and independent branches,
+  backward through captured masks and rotary embeddings, batches that bypass
+  trainable projections, and replay overflow;
+- padded, two-block tiny Llama quantization, save, reload, and forward in
+  GPTQ and GPTQ_V2.
 
 ## End-to-end scores
 
 Measured on `Qwen2.5-0.5B-Instruct` with the quality-gate script and the
 Evalution harness. All quantized checkpoints use 4-bit, group size 128,
-asymmetric GPTQ storage (`4.2875` BPW for both GPTQ and TesseraQ), the same
-WikiText-2 slices, and the same evaluation windows.
+GPTQ storage, the same WikiText-2 slices, and the same evaluation windows.
+The configuration estimates `4.2875` BPW for both methods.
 
 The TesseraQ run uses a deliberately shortened schedule: 5 rounds with
 thresholds `(0.8, 0.5, 0.2, 0.05, 0.005)` and 25 optimizer iterations per
 round (125 steps total, batch size 4), not the default 20 rounds x 250
-iterations. The GPTQ baseline is the default GPTQ configuration with the same
-calibration data.
+iterations. The benchmark script's `gptq4` preset uses symmetric GPTQ. The
+reported comparison controls for bit width, group size, and calibration data.
 
 Calibration used 2,048 WikiText-2 train tokens (512-token sequences, four
 samples). Perplexity and logit metrics used 4,096 WikiText-2 test tokens with

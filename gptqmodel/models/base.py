@@ -3591,6 +3591,11 @@ class BaseQModel(nn.Module):
         _reset_peak_vram_stats(vram_devices)
 
         embed_quant_config = self._normalize_embed_quant_config(embed)
+        if self.quantize_config.method == METHOD.TESSERAQ:
+            if embed_quant_config is not None:
+                raise NotImplementedError("TesseraQ does not support `embed` quantization.")
+            if adapter is not None or self.quantize_config.adapter is not None:
+                raise NotImplementedError("TesseraQ does not support EoRA adapter generation.")
         if embed_quant_config is not None and not self.quantized:
             embed_mode = embed_quant_config.embed_quant_mode
             if (

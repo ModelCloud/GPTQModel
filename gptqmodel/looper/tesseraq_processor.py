@@ -16,7 +16,6 @@ import copy
 import inspect
 import threading
 import time
-from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
 import torch
@@ -81,9 +80,9 @@ def _first_tensor(value: Any) -> Optional[torch.Tensor]:
 def _move_value(value: Any, device: torch.device) -> Any:
     if torch.is_tensor(value):
         target_dtype = torch.float32 if value.is_floating_point() else value.dtype
-        if value.device == device and value.dtype == target_dtype:
-            return value
-        return value.to(device=device, dtype=target_dtype)
+        # Backward may save masks, rotary embeddings and other captured
+        # operands even though they do not require gradients themselves.
+        return value.to(device=device, dtype=target_dtype, copy=value.is_inference())
     if isinstance(value, dict):
         return {key: _move_value(item, device) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -169,15 +168,11 @@ class _TesseraQTask:
     def __init__(
         self,
         *,
-        module: nn.Module,
         named_module: NamedModule,
-        qcfg: QuantizeConfig,
         bits: int,
         group_size: int,
     ):
-        self.module = module
         self.named_module = named_module
-        self.qcfg = qcfg
         self.bits = bits
         self.group_size = group_size
         self.fwd_counter = 0
@@ -228,8 +223,7 @@ class TesseraQProcessor(GPTQProcessor):
         )
         self._tesseraq_lock = threading.Lock()
         self._clean_inputs: Optional[List[List[torch.Tensor]]] = None
-        self._clean_input_by_layer: Dict[int, List[List[torch.Tensor]]] = {}
-        self._last_layer_index: Optional[int] = None
+        self._selected_clean_inputs: Optional[Tuple[int, List[List[torch.Tensor]]]] = None
         self._pristine_layer: Optional[nn.Module] = None
         self._pristine_layer_index: Optional[int] = None
         self._layer_results: Dict[str, TesseraQResult] = {}
@@ -257,17 +251,16 @@ class TesseraQProcessor(GPTQProcessor):
         self._clean_inputs = input_cache.layer_inputs
 
     def clean_group_layer_inputs(self, *, layer_index: int, layer_inputs):
-        del layer_index
-        return self._clean_inputs or layer_inputs
+        with self._tesseraq_lock:
+            clean_inputs = self._clean_inputs or layer_inputs
+            self._selected_clean_inputs = (layer_index, clean_inputs)
+        return clean_inputs
 
     def receive_clean_layer_inputs(self, *, layer_index: int, layer_inputs):
         with self._tesseraq_lock:
-            if self._clean_inputs is not None:
-                for stale_index in list(self._clean_input_by_layer):
-                    if stale_index < layer_index:
-                        self._clean_input_by_layer.pop(stale_index, None)
-                self._clean_input_by_layer[layer_index] = self._clean_inputs
             self._clean_inputs = layer_inputs
+            if self._pristine_layer_index != layer_index:
+                self._selected_clean_inputs = None
 
     def receive_pristine_layer_module(self, *, layer_index: int, layer_module):
         with self._tesseraq_lock:
@@ -292,19 +285,17 @@ class TesseraQProcessor(GPTQProcessor):
         with self._tesseraq_lock:
             pristine = self._pristine_layer
             pristine_index = self._pristine_layer_index
-            clean_inputs = self._clean_input_by_layer.get(layer_index)
-            sequential = (
-                self._last_layer_index is None
-                or layer_index == self._last_layer_index + 1
-            )
+            clean_selection = self._selected_clean_inputs
+            self._selected_clean_inputs = None
         if pristine is None or pristine_index != layer_index:
             raise RuntimeError(
                 f"TesseraQProcessor: missing pristine layer module for layer {layer_index}."
             )
-        # A branch restart can reuse a layer index with a fresh clean input;
-        # in that case the captured noisy input is the branch's clean input.
-        if not sequential or clean_inputs is None:
-            clean_inputs = layer_inputs
+        # The stage bypasses the clean stream selector at a branch start
+        # and uses that branch's captured inputs for the pristine replay.
+        clean_inputs = layer_inputs
+        if clean_selection is not None and clean_selection[0] == layer_index:
+            clean_inputs = clean_selection[1]
         with torch.inference_mode(False), torch.enable_grad():
             self._optimize_layer(
                 layer_index=layer_index,
@@ -320,8 +311,6 @@ class TesseraQProcessor(GPTQProcessor):
         with self._tesseraq_lock:
             self._pristine_layer = None
             self._pristine_layer_index = None
-            self._clean_input_by_layer.pop(layer_index, None)
-            self._last_layer_index = layer_index
 
     # ----------------------------------------------------------- block training
     def _layer_tasks(self, layer_index: int) -> List[_TesseraQTask]:
@@ -465,7 +454,7 @@ class TesseraQProcessor(GPTQProcessor):
             # The captured keep mask was created under the looper's inference
             # mode. Indexing an autograd tensor with an inference tensor is
             # rejected, so materialize a normal index tensor for the loss.
-            keep_mask = keep_mask.detach().clone()
+            keep_mask = keep_mask.to(device=per_token.device, copy=keep_mask.is_inference())
             selected = per_token[keep_mask]
             if selected.numel() == 0:
                 return None
@@ -623,6 +612,11 @@ class TesseraQProcessor(GPTQProcessor):
                             f"TesseraQProcessor: layer {layer_index} training batch has no valid tokens."
                         )
                     loss = loss_total / float(valid_batches)
+                    last_loss = float(loss.detach().cpu())
+                    # A routed block can bypass every trainable projection
+                    # in a sampled batch. That batch has zero solver gradient.
+                    if not loss.requires_grad:
+                        continue
                     loss.backward()
                     for spec in specs:
                         state = spec["state"]
@@ -639,18 +633,11 @@ class TesseraQProcessor(GPTQProcessor):
                                     -torch.ones_like(state.nu),
                                 )
                                 state.nu.copy_(torch.where(state.hard_mask, signed, state.nu))
-                    last_loss = float(loss.detach().cpu())
                 del optimizer
 
             results: Dict[str, TesseraQResult] = {}
             for spec in specs:
                 state = spec["state"]
-                hard_code = (state.nu > 0).to(dtype=torch.int32)
-                state = replace(
-                    state,
-                    hard_mask=torch.ones_like(state.hard_mask, dtype=torch.bool),
-                    hard_code=hard_code,
-                )
                 result = finalize(
                     spec["wrapper"].source_weight,
                     spec["grid"],
@@ -700,9 +687,7 @@ class TesseraQProcessor(GPTQProcessor):
                 f"TesseraQProcessor invalid group_size {configured_group} for `{module.full_name}`."
             )
         self.tasks[module.name] = _TesseraQTask(
-            module=module.module,
             named_module=module,
-            qcfg=self.qcfg,
             bits=bits,
             group_size=group_size,
         )
@@ -730,7 +715,9 @@ class TesseraQProcessor(GPTQProcessor):
         return task is not None and task.fwd_counter > 0
 
     def prune_uncovered_module(self, module: NamedModule) -> None:
-        self.tasks.pop(module.name, None)
+        super().prune_uncovered_module(module)
+        with self._tesseraq_lock:
+            self._layer_results.pop(module.full_name, None)
 
     def process(
         self,
@@ -755,13 +742,20 @@ class TesseraQProcessor(GPTQProcessor):
             raise RuntimeError(
                 f"TesseraQProcessor module `{module.full_name}` has no weight parameter."
             )
+        replay_weight = result.dequantized.to(dtype=weight.dtype)
+        if weight.dtype == torch.float16 and not bool(torch.isfinite(replay_weight).all()):
+            raise ValueError(
+                f"TesseraQProcessor: `{module.full_name}` reconstruction overflows "
+                f"the replay weight dtype {weight.dtype}."
+            )
+        replay_weight = replay_weight.to(device=weight.device)
         with self._tesseraq_lock:
             module.state["pack_codes"] = result.codes
             module.state["pack_scales"] = result.scales
             module.state["pack_zeros"] = result.zeros
             module.state["pack_g_idx"] = result.g_idx
-        replay_weight = result.dequantized.to(device=weight.device, dtype=weight.dtype)
         weight.data = replay_weight
+        self.tasks.pop(module.name, None)
         duration = time.time() - start
         nsamples = max(1, int(getattr(self, "total_calibration_tokens", 0) or 0))
         self.record_stat_row(
@@ -817,8 +811,7 @@ class TesseraQProcessor(GPTQProcessor):
     def _release_run_data(self):
         with self._tesseraq_lock:
             self._clean_inputs = None
-            self._clean_input_by_layer.clear()
-            self._last_layer_index = None
+            self._selected_clean_inputs = None
             self._pristine_layer = None
             self._pristine_layer_index = None
             self._layer_results.clear()

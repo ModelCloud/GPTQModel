@@ -3266,19 +3266,21 @@ class PackableQuantLinear(GPTQQuantLinear):
         if g_dtype == t.bool or g_dtype.is_complex or g_dtype not in integer_g_dtypes:
             raise ValueError(f"g_idx must have an integer dtype, got {g_dtype}")
 
-        g_idx_cpu = to_cpu(g_idx.detach())
-        if g_idx_cpu.numel():
-            g_long = g_idx_cpu.to(dtype=t.int64)
-            if bool((g_long < -groups).any()) or bool((g_long >= groups).any()):
-                raise ValueError(
-                    f"g_idx values must be in [{-groups}, {groups - 1}], got "
-                    f"min={int(g_long.min())}, max={int(g_long.max())}"
-                )
+        g_long = to_cpu(g_idx.detach(), dtype=t.int64)
+        # Values above INT64_MAX wrap negative on the uint64-to-int64 cast.
+        min_group = 0 if g_dtype == t.uint64 else -groups
+        if bool(((g_long < min_group) | (g_long >= groups)).any()):
+            raise ValueError(f"g_idx values must be in [{min_group}, {groups - 1}]")
+        g_idx_cpu = g_long.to(dtype=t.int32)
 
         scales_storage = to_cpu(scales.detach()).T.contiguous()
         scales_g = to_cpu(scales.detach(), dtype=t.float32).T.contiguous()
-        zeros_g = to_cpu(zeros.detach(), dtype=t.float32).T.contiguous()
+        # Preserve float64 zero points until validation so narrowing cannot
+        # turn a fractional input into an integer.
+        zero_work_dtype = t.float64 if zero_dtype == t.float64 else t.float32
+        zeros_g = to_cpu(zeros.detach(), dtype=zero_work_dtype).T.contiguous()
         _validate_pack_affine(scales_g, zeros_g, maxq=maxq)
+        zeros_g = zeros_g.to(dtype=t.float32)
 
         if self.pack_dtype not in (t.int8, t.int16, t.int32):
             raise NotImplementedError(
