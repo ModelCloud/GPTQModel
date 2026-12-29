@@ -10,8 +10,7 @@ ordinary GPTQ-packed tensors.
 ## Configuration
 
 ```python
-from gptqmodel import GPTQModel
-from gptqmodel.quantization.config import TesseraQConfig
+from gptqmodel import Quantize, TesseraQConfig
 
 qcfg = TesseraQConfig(
     bits=4,
@@ -24,8 +23,19 @@ qcfg = TesseraQConfig(
     scale_weight_decay=1e-4,
     quant_out=True,
 )
-model = GPTQModel.load("path/to/model", quant=qcfg)
+plan = Quantize(qcfg, model="org/model", data=["Preview only."])
+print(plan.explain())
 ```
+
+This preview runs offline. For a real run, replace `org/model` with a supported
+dense checkpoint and supply representative calibration texts. Then call
+`run = plan.Run()` and `saved = run.save("./tesseraq-4bit")`. Reopen the
+checkpoint with `saved.load()`. See the [Quantize API](quantize-api.md).
+
+The default schedule runs 20 rounds of 250 iterations per block. If you
+reduce `rounds`, supply the same number of `thresholds`. The
+[benchmark below](#end-to-end-scores) uses five thresholds and 25 iterations
+per round. Budget memory for an FP32 copy of the active block.
 
 The exported checkpoint publishes `quant_method: gptq` with `method:
 tesseraq`, so existing GPTQ inference kernels and runtimes load it. The solver
