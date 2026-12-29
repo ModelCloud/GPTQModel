@@ -229,6 +229,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TrOCR line OCR](#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
+| [Voxtral Realtime](#voxtral-realtime) | `voxtral_realtime` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
 | [Fun-ASR-Nano](#fun-asr-nano) | `fun_asr_nano` |
@@ -2386,3 +2387,34 @@ The processor exposes the chunk sizes in both frames and samples. Use a
 centered first chunk and overlap subsequent raw audio windows by
 `n_fft - hop_length` samples. Generation processes each chunk as the iterator
 supplies it. The acoustic K/V and convolution states retain bounded context.
+
+### Voxtral Realtime
+
+GPT-QModel loads the standard safetensors release of
+[Voxtral Mini 4B Realtime 2602](https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602).
+The processor accepts mono 16 kHz waveform samples and uses Tokenicer for the
+released Tekken tokenizer. GPTQ and plain AWQ quantize the language decoder.
+The causal audio encoder, audio projector, delay gates and tied embedding stay
+dense. Calibration accepts a list of processor batches from separate speech clips.
+
+```python
+from gptqmodel import GPTQModel, HubConfig, SDPAttn
+
+model = GPTQModel.load("/path/to/checkpoint", hub=HubConfig(offline=True), attn=SDPAttn())
+processor = model.processor
+batch = processor(waveform, sampling_rate=16000)
+tokens = model.generate(**batch)
+print(processor.batch_decode(tokens[:, batch.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+For a single recording, pass an iterator of processed audio chunks to
+`model.generate_stream(chunks)`. The first chunk takes
+`processor.num_samples_first_audio_chunk` samples and produces the prefill
+prompt. With the released processor the second chunk starts at sample 8,760;
+every later chunk advances by `processor.raw_audio_length_per_tok` (1,280)
+samples. Each follow-up chunk takes `processor.num_samples_per_audio_chunk`
+(1,680) samples. Set `is_streaming=True` for every chunk and
+`is_first_audio_chunk=False` for the follow-ups. Append silence at the end so
+the delayed transcript can finish. The iterator yields one greedy token per
+audio step and stops at EOS or when chunks run out. Decode accumulated token
+IDs through the processor.

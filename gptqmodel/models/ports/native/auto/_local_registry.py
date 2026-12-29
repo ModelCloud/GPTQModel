@@ -159,6 +159,9 @@ CONFIG = vendored.CONFIG | _entries({
     "hubert": "hubert.configuration.HubertConfig",
     "unispeech": "unispeech.configuration.UniSpeechConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
+    "voxtral_realtime": "voxtral_realtime.configuration.VoxtralRealtimeConfig",
+    "voxtral_realtime_encoder": "voxtral_realtime.configuration.VoxtralRealtimeEncoderConfig",
+    "voxtral_realtime_text": "voxtral_realtime.configuration.VoxtralRealtimeTextConfig",
     "fun_asr_nano": "fun_asr_nano.configuration.FunAsrNanoConfig",
     "fun_asr_nano_encoder": "fun_asr_nano.configuration.FunAsrNanoEncoderConfig",
     "fun_asr_nano_adaptor": "fun_asr_nano.configuration.FunAsrNanoAdaptorConfig",
@@ -413,6 +416,7 @@ IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({
     "canary": "canary.modeling.CanaryForConditionalGeneration",
     "omniasr": "omniasr.OmniASRForConditionalGeneration",
+    "voxtral_realtime": "voxtral_realtime.modeling.VoxtralRealtimeForConditionalGeneration",
     "fun_asr_nano": "fun_asr_nano.modeling.FunAsrNanoForConditionalGeneration",
     "speech_to_text": "speech_to_text.modeling.Speech2TextForConditionalGeneration",
     "seamless_m4t": "seamless_m4t.modeling.SeamlessM4TForSpeechToText",
@@ -452,6 +456,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
     "minicpmv4_7": "minicpmv4_7.processing.MiniCPMV4_7Processor",
+    "voxtral_realtime": "voxtral_realtime.processing.VoxtralRealtimeProcessor",
     "granite4_vision": "granite4_vision.processing.Granite4VisionProcessor",
     "canary": "canary.processing.CanaryProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRProcessor",
@@ -530,6 +535,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "pp_ocrv5_server_rec",
     "pp_ocrv6_small_rec", "pp_ocrv6_tiny_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "speecht5",
     "qianfan_ocr", "trocr_vision", "udop", "video_llava", "video_llama_3",
+    "voxtral_realtime",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrVideoProcessor",

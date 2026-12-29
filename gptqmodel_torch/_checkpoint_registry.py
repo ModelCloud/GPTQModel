@@ -927,6 +927,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
         "vipllava"
     ],
+    "gptqmodel.models.ports.voxtral_realtime.configuration.VoxtralRealtimeConfig": [
+        "voxtral_realtime"
+    ],
     "gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config": [
         "wav2vec2"
     ],

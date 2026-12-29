@@ -5522,6 +5522,10 @@
       "definition": "VoxtralGPTQ",
       "reason": "Installed native layout does not resolve the definition decoder prefix; needs separate layout validation."
     },
+    "voxtral_realtime": {
+      "definition": "VoxtralRealtimeQModel",
+      "reason": "Audio-conditioned language decoder with delay-gated normalization. Fused projections have not been qualified."
+    },
     "xing4_0": {
       "definition": "Xing4_0QModel",
       "reason": "Package-owned Xing4.0 MLA/hyperconnection dense and routed/shared MoE decoder; fusion executor has not been qualified."
