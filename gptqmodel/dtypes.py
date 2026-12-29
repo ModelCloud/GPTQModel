@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from types import MappingProxyType
 from typing import Mapping
 
 import torch
@@ -54,6 +55,38 @@ def _checkpoint_dtype(value):
     return getattr(value, "dtype", None)
 
 
+class _DtypeRules(Mapping[str, torch.dtype]):
+    """Read-only snapshot. Rule order matters because the first match wins."""
+
+    __slots__ = ("_rules",)
+
+    def __init__(self, rules):
+        self._rules = MappingProxyType(dict(rules))
+
+    def __getitem__(self, key):
+        return self._rules[key]
+
+    def __iter__(self):
+        return iter(self._rules)
+
+    def __len__(self):
+        return len(self._rules)
+
+    def __eq__(self, other):
+        if isinstance(other, _DtypeRules):
+            return tuple(self.items()) == tuple(other.items())
+        return super().__eq__(other)
+
+    def __hash__(self):
+        return hash(tuple(self.items()))
+
+    def __reduce__(self):
+        return type(self), (dict(self),)
+
+    def __repr__(self):
+        return repr(dict(self))
+
+
 @dataclass(frozen=True, kw_only=True)
 class DtypeConfig:
     """Select compute and dense storage independently. Dynamic globs match module paths."""
@@ -65,6 +98,8 @@ class DtypeConfig:
     def __post_init__(self):
         if self.dynamic is not None and not isinstance(self.dynamic, Mapping):
             raise TypeError("DtypeConfig.dynamic must map module paths to torch dtypes")
+        if self.dynamic is not None:
+            object.__setattr__(self, "dynamic", _DtypeRules(self.dynamic))
         for key, value in (self.dynamic or {}).items():
             if not isinstance(key, str) or not key.strip():
                 raise ValueError("DtypeConfig.dynamic needs nonempty module paths")
@@ -72,8 +107,6 @@ class DtypeConfig:
         for key in ("weights", "compute"):
             if (value := getattr(self, key)) is not None:
                 self._validate(key, value)
-        if self.dynamic is not None:
-            object.__setattr__(self, "dynamic", dict(self.dynamic))
 
     @staticmethod
     def _validate(key, value):
