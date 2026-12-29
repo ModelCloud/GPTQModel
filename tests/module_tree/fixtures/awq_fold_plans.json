@@ -1369,6 +1369,16 @@
       }
     }
   },
+  "granite4_vision": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/granite4_vision/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-39", "groups": []}
+        ]
+      }
+    }
+  },
   "granite_docling": {
     "default": {
       "layers": {
