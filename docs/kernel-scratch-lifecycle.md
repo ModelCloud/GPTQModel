@@ -4502,7 +4502,7 @@ latencies used `CUDA_VISIBLE_DEVICES=2` (RTX 5090, sm_120), torch
 | --- | --- | ---: | ---: | ---: | ---: |
 | `_TorchHadamardTransform` `4096x4096` FP16 | CPU | 224.0 | 96.0 | 325.6 | 38.1 |
 | `matmul_hadU` `2048x4096` FP32 | CPU | 80.0 | 36.0 | 26.3 | 12.2 |
-| `apply_exact_had_to_linear` `4096 -> 2048` FP16 | CPU | 128.0 | 68.0 | 20.4 | 20.2 |
+| `apply_exact_had_to_linear` `4096 -> 2048` FP16 | CPU | 128.0 | 68.0 | 182.1 | 24.4 |
 | `fuse_ln_linear` `4096 -> 2048` FP16 | CPU | 144.0 | 48.1 | 26.6 | 13.0 |
 | `apply_exact_had_to_linear` `11008 -> 4096` FP16 | RTX 5090 | 524.2 | 222.2 | 3.552 | 2.114 |
 | `fuse_ln_linear` `11008 -> 4096` FP16 | RTX 5090 | 774.0 | 118.1 | 2.135 | 1.173 |
