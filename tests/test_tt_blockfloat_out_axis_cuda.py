@@ -176,3 +176,34 @@ def test_out_axis_wide_decode_keeps_the_split_k_epilogue_bounded(device, monkeyp
 
     with torch.inference_mode():
         assert torch.equal(layer(x), torch.full((16,), 3.5, dtype=x.dtype, device=device))
+
+
+def test_out_axis_negative_view_activation_does_not_materialise_a_copy(device):
+    """A negative-view activation must not be copied into a contiguous plane."""
+
+    from gptqmodel.utils.tt_blockfloat_triton import linear_out_axis
+
+    k, n, m = 4096, 4096, 256
+    generator = torch.Generator(device="cpu").manual_seed(41)
+    codes = torch.randint(0, 256, (k, n // 2), dtype=torch.uint8, generator=generator).to(device)
+    exponents = torch.randint(-8, 0, (k, n // 16), dtype=torch.int8, generator=generator).to(device)
+    x = torch.randn(m, k, dtype=torch.bfloat16, generator=generator).to(device)
+    negative = torch._neg_view(x)
+
+    positive = linear_out_axis(x, codes, exponents, 4, None)
+    negated = linear_out_axis(negative, codes, exponents, 4, None)
+    assert torch.equal(negated, -positive)
+
+    def peak_bytes(activation):
+        linear_out_axis(activation, codes, exponents, 4, None)
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        base = torch.cuda.memory_allocated()
+        linear_out_axis(activation, codes, exponents, 4, None)
+        torch.cuda.synchronize()
+        return torch.cuda.max_memory_allocated() - base
+
+    positive_peak = peak_bytes(x)
+    negative_peak = peak_bytes(negative)
+    # The old path materialised the full activation plane (2 MiB here).
+    assert negative_peak <= positive_peak + 256 * 1024

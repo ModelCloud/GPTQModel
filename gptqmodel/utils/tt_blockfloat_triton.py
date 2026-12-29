@@ -81,6 +81,7 @@ if triton is not None:
         BITS: tl.constexpr,
         BK: tl.constexpr,
         BN: tl.constexpr,
+        NEG_X: tl.constexpr,
     ):
         pid_k = tl.program_id(1)
         pid_n = tl.program_id(0)
@@ -89,6 +90,8 @@ if triton is not None:
         w = _decode_tile(Codes, Exponents, k, pid_n, K, N, BITS, BK, BN)
         for m in tl.static_range(M):
             x = tl.load(X + m * stride_m + k.to(tl.int64) * stride_k, k < K, other=0.0).to(tl.float32)
+            if NEG_X:
+                x = -x
             part = tl.sum(x[:, None] * w, axis=0)
             tl.store(Partial + (m * SPLITS + pid_k.to(tl.int64)) * N + n, part, n < N)
 
@@ -134,6 +137,7 @@ if triton is not None:
         BM: tl.constexpr,
         BK: tl.constexpr,
         BN: tl.constexpr,
+        NEG_X: tl.constexpr,
     ):
         m = (tl.program_id(0) * BM + tl.arange(0, BM)).to(tl.int64)
         pid_n = tl.program_id(1)
@@ -148,6 +152,8 @@ if triton is not None:
                 (m[:, None] < M) & (k[None, :] < K),
                 other=0.0,
             ).to(tl.float32)
+            if NEG_X:
+                x = -x
             w = _decode_tile(Codes, Exponents, k, pid_n, K, N, BITS, BK, BN)
             acc = tl.dot(x, w, acc, input_precision="ieee")
         if HAS_BIAS:
@@ -188,7 +194,11 @@ def linear_out_axis(
     tiles_n = triton.cdiv(n, bn)
     if tiles_n > 65535:  # CUDA's second grid dimension limit in _gemm
         return None
-    activation = x.reshape(-1, k).resolve_neg()
+    # A negative view keeps the sign flag on the tensor.  Triton reads the
+    # underlying positive storage, so negate in the kernel instead of
+    # materialising a full contiguous activation copy here.
+    activation = x.reshape(-1, k)
+    neg_x = bool(activation.is_neg())
     if bias is not None:
         bias = bias.resolve_neg()
     m = activation.size(0)
@@ -215,6 +225,7 @@ def linear_out_axis(
                 bits,
                 gemv_bk,
                 bn,
+                neg_x,
             )
         else:
             bm, bk = 16, 32
@@ -240,6 +251,7 @@ def linear_out_axis(
                 bm,
                 bk,
                 bn,
+                neg_x,
             )
         if partial is not out:
             _split_k_epilogue[(tiles_n, m)](

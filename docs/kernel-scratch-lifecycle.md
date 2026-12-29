@@ -1590,6 +1590,86 @@ Measured on RTX 4090 and RTX 5090; the full before/after tables, diagrams and
 reproduction command are in
 [GPU linear algebra](gpu-linalg.md#bounded-cholesky-inverse-and-jacobi-svd-scratch).
 
+## Tenstorrent int4 staging and Triton negative views
+
+The TT int4 host helpers and the out-axis block-float Triton projection no
+longer materialise whole-layer staging planes.  `pack_codes_to_words` used to
+copy every code to int64, build eight int64 lane slices and accumulate int64
+words.  `reference_dequant` stacked eight float32 lanes for the whole layer and
+`bf16_truncate` widened the whole float32 plane to int64 before masking; the
+fused GEMM/grid helpers repeated the same per-lane int64 construction.
+
+`pack_codes_to_words` now narrows one bounded chunk at a time to uint8 and
+writes the four packed bytes of each int32 word into the word's own storage.
+`reference_dequant` broadcasts the nibble shifts over a bounded word chunk and
+truncates BF16 in place; `bf16_truncate` masks the int32 view directly.
+`_pack_tile_words` shares the bounded packer, and the grid path fills a
+preallocated row buffer instead of stacking one tensor per K tile.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: whole-layer int64 planes"]
+        C1["codes"] --> F1["reshape and to int64"]
+        F1 --> L1["eight lane slices in int64"]
+        L1 --> W1["int64 words"]
+        W1 --> O1["to int32"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded uint8 chunk"]
+        C2["codes"] --> P2["chunk up to 4M codes"]
+        P2 --> N2["to uint8 and mask 0xF"]
+        N2 --> B2["pair nibbles into 4 bytes"]
+        B2 --> W2["write into int32 word storage"]
+    end
+```
+
+`linear_out_axis` also resolved a negative-view activation with
+`resolve_neg()`, which materialised a full contiguous copy before the Triton
+launch.  The kernel now receives the negative view and applies a compile-time
+`NEG_X` negation to each loaded activation value, so the result stays bitwise
+identical without the copy.
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: materialised negative view"]
+        X1["x negative view"] --> R1["reshape and resolve_neg"]
+        R1 --> A1["contiguous activation copy"]
+        A1 --> K1["Triton kernel"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: kernel-side negation"]
+        X2["x negative view"] --> R2["reshape view"]
+        R2 --> K2["Triton kernel with NEG_X"]
+        K2 --> N2["negate loaded fp32 value"]
+    end
+```
+
+Measured with
+`python scripts/bench_tt_int4_memory.py --repeats 25 --threads 8` on RTX 4090
+(torch 2.15.0+cu132, Triton 3.9.0).  CPU peak is the profiler's largest single
+allocation event; total is the sum of positive allocation events.  GPU peak is
+the `torch.cuda.max_memory_allocated` delta; latency is the median of 25 runs.
+
+| Probe | Before peak / total | After peak / total | Before median | After median |
+| --- | --- | --- | --- | --- |
+| `pack_codes_to_words` uint8, 1M codes | 8.000 / 59.500 MiB | 1.000 / 4.500 MiB | 0.750 ms | 0.349 ms |
+| `pack_codes_to_words` int32, 1M codes | 8.000 / 59.500 MiB | 1.000 / 7.500 MiB | 0.732 ms | 0.368 ms |
+| `pack_codes_to_words` int64, 1M codes | 1.000 / 35.500 MiB | 1.000 / 7.500 MiB | 0.456 ms | 0.373 ms |
+| `reference_dequant`, 65536 words | 4.000 / 74.500 MiB | 2.000 / 10.000 MiB | 3.479 ms | 0.212 ms |
+| `bf16_truncate`, 1M float32 values | 8.000 / 84.000 MiB | 4.000 / 8.000 MiB | 4.972 ms | 0.019 ms |
+| `linear_out_axis` negative view, K=N=4096, M=256 bf16 | 4.000 MiB / 451.584 us | 2.000 MiB / 446.464 us | 451.584 us | 446.464 us |
+| `linear_out_axis` plain view, K=N=4096, M=256 bf16 | 2.000 MiB / 448.224 us | 2.000 MiB / 448.512 us | 448.224 us | 448.512 us |
+
+The negative-view and plain-view GPU peaks differ by the 2 MiB activation
+plane before the change and are equal afterwards; the negated output matches
+`-positive_view` bitwise.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -1644,3 +1724,7 @@ reproduction command are in
   overwritten by the final Gram; no separate merge buffer is retained.
 - The Jacobi SVD global workspace is bounded to one resident wave, reused by
   the persistent kernel, and released with the call.
+- TT int4 packing and reference staging are bounded to chunks of uint8 codes or
+  words, never a whole-layer int64 plane or lane stack.  The Triton block-float
+  projection negates a negative-view activation in the kernel instead of
+  materialising a contiguous copy.
