@@ -80,6 +80,22 @@ def rotary_cos_sin(
     return cos.to(dtype), sin.to(dtype)
 
 
+def sinusoidal_2d_positions(side, dim):
+    """Build the reference [sin_col, cos_col, sin_row, cos_row] grid in float64."""
+    if dim % 4:
+        raise ValueError(f"position width must be divisible by four, got {dim}")
+    quarter = dim // 4
+    compute_dtype = torch.float32 if torch.empty(0).device.type == "mps" else torch.float64
+    omega = torch.arange(quarter, dtype=compute_dtype) / quarter
+    omega = 1.0 / 10000.0**omega
+    grid = torch.arange(side, dtype=compute_dtype)
+    grid_h, grid_w = torch.meshgrid(grid, grid, indexing="ij")
+    emb_h = grid_h.flatten().outer(omega)
+    emb_w = grid_w.flatten().outer(omega)
+    positions = torch.cat((emb_h.sin(), emb_h.cos(), emb_w.sin(), emb_w.cos()), dim=-1)
+    return positions.roll(dim // 2, -1).to(torch.float32)
+
+
 def longrope_tables(position_ids, last_position, width, config, dtype):
     """Apply the short or long wavelength factors for each request."""
     device = position_ids.device
