@@ -22,7 +22,14 @@ from ...quantization.activation_floatx import _nvfp4_mse_quantize_blocks, nvfp4_
 from ...utils.backend import BACKEND
 from . import PackableQuantLinear
 from ._compile_support import COMPILE_LEVEL
-from .w4a_floatx import W4AFP8Linear
+from .w4a_floatx import W4AFP8Linear, unpack_int4_codes
+
+
+#: Building the two packed E2M1 weight planes from native INT4 codes used to
+#: materialize the whole layer through several FP32 and INT64 planes. Output
+#: columns are independent, so bound the working set to this many weights and
+#: copy each completed tile straight into its packed planes.
+_NVFP4_WEIGHT_PACK_ELEMENTS = 4 * 1024 * 1024
 
 
 #: The block-scale search works on full-size FP32 block copies and several
@@ -46,10 +53,18 @@ def _fp4_codes(value: torch.Tensor) -> torch.Tensor:
     return code | ((value < 0).to(torch.uint8) << 3)
 
 
-def _fp4_integer_codes(value: torch.Tensor) -> torch.Tensor:
-    """Encode exactly representable integer planes without floating rounding."""
-    mapping = torch.tensor((6, 5, 4, 2, 0, 2, 4, 5, 6), dtype=torch.uint8, device=value.device)
-    code = mapping[(value + 4).long()]
+def _fp4_balanced_codes(value: torch.Tensor) -> torch.Tensor:
+    """Map balanced base-4 digits in ``[-2, 2]`` to E2M1 codes.
+
+    The centered INT4 decomposition writes ``centered = 4 * high + low`` with
+    ``low`` in ``[-2, 2]`` and ``high`` in ``[-2, 1]``.  Both are directly
+    representable E2M1 magnitudes, so a small integer comparison replaces the
+    INT64 index plane of the former whole-layer mapping.
+    """
+    magnitude = value.abs()
+    code = torch.zeros_like(value, dtype=torch.uint8)
+    code = torch.where(magnitude == 1, 2, code)
+    code = torch.where(magnitude == 2, 4, code)
     return code | ((value < 0).to(torch.uint8) << 3)
 
 
@@ -197,14 +212,30 @@ class W4ANVFP4Linear(W4AFP8Linear):
         # so the shared packed-layout checks must run here before the decode:
         # `_centered_int4_codes` is decode-only and assumes them proven.
         self._check_native_weight_layout()
-        centered = self._centered_int4_codes()
-        high = torch.floor((centered + 2.0) / 4.0)
-        low = centered - 4.0 * high
-        low_bytes = _pack_k(_fp4_integer_codes(low)).view(torch.uint8)
-        high_bytes = _pack_k(_fp4_integer_codes(high)).view(torch.uint8)
-        both_bytes = torch.cat((low_bytes, high_bytes), dim=1).T.contiguous().T
+        # The packed planes are stored transposed: contiguous rows are output
+        # channels, each holding the K/2 bytes of one E2M1 plane.  Fill them in
+        # bounded output-column tiles so the decode/encode intermediates never
+        # scale with the whole layer.
+        planes = torch.empty(
+            (self.out_features * 2, self.in_features // 2),
+            device=self.qweight.device,
+            dtype=torch.uint8,
+        )
+        tile_columns = max(1, _NVFP4_WEIGHT_PACK_ELEMENTS // self.in_features)
+        for start in range(0, self.out_features, tile_columns):
+            stop = min(self.out_features, start + tile_columns)
+            centered = unpack_int4_codes(self.qweight[:, start:stop]).to(torch.int16) - 8
+            high = torch.div(centered + 2, 4, rounding_mode="floor")
+            low = centered - 4 * high
+            low_bytes = _pack_k(_fp4_balanced_codes(low)).view(torch.uint8)
+            high_bytes = _pack_k(_fp4_balanced_codes(high)).view(torch.uint8)
+            planes[start:stop].copy_(low_bytes.T)
+            planes[self.out_features + start:self.out_features + stop].copy_(high_bytes.T)
+        both_bytes = planes.T
         self._weight_both = both_bytes.view(torch.float4_e2m1fn_x2)
-        unit = torch.ones((self.out_features * 2, 8), device=centered.device, dtype=torch.float8_e4m3fn)
+        unit = torch.ones(
+            (self.out_features * 2, 8), device=self.qweight.device, dtype=torch.float8_e4m3fn
+        )
         self._unit_weight_scales = _swizzle_scales(unit)
         # Mark readiness only after every packed cache is built. A mixed FP8
         # attention lane reuses the inherited per-forward operand staging,

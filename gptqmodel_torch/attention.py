@@ -115,8 +115,14 @@ def eager_attention(module, query, key, value, attention_mask, scaling, dropout=
     return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
-def encoder_eager_attention(module, query, key, value, attention_mask=None, scaling=None, dropout=0.0, **kwargs):
+def encoder_eager_attention(
+    module, query, key, value, attention_mask=None, scaling=None, dropout=0.0, position_bias=None, **kwargs
+):
+    if scaling is None:
+        scaling = query.size(-1) ** -0.5
     scores = (query @ key.transpose(-1, -2)) * scaling
+    if position_bias is not None:
+        scores = scores + position_bias
     if attention_mask is not None:
         scores = scores + attention_mask
     weights = F.dropout(scores.softmax(-1), dropout, module.training)

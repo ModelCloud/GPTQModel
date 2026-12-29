@@ -39,12 +39,34 @@ class Wav2Vec2BertRelativePositions(nn.Module):
 
 class Wav2Vec2BertAttention(Wav2Vec2ConformerAttention):
     def _init_relative_positions(self, config):
-        self.relative_key_embedding = nn.Embedding(config.relative_left + config.relative_right + 1, self.head_dim)
+        self.relative_left = config.relative_left
+        self.relative_right = config.relative_right
+        self.relative_key_embedding = nn.Embedding(self.relative_left + self.relative_right + 1, self.head_dim)
 
-    def relative_scores(self, q, k, positions):
-        offsets = self.relative_key_embedding(positions)
-        relative = torch.einsum("bhqd,qkd->bhqk", q, offsets)
-        return q @ k.transpose(-2, -1) + relative
+    def relative_bias(self, q, positions):
+        batch, heads, queries, _ = q.shape
+        keys = positions.shape[-1]
+        bias = q.new_zeros((batch, heads, queries, keys))
+        embedding = self.relative_key_embedding.weight.to(q.dtype)
+        for offset in range(-self.relative_left + 1, self.relative_right):
+            start = max(0, -offset)
+            stop = min(queries, keys - offset)
+            if start >= stop:
+                continue
+            rows = torch.arange(start, stop, device=q.device)
+            values = (q[:, :, start:stop] * embedding[offset + self.relative_left]).sum(-1)
+            bias[:, :, rows, rows + offset] = values.mul_(self.scaling)
+        left_bias = (q * embedding[0]).sum(-1).mul_(self.scaling)
+        for row in range(self.relative_left, queries):
+            stop = min(keys, row - self.relative_left + 1)
+            if stop > 0:
+                bias[:, :, row, :stop] = left_bias[:, :, row, None]
+        right_bias = (q * embedding[-1]).sum(-1).mul_(self.scaling)
+        for row in range(queries):
+            start = max(0, row + self.relative_right)
+            if start < keys:
+                bias[:, :, row, start:] = right_bias[:, :, row, None]
+        return bias
 
 
 class Wav2Vec2BertConvolution(Wav2Vec2ConformerConvolution):
@@ -71,6 +93,8 @@ class Wav2Vec2BertEncoderLayer(Wav2Vec2ConformerEncoderLayer):
 
 class Wav2Vec2BertEncoder(TypedModelBase):
     config_class = Wav2Vec2BertConfig
+    _supports_sdpa = True
+    _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": Wav2Vec2BertEncoderLayer,
         "attentions": OutputRecorder(Wav2Vec2BertAttention, index=1, layer_name="self_attn"),
@@ -117,6 +141,8 @@ class Wav2Vec2BertSubsampler(SeamlessM4TSubsampler):
 
 class Wav2Vec2BertModel(TypedModelBase):
     config_class = Wav2Vec2BertConfig
+    _supports_sdpa = True
+    _supports_attention_backend = True
     main_input_name = "input_features"
 
     def __init__(self, config):
@@ -165,7 +191,8 @@ class Wav2Vec2BertForCTC(Wav2Vec2ForCTC):
     base_model_prefix = "wav2vec2_bert"
     main_input_name = "input_features"
     _no_split_modules = ["Wav2Vec2BertEncoderLayer", "SeamlessM4TAdapterLayer"]
-    _supports_sdpa = False
+    _supports_sdpa = True
+    _supports_attention_backend = True
 
     def __init__(self, config):
         TypedModelBase.__init__(self, config)

@@ -38,30 +38,31 @@ __host__ __device__ int column_pitch(int length, int lanes) {
     return ((length + lanes - 1) / lanes) * lanes + (lanes / 2);
 }
 
+struct JacobiShared {
+    double norm[kMaxColumns];
+    int order[kMaxColumns];
+    int first_zero;
+    int pivot;
+    double projection[kMaxColumns];
+    unsigned int system;
+};
+
 template <typename scalar_t, int Lanes, bool Inverse>
-__global__ void cutlass_jacobi_svd_kernel(
+__device__ __forceinline__ void jacobi_svd_system(
     const scalar_t* input, scalar_t* u, scalar_t* singular, scalar_t* vh, int* info,
-    double* global_work, bool shared_v, int rows, int cols, bool transposed, double atol, double rtol
+    double* work, double* v, double* leverage, JacobiShared& shared_state,
+    int system, int rows, int cols, int work_pitch, int v_pitch, bool transposed, double atol, double rtol
 ) {
     // Each block stages B = A V and V in column-major order. FP64 preserves
     // small singular values without forming A^T A. Each round rotates disjoint
     // column pairs, so one block-wide barrier orders the rounds.
-    extern __shared__ double shared[];
-    const int work_pitch = column_pitch(rows, Lanes);
-    const int v_pitch = column_pitch(cols, Lanes);
-    const int work_size = cols * work_pitch;
-    const int work_stride = shared_v ? work_size : work_size + cols * v_pitch + rows;
-    double* work = global_work ? global_work + static_cast<int64_t>(blockIdx.x) * work_stride : shared;
-    double* v = shared_v ? shared : work + work_size;
-    double* leverage = v + cols * v_pitch;
-    __shared__ double norm[kMaxColumns];
-    __shared__ int order[kMaxColumns];
-    __shared__ int first_zero;
-    __shared__ int pivot;
-    __shared__ double projection[kMaxColumns];
+    auto& norm = shared_state.norm;
+    auto& order = shared_state.order;
+    int& first_zero = shared_state.first_zero;
+    int& pivot = shared_state.pivot;
+    auto& projection = shared_state.projection;
 
     const int tid = threadIdx.x;
-    const int system = blockIdx.x;
     const int left_size = rows * cols;
     const scalar_t* matrix = input + static_cast<int64_t>(system) * left_size;
     bool nonfinite = false;
@@ -367,6 +368,42 @@ __global__ void cutlass_jacobi_svd_kernel(
     }
 }
 
+template <typename scalar_t, int Lanes, bool Inverse>
+__global__ void cutlass_jacobi_svd_kernel(
+    const scalar_t* input, scalar_t* u, scalar_t* singular, scalar_t* vh, int* info,
+    double* global_work, bool shared_v, int rows, int cols, bool transposed, double atol, double rtol,
+    unsigned int count, unsigned int* counter
+) {
+    extern __shared__ double shared[];
+    const int work_pitch = column_pitch(rows, Lanes);
+    const int v_pitch = column_pitch(cols, Lanes);
+    const int work_size = cols * work_pitch;
+    const int work_stride = shared_v ? work_size : work_size + cols * v_pitch + rows;
+    double* work = global_work ? global_work + static_cast<int64_t>(blockIdx.x) * work_stride : shared;
+    double* v = shared_v ? shared : work + work_size;
+    double* leverage = v + cols * v_pitch;
+    __shared__ JacobiShared state;
+    // With a bounded global workspace, resident blocks pull matrices from the
+    // atomic queue and reuse their slot instead of allocating one per matrix.
+    if (threadIdx.x == 0) {
+        state.system = counter != nullptr ? atomicAdd(counter, 1u) : blockIdx.x;
+    }
+    __syncthreads();
+    while (state.system < count) {
+        const int system = static_cast<int>(state.system);
+        jacobi_svd_system<scalar_t, Lanes, Inverse>(
+            input, u, singular, vh, info, work, v, leverage, state,
+            system, rows, cols, work_pitch, v_pitch, transposed, atol, rtol);
+        if (counter == nullptr) {
+            break;
+        }
+        if (threadIdx.x == 0) {
+            state.system = atomicAdd(counter, 1u);
+        }
+        __syncthreads();
+    }
+}
+
 void check_matrix(const at::Tensor& matrix) {
     TORCH_CHECK(matrix.is_cuda() &&
                     (matrix.scalar_type() == at::kFloat || matrix.scalar_type() == at::kDouble) &&
@@ -400,7 +437,7 @@ void run_jacobi(
     const int workspace = work_size + v_size;
     const size_t bytes = sizeof(double) * workspace;
     const size_t static_bytes = sizeof(double) * (2 * kMaxColumns)
-        + sizeof(int) * (kMaxColumns + 2);
+        + sizeof(int) * (kMaxColumns + 3);
     // Allow for alignment of the statically allocated shared arrays.
     const size_t static_reserve = (static_bytes + 255) / 256 * 256;
     const auto* properties = at::cuda::getCurrentDeviceProperties();
@@ -419,26 +456,52 @@ void run_jacobi(
     // Keep the right vectors close to the rotations when only V fits.
     const bool shared_v = !use_shared && v_bytes + static_reserve <= shared_limit;
     const size_t shared_bytes = use_shared ? bytes : shared_v ? v_bytes : 0;
+    const auto stream = at::cuda::getCurrentCUDAStream();
+    int grid_blocks = static_cast<int>(count);
+    at::Tensor counter;
+    unsigned int* counter_ptr = nullptr;
+    if (!use_shared && count > 0) {
+        // Cap the global workspace at one resident wave. Larger batches reuse
+        // those slots through the kernel's atomic work queue.
+        int active_blocks = 0;
+        if (lanes == 16) {
+            C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &active_blocks, cutlass_jacobi_svd_kernel<scalar_t, 16, Inverse>, threads, shared_bytes));
+        } else {
+            C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &active_blocks, cutlass_jacobi_svd_kernel<scalar_t, 8, Inverse>, threads, shared_bytes));
+        }
+        const int64_t resident_blocks = std::max<int64_t>(
+            1, static_cast<int64_t>(active_blocks) * properties->multiProcessorCount);
+        if (count > resident_blocks) {
+            grid_blocks = static_cast<int>(resident_blocks);
+            counter = at::empty({1}, matrix.options().dtype(at::kInt));
+            C10_CUDA_CHECK(cudaMemsetAsync(counter.data_ptr<int>(), 0, sizeof(int), stream));
+            counter_ptr = reinterpret_cast<unsigned int*>(counter.data_ptr<int>());
+        }
+    }
     at::Tensor global_work;
     if (!use_shared) {
-        global_work = at::empty({count, shared_v ? work_size : workspace}, matrix.options().dtype(at::kDouble));
+        global_work = at::empty({grid_blocks, shared_v ? work_size : workspace}, matrix.options().dtype(at::kDouble));
     }
     auto* workspace_data = use_shared ? nullptr : global_work.data_ptr<double>();
 
     auto info = at::empty({count}, matrix.options().dtype(at::kInt));
-    const auto stream = at::cuda::getCurrentCUDAStream();
     const auto* input = matrix.const_data_ptr<scalar_t>();
     auto* u_data = out.data_ptr<scalar_t>();
     auto* s_data = Inverse ? nullptr : s.data_ptr<scalar_t>();
     auto* vh_data = Inverse ? nullptr : vh.data_ptr<scalar_t>();
     auto* status = info.data_ptr<int>();
+    const unsigned int systems = static_cast<unsigned int>(count);
     if (lanes == 16) {
-        cutlass_jacobi_svd_kernel<scalar_t, 16, Inverse><<<count, threads, shared_bytes, stream>>>(
-            input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol
+        cutlass_jacobi_svd_kernel<scalar_t, 16, Inverse><<<grid_blocks, threads, shared_bytes, stream>>>(
+            input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol,
+            systems, counter_ptr
         );
     } else {
-        cutlass_jacobi_svd_kernel<scalar_t, 8, Inverse><<<count, threads, shared_bytes, stream>>>(
-            input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol
+        cutlass_jacobi_svd_kernel<scalar_t, 8, Inverse><<<grid_blocks, threads, shared_bytes, stream>>>(
+            input, u_data, s_data, vh_data, status, workspace_data, shared_v, rows, cols, m < n, atol, rtol,
+            systems, counter_ptr
         );
     }
     C10_CUDA_KERNEL_LAUNCH_CHECK();

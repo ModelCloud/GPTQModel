@@ -9,10 +9,11 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import encoder_eager_attention
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..model_entry import TypedModelBase
-from ..runtime import BaseModelOutputWithNoAttention, can_return_tuple
+from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithNoAttention, can_return_tuple
 from ..runtime import initialization as init
 from .configuration import PPOCRV5MobileRecConfig
 
@@ -109,20 +110,28 @@ class PPLCNetV3Features(nn.Module):
 class SVTRAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
+        self.config = config
         width = config.hidden_size
         self.heads = config.attention_heads
         self.head_dim = width // self.heads
         self.scale = self.head_dim ** -0.5
-        self.dropout = nn.Dropout(config.attention_dropout)
+        self.is_causal = False
+        self.attention_dropout = config.attention_dropout
         self.fused_qkv = nn.Linear(width, 3 * width, bias=config.qkv_bias)
         self.out = nn.Linear(width, width)
 
-    def forward(self, state):
+    def forward(self, state, attention_mask=None, **kwargs):
         batch, tokens, width = state.shape
         qkv = self.fused_qkv(state).unflatten(-1, (3, self.heads, self.head_dim))
         query, key, value = qkv.permute(2, 0, 3, 1, 4).unbind()
-        attention = self.dropout(((query @ key.transpose(-1, -2)) * self.scale).softmax(dim=-1))
-        return self.out((attention @ value).transpose(1, 2).reshape(batch, tokens, width))
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, encoder_eager_attention
+        )
+        context, weights = attend(
+            self, query, key, value, attention_mask=None, scaling=self.scale,
+            dropout=self.attention_dropout if self.training else 0.0, **kwargs,
+        )
+        return self.out(context.reshape(batch, tokens, width)), weights
 
 
 class SVTRMLP(TwoProjectionMLP):
@@ -140,7 +149,8 @@ class SVTRLayer(nn.Module):
         self.mlp = SVTRMLP(config)
 
     def forward(self, state, **kwargs):
-        state = state + self.self_attn(self.input_layernorm(state))
+        attention, _ = self.self_attn(self.input_layernorm(state), **kwargs)
+        state = state + attention
         return state + self.mlp(self.pre_mlp_layernorm(state))
 
 
@@ -188,6 +198,8 @@ class PPOCRV5MobileRecForTextRecognition(TypedModelBase):
     config_class = PPOCRV5MobileRecConfig
     main_input_name = "pixel_values"
     input_modalities = ("image",)
+    _supports_sdpa = True
+    _supports_attention_backend = True
     _no_split_modules = ["SVTRLayer"]
     _keys_to_ignore_on_load_missing = ["num_batches_tracked"]
 

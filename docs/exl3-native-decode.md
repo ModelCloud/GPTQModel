@@ -90,6 +90,14 @@ larger projections. Weight scratch peaks at 48 MiB per call and is released
 after HGEMM. Shapes outside the tuned range and calls short of workspace use
 packed GEMM.
 
+CUDA prefill calls above the tile budget split the rows into balanced tiles
+and reuse one rotated-input and FP32 accumulation buffer across them. The
+accumulation buffer is capped at 16 MiB per tile (64-1024 rows, rounded to
+16-row kernel granularity); the output tensor stays full-batch. The Ampere
+expanded-weight branch above keeps one full-batch call so it does not
+reconstruct the weight once per tile, and the ROCm path is unchanged. See
+[EXL3 prefill row tiles](kernel-scratch-lifecycle.md#exl3-prefill-row-tiles-and-reconstruct-release).
+
 Set `EXL3CUDAConfig(fused_gemm=True, fp16_gemv=False)` to pin Q4NX to packed
 GEMM. With `fused_gemm=True` and `fp16_gemv=True`, Q4NX can select GEMV while
 prefill uses packed GEMM. INT8 GEMV remains a `mul1` policy.

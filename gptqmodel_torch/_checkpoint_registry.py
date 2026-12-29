@@ -455,6 +455,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.minicpm_o.configuration_minicpmo.MiniCPMOConfig": [
         "minicpmo"
     ],
+    "gptqmodel.models.ports.minicpm_ocr.configuration.MiniCPMOcrConfig": [
+        "minicpm_ocr"
+    ],
     "gptqmodel.models.ports.minicpm_sala.MiniCPMSALAConfig": [
         "minicpm_sala"
     ],

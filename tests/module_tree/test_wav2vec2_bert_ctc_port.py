@@ -13,7 +13,11 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.seamless_m4t.processing import SeamlessM4TFeatureExtractor
 from gptqmodel.models.ports.wav2vec2_bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2_bert.configuration import Wav2Vec2BertConfig
-from gptqmodel.models.ports.wav2vec2_bert.modeling import Wav2Vec2BertForCTC
+from gptqmodel.models.ports.wav2vec2_bert.modeling import (
+    Wav2Vec2BertAttention,
+    Wav2Vec2BertForCTC,
+    Wav2Vec2BertRelativePositions,
+)
 
 
 @pytest.mark.parametrize(("vocab", "digest"), [
@@ -93,6 +97,50 @@ def test_padded_features_relative_keys_adapter_and_ctc_match_reference(layout):
     altered = state.clone()
     altered[:, 5:] += 5 * torch.arange(model.config.hidden_size)
     torch.testing.assert_close(conv(state)[:, :5], conv(altered)[:, :5], rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_sdpa_matches_reference():
+    transformers = pytest.importorskip("transformers")
+    options = settings(attn_implementation="sdpa")
+    ref_config = transformers.Wav2Vec2BertConfig(**options)
+    ref_config._attn_implementation = "sdpa"
+    reference = transformers.Wav2Vec2BertForCTC(ref_config).eval()
+    local_config = Wav2Vec2BertConfig(**options)
+    local_config._attn_implementation = "sdpa"
+    model = Wav2Vec2BertForCTC(local_config).eval()
+    assert model.config._attn_implementation == "sdpa"
+    weights = {checkpoint_key(name): tensor for name, tensor in reference.state_dict().items()}
+    model.load_state_dict(weights, strict=True)
+
+    fe_config = {"num_mel_bins": 8, "feature_size": 8, "padding_value": 1.0}
+    inputs = SeamlessM4TFeatureExtractor(**fe_config)(waveforms(), sampling_rate=16000)
+    reference_inputs = transformers.SeamlessM4TFeatureExtractor(**fe_config)(
+        waveforms(), sampling_rate=16000, padding=True, return_tensors="pt",
+    )
+    labels = torch.tensor([[4, 5], [5, -100]])
+    actual = model(**inputs, labels=labels, output_hidden_states=True)
+    expected = reference(**reference_inputs, labels=labels, output_hidden_states=True)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(actual.loss, expected.loss)
+
+
+@torch.no_grad()
+def test_relative_key_bias_matches_dense_embedding():
+    config = Wav2Vec2BertConfig(
+        hidden_size=16, num_attention_heads=2, intermediate_size=24, num_hidden_layers=1,
+        vocab_size=8, feature_projection_input_dim=8, conv_depthwise_kernel_size=3,
+        left_max_position_embeddings=2, right_max_position_embeddings=1,
+        position_embeddings_type="relative_key",
+    )
+    attention = Wav2Vec2BertAttention(config)
+    query = torch.randn(1, 2, 5, attention.head_dim)
+    positions = Wav2Vec2BertRelativePositions(config)(torch.empty(1, 5, 16))
+    expected = torch.einsum(
+        "bhqd,qkd->bhqk", query, attention.relative_key_embedding(positions)
+    ) * attention.scaling
+    torch.testing.assert_close(attention.relative_bias(query, positions), expected)
 
 
 @pytest.fixture

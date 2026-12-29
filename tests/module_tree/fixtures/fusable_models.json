@@ -2879,6 +2879,10 @@
         }
       ]
     },
+    "minicpm_ocr": {
+      "definition": "MiniCPMOcrQModel",
+      "reason": "MiniCPM-OCR recognition with a native hybrid decoder; fusion executor has not been qualified."
+    },
     "minicpmo": {
       "definition": "MiniCPMOQModel",
       "reason": "Package-owned MiniCPM-o multimodal Qwen/vision/audio/TTS binding; fusion executor has not been qualified."

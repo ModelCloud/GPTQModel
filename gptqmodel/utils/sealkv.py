@@ -654,7 +654,95 @@ class SealKVLayer(TurboQuantLayer):
             tensor[..., old_length:length, :].copy_(incoming[name])
         return _DenseTail(storage, length)
 
+    def _stage_seal_split(self, chunks, tail, incoming):
+        """Seal complete blocks from a dense tail and incoming rows.
+
+        The combined token sequence is read from the tail and incoming tensors
+        directly. Only a block that straddles the tail boundary is assembled in
+        a scratch tensor, so the update never concatenates every incoming row
+        into one full-length copy.
+        """
+        block = self.block_size
+        tail_len = tail["k"].shape[-2]
+        tokens = incoming["k"].shape[-2]
+        length = tail_len + tokens
+        sealed = max(0, length - self.window + block - 1) // block * block
+        blocks = sealed // block
+        group_limit = self._cuda_block_group_limit()
+
+        def append_group(tensors, count):
+            if count == 1:
+                chunks.append(self._seal(tensors))
+                return
+            grouped = {
+                name: tensor.unflatten(-2, (count, block)).movedim(-3, 0)
+                for name, tensor in tensors.items()
+            }
+            chunks.extend(_packed_blocks(self._seal(grouped)))
+
+        # Complete blocks that lie entirely inside the dense tail.
+        tail_blocks = min(blocks, tail_len // block)
+        for start in range(0, tail_blocks, group_limit):
+            count = min(group_limit, tail_blocks - start)
+            first = start * block
+            tensors = {
+                name: tensor[..., first:first + count * block, :]
+                for name, tensor in tail.items()
+            }
+            append_group(tensors, count)
+
+        next_block = tail_blocks
+        if next_block < blocks and tail_len % block:
+            # One block crosses from the dense tail into the incoming rows.
+            left = tail_len - next_block * block
+            right = block - left
+            tensors = {}
+            for name, tensor in tail.items():
+                incoming_rows = incoming[name]
+                assembled = tensor.new_empty((*tensor.shape[:-2], block, tensor.shape[-1]))
+                assembled[..., :left, :].copy_(tensor[..., next_block * block:, :])
+                assembled[..., left:, :].copy_(incoming_rows[..., :right, :])
+                tensors[name] = assembled
+            append_group(tensors, 1)
+            next_block += 1
+
+        # Remaining blocks lie entirely inside the incoming rows.
+        start = next_block
+        while start < blocks:
+            count = min(group_limit, blocks - start)
+            first = start * block - tail_len
+            tensors = {
+                name: tensor[..., first:first + count * block, :]
+                for name, tensor in incoming.items()
+            }
+            append_group(tensors, count)
+            start += count
+
+        remaining = length - sealed
+        if remaining <= tokens:
+            chunks.append({
+                name: tensor[..., tokens - remaining:, :].clone(
+                    memory_format=torch.contiguous_format,
+                )
+                for name, tensor in incoming.items()
+            })
+        else:
+            prefix = remaining - tokens
+            chunks.append({
+                name: torch.cat((tensor[..., tail_len - prefix:, :], incoming[name]), -2)
+                for name, tensor in tail.items()
+            })
+        return chunks
+
     def _stage(self, key_states, value_states):
+        try:
+            return self._stage_impl(key_states, value_states)
+        finally:
+            # Grouped prefill passes short-lived contiguous rotation copies.
+            # Keep the last group's pointers hot within this call only.
+            self._encode_ptrs[4] = None
+
+    def _stage_impl(self, key_states, value_states):
         self.lazy_initialization(key_states, value_states)
         self._validate_update(key_states, value_states)
         chunks = self._chunks.copy()
@@ -681,6 +769,8 @@ class SealKVLayer(TurboQuantLayer):
                     chunks.append(self._seal({n: x[..., :self.block_size, :] for n, x in tail.items()}))
                     chunks.append({n: torch.cat((tail[n][..., self.block_size:, :], x), -2) for n, x in incoming.items()})
                     return chunks
+                if tail["k"].shape[-2] + tokens > self.window:
+                    return self._stage_seal_split(chunks, tail, incoming)
             incoming = {n: torch.cat((tail[n], x), -2) for n, x in incoming.items()}
             if incoming["k"].shape[-2] <= self.window:
                 chunks.append(incoming)
