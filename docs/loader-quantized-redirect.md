@@ -212,6 +212,16 @@ flowchart LR
     C --> D[Cast affine parameters to FP32 for this call]
 ```
 
+Standard Linear and LayerNorm layers infer weight and bias storage independently
+from the checkpoint. An explicit module conversion applies to both eligible
+parameters. A forward call casts each parameter to the input dtype as needed.
+
+```mermaid
+flowchart LR
+    A[FP16 weight and FP32 bias] -->|Before| B[Both stored as FP16]
+    A -->|Now| C[FP16 weight and FP32 bias retained]
+```
+
 ### Selecting attention
 
 Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string

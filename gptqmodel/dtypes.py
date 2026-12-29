@@ -14,6 +14,12 @@ from torch.nn import functional as F
 _DENSE = (torch.float16, torch.bfloat16, torch.float32)
 
 
+def _checkpoint_dtype(value):
+    if hasattr(value, "get_dtype"):
+        return {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16}.get(value.get_dtype())
+    return getattr(value, "dtype", None)
+
+
 @dataclass(frozen=True, kw_only=True)
 class DtypeConfig:
     """Select compute and dense storage independently. Dynamic globs match module paths."""
@@ -120,24 +126,27 @@ class DtypePlan:
             if norm and not matches:
                 # A global weight conversion never narrows normalization parameters.
                 target = None
-            if target is None and state_dict is not None:
+            infer = target is None and state_dict is not None
+            if infer:
                 lookup = key
                 if key not in state_dict:
                     source = ties.get(key, key)
                     lookup = source if source in state_dict else stored.get(source, key)
-                value = state_dict.get(lookup)
-                if hasattr(value, "get_dtype"):
-                    target = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16}.get(value.get_dtype())
-                else:
-                    target = getattr(value, "dtype", None)
+                target = _checkpoint_dtype(state_dict.get(lookup))
             custom_layer_norm = isinstance(module, nn.LayerNorm) and type(module) is not nn.LayerNorm
             if custom_layer_norm and target not in (None, compute, torch.float32):
                 raise ValueError(f"{name} requires the compute dtype or FP32 for layer normalization")
-            if target not in _DENSE or target == compute:
+            if target in _DENSE and target != compute:
+                targets[key] = target
+            bias_key = f"{name}.bias"
+            bias = getattr(module, "bias", None)
+            if bias is None or bias.dtype != compute or bias_key in protected or (keep and keep(bias_key)):
                 continue
-            targets[key] = target
-            if getattr(module, "bias", None) is not None and f"{name}.bias" not in protected:
-                targets[f"{name}.bias"] = target
+            bias_target = target
+            if infer and type(module) in (nn.Linear, nn.LayerNorm) and bias_key in state_dict:
+                bias_target = _checkpoint_dtype(state_dict[bias_key])
+            if bias_target in _DENSE and bias_target != compute:
+                targets[bias_key] = bias_target
         if unused:
             raise ValueError(f"DtypeConfig.dynamic matched no eligible dense module: {sorted(unused)}")
         for dst, src in ties.items():
@@ -147,17 +156,23 @@ class DtypePlan:
 
     def install(self, model):
         """Adapt ordinary projections and normalization layers before placement installs offload hooks."""
+        paths = {}
         for name, dtype in self.parameters.items():
-            if not name.endswith(".weight"):
-                continue
-            path = name.removesuffix(".weight")
-            module = model.get_submodule(path)
-            if module.weight.dtype != dtype:
-                raise ValueError(f"{name} was loaded as {module.weight.dtype}, expected {dtype}")
+            path, _, slot = name.rpartition(".")
+            if path not in paths:
+                paths[path] = model.get_submodule(path)
+            module = paths[path]
+            actual = getattr(module, slot).dtype
+            if actual != dtype:
+                raise ValueError(f"{name} was loaded as {actual}, expected {dtype}")
+        for path, module in paths.items():
+            dtype = module.weight.dtype
             if type(module) is nn.Linear:
                 replacement = _ComputeLinear(module.in_features, module.out_features, module.bias is not None,
                                              device="meta", dtype=dtype)
-            elif type(module) is nn.LayerNorm and dtype != torch.float32:
+            elif type(module) is nn.LayerNorm and (
+                dtype != torch.float32 or (module.bias is not None and module.bias.dtype != dtype)
+            ):
                 replacement = _ComputeLayerNorm(module.normalized_shape, eps=module.eps, bias=module.bias is not None,
                                                 device="meta", dtype=dtype)
             else:

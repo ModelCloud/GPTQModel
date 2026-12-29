@@ -194,3 +194,40 @@ def test_custom_layernorm_rejects_unsupported_storage():
     model = torch.nn.Sequential(CustomNorm(4))
     with pytest.raises(ValueError, match="layer normalization"):
         DtypePlan.resolve(model, DtypeConfig(dynamic={"0": torch.float16}), torch.float32)
+
+
+@pytest.mark.parametrize("kind", [torch.nn.Linear, torch.nn.LayerNorm])
+@pytest.mark.parametrize("weight_dtype,bias_dtype", [
+    (torch.float16, torch.float32),
+    (torch.float32, torch.bfloat16),
+    (torch.bfloat16, torch.float16),
+])
+def test_independent_bias_storage(kind, weight_dtype, bias_dtype):
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    module = kind(4, 4) if kind is torch.nn.Linear else kind(4)
+    model = torch.nn.Sequential(module)
+    state = {
+        "0.weight": torch.randn_like(module.weight, dtype=weight_dtype),
+        "0.bias": torch.randn_like(module.bias, dtype=bias_dtype),
+    }
+    plan = DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+    assert plan.for_tensor("0.weight") == weight_dtype
+    assert plan.for_tensor("0.bias") == bias_dtype
+    model.load_state_dict(state, assign=True)
+    plan.install(model)
+    x = torch.randn(3, 4)
+    weight, bias = state["0.weight"].float(), state["0.bias"].float()
+    expected = (torch.nn.functional.linear(x, weight, bias) if kind is torch.nn.Linear
+                else torch.nn.functional.layer_norm(x, (4,), weight, bias))
+    torch.testing.assert_close(model(x), expected)
+    assert model[0].bias.dtype == bias_dtype
+
+
+def test_dynamic_conversion_overrides_checkpoint_bias():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    config = DtypeConfig(dynamic={"0": torch.bfloat16})
+    plan = DtypePlan.resolve(model, config, torch.float32, model.state_dict())
+    assert plan.for_tensor("0.weight") == plan.for_tensor("0.bias") == torch.bfloat16
