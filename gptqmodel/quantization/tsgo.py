@@ -43,6 +43,11 @@ log = setup_logger()
 _FP16_MAX = float(torch.finfo(torch.float16).max)
 _FP16_MIN_POSITIVE = float(SCALE_STORAGE_FLOOR)
 
+# Bound the transient planes created by finiteness checks and the objective
+# evaluation.  Both are reductions that do not feed codes, scales or packing.
+_FINITE_CHUNK_ELEMENTS = 1 << 18
+_OBJECTIVE_CHUNK_ELEMENTS = 1 << 20
+
 
 @dataclass(frozen=True)
 class TSGOStage1Result:
@@ -50,11 +55,49 @@ class TSGOStage1Result:
     zeros: torch.Tensor
 
 
+def _all_finite(tensor: torch.Tensor) -> bool:
+    """Check finiteness in bounded row chunks.
+
+    ``torch.isfinite`` materializes a full-size boolean plane and, on some
+    paths, a full-size abs plane beside it.  Reducing one bounded row slice at
+    a time keeps that scratch at the chunk budget instead of the tensor size.
+    """
+
+    if tensor.numel() == 0:
+        return True
+    if tensor.ndim == 0:
+        return bool(torch.isfinite(tensor).all())
+    rows = int(tensor.shape[0])
+    row_elements = tensor.numel() // max(rows, 1)
+    rows_per_chunk = max(1, _FINITE_CHUNK_ELEMENTS // max(row_elements, 1))
+    for start in range(0, rows, rows_per_chunk):
+        if not bool(torch.isfinite(tensor[start : start + rows_per_chunk]).all()):
+            return False
+    return True
+
+
 def _validate_finite(tensor: torch.Tensor, name: str) -> None:
     if not torch.is_tensor(tensor):
         raise TypeError(f"TSGO: `{name}` must be a tensor.")
-    if not torch.isfinite(tensor).all():
+    if not _all_finite(tensor):
         raise ValueError(f"TSGO: `{name}` must contain only finite values.")
+
+
+def _all_integral(tensor: torch.Tensor) -> bool:
+    """Check that every value equals its round in bounded row chunks."""
+
+    if tensor.numel() == 0:
+        return True
+    if tensor.ndim == 0:
+        return bool(torch.equal(tensor, tensor.round()))
+    rows = int(tensor.shape[0])
+    row_elements = tensor.numel() // max(rows, 1)
+    rows_per_chunk = max(1, _FINITE_CHUNK_ELEMENTS // max(row_elements, 1))
+    for start in range(0, rows, rows_per_chunk):
+        chunk = tensor[start : start + rows_per_chunk]
+        if not torch.equal(chunk, chunk.round()):
+            return False
+    return True
 
 
 def _validate_group_ranges(
@@ -67,14 +110,10 @@ def _validate_group_ranges(
     cursor = 0
     for start, end in ranges:
         if start != cursor or end <= start:
-            raise ValueError(
-                "TSGO: `group_ranges` must be contiguous, non-empty and cover every column."
-            )
+            raise ValueError("TSGO: `group_ranges` must be contiguous, non-empty and cover every column.")
         cursor = end
     if cursor != columns:
-        raise ValueError(
-            f"TSGO: `group_ranges` covers {cursor} columns, expected {columns}."
-        )
+        raise ValueError(f"TSGO: `group_ranges` covers {cursor} columns, expected {columns}.")
     return ranges
 
 
@@ -86,15 +125,11 @@ def _validate_group_map(
     if not torch.is_tensor(group_of_column) or group_of_column.ndim != 1:
         raise ValueError("TSGO: `group_of_column` must be a 1-D tensor.")
     if int(group_of_column.numel()) != columns:
-        raise ValueError(
-            f"TSGO: `group_of_column` has {group_of_column.numel()} entries, expected {columns}."
-        )
+        raise ValueError(f"TSGO: `group_of_column` has {group_of_column.numel()} entries, expected {columns}.")
     mapping = group_of_column.to(dtype=torch.long)
     if not torch.equal(mapping, group_of_column):
         raise ValueError("TSGO: `group_of_column` must contain integer indices.")
-    if mapping.numel() and (
-        int(mapping.min().item()) < 0 or int(mapping.max().item()) >= group_count
-    ):
+    if mapping.numel() and (int(mapping.min().item()) < 0 or int(mapping.max().item()) >= group_count):
         raise ValueError("TSGO: `group_of_column` contains an out-of-range group index.")
     return mapping
 
@@ -120,9 +155,7 @@ def _code_bounds(
     limit = float(value_limit)
     if not math.isfinite(limit) or limit < 0.0:
         raise ValueError("TSGO: `value_limit` must be finite and non-negative.")
-    steps = torch.floor(
-        torch.full_like(scales, limit, dtype=torch.float32) / scales
-    )
+    steps = torch.floor(torch.full_like(scales, limit, dtype=torch.float32) / scales)
     low = torch.clamp(zeros - steps, 0.0, float(maxq))
     high = torch.clamp(zeros + steps, 0.0, float(maxq))
     return low, high
@@ -136,12 +169,13 @@ def _assign_codes(
     *,
     maxq: int,
     value_limit: Optional[float],
-) -> Tuple[torch.Tensor, torch.Tensor]:
+    need_recon: bool = True,
+) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
     """Round every weight onto the already selected per-row grid."""
 
     low, high = _code_bounds(scales, zeros, maxq, value_limit)
     codes = torch.empty_like(weight)
-    recon = torch.empty_like(weight)
+    recon = torch.empty_like(weight) if need_recon else None
     for column, group in enumerate(group_of_column.tolist()):
         scale = scales[:, group]
         zero = zeros[:, group]
@@ -154,7 +188,8 @@ def _assign_codes(
         ratio = torch.clamp(current / scale, lo - zero, hi - zero)
         code = torch.clamp(torch.round(ratio) + zero, lo, hi)
         codes[:, column] = code
-        recon[:, column] = scale * (code - zero)
+        if recon is not None:
+            recon[:, column] = scale * (code - zero)
     return codes, recon
 
 
@@ -194,24 +229,21 @@ def fit_stage1_grid(
         raise ValueError("TSGOStage1: `hessian` must be a square matrix.")
     rows, columns = weight.shape
     if hessian.shape[0] != columns:
-        raise ValueError(
-            f"TSGOStage1: `hessian` has {hessian.shape[0]} columns, expected {columns}."
-        )
+        raise ValueError(f"TSGOStage1: `hessian` has {hessian.shape[0]} columns, expected {columns}.")
     ranges = _validate_group_ranges(columns, group_ranges)
 
-    w = weight.to(dtype=torch.float32)
-    h = hessian.to(device=w.device, dtype=torch.float32)
+    device = weight.device
     maxq = (1 << bits) - 1
     group_count = len(ranges)
-    scales = torch.empty((rows, group_count), dtype=torch.float32, device=w.device)
+    scales = torch.empty((rows, group_count), dtype=torch.float32, device=device)
     zeros = torch.empty_like(scales)
 
     for group_index, (start, end) in enumerate(ranges):
-        wg = w[:, start:end]
-        hgg = h[start:end, start:end]
+        wg = weight[:, start:end].to(dtype=torch.float32)
+        hgg = hessian[start:end, start:end].to(device=device, dtype=torch.float32)
         w_min = wg.amin(dim=1).double()
         w_max = wg.amax(dim=1).double()
-        zero64 = torch.zeros(rows, dtype=torch.float64, device=w.device)
+        zero64 = torch.zeros(rows, dtype=torch.float64, device=device)
         low = torch.minimum(w_min, zero64)
         high = torch.maximum(w_max, zero64)
         span = high - low
@@ -223,11 +255,15 @@ def fit_stage1_grid(
         elif sym:
             span = 2.0 * torch.maximum(-low, high)
 
-        best_loss = torch.full(
-            (rows,), float("inf"), dtype=torch.float32, device=w.device
-        )
-        best_scale = torch.ones(rows, dtype=torch.float32, device=w.device)
-        best_zero = torch.zeros(rows, dtype=torch.float32, device=w.device)
+        best_loss = torch.full((rows,), float("inf"), dtype=torch.float32, device=device)
+        best_scale = torch.ones(rows, dtype=torch.float32, device=device)
+        best_zero = torch.zeros(rows, dtype=torch.float32, device=device)
+
+        # Two bounded group planes are reused across the beta ladder: ``work``
+        # holds the candidate code then its reconstruction error, and
+        # ``product`` holds the Hessian score term.
+        work = torch.empty((rows, end - start), dtype=torch.float32, device=device)
+        product = torch.empty_like(work)
 
         for step in range(beta_steps):
             beta = 1.0 - step / 100.0
@@ -255,18 +291,25 @@ def fit_stage1_grid(
             )
             lo = low_code[:, 0]
             hi = high_code[:, 0]
-            ratio = torch.clamp(wg / scale.unsqueeze(1), (lo - zero).unsqueeze(1), (hi - zero).unsqueeze(1))
-            code = torch.clamp(torch.round(ratio) + zero.unsqueeze(1), lo.unsqueeze(1), hi.unsqueeze(1))
-            decoded = scale.unsqueeze(1) * (code - zero.unsqueeze(1))
-            error = decoded - wg
-            loss = torch.sum(error * (error @ hgg), dim=1)
+            torch.div(wg, scale.unsqueeze(1), out=work)
+            work.clamp_((lo - zero).unsqueeze(1), (hi - zero).unsqueeze(1))
+            work.round_()
+            work.add_(zero.unsqueeze(1))
+            work.clamp_(lo.unsqueeze(1), hi.unsqueeze(1))
+            work.sub_(zero.unsqueeze(1))
+            work.mul_(scale.unsqueeze(1))
+            work.sub_(wg)
+            torch.mm(work, hgg, out=product)
+            product.mul_(work)
+            loss = product.sum(dim=1)
             finite = torch.isfinite(loss)
             better = finite & (loss < best_loss)
             best_loss = torch.where(better, loss, best_loss)
             best_scale = torch.where(better, scale, best_scale)
             best_zero = torch.where(better, zero, best_zero)
 
-        if not torch.isfinite(best_loss).all():
+        del work, product
+        if not _all_finite(best_loss):
             raise ValueError("TSGOStage1: no finite grid candidate survived.")
         scales[:, group_index] = best_scale
         zeros[:, group_index] = best_zero
@@ -281,8 +324,8 @@ def _factor_damped_hessian(
     """Return upper ``U`` with ``U^T U = (H + lambda I)^-1`` or ``None``."""
 
     h = hessian.to(dtype=torch.float32)
-    damped = h.clone()
-    diagonal = damped.diagonal()
+    work = h.clone()
+    diagonal = work.diagonal()
     live = diagonal != 0
     live_mean = diagonal.sum() / live.sum().clamp_min(1)
     # The placeholder regularizes the factor only. Grid scoring and scale
@@ -291,27 +334,34 @@ def _factor_damped_hessian(
     diagonal.add_(live_mean * damp_percent)
     with quant_blas_backend(h.device), native_correction_precision(h.device):
         try:
-            chol, info = torch.linalg.cholesky_ex(damped)
+            chol, info = torch.linalg.cholesky_ex(work)
         except (RuntimeError, torch._C._LinAlgError):
             return None
-        if int(info.item()) != 0 or not torch.isfinite(chol).all():
+        if int(info.item()) != 0 or not _all_finite(chol):
             return None
+        # ``work`` is no longer needed; release it before the inverse
+        # allocation so the solver workspace does not overlap a dead plane.
+        del diagonal, work
         try:
             inverse = torch.cholesky_inverse(chol)
         except (RuntimeError, torch._C._LinAlgError):
             return None
-        if not torch.isfinite(inverse).all():
+        del chol
+        if not _all_finite(inverse):
             return None
         try:
             lower, info = torch.linalg.cholesky_ex(inverse)
         except (RuntimeError, torch._C._LinAlgError):
             return None
-        if int(info.item()) != 0 or not torch.isfinite(lower).all():
+        del inverse
+        if int(info.item()) != 0 or not _all_finite(lower):
             return None
-        return lower.transpose(-1, -2).contiguous()
+        upper = lower.transpose(-1, -2).contiguous()
+        del lower
+        return upper
 
 
-def assign_codes_gptq(
+def _assign_codes_gptq(
     weight: torch.Tensor,
     hessian: torch.Tensor,
     scales: torch.Tensor,
@@ -322,7 +372,8 @@ def assign_codes_gptq(
     damp_percent: float,
     blocksize: int = 128,
     value_limit: Optional[float] = None,
-) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
+    need_recon: bool = True,
+) -> Tuple[torch.Tensor, Optional[torch.Tensor], Dict[str, Any]]:
     """Assign frozen-grid codes with GPTQ error feedback."""
 
     if not isinstance(bits, int) or isinstance(bits, bool) or not 2 <= bits <= 8:
@@ -363,7 +414,13 @@ def assign_codes_gptq(
     }
     if not bool((h != 0).any()):
         codes, recon = _assign_codes(
-            w, s, z, group_map, maxq=maxq, value_limit=value_limit
+            w,
+            s,
+            z,
+            group_map,
+            maxq=maxq,
+            value_limit=value_limit,
+            need_recon=need_recon,
         )
         diagnostics["status"] = "no_feedback"
         return codes, recon, diagnostics
@@ -374,7 +431,13 @@ def assign_codes_gptq(
     upper = _factor_damped_hessian(h, float(damp_percent))
     if upper is None:
         codes, recon = _assign_codes(
-            w, s, z, group_map, maxq=maxq, value_limit=value_limit
+            w,
+            s,
+            z,
+            group_map,
+            maxq=maxq,
+            value_limit=value_limit,
+            need_recon=need_recon,
         )
         diagnostics["status"] = "factor_failure"
         return codes, recon, diagnostics
@@ -382,7 +445,7 @@ def assign_codes_gptq(
     low, high = _code_bounds(s, z, maxq, value_limit)
     groups = group_map.tolist()
     v = w.clone()
-    recon = torch.empty_like(w)
+    recon = torch.empty_like(w) if need_recon else None
     codes = torch.empty_like(w)
     for start in range(0, columns, blocksize):
         stop = min(start + blocksize, columns)
@@ -400,15 +463,48 @@ def assign_codes_gptq(
             code = torch.clamp(torch.round(ratio) + zero, lo, hi)
             quantized = scale * (code - zero)
             codes[:, column] = code
-            recon[:, column] = quantized
+            if recon is not None:
+                recon[:, column] = quantized
             delta = (current - quantized) / upper[column, column]
             block_error[:, local] = delta
             if local + 1 < stop - start:
-                working[:, local + 1:] -= delta.unsqueeze(1) * upper[column, column + 1:stop]
+                working[:, local + 1 :] -= delta.unsqueeze(1) * upper[column, column + 1 : stop]
         if stop < columns:
-            v[:, stop:] -= block_error @ upper[start:stop, stop:]
+            # ``codes`` columns after ``stop`` are not written yet, so the
+            # block product is materialized directly into that tail instead
+            # of allocating a full-width temporary.
+            torch.mm(block_error, upper[start:stop, stop:], out=codes[:, stop:])
+            v[:, stop:].sub_(codes[:, stop:])
 
     return codes, recon, diagnostics
+
+
+def assign_codes_gptq(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    scales: torch.Tensor,
+    zeros: torch.Tensor,
+    group_of_column: torch.Tensor,
+    *,
+    bits: int,
+    damp_percent: float,
+    blocksize: int = 128,
+    value_limit: Optional[float] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, Any]]:
+    """Assign frozen-grid codes with GPTQ error feedback."""
+
+    return _assign_codes_gptq(
+        weight,
+        hessian,
+        scales,
+        zeros,
+        group_of_column,
+        bits=bits,
+        damp_percent=damp_percent,
+        blocksize=blocksize,
+        value_limit=value_limit,
+        need_recon=True,
+    )
 
 
 def _fp16_adjacent(scales: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -438,11 +534,58 @@ def _objective(
     drift: Optional[torch.Tensor],
     reconstruction: torch.Tensor,
 ) -> float:
-    error = reconstruction - weight
-    value = 0.5 * torch.sum((error @ hessian) * error)
-    if drift is not None:
-        value = value + torch.sum((weight @ drift) * error)
-    return float(value.item())
+    rows, columns = weight.shape
+    chunk_rows = max(1, _OBJECTIVE_CHUNK_ELEMENTS // max(columns, 1))
+    quad = torch.zeros((), dtype=torch.float64, device=weight.device)
+    linear = torch.zeros((), dtype=torch.float64, device=weight.device) if drift is not None else None
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        w_chunk = weight[start:stop]
+        error = reconstruction[start:stop] - w_chunk
+        grad = error @ hessian
+        grad.mul_(error)
+        quad.add_(grad.sum().to(dtype=torch.float64))
+        if linear is not None:
+            drift_grad = w_chunk @ drift
+            drift_grad.mul_(error)
+            linear.add_(drift_grad.sum().to(dtype=torch.float64))
+    value = 0.5 * float(quad.item())
+    if linear is not None:
+        value += float(linear.item())
+    return value
+
+
+def _objective_from_residual(
+    weight: torch.Tensor,
+    hessian: torch.Tensor,
+    drift: Optional[torch.Tensor],
+    residual: torch.Tensor,
+) -> float:
+    """Score ``error = -residual`` without materializing the error plane.
+
+    The quadratic term is invariant under a sign flip and the linear drift
+    term flips sign; both hold bit for bit in IEEE arithmetic, so the scalar
+    matches scoring the equivalent ``reconstruction - weight`` plane.
+    """
+
+    rows, columns = weight.shape
+    chunk_rows = max(1, _OBJECTIVE_CHUNK_ELEMENTS // max(columns, 1))
+    quad = torch.zeros((), dtype=torch.float64, device=weight.device)
+    linear = torch.zeros((), dtype=torch.float64, device=weight.device) if drift is not None else None
+    for start in range(0, rows, chunk_rows):
+        stop = min(start + chunk_rows, rows)
+        r_chunk = residual[start:stop]
+        grad = r_chunk @ hessian
+        grad.mul_(r_chunk)
+        quad.add_(grad.sum().to(dtype=torch.float64))
+        if linear is not None:
+            drift_grad = weight[start:stop] @ drift
+            drift_grad.mul_(r_chunk)
+            linear.add_(drift_grad.sum().to(dtype=torch.float64))
+    value = 0.5 * float(quad.item())
+    if linear is not None:
+        value -= float(linear.item())
+    return value
 
 
 def refine_scales(
@@ -489,15 +632,13 @@ def refine_scales(
         raise ValueError("TSGO: `zeros` must match `scales`.")
     if codes.shape != weight.shape:
         raise ValueError("TSGO: `codes` must match `weight`.")
-    if not torch.equal(codes, codes.round()):
+    if not _all_integral(codes):
         raise ValueError("TSGO: `codes` must be integer-valued.")
-    if not torch.equal(zeros, zeros.round()):
+    if not _all_integral(zeros):
         raise ValueError("TSGO: `zeros` must be integer-valued.")
     if bool((scales <= 0).any()) or not torch.isfinite(scales).all():
         raise ValueError("TSGO: every scale must be finite and positive.")
-    if value_limit is not None and (
-        not math.isfinite(float(value_limit)) or float(value_limit) < 0.0
-    ):
+    if value_limit is not None and (not math.isfinite(float(value_limit)) or float(value_limit) < 0.0):
         raise ValueError("TSGO: `value_limit` must be finite and non-negative.")
 
     ranges = _validate_group_ranges(columns, group_ranges)
@@ -515,19 +656,19 @@ def refine_scales(
     # Widen before subtraction so unsigned codes can represent negative offsets.
     z = zeros.to(device=w.device, dtype=torch.float32)
     c = codes.to(device=w.device, dtype=torch.float32)
-    q = torch.empty_like(w)
+    residual = torch.empty_like(w)
     for group, (start, end) in enumerate(ranges):
-        q[:, start:end] = s[:, group : group + 1] * (c[:, start:end] - z[:, group : group + 1])
+        reconstruction = s[:, group : group + 1] * (c[:, start:end] - z[:, group : group + 1])
+        residual[:, start:end] = w[:, start:end] - reconstruction
 
     diag = torch.diagonal(h)
     max_diag = diag.max()
     diagnostics: Dict[str, Any] = {
         "status": "ok",
         "sweeps": int(sweeps),
-        "objective_before": _objective(w, h, d, q),
+        "objective_before": _objective_from_residual(w, h, d, residual),
     }
 
-    residual = w - q
     accepted = torch.zeros((), device=w.device, dtype=torch.int64)
     for _ in range(sweeps):
         for group, (start, end) in enumerate(ranges):
@@ -539,12 +680,7 @@ def refine_scales(
                 b_lin -= torch.sum(u * (w @ d[:, start:end]), dim=1)
 
             threshold = 1e-12 * max_diag * torch.sum(u * u, dim=1)
-            usable = (
-                torch.isfinite(d_quad)
-                & torch.isfinite(b_lin)
-                & (d_quad > threshold)
-                & (d_quad > 0.0)
-            )
+            usable = torch.isfinite(d_quad) & torch.isfinite(b_lin) & (d_quad > threshold) & (d_quad > 0.0)
             old = s[:, group]
             max_code = u.abs().amax(dim=1)
             if value_limit is None:
@@ -567,17 +703,10 @@ def refine_scales(
 
             best_scale = old.clone()
             best_delta_loss = torch.zeros_like(old)
-            tolerance = 1e-12 * torch.maximum(
-                torch.ones_like(d_quad), (d_quad * old * old).abs()
-            )
+            tolerance = 1e-12 * torch.maximum(torch.ones_like(d_quad), (d_quad * old * old).abs())
             candidates = (projected, previous, following)
             for candidate in candidates:
-                valid = (
-                    torch.isfinite(candidate)
-                    & (candidate >= lower_bound)
-                    & (candidate <= upper_bound)
-                    & usable
-                )
+                valid = torch.isfinite(candidate) & (candidate >= lower_bound) & (candidate <= upper_bound) & usable
                 delta = candidate - old
                 delta_loss = 0.5 * d_quad * delta * delta - b_lin * delta
                 accept = valid & (delta_loss < best_delta_loss - tolerance)
@@ -586,9 +715,14 @@ def refine_scales(
 
             accepted.add_((best_scale != old).sum())
             s[:, group] = best_scale
-            q[:, start:end] = best_scale.unsqueeze(1) * u
-            residual[:, start:end] = w[:, start:end] - q[:, start:end]
+            q_slice = best_scale.unsqueeze(1) * u
+            residual[:, start:end] = w[:, start:end] - q_slice
 
+    del residual
+    q = torch.empty_like(w)
+    for group, (start, end) in enumerate(ranges):
+        q[:, start:end] = s[:, group : group + 1] * (c[:, start:end] - z[:, group : group + 1])
+    del c
     diagnostics["accepted"] = int(accepted.item())
     diagnostics["objective_after"] = _objective(w, h, d, q)
     return s, q, diagnostics
@@ -597,10 +731,7 @@ def refine_scales(
 def _group_ranges(columns: int, group_size: int) -> List[Tuple[int, int]]:
     if group_size is None or group_size <= 0:
         return [(0, columns)]
-    return [
-        (start, min(start + group_size, columns))
-        for start in range(0, columns, group_size)
-    ]
+    return [(start, min(start + group_size, columns)) for start in range(0, columns, group_size)]
 
 
 class TSGO(GPTQ):
@@ -650,9 +781,7 @@ class TSGO(GPTQ):
         row_weights: Optional[torch.Tensor] = None,
     ):
         if row_weights is not None:
-            raise ValueError(
-                "TSGO: weighted calibration rows (attention-sink weights or MoE AGQ) are not supported."
-            )
+            raise ValueError("TSGO: weighted calibration rows (attention-sink weights or MoE AGQ) are not supported.")
         if isinstance(self.module, nn.Embedding):
             raise ValueError("TSGO: embedding quantization is not supported.")
         if not self._hessian_capture_enabled:
@@ -737,14 +866,8 @@ class TSGO(GPTQ):
             total = sum(self._tsgo_counts.values())
             if total == 0:
                 raise ValueError("TSGO: cannot quantize a module with zero calibration tokens.")
-            h_total = torch.zeros(
-                (self.columns, self.columns), dtype=torch.float32, device=target_device
-            )
-            r_total = (
-                torch.zeros_like(h_total)
-                if self._use_native_delta
-                else None
-            )
+            h_total = torch.zeros((self.columns, self.columns), dtype=torch.float32, device=target_device)
+            r_total = torch.zeros_like(h_total) if self._use_native_delta else None
             for device in sorted(self._tsgo_h_partials, key=_device_reduction_key):
                 self._wait_partial_ready(device, on=target_device)
                 h_partial = self._tsgo_h_partials[device]
@@ -799,15 +922,17 @@ class TSGO(GPTQ):
         h, r = self._finalize_tsgo_moments(target_device) if not zero_samples else (None, None)
         if not zero_samples and h is None:
             raise ValueError("TSGO: no Hessian is available for quantization.")
-        if h is not None and not torch.isfinite(h).all():
+        if h is not None and not _all_finite(h):
             raise ValueError("TSGO: the accumulated Hessian contains non-finite values.")
-        if r is not None and not torch.isfinite(r).all():
+        if r is not None and not _all_finite(r):
             raise ValueError("TSGO: the accumulated drift matrix contains non-finite values.")
         no_signal = h is None or not bool(h.diagonal().any())
         if no_signal or should_use_fallback(self.fallback, float(self.nsamples), self.expected_nsamples):
             strategy = FallbackStrategy.RTN if no_signal else resolve_fallback_strategy(self.fallback)
             result = self._fallback_quantize(
-                strategy, blocksize, target_device=target_device,
+                strategy,
+                blocksize,
+                target_device=target_device,
                 hessian_diag=None if no_signal else h.diagonal(),
             )
             self.release_hessian_state()
@@ -820,9 +945,7 @@ class TSGO(GPTQ):
         group_size = int(self.qcfg.group_size)
         ranges = _group_ranges(columns, group_size)
         effective_group_size = group_size if group_size > 0 else columns
-        group_of_column = torch.arange(
-            columns, device=weight.device, dtype=torch.long
-        ) // effective_group_size
+        group_of_column = torch.arange(columns, device=weight.device, dtype=torch.long) // effective_group_size
         value_limit = FitLimits.for_module(self.module).max_abs_value
         bits = int(self.qcfg.bits)
 
@@ -841,7 +964,7 @@ class TSGO(GPTQ):
         else:
             scales, zeros = self._grid_from_quantizer(weight, ranges)
 
-        codes, assigned, gptq_diagnostics = assign_codes_gptq(
+        codes, assigned, gptq_diagnostics = _assign_codes_gptq(
             weight,
             h,
             scales,
@@ -851,6 +974,7 @@ class TSGO(GPTQ):
             damp_percent=float(self.qcfg.damp_percent),
             blocksize=blocksize,
             value_limit=value_limit,
+            need_recon=False,
         )
         del assigned
 
@@ -871,6 +995,12 @@ class TSGO(GPTQ):
         else:
             refine_diagnostics = {"status": "stage2_disabled"}
 
+        drift_norm = float(torch.linalg.vector_norm(r).item()) if r is not None else 0.0
+        # The drift matrix is not read again; release it before the final
+        # reconstruction and loss planes are materialized.
+        self.R = None
+        r = None
+
         g_idx = torch.arange(columns, dtype=torch.int32, device=weight.device) // effective_group_size
 
         valid_cols = self._original_columns if self._tp_pad_cols else columns
@@ -882,11 +1012,7 @@ class TSGO(GPTQ):
             group_count = math.ceil(valid_cols / effective_group_size)
             scales = scales[:, :group_count]
             zeros = zeros[:, :group_count]
-            ranges = [
-                (start, min(end, valid_cols))
-                for start, end in ranges
-                if start < valid_cols
-            ]
+            ranges = [(start, min(end, valid_cols)) for start, end in ranges if start < valid_cols]
 
         scales, zeros = self._sanitize_scale_and_log(scales, zeros)
 
@@ -895,16 +1021,22 @@ class TSGO(GPTQ):
             reconstruction[:, start:end] = scales[:, group : group + 1] * (
                 codes[:, start:end] - zeros[:, group : group + 1]
             )
+        del codes
 
         error = reconstruction - weight
-        loss = 0.5 * torch.sum((error @ h) * error)
+        del weight
+        grad = error @ h
+        grad.mul_(error)
+        loss = 0.5 * grad.sum()
         # H already includes 2 / nsamples, so this is the mean squared
         # calibration output error per token, summed over output channels.
         avg_loss = float(loss.item())
+        del grad, error
         if not math.isfinite(avg_loss):
             raise ValueError("TSGO: the reconstruction loss is non-finite.")
 
-        drift_norm = float(torch.linalg.vector_norm(r).item()) if r is not None else 0.0
+        self.H = None
+        h = None
         replay = self.finalize_replay_pack(reconstruction).replay
         self.tsgo_diagnostics = {
             "status": "ok",

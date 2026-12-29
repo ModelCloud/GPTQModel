@@ -161,6 +161,27 @@ including `drift_norm`, stage statuses, refinement acceptance count, and the
 objective before and after refinement. `avg_loss` is the mean squared
 calibration output error per token, summed over output channels.
 
+## Scratch lifecycle
+
+TSGO keeps every solver plane call-local and bounds transient scratch without
+changing exported codes, scales, zeros, replay or `avg_loss`:
+
+- Finiteness and integrality validation stream bounded row chunks instead of
+  materializing full-size `isfinite` and `round` planes.
+- The beta ladder reuses two `[rows, group]` planes across candidate steps.
+- Hessian inversion releases the damped matrix before `cholesky_inverse` and
+  drops each factor plane after use.
+- `assign_codes_gptq` writes the block propagation product into the unused
+  `codes` tail, and the solver skips the reconstruction plane it discards.
+- Scale refinement keeps only the residual during sweeps, rebuilds the
+  reconstruction from the final grid, and scores objectives in bounded row
+  chunks; drift and codes are released before the final loss and Hessian
+  release precedes replay packing.
+
+See [TSGO quantization scratch](kernel-scratch-lifecycle.md#tsgo-quantization-scratch)
+for the before/after tensor flows, measured peaks and contract table. The
+regression suite is [tests/test_tsgo_memory.py](../tests/test_tsgo_memory.py).
+
 ## Failure contracts
 
 - Non-finite weights, Hessians, drift, scales, or codes raise `ValueError`.

@@ -6864,6 +6864,144 @@ teacher mask 32.0 MiB vs 24 MiB on CPU and CUDA; frozen capture 9.7 MiB vs
 5 MiB), while the 24 oracle, tie, finiteness and capture-parity tests pass.
 With the change all 35 tests pass.
 
+## TSGO quantization scratch
+
+TSGO (`gptqmodel/quantization/tsgo.py`) runs three calibration-time stages on
+one projection: a per-row/per-group beta grid search, a frozen-grid GPTQ
+feedback pass, and an optional Hessian/drift scale refinement.  The pre-change
+solver validated every input with a full-size `torch.isfinite` scan (which
+materializes an FP32 abs plane and boolean masks), kept five `[C, C]` planes
+live through Hessian inversion, computed a reconstruction plane that the solver
+immediately discarded, held both the reconstruction and residual planes through
+scale refinement, and evaluated the final loss with error, product and drift
+planes alive while packing replay.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: unbounded TSGO scratch"]
+        direction TB
+        S0["fit_stage1_grid"] --> F0["full isfinite scan<br/>FP32 abs + bool planes"]
+        S0 --> B0["beta loop planes<br/>ratio, code, decoded, error, score"]
+        A0["assign_codes_gptq"] --> F1["full isfinite scans<br/>weight and Hessian"]
+        A0 --> C0["damped, chol, inverse, lower, upper<br/>five C x C planes"]
+        A0 --> R0["full recon plane discarded by TSGO"]
+        R0 --> Q0["refine_scales: q and residual planes<br/>plus full objective error, product and drift"]
+        Q0 --> L0["final loss: error and product planes<br/>drift and codes alive through packing"]
+    end
+    style F0 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style Q0 fill:#ffccc7,stroke:#cf1322
+    style L0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded TSGO scratch"]
+        direction TB
+        S1["fit_stage1_grid"] --> F2["finite checks in 262k-element row chunks"]
+        S1 --> B1["two reused rows x group planes<br/>in-place code, error and score"]
+        A1["assign_codes_gptq"] --> F3["chunked finite and integral checks"]
+        A1 --> C1["damped plane released before inverse<br/>inverse, lower and upper never overlap"]
+        A1 --> R1["codes tail is the block-update scratch<br/>solver skips the discarded recon plane"]
+        R1 --> Q1["refine_scales: residual only during sweeps<br/>q rebuilt from final grid; objective in 1M chunks"]
+        Q1 --> L1["drift and codes released before loss<br/>error product in place; Hessian released before pack"]
+    end
+    style F2 fill:#d9f7be,stroke:#237804
+    style C1 fill:#d9f7be,stroke:#237804
+    style Q1 fill:#d9f7be,stroke:#237804
+    style L1 fill:#d9f7be,stroke:#237804
+```
+
+`_all_finite`, `_all_integral`, and `_validate_finite` slice the tensor along
+its leading dimension and reduce at most 262,144 elements at a time.
+`fit_stage1_grid` reuses two `[rows, group]` planes across the beta ladder
+instead of allocating a new ratio, code, decoded, error and score plane per
+candidate.  `_factor_damped_hessian` releases the damped matrix before
+`torch.cholesky_inverse`, then releases each factor plane as soon as its
+consumer finishes.  `_assign_codes_gptq` writes the block propagation product
+into the not-yet-written `codes` tail instead of a full-width temporary, and
+TSGO passes `need_recon=False` because the solver discards `recon`.
+`refine_scales` keeps only the residual during sweeps, rebuilds `q` from the
+final grid for the return value, deletes the residual before scoring, and
+evaluates the objective in bounded row chunks.  The solver computes the drift
+norm and drops `R` before reconstruction, drops `codes` after filling the
+reconstruction, multiplies the loss term in place, and releases `H` before
+packing replay.
+
+### Measurement and contract
+
+Measured with `tests/benchmark/bench_tsgo_quant_memory.py` on a shared host
+(load average 52-90 on 320 CPUs), CPU with 8 Torch threads and CUDA on NVIDIA
+RTX 4090 device 3 (`CUDA_VISIBLE_DEVICES=3`, 0% utilization and 4 MiB used at
+the start of the runs), Torch `2.15.0+cu132`, Triton `3.9.0`.  Helper scenarios
+use a 4096 x 4096 FP32 weight, group size 128, `beta_steps=5`; the task scenario
+uses a 2048 x 4096 layer.  Warmups: 1; measured repeats: 3 (median reported).
+Peak is the live-storage probe (CPU and CUDA) or
+`torch.cuda.max_memory_allocated()` delta above the caller's inputs; probe and
+CUDA numbers differ by the allocator block overhead.
+
+| Scenario | Probe before | Probe after | CUDA peak before | CUDA peak after | Latency before | Latency after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CPU `fit_stage1_grid` 4096 x 4096 | 112.0 MiB | **5.47 MiB** | n/a | n/a | 181.2 ms | **137.2 ms** |
+| CPU `assign_codes_gptq` 4096 x 4096 | 368.0 MiB | **265.0 MiB** | n/a | n/a | 1863.8 ms | **1685.0 ms** |
+| CPU `refine_scales` 4096 x 4096, drift | 322.8 MiB | **86.7 MiB** | n/a | n/a | 1722.0 ms | **1691.0 ms** |
+| CPU `TSGO.quantize` 2048 x 4096 | 368.6 MiB | **229.0 MiB** | n/a | n/a | 1976.5 ms | **1711.9 ms** |
+| CUDA `fit_stage1_grid` 4096 x 4096 | 112.0 MiB | **5.47 MiB** | 112.0 MiB | **13.5 MiB** | 32.3 ms | 36.0 ms |
+| CUDA `assign_codes_gptq` 4096 x 4096 | 368.0 MiB | **265.0 MiB** | 368.0 MiB | **269.2 MiB** | 329.5 ms | 354.3 ms |
+| CUDA `refine_scales` 4096 x 4096, drift | 322.8 MiB | **86.7 MiB** | 322.8 MiB | **94.9 MiB** | 39.3 ms | 45.7 ms |
+| CUDA `TSGO.quantize` 2048 x 4096 | 368.6 MiB | **229.0 MiB** | 464.5 MiB | **352.5 MiB** | 398.9 ms | **381.0 ms** |
+
+The helper latencies pay for the bounded validation and objective chunks on
+CUDA (up to +16% for the standalone refinement call); the end-to-end task is
+faster on both CPU and CUDA because it drops the discarded reconstruction and
+releases drift, codes and Hessian before packing.  Every exported tensor
+(codes, reconstruction, scales, zeros, replay, `g_idx`) and `avg_loss` matched
+the base tree bit for bit in the benchmark parity checks on CPU and CUDA; only
+the diagnostic objective scalars are accumulated per chunk and match the
+independent FP64 objective within `1e-5` relative.
+
+```bash
+# Base tree (ebf1ce0e0) then branch tree, CPU:
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_tsgo_quant_memory.py --threads 8 \
+  --save /tmp/tsgo_cpu_base.pt
+CUDA_VISIBLE_DEVICES="" PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_tsgo_quant_memory.py --threads 8 \
+  --load /tmp/tsgo_cpu_base.pt
+
+# CUDA on RTX 4090 device 3:
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_tsgo_quant_memory.py --device cuda \
+  --save /tmp/tsgo_cuda_base.pt
+CUDA_VISIBLE_DEVICES=3 PYTHONPATH=. /root/venv/bin/python \
+  tests/benchmark/bench_tsgo_quant_memory.py --device cuda \
+  --load /tmp/tsgo_cuda_base.pt
+```
+
+The regression suite is
+[tests/test_tsgo_memory.py](../tests/test_tsgo_memory.py).  On unmodified base
+`ebf1ce0e0`, nine peak nodes fail at their assertions (`fit_stage1_grid`
+29,360,128 bytes against 4 MiB, `assign_codes_gptq` 96,471,048 against 72 MiB,
+`refine_scales` 85,194,768 against 40 MiB, the task 96,618,521 against 64 MiB,
+and CUDA `max_memory_allocated` 29,360,128 against 14 MiB), while the
+buffer-reuse factor parity, refinement parity/FP64-objective, and validation
+boundary nodes pass on both trees.  After the change all 12 nodes pass.
+
+| Field | Value |
+| --- | --- |
+| Operation | TSGO beta-ladder grid selection, frozen-grid GPTQ feedback, Hessian/drift scale refinement and final reconstruction loss |
+| Regimes | Quantization-time 2-D projections; group sizes 1..columns (including whole-row); 2-8 bits; CPU and CUDA |
+| Dispatch domain | Unchanged public entry points `fit_stage1_grid`, `assign_codes_gptq`, `refine_scales`, `TSGO.quantize`; no AUTO or backend change |
+| Layouts | Unchanged GPTQ packing, `g_idx` and exported dtypes; every working plane is call-local and released before return |
+| Numerics | Exported codes, reconstruction, scales, zeros, replay, `g_idx` and `avg_loss` bitwise identical to base on CPU and CUDA; diagnostic objective scalars match the FP64 oracle within `1e-5` relative |
+| Determinism | No new sort, top-k, atomics or parallel reduction; chunked reductions keep input order per row |
+| Arch coverage | CPU x86-64 and NVIDIA RTX 4090 (`sm_89`, CUDA) device 3 exercised; ROCm, MPS and other CUDA architectures not rerun here |
+| Resources | Finite/integral chunks 262,144 elements; objective chunks 1,048,576 elements; stage-1 uses two `[rows, group]` planes; `_factor_damped_hessian` peaks at 256 MiB for 4096 x 4096 (one factor plane plus the three-plane inverse workspace); solver skips `recon`; no persistent scratch |
+| Runtime contract | Quantization-only; no graph capture, compile, environment switch or global registration; no persistent cache |
+| Selectability | n/a: no backend or config field added; bitwise A/B is the base commit comparison above |
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -6877,6 +7015,13 @@ With the change all 35 tests pass.
 - QuantEase objective and `desc_act` reorder scratch are bounded to row chunks
   (at most 2M objective elements and 4M permutation elements per plane); no
   full transient delta, product, or permutation copy survives the layer.
+- TSGO finiteness and integrality checks stream 262k-element row chunks, the
+  beta ladder reuses two `[rows, group]` planes, the damped Hessian is released
+  before inversion, the solver skips its discarded reconstruction plane, scale
+  refinement keeps only the residual during sweeps and rebuilds the
+  reconstruction for return, and the objective is scored in 1M-element row
+  chunks; exported codes, scales, zeros, replay and `avg_loss` stay bitwise
+  identical.
 - A QQQ reduce buffer is not part of `state_dict()`; it is non-persistent and
   rebuilt lazily.
 - A QQQ reduce buffer is owned by one `(device, stream)`: calls on that stream
