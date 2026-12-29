@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as _checkpoint
 
 from .quantizer import finite_grid_steps
 
@@ -27,6 +28,9 @@ _MIN_SCALE = 1e-5
 _MAX_SCALE = 1e4
 _LET_FLOOR = 1e-2
 _LWC_INIT_LOGIT = 4.0
+# Bound the transient fake-quant working set to one row tile.  Every fake
+# quant operation is per-row-group, so row tiling preserves bitwise results.
+_FAKE_QUANT_TILE_ELEMENTS = 4 * 1024 * 1024
 
 
 @dataclass
@@ -82,9 +86,7 @@ def _group_min_max(weight: torch.Tensor, group_size: int) -> Tuple[torch.Tensor,
     mins = []
     maxs = []
     if full:
-        chunk = weight[:, : full * group_size].reshape(
-            out_features, full, group_size
-        )
+        chunk = weight[:, : full * group_size].reshape(out_features, full, group_size)
         mins.append(chunk.amin(dim=2))
         maxs.append(chunk.amax(dim=2))
     if remainder:
@@ -94,12 +96,55 @@ def _group_min_max(weight: torch.Tensor, group_size: int) -> Tuple[torch.Tensor,
     return torch.cat(mins, dim=1), torch.cat(maxs, dim=1)
 
 
-def _group_scale_index(
-    in_features: int, group_size: int, device: torch.device
-) -> torch.Tensor:
+def _group_scale_index(in_features: int, group_size: int, device: torch.device) -> torch.Tensor:
     if group_size == -1 or group_size >= in_features:
         return torch.zeros(in_features, dtype=torch.long, device=device)
     return torch.arange(in_features, dtype=torch.long, device=device) // group_size
+
+
+def _fake_quant_rows(
+    work: torch.Tensor,
+    bits: int,
+    group_size: int,
+    beta: torch.Tensor,
+    gamma: torch.Tensor,
+    learn: bool,
+    replay_dtype: Optional[torch.dtype],
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fake-quantize one contiguous output-row tile of ``work``."""
+
+    raw_min, raw_max = _group_min_max(work, group_size)
+    low_raw = beta * raw_min
+    high_raw = gamma * raw_max
+    low = torch.minimum(low_raw, torch.zeros_like(low_raw))
+    high = torch.maximum(high_raw, torch.zeros_like(high_raw))
+    maxq = float((1 << bits) - 1)
+    scale = (high - low) / maxq
+    scale = torch.clamp(scale, min=_MIN_SCALE, max=_MAX_SCALE)
+    zero = torch.round(torch.clamp(-low / scale, min=-_MAX_SCALE, max=_MAX_SCALE))
+    zero = torch.clamp(zero, min=0.0, max=maxq)
+
+    group_index = _group_scale_index(work.shape[1], group_size, work.device)
+    scale_col = scale.index_select(1, group_index)
+    zero_col = zero.index_select(1, group_index)
+
+    scaled = work / scale_col
+    rounded = torch.round(scaled)
+    if learn:
+        # Straight-through estimator: forward uses the rounded code, while the
+        # gradient flows through the continuous ``scaled`` value.
+        rounded = scaled + (rounded - scaled).detach()
+    if replay_dtype == torch.float16:
+        with torch.no_grad():
+            # Bound the product on both grids: half precision can round the
+            # stored scale up even when the original replay step fits.
+            stored_scale = scale.to(torch.float16).to(scale.dtype)
+            limit = finite_grid_steps(torch.maximum(scale, stored_scale), torch.finfo(torch.float16).max)
+            limit = limit.index_select(1, group_index)
+        rounded = torch.clamp(rounded, min=-limit, max=limit)
+    codes = torch.clamp(rounded + zero_col, min=0.0, max=maxq)
+    quantized = scale_col * (codes - zero_col)
+    return quantized, scale, zero
 
 
 def fake_quant_weight(
@@ -132,65 +177,67 @@ def fake_quant_weight(
         raise ValueError(f"group_size must be -1 or positive, got {group_size!r}")
     if not torch.is_tensor(weight) or weight.ndim != 2:
         raise ValueError("weight must be a 2-D tensor")
-    if not torch.isfinite(weight).all():
-        raise ValueError("weight contains non-finite values")
 
     work_dtype = torch.float64 if weight.dtype == torch.float64 else torch.float32
-    work = weight.to(dtype=work_dtype)
-    out_features, in_features = work.shape
+    out_features, in_features = weight.shape
+    tile_rows = max(1, _FAKE_QUANT_TILE_ELEMENTS // max(1, in_features))
+    # Validate in bounded row tiles so a full-size boolean mask is never built.
+    for start in range(0, out_features, tile_rows):
+        if not torch.isfinite(weight[start : start + tile_rows]).all():
+            raise ValueError("weight contains non-finite values")
     if in_features == 0 or out_features == 0:
         raise ValueError("weight dimensions must be positive")
 
-    groups = 1 if (group_size == -1 or group_size >= in_features) else (
-        (in_features + group_size - 1) // group_size
+    groups = 1 if (group_size == -1 or group_size >= in_features) else ((in_features + group_size - 1) // group_size)
+    beta = _expand_factor(low_factor, (out_features, groups), "low_factor", dtype=work_dtype).to(
+        device=weight.device, dtype=work_dtype
     )
-    beta = _expand_factor(
-        low_factor, (out_features, groups), "low_factor", dtype=work_dtype
-    ).to(
-        device=work.device, dtype=work_dtype
-    )
-    gamma = _expand_factor(
-        up_factor, (out_features, groups), "up_factor", dtype=work_dtype
-    ).to(
-        device=work.device, dtype=work_dtype
+    gamma = _expand_factor(up_factor, (out_features, groups), "up_factor", dtype=work_dtype).to(
+        device=weight.device, dtype=work_dtype
     )
 
-    raw_min, raw_max = _group_min_max(work, group_size)
-    low_raw = beta * raw_min
-    high_raw = gamma * raw_max
-    low = torch.minimum(low_raw, torch.zeros_like(low_raw))
-    high = torch.maximum(high_raw, torch.zeros_like(high_raw))
-    maxq = float((1 << bits) - 1)
-    scale = (high - low) / maxq
-    scale = torch.clamp(scale, min=_MIN_SCALE, max=_MAX_SCALE)
-    zero = torch.round(torch.clamp(-low / scale, min=-_MAX_SCALE, max=_MAX_SCALE))
-    zero = torch.clamp(zero, min=0.0, max=maxq)
-
-    group_index = _group_scale_index(in_features, group_size, work.device)
-    scale_col = scale.index_select(1, group_index)
-    zero_col = zero.index_select(1, group_index)
-
-    scaled = work / scale_col
-    rounded = torch.round(scaled)
-    if learn:
-        # Straight-through estimator: forward uses the rounded code, while the
-        # gradient flows through the continuous ``scaled`` value.
-        rounded = scaled + (rounded - scaled).detach()
-    if replay_dtype == torch.float16:
-        with torch.no_grad():
-            # Bound the product on both grids: half precision can round the
-            # stored scale up even when the original replay step fits.
-            stored_scale = scale.to(torch.float16).to(scale.dtype)
-            limit = finite_grid_steps(torch.maximum(scale, stored_scale), torch.finfo(torch.float16).max)
-            limit = limit.index_select(1, group_index)
-        rounded = torch.clamp(rounded, min=-limit, max=limit)
-    codes = torch.clamp(rounded + zero_col, min=0.0, max=maxq)
-    quantized = scale_col * (codes - zero_col)
+    quantized = torch.empty(weight.shape, dtype=work_dtype, device=weight.device)
+    scales = torch.empty((out_features, groups), dtype=work_dtype, device=weight.device)
+    zeros = torch.empty((out_features, groups), dtype=work_dtype, device=weight.device)
+    use_checkpoint = torch.is_grad_enabled() and any(tensor.requires_grad for tensor in (weight, beta, gamma))
+    for start in range(0, out_features, tile_rows):
+        end = min(out_features, start + tile_rows)
+        tile_weight = weight[start:end]
+        if tile_weight.dtype != work_dtype:
+            tile_weight = tile_weight.to(dtype=work_dtype)
+        tile_beta = beta[start:end]
+        tile_gamma = gamma[start:end]
+        if use_checkpoint:
+            tile_quantized, tile_scales, tile_zeros = _checkpoint(
+                _fake_quant_rows,
+                tile_weight,
+                bits,
+                group_size,
+                tile_beta,
+                tile_gamma,
+                learn,
+                replay_dtype,
+                use_reentrant=False,
+                preserve_rng_state=False,
+            )
+        else:
+            tile_quantized, tile_scales, tile_zeros = _fake_quant_rows(
+                tile_weight,
+                bits,
+                group_size,
+                tile_beta,
+                tile_gamma,
+                learn,
+                replay_dtype,
+            )
+        quantized[start:end] = tile_quantized
+        scales[start:end] = tile_scales
+        zeros[start:end] = tile_zeros
 
     return FakeQuantResult(
         quantized=quantized,
-        scales=scale,
-        zeros=zero,
+        scales=scales,
+        zeros=zeros,
         low_factor=beta,
         up_factor=gamma,
     )
@@ -228,9 +275,7 @@ def initialize_let_scales(
     return torch.clamp(scale, min=floor)
 
 
-def stabilize_let_scale(
-    scale: torch.Tensor, *, floor: float = _LET_FLOOR
-) -> torch.Tensor:
+def stabilize_let_scale(scale: torch.Tensor, *, floor: float = _LET_FLOOR) -> torch.Tensor:
     """Push tiny scales to ``±floor`` and exact zero to ``+floor``."""
 
     if not torch.is_tensor(scale):
@@ -246,38 +291,38 @@ def stabilize_let_scale(
     return torch.where(work == 0, torch.full_like(work, floor_t), pushed)
 
 
-def _ste_stabilize_let_scale(
-    scale: torch.Tensor, *, floor: float = _LET_FLOOR
-) -> torch.Tensor:
+def _ste_stabilize_let_scale(scale: torch.Tensor, *, floor: float = _LET_FLOOR) -> torch.Tensor:
     """Truncate tiny scales in the forward pass while passing gradients through."""
 
-    stable = stabilize_let_scale(scale.detach(), floor=floor).to(
-        device=scale.device, dtype=scale.dtype
-    )
+    stable = stabilize_let_scale(scale.detach(), floor=floor).to(device=scale.device, dtype=scale.dtype)
     return scale + (stable - scale).detach()
 
 
-def expand_kv_scale(
-    scale: torch.Tensor, *, num_kv_heads: int, num_heads: int
-) -> torch.Tensor:
+def expand_kv_scale(scale: torch.Tensor, *, num_kv_heads: int, num_heads: int) -> torch.Tensor:
     """Repeat a value-head channel scale across grouped-query attention heads."""
 
     if num_kv_heads <= 0 or num_heads <= 0 or num_heads % num_kv_heads:
-        raise ValueError(
-            f"invalid head counts: num_heads={num_heads}, num_kv_heads={num_kv_heads}"
-        )
+        raise ValueError(f"invalid head counts: num_heads={num_heads}, num_kv_heads={num_kv_heads}")
     if not torch.is_tensor(scale) or scale.ndim != 1:
         raise ValueError("scale must be a 1-D tensor")
     head_dim = scale.numel() // num_kv_heads
     if head_dim * num_kv_heads != scale.numel():
-        raise ValueError(
-            f"scale length {scale.numel()} is not divisible by num_kv_heads={num_kv_heads}"
-        )
+        raise ValueError(f"scale length {scale.numel()} is not divisible by num_kv_heads={num_kv_heads}")
     repeat = num_heads // num_kv_heads
     if repeat == 1:
         return scale
     grouped = scale.reshape(num_kv_heads, head_dim)
     return grouped.repeat_interleave(repeat, dim=0).reshape(-1)
+
+
+def _fresh_float32_copy(tensor: torch.Tensor, device: Optional[torch.device] = None) -> torch.Tensor:
+    """Return a private float32 tensor, avoiding a second copy on cast."""
+
+    detached = tensor.detach()
+    target_device = detached.device if device is None else torch.device(device)
+    if detached.dtype != torch.float32 or detached.device != target_device:
+        return detached.to(device=target_device, dtype=torch.float32)
+    return detached.clone()
 
 
 def fold_linear_parameters(
@@ -291,20 +336,24 @@ def fold_linear_parameters(
     """Apply LET input/output channel scales to one linear layer."""
 
     work = weight.to(dtype=torch.float32)
-    bias_work = None if bias is None else bias.to(dtype=torch.float32)
+    if work is weight:
+        work = work.clone()
+    bias_work = None
+    if bias is not None:
+        bias_work = bias.to(dtype=torch.float32)
+        if bias_work is bias:
+            bias_work = bias_work.clone()
     if output_scale is not None:
         scale = output_scale.to(device=weight.device, dtype=torch.float32)
-        work = work / scale[:, None]
+        work.div_(scale[:, None])
         if bias_work is not None:
-            bias_work = bias_work / scale
+            bias_work.div_(scale)
     if input_scale is not None:
         scale = input_scale.to(device=weight.device, dtype=torch.float32)
         if input_scale_expansion is not None:
             num_kv_heads, num_heads = input_scale_expansion
-            scale = expand_kv_scale(
-                scale, num_kv_heads=num_kv_heads, num_heads=num_heads
-            )
-        work = work * scale[None, :]
+            scale = expand_kv_scale(scale, num_kv_heads=num_kv_heads, num_heads=num_heads)
+        work.mul_(scale[None, :])
     return work, bias_work
 
 
@@ -353,28 +402,24 @@ def fold_let_scales(
             _replace_param(
                 norm,
                 "weight",
-                (norm_weight.detach().float() / scale_t).to(dtype=norm_weight.dtype),
+                (_fresh_float32_copy(norm_weight).div_(scale_t)).to(dtype=norm_weight.dtype),
             )
             norm_bias = getattr(norm, "bias", None)
             if norm_bias is not None:
                 _replace_param(
                     norm,
                     "bias",
-                    (norm_bias.detach().float() / scale_t).to(dtype=norm_bias.dtype),
+                    (_fresh_float32_copy(norm_bias).div_(scale_t)).to(dtype=norm_bias.dtype),
                 )
             if include_linear_weights:
                 for path in linear_paths:
                     linear = block.get_submodule(str(path))
                     weight = linear.weight
-                    scale_l = scale.detach().to(
-                        device=weight.device, dtype=torch.float32
-                    )
+                    scale_l = scale.detach().to(device=weight.device, dtype=torch.float32)
                     _replace_param(
                         linear,
                         "weight",
-                        (weight.detach().float() * scale_l[None, :]).to(
-                            dtype=weight.dtype
-                        ),
+                        (_fresh_float32_copy(weight).mul_(scale_l[None, :])).to(dtype=weight.dtype),
                     )
 
         v_path, out_path = (str(v_out[0]), str(v_out[1]))
@@ -388,16 +433,14 @@ def fold_let_scales(
             _replace_param(
                 v_linear,
                 "weight",
-                (v_weight.detach().float() / scale_v[:, None]).to(
-                    dtype=v_weight.dtype
-                ),
+                (_fresh_float32_copy(v_weight).div_(scale_v[:, None])).to(dtype=v_weight.dtype),
             )
         v_bias = getattr(v_linear, "bias", None)
         if v_bias is not None and include_linear_biases:
             _replace_param(
                 v_linear,
                 "bias",
-                (v_bias.detach().float() / (scale_v)).to(dtype=v_bias.dtype),
+                (_fresh_float32_copy(v_bias).div_(scale_v)).to(dtype=v_bias.dtype),
             )
         if include_linear_weights:
             out_linear = block.get_submodule(out_path)
@@ -405,48 +448,40 @@ def fold_let_scales(
             scale_o = scale.detach().to(device=out_weight.device, dtype=torch.float32)
             if v_scale_expansion is not None:
                 num_kv_heads, num_heads = v_scale_expansion
-                scale_o = expand_kv_scale(
-                    scale_o, num_kv_heads=num_kv_heads, num_heads=num_heads
-                )
+                scale_o = expand_kv_scale(scale_o, num_kv_heads=num_kv_heads, num_heads=num_heads)
             _replace_param(
                 out_linear,
                 "weight",
-                (out_weight.detach().float() * scale_o[None, :]).to(
-                    dtype=out_weight.dtype
-                ),
+                (_fresh_float32_copy(out_weight).mul_(scale_o[None, :])).to(dtype=out_weight.dtype),
             )
 
 
 def _clone_block(block: nn.Module, device: torch.device) -> nn.Module:
     with torch.inference_mode(False):
-        clone = copy.deepcopy(block)
-        for module in clone.modules():
+        target_device = torch.device(device)
+        # Materialize each floating tensor directly in its float32 working
+        # form and feed it to deepcopy through the memo, so the source-dtype
+        # copy is never allocated beside the converted copy.
+        memo: Dict[int, Any] = {}
+        for module in block.modules():
             for name, parameter in list(module._parameters.items()):
                 if parameter is None:
                     continue
                 if parameter.is_floating_point():
-                    module._parameters[name] = nn.Parameter(
-                        parameter.detach()
-                        .to(device=device, dtype=torch.float32)
-                        .clone(),
+                    memo[id(parameter)] = nn.Parameter(
+                        _fresh_float32_copy(parameter, target_device),
                         requires_grad=False,
                     )
                 else:
-                    module._parameters[name] = nn.Parameter(
-                        parameter.detach().clone(), requires_grad=False
-                    )
+                    memo[id(parameter)] = nn.Parameter(parameter.detach().clone(), requires_grad=False)
             for name, buffer in list(module._buffers.items()):
                 if buffer is None:
                     continue
                 if buffer.is_floating_point():
-                    module._buffers[name] = (
-                        buffer.detach()
-                        .to(device=device, dtype=torch.float32)
-                        .clone()
-                    )
+                    memo[id(buffer)] = _fresh_float32_copy(buffer, target_device)
                 else:
-                    module._buffers[name] = buffer.detach().clone()
-        return clone
+                    memo[id(buffer)] = buffer.detach().clone()
+        return copy.deepcopy(block, memo)
 
 
 def _module_device(module: nn.Module) -> torch.device:
@@ -494,9 +529,7 @@ class _OmniNorm(nn.Module):
 
     def forward(self, x):
         out = self.norm(x)
-        scale = _ste_stabilize_let_scale(self._scale_refs[0]).to(
-            device=out.device, dtype=out.dtype
-        )
+        scale = _ste_stabilize_let_scale(self._scale_refs[0]).to(device=out.device, dtype=out.dtype)
         return out / scale
 
 
@@ -522,34 +555,21 @@ class _OmniLinear(nn.Module):
         self.bits = int(bits)
         self.group_size = int(group_size)
         self.replay_dtype = replay_dtype
-        self.register_buffer(
-            "weight", linear.weight.detach().to(dtype=torch.float32).clone()
-        )
+        # The cloned block owns these tensors, so the buffer can reuse the
+        # clone's storage instead of allocating a second full copy.
+        weight = linear.weight.detach().to(dtype=torch.float32)
+        self.register_buffer("weight", weight)
         bias = getattr(linear, "bias", None)
         if bias is None:
             self.bias = None
         else:
-            self.register_buffer(
-                "bias", bias.detach().to(dtype=torch.float32).clone()
-            )
-        self._input_scale_refs = (
-            ((input_scale_ref, input_scale_expand),)
-            if input_scale_ref is not None
-            else ()
-        )
-        self._output_scale_refs = (
-            (output_scale_ref,) if output_scale_ref is not None else ()
-        )
-        self._lwc_refs = (
-            ((low_raw_ref, up_raw_ref),)
-            if low_raw_ref is not None and up_raw_ref is not None
-            else ()
-        )
+            self.register_buffer("bias", bias.detach().to(dtype=torch.float32))
+        self._input_scale_refs = ((input_scale_ref, input_scale_expand),) if input_scale_ref is not None else ()
+        self._output_scale_refs = (output_scale_ref,) if output_scale_ref is not None else ()
+        self._lwc_refs = ((low_raw_ref, up_raw_ref),) if low_raw_ref is not None and up_raw_ref is not None else ()
 
     def _weight_bias(self):
-        output_scale = (
-            self._output_scale_refs[0] if self._output_scale_refs else None
-        )
+        output_scale = self._output_scale_refs[0] if self._output_scale_refs else None
         if output_scale is not None:
             output_scale = _ste_stabilize_let_scale(output_scale)
         input_scale = None
@@ -612,10 +632,7 @@ class OmniQuantBlockTrainer:
         self.alpha = float(alpha)
         self.group_size = int(group_size)
         self.targets = dict(targets)
-        self.norm_groups = {
-            str(path): tuple(str(p) for p in group)
-            for path, group in norm_groups.items()
-        }
+        self.norm_groups = {str(path): tuple(str(p) for p in group) for path, group in norm_groups.items()}
         self.v_path, self.out_path = (str(v_out[0]), str(v_out[1]))
         self.activation_peaks = dict(activation_peaks or {})
         self.weight_peaks = dict(weight_peaks or {})
@@ -632,9 +649,7 @@ class OmniQuantBlockTrainer:
         self.final_loss: float = 0.0
 
     def _register_param(self, key: str, tensor: torch.Tensor, *, lr_kind: str) -> torch.nn.Parameter:
-        param = nn.Parameter(
-            tensor.detach().to(device=self.device, dtype=torch.float32).clone()
-        )
+        param = nn.Parameter(tensor.detach().to(device=self.device, dtype=torch.float32).clone())
         self._params[key] = param
         if lr_kind == "let":
             self._let_param_keys.append(key)
@@ -647,9 +662,7 @@ class OmniQuantBlockTrainer:
         if explicit is not None:
             scale = explicit.to(device=self.device, dtype=torch.float32)
             if scale.ndim != 1 or scale.numel() != length:
-                raise ValueError(
-                    f"initial scale for `{key}` has shape {tuple(scale.shape)}, expected ({length},)"
-                )
+                raise ValueError(f"initial scale for `{key}` has shape {tuple(scale.shape)}, expected ({length},)")
             return stabilize_let_scale(scale)
         if anchor_path is not None:
             act = self.activation_peaks.get(anchor_path)
@@ -658,11 +671,7 @@ class OmniQuantBlockTrainer:
                 scale = initialize_let_scales(act, wgt, alpha=self.alpha)
                 if scale.numel() == length:
                     return stabilize_let_scale(scale)
-                if (
-                    key == self.v_path
-                    and self.v_scale_expansion is not None
-                    and scale.numel() % length == 0
-                ):
+                if key == self.v_path and self.v_scale_expansion is not None and scale.numel() % length == 0:
                     num_kv_heads, num_heads = self.v_scale_expansion
                     repeat = num_heads // num_kv_heads
                     head_dim = length // num_kv_heads
@@ -685,9 +694,7 @@ class OmniQuantBlockTrainer:
         for path, spec in self.targets.items():
             linear = self.block.get_submodule(path)
             if not isinstance(linear, nn.Linear):
-                raise ValueError(
-                    f"OmniQuant target `{path}` is {type(linear).__name__}, expected Linear"
-                )
+                raise ValueError(f"OmniQuant target `{path}` is {type(linear).__name__}, expected Linear")
             original_targets[path] = linear
 
         input_scales: Dict[str, Tuple[torch.Tensor, Optional[Tuple[int, int]]]] = {}
@@ -698,28 +705,21 @@ class OmniQuantBlockTrainer:
                 norm = self.block.get_submodule(norm_path)
                 norm_weight = getattr(norm, "weight", None)
                 if norm_weight is None or norm_weight.ndim != 1:
-                    raise ValueError(
-                        f"OmniQuant norm `{norm_path}` must have a 1-D weight"
-                    )
+                    raise ValueError(f"OmniQuant norm `{norm_path}` must have a 1-D weight")
                 length = int(norm_weight.numel())
                 anchor = self._anchor_for_group(tuple(linear_paths))
                 scale = self._initial_scale(norm_path, anchor, length)
                 param = self._register_param(f"let:{norm_path}", scale, lr_kind="let")
                 for path in linear_paths:
                     if path not in original_targets:
-                        raise ValueError(
-                            f"OmniQuant norm group `{norm_path}` references unquantized linear `{path}`"
-                        )
+                        raise ValueError(f"OmniQuant norm group `{norm_path}` references unquantized linear `{path}`")
                     linear = original_targets[path]
                     if linear.in_features != length:
                         raise ValueError(
-                            f"OmniQuant norm `{norm_path}` width {length} != "
-                            f"`{path}` in_features {linear.in_features}"
+                            f"OmniQuant norm `{norm_path}` width {length} != `{path}` in_features {linear.in_features}"
                         )
                     input_scales[path] = (param, None)
-                _set_submodule(
-                    self.block, norm_path, _OmniNorm(norm, param)
-                )
+                _set_submodule(self.block, norm_path, _OmniNorm(norm, param))
 
             v_linear = original_targets[self.v_path]
             out_linear = original_targets[self.out_path]
@@ -727,16 +727,11 @@ class OmniQuantBlockTrainer:
             out_width = out_linear.in_features
             if v_width != out_width and self.v_scale_expansion is None:
                 raise ValueError(
-                    f"OmniQuant v->out width mismatch ({v_width} vs {out_width}) "
-                    "without a head expansion"
+                    f"OmniQuant v->out width mismatch ({v_width} vs {out_width}) without a head expansion"
                 )
             v_anchor = self.out_path if self.out_path in self.activation_peaks else None
-            v_scale = self._initial_scale(
-                self.v_path, v_anchor, v_width
-            )
-            v_param = self._register_param(
-                f"let:{self.v_path}", v_scale, lr_kind="let"
-            )
+            v_scale = self._initial_scale(self.v_path, v_anchor, v_width)
+            v_param = self._register_param(f"let:{self.v_path}", v_scale, lr_kind="let")
             self._v_scale_key = f"let:{self.v_path}"
             output_scales[self.v_path] = v_param
             input_scales[self.out_path] = (v_param, self.v_scale_expansion)
@@ -746,11 +741,7 @@ class OmniQuantBlockTrainer:
             low_ref = up_ref = None
             if self.lwc:
                 gsize = int(spec.get("group_size", self.group_size))
-                groups = (
-                    1
-                    if gsize == -1 or gsize >= linear.in_features
-                    else (linear.in_features + gsize - 1) // gsize
-                )
+                groups = 1 if gsize == -1 or gsize >= linear.in_features else (linear.in_features + gsize - 1) // gsize
                 shape = (linear.out_features, groups)
                 low_ref = self._register_param(
                     f"lwc:{path}:low",
@@ -796,21 +787,14 @@ class OmniQuantBlockTrainer:
         )
 
     @staticmethod
-    def _accepted_kwargs(
-        module: nn.Module, kwargs: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    def _accepted_kwargs(module: nn.Module, kwargs: Dict[str, Any]) -> Dict[str, Any]:
         try:
             parameters = inspect.signature(module.forward).parameters
         except (TypeError, ValueError):
             return dict(kwargs)
-        if any(
-            parameter.kind == inspect.Parameter.VAR_KEYWORD
-            for parameter in parameters.values()
-        ):
+        if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
             return dict(kwargs)
-        return {
-            key: value for key, value in kwargs.items() if key in parameters
-        }
+        return {key: value for key, value in kwargs.items() if key in parameters}
 
     @staticmethod
     def _valid_token_mask(
@@ -884,10 +868,7 @@ class OmniQuantBlockTrainer:
             if torch.is_tensor(value):
                 kwargs[key] = value.to(device=self.device)
             elif isinstance(value, tuple):
-                kwargs[key] = tuple(
-                    item.to(device=self.device) if torch.is_tensor(item) else item
-                    for item in value
-                )
+                kwargs[key] = tuple(item.to(device=self.device) if torch.is_tensor(item) else item for item in value)
             else:
                 kwargs[key] = value
         if attention_mask is not None:
@@ -931,9 +912,7 @@ class OmniQuantBlockTrainer:
         if not param_groups:
             self.final_loss = 0.0
             return self.final_loss
-        optimizer = torch.optim.AdamW(
-            param_groups, lr=float(let_lr), weight_decay=float(weight_decay)
-        )
+        optimizer = torch.optim.AdamW(param_groups, lr=float(let_lr), weight_decay=float(weight_decay))
 
         kwargs_list = list(layer_kwargs or [])
         positions = list(position_ids or [])
@@ -953,9 +932,7 @@ class OmniQuantBlockTrainer:
                     target = _first_tensor(outputs[index])
                     if target is None:
                         raise RuntimeError("OmniQuant trainer target has no tensor")
-                    target = target.detach().to(
-                        device=self.device, dtype=torch.float32
-                    )
+                    target = target.detach().to(device=self.device, dtype=torch.float32)
                     captured = kwargs_list[index] if index < len(kwargs_list) else {}
                     mask = None
                     if attention_masks is not None:
@@ -981,9 +958,7 @@ class OmniQuantBlockTrainer:
                             f"OmniQuant block output shape {tuple(produced.shape)} "
                             f"does not match target {tuple(target.shape)}"
                         )
-                    keep = self._valid_token_mask(
-                        attention_masks, index, target
-                    )
+                    keep = self._valid_token_mask(attention_masks, index, target)
                     loss = self._batch_loss(produced, target, keep)
                     loss.backward()
                     optimizer.step()
@@ -1012,10 +987,7 @@ class OmniQuantBlockTrainer:
     def lwc_factors(self) -> Dict[str, Tuple[torch.Tensor, torch.Tensor]]:
         if not self.lwc:
             return {}
-        return {
-            path: self._lwc_factor_for(path)
-            for path in self._lwc_targets
-        }
+        return {path: self._lwc_factor_for(path) for path in self._lwc_targets}
 
 
 __all__ = [

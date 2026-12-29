@@ -7864,6 +7864,159 @@ Scratch contract:
 - The full normalized Hessian and `eigvalsh` workspace remain live; they are
   required by every row's `addmm` and by the eigenvalue solve, respectively.
 
+## OmniQuant quantization and block-training scratch
+
+OmniQuant's block trainer in `gptqmodel/quantization/omniquant.py` keeps a
+float32 training copy of each decoder block and calls `fake_quant_weight` in
+every projection's forward during AdamW training.  The previous path
+materialized and autograd-retained several full `[out, in]` planes per linear:
+
+1. `fake_quant_weight` built full `work`, `scale_col`, `zero_col`, `scaled`,
+   `rounded`, `codes`, `codes - zero_col`, `quantized` and FP16 `limit` planes
+   at once.  Autograd saved `work`, `scale_col`, the clamp input and both
+   multiply operands per linear across the whole block until backward.
+2. `fold_linear_parameters` allocated a fresh full folded weight per call and
+   then another full plane for each LET channel scale; `fold_let_scales`
+   allocated a full FP32 product beside the FP32 weight before casting back.
+3. `_clone_block` deep-copied the source block and then cast each parameter
+   with `.to(float32).clone()`, keeping a source-dtype copy and a second
+   float32 copy beside the converted tensor; `_OmniLinear` then cloned each
+   linear weight again.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane fake quant and block copies"]
+        W0["block weights"] --> C0["deepcopy source dtype"] --> C1["to float32 then clone"]
+        W0 --> L0["_OmniLinear full weight clone"]
+        L0 --> F0["fold_linear_parameters full work plane"]
+        F0 --> Q0["fake_quant_weight full planes"]
+        Q0 --> S0["autograd saves work, scale_col, clamp input and mul operands per linear"]
+        W0 --> FC0["fold_let_scales FP32 product plane"]
+    end
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style C1 fill:#ffccc7,stroke:#cf1322
+    style L0 fill:#ffccc7,stroke:#cf1322
+    style F0 fill:#ffccc7,stroke:#cf1322
+    style Q0 fill:#ffccc7,stroke:#cf1322
+    style S0 fill:#ffccc7,stroke:#cf1322
+    style FC0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row tiles and reused storage"]
+        W1["block weights"] --> M1["deepcopy memo with float32 tensors"] --> C2["float32 training copy"]
+        C2 --> L1["_OmniLinear reuses cloned weight storage"]
+        L1 --> F1["fold_linear_parameters in place on one owned plane"]
+        F1 --> T1["fake_quant row tile at most 4M elements"]
+        T1 --> V1["tile finite check without a full mask"]
+        T1 --> CK1["checkpointed tile forward"]
+        CK1 --> Q1["quantized output plane"]
+        Q1 --> R1["backward recomputes one tile at a time"]
+        W1 --> FC1["fold_let_scales in place then cast"]
+    end
+    style M1 fill:#d9f7be,stroke:#237804
+    style L1 fill:#d9f7be,stroke:#237804
+    style F1 fill:#d9f7be,stroke:#237804
+    style T1 fill:#d9f7be,stroke:#237804
+    style V1 fill:#d9f7be,stroke:#237804
+    style CK1 fill:#d9f7be,stroke:#237804
+    style R1 fill:#d9f7be,stroke:#237804
+    style FC1 fill:#d9f7be,stroke:#237804
+```
+
+Each `fake_quant_weight` row tile contains whole output rows, so every
+per-group min/max, scale, zero point and STE/clamp operation is independent of
+other tiles.  The tile forward is checkpointed with `use_reentrant=False` and
+`preserve_rng_state=False` when any input requires grad, so the backward pass
+recomputes one bounded tile at a time instead of retaining full-size autograd
+planes.  Forward outputs and gradients are bitwise identical to the full-plane
+formulation on CPU and CUDA in FP32; FP64 CUDA gradients can differ by at most
+one ULP from PyTorch's shape-dependent `index_select` reduction order.
+
+### Scratch contract
+
+| Plane or copy | Before | After | Lifetime |
+| --- | --- | --- | --- |
+| Finite check mask | Full `[out, in]` boolean plane | Row-tile boolean mask | One validation tile |
+| Work cast | Full `[out, in]` work-dtype plane | Per-tile cast | One tile |
+| Fake-quant elementwise | Full `work`, `scale_col`, `zero_col`, `scaled`, `rounded`, `codes`, `codes - zero_col`, `limit`, `quantized` planes plus autograd saves | One tile of those planes plus the required quantized output | One tile and one output |
+| LET linear fold | Up to two full folded-weight planes per call | One owned plane updated in place | One forward call |
+| LET block fold | Full FP32 product plus cast output beside the source | One owned FP32 plane updated in place then cast | One parameter |
+| Block clone | Deepcopy source dtype, cast, and redundant clone | Float32 conversion memoized into the deepcopy; no source-dtype copy | Trainer lifetime |
+| Linear wrapper buffer | Second full clone beside the cloned block | Reuses cloned block storage | Trainer lifetime |
+
+The tile budget is `_FAKE_QUANT_TILE_ELEMENTS = 4 * 1024 * 1024` elements
+(16 MiB FP32 or 32 MiB FP64 per plane).  No dense weight copy, cache or
+environment switch is added; the trainer still retains only its float32
+training copy, and the exported GPTQ checkpoint is unchanged.
+
+### Measured impact
+
+Measured on a shared host with `torch 2.15.0+cu132`, Triton 3.9.0, an
+AMD Eng Sample 100-000001458-01 (640 logical CPUs; 4 CPU threads for CPU runs)
+and an NVIDIA GeForce RTX 4090 (`CUDA_VISIBLE_DEVICES=4`).  The host was
+shared (load average 34-102) and GPU 4 was shared with other workers (observed
+0-10% utilization and wide wall-clock outliers).  CPU peak is the additional
+process RSS in a fresh process, sampled at 1 ms during the first full call;
+CPU latency is the median of repeated calls after warmup.  CUDA peak is
+`torch.cuda.max_memory_allocated()` above live inputs after warmup; CUDA
+latency uses `torch.profiler` GPU kernel totals (three repeats) where wall
+medians were unstable under co-tenant contention.  Warmups: 2; repeats: 7 for
+forward-only and clone cases, 5 for forward+backward, 3 for trainer cases.
+
+| Case | Device | Peak before | Peak after | Peak change |
+| --- | --- | ---: | ---: | ---: |
+| `fake_quant_weight` 4096x4096 FP32, learn, FP16 replay, forward | CPU | 716.0 MiB | **264.2 MiB** | -63.1% |
+| same, forward | RTX 4090 | 713.5 MiB | **211.4 MiB** | -70.4% |
+| `fake_quant_weight` 4096x4096 FP32, forward + backward | CPU | 816.7 MiB | **542.0 MiB** | -33.6% |
+| same, forward + backward | RTX 4090 | 778.5 MiB | **438.2 MiB** | -43.7% |
+| `OmniQuantBlockTrainer` LWC, 2048/4096, seq 64 | CPU | 869.6 MiB | **571.2 MiB** | -34.3% |
+| same, LWC | RTX 4090 | 811.4 MiB | **547.3 MiB** | -32.5% |
+| same, LWC + LET | CPU | 981.8 MiB | **699.7 MiB** | -28.7% |
+| same, LWC + LET | RTX 4090 | 943.5 MiB | **676.4 MiB** | -28.3% |
+| trainer LWC, seq 512 | RTX 4090 | 859.6 MiB | **596.3 MiB** | -30.6% |
+| trainer LWC + LET, seq 512 | RTX 4090 | 998.7 MiB | **732.4 MiB** | -26.7% |
+| `_clone_block` 2048/4096 FP16 block | CPU | 240.5 MiB | **152.4 MiB** | -36.6% |
+| same, FP16 block | RTX 4090 | 208.0 MiB | **160.0 MiB** | -23.1% |
+| `fold_let_scales` FP16 2048/4096 block | CPU | 103.5 MiB | **78.2 MiB** | -24.5% |
+
+| Case | Device | Latency before | Latency after | Change |
+| --- | --- | ---: | ---: | ---: |
+| `fake_quant_weight` 4096x4096 forward, wall median | CPU | 207.5 ms | **140.9 ms** | -32.1% |
+| same, GPU kernel total | RTX 4090 | 1.375 ms | **0.917 ms** | -33.3% |
+| `fake_quant_weight` 4096x4096 forward + backward, wall median | CPU | 646.0 ms | **583.3 ms** | -9.7% |
+| same, wall median | RTX 4090 | 5.53 ms | 9.67 ms | +74.9% |
+| same, GPU kernel total | RTX 4090 | 4.75 ms | **5.02 ms** | +5.7% |
+| `OmniQuantBlockTrainer` LWC, seq 64, first call | CPU | 1524.7 ms | 1946.2 ms | +27.6% |
+| same, LWC + LET, seq 64, first call | CPU | 1746.7 ms | 2156.0 ms | +23.4% |
+| trainer LWC, seq 512, GPU kernel total | RTX 4090 | 15.77 ms | **17.72 ms** | +12.4% |
+| trainer LWC + LET, seq 512, GPU kernel total | RTX 4090 | 19.06 ms | **21.01 ms** | +10.2% |
+| `_clone_block` 2048/4096 FP16 block, wall median | CPU | 34.48 ms | **17.64 ms** | -48.8% |
+| `_clone_block` 2048/4096 FP16 block, wall median | RTX 4090 | 0.81 ms | **0.76 ms** | -6.2% |
+| `fold_let_scales` FP16 block, wall | CPU | 74.25 ms | **57.72 ms** | -22.3% |
+
+The bounded path trades tile recomputation for peak scratch: CPU forward and
+backward are faster or close, while the per-tile Python/autograd dispatch adds
+host time to small CUDA calls.  On the shared GPU, trainer wall medians ranged
+from 22.5-190.4 ms before and 30.8-127.7 ms after depending on co-tenant load,
+so the stable GPU kernel totals above are used for the latency comparison.
+All forward outputs and float32 gradients matched the full-plane formulation
+bitwise on CPU and CUDA; FP64 CUDA gradients differed by at most 2.2e-16
+(one ULP) because `index_select` backward reduction order depends on tensor
+shape.
+
+The regression is [tests/test_omniquant_memory.py](../tests/test_omniquant_memory.py).
+On unmodified base commit `d1efccf77`, four peak assertions fail: CPU fake
+quant forward 692.5 MiB against 380 MiB, CUDA fake quant forward 713.5 MiB
+against 360 MiB, CUDA trainer 210.9 MiB against 190 MiB, and CUDA block clone
+208.0 MiB against 185 MiB.  The other 26 nodes pass, covering tile-vs-full
+parity across devices, dtypes, learn and replay branches, partial groups,
+gradients, trainer parameter parity, in-place LET fold parity, clone privacy
+and FP64 oracle checks.  After the change all 30 nodes pass.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to

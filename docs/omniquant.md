@@ -182,6 +182,21 @@ python scripts/benchmark_quantization_quality_gate.py \
     --positions 32 --max-new-tokens 16 --save-dir ./quality-checkpoints
 ```
 
+## Scratch and memory
+
+Block training bounds its fake-quant working set to 4M-element row tiles and
+recomputes one tile at a time in backward; each tile contains whole output
+rows, so group min/max, clipping, scale and zero-point results are unchanged.
+The float32 block clone is materialized directly through a deepcopy memo, the
+linear wrapper reuses that storage, and LET folds update one owned FP32 plane
+in place before casting back.  No dense weight copy survives training or
+folding, and the exported GPTQ payload is unchanged.
+
+Measured peak and latency comparisons, the before/after tensor flows and the
+scratch contract are in
+[OmniQuant quantization and block-training scratch](kernel-scratch-lifecycle.md#omniquant-quantization-and-block-training-scratch).
+The regression lives in [tests/test_omniquant_memory.py](../tests/test_omniquant_memory.py).
+
 ## Limitations
 
 - This release is weight-only W2–W8 A16. It does not implement activation
