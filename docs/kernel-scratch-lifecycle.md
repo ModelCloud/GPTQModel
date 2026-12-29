@@ -4875,10 +4875,120 @@ formulation bit for bit.
 | Runtime contract | Grad-requiring operands keep the differentiable reference path; graph capture and compile paths are unchanged; no environment switch or global registration |
 | Selectability | No new backend or config field; existing rotation/online-Hadamard flags and `backend=` selections are unchanged |
 
+## ADMM-Q solve scratch
+
+`ADMMQ._admm_weight_solve` runs entirely during quantization. It retains no
+Hessian, eigenvector, or iterate after the layer returns: `_quantize_impl`
+clears `self.H` in its `finally` block, and the packed GPTQ checkpoint is the
+only persisted result. The solve therefore has to bound transient VRAM/RAM
+rather than cache any of these planes for reuse.
+
+### Old tensor flow
+
+The old solve built the FP32 preconditioned Hessian, the scaled weight plane,
+and `W' H'` before the FP64 eigendecomposition, then allocated full iteration
+planes per step and used a float-sized PairSwap code plane with full-batch
+scoring.
+
+```mermaid
+flowchart TD
+  A["_prepare_admm_system"] --> B["hessian_scaled<br/>FP32 C x C"]
+  B --> C["weight_scaled<br/>FP32 R x C"]
+  C --> D["hessian_weight<br/>FP32 R x C"]
+  B --> E["hessian64<br/>FP64 C x C"]
+  E --> F["linalg eigh"]
+  F --> G["eigenvectors64 + eigenvalues64"]
+  G --> H["FP32 eigen copy"]
+  H --> I["_admm_solve_with_norm"]
+  I --> J["rtn + discrete + previous"]
+  J --> K["per-iteration continuous, RHS, target_scaled, target_weight, projected"]
+  K --> L["_pairswap: FP32 code plane + full-batch scoring"]
+```
+
+### New tensor flow
+
+```mermaid
+flowchart TD
+  A["_prepare_admm_system"] --> B["Row-chunked FP64 fill<br/>hessian64 only"]
+  B --> C["linalg eigh"]
+  C --> D["eigenvectors64 to weight dtype"]
+  D --> E["Build hessian_scaled and weight_scaled"]
+  E --> F["hessian_weight; release scaled planes"]
+  F --> G["_admm_solve_with_norm<br/>reused buffers and double-buffered D"]
+  G --> H["Row-chunk RHS, continuous solve, dual update"]
+  H --> I["In-place objective and early-stop scratch"]
+  I --> J["_pairswap: INT16 codes and 128-pair score chunks"]
+  J --> K{"Final objective <= RTN baseline?"}
+  K -->|yes| L["Return quantized weights and grids"]
+  K -->|no| M["Recompute RTN projection and return it"]
+  L --> N["_quantize_impl clears self.H"]
+  M --> N
+  C -.->|eigh error or non-finite spectrum| X["_AdmmNumericalFailure<br/>GPTQ RTN fallback"]
+  G -.->|non-finite iterate| X
+  classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+  class X failure
+```
+
+`_prepare_admm_system` fills the FP64 Hessian from bounded FP32 row chunks and
+defers `W'` and `W' H'` until after the factorization, so the eigensolver does
+not overlap with those FP32 planes. `_admm_solve_with_norm` reuses one set of
+full-shape buffers, double-buffers the discrete iterate, computes the RHS,
+continuous update, and dual update row chunk by row chunk, and passes scratch
+buffers into `_objective`, `_project`, and `projection_objective`. The RTN
+projection is recomputed only when the fallback is actually selected.
+`_pairswap` stores integer codes in `INT16`, writes each combo into a
+preallocated stack, and scores at most `_PAIRSWAP_SCORE_CHUNK = 128` pairs at a
+time while preserving the first-winner tie rule.
+
+### Scratch contract
+
+| Plane | Before | After | Lifetime |
+| --- | --- | --- | --- |
+| FP64 eigensolver input | Full FP32 `hessian_scaled` copied to FP64 | FP64 filled from bounded FP32 row chunks | Until `eigh` returns; released before the weight products |
+| `W'` and `W' H'` | Built before `eigh` and retained | Built after `eigh`; `W'` released immediately | `W' H'` only for the solve attempt |
+| Iteration planes | Per-iteration `continuous`, RHS, target, projection, dual temporaries; cloned previous iterate | One reused buffer set, double-buffered discrete iterate, in-place RHS/dual/objective scratch | Solve call only |
+| RTN projection | Retained for the whole solve | Recomputed from the same grids only on fallback | Fallback branch |
+| PairSwap codes | FP32 full-width code plane | `INT16` code plane in bounded group blocks | `_pairswap` call only |
+| PairSwap scoring | Full-batch four-combo stack | At most 128 pairs per scoring chunk | One batch at a time |
+
+The reduction order of `_objective` and the early-stop metric is unchanged, and
+the tie/NaN behavior of `torch.stack(...).min(dim=0)` is retained. Outputs and
+diagnostics match the old implementation bit for bit; only `eigh_seconds`
+timing changes. No config field, environment switch, global registration, or
+persistent cache is added.
+
+### Measured impact
+
+Measured on a 4096 x 4096 FP32 layer (64 MiB matrix), 10 ADMM iterations,
+`pairswap_mode="off"`, CUDA device 2 on an NVIDIA RTX 5090 while idle; CPU
+measurements used a shared AMD 640-thread host (load 92-230) with fresh
+processes per arm.
+
+| Case | Before | After | Change |
+| --- | --- | --- | --- |
+| CUDA 4096 x 4096 solve peak workspace, 10 iters | 961.0 MiB | 772.3 MiB | -19.6% |
+| CUDA 4096 x 4096 solve latency, 10 iters (2 interleaved rounds) | 0.803-0.830 s | 0.792-0.810 s | ~-1.9% |
+| CUDA PairSwap peak, width 1024, 64 pairs (default) | 16.6 MiB | 14.1 MiB | -15.1% |
+| CUDA PairSwap latency, width 1024, 64 pairs, 20-call mean | 1.00 ms | 0.98 ms | unchanged |
+| CUDA PairSwap peak, width 1024, 512 pairs | 48.1 MiB | 19.7 MiB | -59.0% |
+| CUDA PairSwap latency, width 1024, 512 pairs, one batch | 1.9 ms | 3.8 ms | bounded-memory tradeoff |
+| CPU 2048 x 2048 solve peak RSS delta, 2 iters (2 fresh runs) | 79.9-101.6 MiB | 43.0-50.0 MiB | ~-44% median |
+| CPU 2048 x 2048 solve latency, 2 iters (shared host) | 13.56 s | 13.57 s | equal on low-load pair |
+
+The solver peak is dominated by the FP64 eigendecomposition workspace at this
+width; the PairSwap peak is bounded by chunking. The
+[`tests/test_admmq.py`](../tests/test_admmq.py) regression nodes
+`test_admmq_solve_workspace_is_bounded_by_row_chunks` and
+`test_pairswap_workspace_bounds_large_pair_batches` fail on the unmodified base
+(12.02x and 13.04x matrix bytes) and pass after the change (8.89x and 5.92x).
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
   answer a later forward without recomputation.
+- ADMM-Q solve scratch is quantization-time only: the FP64 Hessian, eigen
+  vectors, iterates, and PairSwap code plane are released before the layer
+  returns, and the RTN projection is recomputed only on the fallback branch.
 - A QQQ reduce buffer is not part of `state_dict()`; it is non-persistent and
   rebuilt lazily.
 - A QQQ reduce buffer is owned by one `(device, stream)`: calls on that stream

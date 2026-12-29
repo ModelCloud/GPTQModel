@@ -123,7 +123,10 @@ ILL_CONDITIONED_SEVERE_RHO = 0.01
 ILL_CONDITIONED_RHO_UPDATE = 1.05
 
 #: Row chunk used for the float64-scaled update; bounds the transient buffer.
-_WORK_CHUNK_BYTES = 64 << 20
+_WORK_CHUNK_BYTES = 32 << 20
+
+#: PairSwap scoring chunk; bounds the per-batch pair workspace.
+_PAIRSWAP_SCORE_CHUNK = 128
 
 #: Runtime device types that provide the float64 ``torch.linalg.eigh`` used by
 #: the ADMM-Q factorization: the host and the CUDA namespace (NVIDIA CUDA and
@@ -185,7 +188,20 @@ def admm_penalty_schedule(
 def projection_objective(target: torch.Tensor, projected: torch.Tensor) -> torch.Tensor:
     """Squared Frobenius distance of one projection (the D-update objective)."""
 
-    return (target - projected).square().sum()
+    return _projection_objective_into(target, projected)
+
+
+def _projection_objective_into(
+    target: torch.Tensor, projected: torch.Tensor, scratch: Optional[torch.Tensor] = None
+) -> torch.Tensor:
+    """``projection_objective`` with an optional caller-owned difference buffer."""
+
+    if scratch is None:
+        delta = target - projected
+    else:
+        delta = torch.sub(target, projected, out=scratch)
+    delta.square_()
+    return delta.sum()
 
 
 def refresh_accepts(new: float, old: float, rel_margin: float = 0.0) -> bool:
@@ -194,6 +210,34 @@ def refresh_accepts(new: float, old: float, rel_margin: float = 0.0) -> bool:
     if rel_margin < 0.0:
         raise ValueError("rel_margin must be non-negative")
     return float(new) < float(old) * (1.0 - float(rel_margin))
+
+
+def _pairswap_delta_terms(
+    d1: torch.Tensor, d2: torch.Tensor, h12: torch.Tensor
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return d1 * d1, d2 * d2, d1 * d2 * h12
+
+
+def _pairswap_delta_combo(
+    g1: torch.Tensor,
+    g2: torch.Tensor,
+    h11: torch.Tensor,
+    h22: torch.Tensor,
+    d1: torch.Tensor,
+    d2: torch.Tensor,
+    d1_sq: torch.Tensor,
+    d2_sq: torch.Tensor,
+    cross: torch.Tensor,
+    sign1: float,
+    sign2: float,
+) -> torch.Tensor:
+    return (
+        -sign1 * d1 * g1
+        + 0.5 * d1_sq * h11
+        - sign2 * d2 * g2
+        + 0.5 * d2_sq * h22
+        + sign1 * sign2 * cross
+    )
 
 
 def pairswap_delta(
@@ -226,15 +270,12 @@ def pairswap_delta(
     d1_sq = d1 * d1
     d2_sq = d2 * d2
     cross = d1 * d2 * h12
-    deltas: List[torch.Tensor] = []
-    for sign1, sign2 in ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)):
-        deltas.append(
-            -sign1 * d1 * g1
-            + 0.5 * d1_sq * h11
-            - sign2 * d2 * g2
-            + 0.5 * d2_sq * h22
-            + sign1 * sign2 * cross
+    deltas: List[torch.Tensor] = [
+        _pairswap_delta_combo(
+            g1, g2, h11, h22, d1, d2, d1_sq, d2_sq, cross, sign1, sign2
         )
+        for sign1, sign2 in ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0))
+    ]
     if one_dim:
         deltas = [delta.reshape(-1) for delta in deltas]
     return tuple(deltas)
@@ -535,8 +576,10 @@ class ADMMQ(GPTQ):
         return best_quantized, best_grids
 
     @staticmethod
-    def _project(weight: torch.Tensor, grids: Sequence[_Grid]) -> torch.Tensor:
-        projected = torch.empty_like(weight)
+    def _project(
+        weight: torch.Tensor, grids: Sequence[_Grid], *, out: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        projected = torch.empty_like(weight) if out is None else out
         for grid in grids:
             projected[:, grid.start:grid.end] = quantize(
                 weight[:, grid.start:grid.end],
@@ -549,9 +592,25 @@ class ADMMQ(GPTQ):
             )
         return projected
 
-    def _objective(self, weight: torch.Tensor, quantized: torch.Tensor, hessian: torch.Tensor) -> torch.Tensor:
-        delta = weight - quantized
-        return 0.5 * (delta * (delta @ hessian)).sum()
+    def _objective(
+        self,
+        weight: torch.Tensor,
+        quantized: torch.Tensor,
+        hessian: torch.Tensor,
+        *,
+        scratch_delta: Optional[torch.Tensor] = None,
+        scratch_product: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        if scratch_delta is None:
+            delta = weight - quantized
+        else:
+            delta = torch.sub(weight, quantized, out=scratch_delta)
+        if scratch_product is None:
+            product = delta @ hessian
+        else:
+            product = torch.matmul(delta, hessian, out=scratch_product)
+        product.mul_(delta)
+        return 0.5 * product.sum()
 
     # ------------------------------------------------------------------
     # pair-swap local search
@@ -586,31 +645,49 @@ class ADMMQ(GPTQ):
             dim=1,
         )
 
-        # Broadcast group metadata into the code buffer. The final partial
-        # group needs its own view, since it has no padding in the source.
+        # Recover the integer codes in bounded group blocks into INT16 storage
+        # so the full float-sized code plane is not retained beside the code
+        # updates. Fitted grid zero points are integers, so the cast is exact
+        # and keeps the code updates integral.
+        code = torch.empty(
+            (quantized.shape[0], self.columns), dtype=torch.int16, device=device
+        )
         full_groups, tail = divmod(self.columns, group_size)
-        full_columns = full_groups * group_size
-        code = torch.empty_like(quantized)
-        grouped_shape = (quantized.shape[0], full_groups, group_size)
-        grouped_code = code[:, :full_columns].view(grouped_shape)
-        grouped_weight = quantized[:, :full_columns].view(grouped_shape)
-        torch.div(grouped_weight, scale[:, :full_groups, None], out=grouped_code)
-        grouped_code.round_().add_(zero[:, :full_groups, None])
+        code_groups_per_block = 8
+        for start_group in range(0, full_groups, code_groups_per_block):
+            stop_group = min(start_group + code_groups_per_block, full_groups)
+            column_start = start_group * group_size
+            column_stop = stop_group * group_size
+            group_count = stop_group - start_group
+            code_block = quantized[:, column_start:column_stop].reshape(
+                quantized.shape[0], group_count, group_size
+            )
+            code_block = code_block / scale[:, start_group:stop_group, None]
+            code_block.round_().add_(zero[:, start_group:stop_group, None])
+            code[:, column_start:column_stop] = code_block.reshape(
+                quantized.shape[0], column_stop - column_start
+            ).to(torch.int16)
+        if full_groups:
+            del code_block
         if tail:
-            tail_code = code[:, full_columns:]
-            torch.div(quantized[:, full_columns:], scale[:, -1:], out=tail_code)
-            tail_code.round_().add_(zero[:, -1:])
+            column_start = full_groups * group_size
+            code_group = quantized[:, column_start:] / scale[:, full_groups:full_groups + 1]
+            code_group.round_().add_(zero[:, full_groups:full_groups + 1])
+            code[:, column_start:] = code_group.to(torch.int16)
+            del code_group
 
         generator = torch.Generator(device="cpu").manual_seed(int(cfg.pairswap_seed))
         gradient = (weight - quantized) @ hessian
         batches_per_round = max(1, int(cfg.pairswap_batch))
         host_columns = torch.empty((batches_per_round, count, 2), dtype=torch.int64, device="cpu")
         flips = torch.zeros((), dtype=torch.int64, device=device)
-        sign_table = torch.tensor(
+        sign_table_i16 = torch.tensor(
             ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)),
-            dtype=torch.float32,
+            dtype=torch.int16,
             device=device,
         )
+        zero_i16 = torch.zeros((), dtype=torch.int16, device=device)
+        zero_scalar = torch.zeros((), dtype=quantized.dtype, device=device)
 
         for _ in range(rounds):
             # Preserve the seeded per-batch draws and stage only the used
@@ -623,57 +700,97 @@ class ADMMQ(GPTQ):
             applied_any = torch.zeros((), dtype=torch.bool, device=device)
             for batch_index in range(batches_per_round):
                 pairs = round_orders[batch_index]
-                first = pairs[:, 0]
-                second = pairs[:, 1]
-                first_group = first // group_size
-                second_group = second // group_size
+                best_gain = None
+                chosen_pair_index = None
+                chosen_delta = None
+                chosen_combo = None
+                for chunk_start in range(0, count, _PAIRSWAP_SCORE_CHUNK):
+                    chunk_end = min(chunk_start + _PAIRSWAP_SCORE_CHUNK, count)
+                    pair_chunk = pairs[chunk_start:chunk_end]
+                    first = pair_chunk[:, 0]
+                    second = pair_chunk[:, 1]
+                    first_group = first // group_size
+                    second_group = second // group_size
 
-                deltas = pairswap_delta(
-                    gradient[:, first],
-                    gradient[:, second],
-                    hessian[first, first].unsqueeze(0),
-                    hessian[second, second].unsqueeze(0),
-                    hessian[first, second].unsqueeze(0),
-                    scale[:, first_group],
-                    scale[:, second_group],
-                )
-                up_first = code[:, first] < code_hi[:, first_group]
-                down_first = code[:, first] > code_lo[:, first_group]
-                up_second = code[:, second] < code_hi[:, second_group]
-                down_second = code[:, second] > code_lo[:, second_group]
-                valid = (
-                    up_first & up_second,
-                    up_first & down_second,
-                    down_first & up_second,
-                    down_first & down_second,
-                )
-                zero_delta = torch.zeros_like(deltas[0])
-                masked = [torch.where(ok, delta, zero_delta) for ok, delta in zip(valid, deltas)]
-                best_delta, best_combo = torch.stack(masked, dim=0).min(dim=0)
-                gain = (-best_delta).relu().sum(dim=0)
+                    up_first = code[:, first] < code_hi[:, first_group]
+                    down_first = code[:, first] > code_lo[:, first_group]
+                    up_second = code[:, second] < code_hi[:, second_group]
+                    down_second = code[:, second] > code_lo[:, second_group]
+
+                    deltas = pairswap_delta(
+                        gradient[:, first],
+                        gradient[:, second],
+                        hessian[first, first].unsqueeze(0),
+                        hessian[second, second].unsqueeze(0),
+                        hessian[first, second].unsqueeze(0),
+                        scale[:, first_group],
+                        scale[:, second_group],
+                    )
+                    valid = (
+                        up_first & up_second,
+                        up_first & down_second,
+                        down_first & up_second,
+                        down_first & down_second,
+                    )
+                    stacked = torch.empty(
+                        (4,) + deltas[0].shape, dtype=deltas[0].dtype, device=device
+                    )
+                    for combo_index, delta in enumerate(deltas):
+                        torch.where(
+                            valid[combo_index],
+                            delta,
+                            zero_scalar,
+                            out=stacked[combo_index],
+                        )
+                    del deltas, valid
+                    best_delta, best_combo = stacked.min(dim=0)
+                    del stacked
+                    gain_plane = -best_delta
+                    gain_plane.relu_()
+                    gain = gain_plane.sum(dim=0)
+                    chunk_gain, chunk_index = gain.max(dim=0)
+                    chunk_delta = best_delta.index_select(1, chunk_index.view(1)).squeeze(1)
+                    chunk_combo = best_combo.index_select(1, chunk_index.view(1)).squeeze(1)
+                    if best_gain is None:
+                        best_gain = chunk_gain
+                        chosen_pair_index = chunk_index
+                        chosen_delta = chunk_delta
+                        chosen_combo = chunk_combo
+                        continue
+                    # Keep the first winner on ties across chunks.
+                    better_chunk = chunk_gain > best_gain
+                    best_gain = torch.where(better_chunk, chunk_gain, best_gain)
+                    chosen_pair_index = torch.where(
+                        better_chunk, chunk_index + chunk_start, chosen_pair_index
+                    )
+                    chosen_delta = torch.where(better_chunk, chunk_delta, chosen_delta)
+                    chosen_combo = torch.where(better_chunk, chunk_combo, chosen_combo)
+
                 # Keep the first winner on ties and apply the selected pair
                 # entirely on the device so the batch performs no host
                 # synchronization.
-                best_gain, pair_index = gain.max(dim=0)
                 accepted = ~(best_gain <= 0.0)
-                chosen_pair = torch.where(accepted, pair_index, torch.zeros_like(pair_index))
+                chosen_pair = torch.where(
+                    accepted, chosen_pair_index, torch.zeros_like(chosen_pair_index)
+                )
                 selected = pairs.index_select(0, chosen_pair.view(1)).view(2)
 
-                selected_delta = best_delta.index_select(1, chosen_pair.view(1)).squeeze(1)
-                combo = best_combo.index_select(1, chosen_pair.view(1)).squeeze(1)
+                selected_delta = chosen_delta
+                combo = chosen_combo
                 improving = (selected_delta < 0.0) & accepted
                 # Decode the updated integer codes. Repeatedly adding the
                 # FP32 grid step would accumulate error in the replay weight.
-                signs = sign_table.index_select(0, combo)
+                signs = sign_table_i16.index_select(0, combo)
                 code_columns = code.index_select(1, selected)
-                code_columns.add_(torch.where(improving.unsqueeze(1), signs, 0.0))
+                code_columns.add_(torch.where(improving.unsqueeze(1), signs, zero_i16))
                 code.index_copy_(1, selected, code_columns)
 
                 groups = selected // group_size
                 old_columns = quantized.index_select(1, selected)
+                code_delta = code_columns.to(quantized.dtype) - zero.index_select(1, groups)
                 new_columns = torch.where(
                     accepted,
-                    scale.index_select(1, groups) * (code_columns - zero.index_select(1, groups)),
+                    scale.index_select(1, groups) * code_delta,
                     old_columns,
                 )
                 shifts = new_columns - old_columns
@@ -722,7 +839,7 @@ class ADMMQ(GPTQ):
         hessian: torch.Tensor,
         *,
         eigh_durations: List[_EighTiming],
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]:
         """Prepare the system shared by the candidate grids for this layer attempt."""
 
         diagonal = hessian.diagonal()
@@ -730,16 +847,28 @@ class ADMMQ(GPTQ):
         sigma = safe_diagonal.rsqrt()
         column_sigma = sigma.unsqueeze(0)
 
-        # Diagonal preconditioning: W' = W * Sigma^-1 and H' = Sigma H Sigma.
-        hessian_scaled = hessian * sigma.unsqueeze(0) * sigma.unsqueeze(1)
-        weight_scaled = weight / column_sigma
-        hessian_weight = weight_scaled @ hessian_scaled
+        # Diagonal preconditioning: H' = Sigma H Sigma. Build the float64
+        # factor plane one bounded row chunk at a time so the full float32
+        # preconditioned Hessian never coexists with the eigensolver's FP64
+        # input and output planes.
+        hessian_rows, hessian_columns = hessian.shape
+        chunk_rows = max(
+            1, int(_WORK_CHUNK_BYTES // max(1, hessian_columns * hessian.element_size()))
+        )
+        hessian64 = torch.empty(
+            hessian.shape, dtype=torch.float64, device=hessian.device
+        )
+        for start in range(0, hessian_rows, chunk_rows):
+            end = min(start + chunk_rows, hessian_rows)
+            block = hessian[start:end] * column_sigma
+            block.mul_(sigma[start:end].unsqueeze(1))
+            hessian64[start:end].copy_(block)
+        if hessian_rows:
+            del block
 
         # Time only the factorization, after the Hessian cast and earlier
         # work on this worker's stream have completed. CUDA/HIP timing uses
         # stream-ordered events so it adds no host synchronization.
-        hessian64 = hessian_scaled.to(torch.float64)
-        del hessian_scaled
         timing = _EighTiming(cuda=hessian64.is_cuda)
         try:
             eigenvalues64, eigenvectors64 = linalg_dispatch("eigh", hessian64)
@@ -758,23 +887,32 @@ class ADMMQ(GPTQ):
         eigenvalues64 = eigenvalues64.clamp_min(0)
         condition_number = self._condition_number(eigenvalues64)
         eigenvalues = eigenvalues64.to(weight.dtype)
+        del eigenvalues64
         eigenvectors = eigenvectors64.to(weight.dtype)
-        del eigenvalues64, eigenvectors64
-        return column_sigma, weight_scaled, hessian_weight, eigenvalues, eigenvectors, condition_number
+        del eigenvectors64
+
+        # W' = W Sigma^-1 and W' H'. These planes are built only after the
+        # factorization so they do not raise its peak.
+        hessian_scaled = hessian * column_sigma
+        hessian_scaled.mul_(sigma.unsqueeze(1))
+        weight_scaled = weight / column_sigma
+        hessian_weight = weight_scaled @ hessian_scaled
+        del weight_scaled, hessian_scaled
+        return column_sigma, hessian_weight, eigenvalues, eigenvectors, condition_number
 
     def _admm_solve_with_norm(
         self,
         weight: torch.Tensor,
         hessian: torch.Tensor,
         mse_norm: float,
-        prepare_system: Callable[[], Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]],
+        prepare_system: Callable[[], Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]],
     ) -> Tuple[torch.Tensor, List[_Grid], dict]:
         """Run Algorithm 1 from one fitted grid using the already-damped Hessian."""
 
         cfg = self.qcfg
         rows, columns = weight.shape
         dtype = weight.dtype
-        column_sigma, weight_scaled, hessian_weight, eigenvalues, eigenvectors, condition_number = prepare_system()
+        column_sigma, hessian_weight, eigenvalues, eigenvectors, condition_number = prepare_system()
         rho_initial, rho_update = admm_penalty_schedule(
             condition_number,
             float(cfg.rho),
@@ -787,12 +925,29 @@ class ADMMQ(GPTQ):
         rtn_grids = grids
         initial_objective = self._objective(weight, rtn, hessian)
 
-        discrete = rtn / column_sigma
-        dual = torch.zeros_like(weight_scaled)
-        previous = discrete.clone()
+        # The RTN projection is the previous iterate. Reusing its buffer for
+        # the scaled iterate releases the full unscaled copy; the fallback
+        # path recomputes the projection only when it is actually selected.
+        discrete = rtn.div_(column_sigma)
+        next_discrete = torch.empty_like(discrete)
+        dual = torch.zeros_like(discrete)
+        continuous = torch.empty_like(discrete)
+        target_scaled = torch.empty_like(discrete)
+        target_weight = torch.empty_like(discrete)
+        projected = torch.empty_like(discrete)
         denominator = discrete.square().sum().clamp_min(torch.finfo(dtype).tiny)
 
-        chunk_rows = max(1, int(_WORK_CHUNK_BYTES // max(1, columns * weight.element_size())))
+        chunk_rows = max(
+            1,
+            min(
+                rows,
+                max(1, int(_WORK_CHUNK_BYTES // max(1, columns * weight.element_size()))),
+            ),
+        )
+        rhs_chunk = torch.empty(
+            (chunk_rows, columns), dtype=dtype, device=weight.device
+        )
+        eigenvectors_t = eigenvectors.t()
         # A non-finite iterate cannot recover, but scanning every iteration
         # would add a full-tensor reduction to the healthy path. Check on a
         # bounded cadence; the final objective check is the backstop for a
@@ -817,15 +972,18 @@ class ADMMQ(GPTQ):
 
         for step in range(max_iter):
             rho = admm_rho_at(step, rho_initial, rho_update, update_iter)
-            right_hand_side = hessian_weight + rho * discrete - dual
-            continuous = torch.empty_like(weight_scaled)
             check_iterate = step == 0 or (step + 1) % check_every == 0
             finite_iterate = None
             for start in range(0, rows, chunk_rows):
                 end = min(start + chunk_rows, rows)
-                block = right_hand_side[start:end] @ eigenvectors
-                block = block / (eigenvalues + rho)
-                block = block @ eigenvectors.t()
+                size = end - start
+                rhs = rhs_chunk[:size]
+                torch.mul(discrete[start:end], rho, out=rhs)
+                rhs.add_(hessian_weight[start:end])
+                rhs.sub_(dual[start:end])
+                block = rhs @ eigenvectors
+                block.div_(eigenvalues + rho)
+                block = block @ eigenvectors_t
                 if check_iterate:
                     block_finite = torch.isfinite(block).all()
                     finite_iterate = (
@@ -834,14 +992,21 @@ class ADMMQ(GPTQ):
                         else finite_iterate & block_finite
                     )
                 continuous[start:end] = block
-            del right_hand_side
+            if rows:
+                del block
 
             # The projection target is W + V / rho, not the continuous iterate.
-            target_scaled = continuous + dual / rho
-            target_weight = target_scaled * column_sigma
-            projected = self._project(target_weight, grids)
-            discrete = projected / column_sigma
-            dual = dual + rho * (continuous - discrete)
+            torch.div(dual, rho, out=target_scaled)
+            target_scaled.add_(continuous)
+            torch.mul(target_scaled, column_sigma, out=target_weight)
+            self._project(target_weight, grids, out=projected)
+            torch.div(projected, column_sigma, out=next_discrete)
+            for start in range(0, rows, chunk_rows):
+                end = min(start + chunk_rows, rows)
+                size = end - start
+                torch.sub(continuous[start:end], next_discrete[start:end], out=rhs_chunk[:size])
+                rhs_chunk[:size].mul_(rho)
+                dual[start:end].add_(rhs_chunk[:size])
 
             iterations = step + 1
             check_error = iterations % update_iter == 0
@@ -853,8 +1018,23 @@ class ADMMQ(GPTQ):
             # not on the iterate change: a shrinking change is convergence,
             # while a flat error means the fixed grid has stopped helping.
             # Sample it once per penalty update to bound the extra matmul.
-            current_error = self._objective(weight, projected, hessian) if check_error else None
-            d_rel = (discrete - previous).square().sum() / denominator if check_stop else None
+            current_error = (
+                self._objective(
+                    weight,
+                    projected,
+                    hessian,
+                    scratch_delta=target_weight,
+                    scratch_product=projected,
+                )
+                if check_error
+                else None
+            )
+            if check_stop:
+                torch.sub(next_discrete, discrete, out=target_weight)
+                target_weight.square_()
+                d_rel = target_weight.sum() / denominator
+            else:
+                d_rel = None
 
             # A non-finite iterate, the sampled objective and the early-stop
             # metric all live on the device. Read them together so an iteration
@@ -917,39 +1097,44 @@ class ADMMQ(GPTQ):
                 flat = first_error == 0.0 or spread / first_error < float(cfg.stagnation_tol)
                 if flat:
                     refresh_attempted = True
-                    continuous_weight = continuous * column_sigma
-                    refreshed = self._fit_grids(continuous_weight, mse_norm=mse_norm)
-                    refreshed_projection = self._project(target_weight, refreshed)
-                    refreshed_discrete = refreshed_projection / column_sigma
+                    torch.mul(continuous, column_sigma, out=projected)
+                    refreshed = self._fit_grids(projected, mse_norm=mse_norm)
+                    torch.mul(target_scaled, column_sigma, out=target_weight)
+                    self._project(target_weight, refreshed, out=projected)
+                    torch.div(projected, column_sigma, out=target_weight)
                     refresh_reads = [
-                        projection_objective(target_scaled, discrete),
-                        projection_objective(target_scaled, refreshed_discrete),
+                        _projection_objective_into(target_scaled, next_discrete, projected),
+                        _projection_objective_into(target_scaled, target_weight, projected),
                     ]
                     if check_stop:
-                        refresh_reads.append(
-                            (refreshed_discrete - previous).square().sum() / denominator
-                        )
+                        torch.sub(target_weight, discrete, out=projected)
+                        projected.square_()
+                        refresh_reads.append(projected.sum() / denominator)
                     refresh_values = torch.stack(refresh_reads).tolist()
                     old_value, new_value = refresh_values[0], refresh_values[1]
                     if refresh_accepts(new_value, old_value, float(cfg.refresh_accept_rel)):
                         refresh_accepted = True
                         refresh_improvement = 0.0 if old_value == 0.0 else (old_value - new_value) / old_value
-                        dual = dual + rho * (discrete - refreshed_discrete)
-                        discrete = refreshed_discrete
+                        torch.sub(next_discrete, target_weight, out=projected)
+                        projected.mul_(rho)
+                        dual.add_(projected)
+                        next_discrete.copy_(target_weight)
                         grids = refreshed
                         if check_stop:
                             d_rel_value = refresh_values[2]
 
             # Measure convergence on the iterate that will carry into the
             # next solve, including any accepted grid refresh.
-            if check_stop and d_rel_value < early_stop_tol:
+            stop_now = check_stop and d_rel_value < early_stop_tol
+            discrete, next_discrete = next_discrete, discrete
+            if stop_now:
                 stop_reason = "early_stop"
                 break
-            previous = discrete
 
-        quantized = discrete * column_sigma
         # Land exactly on the final grid so packing recovers integer codes.
-        quantized = self._project(quantized, grids)
+        quantized = self._project(discrete.mul_(column_sigma), grids)
+        del next_discrete, dual, continuous, target_scaled, target_weight, projected
+        del rhs_chunk, discrete
 
         pairswap_ran = self._should_pairswap(condition_number)
         if pairswap_ran:
@@ -972,7 +1157,7 @@ class ADMMQ(GPTQ):
                 initial_objective_value,
                 final_value if final_finite else "nan",
             )
-            quantized = rtn
+            quantized = self._project(weight, rtn_grids)
             grids = rtn_grids
             final_value = initial_objective_value
             flips = 0
@@ -1060,9 +1245,14 @@ class ADMMQ(GPTQ):
         blocksize: int,
         target_device: Optional[torch.device] = None,
         hessian_diag: Optional[torch.Tensor] = None,
+        weight: Optional[torch.Tensor] = None,
     ):
         result = super()._fallback_quantize(
-            strategy, blocksize, target_device=target_device, hessian_diag=hessian_diag
+            strategy,
+            blocksize,
+            target_device=target_device,
+            hessian_diag=hessian_diag,
+            weight=weight,
         )
         diagnostics = self.admmq_diagnostics
         if diagnostics is not None:
