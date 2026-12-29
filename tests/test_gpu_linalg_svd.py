@@ -33,6 +33,52 @@ def _check_factors(matrix, result, tolerance=1e-6):
     assert (s >= 0).all()
 
 
+def _peak_allocated_delta(call):
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    result = call()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    return peak, result
+
+
+def _svd_peak(device, shape):
+    matrix = torch.randn(shape, device=device)
+    assert _gpu_svd.svd_supported(matrix, full_matrices=False)
+
+    def call():
+        return _gpu_svd.svd(matrix, full_matrices=False)
+
+    peak, result = _peak_allocated_delta(call)
+    assert result[0].device == device
+    return peak
+
+
+def test_large_batch_jacobi_workspace_is_bounded(device):
+    _gpu_svd.svd(torch.randn((12, 64, 64), device=device), full_matrices=False)
+    small = _svd_peak(device, (1024, 128, 64))
+    large = _svd_peak(device, (2048, 128, 64))
+
+    # Per-matrix outputs for 128x64 are u: 128x64, s: 64 and vh: 64x64.
+    output_growth = 1024 * (128 * 64 + 64 + 64 * 64) * torch.finfo(torch.float32).bits // 8
+    assert large - small <= output_growth + 8 * 1024 * 1024, (
+        f"Jacobi SVD workspace grew by {(large - small) / 1024 / 1024:.2f} MiB "
+        f"when only {output_growth / 1024 / 1024:.2f} MiB of outputs were added"
+    )
+
+
+def test_large_batch_pinv_matches_fp64_oracle(device):
+    generator = torch.Generator(device=device).manual_seed(223)
+    matrix = torch.randn((1024, 128, 64), device=device, generator=generator)
+    assert _gpu_svd.pinv_supported(matrix)
+    actual = _gpu_svd.pinv(matrix)
+    cutoff = max(matrix.shape[-2:]) * torch.finfo(matrix.dtype).eps
+    reference = torch.linalg.pinv(matrix[:8].double(), rtol=cutoff)
+    error = torch.linalg.vector_norm(actual[:8].double() - reference)
+    assert error <= 1e-6 * torch.linalg.vector_norm(reference)
+
+
 @pytest.mark.parametrize("shape", [(4, 3), (4, 8), (7, 8), (8, 8), (2, 6, 16, 48), (16, 32, 64), (32, 64, 32), (12, 64, 64), (16, 96, 96), (32, 128, 128)])
 def test_svd_factors(device, shape):
     generator = torch.Generator().manual_seed(71)

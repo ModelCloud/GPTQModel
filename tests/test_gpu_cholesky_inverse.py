@@ -44,6 +44,33 @@ def _assert_inverse(actual, reference):
     assert (actual.double() - reference).norm() <= 1e-6 * reference.norm()
 
 
+def _peak_allocated_delta(call):
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    result = call()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - baseline
+    return peak, result
+
+
+def test_blocked_inverse_reuses_output_for_merge_workspace(device):
+    order = 2048
+    factor = torch.eye(order, device=device)
+    output = torch.empty_like(factor)
+    assert cholesky_inverse_supported(factor, out=output)
+
+    cholesky_inverse(factor, out=output)  # Build the extension before measuring.
+    peak, result = _peak_allocated_delta(lambda: cholesky_inverse(factor, out=output))
+    assert result is output
+
+    inverse_bytes = order * order * factor.element_size()
+    assert peak <= inverse_bytes + 1024 * 1024, (
+        f"cholesky_inverse retained {peak / 1024 / 1024:.2f} MiB while the "
+        f"inverse workspace alone is {inverse_bytes / 1024 / 1024:.2f} MiB"
+    )
+
+
 @pytest.mark.parametrize("n", [16, 47, 63, 144, 176, 224, 256, 272, 288, 768, 1008, 1184, 1568, 4096], indirect=True)
 @pytest.mark.parametrize("upper", [False, True])
 def test_cholesky_inverse_matches_float64(device, n, upper):
