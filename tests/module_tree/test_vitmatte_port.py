@@ -89,5 +89,21 @@ def test_vitmatte_nested_checkpoint_and_packed_reload(tmp_path, recipe):
     assert packed.tokenizer is None
     inputs = packed.processor(images[-1], trimaps=images[-1, :1], return_tensors="pt")
     assert inputs.pixel_values.shape == (1, 4, 64, 64)
+    inputs["pixel_values"] = inputs.pixel_values.bfloat16()
     with torch.inference_mode():
         torch.testing.assert_close(packed(**inputs).alphas, working(**inputs).alphas, atol=0, rtol=0)
+
+
+def test_vitmatte_normalizes_rgb_only_and_pads_after_rescaling():
+    from PIL import Image
+
+    from gptqmodel.models.ports.vitmatte.processing import VitMatteProcessor
+
+    processor = VitMatteProcessor.load(_PORT)
+    image = Image.new("RGB", (41, 67), (0, 128, 255))
+    mask = Image.new("L", image.size, 128)
+    x = processor(image, trimaps=mask).pixel_values
+    assert x.shape == (1, 4, 96, 64)
+    torch.testing.assert_close(x[0, :, 66, 40], torch.tensor([-1, 1 / 255, 1, 128 / 255]))
+    assert not x[:, :, 67:].count_nonzero()
+    assert not x[:, :, :, 41:].count_nonzero()

@@ -22,7 +22,17 @@ class VitMatteConfig(ModelingConfig):
             or b.get("patch_size", 16) != 16
             or b.get("num_hidden_layers", 12) != 12
             or not b.get("use_relative_position_embeddings")
+            or b.get("num_attention_heads", 0) < 1
             or self.hidden_size % b["num_attention_heads"]
+            or b.get("window_size", 0) < 1
+            or b.get("image_size", 0) < 16
+            or b.get("pretrain_image_size", 224) != 224
+            or not b.get("use_absolute_position_embeddings", True)
+            or not b.get("qkv_bias", True)
+            or b.get("mlp_ratio", 4) != 4
+            or b.get("out_indices") != [12]
+            or "window_block_indices" not in b
+            or "residual_block_indices" not in b
             or len(self.convstream_hidden_sizes) != 3
             or len(self.fusion_hidden_sizes) != 4
         ):
