@@ -383,15 +383,68 @@ class TesseraQProcessor(GPTQProcessor):
             if _accepts_keyword(block, key)
         }
 
+    def _collect_live_columns(
+        self,
+        block: nn.Module,
+        target_paths: List[str],
+        batches: List[Any],
+        kwargs_list: List[Dict[str, Any]],
+        attention_masks: Optional[List[Any]],
+        position_ids: Optional[List[Any]],
+        device: torch.device,
+    ) -> Dict[str, torch.Tensor]:
+        """Record columns observed in the dense FP32 student replay."""
+
+        live_columns: Dict[str, torch.Tensor] = {}
+        handles = []
+        current_keep = None
+
+        def make_hook(name: str):
+            def hook(_module, inp):
+                if not inp or not torch.is_tensor(inp[0]) or inp[0].ndim < 1:
+                    return
+                tensor = inp[0]
+                rows = tensor.reshape(-1, tensor.shape[-1])
+                if torch.is_tensor(current_keep) and current_keep.numel() == rows.shape[0]:
+                    rows = rows[current_keep.reshape(-1).to(device=rows.device, dtype=torch.bool)]
+                observed = rows.any(dim=0)
+                previous = live_columns.get(name)
+                live_columns[name] = observed if previous is None else previous | observed
+
+            return hook
+
+        try:
+            for local_name in target_paths:
+                child = block.get_submodule(local_name)
+                handles.append(child.register_forward_pre_hook(make_hook(local_name)))
+            with torch.no_grad():
+                for index, batch in enumerate(batches):
+                    if not batch:
+                        continue
+                    current_keep = CapturedAttentionMasks.keep_for_batch(attention_masks, index)
+                    values = [_fresh_value(item, device, torch.float32) for item in batch]
+                    kwargs = self._replay_kwargs(
+                        block=block,
+                        captured=kwargs_list[index] if index < len(kwargs_list) else {},
+                        attention_mask=attention_masks[index] if attention_masks is not None else None,
+                        position_ids=position_ids[index] if position_ids is not None else None,
+                        device=device,
+                    )
+                    block(*values, **kwargs)
+        finally:
+            for handle in handles:
+                handle.remove()
+        return live_columns
+
     def _build_training_block(
         self,
         *,
-        pristine: nn.Module,
+        clone: nn.Module,
         tasks: List[_TesseraQTask],
         device: torch.device,
         qcfg: QuantizeConfig,
-    ) -> Tuple[nn.Module, List[Dict[str, Any]]]:
-        clone = self._clone_for_training(pristine, device)
+        live_columns: Dict[str, torch.Tensor],
+    ) -> List[Dict[str, Any]]:
         specs: List[Dict[str, Any]] = []
         activation = str(qcfg.rounding_activation)
         optimize_scale = bool(qcfg.optimize_scale)
@@ -416,11 +469,18 @@ class TesseraQProcessor(GPTQProcessor):
                     f"TesseraQProcessor: weight shape mismatch for `{task.named_module.full_name}`: "
                     f"{tuple(source_weight.shape)} vs {expected_shape}."
                 )
+            observed = live_columns.get(local_name)
+            dead_columns = None
+            # A projection with no observed inputs keeps its weight-range grid.
+            if observed is not None and bool(observed.any()) and not bool(observed.all()):
+                dead_columns = ~observed
+                source_weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
             grid = build_grid(
                 source_weight,
                 bits=int(task.bits),
                 group_size=int(task.group_size),
                 scale_floor=scale_floor,
+                dead_columns=dead_columns,
             )
             state = initialize_state(source_weight, grid, activation=activation)
             wrapper = _TesseraQLinear(
@@ -438,12 +498,13 @@ class TesseraQProcessor(GPTQProcessor):
                 {
                     "task": task,
                     "local_name": local_name,
+                    "dead_columns": dead_columns,
                     "wrapper": wrapper,
                     "grid": grid,
                     "state": state,
                 }
             )
-        return clone, specs
+        return specs
 
     @staticmethod
     def _token_squared_errors(
@@ -579,8 +640,22 @@ class TesseraQProcessor(GPTQProcessor):
         if positions is not None and len(positions) != len(inputs):
             positions = None
 
-        block, specs = self._build_training_block(
-            pristine=pristine, tasks=tasks, device=device, qcfg=qcfg
+        block = self._clone_for_training(pristine, device)
+        live_columns = self._collect_live_columns(
+            block,
+            [task.named_module.name for task in tasks],
+            inputs,
+            kwargs_list,
+            masks,
+            positions,
+            device,
+        )
+        specs = self._build_training_block(
+            clone=block,
+            tasks=tasks,
+            device=device,
+            qcfg=qcfg,
+            live_columns=live_columns,
         )
         thresholds = tuple(float(v) for v in qcfg.thresholds)
         direction = str(qcfg.harden_direction)
@@ -617,6 +692,8 @@ class TesseraQProcessor(GPTQProcessor):
                 for spec in specs:
                     wrapper = spec["wrapper"]
                     wrapper.source_weight.copy_(pristine.get_submodule(spec["local_name"]).weight)
+                    if spec["dead_columns"] is not None:
+                        wrapper.source_weight.masked_fill_(spec["dead_columns"].unsqueeze(0), 0.0)
                     wrapper.use_fixed_weight = False
 
             for threshold in thresholds:

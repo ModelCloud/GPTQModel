@@ -937,3 +937,52 @@ def test_finite_span_overflow_keeps_a_finite_scale(device):
     expected = (2.0**128) / MAXQ
     assert float(scale.item()) <= expected * (1.0 + 2.0**-20)
     assert float(scale.item()) >= expected * 0.2
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_smooth_mse_mixed_capture_uses_full_input_energy(monkeypatch, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    inputs = torch.arange(16 * GROUP_SIZE).reshape(16, GROUP_SIZE).remainder(7).float()
+    inputs[:, 0] = 0
+    inputs[4:, 1] = 0
+    inputs[:4, 2] = 0
+    config = GPTQConfig(
+        bits=4, group_size=GROUP_SIZE, sym=True, offload_to_disk=False,
+        fallback=Fallback(threshold=10**9, strategy=FallbackStrategy.RTN, smooth=SmoothMSE()),
+    )
+    task = GPTQ(torch.nn.Linear(GROUP_SIZE, 8, bias=False, device=device), config)
+    task.quantizer.configure(perchannel=True)
+    task.expected_nsamples = len(inputs)
+    task.add_batch(inputs[:4].to(device), None)
+    task.materialize_global_hessian(target_device=torch.device(device))
+    task.add_batch(inputs[4:].to(device), None)
+
+    moved = []
+    waits = []
+    wait = task._wait_hessian_ready
+
+    def record_wait(target):
+        waits.append(target)
+        wait(target)
+
+    move = gptq_module.safe_move_to
+
+    def record_move(source, *args, **kwargs):
+        moved.append(source.shape)
+        return move(source, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gptq_module, "safe_move_to", record_move)
+        patch.setattr(task, "_wait_hessian_ready", record_wait)
+        diagonal = task._captured_hessian_diagonal(torch.device("cpu"))
+    assert waits == [torch.device("cpu")]
+    energy = inputs.double().square().sum(dim=0)
+    torch.testing.assert_close(diagonal.double(), 2 * energy / len(inputs), rtol=0, atol=0)
+    if device == "cuda":
+        assert moved == [(GROUP_SIZE,), (GROUP_SIZE,)]
+
+    captured = _spy_mse_weights(monkeypatch, gptq_module)
+    task.quantize(blocksize=GROUP_SIZE)
+    assert captured
+    _assert_weights_follow_hessian(captured[0].cpu(), energy.float())

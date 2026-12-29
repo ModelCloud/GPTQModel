@@ -57,7 +57,7 @@ is fitted once from the source weight before the sweep, matching the paper's
 fixed-grid solver.
 
 Damping defaults to zero, the unregularized paper objective. A positive
-`damp_percent` adds `damp_percent * mean(diag(H))` to the Hessian diagonal;
+`damp_percent` adds `damp_percent * mean(diag(H)[live])` to the working Hessian diagonal;
 `damp_auto_increment` is rejected because QuantEase does not run GPTQ's
 incremental damp-recovery grid. Activation-stream quantization and nested GPTQ
 refiners (`gptaq`, `foem`, `g2ptq`, `gsq`, `jointq`) are not supported.
@@ -80,8 +80,10 @@ flowchart TD
     Capture["GPTQProcessor captures the input Gram"] --> Task["QuantEase._quantize_impl"]
     Task --> Eligible{"Enough calibration for the sweep?"}
     Eligible -->|No| GPTQ["GPTQ handles the configured fallback"]
-    Eligible -->|Yes| Solve["Fit grids and run quantease_solve"]
-    Solve -->|Accelerator allocation fails| Retry["Repeat the solve on CPU"]
+    Eligible -->|Yes| Grid["Mask dead weights and damp a working Hessian"]
+    Grid --> Solve["Fit grids and run quantease_solve"]
+    Grid -->|Accelerator allocation fails| Retry["Repeat from the original capture and weights on CPU"]
+    Solve -->|Accelerator allocation fails| Retry
     Solve -->|Completed| Result{"Finite result?"}
     Retry -->|Completed| Result
     Result -->|Yes| Replay["Restore column order and finalize_replay_pack"]

@@ -46,7 +46,7 @@ settings are stored under `meta`.
 | Stage | Standard GPTQ | TesseraQ |
 | --- | --- | --- |
 | Calibration | Capture projection inputs and accumulate Hessians. | Replay each pristine decoder block to obtain clean targets. |
-| Fit | Quantize projections with Hessian-based error feedback. | Train rounding variables and group scales against block outputs. |
+| Fit | Quantize projections with Hessian-based error feedback. | Capture live columns from the student stream, then train rounding variables and group scales against block outputs. |
 | Pack | Recover integer codes from replay weights and the affine grid. | Pass the final integer codes and stored FP16 scales to the packer. |
 
 ```mermaid
@@ -54,9 +54,12 @@ flowchart TD
     A["GPTQModel.quantize"] --> B{"Supported options?"}
     B -->|No| X["Reject before calibration replay"]
     B -->|Yes| C["Replay pristine block on clean inputs"]
+    B -->|Yes| N["Select the student prefix with quant_out"]
+    N --> R["Replay the dense FP32 copy to capture live columns"]
+    R --> Q["Fit grids, excluding dead columns in partially observed projections"]
     C --> L["Score initial soft weights with _evaluate_block_loss"]
-    N["Use quantized prefix if quant_out is enabled"] --> L
-    L --> D["Restore source weights and fit FP32 block copy"]
+    Q --> L
+    L --> D["Restore masked source weights and fit FP32 block copy"]
     D --> E["Harden codes, fold scales and offload each projection"]
     E --> P["Score final weights with _evaluate_block_loss"]
     L & P --> Z["Reject missing tokens or non-finite loss"]
@@ -95,6 +98,8 @@ optimizer updates the remaining rounding variables and scale factors for
 With `quant_out=True`, later blocks train against the quantized prefix output
 while their target comes from the floating-point prefix; set it to `False` to
 train both streams from the same floating-point input.
+Grid initialization uses live columns observed on the selected student inputs.
+Projections with no observed signal use their original weight ranges.
 
 After the final round, the remaining variables harden and the learned scale
 factor is folded into one FP16 scale per group:

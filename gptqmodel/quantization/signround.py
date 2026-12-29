@@ -248,6 +248,7 @@ def signround_train(
     use_best_mse: bool = True,
     scale_dtype: torch.dtype = torch.float16,
     replay_dtype: Optional[torch.dtype] = None,
+    dead_columns: Optional[torch.Tensor] = None,
 ) -> SignRoundResult:
     """Train SignRound rounding/clipping parameters against captured inputs.
 
@@ -284,6 +285,23 @@ def signround_train(
     x = activations.detach().to(device=device, dtype=work_dtype)
     if not bool(torch.isfinite(w).all() & torch.isfinite(x).all()):
         raise ValueError("SignRound requires finite weights and calibration rows.")
+    if dead_columns is None:
+        dead = ~x.any(dim=0)
+    else:
+        dead = dead_columns.to(device=device, dtype=torch.bool)
+        if dead.shape != (columns,):
+            raise ValueError(
+                f"SignRound dead_columns shape {tuple(dead.shape)} must match "
+                f"weight columns ({columns},)."
+            )
+    if bool(dead.all()):
+        dead = torch.zeros_like(dead)
+    if bool(dead.any()):
+        # Calibration-dead columns carry no signal and must not set the
+        # group's clipping bounds. The existing zero-anchored bounds make a
+        # neutralized column equivalent to excluding it from the range.
+        w = w.clone()
+        w.masked_fill_(dead.unsqueeze(0), 0.0)
 
     v = torch.zeros_like(w, requires_grad=True)
     max_scale = torch.zeros((rows, groups), dtype=work_dtype, device=device, requires_grad=True)
@@ -459,15 +477,22 @@ class SignRound(GPTQ):
 
         start_time = time.time()
         result_device = torch.device(self.module.weight.data.device)
-        # Low-calibration fallback above still uses GPTQ's capture. The
-        # SignRound solve only needs its reservoir, so free the Gram first.
-        self.release_hessian_state()
-
-        module_copy = self.module_copy
-        self.module_copy = None
         device = torch.device(result_device)
         if device.type == "meta":
             device = torch.device("cpu")
+
+        # Retain only the Hessian diagonal needed to identify dead columns;
+        # the SignRound solve itself only needs the reservoir.
+        dead_columns = None
+        try:
+            hessian_diagonal = self._captured_hessian_diagonal(device)
+            if hessian_diagonal is not None:
+                dead_columns = hessian_diagonal[: self._original_columns] == 0
+        finally:
+            self.release_hessian_state()
+
+        module_copy = self.module_copy
+        self.module_copy = None
 
         def solve():
             # The looper runs in inference mode, while training needs autograd.
@@ -488,6 +513,11 @@ class SignRound(GPTQ):
                     seed=int(self.qcfg.seed),
                     use_best_mse=self.qcfg.use_best_mse,
                     replay_dtype=self.module.weight.dtype,
+                    dead_columns=(
+                        None
+                        if dead_columns is None
+                        else dead_columns.to(device=device)
+                    ),
                 )
 
         def prepare_cpu(cpu_device):

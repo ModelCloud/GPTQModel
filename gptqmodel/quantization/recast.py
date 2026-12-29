@@ -146,6 +146,19 @@ def _require_2d(tensor: torch.Tensor, name: str) -> Tuple[int, int]:
     return rows, columns
 
 
+def _dead_columns_from_energy(energy: torch.Tensor) -> torch.Tensor:
+    """Return calibration-dead input columns for one input-energy vector.
+
+    An all-dead vector means the layer received no usable calibration signal;
+    leave its columns live so the existing weight-range fallback still runs.
+    """
+
+    dead = (energy <= 0) | ~torch.isfinite(energy)
+    if bool(dead.all()):
+        return torch.zeros_like(dead)
+    return dead
+
+
 def _mode_bounds(mode: str, bits: int) -> Tuple[int, int]:
     """Return ``(max_code, fixed_zero)`` for one ReCast format."""
 
@@ -232,6 +245,10 @@ def initialize_recast_grid(
     device = weight.device
     work_weight = weight.to(device=device, dtype=work)
     work_h = h.to(device=device, dtype=work)
+    dead = _dead_columns_from_energy(work_h)
+    if bool(dead.any()):
+        work_weight = work_weight.clone()
+        work_weight.masked_fill_(dead.unsqueeze(0), 0.0)
     step = _effective_group_size(columns, group_size)
     groups = codec.recast_group_count(columns, group_size)
     max_code, fixed_zero = _mode_bounds(mode, bits)
@@ -882,6 +899,7 @@ def finalize_recast_quantization(
     hessian: Optional[torch.Tensor] = None,
     damping: float = 0.01,
     work_dtype: Optional[torch.dtype] = None,
+    dead_columns: Optional[torch.Tensor] = None,
 ) -> ReCastQuantResult:
     """Round the grid to FP16, encode codes with the stored grid, and pack."""
 
@@ -927,6 +945,19 @@ def finalize_recast_quantization(
         hessian,
     )
     device = weight.device
+    if dead_columns is not None:
+        dead = dead_columns.to(device=device, dtype=torch.bool)
+        if dead.shape != (columns,):
+            raise ValueError(
+                f"dead_columns must have shape ({columns},), got {tuple(dead.shape)}."
+            )
+    else:
+        dead = None
+        if (
+            hessian is not None
+            and tuple(hessian.shape) == (columns, columns)
+        ):
+            dead = _dead_columns_from_energy(hessian.diagonal())
     scales_fp16, zeros_fp16, scales_eff, zeros_eff = _round_grid_for_storage(
         scales,
         zeros,
@@ -943,7 +974,10 @@ def finalize_recast_quantization(
     )
 
     if quantizer == "rtn":
-        weight_work = weight.to(device, dtype=work)
+        mask_weight = dead is not None and bool(dead.any())
+        weight_work = weight.to(device, dtype=work, copy=mask_weight)
+        if mask_weight:
+            weight_work.masked_fill_(dead.unsqueeze(0), 0.0)
         codes = _encode_fixed_grid(
             weight_work,
             scales_work,
@@ -958,6 +992,8 @@ def finalize_recast_quantization(
             weight.detach().to(device=device, dtype=work).clone(),
             hessian.detach().to(device=device, dtype=work).clone(),
         ]
+        if dead is not None:
+            owned_work[0].masked_fill_(dead.unsqueeze(0), 0.0)
         codes = _fixed_grid_gptq_work(
             owned_work,
             scales_work,
