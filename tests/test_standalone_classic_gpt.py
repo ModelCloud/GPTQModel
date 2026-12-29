@@ -191,3 +191,65 @@ def test_neo_validates_historical_attention_buffers(tmp_path, corruption):
             model.normalize_checkpoint_index(index)
     else:
         assert set(model.normalize_checkpoint_index(index).keys()) == {learned, unknown}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("mask_kind", ["none", "additive", "bool"])
+def test_standalone_gpt_neo_attention_matches_reference(dtype, mask_kind):
+    from transformers import GPTNeoConfig
+    from transformers.models.gpt_neo.modeling_gpt_neo import GPTNeoAttention
+
+    from gptqmodel_torch.classic_gpt import _NeoAttention
+
+    torch.manual_seed(17)
+    width, heads, batch, length = 32, 4, 2, 7
+    config = GPTNeoConfig(
+        hidden_size=width,
+        num_heads=heads,
+        num_layers=1,
+        max_position_embeddings=32,
+        attention_types=[[["global"], 1]],
+        attention_layers=["global"],
+        window_size=8,
+        vocab_size=41,
+        intermediate_size=64,
+        attention_dropout=0.0,
+        resid_dropout=0.0,
+        embed_dropout=0.0,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=0,
+    )
+    config._attn_implementation = "eager"
+    reference = GPTNeoAttention(config, 0).eval()
+    local = _NeoAttention(
+        {"hidden_size": width, "attention_heads": heads, "scale_attn_weights": True, "model_type": "gpt_neo"},
+        0,
+        None,
+    ).eval()
+    with torch.no_grad():
+        local.attention.q.weight.copy_(reference.attention.q_proj.weight)
+        local.attention.k.weight.copy_(reference.attention.k_proj.weight)
+        local.attention.v.weight.copy_(reference.attention.v_proj.weight)
+        local.attention.out.weight.copy_(reference.attention.out_proj.weight)
+        local.attention.out.bias.copy_(reference.attention.out_proj.bias)
+
+    reference = reference.to(dtype)
+    local = local.to(dtype)
+    hidden = torch.randn(batch, length, width, dtype=dtype)
+    causal = torch.ones(length, length, dtype=torch.bool).tril()[None, None]
+    if mask_kind == "none":
+        reference_mask = local_mask = None
+    elif mask_kind == "additive":
+        mask = torch.zeros(1, 1, length, length, dtype=torch.float32)
+        mask = mask.masked_fill(~causal, torch.finfo(torch.float32).min).to(dtype)
+        reference_mask = local_mask = mask
+    else:
+        local_mask = causal.expand(batch, 1, length, length)
+        reference_mask = torch.zeros(batch, 1, length, length, dtype=torch.float32)
+        reference_mask = reference_mask.masked_fill(~local_mask, torch.finfo(torch.float32).min).to(dtype)
+
+    with torch.inference_mode():
+        expected, _ = reference(hidden, attention_mask=reference_mask, output_attentions=True)
+        actual = local(hidden, local_mask, None)
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)

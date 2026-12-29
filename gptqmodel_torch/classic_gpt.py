@@ -29,11 +29,33 @@ def _attend(query, key, value, index, mask, cache, scale=None):
     return mixed.transpose(1, 2).flatten(2)
 
 
+def _attend_fp32(query, key, value, index, mask, cache, scale=None):
+    if cache is not None:
+        key, value = cache.update(key, value, index)
+    scores = query.float() @ key.float().transpose(-1, -2)
+    if scale is not None:
+        scores = scores * scale
+    if mask is None:
+        if query.size(-2) > 1:
+            query_positions = torch.arange(query.size(-2), device=query.device)
+            key_positions = torch.arange(key.size(-2), device=key.device)
+            query_positions = query_positions + (key.size(-2) - query.size(-2))
+            allowed = key_positions[None, :] <= query_positions[:, None]
+            scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
+    elif mask.dtype == torch.bool:
+        scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
+    else:
+        scores = scores + mask
+    weights = scores.softmax(dim=-1).to(value.dtype)
+    return (weights @ value).transpose(1, 2).flatten(2)
+
+
 class _SplitAttention(nn.Module):
     projection_bias = False
     input_projection_names = ("q", "k", "v")
     output_projection_name = "out"
     scaled_attention = False
+    eager_fp32 = False
 
     def __init__(self, config, index, group):
         super().__init__()
@@ -51,14 +73,19 @@ class _SplitAttention(nn.Module):
             getattr(self, name)(source).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
             for name, source in zip(self.input_projection_names, (query_source, hidden, hidden), strict=True)
         )
-        mixed = _attend(query, key, value, self.index, mask, cache, self.scale)
+        attend = _attend_fp32 if self.eager_fp32 else _attend
+        mixed = attend(query, key, value, self.index, mask, cache, self.scale)
         return getattr(self, self.output_projection_name)(mixed)
+
+
+class _NeoProjectionAttention(_SplitAttention):
+    eager_fp32 = True
 
 
 class _NeoAttention(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
-        self.attention = _SplitAttention(config, index, group)
+        self.attention = _NeoProjectionAttention(config, index, group)
 
     def forward(self, x, mask, cache):
         return self.attention(x, mask, cache)
