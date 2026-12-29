@@ -28,3 +28,13 @@ def checkpoint_key(name):
     if name.endswith(".weight_v"):
         return name.removesuffix("weight_v") + "parametrizations.weight.original1"
     return name
+
+
+def normalize_checkpoint_state(state_dict):
+    normalized = {}
+    for source, tensor in state_dict.items():
+        owner = checkpoint_key(source)
+        if owner in normalized:
+            raise ValueError(f"Multiple VITS checkpoint tensors resolve to {owner!r}")
+        normalized[owner] = tensor
+    return normalized

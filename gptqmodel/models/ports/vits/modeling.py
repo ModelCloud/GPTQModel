@@ -24,6 +24,7 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from .acoustics import VitsDuration, VitsLatentFlow, VitsPosteriorEncoder, VitsVocoder
+from .checkpoint import normalize_checkpoint_state
 from .configuration import VitsConfig
 
 
@@ -160,6 +161,7 @@ class VitsTextEncoder(nn.Module):
 class VitsModel(TypedModelBase):
     config_class = VitsConfig
     base_model_prefix = ""
+    _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
     _supports_sdpa = False
     _supports_flash_attn = False
     _supports_flex_attn = False
