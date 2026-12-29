@@ -31,7 +31,7 @@ from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from .config import FallbackStrategy, QuantEaseConfig
 from .gptq import GPTQ
-from .quantizer import _replace_zero_scale
+from .quantizer import _neutralize_dead_columns, _replace_zero_scale
 
 
 log = setup_logger()
@@ -291,12 +291,31 @@ class QuantEase(GPTQ):
 
             original_diagonal = hessian.diagonal().clone()
             dead_columns = (original_diagonal <= 0) | ~torch.isfinite(original_diagonal)
+            live_columns = ~dead_columns
+            live_mean = (
+                original_diagonal[live_columns].mean()
+                if bool(live_columns.any())
+                else original_diagonal.mean()
+            )
 
             permutation = None
             if self.qcfg.desc_act:
                 # The deterministic ordering contract applies to every
                 # quantization permutation, including activation ordering.
                 permutation = torch.argsort(original_diagonal, descending=True, stable=True)
+
+            # Neutralize calibration-dead columns before fitting the grids so
+            # their raw weights cannot set the group range. Only live columns
+            # contribute to the damping mean. An all-dead module keeps its
+            # existing RTN-like behavior instead of zeroing the whole layer.
+            if bool(dead_columns.any()) and bool(live_columns.any()):
+                helper_dead = _neutralize_dead_columns(hessian, weight)
+                extra_dead = dead_columns & ~helper_dead
+                if bool(extra_dead.any()):
+                    hessian.diagonal().masked_fill_(extra_dead, live_mean)
+                    weight.masked_fill_(extra_dead.unsqueeze(0), 0.0)
+
+            if permutation is not None:
                 weight = weight[:, permutation]
                 hessian = hessian[permutation[:, None], permutation]
                 dead_columns = dead_columns[permutation]
@@ -304,7 +323,7 @@ class QuantEase(GPTQ):
             if damping > 0.0:
                 if permutation is None:
                     hessian = hessian.clone()
-                hessian.diagonal().add_(damping * original_diagonal.mean())
+                hessian.diagonal().add_(damping * live_mean)
 
             grids = self._fit_grids(weight)
 

@@ -29,6 +29,7 @@ from ..quantization.recast import (
     RECAST_MIN_SCALE,
     ReCastBlockOptimizer,
     ReCastPrefixLinear,
+    _dead_columns_from_energy,
     finalize_recast_quantization,
     initialize_recast_grid,
     recast_clip_ratios,
@@ -490,14 +491,17 @@ class ReCastProcessor(GPTQProcessor):
             if source is None:
                 continue
             weight = source.detach().to(device=device, dtype=torch.float32).clone()
-            child.weight = nn.Parameter(weight, requires_grad=True)
-            current_params.append(child.weight)
             bits = int(module_config.bits)
             h = energies.get(local_name)
             if h is None:
                 h = torch.ones(weight.shape[1], dtype=torch.float32, device=device)
             else:
                 h = h.to(device=device, dtype=torch.float32)
+            dead_columns = _dead_columns_from_energy(h)
+            if bool(dead_columns.any()):
+                weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
+            child.weight = nn.Parameter(weight, requires_grad=True)
+            current_params.append(child.weight)
             grid = initialize_recast_grid(
                 weight.detach(),
                 h,
@@ -522,6 +526,8 @@ class ReCastProcessor(GPTQProcessor):
                     "zeros": zeros,
                     "h": h,
                     "bits": bits,
+                    "dead_columns": dead_columns.detach().clone(),
+                    "has_dead_columns": bool(dead_columns.any()),
                 }
             )
 
@@ -749,6 +755,10 @@ class ReCastProcessor(GPTQProcessor):
             del step_index, penalty_weight
             with torch.no_grad():
                 for spec in current_specs:
+                    if spec["has_dead_columns"]:
+                        spec["weight"].masked_fill_(
+                            spec["dead_columns"].unsqueeze(0), 0.0
+                        )
                     spec["scales"].clamp_(min=RECAST_MIN_SCALE, max=RECAST_MAX_SCALE)
                     if mode == "asymmetric":
                         spec["zeros"].clamp_(min=0.0, max=float((1 << spec["bits"]) - 1))
@@ -786,6 +796,7 @@ class ReCastProcessor(GPTQProcessor):
                     "weight": spec["weight"].detach().to(device=CPU, dtype=torch.float32).clone(),
                     "scales": spec["scales"].detach().to(device=CPU, dtype=torch.float32).clone(),
                     "zeros": spec["zeros"].detach().to(device=CPU, dtype=torch.float32).clone(),
+                    "dead_columns": spec["dead_columns"].detach().to(device="cpu").clone(),
                 }
 
         # Round the temporary prefix grids before replaying them.
@@ -924,6 +935,7 @@ class ReCastProcessor(GPTQProcessor):
             work_weight = shaped["weight"].to(device=device_weight, dtype=torch.float32)
             scales = shaped["scales"].to(device=device_weight, dtype=torch.float32)
             zeros = shaped["zeros"].to(device=device_weight, dtype=torch.float32)
+            dead_columns = shaped.get("dead_columns")
         else:
             if hessian is not None and hessian.ndim == 2:
                 # GPTQ's Hessian is twice the mean input Gram matrix.
@@ -932,6 +944,10 @@ class ReCastProcessor(GPTQProcessor):
                 h = torch.ones(
                     weight.shape[1], dtype=torch.float32, device=device_weight
                 )
+            dead_columns = _dead_columns_from_energy(h)
+            if bool(dead_columns.any()):
+                weight = weight.clone()
+                weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
             grid = initialize_recast_grid(
                 weight,
                 h,
@@ -965,6 +981,7 @@ class ReCastProcessor(GPTQProcessor):
             hessian=hessian_for_solver,
             damping=damping,
             work_dtype=torch.float32,
+            dead_columns=dead_columns,
         )
         result.scales = result.scales.detach().to(device=CPU, dtype=torch.float16).clone()
         result.codes = result.codes.detach().to(device=CPU).clone()

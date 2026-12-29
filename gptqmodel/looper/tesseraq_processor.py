@@ -124,6 +124,29 @@ def _module_device(module: nn.Module) -> torch.device:
     return torch.device("cpu")
 
 
+def _energy_dead_columns(energy: torch.Tensor) -> Optional[torch.Tensor]:
+    dead = (energy <= 0) | ~torch.isfinite(energy)
+    if bool(dead.all()) or not bool(dead.any()):
+        return None
+    return dead
+
+
+def _move_value_preserving_dtype(value: Any, device: torch.device) -> Any:
+    if torch.is_tensor(value):
+        return value if value.device == device else value.to(device=device)
+    if isinstance(value, dict):
+        return {
+            key: _move_value_preserving_dtype(item, device)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        moved = [
+            _move_value_preserving_dtype(item, device) for item in value
+        ]
+        return type(value)(moved) if isinstance(value, tuple) else moved
+    return value
+
+
 class _TesseraQLinear(nn.Module):
     """FP32 fake-quant linear used only inside a block training copy."""
 
@@ -372,6 +395,133 @@ class TesseraQProcessor(GPTQProcessor):
             if _accepts_keyword(block, key)
         }
 
+    @staticmethod
+    def _pristine_replay_kwargs(
+        *,
+        block: nn.Module,
+        captured: Dict[str, Any],
+        attention_mask: Optional[torch.Tensor],
+        position_ids: Optional[torch.Tensor],
+        device: torch.device,
+    ) -> Dict[str, Any]:
+        additional: Dict[str, Any] = {"use_cache": False}
+        for key, value in (captured or {}).items():
+            if key in _REPLAY_KWARG_BLOCKLIST or key in _REPLAY_MANAGED_KWARGS:
+                continue
+            additional[key] = _move_value_preserving_dtype(value, device)
+        if attention_mask is not None:
+            additional["attention_mask"] = _move_value_preserving_dtype(
+                attention_mask, device
+            )
+        if position_ids is not None:
+            additional["position_ids"] = _move_value_preserving_dtype(
+                position_ids, device
+            )
+        return {
+            key: value
+            for key, value in additional.items()
+            if _accepts_keyword(block, key)
+        }
+
+    @staticmethod
+    def _collect_input_energies(
+        block: nn.Module,
+        target_paths: List[str],
+        batches: List[Any],
+        kwargs_list: List[Dict[str, Any]],
+        attention_masks: Optional[List[Any]],
+        position_ids: Optional[List[Any]],
+        device: torch.device,
+    ) -> Dict[str, torch.Tensor]:
+        """Collect ``sum_t x_tj**2 / T`` for each target over all rows."""
+
+        energies: Dict[str, torch.Tensor] = {}
+        handles = []
+        current_keep = [None]
+
+        def _make_hook(name: str):
+            def hook(_module, inp):
+                if not inp:
+                    return
+                tensor = inp[0]
+                if not torch.is_tensor(tensor) or tensor.ndim < 2:
+                    return
+                rows = tensor.reshape(-1, tensor.shape[-1]).float()
+                keep = current_keep[0]
+                if torch.is_tensor(keep) and keep.numel() == rows.shape[0]:
+                    rows = rows[
+                        keep.reshape(-1).to(device=rows.device, dtype=torch.bool)
+                    ]
+                energy = rows.square().sum(dim=0)
+                previous = energies.get(name)
+                energies[name] = energy if previous is None else previous + energy
+
+            return hook
+
+        for local_name in target_paths:
+            try:
+                child = block.get_submodule(local_name)
+            except AttributeError:
+                continue
+            handles.append(child.register_forward_pre_hook(_make_hook(local_name)))
+        total_rows = 0
+        try:
+            with torch.no_grad():
+                for index, batch in enumerate(batches):
+                    if not batch:
+                        continue
+                    values = [
+                        _move_value_preserving_dtype(item, device)
+                        for item in batch
+                    ]
+                    keep = (
+                        CapturedAttentionMasks.keep_for_batch(
+                            attention_masks, index
+                        )
+                        if attention_masks is not None
+                        else None
+                    )
+                    current_keep[0] = keep
+                    if torch.is_tensor(keep):
+                        total_rows += int(keep.sum().item())
+                    else:
+                        row_counts = [
+                            int(item.numel() // item.shape[-1])
+                            for item in values
+                            if torch.is_tensor(item) and item.ndim >= 2
+                        ]
+                        if row_counts:
+                            total_rows += row_counts[0]
+                    kwargs = TesseraQProcessor._pristine_replay_kwargs(
+                        block=block,
+                        captured=(
+                            kwargs_list[index]
+                            if index < len(kwargs_list)
+                            else {}
+                        ),
+                        attention_mask=(
+                            attention_masks[index]
+                            if attention_masks is not None
+                            and index < len(attention_masks)
+                            else None
+                        ),
+                        position_ids=(
+                            position_ids[index]
+                            if position_ids is not None
+                            and index < len(position_ids)
+                            else None
+                        ),
+                        device=device,
+                    )
+                    block(*values, **kwargs)
+        finally:
+            for handle in handles:
+                handle.remove()
+        if total_rows <= 0:
+            return {}
+        divisor = float(total_rows)
+        return {name: energy / divisor for name, energy in energies.items()}
+
     def _build_training_block(
         self,
         *,
@@ -379,6 +529,7 @@ class TesseraQProcessor(GPTQProcessor):
         tasks: List[_TesseraQTask],
         device: torch.device,
         qcfg: QuantizeConfig,
+        energies: Optional[Dict[str, torch.Tensor]] = None,
     ) -> Tuple[nn.Module, List[Dict[str, Any]]]:
         clone = self._clone_for_training(pristine, device)
         specs: List[Dict[str, Any]] = []
@@ -405,11 +556,19 @@ class TesseraQProcessor(GPTQProcessor):
                     f"TesseraQProcessor: weight shape mismatch for `{task.named_module.full_name}`: "
                     f"{tuple(source_weight.shape)} vs {expected_shape}."
                 )
+            energy = None if energies is None else energies.get(local_name)
+            dead_columns = None if energy is None else _energy_dead_columns(energy)
+            if dead_columns is not None:
+                source_weight = source_weight.clone()
+                source_weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
+                with torch.no_grad():
+                    child.weight.copy_(source_weight)
             grid = build_grid(
                 source_weight,
                 bits=int(task.bits),
                 group_size=int(task.group_size),
                 scale_floor=scale_floor,
+                dead_columns=dead_columns,
             )
             state = initialize_state(source_weight, grid, activation=activation)
             wrapper = _TesseraQLinear(
@@ -499,8 +658,24 @@ class TesseraQProcessor(GPTQProcessor):
         if positions is not None and len(positions) != len(inputs):
             positions = None
 
+        energy_batches = (
+            clean_inputs if len(clean_inputs) == len(kwargs_list) else inputs
+        )
+        energies = self._collect_input_energies(
+            pristine,
+            [task.named_module.name for task in tasks],
+            energy_batches,
+            kwargs_list,
+            masks,
+            positions,
+            device,
+        )
         block, specs = self._build_training_block(
-            pristine=pristine, tasks=tasks, device=device, qcfg=qcfg
+            pristine=pristine,
+            tasks=tasks,
+            device=device,
+            qcfg=qcfg,
+            energies=energies,
         )
         thresholds = tuple(float(v) for v in qcfg.thresholds)
         direction = str(qcfg.harden_direction)
