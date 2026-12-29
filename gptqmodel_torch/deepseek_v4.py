@@ -51,6 +51,7 @@ class _Attention(ops.V4AttentionForward, nn.Module):
         self.layer_type = cfg.layer_types[index]
         self.rope_layer_type = "main" if self.layer_type == "sliding_attention" else "compress"
         self.num_heads, self.head_dim = cfg.attention_heads, cfg.head_dim
+        self.num_key_value_groups = cfg.attention_heads
         self.scaling = cfg.head_dim**-0.5
         self.sinks = nn.Parameter(torch.zeros(self.num_heads))
         self.q_a_proj = packed(cfg.hidden_size, cfg.q_lora_rank, cfg.attention_bias)
@@ -236,7 +237,10 @@ class StandaloneDeepseekV4(_StandaloneDecoder):
             raise ValueError("DeepSeek V4 requires a 2-D padding mask")
         counts = nn.functional.pad(attention_mask.long().cumsum(-1), (1, 0))
         if position_ids is None:
-            position_ids = (counts[:, -length:] - 1).clamp_min(0)
+            if any(kind != "sliding_attention" for kind in self.config["layer_types"]):
+                position_ids = (counts[:, -length:] - 1).clamp_min(0)
+            else:
+                position_ids = (torch.arange(length, device=x.device) + offset).unsqueeze(0)
         allowed = _window_mask(attention_mask, cache, offset, length, self.window, x, 0)
         mask = {
             "sliding_attention": x.new_zeros(allowed.shape).masked_fill(~allowed, torch.finfo(x.dtype).min),

@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
+from .attention import repeat_kv
 from .llama_layers import clamped_glu
 
 
@@ -16,8 +17,8 @@ class DeepseekV4UnweightedRMSNorm(nn.Module):
         self.variance_epsilon = eps
 
     def forward(self, x):
-        v = x.float()
-        return (v * (v.square().mean(-1, keepdim=True) + self.variance_epsilon).rsqrt()).to(x.dtype)
+        scale = (x.float().square().mean(-1, keepdim=True) + self.variance_epsilon).rsqrt()
+        return x * scale.to(x.dtype)
 
 
 class DeepseekV4RMSNorm(DeepseekV4UnweightedRMSNorm):
@@ -26,7 +27,10 @@ class DeepseekV4RMSNorm(DeepseekV4UnweightedRMSNorm):
         self.weight = nn.Parameter(torch.ones(width))
 
     def forward(self, hidden_states):
-        return (self.weight * super().forward(hidden_states)).to(hidden_states.dtype)
+        state = hidden_states.float()
+        variance = state.square().mean(-1, keepdim=True)
+        state = state * torch.rsqrt(variance + self.variance_epsilon)
+        return (self.weight * state).to(hidden_states.dtype)
 
 
 def sinkhorn_balance(mix, steps, eps):
@@ -61,8 +65,11 @@ class DeepseekV4HyperConnection(nn.Module):
 
     @staticmethod
     def combine(residual, branch, post, mix):
-        updated = post.unsqueeze(-1) * branch.unsqueeze(-2) + mix.transpose(-1, -2) @ residual.float()
-        return updated.to(residual.dtype)
+        dtype = residual.dtype
+        return (
+            post.to(dtype).unsqueeze(-1) * branch.unsqueeze(-2)
+            + mix.to(dtype).transpose(-1, -2) @ residual
+        )
 
 
 class DeepseekV4HyperHead(nn.Module):
@@ -87,7 +94,8 @@ def _rotate(x, angles, inverse=False):
     width = cos.shape[-1]
     vals = x[..., -width:]
     turn = torch.stack((-vals[..., 1::2], vals[..., 0::2]), dim=-1).flatten(-2)
-    return torch.cat((x[..., :-width], vals * cos + turn * (-sin if inverse else sin)), dim=-1)
+    rotated = vals.float() * cos.float() + turn.float() * (-sin if inverse else sin).float()
+    return torch.cat((x[..., :-width], rotated.to(x.dtype)), dim=-1)
 
 
 class DeepseekV4MLP(nn.Module):
@@ -116,14 +124,15 @@ class _Router(nn.Module):
         self.routed_scaling_factor = config.routed_scaling_factor
 
     def forward(self, hidden_states, input_ids=None):
-        logits = F.linear(hidden_states.reshape(-1, self.weight.size(1)).float(), self.weight.float())
+        logits = F.linear(hidden_states.reshape(-1, self.weight.size(1)), self.weight)
         scores = self.score_fn(logits)
         if input_ids is None:
-            ids = (scores + self.e_score_correction_bias).topk(self.top_k, sorted=False).indices
+            ids = torch.topk(scores + self.e_score_correction_bias, self.top_k, dim=-1, sorted=False).indices
         else:
-            ids = self.tid2eid[input_ids.flatten()].long()
+            ids = self.tid2eid[input_ids.reshape(-1)].long()
         weights = scores.gather(-1, ids)
-        weights = weights / weights.sum(-1, keepdim=True) * self.routed_scaling_factor
+        weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
+        weights = weights * self.routed_scaling_factor
         return logits, weights, ids
 
 
@@ -169,7 +178,7 @@ class _Compression(nn.Module):
         tail_len = r * (self.overlap_groups + 1)
         raw = torch.cat(
             (self.kv_proj(x.to(self.kv_proj.weight.dtype)), self.gate(x.to(self.gate.weight.dtype))), -1
-        ).float()
+        )
         past = counts[:, -(length + 1)]
         offset = past.remainder(r)
         prefix = r * self.overlap_groups
@@ -203,8 +212,9 @@ class _Compression(nn.Module):
             gates[:, 0, :r] = gates[:, 0, :r].masked_fill((past < r)[:, None, None], -torch.inf)
         else:
             gates = gates + self.position_bias
-        pooled = (values * gates.softmax(dim=2)).sum(dim=2)
-        pooled = self.kv_norm(pooled.to(self.kv_norm.weight.dtype)).to(x.dtype)
+        probabilities = gates.softmax(dim=2, dtype=torch.float32).to(values.dtype)
+        pooled = (values * probabilities).sum(dim=2)
+        pooled = self.kv_norm(pooled).to(x.dtype)
         starts = (past[:, None] // r + torch.arange(n, device=x.device)) * r
         pooled = _rotate(pooled, self.rotary_emb(pooled, starts, "compress"))
         if cache is not None:
@@ -268,13 +278,17 @@ class DeepseekV4Compressor(_Compression):
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    scores = (query @ key.transpose(-1, -2)) * scaling
+    key = repeat_kv(key, module.num_key_value_groups)
+    value = repeat_kv(value, module.num_key_value_groups)
+    scores = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask
-    sinks = module.sinks[None, :, None, None].expand(*scores.shape[:-1], 1)
-    weights = torch.cat((scores, sinks), -1).softmax(dim=-1, dtype=torch.float32)[..., :-1].to(query.dtype)
-    weights = F.dropout(weights, dropout, module.training)
-    return (weights @ value).transpose(1, 2), weights
+    sinks = module.sinks.reshape(1, -1, 1, 1).expand(query.shape[0], -1, query.shape[-2], -1)
+    combined = torch.cat((scores, sinks), dim=-1)
+    combined = combined - combined.max(dim=-1, keepdim=True).values
+    probabilities = F.softmax(combined, dim=-1, dtype=combined.dtype)
+    weights = F.dropout(probabilities[..., :-1], p=dropout, training=module.training).to(value.dtype)
+    return torch.matmul(weights, value).transpose(1, 2).contiguous(), weights
 
 
 class V4AttentionForward:
@@ -290,7 +304,7 @@ class V4AttentionForward:
         if self.layer_type != "sliding_attention":
             extra, allowed = self.compressor(hidden_states, q_low, position_ids, attention_mask["compression"], cache)
             kv = torch.cat((kv, extra), dim=-2)
-            bias = query.new_zeros(allowed.shape).masked_fill(~allowed, torch.finfo(query.dtype).min)
+            bias = torch.zeros_like(allowed, dtype=mask.dtype).masked_fill(~allowed, float("-inf"))
             mask = torch.cat((mask, bias[:, None]), dim=-1)
         attend = self.get_attention()
         context, weights = attend(
