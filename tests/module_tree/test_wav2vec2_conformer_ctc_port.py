@@ -92,6 +92,37 @@ def test_masked_ctc_matches_reference(mode):
     assert torch.equal(model.generate(**inputs), tokens)
 
 
+@pytest.mark.parametrize("mode", ("relative", "rotary"))
+@torch.no_grad()
+def test_sdpa_matches_reference(mode):
+    transformers = pytest.importorskip("transformers")
+    options = settings(mode, rotary_embedding_base=12000, activation_dropout=0.0, attention_dropout=0.0,
+                       hidden_dropout=0.0, conformer_conv_dropout=0.0)
+    ref_config = transformers.Wav2Vec2ConformerConfig(**options)
+    ref_config._attn_implementation = "sdpa"
+    reference = transformers.Wav2Vec2ConformerForCTC(ref_config).eval()
+    local_config = Wav2Vec2ConformerConfig(**options)
+    local_config._attn_implementation = "sdpa"
+    model = Wav2Vec2ConformerForCTC(local_config).eval()
+    assert model.config._attn_implementation == "sdpa"
+    weights = {checkpoint_key(name): value for name, value in reference.state_dict().items()}
+    if mode == "rotary" and ROTARY_KEY not in weights:
+        weights[ROTARY_KEY] = reference.wav2vec2_conformer.encoder.embed_positions.inv_freq
+    model.load_state_dict(weights, strict=True)
+
+    rows = [signal.numpy() for signal in waveforms()]
+    inputs = Wav2Vec2FeatureExtractor(return_attention_mask=True)(rows, sampling_rate=16000)
+    reference_inputs = transformers.Wav2Vec2FeatureExtractor(return_attention_mask=True)(
+        rows, sampling_rate=16000, padding=True, return_tensors="pt",
+    )
+    labels = torch.tensor([[4, 5, 6], [4, -100, -100]])
+    actual = model(**inputs, labels=labels, output_hidden_states=True)
+    expected = reference(**reference_inputs, labels=labels, output_hidden_states=True)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(actual.loss, expected.loss)
+
+
 @pytest.fixture(params=["relative", "rotary", "rotary-default"])
 def checkpoint(tmp_path, request):
     vocabulary = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, "A": 4, "B": 5, "|": 6, "C": 7}

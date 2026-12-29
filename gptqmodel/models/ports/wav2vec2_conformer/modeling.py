@@ -9,10 +9,12 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import encoder_eager_attention
 from gptqmodel_torch.nn import apply_rotary
 
 from ..rotary import SPLIT_HALF, RotaryEmbedding
 from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
     BaseModelOutput,
     GradientCheckpointingLayer,
     OutputRecorder,
@@ -44,10 +46,12 @@ class Wav2Vec2ConformerRelativePositions(nn.Module):
 class Wav2Vec2ConformerAttention(nn.Module):
     def __init__(self, config):
         super().__init__()
+        self.config = config
         width = config.hidden_size
         self.heads = config.attention_heads
         self.head_dim = width // self.heads
         self.scaling = self.head_dim**-0.5
+        self.is_causal = False
         self.q = nn.Linear(width, width)
         self.k = nn.Linear(width, width)
         self.v = nn.Linear(width, width)
@@ -65,15 +69,15 @@ class Wav2Vec2ConformerAttention(nn.Module):
     def split_heads(self, hidden_states):
         return hidden_states.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
 
-    def relative_scores(self, q, k, positions):
+    def relative_bias(self, q, positions):
         relative_k = self.split_heads(self.relative_k_proj(positions))
         all_offsets = (q + self.bias_v[:, None]) @ relative_k.transpose(-2, -1)
         frame = torch.arange(q.size(-2), device=q.device)
         offsets = q.size(-2) - 1 + frame[None, :] - frame[:, None]
         relative = all_offsets.gather(-1, offsets.expand(*all_offsets.shape[:-2], -1, -1))
-        return (q + self.bias_u[:, None]) @ k.transpose(-2, -1) + relative
+        return relative.mul_(self.scaling)
 
-    def forward(self, hidden_states, position_embeddings, attention_mask=None):
+    def forward(self, hidden_states, position_embeddings, attention_mask=None, **kwargs):
         qk_input = hidden_states
         if self.rotary:
             cos, sin = position_embeddings
@@ -82,13 +86,21 @@ class Wav2Vec2ConformerAttention(nn.Module):
         q = self.split_heads(self.q(qk_input))
         k = self.split_heads(self.k(qk_input))
         v = self.split_heads(self.v(hidden_states))
-        scores = q @ k.transpose(-2, -1) if self.rotary else self.relative_scores(q, k, position_embeddings)
-        scores = scores * self.scaling
-        if attention_mask is not None:
-            scores = scores + attention_mask
-        weights = self.dropout(torch.softmax(scores, dim=-1))
-        context = (weights @ v).transpose(1, 2).reshape_as(hidden_states)
-        return self.out(context), weights
+        position_bias = None
+        if not self.rotary:
+            position_bias = self.relative_bias(q, position_embeddings)
+            bias_u = getattr(self, "bias_u", None)
+            if bias_u is not None:
+                q = q + bias_u[:, None]
+        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, encoder_eager_attention
+        )
+        context, weights = attention(
+            self, q, k, v, attention_mask, scaling=self.scaling,
+            dropout=self.dropout.p if self.training else 0.0,
+            position_bias=position_bias, **kwargs,
+        )
+        return self.out(context.reshape_as(hidden_states)), weights
 
 
 class Wav2Vec2ConformerConvolution(nn.Module):
@@ -141,7 +153,7 @@ class Wav2Vec2ConformerEncoderLayer(GradientCheckpointingLayer):
 
     def forward(self, state, attention_mask=None, position_embeddings=None, conv_attention_mask=None, **kwargs):
         state = state + 0.5 * self.dropout(self.mlp_before(self.mlp_before_layernorm(state)))
-        attn, _ = self.self_attn(self.self_attn_layer_norm(state), position_embeddings, attention_mask)
+        attn, _ = self.self_attn(self.self_attn_layer_norm(state), position_embeddings, attention_mask, **kwargs)
         state = state + self._dropout_attention(attn)
         state = state + self.conv(state, conv_attention_mask)
         state = state + 0.5 * self.dropout(self.mlp(self.mlp_layernorm(state)))
@@ -151,7 +163,8 @@ class Wav2Vec2ConformerEncoderLayer(GradientCheckpointingLayer):
 class Wav2Vec2ConformerEncoder(Wav2Vec2Encoder):
     config_class = Wav2Vec2ConformerConfig
     layer_class = Wav2Vec2ConformerEncoderLayer
-    _supports_sdpa = False
+    _supports_sdpa = True
+    _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": Wav2Vec2ConformerEncoderLayer,
         "attentions": OutputRecorder(Wav2Vec2ConformerAttention, index=1, layer_name="self_attn"),
@@ -194,14 +207,16 @@ class Wav2Vec2ConformerEncoder(Wav2Vec2Encoder):
 class Wav2Vec2ConformerModel(Wav2Vec2Model):
     config_class = Wav2Vec2ConformerConfig
     encoder_class = Wav2Vec2ConformerEncoder
-    _supports_sdpa = False
+    _supports_sdpa = True
+    _supports_attention_backend = True
 
 
 class Wav2Vec2ConformerForCTC(Wav2Vec2ForCTC):
     config_class = Wav2Vec2ConformerConfig
     base_model_prefix = "wav2vec2_conformer"
     acoustic_model_class = Wav2Vec2ConformerModel
-    _supports_sdpa = False
+    _supports_sdpa = True
+    _supports_attention_backend = True
     _no_split_modules = ["Wav2Vec2ConformerEncoderLayer"]
     _keep_in_fp32_modules_strict = ["rotary_emb"]
     _keys_to_ignore_on_load_missing = [r"^wav2vec2_conformer\.encoder\.rotary_emb\.inv_freq$"]
