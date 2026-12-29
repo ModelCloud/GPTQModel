@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **475 registered model types**: **75 qualified** and **400 not
+accounts for all **476 registered model types**: **75 qualified** and **401 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -232,6 +232,7 @@ layout alone does not authorize it.
 | `cvt` | `CvtQModel` | Cvt patch attention has no qualified fusion profile. |
 | `cwm` | `CwmQModel` | Definition does not opt this model type into projection fusion. |
 | `d_fine` | `DFineQModel` | D-FINE gives Q and K image position embeddings while V reads image features directly. Its hybrid encoder has no qualified fusion profile. |
+| `dab-detr` | `DabDetrQModel` | DAB-DETR adds scaled spatial positions to encoder query and key inputs and has no fusion qualification. |
 | `data2vec-audio` | `Data2VecAudioCTCQModel` | Data2Vec Audio CTC keeps split projections in its acoustic encoder. |
 | `data2vec-text` | `Data2VecTextDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `data2vec-vision` | `Data2VecVisionQModel` | Data2VecVision uses bidirectional attention. Projection fusion remains unqualified. |

@@ -44,7 +44,11 @@ class ConditionalDetrAttn(nn.Module):
             q = torch.cat((q, split(self.query_sine(sine))), dim=-1)
             k = torch.cat((k, split(spatial)), dim=-1)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
-        value, _ = attend(self, q, k, split(self.v(memory)), attention_mask=mask, scaling=q.shape[-1] ** -0.5)
+        scaling = q.shape[-1] ** -0.5
+        if self.config.scale_queries:
+            q = q * scaling
+            scaling = 1.0
+        value, _ = attend(self, q, k, split(self.v(memory)), attention_mask=mask, scaling=scaling)
         return self.out(value.flatten(-2))
 
 

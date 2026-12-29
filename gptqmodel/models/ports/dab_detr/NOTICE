@@ -1,0 +1,3 @@
+Native dynamic anchors follow Liu et al., DAB-DETR, arXiv:2201.12329.
+Verified against Transformers 5.26.0 models/dab_detr and the IDEA-Research
+dab-detr-resnet-50 release d8e2856ee1f7a28088f0b8069ceebf2a44cb5042.

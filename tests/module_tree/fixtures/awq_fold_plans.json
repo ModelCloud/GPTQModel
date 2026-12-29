@@ -4454,6 +4454,16 @@
       }
     }
   },
+  "dab-detr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/dab_detr/config.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "detr": {
     "default": {
       "spec": {"fixture": "fixtures/ports/detr/config.json"},

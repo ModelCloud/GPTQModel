@@ -229,6 +229,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
 | [Table Transformer](#table-transformer) | `table-transformer` |
 | [Conditional DETR ResNet-50](#conditional-detr-resnet-50) | `conditional_detr` |
+| [DAB-DETR ResNet-50](#dab-detr-resnet-50) | `dab-detr` |
 | [DETR ResNet-50](#detr-resnet-50) | `detr` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
@@ -1768,6 +1769,28 @@ flowchart LR
     Encoder --> Decoder[Content and spatial cross-attention]
     Decoder --> Scores[Independent class scores]
     Decoder --> Boxes[Boxes relative to reference points]
+```
+
+### DAB-DETR ResNet-50
+
+Use the [object detection example](#rt-detrv2-r18) with
+[`IDEA-Research/dab-detr-resnet-50`](https://huggingface.co/IDEA-Research/dab-detr-resnet-50/tree/d8e2856ee1f7a28088f0b8069ceebf2a44cb5042).
+The decoder refines 300 learned box anchors. Keep the processor's pixel mask
+with the image values when calibrating padded batches.
+
+GPTQ and plain AWQ pack 36 encoder projections. The shared spatial scale
+network, PReLU slopes, backbone, decoder and output heads remain dense.
+Query and key inputs include scaled spatial positions, so the plan
+disables joint AWQ folding.
+
+```mermaid
+flowchart LR
+    A[ResNet-50 features] --> B[Position-scaled encoder]
+    B --> C[Decoder]
+    D[Learned box anchors] --> C
+    C --> E[Anchor update]
+    E --> C
+    E --> F[Scored boxes]
 ```
 
 ### DETR ResNet-50
