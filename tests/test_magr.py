@@ -15,6 +15,7 @@ import pytest
 import torch
 from torch import nn
 
+from gptqmodel.quantization import magr
 from gptqmodel.quantization.config import GPTQConfig, MagRConfig, ResCompConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.magr import magr_preprocess, prox_l_infinity
@@ -601,3 +602,42 @@ def test_magr_radius_beyond_fp32_range_preserves_nonzero_solution():
     weight = torch.tensor([[3e38, -3e38]])
     actual = magr_preprocess(weight, torch.eye(2), alpha=4e38, iterations=1)
     torch.testing.assert_close(actual, torch.tensor([[1e38, -1e38]]))
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_grouped_prox_batches_strided_groups_and_preserves_tail(monkeypatch, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires accelerator")
+    storage = torch.full((2, 38), 99.0, device=device)
+    values = storage[:, 1::2]
+    values.copy_(torch.arange(38, device=device).view_as(values) % 7 - 3)
+    expected = storage.cpu().clone()
+    for row in expected[:, 1::2]:
+        for group in row.split(4):
+            group.copy_(torch.from_numpy(_oracle_prox(group.numpy(), 1.5)))
+
+    calls = []
+
+    def record_prox(block, radius):
+        calls.append((block.numel(), block.shape[-1]))
+        return prox_l_infinity(block, radius)
+
+    monkeypatch.setattr(magr, "prox_l_infinity", record_prox)
+    magr._apply_grouped_prox_(values, 4, 1.5)
+    torch.testing.assert_close(storage.cpu(), expected, rtol=0, atol=0)
+    assert calls == [(32, 4), (6, 3)]
+
+
+def test_grouped_prox_limits_batch_bytes(monkeypatch):
+    values = torch.tensor([[4.0, -4.0, 2.0, -1.0] * 5], dtype=torch.float64)
+    calls = []
+
+    def record_prox(block, radius):
+        calls.append(block.nbytes)
+        return prox_l_infinity(block, radius)
+
+    monkeypatch.setattr(magr, "_PROX_BATCH_BYTES", 64)
+    monkeypatch.setattr(magr, "prox_l_infinity", record_prox)
+    magr._apply_grouped_prox_(values, 4, 2.0)
+    assert calls == [64, 64, 32]
+    assert values.tolist() == [[3.0, -3.0, 2.0, -1.0] * 5]

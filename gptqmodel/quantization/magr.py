@@ -27,6 +27,8 @@ from ..utils.p2p import safe_move_to
 
 _AUTO_ALPHA_PER_CHANNEL = 1e-3
 _AUTO_ALPHA_PER_GROUP = 1e-4
+# Limit the input backing the sort and projection temporaries per call.
+_PROX_BATCH_BYTES = 512 * 1024
 
 
 def resolve_magr_alpha(alpha: Optional[float], group_size: int, columns: int) -> float:
@@ -107,9 +109,17 @@ def _apply_grouped_prox_(values: torch.Tensor, group_size: int, radius: float) -
     if width >= columns:
         values.copy_(prox_l_infinity(values, radius))
         return
-    for start in range(0, columns, width):
-        end = min(start + width, columns)
-        block = values[..., start:end]
+
+    # Split only the last axis so even strided blocks alias the original storage.
+    groups, tail = divmod(columns, width)
+    full = values[..., :groups * width].unflatten(-1, (groups, width))
+    # A single column group across all rows is the minimum unit of work.
+    group_bytes = full.nbytes // groups
+    batch_size = max(1, _PROX_BATCH_BYTES // max(1, group_bytes))
+    for block in full.split(batch_size, dim=-2):
+        block.copy_(prox_l_infinity(block, radius))
+    if tail:
+        block = values[..., -tail:]
         block.copy_(prox_l_infinity(block, radius))
 
 
