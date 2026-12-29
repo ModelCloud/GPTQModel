@@ -932,3 +932,44 @@ def test_ordered_converter_preserves_entries_with_colliding_renames():
         ("expert.10", "packed", "expert", 10),
         ("expert.3", "packed", "expert", 3),
     ]
+
+
+def test_ordered_converter_skips_sort_for_uniform_added_path(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    class Prefix:
+        def rename_source_key(self, key):
+            return "model.layers.2." + key, None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    calls = []
+    natural_key = engine.dot_natural_key
+
+    def track(key, **kwargs):
+        calls.append(key)
+        return natural_key(key, **kwargs)
+
+    monkeypatch.setattr(engine, "dot_natural_key", track)
+    state = {"expert.10": 10, "expert.2": 2, "expert.3": 3}
+    entries = engine._checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
+    assert [row[-1] for row in entries] == [2, 3, 10]
+    assert len(calls) == len(state)
+
+
+def test_ordered_converter_sorts_different_added_paths():
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    class Prefix:
+        def rename_source_key(self, key):
+            return ("z." if key == "expert.2" else "a.") + key, None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    state = {"expert.10": 10, "expert.2": 2, "expert.3": 3}
+    entries = _checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
+    assert [row[-1] for row in entries] == [3, 10, 2]
