@@ -785,12 +785,14 @@ def convert_and_load_state_dict_in_model(
         state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns
     )
     if getattr(load_config, "dense_dtypes", None) is not None:
-        # Resolve names once: renamings may be stateful. Keep lazy tensor
-        # handles and preserve original keys for converter inputs.
-        load_entries = list(load_entries)
-        storage_dtypes = load_config.resolve_storage_dtypes(model, _storage_dtype_inputs(state_dict, load_entries))
-        # Release the entry list when iteration ends, before tensor conversion.
-        load_entries = iter(load_entries)
+        if renamings or converters or base_model_prefix:
+            # Stateful transforms must run once. Replay the resolved entries.
+            entries = list(load_entries)
+            storage_dtypes = load_config.resolve_storage_dtypes(model, _storage_dtype_inputs(state_dict, entries))
+            load_entries = iter(entries)
+            del entries
+        else:
+            storage_dtypes = load_config.resolve_storage_dtypes(model, state_dict)
     for original_key, renamed_key, source_pattern, tensor in load_entries:
         if renamed_key in meta_model_state_dict:
             empty_param = meta_model_state_dict.get(renamed_key)
