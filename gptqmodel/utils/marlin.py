@@ -18,6 +18,7 @@ from pathlib import Path
 from shutil import which
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
+import numpy as np
 import torch
 
 from .._file_lock import FileLock
@@ -1426,9 +1427,29 @@ def pack_cols(
     return q_res.to(orig_device).contiguous()
 
 
+_MARLIN_SCALE_CAST_CHECK_BYTES = 2 << 20
+
+
 def marlin_scale_cast_is_exact(scales: torch.Tensor, dtype: torch.dtype) -> bool:
-    """Whether Marlin's activation-matched scale dtype preserves the checkpoint values."""
-    return scales.dtype == dtype or torch.equal(scales, scales.to(dtype).to(scales.dtype))
+    """Whether Marlin's activation-matched scale dtype preserves the checkpoint values.
+
+    The round-trip check runs in bounded row chunks so a large FP32 scale
+    tensor does not allocate two full-width temporary casts at once.
+    """
+    if scales.dtype == dtype or scales.numel() == 0:
+        return True
+    if scales.ndim == 0:
+        return torch.equal(scales, scales.to(dtype).to(scales.dtype))
+
+    rows = scales.shape[0]
+    row_elements = scales.numel() // rows
+    row_bytes = max(1, row_elements * scales.element_size())
+    rows_per_chunk = max(1, _MARLIN_SCALE_CAST_CHECK_BYTES // row_bytes)
+    for start in range(0, rows, rows_per_chunk):
+        chunk = scales[start:start + rows_per_chunk]
+        if not torch.equal(chunk, chunk.to(dtype).to(scales.dtype)):
+            return False
+    return True
 
 
 def unpack_cols(
@@ -1458,50 +1479,192 @@ def unpack_cols(
     return q_res.to(orig_device).contiguous()
 
 
-def marlin_zero_points(zp: torch.Tensor, size_k: int, size_n: int,
-                       num_bits: int) -> torch.Tensor:
-    # Permute zero-points in a similar way to scales, but do not use the
-    # "single" permutation, since zero-points are applied on every MMA
-    scale_perm, _ = get_scale_perms()
-    zp = zp.reshape((-1, len(scale_perm)))[:, scale_perm]
+_MARLIN_ZERO_POINT_CPU_CHUNK_BYTES = 4 << 20
+_MARLIN_ZERO_POINT_GPU_CHUNK_BYTES = 256 << 10
 
-    # Interleave column dim (for the dequantize code) and pack it to int32
+
+def _marlin_zero_point_source_map(num_bits: int, *, awq: bool) -> Tuple[int, ...]:
+    """Map a Marlin zero-point lane to its source column inside a 64 block."""
     if num_bits == 4:
-        interleave = [0, 2, 4, 6, 1, 3, 5, 7]
+        interleave = (0, 2, 4, 6, 1, 3, 5, 7)
     elif num_bits == 8:
-        interleave = [0, 2, 1, 3]
+        interleave = (0, 2, 1, 3)
     else:
         raise Exception("num_bits must be 4 or 8, got {}".format(num_bits))
 
-    zp = zp.reshape((-1, len(interleave)))[:, interleave].ravel()
-    zp = zp.reshape((-1, size_n)).contiguous()
-    zp = pack_cols(zp, num_bits, size_k, size_n)
+    scale_perm, _ = get_scale_perms()
+    pack_factor = 32 // num_bits
+    logical = [
+        scale_perm[(column // pack_factor) * pack_factor + interleave[column % pack_factor]]
+        for column in range(len(scale_perm))
+    ]
+    if awq and num_bits == 4:
+        # Undo AWQ's interleave inside each 8-lane word.
+        undo_interleave = _argsort([0, 2, 4, 6, 1, 3, 5, 7])
+        return tuple(
+            (source // 8) * 8 + undo_interleave[source % 8] for source in logical
+        )
+    return tuple(logical)
 
-    return zp
+
+def _marlin_zero_point_chunk_rows(size_k: int, size_n: int) -> int:
+    row_bytes = max(1, size_n * 4)
+    return max(1, min(size_k, _MARLIN_ZERO_POINT_CPU_CHUNK_BYTES // row_bytes))
+
+
+def _marlin_zero_point_gpu_chunk_rows(size_k: int, size_n: int) -> int:
+    row_bytes = max(1, size_n * 4)
+    return max(1, min(size_k, _MARLIN_ZERO_POINT_GPU_CHUNK_BYTES // row_bytes))
+
+
+def _marlin_zero_point_source_index_torch(
+        size_n: int, num_bits: int, *, awq: bool, device: torch.device
+) -> torch.Tensor:
+    if size_n % 64 != 0:
+        raise ValueError(f"Marlin zero points need size_n divisible by 64, got {size_n}.")
+    source_map = torch.tensor(
+        _marlin_zero_point_source_map(num_bits, awq=awq),
+        dtype=torch.long,
+        device=device,
+    )
+    columns = torch.arange(size_n, dtype=torch.long, device=device)
+    return (columns // 64) * 64 + source_map[columns % 64]
+
+
+def _marlin_zero_point_source_index(
+        size_n: int, num_bits: int, *, awq: bool
+) -> np.ndarray:
+    """Return the source column index for every output column."""
+    if size_n % 64 != 0:
+        raise ValueError(f"Marlin zero points need size_n divisible by 64, got {size_n}.")
+    source_map = _marlin_zero_point_source_map(num_bits, awq=awq)
+    columns = np.arange(size_n, dtype=np.intp)
+    return (
+        (columns // 64) * 64
+        + np.asarray(source_map, dtype=np.intp)[columns % 64]
+    )
+
+
+def _pack_marlin_zero_points_numpy(
+        logical: np.ndarray,
+        source_index: np.ndarray,
+        shifts: np.ndarray,
+        pack_factor: int,
+) -> np.ndarray:
+    """Permute logical zero-point codes and pack them into int32 words."""
+    rows = logical.shape[0]
+    words = logical.shape[1] // pack_factor
+    permuted = logical[:, source_index].reshape(rows, words, pack_factor)
+    return np.bitwise_or.reduce(permuted << shifts, axis=2)
+
+
+def marlin_zero_points(zp: torch.Tensor, size_k: int, size_n: int,
+                       num_bits: int) -> torch.Tensor:
+    """Permute and pack logical Marlin zero points without device staging.
+
+    The old path permuted the unpacked tensor twice on the GPU and then
+    round-tripped the full result through CPU for packing.  Packing now runs
+    on bounded row chunks, so only the final packed tensor is allocated on
+    the input device.
+    """
+    pack_factor = 32 // num_bits
+    if tuple(zp.shape) != (size_k, size_n):
+        raise AssertionError(
+            f"marlin_zero_points expects shape {(size_k, size_n)}, got {tuple(zp.shape)}"
+        )
+    if size_n % pack_factor != 0:
+        raise AssertionError(f"size_n={size_n} must be divisible by {pack_factor}")
+
+    device = zp.device
+    if device.type == "cuda":
+        source_index = _marlin_zero_point_source_index_torch(
+            size_n, num_bits, awq=False, device=device
+        )
+        shifts = torch.arange(
+            pack_factor, dtype=torch.int32, device=device
+        ) * num_bits
+        words = size_n // pack_factor
+        packed = torch.empty((size_k, words), dtype=torch.int32, device=device)
+        rows_per_chunk = _marlin_zero_point_gpu_chunk_rows(size_k, size_n)
+        for start in range(0, size_k, rows_per_chunk):
+            stop = min(start + rows_per_chunk, size_k)
+            permuted = zp[start:stop].index_select(1, source_index)
+            permuted = permuted.reshape(stop - start, words, pack_factor)
+            packed[start:stop] = (permuted << shifts).sum(dim=2, dtype=torch.int32)
+        return packed
+
+    source_index = _marlin_zero_point_source_index(size_n, num_bits, awq=False)
+    shifts = np.arange(pack_factor, dtype=np.uint32) * np.uint32(num_bits)
+    words = size_n // pack_factor
+    packed = np.empty((size_k, words), dtype=np.uint32)
+    rows_per_chunk = _marlin_zero_point_chunk_rows(size_k, size_n)
+    for start in range(0, size_k, rows_per_chunk):
+        stop = min(start + rows_per_chunk, size_k)
+        logical_tensor = (
+            zp[start:stop]
+            .detach()
+            .to(device="cpu", dtype=torch.int32)
+            .contiguous()
+        )
+        logical = logical_tensor.numpy().view(np.uint32)
+        packed[start:stop] = _pack_marlin_zero_points_numpy(
+            logical, source_index, shifts, pack_factor
+        )
+    return torch.from_numpy(packed.view(np.int32)).to(device)
 
 
 def awq_to_marlin_zero_points(q_zp_packed: torch.Tensor, size_k: int,
                               size_n: int, num_bits: int) -> torch.Tensor:
-    # AWQ zero-points are quantized and packed on the column dim.
-    # In addition, the values are permuted based on dequantizer.
-    # Here we undo both of these, and then apply marlin permutation
-    # and pack it back.
-    q_zp = unpack_cols(q_zp_packed, num_bits, size_k, size_n)
+    # AWQ zero-points are quantized and packed on the column dim.  Undoing the
+    # AWQ interleave and applying Marlin's permutation are both folded into one
+    # source-column map, so the packed checkpoint never expands on the GPU.
+    pack_factor = 32 // num_bits
+    if tuple(q_zp_packed.shape) != (size_k, size_n // pack_factor):
+        raise AssertionError(
+            f"packed_q_w.shape = {tuple(q_zp_packed.shape)} size_k = {size_k}, "
+            f"size_n = {size_n}, pack_factor = {pack_factor}"
+        )
 
-    # Undo the AWQ packer's interleave. Only the 4-bit layout is interleaved
-    # (`AWQ_ORDER`); `pack_awq` writes every other width as a contiguous
-    # little-endian stream, so 8-bit codes are already in natural order.
-    # Undoing a permutation that was never applied would swap columns 1 and 2
-    # inside every 32-bit word.
-    if num_bits == 4:
-        undo_interleave = _argsort([0, 2, 4, 6, 1, 3, 5, 7])
-        q_zp = q_zp.reshape((-1, len(undo_interleave)))[:, undo_interleave].ravel()
-        q_zp = q_zp.reshape((-1, size_n)).contiguous()
-    elif num_bits != 8:
-        raise Exception("num_bits must be 4 or 8, got {}".format(num_bits))
+    device = q_zp_packed.device
+    words = size_n // pack_factor
+    if device.type == "cuda":
+        source_index = _marlin_zero_point_source_index_torch(
+            size_n, num_bits, awq=True, device=device
+        ).reshape(words, pack_factor)
+        source_word = source_index // pack_factor
+        source_bit = (source_index % pack_factor) * num_bits
+        shifts = torch.arange(
+            pack_factor, dtype=torch.int32, device=device
+        ) * num_bits
+        mask = (1 << num_bits) - 1
+        packed = torch.empty((size_k, words), dtype=torch.int32, device=device)
+        rows_per_chunk = _marlin_zero_point_gpu_chunk_rows(size_k, size_n)
+        for start in range(0, size_k, rows_per_chunk):
+            stop = min(start + rows_per_chunk, size_k)
+            chunk = q_zp_packed[start:stop].to(torch.int32)
+            values = (chunk[:, source_word] >> source_bit) & mask
+            packed[start:stop] = (values << shifts).sum(dim=2, dtype=torch.int32)
+        return packed
 
-    marlin_zp = marlin_zero_points(q_zp, size_k, size_n, num_bits)
-    return marlin_zp
+    source_index = _marlin_zero_point_source_index(size_n, num_bits, awq=True)
+    packed_cpu = (
+        q_zp_packed.detach().to(device="cpu", dtype=torch.int32).contiguous()
+    )
+    words_cpu = packed_cpu.numpy().view(np.uint32)
+    source = np.asarray(source_index, dtype=np.intp).reshape(words, pack_factor)
+    source_word = (source // pack_factor).astype(np.intp)
+    source_bit = ((source % pack_factor) * num_bits).astype(np.uint32)
+    shifts = np.arange(pack_factor, dtype=np.uint32) * np.uint32(num_bits)
+    mask = np.uint32((1 << num_bits) - 1)
+    packed = np.empty((size_k, words), dtype=np.uint32)
+    rows_per_chunk = _marlin_zero_point_chunk_rows(size_k, size_n)
+    for start in range(0, size_k, rows_per_chunk):
+        stop = min(start + rows_per_chunk, size_k)
+        words_chunk = words_cpu[start:stop]
+        gathered = words_chunk[:, source_word]
+        values = (gathered >> source_bit) & mask
+        packed[start:stop] = np.bitwise_or.reduce(values << shifts, axis=2)
+    return torch.from_numpy(packed.view(np.int32)).to(device)
 
 
 def marlin_permute_bias(s: torch.Tensor) -> torch.Tensor:

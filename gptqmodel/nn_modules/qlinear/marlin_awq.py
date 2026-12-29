@@ -344,6 +344,9 @@ class AwqMarlinLinear(AWQuantLinear):
             padded_n,
             self.bits,
             dtype=self.compute_dtype)
+        # Release the pre-repack staging (or the replaced checkpoint tensor)
+        # before allocating the remaining repack buffers.
+        del padded_qweight
         replace_parameter(self, "qweight", marlin_qweight)
 
         # Permute scales from AWQ format to marlin format.
@@ -360,6 +363,7 @@ class AwqMarlinLinear(AWQuantLinear):
             size_k=padded_k,
             size_n=padded_n,
             group_size=marlin_group_size)
+        del padded_scales
         replace_parameter(self, "scales", marlin_scales)
 
         # Permute zero-points from AWQ format to marlin format.
@@ -378,6 +382,7 @@ class AwqMarlinLinear(AWQuantLinear):
             size_k=padded_groups,
             size_n=padded_n,
             num_bits=self.bits)
+        del padded_qzeros
         replace_parameter(self, "qzeros", marlin_zp)
 
         # AWQ does not use activation-order indices.

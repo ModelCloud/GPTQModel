@@ -1774,6 +1774,92 @@ latency differences within noise. Reproduce with
 `scripts/bench_bitsandbytes_int8_memory.py` and
 [`tests/test_bitsandbytes_int8_scratch.py`](../tests/test_bitsandbytes_int8_scratch.py).
 
+## Marlin and AWQ-Marlin preparation scratch
+
+`AwqMarlinLinear.post_init` and `MarlinLinear.post_init` rewrite checkpoint
+zero points, scales and packed weights into Marlin's runtime layout.  Those
+preparations used to materialize full-width intermediates: `unpack_cols`
+expanded AWQ `qzeros` into an `[groups, N]` INT32 tensor on the device,
+`marlin_zero_points` permuted it twice, and `pack_cols` moved the full result
+through CPU.  `marlin_scale_cast_is_exact` also cast the whole FP32 scale
+tensor to the activation dtype and back at once.
+
+The zero-point helpers now fold the AWQ interleave undo and Marlin column
+permutation into one source-column map and process bounded row chunks.
+CUDA inputs gather directly from the packed words on device; CPU inputs use a
+NumPy chunk path.  Only the final packed tensor is allocated at full width.
+The scale exactness check round-trips bounded row chunks, and `post_init`
+releases each padding/permutation staging tensor before allocating the next
+one.  The outputs are bitwise unchanged.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-width device staging"]
+        A0["AWQ qzeros"] --> A1["unpack_cols: INT32 [groups, N] on device"]
+        A1 --> A2["undo AWQ interleave + Marlin permute"]
+        A2 --> A3["pack_cols: CPU round-trip"]
+        A3 --> A4["Marlin qzeros"]
+        B0["FP32 scales"] --> B1["cast whole tensor to activation dtype"]
+        B1 --> B2["cast whole tensor back to FP32"]
+        B2 --> B3["equality check"]
+    end
+```
+
+```mermaid
+flowchart LR
+    A0["AWQ qzeros"] --> A1{"shape and pack factor valid?"}
+    A1 -- No --> X["AssertionError before allocation"]
+    A1 -- Yes --> A2["row chunk <= 256 KiB"]
+    A2 --> A3["gather packed words, shift, mask and OR"]
+    A3 --> A4["write packed output chunk"]
+    A4 --> A5["Marlin qzeros"]
+    B0["FP32 scales"] --> B1["row chunk <= 2 MiB"]
+    B1 --> B2["cast chunk to activation dtype and back"]
+    B2 --> B3{"chunk equal to source?"}
+    B3 -- No --> B4["return False"]
+    B3 -- Yes --> B5{"more rows?"}
+    B5 -- Yes --> B1
+    B5 -- No --> B6["return True"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X,B4 failure
+```
+
+Measured on an RTX 4090 (sm89) and RTX 5090 (sm120), torch 2.15.0+cu132,
+for a `4096 x 11008` 4-bit FP16 AWQ-Marlin layer.  Peak is the
+`torch.cuda.max_memory_allocated` delta for one call; times are medians of
+three alternating baseline/candidate runs.  The benchmark script is
+`scripts/bench_marlin_awq_memory.py`.
+
+| Measurement (RTX 4090, group 128) | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `post_init` peak | 27,478,016 B | 22,544,896 B | -4,933,120 B (-4.70 MiB) |
+| `post_init` median | 1.503 ms | 1.103 ms | -0.400 ms |
+| `awq_to_marlin_zero_points` peak | 4,227,584 B | 1,761,792 B | -2,465,792 B (-2.35 MiB) |
+| `awq_to_marlin_zero_points` median | 0.883 ms | 0.331 ms | -0.552 ms |
+| `marlin_scale_cast_is_exact` peak | 2,113,536 B | 2,113,536 B | unchanged |
+| Decode M=1 median | 0.0260 ms | 0.0264 ms | within noise |
+| Prefill M=512 median | 0.1976 ms | 0.1980 ms | within noise |
+
+| Measurement (RTX 4090, group 32) | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `post_init` peak | 42,272,768 B | 22,544,896 B | -19,727,872 B (-18.81 MiB) |
+| `post_init` median | 4.639 ms | 1.967 ms | -2.672 ms |
+| `awq_to_marlin_zero_points` peak | 16,908,800 B | 2,290,176 B | -14,618,624 B (-13.94 MiB) |
+| `awq_to_marlin_zero_points` median | 2.225 ms | 1.001 ms | -1.224 ms |
+| `marlin_scale_cast_is_exact` peak | 8,454,144 B | 3,104,256 B | -5,349,888 B (-5.10 MiB) |
+| `marlin_scale_cast_is_exact` median | 0.0369 ms | 0.1095 ms | +0.0726 ms |
+| Decode M=1 median | 0.0278 ms | 0.0276 ms | within noise |
+| Prefill M=512 median | 0.6347 ms | 0.6313 ms | within noise |
+
+On the RTX 5090 the same peaks were 27,478,016 -> 22,544,896 B for group 128
+and 42,272,768 -> 22,544,896 B for group 32; `post_init` medians were
+1.482 -> 1.147 ms and 3.066 -> 1.704 ms.  Base and candidate outputs had
+identical SHA-256 digests for both decode and prefill.
+
+The regression is pinned by
+[`test_marlin_awq_memory_scratch.py`](../tests/kernels/test_marlin_awq_memory_scratch.py)
+and the [benchmark script](../scripts/bench_marlin_awq_memory.py).
+
 ## GPU linear algebra scratch
 
 The native CUDA/HIP Cholesky inverse and one-sided Jacobi SVD allocate only
@@ -1939,6 +2025,10 @@ plane before the change and are equal afterwards; the negated output matches
 - VPTQ portable packing widens one column block at a time, index unpacking
   reuses one extraction buffer, and residual decoding adds bounded index-row
   chunks; see [portable packing and decode scratch](vptq.md#portable-packing-and-decode-scratch).
+- Marlin and AWQ-Marlin zero-point preparation folds the column permutation
+  into bounded row chunks and releases each padding/permutation staging tensor
+  before allocating the next; only the final packed weights, scales and zero
+  points are retained.
 - A SealKV encode scratch pair is keyed by device, stream, head width and
   dtype.  Its views and encode pointer cache are dropped when a plane grows,
   and the rotation pointer cache is cleared when a staging call returns.
