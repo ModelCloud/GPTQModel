@@ -190,6 +190,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
+| [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
 | [PP-OCRv5 server recognition](#pp-ocrv5-server-recognition) | `pp_ocrv5_server_rec` |
 | [PP-OCRv6 small and tiny recognition](#pp-ocrv6-small-and-tiny-recognition) | `pp_ocrv6_small_rec`, `pp_ocrv6_tiny_rec` |
@@ -1038,6 +1039,43 @@ in the hybrid encoder. The HGNetV2 backbone, feature pyramid, class heads
 and iterative box-refinement decoder stay dense. Pass each processor output
 as a calibration row with `batch_size=1`. The port supports inference and
 image calibration for the released Nano layout.
+
+### RT-DETRv2 R18
+
+The native RT-DETRv2 port supports the published
+[ResNet-18-vd COCO checkpoint](https://huggingface.co/PekingU/rtdetr_v2_r18vd).
+Its image processor resizes the RGB image to 640 × 640 and decodes normalized
+boxes back into the original image dimensions.
+
+```python
+import torch
+from PIL import Image
+from gptqmodel import DtypeConfig, GPTQModel
+
+detector = GPTQModel.load(
+    "PekingU/rtdetr_v2_r18vd", device="cpu", dtypes=DtypeConfig(compute=torch.float32),
+)
+image = Image.open("photo.jpg").convert("RGB")
+batch = detector.processor(image).to(detector.model.device)
+with torch.inference_mode():
+    outputs = detector(**batch)
+detections = detector.processor.post_process_object_detection(
+    outputs, threshold=0.5, target_sizes=[(image.height, image.width)],
+)
+```
+
+GPTQ and plain AWQ pack the six intra-scale encoder projections. The ResNet
+backbone, convolutional feature pyramid, iterative box decoder and detection
+heads stay dense. Pass image-processor batches as calibration samples.
+
+```mermaid
+flowchart LR
+    A["RGB image"] --> B["RTDetrV2Backbone"]
+    B --> C["RTDetrV2HybridEncoder intra-scale attention and pyramid"]
+    C --> D["Rank anchors by encoder class scores"]
+    D --> E["RTDetrV2Decoder iterative box refinement"]
+    E --> F["Object classes and scaled boxes"]
+```
 
 ### PP-OCRv5 mobile recognition
 

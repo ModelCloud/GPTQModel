@@ -3517,6 +3517,10 @@
       "definition": "UniSpeechSatCTCQModel",
       "reason": "UniSpeech-SAT CTC keeps split projections in its acoustic encoder."
     },
+    "rt_detr_v2": {
+      "definition": "RTDetrV2QModel",
+      "reason": "RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
     "d_fine": {
       "definition": "DFineQModel",
       "reason": "D-FINE gives Q and K image position embeddings while V reads image features directly. Its hybrid encoder has no qualified fusion profile."
