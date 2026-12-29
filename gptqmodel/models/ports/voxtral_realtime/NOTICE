@@ -1,0 +1,5 @@
+Voxtral Realtime independently implements the public model and checkpoint contract.
+The published model was developed by Mistral AI and released under Apache-2.0.
+Public checkpoint: https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602
+Checkpoint revision: 8160ae27f7475eb76809dc4ac296817a05fc60e8
+Reference documentation: https://huggingface.co/docs/transformers/model_doc/voxtral_realtime

@@ -4262,6 +4262,15 @@
       }
     }
   },
+  "voxtral_realtime": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-25", "groups": []}
+        ]
+      }
+    }
+  },
   "wav2vec2": {
     "default": {
       "layers": {
