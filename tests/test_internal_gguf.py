@@ -3,6 +3,7 @@
 # GGUF format: ggml-org/llama.cpp, MIT, https://github.com/ggml-org/llama.cpp
 
 import struct
+import tracemalloc
 from types import SimpleNamespace
 
 import numpy as np
@@ -263,6 +264,35 @@ def test_internal_gguf_bf16_reader_reinterprets_byte_pairs(tmp_path):
     np.testing.assert_array_equal(actual, expected)
     torch.testing.assert_close(torch_actual, torch.from_numpy(expected), rtol=0, atol=0)
     np.testing.assert_array_equal(qlinear_actual, expected)
+
+
+def test_internal_gguf_bf16_torch_decode_peak_is_bounded():
+    rows, columns = 2048, 4096
+    packed = np.zeros((rows, columns * 2), dtype=np.uint8)
+    packed.view(np.uint16)[:] = 0x3F80  # 1.0 in BF16.
+
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        tensor = internal_gguf.dequantize_to_torch(
+            packed,
+            internal_gguf.GGMLQuantizationType.BF16,
+            device="cpu",
+            dtype=torch.float32,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    output_bytes = rows * columns * torch.float32.itemsize
+    # The decoder owns one FP32 output. A second full-size uint32/float32
+    # copy (the old astype plus left_shift and the extra .copy()) peaked at
+    # twice this size.
+    assert peak - baseline <= output_bytes + 8 * 1024 * 1024
+    assert tensor.shape == (rows, columns)
+    assert tensor.dtype == torch.float32
+    assert tensor[0, 0].item() == 1.0
 
 
 def test_internal_gguf_reader_uses_current_nvfp4_storage_size(tmp_path):

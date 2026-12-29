@@ -611,6 +611,88 @@ CUDA peaks, the Q8_0 block peak, padded-width layout and bit-exact parity
 against the independent NumPy decoder.  Dense and fused outputs, strides and
 all FP16/BF16/FP32 qtypes were compared bitwise against the pre-change tree.
 
+## GGUF exact-bias and BF16 decode scratch
+
+The biased GGUF exact fallback (`_ggml_exact_bias_product` for
+`GGUFCudaKernel`, and `GGUFTorchLinear._forward_wide_dequant` for the wide
+dense path) keeps the product and bias in FP32 until one final output cast.
+Adding the bias out of place allocated a second full FP32 output while the
+reconstructed weight and the first output were still live.  For wide
+projections (`N > K`) that overlap exceeded the GEMM's own live set.  The
+bias addition is now applied in place when autograd does not need the old
+value, and the reconstructed weight is released immediately after the GEMM
+before the bias add and cast.  Autograd and the CPU non-finite repair path
+keep their existing behavior.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: bias result overlaps weight and output"]
+        W0["dequantized FP32 weight"] --> G0["FP32 GEMM"]
+        X0["FP32 activation"] --> G0
+        G0 --> O0["FP32 output"]
+        O0 --> B0["new FP32 output plus bias"]
+        W0 -. "still referenced" .-> B0
+        B0 --> C0["cast to activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: in-place add and released weight"]
+        W1["dequantized FP32 weight"] --> G1["FP32 GEMM"]
+        X1["FP32 activation"] --> G1
+        G1 --> O1["FP32 output"]
+        G1 --> R1["release weight"]
+        O1 --> A1["add bias in place"]
+        A1 --> C1["cast to activation dtype"]
+    end
+```
+
+`GGUFReader` BF16 decoding used `rows.astype(np.uint32)` followed by
+`np.left_shift`, then `dequantize_to_torch` copied that FP32 array again.  The
+three full-size buffers overlapped.  `_decode_gguf_bf16` now fills one owned
+`uint32` buffer in place and `dequantize_to_torch` hands it to Torch without
+another copy.
+
+```mermaid
+flowchart LR
+    subgraph OLD2["Before: three overlapping buffers"]
+        D0["packed BF16 bytes"] --> U0["uint32 astype copy"]
+        U0 --> L0["left-shift result"]
+        L0 --> C0["extra FP32 copy"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW2["After: one owned FP32 buffer"]
+        D1["packed BF16 bytes"] --> U1["empty uint32 buffer"]
+        U1 --> L1["left shift into the same buffer"]
+        L1 --> T1["Torch FP32 tensor"]
+    end
+```
+
+Measured on an idle RTX 4090 (SM89, torch 2.15.0+cu132) with
+`scripts/bench_gguf_cpp_scratch.py`, `torch.cuda.max_memory_allocated` deltas,
+Q8_0 packed weights, BF16 activations, `bias=True`, and a `2048 x 8192`
+projection (`K x N`).  Median latency is from CUDA events over repeated calls.
+Output SHA-256 hashes matched the pre-change tree bitwise at every point.
+
+| Path | Rows | Peak before (MiB) | Peak after (MiB) | Median before (ms) | Median after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `GGUFTorchLinear` wide bias | 2048 | 192.00 | 152.125 | 1.833 | 1.749 |
+| `GGUFCudaKernel` exact bias | 2048 | 192.00 | 152.125 | 1.841 | 1.744 |
+| `GGUFTorchLinear` wide bias | 4096 | 320.00 | 232.125 | 3.154 | 3.153 |
+| `GGUFCudaKernel` exact bias | 4096 | 320.00 | 232.125 | 3.157 | 3.139 |
+
+The same script's `internal-bf16` mode measured `dequantize_to_torch` on
+4096 x 4096 BF16 storage to FP32 on CPU with `tracemalloc`: peak scratch fell
+from 128.00 MiB to 64.03 MiB and median decode latency from 17.224 ms to
+5.909 ms, with an identical output hash.  The GPU regression is
+[`tests/kernels/test_gguf_cpp_scratch_memory.py`](../tests/kernels/test_gguf_cpp_scratch_memory.py);
+the CPU decode bound is pinned by
+[`tests/test_internal_gguf.py`](../tests/test_internal_gguf.py).
+
 ## Torch QQQ unpack temporaries
 
 `QQQTorchLinear` used to widen the packed INT32 weights to INT64 and divide by
