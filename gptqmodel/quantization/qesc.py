@@ -119,11 +119,18 @@ def qesc_calibrate_router(
             raise ValueError("QESC teacher top-k indices must be 2-D.")
         if teacher_top_indices.shape[0] != n_rows:
             raise ValueError("QESC teacher and student row counts must match.")
+        if teacher_top_indices.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
+            raise ValueError("QESC teacher top-k indices must be integers.")
         if teacher_top_indices.numel() > 0:
             if teacher_top_indices.min().item() < 0:
                 raise ValueError("QESC teacher top-k indices contain negative values.")
             if teacher_top_indices.max().item() >= experts:
                 raise ValueError("QESC teacher top-k indices exceed the router expert count.")
+            # scatter_ needs a unique destination for each selected expert.
+            if top_k > 1:
+                ordered = torch.sort(teacher_top_indices, dim=-1, stable=True).values
+                if (ordered[:, 1:] == ordered[:, :-1]).any():
+                    raise ValueError("QESC teacher top-k indices must be distinct within each row.")
     else:
         if teacher_logits.ndim != 2:
             raise ValueError("QESC router calibration expects 2-D [tokens, features] tensors.")
@@ -434,8 +441,8 @@ def collect_qesc_teacher_cache(
                     torch.float64 if logits.dtype == torch.float64 else torch.float32
                 )
                 payload = {
-                    "logits": logits.detach().to(device="cpu", dtype=value_dtype),
-                    "inputs": inputs.detach().to(device="cpu", dtype=value_dtype),
+                    "logits": logits.detach().to(device="cpu", dtype=value_dtype, copy=True),
+                    "inputs": inputs.detach().to(device="cpu", dtype=value_dtype, copy=True),
                 }
             if rid in active_batch:
                 raise ValueError(

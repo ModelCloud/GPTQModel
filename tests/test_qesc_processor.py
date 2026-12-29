@@ -392,3 +392,28 @@ def test_qesc_prepass_calibrates_on_all_batches_and_excludes_padding():
         teacher_top_indices=expected_top_indices[:5],
     )
     assert not torch.allclose(expected, first_only)
+
+
+def test_qesc_shared_teacher_snapshots_reused_batch_storage():
+    model = _ToyMoe()
+    hidden = torch.ones(1, 4)
+
+    def batches():
+        yield {"hidden": hidden}
+        hidden.zero_()
+        yield {"hidden": hidden}
+
+    cache = qesc.collect_qesc_teacher_cache(model, batches(), top_k=1, variant="shared_w")
+    entries = cache[id(model.router)]
+    assert torch.equal(entries[0]["inputs"], torch.ones_like(hidden))
+    assert torch.equal(entries[1]["inputs"], torch.zeros_like(hidden))
+
+
+@pytest.mark.parametrize("indices", [[[0, 0]], [[0.5, 1.0]]])
+def test_qesc_invalid_cached_indices_leave_router_unchanged(indices):
+    router = _ToyRouter(4, 3, 2)
+    original = router.weight.detach().clone()
+    batch = {"top_values": torch.tensor([[1.0, 2.0]]), "top_indices": torch.tensor(indices)}
+    with pytest.raises(ValueError, match="indices"):
+        qesc.apply_router_calibration(router, batch, torch.ones(1, 4), top_k=2)
+    assert torch.equal(router.weight, original)
