@@ -174,7 +174,10 @@ def fit_stage1_grid(
     Candidates are ``beta = 1 - j / 100`` for ``j = 0 .. beta_steps - 1``.
     Ties keep the earliest candidate, so the result is deterministic across
     devices.  The scale is rounded to FP16 before codes and loss are scored,
-    matching the checkpoint's scale storage.
+    matching the checkpoint's scale storage.  Literal mode keeps the paper's
+    zero-origin grid for mixed-sign groups, but falls back to the standard
+    zero-anchored affine grid for non-constant groups that lie on one side of
+    zero so their full range remains representable.
     """
 
     if not isinstance(bits, int) or isinstance(bits, bool) or not 2 <= bits <= 8:
@@ -209,10 +212,17 @@ def fit_stage1_grid(
         w_min = wg.amin(dim=1).double()
         w_max = wg.amax(dim=1).double()
         zero64 = torch.zeros(rows, dtype=torch.float64, device=w.device)
+        literal_affine = torch.zeros(rows, dtype=torch.bool, device=w.device)
 
         if literal:
             low = w_min
             high = w_max
+            literal_span = high - low
+            literal_affine = (literal_span > 0.0) & (
+                (w_min >= 0.0) | (w_max <= 0.0)
+            )
+            low = torch.where(literal_affine, torch.minimum(w_min, zero64), low)
+            high = torch.where(literal_affine, torch.maximum(w_max, zero64), high)
         else:
             low = torch.minimum(w_min, zero64)
             high = torch.maximum(w_max, zero64)
@@ -238,7 +248,15 @@ def fit_stage1_grid(
             scale = _scale_from_fp64(raw)
 
             if literal:
-                zero = torch.zeros_like(scale)
+                zero = torch.where(
+                    literal_affine,
+                    torch.clamp(
+                        torch.round(-low.float() / scale),
+                        0.0,
+                        float(maxq),
+                    ),
+                    torch.zeros_like(scale),
+                )
             elif sym:
                 zero = torch.full_like(scale, float((maxq + 1) // 2))
             else:
