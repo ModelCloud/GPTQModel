@@ -2488,6 +2488,100 @@ packed weights are unsupported.
 
 [Tests](../tests/test_squeezellm_linear.py)
 
+## SqueezeLLM solver and Fisher calibration scratch
+
+The SqueezeLLM solver and its Fisher calibration used to materialize full
+FP32 copies of the weight, Fisher, residual and objective planes, a full
+`int64` code matrix, and every layer's detached input and output gradient
+until the end of the backward pass. The solver now keeps only the decoded
+FP32 result (`quantized_weight`), preallocated packed output and codebook
+resident while it works through bounded output-row chunks. Fisher calibration
+releases single-call captures as their output hooks fire, while reentrant
+checkpoint graphs fall back to the per-sequence sum.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-size solver planes"]
+        W["weight and fisher"] --> FP["full FP32 weight and fisher copies"]
+        FP --> MASK["full outlier masks and magnitude candidates"]
+        MASK --> CODES["full int64 codes and torch.where copy"]
+        CODES --> RES["full residual, zeros_like and sparse mask"]
+        RES --> DEC["decoded plus full squared and weighted planes"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row chunks"]
+        W["weight and fisher"] --> SEL["chunked stable top-k and IQR masks"]
+        SEL --> ROW["row chunk: cast, fit, pack and decode"]
+        ROW --> CSR["residual values only at outlier positions"]
+        ROW --> STAT["per-chunk objective accumulators"]
+        ROW --> OUT["preallocated qweight, codebook and decoded"]
+    end
+```
+
+Fisher calibration previously held every captured input and output gradient
+through the full backward pass before forming each projection's squared weight
+gradient. Single-call projections now accumulate from the output hook and
+drop their captures immediately; multi-call projections and reentrant
+checkpoint graphs retain the exact sum-then-square order.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: all captures held through backward"]
+        F1["forward captures input"] --> H1["backward stores output gradient"]
+        H1 --> ALL["all layer inputs and gradients retained"]
+        ALL --> POST["post-backward matmul, square and CPU add"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: release on the output hook"]
+        F2["forward captures input"] --> B2["backward output hook"]
+        B2 --> ONE{"single capture?"}
+        ONE -- "yes" --> NOW["matmul, in-place square, CPU add, release"]
+        ONE -- "no" --> KEEP["retain for post-backward sum"]
+        KEEP --> MULTI["sum captures, in-place square, CPU add"]
+        GRAPH{"loss graph has checkpoint?"} -. "yes: disable eager release" .-> KEEP
+    end
+```
+
+| Scratch | Before | After | Contract |
+| --- | --- | --- | --- |
+| Solver source planes | Full FP32 `weight_work` and `fisher_work` copies plus full residual and objective temporaries | Bounded row chunks; FP16/BF16 values widen only inside the active chunk; only the decoded FP32 result stays full-size | Source tensors stay read-only; outputs and codes match the FP32 solver bitwise |
+| Outlier selection | Full magnitude candidate and mask planes, full-size abs for IQR | Chunked stable top-k merged in global position order; IQR compares bounded chunks | Ties still resolve by lowest flat position; selected indices and stats match the full selection |
+| Codes and residuals | Full `int64` code matrix, full residual/zero masks, then full pack and decode | Fit, outlier substitution, packing and decoding run per output-row chunk; residuals are computed only at outlier positions | Packed words, codebook, CSR columns/values and decoded weights are bitwise identical |
+| Objective stats | Full squared-error and weighted planes | Per-chunk FP32 sums and maximums | `mse`, `max_error` and `weighted_loss` may differ in the last FP32 ulps; observed drift is at most `2e-9` absolute |
+| Fisher captures | Every layer's detached input and output gradient retained until after backward | Single-call captures released in their output hook; multi-call and checkpoint graphs use the original sum-then-square path | Fisher outputs are bitwise identical; final non-finite validation remains on the returned Fisher |
+
+Measured on 2026-12-29 with `/root/venv/bin/python`, PyTorch `2.15.0+cu132`,
+RTX 4090 (`CUDA_VISIBLE_DEVICES=3`), and a shared host (load average 99-122;
+GPU 3 reported 0% utilization and 1 MiB used). Each A/B pair ran both arms
+alternating in one process with GC disabled; CUDA peaks use
+`torch.cuda.max_memory_allocated` after a warmup, and CPU tensor peaks use a
+dispatch-mode live-storage probe.
+
+| Workload | Metric | Before | After | Change |
+| --- | --- | ---: | ---: | ---: |
+| Solver, 2048x2048 BF16 weight, FP32 Fisher, 4-bit percent, 10 iterations | CUDA peak allocated | 216.35 MiB | 80.04 MiB | -63.0% |
+| Solver, same shape | CUDA latency, min / median | 0.1055 s / 0.1114 s | 0.1009 s / 0.1065 s | -4.4% / -4.4% |
+| Solver, 2048x2048 BF16 weight, FP32 Fisher, 1 iteration | CPU live tensor peak | 268.15 MiB | 116.06 MiB | -56.7% |
+| Solver, 1024x1024 BF16 weight, FP32 Fisher, 5 iterations | CPU latency, min / median | 0.8252 s / 2.3610 s | 0.7584 s / 2.1804 s | -8.1% / -7.6% |
+| Fisher calibration, 4 layers x 1024 hidden, 1024 tokens, 17 projections | CUDA peak allocated | 94.24 MiB | 70.33 MiB | -25.4% |
+| Fisher calibration, same model | CUDA latency, min / median | 0.0744 s / 0.0881 s | 0.0768 s / 0.0929 s | +3.2% / +5.4% |
+| Fisher calibration, 2 layers x 512 hidden, 512 tokens, 9 projections | CPU live tensor peak | 17.79 MiB | 16.63 MiB | -6.5% |
+| Fisher calibration, same CPU model | CPU latency, min / median | 0.0427 s / 0.0472 s | 0.0218 s / 0.0352 s | -49.0% / -25.4% |
+
+The CPU process `VmHWM` includes roughly 1 GiB of interpreter and framework
+baseline, so the table reports the dispatch-mode live tensor peak instead.
+The reported solver and Fisher outputs are bitwise identical to the baseline
+on the parity fixtures; only the FP32 objective accumulators differ in the
+last ulps.
+
+[Tests](../tests/test_squeezellm_memory.py)
+
 ## SINQ tiled forward scratch
 
 `SinqLinear._forward_tiled` decodes bounded output-column tiles for 2D tiling
@@ -5280,6 +5374,14 @@ width; the PairSwap peak is bounded by chunking. The
 - QQQ quantization keeps one FP32 working plane: the quantized output overwrites
   consumed columns of that plane instead of allocating a second W-shaped FP32
   tensor, and the extra-quantizer fit reads the finished plane without a clone.
+- The SqueezeLLM solver casts, selects outliers, fits, packs and decodes in
+  bounded output-row chunks. Only the decoded FP32 result, codebook and packed
+  payload remain full-size; residual values are computed only at outlier
+  positions, and selection ties still resolve by the lowest flat position.
+- SqueezeLLM Fisher calibration releases a single-call projection's captured
+  input and output gradient when its hook fires. Multi-call projections and
+  reentrant checkpoint graphs keep the sum-then-square path, and finiteness is
+  validated on the final Fisher instead of every intermediate plane.
 - SINQ quantization scratch is call-local and bounded: Sinkhorn reuses one
   normalized buffer, CUDA `torch.std` chunks independent axes only when every
   slice keeps the vectorized output-lane floor, codebook fitting streams into

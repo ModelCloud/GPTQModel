@@ -222,6 +222,8 @@ GPTQ's quantization block pass writes quantized columns back into the working FP
 
 CDQuant and ReCast quantization reuse bounded candidate, work-matrix and output buffers instead of full per-candidate and concatenation planes; see [CDQuant and ReCast quantization scratch](docs/kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch).
 
+SqueezeLLM solver and Fisher calibration stream weight, Fisher, code and residual work through bounded row chunks and release single-call calibration captures during backward; see [SqueezeLLM solver and Fisher calibration scratch](docs/kernel-scratch-lifecycle.md#squeezellm-solver-and-fisher-calibration-scratch).
+
 QQQ quantization reuses its working FP32 plane for the quantized output and SINQ bounds its Sinkhorn std, codebook and A-SINQ candidate scratch without changing outputs; see [QQQ and SINQ quantization scratch](docs/kernel-scratch-lifecycle.md#qqq-and-sinq-quantization-scratch).
 
 AQLM reuses captured FP64 Hessian partials, tiles owned Hessian symmetrization, bounds solver FP64 and greedy-search planes, and writes bounded decode tiles into one output; see [AQLM quantization scratch](docs/kernel-scratch-lifecycle.md#aqlm-quantization-scratch).

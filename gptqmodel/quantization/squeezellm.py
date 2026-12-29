@@ -26,6 +26,7 @@ from .config import SqueezeLLMConfig
 from .squeezellm_codec import (
     SQUEEZELLM_LAYOUT_VERSION,
     pack_codes,
+    packed_words,
     padded_in_features,
     validate_bits,
     zero_center_indices,
@@ -85,18 +86,104 @@ def _quantile_sorted(sorted_values: torch.Tensor, q: float) -> torch.Tensor:
     count = sorted_values.numel()
     if count == 0:
         raise SqueezeLLMConfigError("SqueezeLLM cannot take a quantile of an empty tensor.")
+    # Quantile interpolation is evaluated in FP32 even when the sorted source
+    # is FP16/BF16, matching the solver's working precision.
     if count == 1:
-        return sorted_values[0]
+        return sorted_values[0].to(torch.float32)
     position = (count - 1) * float(q)
     lower = int(math.floor(position))
     upper = int(math.ceil(position))
     if lower == upper:
-        return sorted_values[lower]
+        return sorted_values[lower].to(torch.float32)
     fraction = position - lower
+    lower_value = sorted_values[lower].to(torch.float32)
+    upper_value = sorted_values[upper].to(torch.float32)
     return (
-        sorted_values[lower] * (1.0 - fraction)
-        + sorted_values[upper] * fraction
+        lower_value * (1.0 - fraction)
+        + upper_value * fraction
     )
+
+
+def _select_topk_mask(
+    values: torch.Tensor,
+    count: int,
+    exclude_mask: Optional[torch.Tensor],
+    *,
+    absolute: bool,
+) -> torch.Tensor:
+    """Return the exact stable top-``count`` mask over a flat tensor.
+
+    Small selections are collected chunk by chunk, then merged in global
+    position order so tie breaking still chooses the lowest flat index.  Large
+    selections fall back to one full deterministic top-k call.
+    """
+
+    total = values.numel()
+    excluded = int(exclude_mask.sum().item()) if exclude_mask is not None else 0
+    eligible = total - excluded
+    if count <= 0 or eligible <= 0:
+        return torch.zeros(total, dtype=torch.bool, device=values.device)
+    if count >= eligible:
+        if exclude_mask is None:
+            return torch.ones(total, dtype=torch.bool, device=values.device)
+        return ~exclude_mask
+
+    chunk_size = 1 << 20
+    chunks = (total + chunk_size - 1) // chunk_size
+    if chunks == 1 or count * chunks > max(1, total // 4):
+        if absolute:
+            candidates = values.abs()
+        elif exclude_mask is None:
+            candidates = values
+        else:
+            candidates = values.clone()
+        if exclude_mask is not None:
+            candidates = candidates.masked_fill(exclude_mask, -float("inf"))
+        _, indices = deterministic_topk(
+            candidates.unsqueeze(0),
+            count,
+            prefer_direct=True,
+        )
+        mask = torch.zeros(total, dtype=torch.bool, device=values.device)
+        mask[indices.reshape(-1)] = True
+        return mask
+
+    candidate_values = []
+    candidate_indices = []
+    for start in range(0, total, chunk_size):
+        stop = min(start + chunk_size, total)
+        chunk = values[start:stop]
+        if absolute:
+            chunk_candidates = chunk.abs()
+        elif exclude_mask is None:
+            chunk_candidates = chunk
+        else:
+            chunk_candidates = chunk.clone()
+        if exclude_mask is not None:
+            chunk_candidates.masked_fill_(exclude_mask[start:stop], -float("inf"))
+        local_count = min(count, stop - start)
+        _, local_indices = deterministic_topk(
+            chunk_candidates.unsqueeze(0),
+            local_count,
+            prefer_direct=True,
+        )
+        local_indices = torch.sort(
+            local_indices.reshape(-1), stable=True
+        ).values
+        candidate_values.append(chunk_candidates.gather(0, local_indices))
+        candidate_indices.append(local_indices + start)
+
+    merged_values = torch.cat(candidate_values, dim=0)
+    merged_indices = torch.cat(candidate_indices, dim=0)
+    _, positions = deterministic_topk(
+        merged_values.unsqueeze(0),
+        count,
+        prefer_direct=True,
+    )
+    selected = merged_indices[positions.reshape(-1)]
+    mask = torch.zeros(total, dtype=torch.bool, device=values.device)
+    mask[selected] = True
+    return mask
 
 
 def select_squeezellm_outliers(
@@ -145,33 +232,21 @@ def select_squeezellm_outliers(
     sensitivity_count = min(
         numel, int(math.floor(numel * sensitivity_percent / 100.0))
     )
-    sensitive_mask = torch.zeros(numel, dtype=torch.bool, device=device)
-    if sensitivity_count > 0:
-        _, indices = deterministic_topk(
-            flat_fisher.unsqueeze(0),
-            sensitivity_count,
-            prefer_direct=True,
-        )
-        sensitive_mask[indices.reshape(-1)] = True
+    sensitive_mask = _select_topk_mask(
+        flat_fisher, sensitivity_count, None, absolute=False
+    )
 
-    remaining = ~sensitive_mask
-    remaining_count = int(remaining.sum().item())
-    magnitude_mask = torch.zeros(numel, dtype=torch.bool, device=device)
+    sensitivity_selected = int(sensitive_mask.sum().item())
+    remaining_count = numel - sensitivity_selected
 
     if outlier_mode == "percent":
         magnitude_count = min(
             remaining_count,
             int(math.floor(numel * outlier_percent / 100.0)),
         )
-        if magnitude_count > 0:
-            candidates = flat_weight.abs().masked_fill(sensitive_mask, -float("inf"))
-            _, indices = deterministic_topk(
-                candidates.unsqueeze(0),
-                magnitude_count,
-                prefer_direct=True,
-            )
-            magnitude_mask[indices.reshape(-1)] = True
-            magnitude_mask &= remaining
+        magnitude_mask = _select_topk_mask(
+            flat_weight, magnitude_count, sensitive_mask, absolute=True
+        )
     else:
         sorted_weight, _ = torch.sort(flat_weight, stable=True)
         q1 = _quantile_sorted(sorted_weight, 0.25)
@@ -180,13 +255,25 @@ def select_squeezellm_outliers(
         lower = q1 - float(outlier_iqr_range) * iqr
         upper = q3 + float(outlier_iqr_range) * iqr
         threshold = torch.maximum(lower.abs(), upper.abs())
+        magnitude_mask = torch.zeros(numel, dtype=torch.bool, device=device)
         if bool(torch.isfinite(threshold)) and float(threshold) > 0.0:
-            magnitude_mask = remaining & (flat_weight.abs() >= threshold)
+            # Compare in bounded flat chunks so no full-size FP32 abs plane is
+            # materialized alongside the outlier masks.
+            chunk_size = 1 << 20
+            for start in range(0, numel, chunk_size):
+                stop = min(start + chunk_size, numel)
+                chunk = flat_weight[start:stop]
+                if chunk.dtype != torch.float32:
+                    chunk = chunk.to(torch.float32)
+                chunk_mask = chunk.abs() >= threshold
+                chunk_mask.masked_fill_(sensitive_mask[start:stop], False)
+                magnitude_mask[start:stop] = chunk_mask
 
-    outlier_mask = (sensitive_mask | magnitude_mask).reshape(out_features, in_features)
+    sensitivity_mask_combined = sensitive_mask.logical_or_(magnitude_mask)
+    outlier_mask = sensitivity_mask_combined.reshape(out_features, in_features)
     stats = {
-        "sensitivity_count": int(sensitive_mask.sum().item()),
-        "magnitude_count": int((magnitude_mask & remaining).sum().item()),
+        "sensitivity_count": sensitivity_selected,
+        "magnitude_count": int(magnitude_mask.sum().item()),
         "outlier_count": int(outlier_mask.sum().item()),
     }
     return outlier_mask, stats
@@ -199,13 +286,20 @@ def _assign_centers(weight: torch.Tensor, centers: torch.Tensor) -> torch.Tensor
     codes = torch.zeros(
         (rows, weight.shape[1]), dtype=torch.int64, device=weight.device
     )
-    best = (weight - centers[:, 0].unsqueeze(1)).square()
+    # Reuse two distance planes and one comparison mask for every center
+    # instead of allocating fresh full-chunk temporaries per center.
+    best = torch.empty_like(weight)
+    distance = torch.empty_like(weight)
+    closer = torch.empty(weight.shape, dtype=torch.bool, device=weight.device)
+    torch.sub(weight, centers[:, 0].unsqueeze(1), out=best)
+    best.square_()
     for center_index in range(1, centers.shape[1]):
-        distance = (weight - centers[:, center_index].unsqueeze(1)).square()
+        torch.sub(weight, centers[:, center_index].unsqueeze(1), out=distance)
+        distance.square_()
         # Strict comparison keeps the lower code index on exact ties.
-        closer = distance < best
-        best = torch.where(closer, distance, best)
-        codes = torch.where(closer, center_index, codes)
+        torch.lt(distance, best, out=closer)
+        codes.masked_fill_(closer, center_index)
+        torch.minimum(best, distance, out=best)
     return codes
 
 
@@ -217,8 +311,7 @@ def _initial_centers(
     """Deterministic equal-count quantile interval midpoints per row."""
 
     rows, columns = weight.shape
-    sentinel = torch.full_like(weight, float("inf"))
-    sortable = torch.where(valid, weight, sentinel)
+    sortable = torch.where(valid, weight, float("inf"))
     sorted_weight, _ = torch.sort(sortable, dim=1, stable=True)
     counts = valid.sum(dim=1)
     columns_per_center = []
@@ -252,44 +345,41 @@ def _fit_rows(
     rows, columns = weight.shape
     device = weight.device
     has_positive = ((fisher > 0.0) & valid).any(dim=1)
-    weights = torch.where(
-        valid,
-        torch.where(
-            has_positive.unsqueeze(1),
-            fisher,
-            torch.ones_like(fisher),
-        ),
-        torch.zeros_like(fisher),
-    )
+    weights = torch.where(valid, fisher, 0.0)
+    uniform_rows = ~has_positive
+    if bool(uniform_rows.any()):
+        weights[uniform_rows] = valid[uniform_rows].to(dtype=weights.dtype)
     centers = _initial_centers(weight, valid, centers_count)
     codes = _assign_centers(weight, centers)
-    codes = torch.where(valid, codes, torch.zeros_like(codes))
+    codes.masked_fill_(~valid, 0)
 
+    weighted = weights * weight
+    sums = torch.empty((rows, centers_count), dtype=torch.float32, device=device)
+    weighted_sums = torch.empty_like(sums)
+    masked = torch.empty_like(weights)
+    not_cluster = torch.empty(codes.shape, dtype=torch.bool, device=device)
     iterations = 0
     for iteration in range(max_iters):
         iterations = iteration + 1
-        sums = torch.zeros(
-            (rows, centers_count), dtype=torch.float32, device=device
-        )
-        weighted_sums = torch.zeros_like(sums)
-        weighted = weights * weight
+        sums.zero_()
+        weighted_sums.zero_()
         # Accumulate one cluster at a time so the reduction order is fixed on
         # every device (CUDA scatter_add atomic order is not deterministic).
         for center_index in range(centers_count):
-            mask = codes == center_index
-            sums[:, center_index] = torch.where(
-                mask, weights, torch.zeros_like(weights)
-            ).sum(dim=1)
-            weighted_sums[:, center_index] = torch.where(
-                mask, weighted, torch.zeros_like(weighted)
-            ).sum(dim=1)
+            torch.ne(codes, center_index, out=not_cluster)
+            masked.copy_(weights)
+            masked.masked_fill_(not_cluster, 0.0)
+            sums[:, center_index] = masked.sum(dim=1)
+            masked.copy_(weighted)
+            masked.masked_fill_(not_cluster, 0.0)
+            weighted_sums[:, center_index] = masked.sum(dim=1)
         populated = sums > 0.0
         safe_sums = torch.where(populated, sums, torch.ones_like(sums))
         updated = weighted_sums / safe_sums
         centers = torch.where(populated, updated, centers)
 
         new_codes = _assign_centers(weight, centers)
-        new_codes = torch.where(valid, new_codes, torch.zeros_like(new_codes))
+        new_codes.masked_fill_(~valid, 0)
         if torch.equal(new_codes, codes):
             codes = new_codes
             break
@@ -303,7 +393,7 @@ def _fit_rows(
     centers = sorted_centers
     # Recompute final labels against the stored centers with smallest-index ties.
     codes = _assign_centers(weight, centers)
-    codes = torch.where(valid, codes, torch.zeros_like(codes))
+    codes.masked_fill_(~valid, 0)
     return centers, codes, iterations
 
 
@@ -344,95 +434,131 @@ def fit_squeezellm_weight(
 
     out_features, in_features = (int(weight.shape[0]), int(weight.shape[1]))
     work_dtype = torch.float32
-    weight_work = weight.to(dtype=work_dtype)
-    fisher_work = fisher.to(dtype=work_dtype)
     centers_count = 1 << bits
 
+    # FP16/BF16 values widen to FP32 exactly, so selection can read them in
+    # their stored dtype while every arithmetic step stays in FP32.  Wider
+    # inputs (for example FP64) are narrowed once to preserve the FP32 solver
+    # contract.
+    exact_work_dtypes = (torch.float32, torch.float16, torch.bfloat16)
+    weight_src = weight if weight.dtype in exact_work_dtypes else weight.to(dtype=work_dtype)
+    fisher_src = fisher if fisher.dtype in exact_work_dtypes else fisher.to(dtype=work_dtype)
+
     outlier_mask, outlier_stats = select_squeezellm_outliers(
-        weight_work,
-        fisher_work,
+        weight_src,
+        fisher_src,
         sensitivity_percent=sensitivity_percent,
         outlier_mode=outlier_mode,
         outlier_percent=outlier_percent,
         outlier_iqr_range=outlier_iqr_range,
     )
-    valid = ~outlier_mask
 
-    centers = torch.zeros(
+    centers = torch.empty(
         (out_features, centers_count),
         dtype=work_dtype,
         device=weight.device,
     )
-    codes = torch.zeros(
-        (out_features, in_features),
-        dtype=torch.int64,
+    qweight = torch.empty(
+        (packed_words(in_features, bits), out_features),
+        dtype=torch.int32,
         device=weight.device,
     )
+    decoded = torch.empty(
+        (out_features, in_features), dtype=work_dtype, device=weight.device
+    )
+    counts = torch.zeros(out_features, dtype=torch.int64, device=weight.device)
+    col_chunks = []
+    val_chunks = []
+    total_squared = torch.zeros((), dtype=torch.float32, device=weight.device)
+    total_weighted = torch.zeros((), dtype=torch.float32, device=weight.device)
+    total_fisher = torch.zeros((), dtype=torch.float32, device=weight.device)
+    max_squared = torch.zeros((), dtype=torch.float32, device=weight.device)
     # ``_assign_centers`` keeps only one FP32 distance matrix per cluster, so a
     # larger row chunk bounds scratch at 16 MiB while amortizing Python loops.
     chunk = max(1, min(256, (1 << 22) // max(1, in_features)))
     total_iterations = 0
     for start in range(0, out_features, chunk):
         stop = min(start + chunk, out_features)
+        weight_chunk = weight_src[start:stop]
+        if weight_chunk.dtype != work_dtype:
+            weight_chunk = weight_chunk.to(dtype=work_dtype)
+        fisher_chunk = fisher_src[start:stop]
+        if fisher_chunk.dtype != work_dtype:
+            fisher_chunk = fisher_chunk.to(dtype=work_dtype)
+        outlier_chunk = outlier_mask[start:stop]
+        valid_chunk = ~outlier_chunk
         chunk_centers, chunk_codes, iterations = _fit_rows(
-            weight_work[start:stop],
-            fisher_work[start:stop],
-            valid[start:stop],
+            weight_chunk,
+            fisher_chunk,
+            valid_chunk,
             centers_count=centers_count,
             max_iters=max_iters,
         )
         centers[start:stop] = chunk_centers
-        codes[start:stop] = chunk_codes
+        zero_indices = zero_center_indices(chunk_centers)
+        chunk_codes = torch.where(
+            outlier_chunk,
+            zero_indices.unsqueeze(1).expand_as(chunk_codes),
+            chunk_codes,
+        )
+        qweight[:, start:stop] = pack_codes(chunk_codes, bits)
+
+        chunk_decoded = chunk_centers.gather(1, chunk_codes)
+        center_zero = chunk_centers.gather(
+            1, zero_indices.unsqueeze(1)
+        ).squeeze(1)
+        flat_outliers = outlier_chunk.reshape(-1).nonzero(as_tuple=False).reshape(-1)
+        if flat_outliers.numel() > 0:
+            flat_outliers = torch.sort(flat_outliers, stable=True).values
+            row_indices = torch.div(flat_outliers, in_features, rounding_mode="floor")
+            col_indices = torch.remainder(flat_outliers, in_features)
+            residual = (
+                weight_chunk.reshape(-1).gather(0, flat_outliers)
+                - center_zero.gather(0, row_indices)
+            )
+            keep = residual != 0
+            if bool(keep.any()):
+                flat_keep = flat_outliers[keep]
+                col_keep = col_indices[keep]
+                val_keep = residual[keep]
+                chunk_decoded.reshape(-1).index_add_(0, flat_keep, val_keep)
+                col_chunks.append(col_keep.to(torch.int32))
+                val_chunks.append(val_keep.to(torch.float32))
+                counts[start:stop] = torch.bincount(
+                    row_indices[keep], minlength=stop - start
+                )
+        decoded[start:stop] = chunk_decoded
+
+        squared_error = chunk_decoded - weight_chunk
+        squared_error.square_()
+        total_squared += squared_error.sum()
+        max_squared = torch.maximum(max_squared, squared_error.max())
+        squared_error.mul_(fisher_chunk)
+        total_weighted += squared_error.sum()
+        total_fisher += fisher_chunk.sum()
         total_iterations = max(total_iterations, iterations)
 
-    zero_indices = zero_center_indices(centers)
-    codes = torch.where(
-        outlier_mask,
-        zero_indices.unsqueeze(1).expand_as(codes),
-        codes,
-    )
-
-    center_zero = centers.gather(1, zero_indices.unsqueeze(1))
-    residual = torch.where(
-        outlier_mask,
-        weight_work - center_zero,
-        torch.zeros_like(weight_work),
-    )
-    sparse_mask = outlier_mask & (residual != 0)
-
-    flat_mask = sparse_mask.reshape(-1)
-    flat_indices = flat_mask.nonzero(as_tuple=False).reshape(-1)
-    if flat_indices.numel() > 0:
-        flat_indices = torch.sort(flat_indices, stable=True).values
-    cols_flat = torch.remainder(flat_indices, in_features)
-    residual_flat = residual.reshape(-1)
-    vals = (
-        residual_flat.gather(0, flat_indices)
-        if flat_indices.numel() > 0
-        else residual_flat[:0].clone()
-    )
-    counts = sparse_mask.sum(dim=1, dtype=torch.int64)
     row_offsets = torch.zeros(
         out_features + 1, dtype=torch.int64, device=weight.device
     )
     row_offsets[1:] = torch.cumsum(counts, dim=0)
-
-    qweight = pack_codes(codes, bits)
     csr_rows = row_offsets.to(torch.int32)
-    csr_cols = cols_flat.to(torch.int32)
-    csr_vals = vals.to(torch.float32)
+    if col_chunks:
+        csr_cols = torch.cat(col_chunks, dim=0)
+        csr_vals = torch.cat(val_chunks, dim=0)
+    else:
+        csr_cols = torch.empty((0,), dtype=torch.int32, device=weight.device)
+        csr_vals = torch.empty((0,), dtype=torch.float32, device=weight.device)
     nnz = int(csr_cols.numel())
 
-    decoded = centers.gather(1, codes)
-    if nnz > 0:
-        decoded.view(-1).index_add_(0, flat_indices, csr_vals)
-
-    squared_error = (decoded - weight_work).square()
-    fisher_sum = fisher_work.sum()
+    numel = out_features * in_features
+    mse = float(total_squared / numel)
+    max_error = float(max_squared.sqrt())
+    fisher_sum = float(total_fisher)
     weighted_loss = (
-        float((squared_error * fisher_work).sum() / fisher_sum)
-        if float(fisher_sum) > 0.0
-        else float(squared_error.mean())
+        float(total_weighted / fisher_sum)
+        if fisher_sum > 0.0
+        else mse
     )
     stats = {
         "layout_version": SQUEEZELLM_LAYOUT_VERSION,
@@ -445,8 +571,8 @@ def fit_squeezellm_weight(
         "iterations": int(total_iterations),
         "nnz": nnz,
         "padded_in_features": padded_in_features(in_features),
-        "mse": float(squared_error.mean()),
-        "max_error": float(squared_error.max().sqrt()),
+        "mse": mse,
+        "max_error": max_error,
         "weighted_loss": weighted_loss,
         **outlier_stats,
     }
@@ -494,9 +620,9 @@ class SqueezeLLM:
         weight = self.module.weight.data
         if isinstance(wrapped, Conv1D):
             weight = weight.t()
-        weight_work = weight.to(torch.float32)
-        fisher_work = self.fisher.to(device=weight_work.device, dtype=torch.float32)
-        output_device = weight_work.device
+        weight_work = weight
+        fisher_work = self.fisher.to(device=weight.device)
+        output_device = weight.device
         configured = getattr(self.qcfg, "device", None)
         if configured is not None and output_device.type == "cpu":
             try:
@@ -504,7 +630,7 @@ class SqueezeLLM:
             except (TypeError, ValueError):
                 target = None
             if target is not None and target.type == "cuda" and torch.cuda.is_available():
-                weight_work = weight_work.to(device=target)
+                weight_work = weight.to(device=target)
                 fisher_work = fisher_work.to(device=target)
         result = fit_squeezellm_weight(
             weight_work,
