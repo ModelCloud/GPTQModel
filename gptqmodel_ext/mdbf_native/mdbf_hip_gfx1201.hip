@@ -11,6 +11,8 @@
 #include <hip/hip_bf16.h>
 #include <hip/hip_fp16.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <type_traits>
 
@@ -227,10 +229,62 @@ __global__ void split_f32_to_f16_kernel(
     low[idx] = __float2half_rn(value - __half2float(hi));
 }
 
+__global__ void absmax_kernel(
+    const float* __restrict__ input,
+    float* __restrict__ out,
+    int64_t total) {
+    __shared__ float smem[kThreads];
+    const int tid = static_cast<int>(threadIdx.x);
+    float local = 0.0f;
+    const int64_t stride =
+        static_cast<int64_t>(gridDim.x) * static_cast<int64_t>(blockDim.x);
+    for (int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + tid;
+         idx < total; idx += stride) {
+        local = fmaxf(local, fabsf(input[idx]));
+    }
+    smem[tid] = local;
+    __syncthreads();
+    for (int step = kThreads / 2; step > 0; step >>= 1) {
+        if (tid < step) {
+            smem[tid] = fmaxf(smem[tid], smem[tid + step]);
+        }
+        __syncthreads();
+    }
+    if (tid == 0) {
+        atomicMax(
+            reinterpret_cast<unsigned int*>(out),
+            __float_as_uint(smem[0]));
+    }
+}
+
+__global__ void split_f32_to_f16_scaled_kernel(
+    const float* __restrict__ input,
+    const float* __restrict__ max_abs,
+    int64_t total,
+    __half* __restrict__ high,
+    __half* __restrict__ low,
+    float* __restrict__ scale_out,
+    float limit) {
+    const float maximum = max_abs[0];
+    const float scale = maximum > limit ? limit / maximum : 1.0f;
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        scale_out[0] = scale;
+        scale_out[1] = 1.0f / scale;
+    }
+    const int64_t idx = static_cast<int64_t>(threadIdx.x) +
+                        static_cast<int64_t>(blockDim.x) * blockIdx.x;
+    if (idx >= total) return;
+    const float value = input[idx] * scale;
+    const __half hi = __float2half_rn(value);
+    high[idx] = hi;
+    low[idx] = __float2half_rn(value - __half2float(hi));
+}
+
 template <typename T>
 __global__ void epilogue_kernel(
     const float* __restrict__ accum,
     const float* __restrict__ bias,
+    const float* __restrict__ inv_scale,
     int64_t rows,
     int64_t cols,
     T* __restrict__ out) {
@@ -238,6 +292,7 @@ __global__ void epilogue_kernel(
     const int64_t total = rows * cols;
     if (idx >= total) return;
     float value = accum[idx];
+    if (inv_scale != nullptr) value *= inv_scale[0];
     if (bias != nullptr) value += bias[idx % cols];
     if constexpr (std::is_same<T, float>::value) {
         out[idx] = value;
@@ -405,6 +460,7 @@ hipError_t mdbf_hip_epilogue(
     int64_t cols,
     int dtype,
     void* out,
+    const float* inv_scale,
     hipStream_t stream) {
     if (rows < 0 || cols <= 0 || accum == nullptr || out == nullptr) return hipErrorInvalidValue;
     if (rows == 0) return hipSuccess;
@@ -413,15 +469,18 @@ hipError_t mdbf_hip_epilogue(
     switch (dtype) {
         case MDBF_NATIVE_DTYPE_F32:
             epilogue_kernel<float><<<blocks, kThreads, 0, stream>>>(
-                accum, bias, rows, cols, reinterpret_cast<float*>(out));
+                accum, bias, inv_scale, rows, cols,
+                reinterpret_cast<float*>(out));
             break;
         case MDBF_NATIVE_DTYPE_F16:
             epilogue_kernel<__half><<<blocks, kThreads, 0, stream>>>(
-                accum, bias, rows, cols, reinterpret_cast<__half*>(out));
+                accum, bias, inv_scale, rows, cols,
+                reinterpret_cast<__half*>(out));
             break;
         case MDBF_NATIVE_DTYPE_BF16:
             epilogue_kernel<__hip_bfloat16><<<blocks, kThreads, 0, stream>>>(
-                accum, bias, rows, cols, reinterpret_cast<__hip_bfloat16*>(out));
+                accum, bias, inv_scale, rows, cols,
+                reinterpret_cast<__hip_bfloat16*>(out));
             break;
         default:
             return hipErrorInvalidValue;
@@ -444,6 +503,45 @@ hipError_t mdbf_hip_split_f32_to_f16(
         input, total,
         reinterpret_cast<__half*>(high),
         reinterpret_cast<__half*>(low));
+    return hipGetLastError();
+}
+
+hipError_t mdbf_hip_absmax(
+    const float* input,
+    float* out,
+    int64_t total,
+    hipStream_t stream) {
+    if (total < 0 || input == nullptr || out == nullptr) {
+        return hipErrorInvalidValue;
+    }
+    if (total == 0) return hipSuccess;
+    hipError_t status = hipMemsetAsync(out, 0, sizeof(float), stream);
+    if (status != hipSuccess) return status;
+    const unsigned blocks = static_cast<unsigned>(
+        std::min<int64_t>(div_round_up(total, kThreads), 65535));
+    absmax_kernel<<<blocks, kThreads, 0, stream>>>(input, out, total);
+    return hipGetLastError();
+}
+
+hipError_t mdbf_hip_split_f32_to_f16_scaled(
+    const float* input,
+    const float* max_abs,
+    int64_t total,
+    void* high,
+    void* low,
+    float* scale_out,
+    hipStream_t stream) {
+    if (total < 0 || input == nullptr || max_abs == nullptr ||
+        high == nullptr || low == nullptr || scale_out == nullptr) {
+        return hipErrorInvalidValue;
+    }
+    if (total == 0) return hipSuccess;
+    const unsigned blocks = static_cast<unsigned>(div_round_up(total, kThreads));
+    split_f32_to_f16_scaled_kernel<<<blocks, kThreads, 0, stream>>>(
+        input, max_abs, total,
+        reinterpret_cast<__half*>(high),
+        reinterpret_cast<__half*>(low),
+        scale_out, 32768.0f);
     return hipGetLastError();
 }
 

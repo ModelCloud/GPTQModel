@@ -200,6 +200,42 @@ def test_fp16_factors_disabled_keeps_fp32_gemm():
     assert _max_tolerance_ratio(actual, expected) < 1.0
 
 
+def test_fp16_high_low_projection_overflow_stays_finite():
+    reference = MDBFLinear(
+        1,
+        16,
+        16,
+        bias=False,
+        target_bits=2.5,
+        envelope_rank=1,
+        paths=1,
+        admm_steps=0,
+        register_buffers=True,
+    )
+    rank = reference._rank
+    with torch.no_grad():
+        for name, buf in reference.named_buffers():
+            if name.endswith("signs"):
+                buf.zero_()
+            elif name == "mdbf_u_row":
+                buf.fill_(0.25 / rank)
+            elif name in ("mdbf_u_rank", "mdbf_v_rank"):
+                buf.fill_(1.0)
+            elif name == "mdbf_v_row":
+                buf.fill_(128.0)
+    reference = reference.cuda().eval()
+    inputs = torch.zeros((2048, 16), dtype=torch.float16, device="cuda")
+    inputs[:, 0] = 1000.0
+    with torch.inference_mode():
+        expected = reference(inputs)
+        actual, path = native.linear_debug(
+            inputs, *_module_args(reference), use_fp16_factors=True, mode=2
+        )
+    assert path == 2
+    assert torch.isfinite(actual).all()
+    assert _max_tolerance_ratio(actual, expected) < 1.0
+
+
 def test_fused_gemv_rejects_bfloat16_rounding_boundary():
     reference = _packed_reference(129, 67, dtype=torch.bfloat16)
     inputs = torch.randn(4, 129, dtype=torch.bfloat16, device="cuda")

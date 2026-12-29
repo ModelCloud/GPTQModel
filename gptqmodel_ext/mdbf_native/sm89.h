@@ -56,6 +56,25 @@ cudaError_t mdbf_sm89_split_pair(
     int64_t total,
     cudaStream_t stream);
 
+// Compute the largest absolute FP32 value into `out[0]`.
+cudaError_t mdbf_sm89_absmax(
+    const float* src,
+    float* out,
+    int64_t total,
+    cudaStream_t stream);
+
+// Scale an FP32 tensor into the safe FP16 range, then split it into FP16
+// high/low components.  `scale_out[0]` stores the applied scale and
+// `scale_out[1]` its reciprocal.
+cudaError_t mdbf_sm89_split_pair_scaled(
+    const float* src,
+    const float* max_abs,
+    __half* out_hi,
+    __half* out_lo,
+    float* scale_out,
+    int64_t total,
+    cudaStream_t stream);
+
 // Fused decode + GEMV for small batches:
 //   partial[split, m, rank] = sum over the split's K slice of
 //                             X[m, k] * decode(V)[k, rank].
@@ -108,6 +127,7 @@ cudaError_t mdbf_sm89_epilogue(
     int dtype,
     int64_t m,
     int64_t n,
+    const float* inv_scale,
     cudaStream_t stream);
 
 }  // extern "C"

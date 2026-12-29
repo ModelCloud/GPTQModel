@@ -110,6 +110,31 @@ if TRITON_AVAILABLE:
         tl.store(output + offsets, high, mask=mask)
         tl.store(output + total + offsets, low, mask=mask)
 
+    @triton_jit(do_not_specialize=["total"])
+    def _mdbf_split_fp16_kernel(
+        src,
+        max_abs,
+        output,
+        scale_out,
+        total,
+        LIMIT: tl.constexpr,
+        BLOCK: tl.constexpr,
+    ):
+        """Split FP32 values into FP16 high/low parts after range scaling."""
+
+        pid = tl.program_id(0)
+        offsets = pid * BLOCK + tl.arange(0, BLOCK)
+        mask = offsets < total
+        maximum = tl.load(max_abs)
+        scale = tl.where(maximum > LIMIT, LIMIT / maximum, 1.0)
+        value = tl.load(src + offsets, mask=mask, other=0.0).to(tl.float32)
+        scaled = value * scale
+        high = scaled.to(tl.float16)
+        low = (scaled - high.to(tl.float32)).to(tl.float16)
+        tl.store(output + offsets, high, mask=mask)
+        tl.store(output + total + offsets, low, mask=mask)
+        tl.store(scale_out, scale)
+
 
 def _validate_factor(
     signs: torch.Tensor,
@@ -216,8 +241,51 @@ def mdbf_triton_decode_pair(
     return output
 
 
+def mdbf_triton_split_fp16(
+    src: torch.Tensor,
+    *,
+    limit: float = 32768.0,
+    block: int = _DEFAULT_BLOCK,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Split an FP32 tensor into FP16 high/low parts without overflow.
+
+    Values whose magnitude exceeds ``limit`` are scaled down first.  The
+    returned scalar tensor is the applied scale, so the caller can divide its
+    product back in FP32.  ``high + low`` recovers the scaled FP32 value.
+    """
+
+    if not TRITON_AVAILABLE:
+        raise ImportError("MDBF Triton decode requires the `triton` package.")
+    if src.dtype != torch.float32:
+        raise ValueError(f"MDBF Triton split expects float32, got {src.dtype}.")
+    if block <= 0:
+        raise ValueError("MDBF Triton split block size must be positive.")
+
+    src = src.contiguous()
+    total = src.numel()
+    output = torch.empty((2, *src.shape), dtype=torch.float16, device=src.device)
+    scale = torch.empty((1,), dtype=torch.float32, device=src.device)
+    if total == 0:
+        scale.fill_(1.0)
+        return output[0], output[1], scale
+
+    max_abs = src.abs().amax().reshape(1)
+    _mdbf_split_fp16_kernel[(triton.cdiv(total, block),)](
+        src,
+        max_abs,
+        output,
+        scale,
+        total,
+        LIMIT=float(limit),
+        BLOCK=block,
+        num_warps=4,
+    )
+    return output[0], output[1], scale
+
+
 __all__ = [
     "TRITON_AVAILABLE",
     "mdbf_triton_decode",
     "mdbf_triton_decode_pair",
+    "mdbf_triton_split_fp16",
 ]

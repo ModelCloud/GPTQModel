@@ -49,6 +49,21 @@ hipError_t mdbf_hip_split_f32_to_f16(
     void* low,
     hipStream_t stream);
 
+hipError_t mdbf_hip_absmax(
+    const float* input,
+    float* out,
+    int64_t total,
+    hipStream_t stream);
+
+hipError_t mdbf_hip_split_f32_to_f16_scaled(
+    const float* input,
+    const float* max_abs,
+    int64_t total,
+    void* high,
+    void* low,
+    float* scale_out,
+    hipStream_t stream);
+
 hipError_t mdbf_hip_epilogue(
     const float* accum,
     const float* bias,
@@ -56,6 +71,7 @@ hipError_t mdbf_hip_epilogue(
     int64_t cols,
     int dtype,
     void* out,
+    const float* inv_scale,
     hipStream_t stream);
 
 }  // extern "C"

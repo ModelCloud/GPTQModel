@@ -21,6 +21,7 @@ from ...quantization.mdbf_triton_kernel import (
     TRITON_AVAILABLE,
     mdbf_triton_decode,
     mdbf_triton_decode_pair,
+    mdbf_triton_split_fp16,
 )
 from ...utils.backend import BACKEND
 from . import empty_linear_output
@@ -123,6 +124,7 @@ class MDBFTritonLinear(MDBFLinear):
                 device=x.device,
             )
             if x.dtype == torch.float16 and self._fp16_factors_safe():
+                path_scale = None
                 for path in range(self._recipe.paths):
                     right = mdbf_triton_decode_pair(
                         self.mdbf_v_signs[path],
@@ -141,8 +143,9 @@ class MDBFTritonLinear(MDBFLinear):
                     )
                     del right
 
-                    projected_hi = projected.to(torch.float16)
-                    projected_lo = (projected - projected_hi.float()).to(torch.float16)
+                    projected_hi, projected_lo, scale = mdbf_triton_split_fp16(
+                        projected, limit=32768.0
+                    )
                     del projected
 
                     left = mdbf_triton_decode_pair(
@@ -150,8 +153,9 @@ class MDBFTritonLinear(MDBFLinear):
                         self.mdbf_u_row[path],
                         self.mdbf_u_rank[path],
                     )
-                    # Three terms recover the second product to roughly FP32
-                    # precision; the omitted low*low term is below 1e-7.
+                    if path_scale is not None:
+                        output.mul_(scale / path_scale)
+                    path_scale = scale
                     torch.addmm(
                         output,
                         projected_hi,
@@ -161,6 +165,8 @@ class MDBFTritonLinear(MDBFLinear):
                         out=output,
                         out_dtype=torch.float32,
                     )
+                    # Three terms recover the second product to roughly FP32
+                    # precision; the omitted low*low term is below 1e-7.
                     torch.addmm(
                         output,
                         projected_lo,
@@ -180,6 +186,8 @@ class MDBFTritonLinear(MDBFLinear):
                         out_dtype=torch.float32,
                     )
                     del left, projected_hi, projected_lo
+                if path_scale is not None:
+                    output.div_(path_scale)
             else:
                 rows = rows.float()
                 for path in range(self._recipe.paths):
