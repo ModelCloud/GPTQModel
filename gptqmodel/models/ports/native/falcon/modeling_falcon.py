@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import alibi_key_padding, expand_grouped_kv
+from gptqmodel_torch.attention import alibi_key_padding, eager_gqa
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -48,13 +48,10 @@ class FalconLinear(nn.Linear):
 
 
 def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
-    key = expand_grouped_kv(key, module.num_key_value_groups)
-    value = expand_grouped_kv(value, module.num_key_value_groups)
-    scores = (query @ key.transpose(-1, -2)) * scaling
-    if attention_mask is not None:
-        scores = scores + attention_mask
-    weights = F.dropout(scores.softmax(-1, dtype=query.dtype), dropout, module.training)
-    return (weights @ value).transpose(1, 2), weights
+    return eager_gqa(
+        query, key, value, attention_mask, scaling,
+        module.num_key_value_groups, dropout, module.training,
+    )
 
 
 class FalconAttention(nn.Module):
@@ -69,7 +66,7 @@ class FalconAttention(nn.Module):
         self.num_kv_heads = (
             config.configured_key_value_heads if config.new_decoder_architecture else (1 if config.multi_query else self.num_heads)
         )
-        self.num_key_value_groups = self.num_heads // self.num_kv_heads if config.new_decoder_architecture else 1
+        self.num_key_value_groups = self.num_heads // self.num_kv_heads
         self.fused_qkv = FalconLinear(
             config.hidden_size, (self.num_heads + 2 * self.num_kv_heads) * self.head_dim, bias=config.bias
         )

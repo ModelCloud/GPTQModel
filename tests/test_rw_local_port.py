@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD
 from gptqmodel.models.definitions.rw import FalconQModel
 from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
-from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconForCausalLM
+from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconAttention, FalconForCausalLM
 from gptqmodel.models.ports.rw import RWConfig
 from gptqmodel.utils.loading import load_model_config
 
@@ -130,6 +130,102 @@ def source_oracle(model, ids, mask=None, positions=None, return_attentions=False
             hidden = hidden + attention
     logits = linear(norm(hidden, "transformer.final_layernorm"), "lm_head")
     return (logits, attention_weights) if return_attentions else logits
+
+
+@pytest.mark.parametrize("layout", ["gqa", "mqa"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_falcon_attention_scaling_matches_reference(layout, dtype):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.falcon.modeling_falcon import FalconAttention as ReferenceAttention
+
+    options = {
+        "hidden_size": 32,
+        "num_attention_heads": 4,
+        "num_kv_heads": 2 if layout == "gqa" else 4,
+        "multi_query": layout == "mqa",
+        "new_decoder_architecture": layout == "gqa",
+        "parallel_attn": True,
+        "bias": False,
+        "alibi": False,
+        "attention_dropout": 0.0,
+    }
+    reference_config = transformers.FalconConfig(**options, attn_implementation="eager")
+    local_config = FalconConfig(**options, attn_implementation="eager")
+    reference = ReferenceAttention(reference_config, layer_idx=0).eval().to(dtype)
+    local = FalconAttention(local_config, layer_idx=0).eval().to(dtype)
+    generator = torch.Generator().manual_seed(32)
+    with torch.no_grad():
+        query_key_value = torch.randn(
+            reference.query_key_value.weight.shape, generator=generator, dtype=dtype
+        ) * 0.5
+        output_weight = torch.randn(reference.dense.weight.shape, generator=generator, dtype=dtype) * 0.5
+        reference.query_key_value.weight.copy_(query_key_value)
+        reference.dense.weight.copy_(output_weight)
+        local.fused_qkv.weight.copy_(query_key_value)
+        local.out.weight.copy_(output_weight)
+    hidden = torch.randn(2, 17, 32, generator=generator, dtype=dtype) * 2
+    head_dim = 8
+    cos = torch.ones(1, 17, head_dim, dtype=dtype)
+    sin = torch.zeros(1, 17, head_dim, dtype=dtype)
+    mask = torch.zeros(1, 1, 17, 17, dtype=dtype)
+    mask.masked_fill_(torch.ones(17, 17, dtype=torch.bool).triu(1), torch.finfo(dtype).min)
+    with torch.inference_mode():
+        expected_output, expected_weights = reference(
+            hidden, mask, position_embeddings=(cos, sin)
+        )
+        actual_output, actual_weights = local(hidden, mask, position_embeddings=(cos, sin))
+    tolerance = {torch.float32: 1e-6, torch.float16: 1e-4, torch.bfloat16: 2e-4}[dtype]
+    torch.testing.assert_close(actual_output, expected_output, atol=tolerance, rtol=0)
+    torch.testing.assert_close(actual_weights, expected_weights, atol=tolerance, rtol=0)
+
+
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_falcon_attention_training_dropout_matches_reference(implementation, dtype):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from transformers.models.falcon.modeling_falcon import FalconAttention as ReferenceAttention
+
+    options = {
+        "hidden_size": 32,
+        "num_attention_heads": 4,
+        "num_kv_heads": 2,
+        "multi_query": False,
+        "new_decoder_architecture": True,
+        "parallel_attn": True,
+        "bias": False,
+        "alibi": False,
+        "attention_dropout": 0.5,
+    }
+    reference_config = transformers.FalconConfig(**options, attn_implementation=implementation)
+    local_config = FalconConfig(**options, attn_implementation=implementation)
+    reference = ReferenceAttention(reference_config, layer_idx=0).train().to(dtype)
+    local = FalconAttention(local_config, layer_idx=0).train().to(dtype)
+    generator = torch.Generator().manual_seed(7)
+    with torch.no_grad():
+        query_key_value = torch.randn(
+            reference.query_key_value.weight.shape, generator=generator, dtype=dtype
+        ) * 0.2
+        output_weight = torch.randn(reference.dense.weight.shape, generator=generator, dtype=dtype) * 0.2
+        reference.query_key_value.weight.copy_(query_key_value)
+        reference.dense.weight.copy_(output_weight)
+        local.fused_qkv.weight.copy_(query_key_value)
+        local.out.weight.copy_(output_weight)
+    hidden = torch.randn(2, 9, 32, generator=generator, dtype=dtype)
+    cos = torch.ones(1, 9, 8, dtype=dtype)
+    sin = torch.zeros(1, 9, 8, dtype=dtype)
+    mask = torch.zeros(1, 1, 9, 9, dtype=dtype)
+    mask.masked_fill_(torch.ones(9, 9, dtype=torch.bool).triu(1), torch.finfo(dtype).min)
+    torch.manual_seed(11)
+    expected_output, expected_weights = reference(hidden, mask, position_embeddings=(cos, sin))
+    torch.manual_seed(11)
+    actual_output, actual_weights = local(hidden, mask, position_embeddings=(cos, sin))
+    torch.testing.assert_close(actual_output, expected_output, atol=0, rtol=0)
+    if implementation == "eager":
+        torch.testing.assert_close(actual_weights, expected_weights, atol=0, rtol=0)
+        allowed = torch.ones(9, 9, dtype=torch.bool).tril()
+        assert (expected_weights[..., allowed] == 0).any()
+    else:
+        assert expected_weights is None and actual_weights is None
 
 
 @pytest.mark.parametrize("backend", ["eager", "sdpa"])
