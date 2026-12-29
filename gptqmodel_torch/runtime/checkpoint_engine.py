@@ -770,7 +770,11 @@ def _direct_checkpoint_keys(state_dict):
                 else:
                     suffix = names[start:]
                     del names[start:]
-                    suffix.sort(key=key)
+                    if short:
+                        # Only the overlapping prefix still needs comparison keys.
+                        suffix.sort(key=lambda item: tail_keys[item] if item in tail_keys else key(item))
+                    else:
+                        suffix.sort(key=key)
                     names.extend(suffix)
                 return names
             return sorted(state_dict, key=key)
