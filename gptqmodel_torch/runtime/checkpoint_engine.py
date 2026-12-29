@@ -105,6 +105,9 @@ def _get_device(device_map: dict | None, param_name: str, valid_torch_device: bo
 
 
 def _is_dtensor(tensor) -> bool:
+    # DTensor parameters retain their tensor subclass.
+    if type(tensor) is torch.Tensor or type(tensor) is torch.nn.Parameter:
+        return False
     try:
         from torch.distributed.tensor import DTensor
     except Exception:
@@ -589,12 +592,13 @@ def set_param_for_module(model, target_name: str, param_value: torch.Tensor, loa
     if ref is None:
         loading_info.unexpected_keys.add(target_name)
     else:
-        if not isinstance(param_value, torch.nn.Parameter) and not _is_dtensor(ref):
+        distributed = _is_dtensor(ref)
+        if not isinstance(param_value, torch.nn.Parameter) and not distributed:
             if param_name not in module_obj._buffers:
                 param_value = torch.nn.Parameter(param_value, requires_grad=param_value.is_floating_point())
 
         loading_info.missing_keys.discard(target_name)
-        expected_shape = ref._local_tensor.shape if _is_dtensor(ref) else ref.shape
+        expected_shape = ref._local_tensor.shape if distributed else ref.shape
 
         if (
             ref is not None
@@ -603,7 +607,7 @@ def set_param_for_module(model, target_name: str, param_value: torch.Tensor, loa
         ):
             loading_info.mismatched_keys.add((target_name, param_value.shape, expected_shape))
         else:
-            if _is_dtensor(ref):
+            if distributed:
                 local_param = param_value.detach() if isinstance(param_value, torch.nn.Parameter) else param_value
                 dtensor_param = _dtensor_from_local_like(local_param, ref)
                 param_value = torch.nn.Parameter(
