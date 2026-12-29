@@ -76,7 +76,7 @@ class DeepseekOcr2SamVisionEncoder(GotOcr2VisionEncoder):
     def __init__(self, config):
         super().__init__(config)
         for layer in self.layers:
-            layer.self_attn.dispatch_sdpa = config._attn_implementation == "sdpa"
+            layer.self_attn.dispatch_sdpa = True
         self.proj = DeepseekOcr2SamVisionProj(config)
         self.post_init()
 

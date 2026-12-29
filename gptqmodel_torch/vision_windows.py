@@ -54,7 +54,7 @@ def grid_attention(projected, heads, rel_pos_h, rel_pos_w, *, dropout=0.0, outpu
             bias = y[:, start:stop, :, None] + x[:, start:stop, None, :]
             bias = bias.reshape(batch, heads, stop - start, count)
         if sdpa:
-            return F.scaled_dot_product_attention(tile, k, v, attn_mask=bias), None
+            return F.scaled_dot_product_attention(tile, k, v, attn_mask=bias, dropout_p=dropout), None
         scores = (tile * (head_dim ** -0.5)) @ k.transpose(-1, -2)
         if bias is not None:
             scores.add_(bias)

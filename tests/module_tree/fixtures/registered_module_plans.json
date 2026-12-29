@@ -139,6 +139,7 @@
     "deepseek_v4": "DeepSeekV4QModel",
     "deepseek_v41": "DeepSeekV41FlashQModel",
     "deepseek_vl": "DeepSeekVLQModel",
+    "deepseek_vl_hybrid": "DeepSeekVLHybridQModel",
     "deepseek_vl_v2": "DeepSeekVLV2QModel",
     "diffusion_gemma": "DiffusionGemmaQModel",
     "dots_ocr": "DotsOCRQModel",
@@ -4226,6 +4227,17 @@
         ["mlp.shared_experts.down"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
+      ]
+    },
+    "DeepSeekVLHybridQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "DeepSeekVLQModel/gptq": {
