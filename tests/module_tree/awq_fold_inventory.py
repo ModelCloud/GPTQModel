@@ -108,6 +108,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
             "architectures": ["InstructBlipVideoForConditionalGeneration"],
         },
     }},
+    "minicpm_ocr": {"default": _released("minicpm_ocr/config.json")},
     "idefics": {"default": _released("idefics/9b_instruct_config.json")},
     "wav2vec2-bert": {"adapter": {"overrides": {"add_adapter": True}}},
     "wav2vec2-conformer": {"rotary": {"overrides": {"position_embeddings_type": "rotary"}}},

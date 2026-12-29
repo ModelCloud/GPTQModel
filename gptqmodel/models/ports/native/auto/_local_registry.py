@@ -127,6 +127,8 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "minicpm_ocr": "minicpm_ocr.configuration.MiniCPMOcrConfig",
+    "minicpm_ocr_vision": "minicpm_ocr.configuration.MiniCPMOcrVisionConfig",
     "canary": "canary.configuration.CanaryConfig",
     "canary_decoder": "canary.configuration.CanaryDecoderConfig",
     "idefics": "idefics.configuration.IdeficsConfig",
@@ -238,6 +240,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrModel",
     "pp_chart2table": "pp_chart2table.modeling.PPChart2TableModel",
     "fast_vlm": "fastvlm.modeling.FastVlmModel",
     "led": "led.modeling.LEDModel",
@@ -339,6 +342,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
+    "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrForConditionalGeneration",
     "trocr_vision": "trocr_vision.modeling.TrOCRForConditionalGeneration",
     "blip": "blip.modeling.BlipForConditionalGeneration",
     "kosmos-2": "kosmos2.modeling.Kosmos2ForConditionalGeneration",
@@ -404,6 +408,7 @@ TEXT_RECOGNITION = _entries({
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
     "canary": "canary.processing.CanaryProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRProcessor",
     "kosmos-2": "kosmos2.processing.Kosmos2Processor",
@@ -473,6 +478,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "trocr_vision", "udop", "video_llava", "video_llama_3",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
+    "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrVideoProcessor",
     "instructblip": "instructblip.processing.InstructBlipVideoVideoProcessor",
     "instructblipvideo": "instructblip.processing.InstructBlipVideoVideoProcessor",
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
@@ -493,6 +499,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "video_llama_3": "video_llama_3.processing.VideoLlama3ImageProcessor",
     "video_llama_3_vision": "video_llama_3.processing.VideoLlama3ImageProcessor",
+    "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrImageProcessor",
     "trocr_vision": "trocr_vision.processing.TrOCRImageProcessor",
     "kosmos-2": "native.clip.image_processing_clip.CLIPImageProcessor",
     "kosmos-2.5": "kosmos25.processing.Kosmos25ImageProcessor",
