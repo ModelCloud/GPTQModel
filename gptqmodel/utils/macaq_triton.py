@@ -176,7 +176,8 @@ if TRITON_AVAILABLE:
     @triton_jit
     def _quant_mxfp4_kernel(x_ptr, pk_ptr, sc_ptr, K,
                             stride_xr, stride_pr, stride_sr,
-                            BLOCK_G: tl.constexpr, RNE: tl.constexpr = False):
+                            BLOCK_G: tl.constexpr, RNE: tl.constexpr = False,
+                            ROUND_BF16: tl.constexpr = False):
         """One program = ``BLOCK_G`` scale groups (of 32) of one row."""
 
         # rows * K can exceed 2^31 for one large prefill batch; a 32-bit row
@@ -187,8 +188,16 @@ if TRITON_AVAILABLE:
         half = tl.arange(0, 16)
         col_lo = gid[:, None] * 32 + half[None, :] * 2
         col_hi = col_lo + 1
-        xl = tl.load(x_ptr + row * stride_xr + col_lo, mask=gid[:, None] < K // 32, other=0).to(tl.float32)
-        xh = tl.load(x_ptr + row * stride_xr + col_hi, mask=gid[:, None] < K // 32, other=0).to(tl.float32)
+        xl = tl.load(x_ptr + row * stride_xr + col_lo, mask=gid[:, None] < K // 32, other=0)
+        xh = tl.load(x_ptr + row * stride_xr + col_hi, mask=gid[:, None] < K // 32, other=0)
+        # The W4A4 activation grid rounds to BF16 even when the caller passes
+        # FP16/FP32. Doing that cast in the kernel removes a full activation
+        # copy that used to be materialized before the launch.
+        if ROUND_BF16:
+            xl = xl.to(tl.bfloat16)
+            xh = xh.to(tl.bfloat16)
+        xl = xl.to(tl.float32)
+        xh = xh.to(tl.float32)
         amax = tl.maximum(tl.max(tl.abs(xl), axis=1), tl.max(tl.abs(xh), axis=1))
         # `tl.max` drops NaN, so a NaN block would keep a finite exponent and
         # the NaN would fold into a plausible finite code. E8M0 0xFF is the
@@ -343,6 +352,29 @@ def _validate_rounding(rounding: str) -> str:
     return rounding
 
 
+def _quantize_mxfp4_rows(
+    x: torch.Tensor,
+    packed: torch.Tensor,
+    e8m0: torch.Tensor,
+    *,
+    rounding: str,
+    round_bf16: bool = False,
+) -> None:
+    """Quantize ``x`` into caller-owned packed/E8M0 row buffers."""
+
+    rows, k = x.shape
+    groups = k // MXFP4_BLOCK
+    block_groups = min(triton.next_power_of_2(groups), 16)
+    grid = (rows, triton.cdiv(groups, block_groups))
+    with _launch_device(x.device):
+        _quant_mxfp4_kernel[grid](
+            x, packed, e8m0, k,
+            x.stride(0), packed.stride(0), e8m0.stride(0),
+            BLOCK_G=block_groups, RNE=rounding == "rne",
+            ROUND_BF16=round_bf16,
+        )
+
+
 def quantize_mxfp4(
     x: torch.Tensor, *, rounding: str = "reference"
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -354,17 +386,73 @@ def quantize_mxfp4(
     if x.ndim != 2 or x.shape[1] % MXFP4_BLOCK:
         raise ValueError("MACaQ: activation quantization expects [rows, K] with K divisible by 32.")
     rows, k = x.shape
+    if x.stride(-1) != 1:
+        # The kernel reads contiguous 32-element groups within a row and
+        # takes only the row stride as a launch argument.
+        x = x.contiguous()
     groups = k // MXFP4_BLOCK
     packed = torch.empty(rows, k // 2, dtype=torch.uint8, device=x.device)
     e8m0 = torch.empty(rows, groups, dtype=torch.uint8, device=x.device)
-    block_groups = min(triton.next_power_of_2(groups), 16)
-    grid = (rows, triton.cdiv(groups, block_groups))
-    with _launch_device(x.device):
-        _quant_mxfp4_kernel[grid](
-            x, packed, e8m0, k,
-            x.stride(0), packed.stride(0), e8m0.stride(0),
-            BLOCK_G=block_groups, RNE=rounding == "rne",
+    if rows:
+        _quantize_mxfp4_rows(x, packed, e8m0, rounding=rounding)
+    return packed, e8m0
+
+
+def _quantize_transformed_mxfp4(
+    x: torch.Tensor,
+    pre_scale: Optional[torch.Tensor],
+    bh: Optional[torch.Tensor],
+    *,
+    rounding: str,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Row-independent FP32 pre-scale/rotation/rounding then MXFP4 packing.
+
+    The previous implementation materialized several full-size FP32 planes at
+    once: ``x.float()``, ``work * pre_scale.float()``, ``work.to(bf16).float()``,
+    ``rotate_blocks(...).to(bf16).float()`` and the final contiguous copy.
+    Each element still follows the same arithmetic order, but the multiply and
+    the BF16 round trips reuse one owned FP32 plane, and the quantizer applies
+    the final BF16 round in registers instead of materializing another plane.
+    """
+
+    rows, k = x.shape
+    if rows == 0:
+        return (
+            torch.empty(0, k // 2, dtype=torch.uint8, device=x.device),
+            torch.empty(0, k // MXFP4_BLOCK, dtype=torch.uint8, device=x.device),
         )
+    scale = pre_scale.float() if pre_scale is not None else None
+    bh_work = bh.float() if bh is not None else None
+
+    if scale is not None and x.dtype in (torch.float16, torch.bfloat16, torch.float32):
+        # Mixed FP16/BF16 x FP32 promotion produces the FP32 product directly,
+        # avoiding a separate ``x.float()`` plane beside the multiply result.
+        work = x * scale
+    elif scale is not None:
+        work = x.to(torch.float32) * scale
+    else:
+        work = x.to(torch.float32)
+
+    if bh_work is not None:
+        if scale is None and work is x:
+            # Round through BF16 into a fresh FP32 plane without mutating x.
+            work = x.to(torch.bfloat16).to(torch.float32)
+        else:
+            # The pre-rotation activation is rounded through BF16.
+            rounded = work.to(torch.bfloat16)
+            work.copy_(rounded)
+            del rounded
+        rotated = rotate_blocks(work, bh_work)
+        del work
+        work = rotated
+
+    groups = k // MXFP4_BLOCK
+    packed = torch.empty(rows, k // 2, dtype=torch.uint8, device=x.device)
+    e8m0 = torch.empty(rows, groups, dtype=torch.uint8, device=x.device)
+    # The kernel applies the final BF16 round before MXFP4 quantization.
+    _quantize_mxfp4_rows(
+        work, packed, e8m0, rounding=rounding, round_bf16=True
+    )
     return packed, e8m0
 
 
@@ -385,6 +473,8 @@ def rot_scale_quantize_mxfp4(
     if x.ndim != 2 or x.shape[1] % MXFP4_BLOCK:
         raise ValueError("MACaQ: activation quantization expects [rows, K] with K divisible by 32.")
     rows, k = x.shape
+    if x.stride(-1) != 1:
+        x = x.contiguous()
     groups = k // MXFP4_BLOCK
     packed = torch.empty(rows, k // 2, dtype=torch.uint8, device=x.device)
     e8m0 = torch.empty(rows, groups, dtype=torch.uint8, device=x.device)
@@ -499,22 +589,36 @@ def mxfp4_w4a4_linear(
     _validate_rounding(rounding)
     lead = x.shape[:-1]
     k = x.shape[-1]
-    x2 = x.reshape(-1, k).contiguous()
+    x2 = x.reshape(-1, k)
+    # The kernels take the row stride, so only a non-unit column stride needs
+    # a contiguous copy. Keeping a row-strided view avoids duplicating the
+    # whole activation for inputs such as ``base[::2]``.
+    if x2.stride(-1) != 1:
+        x2 = x2.contiguous()
     if bh is None and pre_scale is None:
         # The activation grid is BF16 even when the caller supplies FP16.
-        a_packed, a_scales = quantize_mxfp4(x2.to(torch.bfloat16), rounding=rounding)
+        if x2.dtype in (torch.float16, torch.bfloat16, torch.float32):
+            rows = x2.shape[0]
+            a_packed = torch.empty(rows, k // 2, dtype=torch.uint8, device=x2.device)
+            a_scales = torch.empty(
+                rows, k // MXFP4_BLOCK, dtype=torch.uint8, device=x2.device
+            )
+            if rows:
+                _quantize_mxfp4_rows(
+                    x2, a_packed, a_scales, rounding=rounding, round_bf16=True
+                )
+        else:
+            a_packed, a_scales = quantize_mxfp4(
+                x2.to(torch.bfloat16), rounding=rounding
+            )
     elif bh is not None and bh.shape[0] == MXFP4_BLOCK:
         a_packed, a_scales = rot_scale_quantize_mxfp4(
             x2, pre_scale, bh, rounding=rounding
         )
     else:
-        work = x2.float()
-        if pre_scale is not None:
-            work = work * pre_scale.float()
-        work = work.to(torch.bfloat16).float()
-        if bh is not None:
-            work = rotate_blocks(work, bh.float()).to(torch.bfloat16).float()
-        a_packed, a_scales = quantize_mxfp4(work.contiguous(), rounding=rounding)
+        a_packed, a_scales = _quantize_transformed_mxfp4(
+            x2, pre_scale, bh, rounding=rounding
+        )
 
     rows = x2.shape[0]
     n = w_packed.shape[0]

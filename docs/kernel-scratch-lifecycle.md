@@ -1919,8 +1919,81 @@ Peak live bytes are from the regression probe; the forward row is
 On the RTX 5090 the forward peaks were 289.0 -> 57.0 MiB at M=128 and
 438.25 -> 96.02 MiB at M=2048; median latency changed from 1.08 to 0.70 ms
 and from 2.22 to 1.36 ms. The W4A16 Torch path at M=128 dropped from 0.67 to
-0.19 ms, and the Triton paths are untouched.
+0.19 ms. The Triton activation paths are covered below.
 [Tests](../tests/kernels/test_macaq_memory_scratch.py)
+
+## MACaQ Triton activation scratch
+
+The Triton W4A4 activation path previously copied the whole activation before
+every launch. Untransformed inputs materialized `x2.to(bfloat16)` as a separate
+full-size plane, and row-strided inputs such as `base[::2]` materialized a
+contiguous copy. The non-32-block fallback (`bh` wider than the 32-element
+MXFP4 group) built `x.float()`, a separate pre-scale product, a BF16 round
+trip through another FP32 plane, the FP32 block rotation, a second BF16 round
+trip and a final contiguous copy before quantizing.
+
+The direct packer now rounds to BF16 inside the kernel, so the caller's
+FP16/FP32 activation is read directly. Row-strided inputs with unit column
+stride are passed to the kernel by row stride instead of being copied. The
+fallback keeps one owned FP32 plane at a time for the pre-scale and rotation
+and lets the quantizer apply the final BF16 round in registers. No scratch is
+retained after the forward: only packed weights, scales and transform buffers
+stay in module state.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-tensor activation copies"]
+        X0["activation x"] --> X1["contiguous copy for row stride"]
+        X1 --> X2["x2.to(bfloat16) full plane"]
+        X2 --> X3["direct MXFP4 packer"]
+        X0 --> F1["x2.float and pre_scale product"]
+        F1 --> F2["BF16 round and FP32 plane"]
+        F2 --> F3["FP32 block rotation"]
+        F3 --> F4["BF16 round and FP32 plane"]
+        F4 --> F5["contiguous copy and MXFP4 packer"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: kernel rounding and row stride"]
+        X0["activation x"] --> X1["row stride and unit column stride"]
+        X1 -->|yes| X2["direct MXFP4 packer"]
+        X1 -->|no| X3["contiguous copy"]
+        X3 --> X2
+        X2 --> X4["kernel BF16 round in registers"]
+        X0 --> F1["x * FP32 pre_scale"]
+        F1 --> F2["owned FP32 plane and BF16 round"]
+        F2 --> F3["FP32 block rotation"]
+        F3 --> F4["kernel BF16 round in registers"]
+        F4 --> F5["MXFP4 packer"]
+    end
+```
+
+Measured on an RTX 4090 and RTX 5090 (torch 2.15.0+cu132, Triton 3.9.0) with
+`scripts/bench_macaq_memory.py`, layer 4096x2048, M=2048, and the peak live
+tensor probe from [the regression test](../tests/kernels/test_macaq_triton_memory_scratch.py).
+The `cuda` rows are the `torch.cuda.max_memory_allocated` delta reported by the
+benchmark script. On the RTX 5090 the 32 MiB cuBLAS workspace dominates the
+non-32-block rotation row, so the live-tensor probe is reported separately.
+
+| Measurement | GPU | Before | After |
+| --- | --- | --- | --- |
+| Untransformed W4A4, FP16 input, cuda peak | 4090 | 20.25 MiB | 12.25 MiB |
+| Row-strided W4A4, FP32 input, cuda peak | 4090 | 52.25 MiB | 20.25 MiB |
+| `bh` 64 block rotation, BF16, live tensor peak | 4090 | 80.0 MiB | 64.03 MiB |
+| `bh` 64 block rotation, BF16, cuda peak | 4090 | 80.00 MiB | 72.16 MiB |
+| Untransformed W4A4, FP16 input, median latency | 4090 | 0.5606 ms | 0.5618 ms |
+| Row-strided W4A4, FP32 input, median latency | 4090 | 0.6215 ms | 0.5654 ms |
+| `bh` 64 block rotation, median latency | 4090 | 0.7731 ms | 0.6791 ms |
+| Untransformed W4A4, FP16 input, cuda peak | 5090 | 20.25 MiB | 12.25 MiB |
+| Row-strided W4A4, FP32 input, cuda peak | 5090 | 52.25 MiB | 20.25 MiB |
+| `bh` 64 block rotation, BF16, live tensor peak | 5090 | 80.0 MiB | 64.03 MiB |
+| `bh` 64 block rotation, BF16, cuda peak | 5090 | 96.02 MiB | 96.03 MiB |
+| Untransformed W4A4, FP16 input, median latency | 5090 | 0.1386 ms | 0.1333 ms |
+| Row-strided W4A4, FP32 input, median latency | 5090 | 0.1470 ms | 0.1394 ms |
+| `bh` 64 block rotation, median latency | 5090 | 0.2419 ms | 0.2221 ms |
+[Tests](../tests/kernels/test_macaq_triton_memory_scratch.py)
 
 ## BitsAndBytes INT8 FP32 activation and epilogue scratch
 

@@ -77,6 +77,7 @@ def _build_layer(args, device):
         group_size=32,
         in_features=args.in_features,
         out_features=args.out_features,
+        had_block=args.had_block,
         bias=True,
         activation_precision=args.precision,
         rotation=args.rotation,
@@ -100,7 +101,7 @@ def _build_layer(args, device):
     if layer.BH is not None:
         layer.BH.copy_(
             macaq_core.make_hadamard(
-                32, device=device, dtype=dtype
+                args.had_block, device=device, dtype=dtype
             )
         )
     layer.bias.copy_(
@@ -120,6 +121,10 @@ def main():
     parser.add_argument("--precision", default="w4a4", choices=["w4a4", "w4a16"])
     parser.add_argument("--rotation", default="hadamard", choices=["hadamard", "none"])
     parser.add_argument("--pre-mode", default="balance", choices=["balance", "none"])
+    parser.add_argument("--had-block", type=int, default=32)
+    parser.add_argument(
+        "--input-layout", default="contiguous", choices=["contiguous", "row-strided"]
+    )
     parser.add_argument("--dtype", default="bf16", choices=["bf16", "fp16", "fp32"])
     parser.add_argument("--rows", type=int, default=128)
     parser.add_argument("--in-features", type=int, default=4096)
@@ -132,9 +137,15 @@ def main():
     device = torch.device(args.device)
     dtype = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[args.dtype]
     layer = _build_layer(args, device)
-    x = torch.randn(
-        args.rows, args.in_features, device=device, dtype=dtype
-    )
+    if args.input_layout == "row-strided":
+        storage = torch.randn(
+            args.rows * 2, args.in_features, device=device, dtype=dtype
+        )
+        x = storage[::2]
+    else:
+        x = torch.randn(
+            args.rows, args.in_features, device=device, dtype=dtype
+        )
 
     with torch.inference_mode():
         for _ in range(args.warmup):
@@ -176,6 +187,7 @@ def main():
     print(
         f"backend={args.backend} precision={args.precision} "
         f"rotation={args.rotation} pre_mode={args.pre_mode} dtype={args.dtype} "
+        f"had_block={args.had_block} layout={args.input_layout} "
         f"rows={args.rows} in={args.in_features} out={args.out_features} "
         f"peak={peak_bytes / MIB:.2f} MiB "
         f"median={statistics.median(samples):.4f} ms "
