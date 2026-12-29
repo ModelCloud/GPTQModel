@@ -55,6 +55,18 @@ def _port_files():
     return sorted(path for path in PORTS.rglob("*.py") if "__pycache__" not in path.parts)
 
 
+def test_port_modules_are_in_regular_python_packages():
+    # The main wheel uses setuptools.find_packages for runtime Python modules.
+    package_dirs = {
+        parent
+        for path in _port_files()
+        for parent in path.parents
+        if parent.is_relative_to(PORTS)
+    }
+    missing = sorted(str(path.relative_to(PACKAGE)) for path in package_dirs if not (path / "__init__.py").is_file())
+    assert not missing, f"Model port packages missing from wheel discovery: {missing}"
+
+
 def _port_name(path):
     parts = path.relative_to(PORTS).parts
     # Vendored Transformers families are tracked individually: native/<family>.
