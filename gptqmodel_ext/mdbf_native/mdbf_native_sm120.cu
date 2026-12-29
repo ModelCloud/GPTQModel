@@ -13,8 +13,11 @@
 #include <cuda_bf16.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
+
+#include "wide_product.h"
 
 namespace {
 
@@ -179,6 +182,32 @@ __global__ void cutlass_split_pair_kernel(const float* __restrict__ in,
   const __half low = __float2half_rn(value - __half2float(high));
   out[idx] = high;
   out[total + idx] = low;
+}
+
+__global__ void cutlass_absmax_kernel(
+    const float* __restrict__ in,
+    float* __restrict__ out,
+    int64_t total) {
+  __shared__ float smem[kThreads];
+  const int tid = static_cast<int>(threadIdx.x);
+  float local = 0.0f;
+  const int64_t stride =
+      static_cast<int64_t>(gridDim.x) * static_cast<int64_t>(blockDim.x);
+  for (int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + tid;
+       idx < total; idx += stride) {
+    local = fmaxf(local, fabsf(in[idx]));
+  }
+  smem[tid] = local;
+  __syncthreads();
+  for (int step = kThreads / 2; step > 0; step >>= 1) {
+    if (tid < step) {
+      smem[tid] = fmaxf(smem[tid], smem[tid + step]);
+    }
+    __syncthreads();
+  }
+  if (tid == 0) {
+    atomicMax(reinterpret_cast<unsigned int*>(out), __float_as_uint(smem[0]));
+  }
 }
 
 // Fused path stage 1: p[m, j] = sum_k x[m, k] * V[k, j].
@@ -534,6 +563,35 @@ cudaError_t mdbf_native_split_pair(const float* in, __half* out, int64_t total,
   }
   cutlass_split_pair_kernel<<<(unsigned)blocks, kThreads, 0, stream>>>(in, out, total);
   return cudaSuccess;
+}
+
+cudaError_t mdbf_native_absmax(const float* in, float* out, int64_t total,
+                               cudaStream_t stream) {
+  if (total <= 0) return cudaSuccess;
+  cudaError_t status = cudaMemsetAsync(out, 0, sizeof(float), stream);
+  if (status != cudaSuccess) return status;
+  const int64_t blocks64 = (total + kThreads - 1) / kThreads;
+  const unsigned blocks = (unsigned)std::min<int64_t>(blocks64, 65535);
+  cutlass_absmax_kernel<<<blocks, kThreads, 0, stream>>>(in, out, total);
+  return cudaGetLastError();
+}
+
+cudaError_t mdbf_native_split_or_accumulate(
+    const float* projection, const float* max_abs, const uint8_t* signs,
+    const __half* row_env, const __half* rank_env, float* output,
+    __half* pair, int64_t rows, int64_t columns, int64_t rank,
+    int64_t envelopes, bool first, cudaStream_t stream) {
+  if (rows <= 0 || columns <= 0 || rank <= 0) return cudaSuccess;
+  const int64_t total = rows * columns;
+  const int64_t projection_size = rows * rank;
+  const int64_t work = first ? std::max(total, projection_size) : projection_size;
+  const unsigned blocks = static_cast<unsigned>(
+      std::min<int64_t>((work + kWideThreads - 1) / kWideThreads, 1024));
+  cutlass_mdbf_split_or_accumulate_kernel<<<blocks, kWideThreads, 0, stream>>>(
+      projection, max_abs, signs, static_cast<const __half*>(row_env),
+      static_cast<const __half*>(rank_env), output, pair, pair + projection_size,
+      projection_size, total, columns, rank, envelopes, first);
+  return cudaGetLastError();
 }
 
 cudaError_t mdbf_native_fused_path(

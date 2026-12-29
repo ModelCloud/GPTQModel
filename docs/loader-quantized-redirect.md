@@ -180,19 +180,187 @@ flowchart TD
     G --> H
 ```
 
+#### Shard indices during collection
+
+The loader fetches each destination once during collection. Only a sharded
+converter needs the number of prior inputs for a source pattern. An unsharded
+converter requesting CPU materialization can also skip the input device lookup.
+Output placement still follows the device map.
+
+```mermaid
+flowchart LR
+    A[Converter input] -->|Before| B[Count prior inputs]
+    B --> C[Check sharding]
+    A -->|Now| D{Sharded?}
+    D -->|Yes| E[Count prior inputs and shard]
+    D -->|No| F[Materialize directly]
+```
+
+#### Unmatched lazy checkpoint keys
+
+Without dense dtype planning, the loader checks the resolved destination before
+reading a tensor. Missing destinations still go through the usual reporting path,
+including converter target expansion and pipeline stage checks. Dense dtype
+planning retains access to every source value.
+
+```mermaid
+flowchart LR
+    A[Unmatched destination] -->|Before| B[Read lazy tensor]
+    B --> C[Report key]
+    A -->|Now| C
+```
+
+#### Releasing buffered entries during replay
+
+Dense dtype planning can require every transformed entry up front. Replay drains
+the buffer in order so it stops holding discarded tensors as collection advances.
+The checkpoint or a pending conversion can still own a tensor.
+
+```mermaid
+flowchart LR
+    A[Plan dtypes] -->|Before| B[Keep full list through replay]
+    A -->|Now| C[Remove next entry from queue]
+    C --> D[Collect or discard]
+    D -->|More entries| C
+```
+
+#### Dense dtype planning with a declared base prefix
+
+For prefix-only loads, the planner compares naturally ordered source and destination
+names before reading values. If they match, the planner receives the original mapping.
+Changed names and stateful rules still use buffered entries.
+
+```mermaid
+flowchart LR
+    A[Canonical names] -->|Before| B[Buffer every tensor entry]
+    B --> C[Plan dtypes]
+    A -->|Now| D[Compare names only]
+    D --> C
+    C --> E[Load tensors]
+```
+
+#### Base model prefix without conversion rules
+
+When a checkpoint only needs prefix resolution, the loader prepares the dotted prefix
+once. It preserves natural source order and checks for a stripped destination before
+trying a prefixed one. Unknown keys retain their original names.
+
+```mermaid
+flowchart LR
+    A[Checkpoint keys] -->|Before| B[Sort and dispatch empty rule lists]
+    B --> D[Resolve prefix]
+    A -->|Now| C[Reuse direct key ordering]
+    C --> D
+```
+
+#### Renaming repeated key segments
+
+Each rename rule uses the named branch and span returned by the matcher.
+For example, applying `weight$` → `bias` to `weight.layer.weight` changes only the suffix.
+
+```mermaid
+flowchart LR
+    A[Matched suffix] -->|Before| B[Search again for first equal text]
+    B --> C[bias.layer.weight]
+    A -->|Now| D[Replace matched span]
+    D --> E[weight.layer.bias]
+```
+
+#### Literal checkpoint keys
+
+Once a destination is known, the loader collects tensors under their literal names.
+This keeps names such as `weight[` valid. Explicit rename rules still use pattern matching.
+
+```mermaid
+flowchart LR
+    A[Resolved keys] -->|Before| B[Parse target and compile source]
+    B --> C[Collect tensors]
+    A -->|Now| C
+    C --> D[Convert and load]
+```
+
+#### Combining checkpoint tensors
+
+When several source tensors form one destination, the first input creates
+a converter for that destination. Subsequent inputs reuse it in order.
+Each load starts with fresh converters.
+
+```mermaid
+flowchart LR
+    A[Source input] -->|Before| B[Copy converter for every input]
+    A -->|Now| C{Destination already seen?}
+    C -->|No| D[Create destination mapping]
+    C -->|Yes| E[Append to existing mapping]
+    D --> E
+```
+
+#### Resolving checkpoint destinations
+
+The loader follows the current child modules on each assignment, so replacing
+a layer redirects subsequent writes. Models with a custom `get_submodule`
+retain their own routing. Invalid paths use PyTorch’s diagnostics.
+
+```mermaid
+flowchart LR
+    A[Nested assignment] -->|Before| B[Check then read each child]
+    A -->|Now| C{Custom resolver?}
+    C -->|Yes| D[Use model resolver]
+    C -->|No| E[Read each live child once]
+```
+
+#### Distributed checkpoint assignments
+
+Each assignment checks the destination once. Plain PyTorch tensors and
+parameters skip the optional distributed import. Tensor subclasses still
+use the DTensor check to select the local shape and restore sharding.
+
+```mermaid
+flowchart LR
+    A[Destination] -->|Before| B[Repeat distribution checks]
+    A -->|Now| C[Classify once]
+    C --> D[Wrap parameter and check shape]
+    D --> E[Restore sharding if distributed]
+```
+
+#### Checkpoint device placement
+
+The loader checks the exact parameter name and then its parent modules,
+nearest first. A mapping for `layers.1` does not affect `layers.10`.
+Unmatched names use the empty-string entry or CPU. Disk placements stage
+tensors on CPU before offloading.
+
+```mermaid
+flowchart LR
+    A[Parameter] -->|Before| B[Sort map and match a pattern]
+    A -->|Now| C[Check exact name]
+    C -->|Missing| D[Walk dotted parents]
+    D -->|Missing| E[Root placement or CPU]
+```
+
 #### Checkpoint names
 
 Without renaming rules, converters, or a base prefix, the loader uses
 each naturally sorted checkpoint name directly as the target name. Dense
 dtype planning reads the original mapping before streaming these entries.
-Loads with transforms still retain resolved entries to replay them once.
+Direct loads compare adjacent natural keys before reading values. If the
+mapping is already ordered, they iterate it without retaining a full set of
+sort keys. For a short unordered tail the loader inserts remaining keys
+into the verified prefix in stable order. For larger tails within the final
+eighth of the mapping, the loader finds
+the smallest remaining key and sorts only the suffix that can change.
+Earlier inversions trigger a full sort. Loads with transforms still retain resolved
+entries to replay them once.
 
 ```mermaid
 flowchart LR
-    A[Dense dtype planning] -->|Before| B[Buffer every entry]
+    A[Checkpoint keys] -->|Before| B[Always sort]
     A -->|Now| C{Any transforms or prefix?}
     C -->|Yes| D[Resolve target names]
-    C -->|No| E[Plan from original mapping and stream entries]
+    C -->|No| E{Already in natural order?}
+    E -->|Yes| F[Stream directly]
+    E -->|No| G{Late inversion?}
+    G -->|Yes| H[Stable insertion or sort affected suffix]
+    G -->|No| I[Full stable sort]
 ```
 
 The loader adds or removes a nonempty base model prefix only when the
@@ -216,6 +384,18 @@ The loader sorts checkpoint names in natural order before fetching values.
 This avoids allocating a temporary pair for every name and tensor handle.
 During the sort, up to 4,096 distinct path components share parsed sort keys.
 The cache is released when sorting finishes, before tensor loading begins.
+On a miss, the loader classifies the component once. It converts numeric
+indices directly and parses trailing digits on text components, so
+`expert2` precedes `expert10`. New entries stop accumulating at capacity.
+
+```mermaid
+flowchart LR
+    A[Miss with full cache] -->|Before| B[Repeat numeric check for text]
+    A -->|Now| C{Numeric component?}
+    C -->|Yes| D[Convert index]
+    C -->|No| E[Parse text and optional suffix]
+```
+
 If no direct rename changes a lookup key, the dtype planner reads the
 original checkpoint mapping. It still records the load order so stateful
 renames run once.

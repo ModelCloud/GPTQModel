@@ -116,12 +116,14 @@ class InklingAttention(nn.Module):
         key_positions = torch.arange(k.size(2), device=r.device) + (past + length - k.size(2))
         bias = self.rel_logits_proj(r, positions[:, None] - key_positions)
         floor = self.config.log_scaling_n_floor
-        if not self.is_sliding and floor:
-            scale = (1 + self.config.log_scaling_alpha * ((positions + 1) / floor).clamp(min=1.0).log()).to(q.dtype)[
-                None, None, :, None
-            ]
-            q = q * scale
-            bias = bias * scale
+        if not self.is_sliding and floor is not None:
+            effective_n = (positions + 1).float()
+            tau = 1.0 + self.config.log_scaling_alpha * torch.log(
+                (effective_n / floor).clamp(min=1.0)
+            )
+            tau = tau.view(1, 1, -1, 1)
+            q = (q.float() * tau).to(q.dtype)
+            bias = (bias.float() * tau).to(bias.dtype)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         out, weights = attend(
             self,

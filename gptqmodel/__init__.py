@@ -536,6 +536,7 @@ from .quantization import (
     SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
+    SqueezeLLMConfig,
     T,
     TelemetryConfig,
     TesseraQConfig,

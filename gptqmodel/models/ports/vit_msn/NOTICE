@@ -1,0 +1,5 @@
+GPT-QModel independently implements ViT-MSN image feature extraction.
+Behavior references
+- Assran et al., Masked Siamese Networks for Label-Efficient Learning, https://arxiv.org/abs/2204.07141
+- https://huggingface.co/facebook/vit-msn-small/tree/a50267de5e56f5b66a7fec6d2d8a8c60db24a704
+- Transformers 5.26 ViTMSNModel and ViTImageProcessor outputs

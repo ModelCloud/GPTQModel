@@ -19,3 +19,12 @@ class Dinov2QModel(DepthAnythingQModel):
     calibration_device_modules = ("embedder",)
     lm_head = "final_layernorm"
     module_tree = DepthAnythingQModel.module_tree[1:]
+
+
+class Dinov2WithRegistersQModel(Dinov2QModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.dinov2.configuration.Dinov2WithRegistersConfig",
+        model_class="gptqmodel.models.ports.dinov2.modeling.Dinov2WithRegistersModel",
+        processor_class=Dinov2QModel.loader.processor_class,
+        checkpoint_key_for_load=checkpoint_key,
+    )

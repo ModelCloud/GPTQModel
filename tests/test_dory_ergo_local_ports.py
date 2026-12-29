@@ -90,6 +90,18 @@ def test_cached_tokens_and_generation_match_upstream(backend, variant, dtype):
             torch.testing.assert_close(candidate.generate(ids, **kwargs), original.generate(ids, **kwargs))
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_dory_scaling_matches_reference(dtype):
+    torch.manual_seed(73)
+    original, candidate = models_for(config("dory"), "eager", dtype)
+    ids = torch.tensor([[3, 8, 4, 2, 6, 5], [0, 0, 5, 7, 6, 9]])
+    mask = ids.ne(0)
+    with torch.inference_mode():
+        expected = original(ids, attention_mask=mask, use_cache=False).logits
+        actual = candidate(ids, attention_mask=mask, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def save_release(path, family, **settings):
     c = config(family, **settings)
     ref, _ = models_for(c, "eager")

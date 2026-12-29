@@ -1,0 +1,5 @@
+Native V-JEPA 2 video encoder copyright 2026 ModelCloud.ai, Apache-2.0.
+References for geometry and public tensor names:
+- V-JEPA 2 (arXiv:2506.09985)
+- facebook/vjepa2-vitl-fpc64-256 at b3c1679b7c34d3255ef3547f27c7b226aefab26f
+- Transformers 5.26.0 for isolated numerical validation

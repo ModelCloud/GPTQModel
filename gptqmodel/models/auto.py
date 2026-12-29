@@ -405,10 +405,32 @@ from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTQModel  # noqa: E402
+from .definitions.swinv2 import Swinv2QModel  # noqa: E402
+from .definitions.focalnet import FocalNetQModel  # noqa: E402
+from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
+from .definitions.hiera import HieraQModel  # noqa: E402
+from .definitions.mobilevit import MobileViTQModel  # noqa: E402
+from .definitions.cvt import CvtQModel  # noqa: E402
 from .definitions.swin import SwinQModel  # noqa: E402
+from .definitions.beit import BeitQModel  # noqa: E402
+from .definitions.data2vec_vision import Data2VecVisionQModel  # noqa: E402
+from .definitions.deit import DeiTQModel  # noqa: E402
+from .definitions.videomae import VideoMAEQModel  # noqa: E402
+from .definitions.vivit import VivitQModel  # noqa: E402
+from .definitions.timesformer import TimesformerQModel  # noqa: E402
+from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
+from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
+from .definitions.vjepa2 import VJEPA2QModel  # noqa: E402
+from .definitions.pvt import PvtQModel  # noqa: E402
+from .definitions.pvt_v2 import PvtV2QModel  # noqa: E402
+from .definitions.glpn import GLPNQModel  # noqa: E402
+from .definitions.segformer import SegformerQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
-from .definitions.dinov2 import Dinov2QModel  # noqa: E402
+from .definitions.dpt import DPTQModel  # noqa: E402
+from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel  # noqa: E402
+from .definitions.dinov3_vit import DINOv3ViTQModel  # noqa: E402
+from .definitions.dinov3_convnext import DINOv3ConvNextQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
 from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
 from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
@@ -552,10 +574,34 @@ MODEL_MAP = {
     "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
     "audio-spectrogram-transformer": ASTQModel,
+    "swinv2": Swinv2QModel,
+    "focalnet": FocalNetQModel,
+    "convnext": ConvNextQModel,
+    "convnextv2": ConvNextV2QModel,
+    "hiera": HieraQModel,
+    "mobilevit": MobileViTQModel,
+    "cvt": CvtQModel,
     "swin": SwinQModel,
+    "beit": BeitQModel,
+    "data2vec-vision": Data2VecVisionQModel,
+    "deit": DeiTQModel,
+    "videomae": VideoMAEQModel,
+    "vivit": VivitQModel,
+    "timesformer": TimesformerQModel,
+    "vit_mae": ViTMAEQModel,
     "vit": ViTQModel,
+    "vit_msn": ViTMSNQModel,
+    "vjepa2": VJEPA2QModel,
+    "pvt": PvtQModel,
+    "pvt_v2": PvtV2QModel,
+    "glpn": GLPNQModel,
+    "segformer": SegformerQModel,
     "depth_anything": DepthAnythingQModel,
+    "dpt": DPTQModel,
     "dinov2": Dinov2QModel,
+    "dinov2_with_registers": Dinov2WithRegistersQModel,
+    "dinov3_vit": DINOv3ViTQModel,
+    "dinov3_convnext": DINOv3ConvNextQModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
     "pp_ocrv5_server_rec": PPOCRV5ServerRecQModel,
     "pp_ocrv6_small_rec": PPOCRV6SmallRecQModel,
@@ -999,6 +1045,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.FITQ,
     METHOD.CDQUANT,
     METHOD.KRONQ,
+    METHOD.SQUEEZELLM,
     METHOD.RECAST,
     METHOD.GPTVQ,
     METHOD.FTQ,

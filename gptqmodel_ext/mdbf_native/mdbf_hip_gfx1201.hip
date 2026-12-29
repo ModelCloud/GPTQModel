@@ -11,8 +11,12 @@
 #include <hip/hip_bf16.h>
 #include <hip/hip_fp16.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <type_traits>
+
+#include "wide_product.h"
 
 namespace {
 
@@ -225,6 +229,34 @@ __global__ void split_f32_to_f16_kernel(
     const __half hi = __float2half_rn(value);
     high[idx] = hi;
     low[idx] = __float2half_rn(value - __half2float(hi));
+}
+
+__global__ void absmax_kernel(
+    const float* __restrict__ input,
+    float* __restrict__ out,
+    int64_t total) {
+    __shared__ float smem[kThreads];
+    const int tid = static_cast<int>(threadIdx.x);
+    float local = 0.0f;
+    const int64_t stride =
+        static_cast<int64_t>(gridDim.x) * static_cast<int64_t>(blockDim.x);
+    for (int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + tid;
+         idx < total; idx += stride) {
+        local = fmaxf(local, fabsf(input[idx]));
+    }
+    smem[tid] = local;
+    __syncthreads();
+    for (int step = kThreads / 2; step > 0; step >>= 1) {
+        if (tid < step) {
+            smem[tid] = fmaxf(smem[tid], smem[tid + step]);
+        }
+        __syncthreads();
+    }
+    if (tid == 0) {
+        atomicMax(
+            reinterpret_cast<unsigned int*>(out),
+            __float_as_uint(smem[0]));
+    }
 }
 
 template <typename T>
@@ -445,6 +477,41 @@ hipError_t mdbf_hip_split_f32_to_f16(
         reinterpret_cast<__half*>(high),
         reinterpret_cast<__half*>(low));
     return hipGetLastError();
+}
+
+hipError_t mdbf_hip_absmax(
+    const float* input,
+    float* out,
+    int64_t total,
+    hipStream_t stream) {
+    if (total < 0 || input == nullptr || out == nullptr) {
+        return hipErrorInvalidValue;
+    }
+    if (total == 0) return hipSuccess;
+    hipError_t status = hipMemsetAsync(out, 0, sizeof(float), stream);
+    if (status != hipSuccess) return status;
+    const unsigned blocks = static_cast<unsigned>(
+        std::min<int64_t>(div_round_up(total, kThreads), 65535));
+    absmax_kernel<<<blocks, kThreads, 0, stream>>>(input, out, total);
+    return hipGetLastError();
+}
+
+hipError_t mdbf_hip_split_or_accumulate(
+    const float* projection, const float* max_abs, const uint8_t* signs,
+    const void* row_env, const void* rank_env, float* output,
+    void* high, void* low, int64_t rows, int64_t columns, int64_t rank,
+    int64_t envelopes, bool first, hipStream_t stream) {
+  if (rows <= 0 || columns <= 0 || rank <= 0) return hipSuccess;
+  const int64_t total = rows * columns;
+  const int64_t projection_size = rows * rank;
+  const int64_t work = first ? std::max(total, projection_size) : projection_size;
+  const unsigned blocks = static_cast<unsigned>(
+      std::min<int64_t>((work + kWideThreads - 1) / kWideThreads, 1024));
+  cutlass_mdbf_split_or_accumulate_kernel<<<blocks, kWideThreads, 0, stream>>>(
+      projection, max_abs, signs, static_cast<const __half*>(row_env),
+      static_cast<const __half*>(rank_env), output, static_cast<__half*>(high), static_cast<__half*>(low),
+      projection_size, total, columns, rank, envelopes, first);
+  return hipGetLastError();
 }
 
 }  // extern "C"

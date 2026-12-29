@@ -18,7 +18,50 @@ from gptqmodel.utils.logger import setup_logger
 
 log = setup_logger()
 
+# Bound the transient scratch used by the portable Walsh butterflies and by
+# weight-size Hadamard transforms.  The arithmetic and its order stay intact;
+# only the number of rows processed at once is capped.
+_BUTTERFLY_SCRATCH_BYTES = 4 * 1024 * 1024
+_WEIGHT_TILE_BYTES = 32 * 1024 * 1024
+
+
+def _inplace_walsh_butterfly(buf: torch.Tensor, rows: int, width: int, limit: int) -> None:
+    """Run the unnormalized Walsh butterfly in place down to ``limit`` columns.
+
+    ``buf`` is a contiguous ``(rows, width)`` tensor.  Each stage writes
+    ``left + right`` and ``left - right`` back into the same pair, preserving
+    the exact summation tree and layout of the previous ``torch.cat``
+    formulation.  Only a bounded half-plane scratch is allocated.
+    """
+    if width <= 1 or rows == 0 or width <= limit:
+        return
+    half = width // 2
+    itemsize = buf.element_size()
+    chunk_rows = max(1, min(rows, _BUTTERFLY_SCRATCH_BYTES // max(1, half * itemsize)))
+    scratch = torch.empty((chunk_rows, half), dtype=buf.dtype, device=buf.device)
+    stride = 1
+    while stride < width // limit:
+        blocks = width // (2 * stride)
+        view = buf.view(rows, blocks, 2, stride)
+        scratch_view = scratch.view(chunk_rows, blocks, stride)
+        for start in range(0, rows, chunk_rows):
+            stop = min(rows, start + chunk_rows)
+            chunk = view[start:stop]
+            left = chunk[:, :, 0, :]
+            right = chunk[:, :, 1, :]
+            saved = scratch_view[: stop - start]
+            saved.copy_(left)
+            left.add_(right)
+            torch.sub(saved, right, out=right)
+        stride *= 2
+
+
 def get_hadK(n, transpose=False):
+    """Return the mixed-width Hadamard factor and order for ``n``.
+
+    The factor is a read-only cached constant; callers that need it in a
+    particular dtype or device copy it with ``.to(...)``.
+    """
     hadK, K = None, None
     if n % 172 == 0:  # llama-2-7b up
         assert is_pow2(n // 172)
@@ -89,6 +132,35 @@ def hadamard_supported(n: int) -> bool:
 def matmul_hadU(X, transpose=False):
     n = X.shape[-1]
     hadK, K = get_hadK(n, transpose)
+    if torch.is_grad_enabled() and X.requires_grad:
+        return _matmul_hadU_autograd(X, n, hadK, K)
+
+    rows = X.numel() // n
+    work = torch.empty(X.shape, dtype=X.dtype, device=X.device)
+    work.copy_(X)
+    if rows == 0 or n <= 1:
+        return work
+    flat = work.view(rows, n)
+    _inplace_walsh_butterfly(flat, rows, n, K)
+
+    if K > 1:
+        # The factor multiplies each row independently; streaming row tiles
+        # avoids allocating a second full-width factor plane.
+        inner = n // K
+        factor = hadK.view(1, K, K).to(work)
+        grouped = flat.view(rows, K, inner)
+        tile_rows = max(1, _BUTTERFLY_SCRATCH_BYTES // max(1, K * inner * work.element_size()))
+        for start in range(0, rows, tile_rows):
+            stop = min(rows, start + tile_rows)
+            folded = factor @ grouped[start:stop]
+            grouped[start:stop].copy_(folded)
+
+    work.div_(torch.tensor(n).sqrt())
+    return work
+
+
+def _matmul_hadU_autograd(X, n, hadK, K):
+    """Differentiable reference path; the inference path uses owned storage."""
     input = X.clone().view(-1, n, 1)
     output = input.clone()
     while input.shape[1] > K:
@@ -190,16 +262,27 @@ class _TorchHadamardTransform:
                 bound = torch.finfo(torch.float32).max / n
                 if not (-bound <= min_value.item() and max_value.item() <= bound):
                     compute_dtype = torch.float64
-        result = x.to(compute_dtype).contiguous()
-        stride = 1
-        while stride < n:
-            pairs = result.reshape(*original_shape[:-1], -1, 2, stride)
-            left = pairs[..., 0, :]
-            right = pairs[..., 1, :]
-            result = torch.cat((left + right, left - right), dim=-1).reshape(original_shape)
-            stride *= 2
+        if torch.is_grad_enabled() and x.requires_grad:
+            # Keep the differentiable construction for autograd callers.
+            result = x.to(compute_dtype).contiguous()
+            stride = 1
+            while stride < n:
+                pairs = result.reshape(*original_shape[:-1], -1, 2, stride)
+                left = pairs[..., 0, :]
+                right = pairs[..., 1, :]
+                result = torch.cat((left + right, left - right), dim=-1).reshape(original_shape)
+                stride *= 2
+            scale = torch.as_tensor(scale, device=x.device, dtype=compute_dtype)
+            return (result * scale).to(original_dtype)
+        work = torch.empty(x.shape, dtype=compute_dtype, device=x.device)
+        work.copy_(x)
+        rows = work.numel() // n
+        _inplace_walsh_butterfly(work.view(rows, n), rows, n, 1)
         scale = torch.as_tensor(scale, device=x.device, dtype=compute_dtype)
-        return (result * scale).to(original_dtype)
+        work.mul_(scale)
+        if compute_dtype == original_dtype:
+            return work
+        return work.to(original_dtype)
 
 
 class _TritonHadamardTransform:
@@ -251,7 +334,10 @@ class _TritonHadamardTransform:
         # The two passes already contribute 1/sqrt(n).  The package/native
         # API accepts an arbitrary multiplier for the unnormalized transform.
         multiplier = float(scale) * math.sqrt(n)
-        return result.reshape(original_shape) * multiplier
+        if torch.is_grad_enabled() and result.requires_grad:
+            return result.reshape(original_shape) * multiplier
+        result.mul_(multiplier)
+        return result.reshape(original_shape)
 
 
 fast_hadamard_transform = None
@@ -472,18 +558,17 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
     if had_dim != -1:
         assert is_pow2(had_dim), "Hadamard dimension must be a power of 2!"
 
-    # weight
-    W_ = module.weight.data
-    dtype = W_.dtype
-    dev = W_.device
-    init_shape = W_.shape
     # Compute on the weight's own device. ``models/base.py`` routes MPS
     # rotation to the CPU, and a CUDA-only host has no GPU at all, so an
     # unconditional ``.cuda()`` made exact Hadamard fusion impossible there.
-    W_ = W_.float().to(dev)
+    weight = module.weight.data
+    dtype = weight.dtype
+    dev = weight.device
+    init_shape = weight.shape
 
     # An input-side transform changes only the weight's input basis.
     bias = module.bias if output else None
+    b_ = None
     if bias is not None:
         b_ = bias.data
         b_dtype = b_.dtype
@@ -491,18 +576,20 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
         b_ = b_.unsqueeze(0) if len(b_init_shape) == 1 else b_
         b_ = b_.float().to(dev)
 
-    if had_dim == -1:
-        if output:
-            had_K, K = get_hadK(out_features)
-            W_ = matmul_hadU_cuda(W_.t(), had_K, K).t()
-            if bias is not None:
-                b_ = matmul_hadU_cuda(b_, had_K, K).reshape(b_init_shape)
-        if not output:
-            had_K, K = get_hadK(in_features)
-            W_ = matmul_hadU_cuda(W_, had_K, K)
-    else:
-        # Apply Hadamard to the last had_dim chunks of the weights
-        if output:
+    # A weight that fits one FP32 tile keeps the original single-call path.
+    # Larger weights stream bounded row or column tiles.
+    if weight.numel() * 4 <= _WEIGHT_TILE_BYTES:
+        W_ = weight.float().to(dev)
+        if had_dim == -1:
+            if output:
+                had_K, K = get_hadK(out_features)
+                W_ = matmul_hadU_cuda(W_.t(), had_K, K).t()
+                if bias is not None:
+                    b_ = matmul_hadU_cuda(b_, had_K, K).reshape(b_init_shape)
+            else:
+                had_K, K = get_hadK(in_features)
+                W_ = matmul_hadU_cuda(W_, had_K, K)
+        elif output:
             W_ = W_.t()
             transposed_shape = W_.shape
             W_ = (
@@ -523,13 +610,70 @@ def apply_exact_had_to_linear(module, had_dim=-1, output=False):
                     .reshape(b_init_shape)
                     .contiguous()
                 )
-
         else:
             W_ = _hadamard_with_grad(
                 W_.reshape(-1, init_shape[1] // had_dim, had_dim),
                 1 / math.sqrt(had_dim),
             ).reshape(init_shape)
-    module.weight.data = W_.to(device=dev, dtype=dtype)
+        module.weight.data = W_.to(device=dev, dtype=dtype)
+        if bias is not None:
+            bias.data = b_.to(device=dev, dtype=b_dtype)
+        return
+
+    out_weight = torch.empty_like(weight)
+    if had_dim == -1:
+        if output:
+            had_K, K = get_hadK(out_features)
+            tile_cols = max(1, _WEIGHT_TILE_BYTES // max(1, out_features * 4))
+            for start in range(0, in_features, tile_cols):
+                stop = min(in_features, start + tile_cols)
+                block = weight[:, start:stop].t().contiguous().float()
+                folded = matmul_hadU_cuda(block, had_K, K).t()
+                out_weight[:, start:stop].copy_(folded)
+            if bias is not None:
+                b_ = matmul_hadU_cuda(b_, had_K, K).reshape(b_init_shape)
+        else:
+            had_K, K = get_hadK(in_features)
+            tile_rows = max(1, _WEIGHT_TILE_BYTES // max(1, in_features * 4))
+            for start in range(0, out_features, tile_rows):
+                stop = min(out_features, start + tile_rows)
+                block = weight[start:stop].float()
+                folded = matmul_hadU_cuda(block, had_K, K)
+                out_weight[start:stop].copy_(folded)
+    else:
+        # Apply Hadamard to the last had_dim chunks of the weights
+        if output:
+            groups = max(1, (_WEIGHT_TILE_BYTES // max(1, in_features * 4)) // had_dim)
+            tile_rows = groups * had_dim
+            for start in range(0, out_features, tile_rows):
+                stop = min(out_features, start + tile_rows)
+                block = weight[start:stop].t().contiguous().float()
+                block = _hadamard_with_grad(
+                    block.reshape(-1, (stop - start) // had_dim, had_dim),
+                    1 / math.sqrt(had_dim),
+                ).reshape(in_features, stop - start)
+                out_weight[start:stop].copy_(block.t())
+            if bias is not None:
+                b_ = (
+                    _hadamard_with_grad(
+                        b_.reshape(-1, b_.shape[-1] // had_dim, had_dim),
+                        1 / math.sqrt(had_dim),
+                    )
+                    .reshape(b_init_shape)
+                    .contiguous()
+                )
+
+        else:
+            tile_rows = max(1, _WEIGHT_TILE_BYTES // max(1, in_features * 4))
+            for start in range(0, out_features, tile_rows):
+                stop = min(out_features, start + tile_rows)
+                block = weight[start:stop].float()
+                block = _hadamard_with_grad(
+                    block.reshape(-1, in_features // had_dim, had_dim),
+                    1 / math.sqrt(had_dim),
+                ).reshape(stop - start, in_features)
+                out_weight[start:stop].copy_(block)
+    module.weight.data = out_weight.to(device=dev, dtype=dtype)
     if bias is not None:
         bias.data = b_.to(device=dev, dtype=b_dtype)
 
@@ -541,6 +685,7 @@ def is_pow2(n):
 # hadamard matrices for had12, had36.pal2, had52,will,
 # # had60.pal, had108.pal, had140.pal, had156.will, had172.will:
 # http://www.neilsloane.com/hadamard/index.html
+@lru_cache(maxsize=1)
 def get_had12():
     return torch.FloatTensor([
         [+1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1],
@@ -558,6 +703,7 @@ def get_had12():
     ])
 
 
+@lru_cache(maxsize=1)
 def get_had40():
     return torch.FloatTensor([
         [
@@ -683,6 +829,7 @@ def get_had40():
     ])
 
 
+@lru_cache(maxsize=1)
 def get_had20():
     return torch.FloatTensor([
         [+1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1],
@@ -708,6 +855,7 @@ def get_had20():
     ])
 
 
+@lru_cache(maxsize=1)
 def get_had28():
     return torch.FloatTensor([
         [
@@ -823,6 +971,7 @@ def get_had28():
         ]])
 
 
+@lru_cache(maxsize=1)
 def get_had36():
     return torch.FloatTensor([
         [+1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, +1, -1, +1, +1, +1, +1, +1, +1, +1, +1, +1,
@@ -900,6 +1049,7 @@ def get_had36():
     ])
 
 
+@lru_cache(maxsize=1)
 def get_had60():
     return torch.FloatTensor([
         [+1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
@@ -1085,6 +1235,7 @@ def get_had60():
     ])
 
 
+@lru_cache(maxsize=1)
 def get_had52():
     return torch.FloatTensor([
         [+1, -1, +1, -1, -1, +1, +1, +1, +1, -1, -1, +1, -1, +1, -1, -1, -1, +1, +1, +1, +1, +1, +1, -1, -1, -1, +1, +1,
@@ -1194,6 +1345,7 @@ def get_had52():
     ])
 
 
+@lru_cache(maxsize=1)
 def get_had108():
     return torch.FloatTensor([
         [+1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
@@ -1631,6 +1783,7 @@ def get_had108():
     ])
 
 
+@lru_cache(maxsize=1)
 def get_had140():
     return torch.FloatTensor([
         [+1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
@@ -2476,6 +2629,7 @@ def get_had140():
     ])
 
 
+@lru_cache(maxsize=1)
 def get_had156():
     return torch.FloatTensor([
         [+1, +1, +1, -1, -1, +1, -1, +1, -1, -1, -1, -1, -1, +1, -1, -1, +1, +1, -1, -1, -1, -1, +1, +1, -1, -1, +1, -1,
@@ -3417,6 +3571,7 @@ def get_had156():
     ])
 
 
+@lru_cache(maxsize=1)
 def get_had172():
     return torch.FloatTensor([
         [+1, -1, -1, -1, +1, +1, -1, -1, +1, +1, +1, +1, -1, +1, -1, +1, +1, +1, -1, +1, +1, -1, -1, +1, +1, -1, +1, +1,

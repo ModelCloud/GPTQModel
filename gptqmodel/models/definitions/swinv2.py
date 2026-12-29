@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Quantize the final Swinv2 classification stage."""
+
+from ...utils.model import MODALITY
+from ..base import BaseQModel
+from ..local import LocalModelLoader
+from ..ports.swinv2.checkpoint import checkpoint_key
+
+
+class Swinv2QModel(BaseQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.swinv2.configuration.Swinv2Config",
+        model_class="gptqmodel.models.ports.swinv2.modeling.Swinv2ForImageClassification",
+        processor_class="gptqmodel.models.ports.swin.processing.SwinProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    checkpoint_key_for_load = staticmethod(checkpoint_key)
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+    require_load_processor = True
+    require_load_tokenizer = False
+    modality = [MODALITY.IMAGE_CLASSIFICATION]
+    calibration_inputs = "tensor_kwargs"
+    CAPTURE_DERIVE_POSITION_IDS = False
+    calibration_device_modules = ("encoder.patch_embedding", "encoder.stages.0", "encoder.stages.1", "encoder.stages.2")
+    lm_head = "classifier"
+    module_tree = ["encoder", "stages", "3", "layers", "#", {
+        "post_self_attn_layernorm:!": (),
+        "self_attn:!": ("q:0", "k:0", "v:0", "out:1", "position_bias.up:!", "position_bias.down:!"),
+        "post_feedforward_layernorm:!": (),
+        "mlp": ("up:2", "down:3"),
+    }]
+
+    def awq_fold_declarations(self, layer):
+        return []

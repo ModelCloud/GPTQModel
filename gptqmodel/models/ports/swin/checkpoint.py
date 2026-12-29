@@ -12,10 +12,10 @@ def checkpoint_key(name):
     return name
 
 
-def normalize_checkpoint_state(state):
+def normalize_checkpoint_state(state, key_fn=checkpoint_key):
     normalized = {}
     for source, value in state.items():
-        owner = checkpoint_key(source)
+        owner = key_fn(source)
         if owner in normalized:
             raise ValueError(f"Multiple Swin tensors resolve to {owner!r}")
         normalized[owner] = value

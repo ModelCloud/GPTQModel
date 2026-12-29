@@ -1,0 +1,7 @@
+BEiT native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+References for checkpoint geometry and validation:
+
+- microsoft/beit-base-patch16-224 at f02e8f77db4703e3fbd3766e3375a4619c5a4863
+- BEiT: BERT Pre-Training of Image Transformers, arXiv:2106.08254
+- Transformers 5.26.0 BEiT classifier for external numerical validation

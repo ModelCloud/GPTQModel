@@ -3,16 +3,18 @@
 
 """Configuration and integration contracts for TesseraQ."""
 
+import weakref
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from gptqmodel.looper import tesseraq_processor
 from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
-from gptqmodel.looper.input_cache import InputCache
+from gptqmodel.looper.input_cache import CapturedAttentionMasks, InputCache
 from gptqmodel.looper.module_looper import _restrict_quant_devices_for_method
 from gptqmodel.looper.named_module import NamedModule
-from gptqmodel.looper.tesseraq_processor import TesseraQProcessor
+from gptqmodel.looper.tesseraq_processor import TesseraQProcessor, _TesseraQLinear
 from gptqmodel.quantization.config import (
     FORMAT,
     METHOD,
@@ -154,15 +156,16 @@ def test_tesseraq_config_dynamic_only_allows_bits():
         )
 
 
-def test_tesseraq_batch_loss_accepts_inference_mode_keep_mask():
+def test_tesseraq_token_errors_accept_inference_mode_keep_mask():
     with torch.inference_mode():
         keep_mask = torch.tensor([[True, False, True], [False, True, False]])
     target = torch.tensor(
         [[[0.0, 0.0], [9.0, 9.0], [0.0, 0.0]], [[9.0, 9.0], [0.0, 0.0], [9.0, 9.0]]]
     )
     produced = torch.zeros_like(target, requires_grad=True)
-    loss = TesseraQProcessor._batch_loss(produced, target, keep_mask)
-    assert loss is not None
+    errors = TesseraQProcessor._token_squared_errors(produced, target, keep_mask)
+    assert errors.numel() == 3
+    loss = errors.mean()
     loss.backward()
     assert produced.grad is not None
     # Only the three kept tokens contribute, and each has zero squared error.
@@ -175,7 +178,7 @@ def test_tesseraq_padding_does_not_poison_gradients():
         keep_mask = torch.tensor([[True, False]])
     target = torch.tensor([[[1.0], [float("nan")]]])
     produced = torch.tensor([[[3.0], [0.0]]], requires_grad=True)
-    loss = TesseraQProcessor._batch_loss(produced, target, keep_mask)
+    loss = TesseraQProcessor._token_squared_errors(produced, target, keep_mask).mean()
     assert loss.item() == 4.0
     loss.backward()
     torch.testing.assert_close(produced.grad, torch.tensor([[[4.0], [0.0]]]))
@@ -356,3 +359,299 @@ def test_tesseraq_train_skips_optimizer_step_for_unrouted_batch():
     result = processor._layer_results[module.full_name]
     assert result.loss_after > 0
     assert result.codes.shape == block.proj.weight.shape
+
+
+AUTOCAST_DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not (torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+            reason="accelerator BF16 autocast is unavailable",
+        ),
+    ),
+]
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+@pytest.mark.parametrize("fixed", [False, True])
+def test_tesseraq_linear_forward_ignores_ambient_autocast(device, fixed):
+    torch.manual_seed(11)
+    linear = torch.nn.Linear(8, 4, device=device, dtype=torch.float32)
+    x = torch.randn(2, 8, device=device, dtype=torch.float32)
+    grid = build_grid(linear.weight.detach(), bits=4, group_size=8)
+    state = initialize_state(linear.weight.detach(), grid)
+    layer = _TesseraQLinear(
+        linear, grid, state, activation="rectified", use_scale_factor=True
+    )
+    layer.use_fixed_weight = fixed
+    device_type = torch.device(device).type
+
+    with torch.no_grad():
+        reference = layer(x)
+        with torch.autocast(device_type=device_type, dtype=torch.bfloat16):
+            assert torch.is_autocast_enabled(device_type)
+            actual = layer(x)
+
+    assert reference.dtype == torch.float32
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", AUTOCAST_DEVICES)
+def test_tesseraq_block_training_ignores_ambient_autocast(device):
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(4, 1, bias=False, device=device)
+            with torch.no_grad():
+                self.proj.weight.copy_(torch.tensor([[-1.0, 0.2, 0.7, 0.9]], device=device))
+            self.register_buffer(
+                "mix",
+                torch.tensor([[0.5], [-0.25], [0.75], [0.125]], device=device),
+            )
+
+        def forward(self, x):
+            # The block's own matmul is outside _TesseraQLinear, so guarding
+            # only the fake-quant linear would leave it running under autocast.
+            return self.proj(x) + torch.matmul(x, self.mix)
+
+    x = torch.tensor([[[1.0, 2.0, -1.0, 0.5]]], device=device)
+
+    def run_train(autocast: bool):
+        block = Block()
+        module = NamedModule(block.proj, "proj", "layers.0.proj", 0)
+        processor = TesseraQProcessor(
+            tokenizer=None,
+            qcfg=TesseraQConfig(
+                rounds=1,
+                thresholds=(0.8,),
+                iterations=2,
+                batch_size=1,
+                seed=42,
+            ),
+            calibration=None,
+        )
+        processor.preprocess(module)
+        layer_inputs = [[x], [x]]
+        with torch.inference_mode():
+            targets = [[block(x)], [block(x)]]
+        processor.receive_pristine_layer_module(layer_index=0, layer_module=block)
+        device_type = torch.device(device).type
+        if autocast:
+            with torch.autocast(device_type=device_type, dtype=torch.bfloat16):
+                assert torch.is_autocast_enabled(device_type)
+                processor.receive_layer_forward_context(
+                    layer_index=0,
+                    layer_inputs=layer_inputs,
+                    layer_input_kwargs=[{}, {}],
+                    layer_outputs=targets,
+                )
+        else:
+            processor.receive_layer_forward_context(
+                layer_index=0,
+                layer_inputs=layer_inputs,
+                layer_input_kwargs=[{}, {}],
+                layer_outputs=targets,
+            )
+        return processor._layer_results[module.full_name]
+
+    reference = run_train(autocast=False)
+    actual = run_train(autocast=True)
+
+    for name in ("codes", "scales", "zeros", "g_idx", "dequantized"):
+        torch.testing.assert_close(
+            getattr(actual, name), getattr(reference, name), rtol=0, atol=0
+        )
+    assert actual.loss_after == reference.loss_after
+
+
+def _run_tesseraq_block(block, modules, clean_inputs, noisy_inputs, qcfg, attention_masks=None):
+    processor = TesseraQProcessor(tokenizer=None, qcfg=qcfg, calibration=None)
+    for name, submodule in modules:
+        named = NamedModule(submodule, name, f"layers.0.{name}", 0)
+        processor.preprocess(named)
+    processor.receive_pristine_layer_module(layer_index=0, layer_module=block)
+    processor.receive_input_cache(
+        InputCache(
+            clean_inputs,
+            [{} for _ in clean_inputs],
+            [None for _ in clean_inputs],
+            [None for _ in clean_inputs],
+        )
+    )
+    assert (
+        processor.clean_group_layer_inputs(layer_index=0, layer_inputs=noisy_inputs)
+        is clean_inputs
+    )
+    with torch.inference_mode():
+        targets = [[block(*batch)] for batch in clean_inputs]
+    processor.receive_layer_forward_context(
+        layer_index=0,
+        layer_inputs=noisy_inputs,
+        layer_input_kwargs=[{} for _ in noisy_inputs],
+        layer_outputs=targets,
+        layer_module=block,
+        attention_masks=attention_masks,
+    )
+    return processor, targets
+
+
+def test_tesseraq_diagnostics_report_full_block_losses(monkeypatch):
+    class TwoProjectionBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj1 = torch.nn.Linear(4, 4, bias=False)
+            self.proj2 = torch.nn.Linear(4, 2, bias=False)
+            with torch.no_grad():
+                self.proj1.weight.copy_(
+                    torch.tensor(
+                        [
+                            [-1.0, 0.4, 1.3, 2.0],
+                            [2.0, -1.0, 0.4, 1.3],
+                            [0.4, 1.3, -1.0, 2.0],
+                            [1.3, -1.0, 2.0, 0.4],
+                        ]
+                    )
+                )
+                self.proj2.weight.copy_(
+                    torch.tensor(
+                        [
+                            [-1.0, 0.4, 1.1, 2.0],
+                            [1.3, -1.0, 2.0, 0.4],
+                        ]
+                    )
+                )
+
+        def forward(self, hidden):
+            return self.proj2(self.proj1(hidden))
+
+    block = TwoProjectionBlock()
+    noisy_inputs = [
+        [torch.tensor([[[0.5, -1.0, 1.5, 0.25], [-20.0, 0.0, 0.0, 0.0]]])],
+        [torch.tensor([[[-0.75, 0.2, 0.9, -1.1], [1.2, 0.3, -0.4, 0.8]]])],
+        [torch.tensor([[[-0.2, 1.7, 0.1, -0.9]]])],
+    ]
+    clean_inputs = [[torch.zeros_like(batch[0])] for batch in noisy_inputs]
+    masks = CapturedAttentionMasks()
+    with torch.inference_mode():
+        for keep in ([[True, False]], [[True, True]], [[False]]):
+            masks.capture(None, torch.tensor(keep))
+
+    previous_tensors = []
+
+    def track_finalize(*args, **kwargs):
+        # Finalization scratch for one projection must be reclaimable before
+        # the next projection is finalized.
+        assert all(ref() is None for ref in previous_tensors)
+        result = finalize(*args, **kwargs)
+        previous_tensors[:] = [weakref.ref(result.codes), weakref.ref(result.dequantized)]
+        return result
+
+    monkeypatch.setattr(tesseraq_processor, "finalize", track_finalize)
+    qcfg = TesseraQConfig(
+        bits=2,
+        group_size=4,
+        rounds=1,
+        thresholds=(0.5,),
+        iterations=3,
+        batch_size=2,
+        learning_rate=1e-3,
+        optimize_scale=False,
+        seed=11,
+    )
+    processor, targets = _run_tesseraq_block(
+        block,
+        [("proj1", block.proj1), ("proj2", block.proj2)],
+        clean_inputs,
+        noisy_inputs,
+        qcfg,
+        attention_masks=masks,
+    )
+    result1 = processor._layer_results["layers.0.proj1"]
+    result2 = processor._layer_results["layers.0.proj2"]
+
+    with torch.inference_mode():
+        before_losses = []
+        after_losses = []
+        for index, (batch, target_batch) in enumerate(zip(noisy_inputs, targets, strict=True)):
+            keep = masks.keep_for_batch(masks, index)
+            expected = target_batch[0][keep].double()
+            before = block(batch[0])[keep].double()
+            # Decode the stored affine grid independently of the reconstructed
+            # weight that the processor itself replays.
+            hidden = batch[0][keep].double()
+            for result in (result1, result2):
+                groups = result.g_idx.long()
+                weight = (result.codes.double() - result.zeros[:, groups]) * result.scales[:, groups].double()
+                hidden = hidden @ weight.T
+            before_losses.append((before - expected).square().sum(dim=-1))
+            after_losses.append((hidden - expected).square().sum(dim=-1))
+        assert [loss.numel() for loss in before_losses] == [1, 2, 0]
+        expected_before = torch.cat(before_losses).mean().item()
+        expected_after = torch.cat(after_losses).mean().item()
+
+    assert expected_before > 0.0
+    assert result1.loss_before == pytest.approx(expected_before, rel=1e-5, abs=1e-7)
+    assert result1.loss_after == pytest.approx(expected_after, rel=1e-5, abs=1e-7)
+    assert result2.loss_before == pytest.approx(result1.loss_before, rel=0, abs=1e-7)
+    assert result2.loss_after == pytest.approx(result1.loss_after, rel=0, abs=1e-7)
+
+
+def test_tesseraq_loss_after_uses_full_calibration_set_for_fixed_weights():
+    class ProjectionBlock(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(4, 1, bias=False)
+            with torch.no_grad():
+                self.proj.weight.copy_(torch.tensor([[-1.0, 0.3, 1.1, 2.0]]))
+
+        def forward(self, hidden):
+            return self.proj(hidden)
+
+    seeds = (1, 2)
+    selected = [torch.randperm(4, generator=torch.Generator().manual_seed(seed))[0].item() for seed in seeds]
+    assert selected[0] != selected[1]
+    clean_inputs = [
+        [torch.tensor([[[value, 0.0, 0.0, 0.0]]])]
+        for value in (1.0, 2.0, 3.0, 4.0)
+    ]
+    # The distinct training batches have different losses but zero weight
+    # gradients. Other batches exercise the final weight during evaluation.
+    noisy_inputs = [
+        [torch.zeros_like(batch[0]) if index in selected else -batch[0]]
+        for index, batch in enumerate(clean_inputs)
+    ]
+
+    def run(seed):
+        block = ProjectionBlock()
+        qcfg = TesseraQConfig(
+            bits=2,
+            group_size=4,
+            rounds=1,
+            thresholds=(0.5,),
+            iterations=1,
+            batch_size=1,
+            learning_rate=1e-3,
+            optimize_scale=False,
+            seed=seed,
+        )
+        processor, targets = _run_tesseraq_block(
+            block, [("proj", block.proj)], clean_inputs, noisy_inputs, qcfg
+        )
+        return processor._layer_results["layers.0.proj"], targets
+
+    first, targets = run(seeds[0])
+    second, _ = run(seeds[1])
+    torch.testing.assert_close(first.codes, second.codes, rtol=0, atol=0)
+    torch.testing.assert_close(first.scales, second.scales, rtol=0, atol=0)
+
+    with torch.inference_mode():
+        batch_losses = []
+        for batch, target in zip(noisy_inputs, targets, strict=True):
+            produced = torch.nn.functional.linear(batch[0], first.dequantized)
+            batch_losses.append((produced - target[0]).square().sum().item())
+    assert batch_losses[selected[0]] != batch_losses[selected[1]]
+    assert first.loss_before == pytest.approx(second.loss_before, rel=0, abs=1e-7)
+    assert first.loss_after == pytest.approx(second.loss_after, rel=0, abs=1e-7)
+    assert first.loss_after == pytest.approx(sum(batch_losses) / len(batch_losses))

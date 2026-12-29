@@ -32,10 +32,12 @@ from .gar import (
 )
 from .gptq import (
     GPTQ,
+    _apply_column_permutation,
     _column_span,
     _dynamic_group_processing_blocks,
     _gather_columns,
     _move_static_groups,
+    _permutation_scratch,
     _rank_one_outer,
     _static_group_of_column,
     accumulate_native_hessian_products,
@@ -46,6 +48,34 @@ from .gptq import (
 
 
 log = setup_logger()
+
+
+def _propagate_corrected_error(
+    trailing_weight: torch.Tensor,
+    block_error: torch.Tensor,
+    trailing_factor: torch.Tensor,
+    corrections: tuple[Tuple[torch.Tensor, torch.Tensor], ...],
+) -> None:
+    """Subtract ``A - B - C ...`` from ``W`` without a third trailing buffer."""
+
+    rows, columns = trailing_weight.shape
+    if rows == 0 or columns == 0:
+        return
+    delta = block_error.matmul(trailing_factor)
+    if corrections:
+        correction_product = torch.empty_like(delta)
+        for left, right in corrections:
+            torch.mm(left, right, out=correction_product)
+            delta.sub_(correction_product)
+    trailing_weight.sub_(delta)
+
+
+def _permute_columns_in_place(tensor: torch.Tensor, perm: torch.Tensor) -> None:
+    scratch, chunk = _permutation_scratch(tensor)
+    try:
+        _apply_column_permutation(tensor, perm, scratch, chunk)
+    finally:
+        del scratch
 
 
 class NativeHessianGPTQ(GPTQ):
@@ -561,10 +591,10 @@ class GPTAQ(NativeHessianGPTQ):
 
         if self.qcfg.desc_act:
             perm = torch.argsort(torch.diag(H), descending=True, stable=True)
-            W = W[:, perm]
             ordered_energy = _gather_columns(energy, perm)
+            _permute_columns_in_place(W, perm)
             if W0 is not None:
-                W0 = W0[:, perm]
+                _permute_columns_in_place(W0, perm)
             H = gather_symmetric_permutation(H, perm)
             if self._use_native_delta:
                 self.dXXT = gather_symmetric_permutation(self.dXXT, perm)
@@ -582,10 +612,10 @@ class GPTAQ(NativeHessianGPTQ):
             del local_values
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
-            W = W[:, final_perm]
             ordered_energy = _gather_columns(energy, final_perm)
+            _permute_columns_in_place(W, final_perm)
             if W0 is not None:
-                W0 = W0[:, final_perm]
+                _permute_columns_in_place(W0, final_perm)
             H = gather_symmetric_permutation(H, final_perm)
             if self._use_native_delta:
                 self.dXXT = gather_symmetric_permutation(self.dXXT, final_perm)
@@ -601,18 +631,6 @@ class GPTAQ(NativeHessianGPTQ):
 
         alpha, beta = self._correction_coefficients()
         result_device = torch.device(self.module.weight.data.device)
-
-        # The block loss is only consumed as one scalar, so keep a block-sized
-        # fp32 scratch plus a device scalar instead of a full rows x columns
-        # buffer (issue #5734). Every scratch column is written before it is
-        # read.
-        loss_scratch = torch.empty(
-            (W.shape[0], min(blocksize, self.columns)),
-            dtype=torch.float32,
-            device=W.device,
-        )
-        loss_total = self._loss_accumulator(W.device)
-        Q = torch.zeros_like(W)
 
         def _inverse_and_delta():
             # ResComp's P2 uses F X^T = H + D before damping mutates H.
@@ -639,21 +657,12 @@ class GPTAQ(NativeHessianGPTQ):
             return inverse, used_damp, p1, p2
 
         def _prepare_cpu(cdu_device):
-            nonlocal H, W, W0, Q, loss_scratch, loss_total, perm, invperm, final_perm, global_perm
+            nonlocal H, W, W0, perm, invperm, final_perm, global_perm
             nonlocal static_group_perm, static_group_of_column, scale, zero
             H = H.to(device=cdu_device)
             W = W.to(device=cdu_device)
             if W0 is not None:
                 W0 = W0.to(device=cdu_device)
-            # ``Q``/``loss_scratch`` were sized from the accelerator weight,
-            # but the block pass now writes host tensors.
-            Q = torch.zeros_like(W)
-            loss_scratch = torch.empty(
-                (W.shape[0], min(blocksize, self.columns)),
-                dtype=torch.float32,
-                device=cdu_device,
-            )
-            loss_total = self._loss_accumulator(loss_scratch.device)
             if self._use_native_delta:
                 self.dXXT = self.dXXT.to(device=cdu_device)
             if self.qcfg.desc_act:
@@ -710,100 +719,134 @@ class GPTAQ(NativeHessianGPTQ):
         # the permutation restore and packing stay identical.
         if P2_full is None and self._mlx_gptaq_block_supported(W, Hinv, blocksize):
             scale, zero, loss_total = self._quantize_blocks_mlx(
-                W, Q, Hinv, blocksize, correction=P1_full
+                W, W, Hinv, blocksize, correction=P1_full
             )
-            use_mlx_block = True
         else:
-            use_mlx_block = False
-
-        group_size = -1 if self.qcfg.static_groups else self.qcfg.group_size
-        for i1, i2 in (
-            ()
-            if use_mlx_block
-            else _dynamic_group_processing_blocks(
-                self.columns, blocksize, group_size
+            # The block loss is only consumed as one scalar, so keep a
+            # block-sized fp32 scratch plus a device scalar instead of a full
+            # rows x columns buffer (issue #5734). Every scratch column is
+            # written before it is read. Allocating it after the inverse keeps
+            # it out of the Hessian workspace peak.
+            loss_scratch = torch.empty(
+                (W.shape[0], min(blocksize, self.columns)),
+                dtype=torch.float32,
+                device=W.device,
             )
-        ):
-            count = i2 - i1
+            loss_total = self._loss_accumulator(W.device)
+            work_scratch = torch.empty_like(loss_scratch)
+            quant_scratch = torch.empty_like(loss_scratch)
+            errors_scratch = torch.empty_like(loss_scratch)
+            pre_scratch = (
+                torch.empty_like(errors_scratch)
+                if P1_full is not None or P2_full is not None
+                else None
+            )
 
-            W1 = W[:, i1:i2].clone()
-            Q1 = torch.zeros_like(W1)
-            Err1 = torch.zeros_like(W1)
-            Losses1 = loss_scratch[:, :count]
-            Hinv1 = Hinv[i1:i2, i1:i2]
-            P1 = P1_full[i1:i2, i1:i2] if P1_full is not None else None
-            P2 = P2_full[i1:i2, i1:i2] if P2_full is not None else None
-            # The in-block updates below mutate ``W1``. The deferred native
-            # delta product must see each column's pre-update working value,
-            # exactly like the in-block ``P1``/``P2`` terms do; reading ``W1`` after
-            # the loop would apply the correction to the post-update weight
-            # (#5647).
-            W1_pre = torch.empty_like(W1) if (P1 is not None or P2 is not None) else None
-            W0_1 = W0[:, i1:i2] if P2 is not None else None
+            group_size = -1 if self.qcfg.static_groups else self.qcfg.group_size
+            for i1, i2 in _dynamic_group_processing_blocks(
+                self.columns, blocksize, group_size
+            ):
+                count = i2 - i1
 
-            for i in range(count):
-                w = W1[:, i]
-                if W1_pre is not None:
-                    W1_pre[:, i] = w
-                d = Hinv1[i, i]
+                # Keep one reused contiguous block for the working values and
+                # one for the quantized result. The quantized columns overwrite
+                # ``W`` once the block finishes, so no full rows x columns
+                # output copy is needed.
+                W1 = work_scratch[:, :count]
+                W1.copy_(W[:, i1:i2])
+                Q1 = quant_scratch[:, :count]
+                Err1 = errors_scratch[:, :count]
+                Losses1 = loss_scratch[:, :count]
+                Hinv1 = Hinv[i1:i2, i1:i2]
+                P1 = P1_full[i1:i2, i1:i2] if P1_full is not None else None
+                P2 = P2_full[i1:i2, i1:i2] if P2_full is not None else None
+                # The in-block updates below mutate ``W1``. The deferred native
+                # delta product must see each column's pre-update working value,
+                # exactly like the in-block ``P1``/``P2`` terms do; reading
+                # ``W1`` after the loop would apply the correction to the
+                # post-update weight (#5647).
+                W1_pre = (
+                    pre_scratch[:, :count]
+                    if (P1 is not None or P2 is not None)
+                    else None
+                )
+                W0_1 = W0[:, i1:i2] if P2 is not None else None
 
-                if self.qcfg.group_size != -1:
-                    if not self.qcfg.static_groups:
-                        if (i1 + i) % self.qcfg.group_size == 0:
-                            self._fit_weight_params(
-                                W[:, (i1 + i): (i1 + i + self.qcfg.group_size)],
-                                energy=_column_span(ordered_energy, i1 + i, i1 + i + self.qcfg.group_size),
-                            )
+                for i in range(count):
+                    w = W1[:, i]
+                    if W1_pre is not None:
+                        W1_pre[:, i] = w
+                    d = Hinv1[i, i]
 
-                        if ((i1 + i) // self.qcfg.group_size) - now_idx == -1:
-                            scale.append(self.quantizer.scale)
-                            zero.append(self.quantizer.zero)
-                            now_idx += 1
-                    else:
-                        idx = i1 + i
-                        if static_group_of_column is not None:
-                            self.quantizer = groups[static_group_of_column[idx]]
+                    if self.qcfg.group_size != -1:
+                        if not self.qcfg.static_groups:
+                            if (i1 + i) % self.qcfg.group_size == 0:
+                                self._fit_weight_params(
+                                    W[:, (i1 + i): (i1 + i + self.qcfg.group_size)],
+                                    energy=_column_span(ordered_energy, i1 + i, i1 + i + self.qcfg.group_size),
+                                )
+
+                            if ((i1 + i) // self.qcfg.group_size) - now_idx == -1:
+                                scale.append(self.quantizer.scale)
+                                zero.append(self.quantizer.zero)
+                                now_idx += 1
                         else:
-                            self.quantizer = groups[idx // self.qcfg.group_size]
+                            idx = i1 + i
+                            if static_group_of_column is not None:
+                                self.quantizer = groups[static_group_of_column[idx]]
+                            else:
+                                self.quantizer = groups[idx // self.qcfg.group_size]
 
-                q = self.quantizer.quantize(w.unsqueeze(1)).flatten()
-                Q1[:, i] = q
-                Losses1[:, i] = (w - q) ** 2 / d ** 2
+                    q = self.quantizer.quantize(w.unsqueeze(1)).flatten()
+                    Losses1[:, i] = (w - q) ** 2 / d ** 2
 
-                err1 = (w - q) / d
-                if P1 is None and P2 is None:
-                    W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:])
-                elif P2 is None:
-                    W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:]) - _rank_one_outer(w, P1[i, i:])
-                elif P1 is None:
-                    W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:]) - _rank_one_outer(W0_1[:, i] - w, P2[i, i:])
-                else:
-                    W1[:, i:] -= (
-                        _rank_one_outer(err1, Hinv1[i, i:])
-                        - _rank_one_outer(w, P1[i, i:])
-                        - _rank_one_outer(W0_1[:, i] - w, P2[i, i:])
+                    err1 = (w - q) / d
+                    if P1 is None and P2 is None:
+                        W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:])
+                    elif P2 is None:
+                        W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:]) - _rank_one_outer(w, P1[i, i:])
+                    elif P1 is None:
+                        W1[:, i:] -= _rank_one_outer(err1, Hinv1[i, i:]) - _rank_one_outer(W0_1[:, i] - w, P2[i, i:])
+                    else:
+                        W1[:, i:] -= (
+                            _rank_one_outer(err1, Hinv1[i, i:])
+                            - _rank_one_outer(w, P1[i, i:])
+                            - _rank_one_outer(W0_1[:, i] - w, P2[i, i:])
+                        )
+                    Err1[:, i] = err1
+                    Q1[:, i].copy_(q)
+
+                self._accumulate_block_loss(loss_total, Losses1)
+                W[:, i1:i2].copy_(Q1)
+
+                if i2 < self.columns:
+                    corrections = []
+                    if P1 is not None:
+                        corrections.append(
+                            (W1_pre, P1_full[i1:i2, i2:self.columns])
+                        )
+                    if P2 is not None:
+                        corrections.append(
+                            (
+                                W0[:, i1:i2] - W1_pre,
+                                P2_full[i1:i2, i2:self.columns],
+                            )
+                        )
+                    _propagate_corrected_error(
+                        W[:, i2:],
+                        Err1,
+                        Hinv[i1:i2, i2:self.columns],
+                        tuple(corrections),
                     )
-                Err1[:, i] = err1
 
-            Q[:, i1:i2] = Q1
-            self._accumulate_block_loss(loss_total, Losses1)
+            del work_scratch
+            del quant_scratch
+            del errors_scratch
+            if pre_scratch is not None:
+                del pre_scratch
+            del loss_scratch
 
-            if P1 is None and P2 is None:
-                W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:])
-            elif P2 is None:
-                W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:]) - W1_pre.matmul(P1_full[i1:i2, i2:])
-            elif P1 is None:
-                W[:, i2:] -= (
-                    Err1.matmul(Hinv[i1:i2, i2:])
-                    - (W0[:, i1:i2] - W1_pre).matmul(P2_full[i1:i2, i2:])
-                )
-            else:
-                W[:, i2:] -= (
-                    Err1.matmul(Hinv[i1:i2, i2:])
-                    - W1_pre.matmul(P1_full[i1:i2, i2:])
-                    - (W0[:, i1:i2] - W1_pre).matmul(P2_full[i1:i2, i2:])
-                )
-
+        Q = W
         del Hinv
         del P1_full
         del P2_full
@@ -829,11 +872,11 @@ class GPTAQ(NativeHessianGPTQ):
 
         if self.qcfg.desc_act:
             invperm = invperm.to(device=Q.device)
-            Q = Q[:, invperm]
+            _permute_columns_in_place(Q, invperm)
             g_idx = g_idx[invperm]
         elif self.qcfg.act_group_aware:
             inv_final = invert_perm(final_perm).to(device=Q.device)
-            Q = Q[:, inv_final]
+            _permute_columns_in_place(Q, inv_final)
             if not self.qcfg.static_groups:
                 # Dynamic parameters were measured in reordered group order;
                 # restore them to the natural group order the packer expects.

@@ -65,6 +65,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "ftq": "FTQConfig",
     "gguf": "GGUFConfig",
     "kronq": "KronQConfig",
+    "squeezellm": "SqueezeLLMConfig",
     "llvq": "LLVQConfig",
     "macaq": "MacaqConfig",
     "mdbf": "MDBFConfig",

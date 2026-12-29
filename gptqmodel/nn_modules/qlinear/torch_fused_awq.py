@@ -38,7 +38,6 @@ from ._fused_train_state import (
 )
 from ._numerics import (
     cpu_matmul_preserve_dtype,
-    fp32_bias_operand,
     fp32_epilogue_context,
     linear_wide_bias,
     matmul_fp32_reduce,
@@ -48,6 +47,7 @@ from ._runtime_cache import tensor_cache_key
 from .torch_fused import (
     Int4PackedOp,
     TorchFusedLinear,
+    _fused_bias_epilogue,
     _validate_cpu_int4pack_group_size,
     _validate_cpu_int4pack_out_features,
     pack_scales_and_zeros,
@@ -676,9 +676,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
             # log.debug("awq calling fused op")
             out = self._fused_op_forward(x_flat)
             if self.bias is not None:
-                out = (
-                    out.float() + fp32_bias_operand(self.bias, out.device)
-                ).to(x_flat.dtype)
+                out = _fused_bias_epilogue(out, self.bias, x_flat.dtype)
         else:
             # log.debug("awq dense path")
             if dense_weight is None:

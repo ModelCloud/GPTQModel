@@ -28,8 +28,8 @@ flowchart TD
 flowchart TD
     A["GPTQ._quantize_impl measures static groups on original W"] --> B["compose_final_perm reorders W and H"]
     B --> C["static_group_perm maps each reordered column to its source group"]
-    C --> D["Eager loop or gptq_block_update computes Q"]
-    D --> E["invert_perm restores original column order"]
+    C --> D["Eager loop or gptq_block_update writes quantized columns into W in place"]
+    D --> E["Chunked invert_perm restores original column order"]
     E --> F{"static_groups?"}
     F -- Yes --> G["Keep static scales and zeros in original group order"]
     F -- No --> H["Reorder dynamic scales and zeros with inverse global group permutation"]

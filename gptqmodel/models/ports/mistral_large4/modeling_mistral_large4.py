@@ -100,11 +100,17 @@ class MistralLarge4SoftmaxScaling(nn.Module):
         self.scale = nn.Parameter(torch.zeros(heads))
         self.bias = nn.Parameter(torch.ones(heads))
 
-    def multiplier(self, position_ids: torch.Tensor) -> torch.Tensor:
-        positions = torch.log1p(position_ids.float()).unsqueeze(1).unsqueeze(-1)
+    def multiplier(
+        self, position_ids: torch.Tensor, dtype: torch.dtype | None = None
+    ) -> torch.Tensor:
+        dtype = dtype or self.scale.dtype
+        positions = torch.log((position_ids + 1).float())
+        positions, scale, bias = (
+            value.to(dtype) for value in (positions, self.scale, self.bias)
+        )
         return (
-            self.scale.float().view(1, -1, 1, 1) * positions
-            + self.bias.float().view(1, -1, 1, 1)
+            scale.view(1, -1, 1, 1) * positions.unsqueeze(1).unsqueeze(-1)
+            + bias.view(1, -1, 1, 1)
         )
 
 
@@ -650,7 +656,7 @@ class MistralLarge4Indexer(nn.Module):
             k = _rotate_adjacent_prefix(
                 k, cos_half, sin_half, start=0, width=rope_width
             )
-        q = q * self.softmax_scaling.multiplier(position_ids).to(q.dtype)
+        q = q * self.softmax_scaling.multiplier(position_ids, q.dtype)
         return q, k, weights
 
 
@@ -1027,7 +1033,7 @@ class MistralLarge4Attention(nn.Module):
                 start=self.qk_nope_head_dim,
                 width=self.qk_rope_head_dim,
             )
-        q = q * self.softmax_scaling.multiplier(position_ids).to(q.dtype)
+        q = q * self.softmax_scaling.multiplier(position_ids, q.dtype)
 
         if self.is_owner:
             projected = self.kv_a_proj_with_mqa(hidden_states)

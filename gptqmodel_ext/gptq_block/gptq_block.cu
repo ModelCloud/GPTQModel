@@ -20,7 +20,7 @@ __global__ void cutlass_block_update_kernel(
     float* quantized, float* errors, float* losses, int64_t rows,
     int64_t work_stride, int64_t hinv_stride_row, int64_t hinv_stride_col, int64_t scale_stride,
     int64_t zero_stride, int64_t column_group_stride, int64_t quant_stride, int64_t error_stride,
-    int64_t loss_stride, float maxq) {
+    int64_t loss_stride, float maxq, int write_work) {
     const int64_t row = blockIdx.x;
     const int col = threadIdx.x;
     if (row >= rows) return;
@@ -62,7 +62,12 @@ __global__ void cutlass_block_update_kernel(
         }
         __syncthreads();
     }
-    work[row * work_stride + col] = value;
+    // When ``quantized`` aliases ``work`` the processed columns already hold
+    // the quantized output; writing the trailing work value here would
+    // overwrite the final column's result.
+    if (write_work) {
+        work[row * work_stride + col] = value;
+    }
 }
 
 void block_update_cuda(
@@ -129,6 +134,12 @@ void block_update_cuda(
         return;
     }
 
+    // The GPTQ block pass writes quantized columns back into the working
+    // weight in place. The kernel already keeps each lane's current value in
+    // a register, so an aliased output is safe once the final work store is
+    // suppressed.
+    const int write_work = quantized.data_ptr<float>() != work.data_ptr<float>();
+
     c10::cuda::CUDAGuard guard(device);
     auto stream = at::cuda::getCurrentCUDAStream(device.index());
     cutlass_block_update_kernel<<<rows, kWidth, 0, stream>>>(
@@ -140,7 +151,7 @@ void block_update_cuda(
         losses.data_ptr<float>(), rows, work.stride(0), hinv.stride(0), hinv.stride(1),
         scale.stride(0), zero.stride(0), column_group.stride(0),
         quantized.stride(0), errors.stride(0),
-        losses.stride(0), static_cast<float>(maxq));
+        losses.stride(0), static_cast<float>(maxq), write_work);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

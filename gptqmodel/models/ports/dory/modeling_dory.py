@@ -48,6 +48,7 @@ class DoryAttention(nn.Module):
         self.gate = nn.Linear(config.hidden_size, q_size, bias=False)
         self.sqk = nn.Parameter(torch.full((q_size,), config.initializer_range))
         self.s_gate = nn.Parameter(torch.full((q_size,), config.initializer_range))
+        self.sqk_scale = self.head_dim**0.5 / config.initializer_range
         self.q_norm = DoryL2Norm()
         self.k_norm = DoryL2Norm()
         self.attn_sub_norm = DoryL2Norm()
@@ -58,8 +59,8 @@ class DoryAttention(nn.Module):
         k = self.k_norm(self.k(hidden_states).view(shape)).transpose(1, 2)
         v = self.v(hidden_states).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
-        q_scale = (self.sqk / self.config.initializer_range).square() * self.head_dim
-        q = q * q_scale.view(1, -1, 1, self.head_dim).to(q.dtype)
+        query_scale = (self.sqk * self.sqk_scale).view(1, -1, 1, self.head_dim)
+        q = q * query_scale.square()
         if cache is not None:
             if write:
                 k, v = cache.update(k, v, slot)
@@ -183,10 +184,10 @@ class DoryLMHead(nn.Linear):
     def __init__(self, config):
         super().__init__(config.hidden_size, config.vocab, bias=False)
         self.logit_scale = nn.Parameter(torch.full((config.vocab,), config.initializer_range))
-        self.initial_scale = config.initializer_range
+        self.logit_scale_factor = 1 / config.initializer_range
 
     def forward(self, x):
-        return super().forward(x).float() * (self.logit_scale.float() / self.initial_scale)
+        return super().forward(x).float() * (self.logit_scale.float() * self.logit_scale_factor)
 
 
 class DoryForCausalLM(DoryModelBase, GenerationMixin):

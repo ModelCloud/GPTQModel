@@ -123,6 +123,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FITQ trellis quantization](fitq.md)
 - [CDQuant affine group-grid quantization](cdquant.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
+- [SqueezeLLM non-uniform codebook quantization](squeezellm.md)
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [GPTVQ two-dimensional vector quantization](gptvq.md)

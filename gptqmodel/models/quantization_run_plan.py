@@ -34,6 +34,7 @@ class ProcessorStep(str, Enum):
     FITQ = "fitq"
     CDQUANT = "cdquant"
     KRONQ = "kronq"
+    SQUEEZELLM = "squeezellm"
     RECAST = "recast"
     GPTVQ = "gptvq"
     TESSERAQ = "tesseraq"
@@ -71,6 +72,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.FITQ: ProcessorStep.FITQ,
     METHOD.CDQUANT: ProcessorStep.CDQUANT,
     METHOD.KRONQ: ProcessorStep.KRONQ,
+    METHOD.SQUEEZELLM: ProcessorStep.SQUEEZELLM,
     METHOD.RECAST: ProcessorStep.RECAST,
     METHOD.GPTVQ: ProcessorStep.GPTVQ,
     METHOD.MACAQ: ProcessorStep.MACAQ,
@@ -117,6 +119,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.FITQ: ("fitq_processor", "FITQProcessor"),
     ProcessorStep.CDQUANT: ("cdquant_processor", "CDQuantProcessor"),
     ProcessorStep.KRONQ: ("kronq_processor", "KronQProcessor"),
+    ProcessorStep.SQUEEZELLM: ("squeezellm_processor", "SqueezeLLMProcessor"),
     ProcessorStep.RECAST: ("recast_processor", "ReCastProcessor"),
     ProcessorStep.GPTVQ: ("gptvq_processor", "GPTVQProcessor"),
     ProcessorStep.TESSERAQ: ("tesseraq_processor", "TesseraQProcessor"),

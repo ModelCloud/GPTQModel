@@ -15,7 +15,7 @@ from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils import mdbf_native
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import normalize_backend, select_quant_linear
-from tests.kernels._mdbf_accuracy import assert_mdbf_close
+from tests.kernels._mdbf_accuracy import assert_mdbf_close, mixed_range_projection
 
 
 requires_native = pytest.mark.skipif(
@@ -120,6 +120,107 @@ def test_forward_dtype_lock_and_gradient_fallback():
     assert output.requires_grad
     output.sum().backward()
     assert inputs.grad is not None and torch.isfinite(inputs.grad).all()
+
+
+def _fill_overflowing_projection(module):
+    rank = module._rank
+    with torch.no_grad():
+        for name, buf in module.named_buffers():
+            if name.endswith("signs"):
+                buf.zero_()
+            elif name == "mdbf_u_row":
+                buf.fill_(0.25 / rank)
+            elif name in ("mdbf_u_rank", "mdbf_v_rank"):
+                buf.fill_(1.0)
+            elif name == "mdbf_v_row":
+                buf.fill_(128.0)
+
+
+@requires_native
+@pytest.mark.parametrize("tokens", [1, 64])
+def test_projected_activation_overflow_stays_finite(tokens):
+    reference = MDBFLinear(
+        1,
+        16,
+        16,
+        bias=False,
+        target_bits=2.5,
+        envelope_rank=1,
+        paths=1,
+        admm_steps=0,
+        register_buffers=True,
+    )
+    candidate = MDBFNativeLinear(
+        1,
+        16,
+        16,
+        bias=False,
+        target_bits=2.5,
+        envelope_rank=1,
+        paths=1,
+        admm_steps=0,
+        register_buffers=True,
+    )
+    _fill_overflowing_projection(reference)
+    _fill_overflowing_projection(candidate)
+    candidate.clear_weight_cache()
+    reference = reference.cuda().eval()
+    candidate = candidate.cuda().eval()
+    assert candidate._fp16_factors_safe() is True
+
+    inputs = torch.zeros((tokens, 16), dtype=torch.float16, device="cuda")
+    inputs[:, 0] = 1000.0
+    with torch.inference_mode():
+        expected = reference(inputs)
+        actual = candidate(inputs)
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@requires_native
+@pytest.mark.parametrize("paths", [1, 2])
+def test_projection_overflow_preserves_small_components(paths):
+    module, inputs, expected = mixed_range_projection(MDBFNativeLinear, 64, paths)
+    with torch.inference_mode():
+        torch.testing.assert_close(module(inputs), expected, rtol=0, atol=0)
+        # Exercise the ordinary FP16 split again with the same loaded weights.
+        torch.testing.assert_close(module(inputs[1:]), expected[1:], rtol=0, atol=0)
+
+
+@requires_native
+def test_multi_path_projection_overflow_preserves_path_sum():
+    reference = MDBFLinear(
+        1, 64, 64, bias=False, target_bits=2.5, envelope_rank=1,
+        paths=2, admm_steps=0, register_buffers=True,
+    )
+    candidate = MDBFNativeLinear(
+        1, 64, 64, bias=False, target_bits=2.5, envelope_rank=1,
+        paths=2, admm_steps=0, register_buffers=True,
+    )
+    for module in (reference, candidate):
+        rank = module._rank
+        with torch.no_grad():
+            for name, buf in module.named_buffers():
+                if name.endswith("signs"):
+                    buf.zero_()
+                elif name == "mdbf_u_row":
+                    buf.fill_(0.25 / rank)
+                elif name in ("mdbf_u_rank", "mdbf_v_rank"):
+                    buf.fill_(1.0)
+                elif name == "mdbf_v_row":
+                    buf[0].fill_(128.0)
+                    buf[1].fill_(64.0)
+    candidate.clear_weight_cache()
+    reference = reference.cuda().eval()
+    candidate = candidate.cuda().eval()
+
+    inputs = torch.zeros((64, 64), dtype=torch.float16, device="cuda")
+    inputs[:, 0] = 1000.0
+    with torch.inference_mode():
+        expected = reference(inputs)
+        actual = candidate(inputs)
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
 
 
 @requires_native
