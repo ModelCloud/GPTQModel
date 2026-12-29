@@ -166,10 +166,9 @@ def _validate_padding(qweight: torch.Tensor, in_features: int, bits: int) -> Non
     remainder = in_features % 32
     if remainder == 0:
         return
-    words = _words_unsigned(qweight)
     valid_bits = remainder * bits
     total_bits = 32 * bits
-    group_words = words[:, (groups - 1) * bits : groups * bits]
+    group_words = _words_unsigned(qweight[:, -bits:])
     for word in range(bits):
         mask = _tail_mask(valid_bits, total_bits, word)
         if mask and bool((group_words[:, word] & mask).any()):
@@ -439,17 +438,34 @@ def validate_owq_tensors(
         raise ValueError("OWQ weak_weight must use the same dtype as scales.")
     if not bool(torch.isfinite(weak_weight).all()):
         raise ValueError("OWQ weak_weight must be finite.")
-    if check_zero_slots and weak_count:
+    check_weak_slots = check_zero_slots and weak_count > 0
+    max_code = (1 << bits) - 1
+    endpoint = torch.maximum(unpacked_zeros, max_code - unpacked_zeros)
+    check_decode_range = not bool(torch.isfinite(scales.float() * endpoint).all())
+    if not (check_weak_slots or check_decode_range):
+        return
+
+    # Validate actual stored codes. A finite scale may overflow only at
+    # unused endpoints, and validation must not unpack the full projection.
+    columns = weak_indices.long()
+    rows_per_tile = max(1, (1 << 20) // in_features)
+    for start in range(0, out_features, rows_per_tile):
+        stop = min(start + rows_per_tile, out_features)
         codes = unpack_codes(
-            qweight, out_features, in_features, bits, check_padding=False
+            qweight[start:stop], stop - start, in_features, bits, check_padding=False
         )
-        zero_points = unpack_zeros(zeros, out_features, bits)
-        slots = codes[:, weak_indices.to(torch.long)]
-        expected = zero_points.unsqueeze(1).expand_as(slots)
-        if not torch.equal(slots, expected):
-            raise ValueError(
-                "OWQ weak-column low-bit slots must hold the row zero point."
+        zero_points = unpacked_zeros[start:stop].unsqueeze(1)
+        if check_weak_slots:
+            slots = codes.index_select(1, columns)
+            if not torch.equal(slots, zero_points.expand_as(slots)):
+                raise ValueError("OWQ weak-column low-bit slots must hold the row zero point.")
+        if check_decode_range:
+            extent = torch.maximum(
+                codes.amax(dim=1) - zero_points.flatten(),
+                zero_points.flatten() - codes.amin(dim=1),
             )
+            if not bool(torch.isfinite(scales[start:stop].float() * extent).all()):
+                raise ValueError("OWQ packed codes overflow FP32 decode.")
 
 
 def _decode_rows(

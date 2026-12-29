@@ -83,8 +83,7 @@ class OWQLinear(WeightOnlyQuantLinear):
     MODEL_FRAME_WEIGHT_SUPPORTED = True
     MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
     MODEL_FRAME_WEIGHT_DTYPE = torch.float32
-    # Preserve every checkpoint tensor exactly; only the input activation
-    # dtype changes between forwards.
+    # Preserve checkpoint tensor dtypes independently of the activation dtype.
     MODEL_DTYPE_BUFFERS = ()
 
     # At most 2^20 FP32 values of decoded weight per tile.
@@ -415,7 +414,10 @@ class OWQLinear(WeightOnlyQuantLinear):
         self.owq_weak_weight.data.copy_(owq_result.weak_weight.to(device=device))
         self.owq_weak_indices.data.copy_(owq_result.weak_indices.to(device=device))
         if stored_bias is not None:
-            self.bias.data.copy_(stored_bias.to(device=device))
+            if self.bias.dtype == stored_bias.dtype:
+                self.bias.copy_(stored_bias.to(device=device))
+            else:
+                self.bias = stored_bias.to(device=device)
         self._packed_validated = True
         self.clear_weight_cache()
 
@@ -428,7 +430,6 @@ class OWQLinear(WeightOnlyQuantLinear):
         self._packed_validated = False
         if self.checkpoint_payload_is_meta():
             return
-        self.weak_columns = int(self.owq_weak_indices.shape[0])
         validate_owq_tensors(
             self.owq_qweight,
             self.owq_scales,
@@ -439,14 +440,10 @@ class OWQLinear(WeightOnlyQuantLinear):
             out_features=self.out_features,
             bits=self.bits,
         )
-        if int(self.owq_weak_indices.shape[0]) != self.weak_columns:
-            raise ValueError(
-                f"{type(self).__name__}({self.name}): weak index count does not match "
-                f"the configured weak_columns={self.weak_columns}."
-            )
         bias = getattr(self, "bias", None)
         if bias is not None and not bool(torch.isfinite(bias).all()):
             raise ValueError(f"{type(self).__name__}({self.name}): bias must be finite.")
+        self.weak_columns = int(self.owq_weak_indices.shape[0])
         self._packed_validated = True
 
     def validate_decode_range(self) -> None:

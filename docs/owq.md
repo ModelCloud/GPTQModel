@@ -18,13 +18,15 @@ port of the published method, using GPT-QModel's own `owq-v1` checkpoint layout.
 flowchart TD
     A["GPTQModel.quantize"] --> B["OWQProcessor"]
     B --> C["OWQ.add_batch"]
-    C --> D{"Fallback threshold reached?"}
-    D -->|Yes| E["RTN grid fit; weight-energy weak columns"]
-    D -->|No| F["Fit trial grid and score H[j,j] * column error"]
+    C --> D{"Samples above threshold and usable Hessian?"}
+    D -->|No| E["RTN grid fit; weight-energy weak columns"]
+    D -->|Yes| F["Fit trial grid and score H[j,j] * column error"]
     F --> G["Select weak columns by stable score order"]
     G --> H["Move weak columns to tail; neutralize dead columns"]
     H --> I["Fit ordinary-column row grid"]
-    I --> J["GPTQ feedback on ordinary columns"]
+    I --> P{"Inverse factor available after damping?"}
+    P -->|No| E
+    P -->|Yes| J["GPTQ feedback on ordinary columns"]
     J --> K["Keep compensated weak tail as high-precision payload"]
     K --> L["OWQLinear.pack"]
     E --> L
@@ -69,11 +71,14 @@ and zero point per row, and no grouping. Supported widths are 3 and 4 bits.
    separately, cast to the model storage dtype.
 
 The solver uses deterministic top-k selection for weak columns and a
-strict-improvement tie rule in the grid search. Scale storage is part of every
+strict-improvement tie rule in the grid search. Selection scores are normalized
+before conversion to FP32 keys to preserve ordering at extreme magnitudes.
+Scale storage is part of every
 grid candidate, so solver and reloaded values use the same rounded scale. An
 all-zero row uses the canonical `scale=1`, `zero=0`, `code=0` grid. Candidate
-scales are clamped to a positive finite value in the storage dtype before the
-codes are computed.
+scales are positive in the storage dtype, with their upper bounds rounded down
+so every endpoint stays finite during replay. On load, code validation checks
+the actual stored values for FP32 decode overflow.
 
 ## Checkpoint layout
 
@@ -106,11 +111,14 @@ N * ceil(K / 32) * bits * 4
 
 bytes. The payload BPW is `8 * payload_bytes / (K * N)`. For `K = N = 4096`,
 `bits = 3`, `k = 4`, and `S = 2`, the payload is 6,334,480 bytes (3.020515 BPW)
-without bias and 6,342,672 bytes (3.024422 BPW) with an FP16 bias. This is the
-latency-favored layout that keeps the full low-bit matrix; the paper's
-storage-favored budget removes weak slots instead. Target-budget selection uses
-the paper's nominal formula `bits + (storage_bits - bits) * k / K` to choose
-`k`; the actual stored payload is always reported separately.
+without bias and 6,342,672 bytes (3.024422 BPW) with an FP16 bias. The layout
+keeps the full low-bit matrix. The paper also describes a storage-favored
+layout that removes weak slots. Target-budget selection solves
+`bits + (storage_bits - bits) * k / K` independently for each projection.
+The [released reference](https://github.com/xvyaward/owq/blob/main/main.py)
+allocates its target across projections using model-specific ratios and rounds
+the weak count up to an even number. Stored BPW here includes padding, weak
+slots in the low-bit payload, indices, scales, zero points and optional bias.
 
 The safetensors header records `quant_method=owq`, `checkpoint_format=owq`,
 `layout_version=owq-v1`, `owq_bits`, and the configured weak-column setting.
@@ -123,10 +131,11 @@ Per-layer weak-column overrides are recorded in the quantization config.
 | Operation | Decode row-tile `scale * (code - zero)` codes, multiply by the input, add the weak-column high-precision matmul, add canonical bias once, and cast to input dtype. |
 | Regimes | All batch sizes use one row-tiled path; there is no specialized decode or prefill split. |
 | Dispatch | `METHOD.OWQ`, `FORMAT.OWQ`, `BACKEND.OWQ_TORCH`; CPU, NVIDIA CUDA, and AMD ROCm. AUTO selects this kernel. |
+| Selectability | AUTO for OWQ checkpoints or explicit `backend=BACKEND.OWQ_TORCH`. |
 | Layout | `owq-v1` tensors described above; arbitrary positive input and output widths. |
 | Numerics | FP32 decoded low-bit weight, FP32 weak contribution, FP32 bias addition and one output cast. Wide epilogue disables ambient autocast. Torch reduction order may vary by shape. |
 | Resources | Decoded tiles are bounded to at most 1,048,576 FP32 values, with at least one output row. Tiles are staged directly into the output; no dense decoded weight survives forward. |
-| Runtime | Eager Torch only; graph capture and training are unsupported. Device movement and offload follow the weight-only module path. |
+| Runtime | Eager CPU, CUDA and ROCm through Torch. Graph capture and training are unsupported. Device movement and offload follow the weight-only module path. |
 
 ## Configuration
 
@@ -137,10 +146,10 @@ are omitted the default is `weak_columns=4`. `selection_steps` (default 40) and
 overrides may change `bits`, `weak_columns`, or `target_bpw` (not both weak
 controls in one rule). `layout_version` is fixed at `owq-v1`.
 
-If a layer falls back to RTN because calibration is unavailable or below the
-fallback threshold, the requested weak-column count is still retained by
-selecting the columns with the largest weight energy. This is a fallback
-heuristic, not the Hessian-based OWQ selection.
+The solver falls back to RTN when calibration is unavailable, the sample count
+is below the fallback threshold, all Hessian diagonals are zero, or damping
+cannot produce an inverse factor. In RTN, the columns with the largest weight
+energy fill the requested weak-column budget.
 
 This is a post-training weight-only method. Weight-only fine-tuning (WCT) is
 not implemented. The checkpoint is not readable by plain Transformers, vLLM,

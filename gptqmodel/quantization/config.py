@@ -14229,14 +14229,17 @@ class OWQConfig(GPTQConfig):
                 raise ValueError(
                     f"OWQConfig: dynamic['{layer_name}'].target_bpw must be finite."
                 )
-            bits = layer_dict.get("bits", self.bits)
             target = float(target)
+            layer_dict["target_bpw"] = target
+        elif weak is None:
+            target = self.target_bpw
+        if target is not None:
+            bits = layer_dict.get("bits", self.bits)
             if not (bits < target <= 16.0):
                 raise ValueError(
                     f"OWQConfig: dynamic['{layer_name}'].target_bpw must satisfy "
                     f"{bits} < target_bpw <= 16, got {target!r}."
                 )
-            layer_dict["target_bpw"] = target
         if weak is not None and target is not None:
             raise ValueError(
                 f"OWQConfig: dynamic['{layer_name}'] cannot set both `weak_columns` "

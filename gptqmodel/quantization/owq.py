@@ -82,16 +82,16 @@ def _candidate_scores(
     max_code: int,
     steps: int,
     storage_dtype: torch.dtype,
+    scale_limits: torch.Tensor,
 ) -> torch.Tensor:
     """Return the mean ``|w - v|^2.4`` score for each candidate."""
 
     # weights: [B, C], radius: [B], candidates: [K]
-    rows, columns = weights.shape
     scales = (
         radius.unsqueeze(1) * candidates_t.unsqueeze(0)
         / float(steps * max_code)
     ).clamp_min(_SCALE_FLOOR)
-    scales = _storage_scale_float64(scales, storage_dtype)  # [B, K]
+    scales = _storage_scale_float64(scales, storage_dtype).clamp_max(scale_limits)
     zeros = candidates_z.to(torch.float64).unsqueeze(0)  # [1, K]
     lo = -zeros * scales
     hi = (float(max_code) - zeros) * scales
@@ -144,6 +144,17 @@ def fit_owq_row_grid(
     grid_t, grid_z = torch.meshgrid(steps_values, zero_values, indexing="ij")
     candidate_t = grid_t.reshape(-1)
     candidate_z = grid_z.reshape(-1)
+
+    # Feedback can choose any code, including endpoints unused by the fit.
+    # Round each endpoint's scale limit down to a representable stored scale.
+    endpoint = torch.maximum(zero_values, max_code - zero_values)
+    scale_limit = torch.finfo(storage_dtype).max / endpoint.to(torch.float64)
+    rounded_limit = scale_limit.to(storage_dtype)
+    scale_limits = torch.where(
+        rounded_limit.to(torch.float64) > scale_limit,
+        torch.nextafter(rounded_limit, torch.zeros_like(rounded_limit)),
+        rounded_limit,
+    ).to(torch.float64)
     candidate_count = int(candidate_t.numel())
 
     best_score = torch.full((rows,), float("inf"), dtype=torch.float64, device=device)
@@ -179,6 +190,7 @@ def fit_owq_row_grid(
                 max_code,
                 steps,
                 storage_dtype,
+                scale_limits[candidate_z[candidate_start:candidate_stop]],
             )
             scores_min = scores.amin(dim=1)
             positions = torch.arange(
@@ -203,23 +215,11 @@ def fit_owq_row_grid(
         best_t[row_start:row_stop] = row_best_t
         best_z[row_start:row_stop] = row_best_z
 
-    # Recover the selected clipped interval, then force it to contain zero.
-    selected_scale = (
-        radius.unsqueeze(1) * best_t.unsqueeze(1).to(torch.float64)
-        / float(steps * max_code)
-    ).squeeze(1).clamp_min(_SCALE_FLOOR)
-    selected_scale = _storage_scale_float64(selected_scale, storage_dtype)
-    lo = -best_z.to(torch.float64) * selected_scale
-    hi = (float(max_code) - best_z.to(torch.float64)) * selected_scale
-    lo = torch.minimum(lo, torch.zeros_like(lo))
-    hi = torch.maximum(hi, torch.zeros_like(hi))
-    span = (hi - lo).clamp_min(0.0)
-    scale = torch.where(all_zero, torch.ones_like(span), span / float(max_code))
-    safe_scale = scale.clamp_min(_SCALE_FLOOR)
-    zero_float = torch.round(-lo / safe_scale).clamp_(0, max_code)
-    zero = torch.where(all_zero, torch.zeros_like(zero_float), zero_float).to(torch.int64)
-    stored_scale = _cast_scale_to_storage(scale, storage_dtype)
-    scale64 = stored_scale.to(torch.float64)
+    selected_scale = (radius * best_t / float(steps * max_code)).clamp_min(_SCALE_FLOOR)
+    scale64 = _storage_scale_float64(selected_scale, storage_dtype).clamp_max(scale_limits[best_z])
+    scale64 = torch.where(all_zero, 1.0, scale64)
+    zero = torch.where(all_zero, 0, best_z)
+    stored_scale = scale64.to(storage_dtype)
 
     codes = torch.round(work / scale64.unsqueeze(1)) + zero.to(torch.float64).unsqueeze(1)
     codes = codes.clamp_(0, max_code).to(torch.uint8)
@@ -253,6 +253,14 @@ def _target_weak_columns(qcfg: OWQConfig, in_features: int, storage_dtype: torch
     return count
 
 
+def _select_weak_indices(scores: torch.Tensor, count: int) -> torch.Tensor:
+    # Energy and Hessian-weighted error can fall outside the FP32 range.
+    # Normalize in FP64 before converting to deterministic selection keys.
+    normalizer = scores.amax().clamp_min(torch.finfo(scores.dtype).tiny)
+    _, selected = deterministic_topk((scores / normalizer).float(), count, prefer_direct=True)
+    return torch.sort(selected, stable=True).values.to(torch.int32)
+
+
 class OWQ(GPTQ):
     """OWQ mixed-precision quantizer built on GPTQ Hessian capture."""
 
@@ -267,133 +275,137 @@ class OWQ(GPTQ):
         target_device = torch.device(target_device)
 
         bits = int(self.qcfg.bits)
-        selection_steps = int(getattr(self.qcfg, "selection_steps", 40))
-        search_steps = int(getattr(self.qcfg, "search_steps", 100))
-        storage_bytes = torch.empty(1, dtype=source_dtype).element_size()
+        storage_bytes = self.module.weight.element_size()
         weak_count = _target_weak_columns(self.qcfg, self.columns, source_dtype)
 
         fallback = self.nsamples == 0 or should_use_fallback(
             self.fallback, float(self.nsamples), self.expected_nsamples
         )
-        if fallback:
-            self._disable_shared_hessian_cache()
-            weight = self.clone_module(device=target_device)
-            if weak_count == 0:
-                weak_indices = torch.empty(
-                    (0,), dtype=torch.int32, device=target_device
-                )
-            elif weak_count == self.columns:
-                weak_indices = torch.arange(
-                    self.columns, dtype=torch.int32, device=target_device
-                )
-            else:
-                # Without a usable calibration Hessian, retain the columns
-                # with the largest weight energy as a deterministic proxy.
-                column_energy = (weight.to(torch.float64) ** 2).sum(dim=0)
-                _, selected = deterministic_topk(
-                    column_energy.to(torch.float32),
-                    weak_count,
-                    largest=True,
-                    prefer_direct=True,
-                )
-                weak_indices = torch.sort(selected, stable=True).values.to(
-                    torch.int32
-                )
-            weak_mask = torch.zeros(
-                self.columns, dtype=torch.bool, device=target_device
-            )
-            if weak_count:
-                weak_mask[weak_indices.to(torch.long)] = True
-            ordinary_indices = torch.arange(
-                self.columns, dtype=torch.int64, device=target_device
-            )[~weak_mask]
-            ordinary_count = int(ordinary_indices.numel())
-            if ordinary_count:
-                scales, zeros, ordinary_codes, _ = fit_owq_row_grid(
-                    weight[:, ordinary_indices],
-                    bits,
-                    search_steps,
-                    source_dtype,
-                )
-            else:
-                scales = torch.ones(
-                    (self.rows,), dtype=source_dtype, device=target_device
-                )
-                zeros = torch.zeros(
-                    (self.rows,), dtype=torch.int64, device=target_device
-                )
-                ordinary_codes = torch.empty(
-                    (self.rows, 0), dtype=torch.uint8, device=target_device
-                )
-            codes = torch.zeros(
-                (self.rows, self.columns),
-                dtype=torch.uint8,
-                device=target_device,
-            )
-            if ordinary_count:
-                codes[:, ordinary_indices] = ordinary_codes
-                codes[:, weak_indices.to(torch.long)] = zeros.to(
-                    torch.uint8
-                ).unsqueeze(1).expand(self.rows, weak_count)
-            decoded = (
-                codes.to(torch.float64) - zeros.to(torch.float64).unsqueeze(1)
-            ) * scales.to(torch.float64).unsqueeze(1)
-            weak_weight = (
-                weight.index_select(1, weak_indices.to(torch.long))
-                .to(source_dtype)
-                .contiguous()
-            )
-            if weak_count:
-                if not bool(torch.isfinite(weak_weight).all()):
-                    raise ValueError(
-                        "OWQ weak-column values overflow the storage dtype."
-                    )
-                decoded[:, weak_indices.to(torch.long)] = weak_weight.to(
-                    torch.float64
-                )
-            quantized = decoded.to(source_dtype)
-            avg_loss = float(
-                ((quantized.to(torch.float64) - weight.to(torch.float64)) ** 2)
-                .mean()
-                .item()
-            )
-            result = OWQQuantResult(
-                codes=codes,
-                scales=scales,
-                zeros=zeros,
-                weak_indices=weak_indices.contiguous(),
-                weak_weight=weak_weight,
-                quantized_weight=quantized,
-                in_features=self.columns,
-                out_features=self.rows,
-                bits=bits,
-                weak_columns=weak_count,
-                layout_version=LAYOUT_ID,
-                stats={
-                    "damp": 0.0,
-                    "fallback": True,
-                    "selection_steps": selection_steps,
-                    "search_steps": search_steps,
-                    "stored_bpw": stored_bpw(
-                        self.rows,
-                        self.columns,
-                        bits,
-                        weak_count,
-                        storage_bytes,
-                        bias_bytes=(
-                            storage_bytes * self.rows
-                            if getattr(self.module, "bias", None) is not None
-                            else 0
-                        ),
-                    ),
-                },
-            )
-            return result, time.time() - start, avg_loss
-
-        hessian = self.finalize_hessian(target_device=target_device)
-        self._release_deferred_hessian_sources()
-        hessian = hessian.to(device=target_device)
+        hessian = None
+        if not fallback:
+            hessian = self.finalize_hessian(target_device=target_device)
+            self._release_deferred_hessian_sources()
+            diagonal = hessian.diagonal()
+            if not bool(torch.isfinite(diagonal).all()):
+                raise ValueError("OWQ requires finite calibration Hessian values.")
+            fallback = not bool((diagonal > 0).any())
         weight = self.clone_module(device=target_device)
+
+        payload = None if fallback else self._calibrated_payload(
+            weight, hessian, weak_count, source_dtype
+        )
+        fallback = payload is None
+        if fallback:
+            codes, scales, zeros, weak_indices, weak_weight = self._rtn_payload(
+                weight, weak_count, source_dtype
+            )
+            damp = 0.0
+        else:
+            codes, scales, zeros, weak_indices, weak_weight, damp = payload
+
+        if not bool(torch.isfinite(weak_weight).all()):
+            raise ValueError("OWQ weak-column values overflow the storage dtype.")
+        quantized_weight = (
+            (codes.to(torch.float64) - zeros.to(torch.float64).unsqueeze(1))
+            * scales.to(torch.float64).unsqueeze(1)
+        ).to(source_dtype)
+        quantized_weight[:, weak_indices.to(torch.long)] = weak_weight
+        avg_loss = float(((quantized_weight.to(torch.float64) - weight.to(torch.float64)) ** 2).mean().item())
+        bias = getattr(self.module, "bias", None)
+        result = OWQQuantResult(
+            codes=codes,
+            scales=scales,
+            zeros=zeros,
+            weak_indices=weak_indices.to(torch.int32).contiguous(),
+            weak_weight=weak_weight.contiguous(),
+            quantized_weight=quantized_weight,
+            in_features=self.columns,
+            out_features=self.rows,
+            bits=bits,
+            weak_columns=weak_count,
+            layout_version=LAYOUT_ID,
+            stats={
+                "damp": float(damp),
+                "fallback": fallback,
+                "selection_steps": self.qcfg.selection_steps,
+                "search_steps": self.qcfg.search_steps,
+                "stored_bpw": stored_bpw(
+                    self.rows,
+                    self.columns,
+                    bits,
+                    weak_count,
+                    storage_bytes,
+                    bias_bytes=0 if bias is None else bias.numel() * bias.element_size(),
+                ),
+            },
+        )
+        self.H = None
+        self._device_hessian_partials.clear()
+        self._device_hessian_partial_ready.clear()
+        return result, time.time() - start, avg_loss
+
+    def _rtn_payload(self, weight, weak_count, source_dtype):
+        self._disable_shared_hessian_cache()
+        bits = int(self.qcfg.bits)
+        target_device = weight.device
+        if weak_count == 0:
+            weak_indices = torch.empty(
+                (0,), dtype=torch.int32, device=target_device
+            )
+        elif weak_count == self.columns:
+            weak_indices = torch.arange(
+                self.columns, dtype=torch.int32, device=target_device
+            )
+        else:
+            # Without a usable calibration Hessian, retain the columns
+            # with the largest weight energy as a deterministic proxy.
+            column_energy = (weight.to(torch.float64) ** 2).sum(dim=0)
+            weak_indices = _select_weak_indices(column_energy, weak_count)
+        weak_mask = torch.zeros(
+            self.columns, dtype=torch.bool, device=target_device
+        )
+        if weak_count:
+            weak_mask[weak_indices.to(torch.long)] = True
+        ordinary_indices = torch.arange(
+            self.columns, dtype=torch.int64, device=target_device
+        )[~weak_mask]
+        ordinary_count = int(ordinary_indices.numel())
+        if ordinary_count:
+            scales, zeros, ordinary_codes, _ = fit_owq_row_grid(
+                weight[:, ordinary_indices],
+                bits,
+                self.qcfg.search_steps,
+                source_dtype,
+            )
+        else:
+            scales = torch.ones(
+                (self.rows,), dtype=source_dtype, device=target_device
+            )
+            zeros = torch.zeros(
+                (self.rows,), dtype=torch.int64, device=target_device
+            )
+            ordinary_codes = torch.empty(
+                (self.rows, 0), dtype=torch.uint8, device=target_device
+            )
+        codes = torch.zeros(
+            (self.rows, self.columns),
+            dtype=torch.uint8,
+            device=target_device,
+        )
+        if ordinary_count:
+            codes[:, ordinary_indices] = ordinary_codes
+            codes[:, weak_indices.to(torch.long)] = zeros.to(
+                torch.uint8
+            ).unsqueeze(1).expand(self.rows, weak_count)
+        weak_weight = weight.index_select(1, weak_indices.to(torch.long)).to(source_dtype)
+        return codes, scales, zeros, weak_indices, weak_weight
+
+    def _calibrated_payload(self, weight, hessian, weak_count, source_dtype):
+        bits = int(self.qcfg.bits)
+        selection_steps = int(self.qcfg.selection_steps)
+        search_steps = int(self.qcfg.search_steps)
+        target_device = weight.device
+        hessian = hessian.to(device=target_device)
         weight64 = weight.to(torch.float64)
 
         if weak_count == 0:
@@ -411,15 +423,8 @@ class OWQ(GPTQ):
                 (weight64 - trial_decoded.to(device=target_device)) ** 2
             ).sum(dim=0)
             del trial_decoded
-            scores = (
-                torch.diagonal(hessian).to(torch.float64) * column_error
-            ).to(torch.float32)
-            # deterministic_topk resolves equal selection scores by original
-            # column index on every device.
-            _, selected = deterministic_topk(
-                scores, weak_count, largest=True, prefer_direct=True
-            )
-            weak_indices = torch.sort(selected, stable=True).values.to(torch.int32)
+            scores = torch.diagonal(hessian).to(torch.float64) * column_error
+            weak_indices = _select_weak_indices(scores, weak_count)
 
         weak_mask = torch.zeros(self.columns, dtype=torch.bool, device=target_device)
         if weak_count:
@@ -438,14 +443,17 @@ class OWQ(GPTQ):
             .contiguous()
         )
         if ordinary_count:
-            scales, zeros, ordinary_codes, _ = fit_owq_row_grid(
+            scales, zeros = fit_owq_row_grid(
                 permuted_weight[:, :ordinary_count], bits, search_steps, source_dtype
-            )
+            )[:2]
             _neutralize_dead_columns(permuted_hessian, permuted_weight)
             hessian_inverse, damp = self.hessian_inverse(permuted_hessian)
-            hessian_inverse = hessian_inverse.to(torch.float64)
-            working = permuted_weight.clone()
-            code_columns = ordinary_codes.clone()
+            if hessian_inverse is None:
+                return None
+            working = permuted_weight
+            code_columns = torch.empty(
+                (self.rows, ordinary_count), dtype=torch.uint8, device=target_device
+            )
             scale_f = scales.to(torch.float64).unsqueeze(1)
             zero_f = zeros.to(torch.float64).unsqueeze(1)
             max_code = (1 << bits) - 1
@@ -487,70 +495,14 @@ class OWQ(GPTQ):
             scales = torch.ones((self.rows,), dtype=source_dtype, device=target_device)
             zeros = torch.zeros((self.rows,), dtype=torch.int64, device=target_device)
             damp = float(self.qcfg.damp_percent)
-            compensated_perm = permuted_weight.clone()
+            compensated_perm = permuted_weight
             codes_perm = torch.zeros(
                 (self.rows, self.columns), dtype=torch.uint8, device=target_device
             )
 
         # Scatter permuted coordinates back to original input-column order.
         codes_original = torch.empty_like(codes_perm)
-        compensated_original = torch.empty_like(compensated_perm)
         codes_original[:, permutation] = codes_perm
-        compensated_original[:, permutation] = compensated_perm
 
-        weak_indices = torch.sort(weak_indices, stable=True).values
-        weak_weight = compensated_original[:, weak_indices.to(torch.long)].to(source_dtype)
-        if not bool(torch.isfinite(weak_weight).all()):
-            raise ValueError("OWQ weak-column values overflow the storage dtype.")
-
-        decoded_original = (
-            codes_original.to(torch.float64) - zeros.to(torch.float64).unsqueeze(1)
-        ) * scales.to(torch.float64).unsqueeze(1)
-        if weak_count:
-            decoded_original[:, weak_indices.to(torch.long)] = weak_weight.to(torch.float64)
-        quantized_weight = decoded_original.to(source_dtype)
-        avg_loss = float(
-            ((quantized_weight.to(torch.float64) - weight.to(torch.float64)) ** 2)
-            .mean()
-            .item()
-        )
-
-        bias_bytes = (
-            storage_bytes * self.rows
-            if getattr(self.module, "bias", None) is not None
-            else 0
-        )
-        result = OWQQuantResult(
-            codes=codes_original,
-            scales=scales,
-            zeros=zeros,
-            weak_indices=weak_indices.to(torch.int32).contiguous(),
-            weak_weight=weak_weight.contiguous(),
-            quantized_weight=quantized_weight,
-            in_features=self.columns,
-            out_features=self.rows,
-            bits=bits,
-            weak_columns=weak_count,
-            layout_version=LAYOUT_ID,
-            stats={
-                "damp": float(damp),
-                "fallback": False,
-                "selection_steps": selection_steps,
-                "search_steps": search_steps,
-                "stored_bpw": stored_bpw(
-                    self.rows,
-                    self.columns,
-                    bits,
-                    weak_count,
-                    storage_bytes,
-                    bias_bytes=bias_bytes,
-                ),
-            },
-        )
-        self.H = None
-        self._device_hessian_partials.clear()
-        self._device_hessian_partial_ready.clear()
-        return result, time.time() - start, avg_loss
-
-    def free(self) -> None:
-        super().free()
+        weak_weight = compensated_perm[:, ordinary_count:].to(source_dtype)
+        return codes_original, scales, zeros, weak_indices, weak_weight, damp

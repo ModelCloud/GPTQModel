@@ -132,35 +132,65 @@ def test_pack_validation_rejects_bad_payload_without_mutating_buffers():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator unavailable")
 @pytest.mark.parametrize("bits", [3, 4])
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_forward_on_accelerator(bits, dtype):
-    linear, result = _quantized_result(dtype, bits=bits, weak=3)
-    linear.to("cuda")
-    result.codes = result.codes.to("cuda")
-    result.scales = result.scales.to("cuda")
-    result.zeros = result.zeros.to("cuda")
-    result.weak_indices = result.weak_indices.to("cuda")
-    result.weak_weight = result.weak_weight.to("cuda")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_forward_on_accelerator(bits, dtype, monkeypatch):
+    weight_dtype = torch.float32
+    linear, result = _quantized_result(weight_dtype, bits=bits, weak=3)
+    module = _module_for(result, linear, weight_dtype).to("cuda").eval()
+    # Force a final partial tile on the tiny fixture.
+    monkeypatch.setattr(module, "DECODE_TILE_VALUES", 2 * result.in_features)
+    expected_weight = (
+        (result.codes.double() - result.zeros.double().unsqueeze(1))
+        * result.scales.double().unsqueeze(1)
+    )
+    expected_weight[:, result.weak_indices.long()] = result.weak_weight.double()
+    expected_weight = expected_weight.to("cuda")
+    expected_bias = linear.bias.to(device="cuda", dtype=torch.float64)
+
+    torch.manual_seed(23)
+    for rows in (1, 513):
+        x = torch.randn(result.in_features, rows, dtype=dtype, device="cuda").t()
+        with torch.inference_mode():
+            output = module(x)
+            expected = torch.nn.functional.linear(x.double(), expected_weight, expected_bias).to(dtype)
+        assert output.dtype == dtype and output.device.type == "cuda"
+        torch.testing.assert_close(output, expected)
+
+
+def test_pack_preserves_canonical_bias_dtype():
+    linear, result = _quantized_result(torch.float16)
+    with torch.no_grad():
+        linear.bias = torch.nn.Parameter(torch.full((result.out_features,), 1 + 2**-12))
     module = OWQLinear(
         bits=result.bits,
         in_features=result.in_features,
         out_features=result.out_features,
-        bias=True,
         weak_columns=result.weak_columns,
-        dtype=dtype,
-        register_buffers=False,
+        dtype=torch.float16,
+        bias=True,
     )
-    module.pack(linear=linear, owq_result=result)
-    module = module.to("cuda")
-    module.eval()
-    torch.manual_seed(23)
-    x = torch.randn(5, result.in_features, dtype=dtype, device="cuda")
-    with torch.inference_mode():
-        output = module(x)
-        expected = torch.nn.functional.linear(
-            x.to(torch.float64),
-            result.quantized_weight.to(device="cuda", dtype=torch.float64),
-            linear.bias.to(torch.float64),
-        ).to(dtype)
-    assert output.dtype == dtype and output.device.type == "cuda"
-    torch.testing.assert_close(output, expected, rtol=3e-2, atol=3e-2)
+
+    module.pack(linear, owq_result=result)
+
+    assert module.bias.dtype == torch.float32
+    torch.testing.assert_close(module.bias, linear.bias, rtol=0, atol=0)
+    x = torch.zeros((1, result.in_features), dtype=torch.float32)
+    torch.testing.assert_close(module(x)[0], linear.bias, rtol=0, atol=0)
+
+
+def test_checkpoint_rejects_codes_that_overflow_fp32_decode():
+    module = OWQLinear(bits=3, in_features=3, out_features=1, dtype=torch.float32)
+    state = module.state_dict()
+    state["owq_scales"] = torch.tensor([torch.finfo(torch.float32).max])
+    # One step is finite even though unused codes in this grid overflow.
+    state["owq_qweight"] = torch.tensor([[1, 0, 0]], dtype=torch.int32)
+    module.load_state_dict(state)
+    module.post_init()
+    x = torch.tensor([[1.0, 0.0, 0.0]])
+    torch.testing.assert_close(module(x), state["owq_scales"].view(1, 1), rtol=0, atol=0)
+
+    bad_module = OWQLinear(bits=3, in_features=3, out_features=1, dtype=torch.float32)
+    state["owq_qweight"] = torch.tensor([[2, 0, 0]], dtype=torch.int32)
+    bad_module.load_state_dict(state)
+    with pytest.raises(ValueError, match="FP32"):
+        bad_module.post_init()

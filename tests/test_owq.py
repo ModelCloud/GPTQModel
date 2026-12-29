@@ -344,3 +344,76 @@ def test_dead_calibration_column_is_neutralized_after_grid_fit():
     assert result.weak_indices.tolist() == [1]
     assert result.quantized_weight[0, 0].item() == 0.0
     assert result.codes[0, 0].item() == result.zeros[0].item()
+
+
+@pytest.mark.parametrize("samples", ["none", "ordinary", "zero", "factor_failure"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="accelerator unavailable",
+))])
+def test_solver_preserves_finite_replay_and_falls_back_when_hessian_is_unusable(samples, device, monkeypatch):
+    linear = torch.nn.Linear(2, 1, bias=False, dtype=torch.float16, device=device)
+    with torch.no_grad():
+        linear.weight.copy_(torch.tensor([[65504.0, 32752.0]], dtype=torch.float16))
+    task = OWQ(
+        linear,
+        OWQConfig(weak_columns=0, search_steps=1, damp_percent=1e-20, offload_to_disk=False),
+    )
+    if samples != "none":
+        inputs = {
+            "ordinary": torch.eye(2),
+            "zero": torch.zeros(2, 2),
+            "factor_failure": torch.eye(2),
+        }[samples]
+        task.add_batch(inputs.to(device), None)
+    if samples == "factor_failure":
+        monkeypatch.setattr(task, "hessian_inverse", lambda hessian: (None, 1.0))
+
+    result, _, loss = task.quantize()
+
+    assert result.stats["fallback"] is (samples != "ordinary")
+    assert result.quantized_weight.isfinite().all()
+    assert result.quantized_weight[0, 0] > 60000
+    assert result.quantized_weight[0, 1] > 25000
+    assert loss < 2e7
+    module = OWQLinear(bits=3, in_features=2, out_features=1, dtype=torch.float16)
+    module.pack(linear, owq_result=result)
+    torch.testing.assert_close(
+        module.to(device)(torch.eye(2, dtype=torch.float16, device=device)).flatten(),
+        result.quantized_weight.flatten(),
+        rtol=0,
+        atol=0,
+    )
+
+
+def test_dynamic_bits_validate_inherited_owq_target():
+    with pytest.raises(ValueError, match="target_bpw"):
+        OWQConfig(
+            bits=3,
+            target_bpw=3.5,
+            dynamic={r"+:.*q$": {"bits": 4}},
+            offload_to_disk=False,
+        )
+    config = OWQConfig(
+        bits=3,
+        target_bpw=3.5,
+        dynamic={r"+:.*q$": {"bits": 4, "weak_columns": 1}},
+        offload_to_disk=False,
+    )
+    assert config.resolve_module_config("layer.q").get("weak_columns") == 1
+
+
+@pytest.mark.parametrize("magnitude", [1e-28, 1e20])
+def test_rtn_weak_selection_keeps_energy_order_at_fp32_extremes(magnitude):
+    linear = torch.nn.Linear(3, 1, bias=False)
+    with torch.no_grad():
+        linear.weight.copy_(torch.tensor([[magnitude, 3 * magnitude, 2 * magnitude]]))
+    task = OWQ(
+        linear,
+        OWQConfig(weak_columns=1, search_steps=2, offload_to_disk=False),
+    )
+
+    result, _, _ = task.quantize()
+
+    assert result.stats["fallback"]
+    assert result.weak_indices.tolist() == [1]
+    assert torch.equal(result.weak_weight[:, 0], linear.weight[:, 1])
