@@ -11,8 +11,8 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from ....utils.hub import cached_file
-from ..native.auto import NativeTokenizer
-from ..runtime import BatchFeature, ProcessorMixin
+from ..native.auto import NativeTokenizer, _hub_options
+from ..runtime import BatchFeature, ProcessorMixin, safe_load_json_file
 from ..runtime.audio_utils import load_audio
 from .configuration import VibeVoiceAsrConfig
 
@@ -35,13 +35,14 @@ class VibeVoiceAsrProcessor(ProcessorMixin):
         self.duration_token = settings.get("audio_duration_token", "<|AUDIO_DURATION|>")
 
     @classmethod
-    def load(cls, src, *, tokenizer=None, config=None, subfolder="", **kwargs):
-        path = cached_file(src, "processor_config.json", subfolder=subfolder, **kwargs)
+    def load(cls, src, *, tokenizer=None, config=None, auth=None, subfolder="", **kwargs):
+        selection = _hub_options(auth, {"subfolder": subfolder, **kwargs})
+        path = cached_file(src, "processor_config.json", **selection)
         if tokenizer is None:
-            tokenizer = NativeTokenizer.load(src, subfolder=subfolder, **kwargs)
+            tokenizer = NativeTokenizer.load(src, subfolder=subfolder, auth=auth, **kwargs)
         if config is None:
-            config = VibeVoiceAsrConfig.load(src, subfolder=subfolder, **kwargs)
-        return cls(tokenizer, json.loads(Path(path).read_text()), config.acoustic_tokenizer_encoder_config.hop_length)
+            config = VibeVoiceAsrConfig.load(src, subfolder=subfolder, auth=auth, **kwargs)
+        return cls(tokenizer, safe_load_json_file(path), config.acoustic_tokenizer_encoder_config.hop_length)
 
     def save(self, dst, **kwargs):
         root = Path(dst)
