@@ -74,7 +74,7 @@ class HieraBlock(nn.Module):
         self.input_layernorm = nn.LayerNorm(source, eps=config.layer_norm_eps)
         self.residual_projection = nn.Linear(source, width) if pool else None
         self.self_attn = HieraAttention(source, width, config.heads[stage], windows, pool)
-        self.post_attention_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
+        self.post_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = HieraMLP(width, int(width * config.mlp_ratio))
 
     def forward(self, states, output_attentions=False, **kwargs):
@@ -83,7 +83,7 @@ class HieraBlock(nn.Module):
             states = self.residual_projection(normalized).unflatten(1, (4, -1)).amax(dim=1)
         attention, weights = self.self_attn(normalized)
         states = states + attention
-        states = states + self.mlp(self.post_attention_layernorm(states))
+        states = states + self.mlp(self.post_attn_layernorm(states))
         return (states, weights) if output_attentions else states
 
 

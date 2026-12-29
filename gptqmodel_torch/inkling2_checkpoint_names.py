@@ -37,7 +37,7 @@ _ATTENTION_RENAMES = [
     (r"\.attn\.attn_sink_proj\.", ".self_attn.sink_proj."),
     (r"\.attn\.k_sconv\.", ".self_attn.k.sconv."),
     (r"\.attn\.v_sconv\.", ".self_attn.v.sconv."),
-    (r"\.attn_sconv\.", ".post_attention_convolution."),
+    (r"\.attn_sconv\.", ".post_attn_convolution."),
     (r"\.mlp_sconv\.", ".post_mlp_convolution."),
     (r"\.attn_norm\.", ".input_layernorm."),
     (r"\.mlp_norm\.", ".post_attn_layernorm."),

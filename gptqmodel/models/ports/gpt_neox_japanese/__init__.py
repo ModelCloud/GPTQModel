@@ -74,7 +74,7 @@ class GPTNeoXJapaneseLayer(GradientCheckpointingLayer):
         self.self_attn = JapaneseAttention(config, index)
         self.mlp = JapaneseMLP(config)
         self.use_parallel_residual = False
-        self.post_attention_dropout = nn.Dropout(config.hidden_dropout)
+        self.post_attn_dropout = nn.Dropout(config.hidden_dropout)
         self.post_mlp_dropout = nn.Dropout(config.hidden_dropout)
 
 

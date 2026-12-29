@@ -395,7 +395,7 @@ def test_inkling2_loop_tree_declares_attention_and_routed_experts():
         "self_attn.relative_position_bias",
         "self_attn.relative_position_bias.linear",
         "self_attn.relative_position_bias.norm",
-        "post_attention_convolution.conv1d",
+        "post_attn_convolution.conv1d",
         "post_mlp_convolution.conv1d",
         "q_message_gate.down",
         "k_message_gate.forget_gate_proj",
@@ -563,7 +563,7 @@ def test_inkling2_loop_rejects_undeclared_and_similar_paths():
         "mlp.experts.0.gate.undeclared",
         "mlp.gate.undeclared",
         "mlp.experts.undeclared",
-        "post_attention_convolution.undeclared",
+        "post_attn_convolution.undeclared",
         "q_message_gate.undeclared",
     ):
         assert plan.find(path) is None, path

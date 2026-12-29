@@ -14,8 +14,6 @@ from pathlib import Path
 import pytest
 import torch
 from safetensors.torch import load_file, save_file
-
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 from torch import nn
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel
@@ -38,6 +36,7 @@ from gptqmodel.models.ports.runtime import (
     StaticCache,
 )
 from gptqmodel.weight_loader.translate import CheckpointTranslator
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "cleanroom" / "plamo3"

@@ -4,7 +4,6 @@
 
 from pathlib import Path
 
-
 import pytest
 from torch import nn
 
@@ -42,15 +41,21 @@ def test_layer_paths_preserve_registered_names(multimodal):
         assert block.self_attn.q.node_path == f".{role}.layer.0.self_attn.q"
 
 
-def test_attention_norm_vocabulary():
+def test_attention_module_vocabulary():
     root = Path(__file__).resolve().parents[1]
     models = root / "gptqmodel" / "models"
     definitions = models / "definitions"
+    legacy_names = (
+        "pre_attention_layernorm",
+        "post_attention_layernorm",
+        "post_attention_dropout",
+        "post_attention_convolution",
+    )
     violations = []
     for directory in (definitions, models / "ports", root / "gptqmodel_torch"):
         for path in directory.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
-            for name in ("pre_attention_layernorm", "post_attention_layernorm"):
+            for name in legacy_names:
                 if name in source and (directory == definitions or f"self.{name}" in source):
                     violations.append((str(path.relative_to(root)), name))
     assert not violations

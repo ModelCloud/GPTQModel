@@ -1060,7 +1060,7 @@
         ["self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear", "self_attn.q.norm:!", "self_attn.k.sconv:!", "self_attn.k.sconv.conv1d:!", "self_attn.k.sconv.weight_proj:!", "self_attn.v.sconv:!", "self_attn.v.sconv.conv1d:!", "self_attn.v.sconv.weight_proj:!", "self_attn.sink_proj:!", "self_attn.relative_position_bias:!", "self_attn.relative_position_bias.linear:!", "self_attn.relative_position_bias.norm:!"],
         ["self_attn.out.linear"],
         ["self_attn.out.gate"],
-        ["post_attention_convolution.conv1d:!"],
+        ["post_attn_convolution.conv1d:!"],
         ["post_mlp_convolution.conv1d:!"],
         ["q_message_gate.down:!"],
         ["q_message_gate.forget_gate_proj:!"],
@@ -1092,7 +1092,7 @@
         ["self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear", "self_attn.q.norm:!", "self_attn.k.sconv:!", "self_attn.k.sconv.conv1d:!", "self_attn.k.sconv.weight_proj:!", "self_attn.v.sconv:!", "self_attn.v.sconv.conv1d:!", "self_attn.v.sconv.weight_proj:!", "self_attn.sink_proj:!", "self_attn.relative_position_bias:!", "self_attn.relative_position_bias.linear:!", "self_attn.relative_position_bias.norm:!"],
         ["self_attn.out.linear"],
         ["self_attn.out.gate"],
-        ["post_attention_convolution.conv1d:!"],
+        ["post_attn_convolution.conv1d:!"],
         ["post_mlp_convolution.conv1d:!"],
         ["q_message_gate.down:!"],
         ["q_message_gate.forget_gate_proj:!"],
@@ -1455,7 +1455,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -1555,7 +1555,7 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
-        ["post_attention_layernorm:!"],
+        ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
@@ -2939,7 +2939,7 @@
         ["self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear", "self_attn.q.norm:!", "self_attn.k.sconv:!", "self_attn.k.sconv.conv1d:!", "self_attn.k.sconv.weight_proj:!", "self_attn.v.sconv:!", "self_attn.v.sconv.conv1d:!", "self_attn.v.sconv.weight_proj:!", "self_attn.sink_proj:!", "self_attn.relative_position_bias:!", "self_attn.relative_position_bias.linear:!", "self_attn.relative_position_bias.norm:!"],
         ["self_attn.out.linear"],
         ["self_attn.out.gate"],
-        ["post_attention_convolution.conv1d:!"],
+        ["post_attn_convolution.conv1d:!"],
         ["post_mlp_convolution.conv1d:!"],
         ["q_message_gate.down:!"],
         ["q_message_gate.forget_gate_proj:!"],
@@ -5304,7 +5304,7 @@
         ["self_attn.q.linear", "self_attn.k.linear", "self_attn.v.linear", "self_attn.q.norm:!", "self_attn.k.sconv:!", "self_attn.k.sconv.conv1d:!", "self_attn.k.sconv.weight_proj:!", "self_attn.v.sconv:!", "self_attn.v.sconv.conv1d:!", "self_attn.v.sconv.weight_proj:!", "self_attn.sink_proj:!", "self_attn.relative_position_bias:!", "self_attn.relative_position_bias.linear:!", "self_attn.relative_position_bias.norm:!"],
         ["self_attn.out.linear"],
         ["self_attn.out.gate"],
-        ["post_attention_convolution.conv1d:!"],
+        ["post_attn_convolution.conv1d:!"],
         ["post_mlp_convolution.conv1d:!"],
         ["q_message_gate.down:!"],
         ["q_message_gate.forget_gate_proj:!"],

@@ -14,7 +14,7 @@ _LAYER = {
     "attention.value": "self_attn.v",
     "attention.proj": "self_attn.out",
     "norm1": "input_layernorm",
-    "norm2": "post_attention_layernorm",
+    "norm2": "post_attn_layernorm",
     "mlp.fc1": "mlp.up",
     "mlp.fc2": "mlp.down",
 }

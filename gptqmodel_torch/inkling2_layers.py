@@ -739,7 +739,7 @@ class Inkling2DecoderLayer(nn.Module):
         self.post_attn_layernorm = Inkling2LoopRMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
-        self.post_attention_convolution = Inkling2LoopShortConvolution(
+        self.post_attn_convolution = Inkling2LoopShortConvolution(
             config.hidden_size, config.conv_kernel_size, layer_idx=layer_idx, conv_idx=2
         ).to(dtype=torch.float32)
         self.post_mlp_convolution = Inkling2LoopShortConvolution(
@@ -802,7 +802,7 @@ class Inkling2DecoderLayer(nn.Module):
             cache_offset=cache_offset,
             **kwargs,
         )
-        hidden_states = self.post_attention_convolution(
+        hidden_states = self.post_attn_convolution(
             hidden_states, cache=cache, conv_mask=conv_mask, cache_offset=cache_offset, **kwargs
         )
 

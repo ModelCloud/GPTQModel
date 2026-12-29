@@ -248,6 +248,8 @@ _MOE_ROUTER_PARENTS = frozenset({
 
 
 CONTAINER_ALIASES = {
+    "post_attention_convolution": ("post_attn_convolution", "post_attn_convolution"),
+    "post_attention_dropout": ("post_attn_dropout", "post_attn_dropout"),
     # Self-attention: queries, keys, and values come from the same sequence.
     "self_attn": ("self", "self_attn"),
     "attention": ("self", "self_attn"),

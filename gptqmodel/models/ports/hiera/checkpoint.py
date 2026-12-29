@@ -6,7 +6,7 @@ from .configuration import TINY_DEPTHS
 
 _FIELDS = {
     "layernorm_before": "input_layernorm",
-    "layernorm_after": "post_attention_layernorm",
+    "layernorm_after": "post_attn_layernorm",
     "attn.qkv": "self_attn.fused_qkv",
     "attn.proj": "self_attn.out",
     "proj": "residual_projection",
