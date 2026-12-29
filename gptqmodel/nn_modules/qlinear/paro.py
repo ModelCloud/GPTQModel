@@ -90,6 +90,15 @@ PARO_TRITON_DENSE_TILE_MAX_COLUMNS = 8192
 PARO_TRITON_DENSE_TILE_TARGET_BYTES = 64 * 1024 * 1024
 PARO_TRITON_DENSE_TILE_MAX_TILES = 8
 PARO_DENSE_TILE_STREAM_CAST_BYTES = 32 * 1024 * 1024
+# Row-chunked wide epilogues keep the FP32 activation and output planes
+# bounded on long prefill batches without changing the tile-column policy.
+PARO_DENSE_ROW_CHUNK_BYTES = 24 * 1024 * 1024
+PARO_DENSE_ROW_CHUNK_MIN_ROWS = 256
+PARO_DENSE_CPU_ROW_CHUNK_BYTES = 128 * 1024 * 1024
+PARO_DENSE_CPU_ROW_CHUNK_MIN_ROWS = 1024
+PARO_BATCH_OUTPUT_CHUNK_BYTES = 8 * 1024 * 1024
+PARO_DENSE_TILED_ROW_CHUNK_MIN_ROWS = 1024
+PARO_DENSE_TILED_CPU_ROW_CHUNK_MIN_ROWS = 2048
 
 _PARO_DENSE_ITEMSIZE = {
     torch.float16: 2,
@@ -97,6 +106,29 @@ _PARO_DENSE_ITEMSIZE = {
     torch.float32: 4,
     torch.float64: 8,
 }
+
+
+def paro_row_chunk_rows(
+    rows: int,
+    columns: int,
+    dtype: torch.dtype,
+    *,
+    budget_bytes: int = PARO_DENSE_ROW_CHUNK_BYTES,
+    min_rows: int = PARO_DENSE_ROW_CHUNK_MIN_ROWS,
+) -> int:
+    """Rows per row-chunked wide matmul for a given scratch-column width.
+
+    ``columns`` is the combined per-row FP32 width of the activation and
+    product planes the chunk owns.  A chunk never drops below ``min_rows``
+    (except for smaller inputs) so cuBLAS keeps a wide enough M dimension.
+    """
+
+    itemsize = _PARO_DENSE_ITEMSIZE.get(dtype)
+    if itemsize is None or rows <= 0 or columns <= 0:
+        return max(0, rows)
+    target = budget_bytes // max(columns * itemsize, 1)
+    chunk = max(min_rows, target)
+    return max(1, min(rows, chunk))
 
 
 def _next_power_of_two(value: int) -> int:
@@ -1283,15 +1315,79 @@ class ParoLinear(AwqTorchLinear):
         )
         if bias_addend is not None:
             wide_dtype = torch.promote_types(wide_dtype, bias_addend.dtype)
+            if bias_addend.dtype != wide_dtype:
+                bias_addend = bias_addend.to(wide_dtype)
         shape = x_flat.shape[:-1] + (weight.shape[1],)
+        rows = flat_x.shape[0]
+        cpu = x_flat.device.type == "cpu"
+        chunk_rows = paro_row_chunk_rows(
+            rows,
+            self.in_features + self.out_features,
+            wide_dtype,
+            budget_bytes=(
+                PARO_DENSE_CPU_ROW_CHUNK_BYTES
+                if cpu
+                else PARO_DENSE_ROW_CHUNK_BYTES
+            ),
+            min_rows=(
+                PARO_DENSE_CPU_ROW_CHUNK_MIN_ROWS
+                if cpu
+                else PARO_DENSE_ROW_CHUNK_MIN_ROWS
+            ),
+        )
+        out_itemsize = _PARO_DENSE_ITEMSIZE.get(x_flat.dtype, 0)
+        wide_itemsize = _PARO_DENSE_ITEMSIZE.get(wide_dtype, 0)
+        if out_itemsize and wide_itemsize:
+            cast_x_bytes = (
+                0
+                if x_flat.dtype == wide_dtype
+                else rows * self.in_features * wide_itemsize
+            )
+            old_scratch = (
+                cast_x_bytes + rows * self.out_features * wide_itemsize
+            )
+            chunk_cast_bytes = (
+                0
+                if x_flat.dtype == wide_dtype
+                else chunk_rows * self.in_features * wide_itemsize
+            )
+            new_scratch = (
+                rows * self.out_features * out_itemsize
+                + chunk_cast_bytes
+                + chunk_rows * self.out_features * wide_itemsize
+            )
+        else:
+            old_scratch = new_scratch = 1
+        chunked = (
+            chunk_rows < rows
+            and new_scratch < old_scratch
+            and (bias_addend is None or bias_addend.dim() == 1)
+        )
         with fp32_epilogue_context(x_flat.device.type):
-            out = torch.mm(flat_x.to(wide_dtype), weight.to(wide_dtype))
-            del weight
-            if bias_addend is not None:
-                if bias_addend.dtype != wide_dtype:
-                    bias_addend = bias_addend.to(wide_dtype)
-                out.add_(bias_addend)
-            out = out.to(dtype=x_flat.dtype)
+            if chunked:
+                if weight.dtype != wide_dtype:
+                    weight = weight.to(wide_dtype)
+                out = torch.empty(
+                    (rows, self.out_features),
+                    dtype=x_flat.dtype,
+                    device=x_flat.device,
+                )
+                for start in range(0, rows, chunk_rows):
+                    stop = min(start + chunk_rows, rows)
+                    chunk = flat_x[start:stop].to(wide_dtype)
+                    tile = torch.mm(chunk, weight)
+                    del chunk
+                    if bias_addend is not None:
+                        tile.add_(bias_addend)
+                    out[start:stop].copy_(tile)
+                    del tile
+                del weight
+            else:
+                out = torch.mm(flat_x.to(wide_dtype), weight.to(wide_dtype))
+                del weight
+                if bias_addend is not None:
+                    out.add_(bias_addend)
+                out = out.to(dtype=x_flat.dtype)
         return out.reshape(shape)
 
     def _dequantize_weight_tile(
@@ -1345,29 +1441,63 @@ class ParoLinear(AwqTorchLinear):
             if bias_addend.dtype != wide_dtype:
                 bias_addend = bias_addend.to(wide_dtype)
         shape = x_flat.shape[:-1] + (self.out_features,)
-        flat_x_wide = flat_x.to(wide_dtype)
+        rows = flat_x.shape[0]
+        # The tiled path already holds one FP32 weight tile, so halving the
+        # row batch is the cheapest way to halve the activation and product
+        # planes without adding a third launch.  Small batches keep one pass.
+        chunk_floor = (
+            PARO_DENSE_TILED_CPU_ROW_CHUNK_MIN_ROWS
+            if x_flat.device.type == "cpu"
+            else PARO_DENSE_TILED_ROW_CHUNK_MIN_ROWS
+        )
+        chunk_rows = max(1, rows // 2) if rows >= chunk_floor else rows
         out = torch.empty(
-            (flat_x.shape[0], self.out_features),
+            (rows, self.out_features),
             dtype=x_flat.dtype,
             device=x_flat.device,
         )
         with fp32_epilogue_context(x_flat.device.type):
-            for start in range(0, self.out_features, tile_columns):
-                stop = min(start + tile_columns, self.out_features)
-                weight = self._dequantize_weight_tile(
-                    compute_dtype,
-                    col_start=start,
-                    col_stop=stop,
-                    scales=scales,
-                    qweight=qweight,
-                    qzeros=qzeros,
-                )
-                tile = torch.mm(flat_x_wide, weight.to(wide_dtype))
-                del weight
-                if bias_addend is not None:
-                    tile.add_(bias_addend[start:stop])
-                out[:, start:stop].copy_(tile)
-                del tile
+            if chunk_rows >= rows:
+                flat_x_wide = flat_x.to(wide_dtype)
+                for start in range(0, self.out_features, tile_columns):
+                    stop = min(start + tile_columns, self.out_features)
+                    weight = self._dequantize_weight_tile(
+                        compute_dtype,
+                        col_start=start,
+                        col_stop=stop,
+                        scales=scales,
+                        qweight=qweight,
+                        qzeros=qzeros,
+                    )
+                    tile = torch.mm(flat_x_wide, weight.to(wide_dtype))
+                    del weight
+                    if bias_addend is not None:
+                        tile.add_(bias_addend[start:stop])
+                    out[:, start:stop].copy_(tile)
+                    del tile
+            else:
+                for start in range(0, self.out_features, tile_columns):
+                    stop = min(start + tile_columns, self.out_features)
+                    weight = self._dequantize_weight_tile(
+                        compute_dtype,
+                        col_start=start,
+                        col_stop=stop,
+                        scales=scales,
+                        qweight=qweight,
+                        qzeros=qzeros,
+                    )
+                    if weight.dtype != wide_dtype:
+                        weight = weight.to(wide_dtype)
+                    for row_start in range(0, rows, chunk_rows):
+                        row_stop = min(row_start + chunk_rows, rows)
+                        chunk = flat_x[row_start:row_stop].to(wide_dtype)
+                        tile = torch.mm(chunk, weight)
+                        del chunk
+                        if bias_addend is not None:
+                            tile.add_(bias_addend[start:stop])
+                        out[row_start:row_stop, start:stop].copy_(tile)
+                        del tile
+                    del weight
         return out.reshape(shape)
 
     def _forward_dense_batch(self, x_2d: torch.Tensor) -> torch.Tensor:
@@ -1407,6 +1537,47 @@ class ParoLinear(AwqTorchLinear):
             return self._forward_dense_batch_tiled(x_2d, bias, tile_columns)
 
         weight = self._dequantize_weight_for_inference(x_2d, dtype=x_2d.dtype)
+        chunk_rows = paro_row_chunk_rows(
+            rows,
+            self.out_features,
+            torch.float32,
+            budget_bytes=PARO_BATCH_OUTPUT_CHUNK_BYTES,
+        )
+        out_itemsize = x_2d.element_size()
+        weight_bytes = (
+            self.in_features * self.out_features * out_itemsize
+        )
+        full_wide_bytes = rows * self.out_features * 4
+        out_bytes = rows * self.out_features * out_itemsize
+        chunk_bytes = chunk_rows * self.out_features * 4
+        old_scratch = max(
+            weight_bytes + full_wide_bytes,
+            full_wide_bytes + out_bytes,
+        )
+        new_scratch = weight_bytes + out_bytes + chunk_bytes
+        chunked = (
+            chunk_rows < rows
+            and new_scratch < old_scratch
+            and (bias is None or bias.dim() == 1)
+        )
+        if chunked:
+            bias_fp32 = None if bias is None else bias.float()
+            out = torch.empty(
+                (rows, self.out_features),
+                dtype=x_2d.dtype,
+                device=x_2d.device,
+            )
+            for start in range(0, rows, chunk_rows):
+                stop = min(start + chunk_rows, rows)
+                tile = torch.mm(
+                    x_2d[start:stop], weight, out_dtype=torch.float32
+                )
+                if bias_fp32 is not None:
+                    tile.add_(bias_fp32)
+                out[start:stop].copy_(tile)
+                del tile
+            del weight
+            return out
         out = torch.mm(x_2d, weight, out_dtype=torch.float32)
         # ``torch.mm`` already owns the FP32 result; release the temporary
         # weight before adding the bias and casting so the two full-width
@@ -1434,6 +1605,13 @@ class ParoLinear(AwqTorchLinear):
             dtype=x_2d.dtype,
             device=x_2d.device,
         )
+        rows = x_2d.shape[0]
+        chunk_rows = paro_row_chunk_rows(
+            rows,
+            tile_columns,
+            torch.float32,
+            budget_bytes=PARO_BATCH_OUTPUT_CHUNK_BYTES,
+        )
         for start in range(0, self.out_features, tile_columns):
             stop = min(start + tile_columns, self.out_features)
             weight = self._dequantize_weight_tile(
@@ -1442,12 +1620,24 @@ class ParoLinear(AwqTorchLinear):
                 col_stop=stop,
                 scales=scales,
             )
-            tile = torch.mm(x_2d, weight, out_dtype=torch.float32)
-            del weight
-            if bias_fp32 is not None:
-                tile.add_(bias_fp32[start:stop])
-            out[:, start:stop].copy_(tile)
-            del tile
+            if chunk_rows >= rows:
+                tile = torch.mm(x_2d, weight, out_dtype=torch.float32)
+                del weight
+                if bias_fp32 is not None:
+                    tile.add_(bias_fp32[start:stop])
+                out[:, start:stop].copy_(tile)
+                del tile
+            else:
+                for row_start in range(0, rows, chunk_rows):
+                    row_stop = min(row_start + chunk_rows, rows)
+                    tile = torch.mm(
+                        x_2d[row_start:row_stop], weight, out_dtype=torch.float32
+                    )
+                    if bias_fp32 is not None:
+                        tile.add_(bias_fp32[start:stop])
+                    out[row_start:row_stop, start:stop].copy_(tile)
+                    del tile
+                del weight
         return out
 
     def _cuda_awq_kernel_supported(self, compute_dtype: torch.dtype) -> bool:

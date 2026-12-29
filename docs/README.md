@@ -264,6 +264,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Smoother applicability](smoother-applicability.md)
 - [Cancelled and failed run model state](cancelled-run-contract.md)
 - [Quantization memory and tensor lifetimes](quantization-memory.md)
+- [Paro and SINQ wide row-chunked reductions](kernel-scratch-lifecycle.md#paro-and-sinq-wide-row-chunked-reductions)
 - [DRQ refinement scratch](kernel-scratch-lifecycle.md#drq-refinement-scratch)
 - [EXL3 held-out scoring scratch](kernel-scratch-lifecycle.md#exl3-held-out-scoring-scratch)
 - [BitBLAS conversion module lifetime and FP8 lean-prescale launch scratch](kernel-scratch-lifecycle.md#bitblas-conversion-module-lifetime-and-fp8-lean-prescale-launch-scratch)

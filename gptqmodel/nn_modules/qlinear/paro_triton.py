@@ -39,6 +39,32 @@ from .paro import (
 )
 
 
+# Row-chunked wide reduction for large prefill batches: the FP32 product is
+# produced in bounded row chunks and copied (casting) into one preallocated
+# activation-dtype output.  Four chunks keep cuBLAS efficient, and the byte
+# budget bounds one FP32 product on very wide layers.
+PARO_TRITON_WIDE_CHUNK_BYTES = 64 * 1024 * 1024
+PARO_TRITON_WIDE_CHUNK_MIN_ROWS = 64
+PARO_TRITON_WIDE_CHUNK_MIN_TOTAL_ROWS = 2048
+PARO_TRITON_WIDE_CHUNK_MIN_OUTPUT_BYTES = 64 * 1024 * 1024
+
+
+def paro_triton_wide_chunk_rows(
+    rows: int,
+    out_features: int,
+    *,
+    budget_bytes: int = PARO_TRITON_WIDE_CHUNK_BYTES,
+    min_rows: int = PARO_TRITON_WIDE_CHUNK_MIN_ROWS,
+) -> int:
+    """Rows per row-chunked wide matmul for an FP32 output plane."""
+
+    if rows <= 0 or out_features <= 0:
+        return max(0, rows)
+    target = budget_bytes // max(out_features * 4, 1)
+    chunk = min(max(1, rows // 4), max(min_rows, target))
+    return max(1, min(rows, chunk))
+
+
 # Triton is optional. Without it the kernel class must still import so the
 # registry (and the docs compile matrix generated from it) describes every
 # shipped kernel on every host; ``validate_once`` then reports it unavailable.
@@ -209,92 +235,101 @@ class ParoTritonLinear(ParoLinear):
             torch.bfloat16,
         )
         rows = rotated.numel() // self.in_features
-        full_weight_bytes = paro_reconstructed_weight_bytes(
-            self.in_features, self.out_features, rotated.dtype
-        )
+        full_weight_bytes = paro_reconstructed_weight_bytes(self.in_features, self.out_features, rotated.dtype)
         if full_weight_bytes <= PARO_DENSE_TILE_THRESHOLD_BYTES:
             # Keep the pre-tiling fast path for layers whose full weight is
             # already small enough that splitting would only add launches.
             if direct_dtype:
-                weight = paro_dequantize_triton(
-                    self.qweight, self.scales, self.qzeros, dtype=rotated.dtype
-                )
+                weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros, dtype=rotated.dtype)
             else:
-                weight = paro_dequantize_triton(
-                    self.qweight, self.scales, self.qzeros
-                )
+                weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros)
             if weight.dtype != rotated.dtype or weight.device != rotated.device:
                 weight = weight.to(device=rotated.device, dtype=rotated.dtype)
             bias = self.bias
             if bias is not None:
-                bias_dtype = (
-                    bias.dtype if _wants_fp32_reduce(rotated) else rotated.dtype
-                )
+                bias_dtype = bias.dtype if _wants_fp32_reduce(rotated) else rotated.dtype
                 bias = bias.to(device=rotated.device, dtype=bias_dtype)
-            if (
-                rows >= self.PARO_TRITON_DENSE_RELEASE_MIN_ROWS
-                and self._can_release_weight_before_cast(rotated, bias)
-            ):
-                wide = self._wide_matmul(rotated, weight, bias)
-                del weight
-                out = wide.to(dtype=rotated.dtype)
-                shape = rotated.shape[:-1] + (self.out_features,)
-                return out if out.shape == shape else out.reshape(shape)
-            return matmul_fp32_reduce(rotated, weight, bias)
-
-        bias_shape_ok = self.bias is None or self.bias.dim() == 1
-        same_device = (
-            self.qweight.device == rotated.device
-            and self.scales.device == rotated.device
-            and self.qzeros.device == rotated.device
-        )
-        tile_columns = (
-            paro_triton_dense_tile_columns(
-                self.in_features,
-                self.out_features,
-                rotated.dtype,
-                rows=rows,
-            )
-            if (
-                not self._needs_dense_autograd(rotated)
-                and self.bits == 4
-                and bias_shape_ok
-                and 0 < rows <= self.PARO_TRITON_DENSE_TILE_MAX_ROWS
-            )
-            else self.out_features
-        )
-        tiled = tile_columns < self.out_features
-        if tiled:
-            return self._forward_triton_dense_tiled(
-                rotated, tile_columns, direct_dtype
-            )
-        if (
-            same_device
-            and self.bits == 4
-            and not direct_dtype
-            and self.scales.dtype != rotated.dtype
-        ):
-            weight = self._dequantize_triton_cast_streamed(rotated)
-        elif direct_dtype:
-            weight = paro_dequantize_triton(
-                self.qweight, self.scales, self.qzeros, dtype=rotated.dtype
-            )
         else:
-            weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros)
-        if weight.dtype != rotated.dtype or weight.device != rotated.device:
-            weight = weight.to(device=rotated.device, dtype=rotated.dtype)
+            bias_shape_ok = self.bias is None or self.bias.dim() == 1
+            same_device = (
+                self.qweight.device == rotated.device
+                and self.scales.device == rotated.device
+                and self.qzeros.device == rotated.device
+            )
+            tile_columns = (
+                paro_triton_dense_tile_columns(
+                    self.in_features,
+                    self.out_features,
+                    rotated.dtype,
+                    rows=rows,
+                )
+                if (
+                    not self._needs_dense_autograd(rotated)
+                    and self.bits == 4
+                    and bias_shape_ok
+                    and 0 < rows <= self.PARO_TRITON_DENSE_TILE_MAX_ROWS
+                )
+                else self.out_features
+            )
+            if tile_columns < self.out_features:
+                return self._forward_triton_dense_tiled(rotated, tile_columns, direct_dtype)
+            if same_device and self.bits == 4 and not direct_dtype and self.scales.dtype != rotated.dtype:
+                weight = self._dequantize_triton_cast_streamed(rotated)
+            elif direct_dtype:
+                weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros, dtype=rotated.dtype)
+            else:
+                weight = paro_dequantize_triton(self.qweight, self.scales, self.qzeros)
+            if weight.dtype != rotated.dtype or weight.device != rotated.device:
+                weight = weight.to(device=rotated.device, dtype=rotated.dtype)
+            bias = self._prepare_triton_bias(rotated)
 
-        bias = self._prepare_triton_bias(rotated)
-        if (
-            rows >= self.PARO_TRITON_DENSE_RELEASE_MIN_ROWS
-            and self._can_release_weight_before_cast(rotated, bias)
-        ):
+        if rows >= self.PARO_TRITON_DENSE_RELEASE_MIN_ROWS and self._can_release_weight_before_cast(rotated, bias):
+            shape = rotated.shape[:-1] + (self.out_features,)
+            chunk_rows = self._wide_row_chunk_rows(rotated, weight)
+            if chunk_rows < rows:
+                flat_x = rotated.reshape(-1, rotated.shape[-1])
+                out = torch.empty(
+                    (rows, self.out_features),
+                    dtype=rotated.dtype,
+                    device=rotated.device,
+                )
+                for start in range(0, rows, chunk_rows):
+                    stop = min(start + chunk_rows, rows)
+                    wide = self._wide_matmul(flat_x[start:stop], weight, bias)
+                    out[start:stop].copy_(wide)
+                    del wide
+                del weight
+                return out if out.shape == shape else out.reshape(shape)
             wide = self._wide_matmul(rotated, weight, bias)
             del weight
             out = wide.to(dtype=rotated.dtype)
-            shape = rotated.shape[:-1] + (self.out_features,)
             return out if out.shape == shape else out.reshape(shape)
         return matmul_fp32_reduce(rotated, weight, bias)
+
+    def _wide_row_chunk_rows(
+        self,
+        rotated: torch.Tensor,
+        weight: torch.Tensor,
+    ) -> int:
+        """Row chunk for the wide epilogue, or ``rows`` when not beneficial.
+
+        Chunking trades one bounded FP32 product chunk and an activation-dtype
+        output for the full FP32 product.  It is used only for large prefill
+        batches whose full FP32 product would otherwise exceed 64 MiB and
+        where the chunked peak is strictly lower.
+        """
+
+        rows = rotated.numel() // rotated.shape[-1]
+        out_features = weight.shape[1]
+        full_wide_bytes = rows * out_features * 4
+        if rows < PARO_TRITON_WIDE_CHUNK_MIN_TOTAL_ROWS or full_wide_bytes < PARO_TRITON_WIDE_CHUNK_MIN_OUTPUT_BYTES:
+            return rows
+        chunk_rows = paro_triton_wide_chunk_rows(rows, out_features)
+        out_bytes = rows * out_features * rotated.element_size()
+        chunk_bytes = chunk_rows * out_features * 4
+        if full_wide_bytes <= out_bytes + chunk_bytes:
+            return rows
+        return chunk_rows
 
     def _can_release_weight_before_cast(
         self,

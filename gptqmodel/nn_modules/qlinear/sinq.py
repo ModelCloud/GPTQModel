@@ -125,6 +125,10 @@ class SinqLinear(TorchLinear):
 
     # At most 2^20 FP32 values (~4 MiB) of decoded weight per forward tile.
     DECODE_TILE_VALUES = 1 << 20
+    # At most 8 MiB of FP32 activation scratch per row chunk in tiled forward.
+    DECODE_ACT_CHUNK_BYTES = 8 * 1024 * 1024
+    # CPU GEMM loses more to repeated launch overhead, so chunk twice as wide.
+    DECODE_ACT_CHUNK_BYTES_CPU = 16 * 1024 * 1024
 
     PACK_ARGS = ("scales", "zeros", "g_idx", "s_extra", "codes")
     CHECKPOINT_REQUIRED_BUFFERS = ("qweight", "scales", "qzeros", "sinq_scale")
@@ -638,6 +642,21 @@ class SinqLinear(TorchLinear):
         budget = max(1, self.DECODE_TILE_VALUES // max(self.in_features, 1))
         return min(self.out_features, budget)
 
+    def _decode_row_chunk_rows(self, rows: int, compute_dtype: torch.dtype) -> int:
+        """Rows per activation chunk in the tiled wide reduction."""
+
+        if rows <= 0:
+            return 1
+        itemsize = max(1, torch.finfo(compute_dtype).bits // 8)
+        bytes_per_row = max(1, self.in_features * itemsize)
+        chunk_bytes = (
+            self.DECODE_ACT_CHUNK_BYTES_CPU
+            if self.qweight.device.type == "cpu"
+            else self.DECODE_ACT_CHUNK_BYTES
+        )
+        budget = max(1, chunk_bytes // bytes_per_row)
+        return min(rows, budget)
+
     def _decode_weight_tile(
         self,
         start: int,
@@ -765,14 +784,14 @@ class SinqLinear(TorchLinear):
 
         compute_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
         tile = self._decode_tile_cols()
-        flat_x = x.reshape(-1, x.shape[-1]).to(compute_dtype)
+        x_flat = x.reshape(-1, x.shape[-1])
         bias = self.bias
         # Decode metadata once per forward, not once per tile.
         g_idx = self.g_idx.to(device=self.qweight.device).long()
         zeros = None if self.codebook != "uniform" else self.unpack_zero_points()
         sinq_zero = getattr(self, "sinq_zero", None)
         track_grad = torch.is_grad_enabled() and (
-            flat_x.requires_grad
+            x_flat.requires_grad
             or self.sinq_scale.requires_grad
             or self.scales.requires_grad
             or (sinq_zero is not None and sinq_zero.requires_grad)
@@ -784,33 +803,41 @@ class SinqLinear(TorchLinear):
             if not track_grad:
                 # Write each rounded tile straight into the visible output:
                 # the per-column bias and dtype cast are elementwise, so this
-                # matches the concatenated wide reduction bit for bit while
-                # avoiding a full compute-dtype output and a second copy.
+                # avoids a full compute-dtype output and a second copy. The
+                # activation is cast in bounded row chunks, so the wide
+                # reduction does not materialize a full FP32 activation plane.
+                rows = x_flat.shape[0]
+                row_chunk = self._decode_row_chunk_rows(rows, compute_dtype)
                 output = torch.empty(
-                    (flat_x.shape[0], self.out_features),
+                    (rows, self.out_features),
                     dtype=x.dtype,
-                    device=flat_x.device,
+                    device=x_flat.device,
                 )
                 wide_bias = (
                     None
                     if bias is None
-                    else bias.to(device=flat_x.device, dtype=compute_dtype)
+                    else bias.to(device=x_flat.device, dtype=compute_dtype)
                 )
                 for start in range(0, self.out_features, tile):
                     stop = min(start + tile, self.out_features)
                     weight = self._decode_weight_tile(start, stop, g_idx, zeros)
-                    if weight.device != flat_x.device:
-                        weight = weight.to(device=flat_x.device)
+                    if weight.device != x_flat.device:
+                        weight = weight.to(device=x_flat.device)
                     if weight.dtype != compute_dtype:
                         weight = weight.to(dtype=compute_dtype)
-                    piece = torch.mm(flat_x, weight)
+                    for row_start in range(0, rows, row_chunk):
+                        row_stop = min(row_start + row_chunk, rows)
+                        chunk = x_flat[row_start:row_stop].to(compute_dtype)
+                        piece = torch.mm(chunk, weight)
+                        del chunk
+                        if wide_bias is not None:
+                            piece.add_(wide_bias[start:stop])
+                        output[row_start:row_stop, start:stop].copy_(piece)
+                        del piece
                     del weight
-                    if wide_bias is not None:
-                        piece.add_(wide_bias[start:stop])
-                    output[:, start:stop].copy_(piece)
-                    del piece
                 output = output.reshape(out_shape)
             else:
+                flat_x = x_flat.to(compute_dtype)
                 pieces = []
                 for start in range(0, self.out_features, tile):
                     stop = min(start + tile, self.out_features)
