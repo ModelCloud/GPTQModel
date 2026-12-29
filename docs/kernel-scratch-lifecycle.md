@@ -2247,6 +2247,72 @@ The negative-view and plain-view GPU peaks differ by the 2 MiB activation
 plane before the change and are equal afterwards; the negated output matches
 `-positive_view` bitwise.
 
+## Machete and Swordfish forward scratch
+
+`MacheteLinear`, `AwqMacheteLinear`, `SwordfishLinear`, and
+`AwqSwordfishLinear` are SM90/SM100 kernels. Their Python wrappers used to
+keep three full-tensor temporaries that are only needed for one call:
+
+- a pre-`contiguous()` copy of the activation while a `desc_act` permutation
+  was materialized, so a strided input briefly held two activation copies;
+- a second full FP32 output tensor for the bias add in the Machete FP32 image;
+- for a biased Swordfish layer, the reconstructed weight stayed alive through
+  the bias add and output cast, and the bias add created a second full FP32
+  output.
+
+The forward now packs the permuted activation in one copy, folds the bias into
+the native call-owned FP32 image, and releases the Swordfish weight before the
+in-place bias add and output cast. An already ordered `g_idx` stores an empty
+`input_perm`, so it does not gather the activation at all. The arithmetic and
+rounding order are unchanged: the Machete epilogue still adds the bias to the
+complete FP32 image once, and Swordfish still computes the wide reduction and
+rounds once to the activation dtype.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old forward scratch"]
+        X1["x: strided view"] --> C1["contiguous copy: M x K"]
+        C1 --> P1["permuted copy: M x K"]
+        P1 --> MM1["native GEMM"]
+        MM1 --> F1["FP32 image: M x N"]
+        F1 --> B1["bias sum: M x N"]
+        B1 --> O1["output: M x N activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New forward scratch"]
+        X2["x: strided view"] --> P2["permuted contiguous copy: M x K"]
+        P2 --> MM2["native GEMM"]
+        MM2 --> F2["FP32 image: M x N"]
+        F2 --> B2["add bias in place"]
+        B2 --> O2["output: M x N activation dtype"]
+        W2["Swordfish reconstructed weight"] --> MM2
+        MM2 -->|"released before bias add"| B2
+    end
+```
+
+Measured on an RTX 4090 (torch 2.15.0+cu132) with
+`scripts/bench_cutlass_fwd_scratch.py --iters 20 --warmup 2`. The native
+kernels are SM90/SM100-only, so the harness mocks their entry points with
+stand-ins that allocate the same output, weight, and activation tensors; the
+measurement is of the Python wrapper's transient scratch, not native kernel
+scratch.
+
+| Scenario (FP16, K=4096, N=4096) | Before peak | After peak | Before median | After median |
+| --- | --- | --- | --- | --- |
+| Machete bias prefill M=4096 | 160.0 MiB | 96.0 MiB | 0.3328 ms | 0.2450 ms |
+| Swordfish bias prefill M=4096 | 160.0 MiB | 104.12 MiB | 0.9288 ms | 0.8849 ms |
+| Machete permuted activation M=2048 | 32.03 MiB | 16.25 MiB | 0.2057 ms | 0.1997 ms |
+| Swordfish permuted activation M=2048 | 32.03 MiB | 16.25 MiB | 0.0952 ms | 0.0911 ms |
+| Machete bias decode M=1 | 0.04 MiB | 0.02 MiB | 0.0881 ms | 0.0891 ms |
+
+The regression is [tests/kernels/test_cutlass_fwd_scratch.py](../tests/kernels/test_cutlass_fwd_scratch.py).
+It pins the in-place FP32 epilogue on CPU, bitwise equality with
+`linear_wide_bias`, and the peak-memory ceilings on CUDA. The native SM90 and
+SM100 kernels were not executed on the available Ada/Blackwell-consumer GPUs.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -2317,6 +2383,7 @@ plane before the change and are equal afterwards; the negated output matches
   overwritten by the final Gram; no separate merge buffer is retained.
 - The Jacobi SVD global workspace is bounded to one resident wave, reused by
   the persistent kernel, and released with the call.
+- Machete and Swordfish forwards keep no extra output-sized FP32 tensor, activation copy, or reconstructed weight past its consumer. The native FP32 image is folded in place, the permuted activation is materialized once, and the Swordfish reconstructed weight is released before the bias add and output cast.
 - TT int4 packing and reference staging are bounded to chunks of uint8 codes or
   words, never a whole-layer int64 plane or lane stack.  The Triton block-float
   projection negates a negative-view activation in the kernel instead of
