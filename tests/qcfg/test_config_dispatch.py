@@ -574,6 +574,7 @@ _DECLARED_CONTRACT = {
     "CDQuantConfig": (METHOD.CDQUANT, (FORMAT.CDQUANT,), False, False, False),
     "KronQConfig": (METHOD.KRONQ, (FORMAT.KRONQ,), False, False, False),
     "OWQConfig": (METHOD.OWQ, (FORMAT.OWQ,), False, False, False),
+    "SqueezeLLMConfig": (METHOD.SQUEEZELLM, (FORMAT.SQUEEZELLM,), False, False, False),
     "ReCastConfig": (METHOD.RECAST, (FORMAT.RECAST,), False, False, False),
     "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
     "MDBFConfig": (METHOD.MDBF, (FORMAT.MDBF,), False, True, False),

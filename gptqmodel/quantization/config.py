@@ -59,6 +59,10 @@ from .recast_codec import (
 from .recast_codec import (
     SUPPORTED_BITS as RECAST_SUPPORTED_BITS,
 )
+from .squeezellm_codec import (
+    SQUEEZELLM_BITS,
+    SQUEEZELLM_LAYOUT_VERSION,
+)
 
 
 log = setup_logger()
@@ -210,6 +214,9 @@ class FORMAT(str, Enum):
     KRONQ = "kronq"
     # OWQ outlier-aware mixed precision layout (owq-v1).
     OWQ = "owq"
+    # SqueezeLLM non-uniform per-row codebooks with sparse residuals
+    # (layout squeezellm-v1).
+    SQUEEZELLM = "squeezellm"
     # ReCast uniform group grid (layout recast-uniform-v1).
     RECAST = "recast"
     FTQ = "ftq"
@@ -292,6 +299,8 @@ class METHOD(str, Enum):
     KRONQ = "kronq"
     # OWQ: outlier-aware mixed precision with high-precision weak columns.
     OWQ = "owq"
+    # SqueezeLLM: Fisher-weighted per-row codebooks and sparse residuals.
+    SQUEEZELLM = "squeezellm"
     # ReCast: block-level weight shaping with fixed-grid rounding.
     RECAST = "recast"
     FTQ = "ftq"
@@ -403,6 +412,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     METHOD.KRONQ: (2, 4),
     # OWQ stores 3/4-bit row grids plus high-precision weak columns.
     METHOD.OWQ: (3, 4),
+    # SqueezeLLM stores 3/4-bit per-row codebook indices.
+    METHOD.SQUEEZELLM: (3, 4),
     # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
     METHOD.RECAST: (2, 3, 4),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
@@ -1582,6 +1593,8 @@ def resolve_quant_format(
         return FORMAT.CDQUANT
     if method == METHOD.KRONQ:
         return FORMAT.KRONQ
+    if method == METHOD.SQUEEZELLM:
+        return FORMAT.SQUEEZELLM
     if method == METHOD.RECAST:
         return FORMAT.RECAST
 
@@ -3982,6 +3995,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.OWQ: {
         FORMAT.OWQ,
     },
+    METHOD.SQUEEZELLM: {
+        FORMAT.SQUEEZELLM,
+    },
     METHOD.RECAST: {
         FORMAT.RECAST,
     },
@@ -4073,6 +4089,10 @@ KRONQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 OWQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.OWQ,
 )
+
+SQUEEZELLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.SQUEEZELLM,
+)
 RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RECAST,
 )
@@ -4140,6 +4160,7 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.CDQUANT: METHOD.CDQUANT,
     FORMAT.KRONQ: METHOD.KRONQ,
     FORMAT.OWQ: METHOD.OWQ,
+    FORMAT.SQUEEZELLM: METHOD.SQUEEZELLM,
     FORMAT.RECAST: METHOD.RECAST,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
@@ -7710,6 +7731,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.CDQUANT,
         METHOD.KRONQ,
         METHOD.OWQ,
+        METHOD.SQUEEZELLM,
         METHOD.RECAST,
         METHOD.OMNIQUANT,
         METHOD.MACAQ,
@@ -8422,6 +8444,18 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq",
         lambda value: value not in (None, False),
         "KronQ does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.SQUEEZELLM,
+        "desc_act",
+        lambda value: value is True,
+        "SqueezeLLM has no input-column permutation; leave `desc_act=False` (the default).",
+    ),
+    (
+        METHOD.SQUEEZELLM,
+        "activation",
+        lambda value: value is not None,
+        "SqueezeLLM is weight-only; remove `activation`.",
     ),
     (
         METHOD.RECAST,
@@ -11796,6 +11830,7 @@ class TSGOConfig(GPTQConfig):
     # Left-to-right scale refinement sweeps after the frozen-grid GPTQ pass.
     sweeps: int = field(default=1)
     # Literal paper domain [0, 2^b - 1] with zero point 0, no affine offset.
+    # Non-constant one-sided groups fall back to the zero-anchored affine grid.
     literal: bool = field(default=False)
     # Use the measured (X - F) X^T drift term in the scale objective.
     use_drift: bool = field(default=True)
@@ -13549,6 +13584,153 @@ class FITQConfig(GPTQConfig):
 
 KRONQ_VALID_BITS: Tuple[int, ...] = tuple(KRONQ_BITS)
 KRONQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
+SQUEEZELLM_OUTLIER_MODES: Tuple[str, ...] = ("percent", "iqr")
+
+
+@dataclass
+class SqueezeLLMConfig(PreProcessorConfig):
+    """Configuration for SqueezeLLM non-uniform weight quantization.
+
+    Each output row stores a small FP32 codebook indexed by packed 3/4-bit
+    codes. Fisher-sensitive and magnitude outliers are removed from the dense
+    fit and reconstructed from sparse FP32 residuals. The ``squeezellm-v1``
+    layout pads the input width to a 32-code word boundary and records the
+    original width in the module configuration.
+    """
+
+    method: METHOD = field(default=METHOD.SQUEEZELLM)
+    format: FORMAT = field(default=FORMAT.SQUEEZELLM)
+    bits: int = field(default=4, metadata={"choices": list(SQUEEZELLM_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    sensitivity_percent: float = field(default=0.05)
+    outlier_mode: str = field(
+        default="percent",
+        metadata={"choices": list(SQUEEZELLM_OUTLIER_MODES)},
+    )
+    outlier_percent: float = field(default=0.4)
+    outlier_iqr_range: float = field(default=1.5)
+    max_iters: int = field(default=50)
+    layout_version: str = field(default=SQUEEZELLM_LAYOUT_VERSION)
+
+    _METHOD = METHOD.SQUEEZELLM
+    _EXPORT_FORMATS = SQUEEZELLM_EXPORT_FORMATS
+    _FACTORY_FORMATS = SQUEEZELLM_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "sensitivity_percent",
+        "outlier_mode",
+        "outlier_percent",
+        "outlier_iqr_range",
+        "max_iters",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        owner = type(self).__name__
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"{owner}: `bits` must be one of {list(SQUEEZELLM_BITS)}, got {self.bits!r}."
+            )
+        if self.bits not in SQUEEZELLM_BITS:
+            raise ValueError(
+                f"{owner}: `bits` must be one of {list(SQUEEZELLM_BITS)}, got {self.bits!r}."
+            )
+        if self.group_size != -1:
+            raise ValueError(
+                f"{owner}: `group_size` must be -1 (SqueezeLLM stores one codebook per output row), "
+                f"got {self.group_size!r}."
+            )
+        if self.desc_act not in (False, None):
+            raise ValueError(f"{owner}: `desc_act` must be False for SqueezeLLM.")
+        if not isinstance(self.sym, bool) or self.sym:
+            raise ValueError(f"{owner}: `sym` must be False for SqueezeLLM.")
+        if not isinstance(self.outlier_mode, str) or self.outlier_mode not in SQUEEZELLM_OUTLIER_MODES:
+            raise ValueError(
+                f"{owner}: `outlier_mode` must be one of {list(SQUEEZELLM_OUTLIER_MODES)}, "
+                f"got {self.outlier_mode!r}."
+            )
+        for name in ("sensitivity_percent", "outlier_percent"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) < 0.0
+                or float(value) > 100.0
+            ):
+                raise ValueError(
+                    f"{owner}: `{name}` must be a finite percentage in [0, 100], got {value!r}."
+                )
+            setattr(self, name, float(value))
+        if (
+            isinstance(self.outlier_iqr_range, bool)
+            or not isinstance(self.outlier_iqr_range, (int, float))
+            or not math.isfinite(float(self.outlier_iqr_range))
+            or float(self.outlier_iqr_range) < 0.0
+        ):
+            raise ValueError(
+                f"{owner}: `outlier_iqr_range` must be a finite non-negative number, "
+                f"got {self.outlier_iqr_range!r}."
+            )
+        self.outlier_iqr_range = float(self.outlier_iqr_range)
+        if isinstance(self.max_iters, bool) or not isinstance(self.max_iters, int) or self.max_iters <= 0:
+            raise ValueError(
+                f"{owner}: `max_iters` must be a positive integer, got {self.max_iters!r}."
+            )
+        if self.layout_version != SQUEEZELLM_LAYOUT_VERSION:
+            raise ValueError(
+                f"{owner}: `layout_version` must be {SQUEEZELLM_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return tuple(SQUEEZELLM_BITS)
+
+    def _normalize_bits_field(
+        self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"
+    ):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                "SqueezeLLMConfig: "
+                f"`{field}` must be one of {list(SQUEEZELLM_BITS)}, got {bits_value!r}."
+            )
+
+        if bits_value not in SQUEEZELLM_BITS:
+            raise ValueError(
+                "SqueezeLLMConfig: "
+                f"`{field}` must be one of {list(SQUEEZELLM_BITS)}, got {bits_value!r}."
+            )
+
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                "SqueezeLLMConfig: dynamic overrides for layer "
+                f"{layer_name!r} may only set `bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                FORMAT.SQUEEZELLM,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {}
 
 
 @dataclass
@@ -16725,6 +16907,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.CDQUANT, FORMAT.CDQUANT, CDQuantConfig),
     (METHOD.KRONQ, FORMAT.KRONQ, KronQConfig),
     (METHOD.OWQ, FORMAT.OWQ, OWQConfig),
+    (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
@@ -16838,7 +17021,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, OWQConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, OWQConfig, SqueezeLLMConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

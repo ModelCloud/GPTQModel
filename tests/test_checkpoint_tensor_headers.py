@@ -26,6 +26,7 @@ _REMOVED_SUFFIX_TABLE = {
     "bitsandbytes": ("weight_quant_state",),
     "nf12": ("nf12_escapes", "nf12_exp_base"),
     "owq": ("owq_weak_weight", "owq_weak_indices"),
+    "squeezellm": ("squeezellm_cols", "squeezellm_vals"),
 }
 
 

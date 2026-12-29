@@ -14,7 +14,7 @@ from gptqmodel.nn_modules.qlinear.mdbf import MDBFLinear
 from gptqmodel.quantization.mdbf import decode_factor
 from gptqmodel.utils import mdbf_native_sm120 as native
 from tests.accelerator_gates import cuda_only_skip_reason
-from tests.kernels._mdbf_accuracy import assert_mdbf_close
+from tests.kernels._mdbf_accuracy import assert_mdbf_close, mixed_range_projection
 
 
 def _skip_reason() -> str | None:
@@ -198,6 +198,67 @@ def test_fp16_factors_disabled_keeps_fp32_gemm():
         actual, path = native.linear_debug(inputs, *_module_args(reference), use_fp16_factors=False, mode=0)
     assert path == 3
     assert _max_tolerance_ratio(actual, expected) < 1.0
+
+
+def test_fp16_high_low_projection_overflow_stays_finite():
+    reference = MDBFLinear(
+        1,
+        16,
+        16,
+        bias=False,
+        target_bits=2.5,
+        envelope_rank=1,
+        paths=1,
+        admm_steps=0,
+        register_buffers=True,
+    )
+    rank = reference._rank
+    with torch.no_grad():
+        for name, buf in reference.named_buffers():
+            if name.endswith("signs"):
+                buf.zero_()
+            elif name == "mdbf_u_row":
+                buf.fill_(0.25 / rank)
+            elif name in ("mdbf_u_rank", "mdbf_v_rank"):
+                buf.fill_(1.0)
+            elif name == "mdbf_v_row":
+                buf.fill_(128.0)
+    reference = reference.cuda().eval()
+    inputs = torch.zeros((2048, 16), dtype=torch.float16, device="cuda")
+    inputs[:, 0] = 1000.0
+    with torch.inference_mode():
+        expected = reference(inputs)
+        actual, path = native.linear_debug(
+            inputs, *_module_args(reference), use_fp16_factors=True, mode=2
+        )
+    assert path == 2
+    assert torch.isfinite(actual).all()
+    assert _max_tolerance_ratio(actual, expected) < 1.0
+
+
+@pytest.mark.parametrize("paths", [1, 2])
+def test_projection_overflow_preserves_small_components(paths):
+    module, inputs, expected = mixed_range_projection(MDBFLinear, 64, paths)
+    with torch.inference_mode():
+        actual, path = native.linear_debug(
+            inputs, *_module_args(module), use_fp16_factors=True, mode=2
+        )
+    assert path == 2
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_fp16_high_low_empty_reduction_adds_bias():
+    inputs = torch.ones((4, 2), dtype=torch.float16, device="cuda")
+    signs = torch.empty((1, 0), dtype=torch.uint8, device="cuda")
+    rank = torch.empty((1, 0, 1), dtype=torch.float16, device="cuda")
+    row = torch.zeros((1, 3, 1), dtype=torch.float16, device="cuda")
+    bias = torch.arange(3, dtype=torch.float32, device="cuda")
+    actual, path = native.linear_debug(
+        inputs, signs, row, rank, signs, row[:, :2], rank, bias,
+        use_fp16_factors=True, mode=2,
+    )
+    assert path == 2
+    torch.testing.assert_close(actual, bias.half().expand_as(actual), rtol=0, atol=0)
 
 
 def test_fused_gemv_rejects_bfloat16_rounding_boundary():

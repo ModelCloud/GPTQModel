@@ -106,6 +106,8 @@ class BACKEND(str, Enum):
     OWQ_TORCH = "owq_torch"
     # KronQ bidirectional incoherence affine decoder
     KRONQ_TORCH = "kronq_torch"
+    # SqueezeLLM non-uniform codebook + sparse residual decoder
+    SQUEEZELLM_TORCH = "squeezellm_torch"
     # ReCast uniform group-grid decoder
     RECAST_TORCH = "recast_torch"
     FTQ = "ftq"
@@ -227,6 +229,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "kronq": {
         BACKEND.TORCH: BACKEND.KRONQ_TORCH,
+    },
+    "squeezellm": {
+        BACKEND.TORCH: BACKEND.SQUEEZELLM_TORCH,
     },
     "recast": {
         BACKEND.TORCH: BACKEND.RECAST_TORCH,

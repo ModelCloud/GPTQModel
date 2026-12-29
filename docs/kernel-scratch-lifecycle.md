@@ -2471,6 +2471,23 @@ grids, both rotations, and mixed-width Hadamard transforms; an independent
 dense Torch oracle also agrees within the `2e-3` inference tolerance.
 [Tests](../tests/kernels/test_kronq_forward_scratch.py)
 
+## SqueezeLLM tiled forward scratch
+
+`SqueezeLLMLinear.forward` keeps only the packed codebook, int32 words, CSR
+rows/columns/residuals and canonical bias. Each call converts the activation
+to one FP32 buffer, allocates one FP32 output buffer, and decodes at most
+1,048,576 FP32 decoded-weight values per output-row tile. The tile weight is
+released immediately after `F.linear`; no decoded weight or tile survives the
+call. The bias is added once in FP32 to the preallocated output before the
+single cast back to the input dtype.
+
+When the input or any retained tensor requires a gradient, each output tile is
+recomputed under `torch.utils.checkpoint` during backward instead of retaining
+a decoded weight across the forward pass. Graph capture and training the
+packed weights are unsupported.
+
+[Tests](../tests/test_squeezellm_linear.py)
+
 ## SINQ tiled forward scratch
 
 `SinqLinear._forward_tiled` decodes bounded output-column tiles for 2D tiling

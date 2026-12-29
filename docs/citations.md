@@ -21,6 +21,7 @@
 * **CDQuant** by Pranav Ajit Nair and Arun Sai Suggala introduced greedy coordinate descent for low-bit LLM weight quantization. GPT-QModel independently implements the method from the published research. [Paper](https://arxiv.org/abs/2406.17542) · [GPT-QModel guide](cdquant.md)
 * **KronQ** by Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda introduced bidirectional incoherence processing over Kronecker-factored activation and output-gradient Hessians. GPT-QModel implements the method clean-room from the published research; no code was copied from the reference repository. [Paper](https://arxiv.org/abs/2607.07964) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) · [GPT-QModel guide](kronq.md)
 * **OWQ** by Changhun Lee, Jungyu Jin, Taesu Kim, Hyungjun Kim, and Eunhyeok Park introduced outlier-aware mixed-precision weight quantization with high-precision weak columns and GPTQ-style compensation. GPT-QModel independently implements the post-training method and its own `owq-v1` storage layout; no reference code or checkpoint layout was copied. [Paper](https://arxiv.org/abs/2306.02272v4) · [GPT-QModel guide](owq.md)
+* **SqueezeLLM** by Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer introduced sensitivity-weighted non-uniform quantization with a dense-and-sparse weight representation. GPT-QModel independently implements the method from the paper. [Paper](https://arxiv.org/abs/2306.07629v4) · [Reference implementation](https://github.com/SqueezeAILab/SqueezeLLM) · [SqueezeLLM guide](squeezellm.md)
 * **ReCast** by Zi Yang, Naigang Wang, and Penghang Yin introduced error-compensating weight shaping with prefix rescaling for ultra-low-bit weight-only quantization. GPT-QModel independently implements the published algorithm and its own `recast-uniform-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2612.19368) · [GPT-QModel guide](recast.md)
 * **FTQ** (Flexible Trellis Quantization) by Feiteng Li defines the fractional-rate split trellis and FTQ v1 interchange format. GPT-QModel implements its own encoder and decoder from the published format. [Project](https://github.com/lifeiteng/FTQ) · [Author citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) · [FTQ guide](ftq.md)
 * MACaQ: Huawei CSL, main-authors Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-Min Chang, Jiawei Zhuang, and Lukas Cavigelli. [Official implementation](https://github.com/huawei-csl/MACaQ), [Paper](https://arxiv.org/abs/2611.10649)
@@ -92,6 +93,16 @@
   booktitle={Proceedings of the AAAI Conference on Artificial Intelligence},
   year={2024},
   url={https://arxiv.org/abs/2306.02272}
+}
+
+# SqueezeLLM
+@inproceedings{kim2024squeezellm,
+  title={{SqueezeLLM}: {Dense-and-Sparse} Quantization},
+  author={Kim, Sehoon and Hooper, Coleman Richard Charles and Gholami, Amir and Dong, Zhen and Li, Xiuyu and Shen, Sheng and Mahoney, Michael W. and Keutzer, Kurt},
+  booktitle={Proceedings of the 41st International Conference on Machine Learning},
+  pages={23901--23923},
+  year={2024},
+  url={https://proceedings.mlr.press/v235/kim24f.html}
 }
 
 # ReCast

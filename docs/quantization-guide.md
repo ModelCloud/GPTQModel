@@ -34,6 +34,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | SINQ | Sinkhorn-normalized uniform affine or NF4/NF3 codebook weights | FP16/BF16 with column scaling in the FP32 reconstruction | Not required |
 | [KronQ](kronq.md) | 2- or 4-bit asymmetric affine codes with folded bidirectional multipliers | FP16/BF16; portable Torch decode with online Hadamard and FP32 accumulation | Required; includes an output-gradient pass |
 | [OWQ](owq.md) | 3- or 4-bit asymmetric row-grid codes plus high-precision weak columns | FP16/BF16/FP32; portable Torch decode with FP32 accumulation and one output cast | Required; selects weak columns from the calibration Hessian |
+| [SqueezeLLM](squeezellm.md) | 3- or 4-bit per-row codebooks with sparse FP32 residuals | FP16/BF16; portable Torch decode with FP32 accumulation | Required; includes a per-sample squared-gradient Fisher pass |
 | Paro | INT4 with learned rotations | FP16/BF16 | Required; includes optimization |
 | QQQ | Symmetric INT4, group size 128 or -1 | Dynamic INT8 activation quantization inside the linear operation; FP16/BF16 inputs and outputs | Required |
 | GGUF | Format-specific blocks, e.g. Q4_0 or Q4_K_M | Native kernels consume floating-point activations | Not required |

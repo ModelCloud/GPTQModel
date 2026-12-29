@@ -35,6 +35,7 @@ class ProcessorStep(str, Enum):
     CDQUANT = "cdquant"
     KRONQ = "kronq"
     OWQ = "owq"
+    SQUEEZELLM = "squeezellm"
     RECAST = "recast"
     TESSERAQ = "tesseraq"
     MACAQ = "macaq"
@@ -72,6 +73,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.CDQUANT: ProcessorStep.CDQUANT,
     METHOD.KRONQ: ProcessorStep.KRONQ,
     METHOD.OWQ: ProcessorStep.OWQ,
+    METHOD.SQUEEZELLM: ProcessorStep.SQUEEZELLM,
     METHOD.RECAST: ProcessorStep.RECAST,
     METHOD.MACAQ: ProcessorStep.MACAQ,
     METHOD.NVFP4: ProcessorStep.NVFP4,
@@ -119,6 +121,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.CDQUANT: ("cdquant_processor", "CDQuantProcessor"),
     ProcessorStep.KRONQ: ("kronq_processor", "KronQProcessor"),
     ProcessorStep.OWQ: ("owq_processor", "OWQProcessor"),
+    ProcessorStep.SQUEEZELLM: ("squeezellm_processor", "SqueezeLLMProcessor"),
     ProcessorStep.RECAST: ("recast_processor", "ReCastProcessor"),
     ProcessorStep.TESSERAQ: ("tesseraq_processor", "TesseraQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),

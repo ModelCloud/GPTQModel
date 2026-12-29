@@ -11,6 +11,7 @@ the operator returns.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -29,6 +30,7 @@ _SOURCE_FILES = (
     "mdbf_hip_gfx1201_torch.cpp",
     "mdbf_hip_gfx1201.hip",
     "mdbf_hip_gfx1201.h",
+    "wide_product.h",
 )
 
 
@@ -143,7 +145,13 @@ def available(device: torch.device | str | None = None) -> bool:
         return True
     if _EXTENSION.configured_prebuilt_library() is not None:
         return False
-    return _EXTENSION.cuda_source_build_available()
+    from torch.utils.cpp_extension import ROCM_HOME
+
+    return (
+        ROCM_HOME is not None
+        and (Path(ROCM_HOME) / "bin" / "hipcc").is_file()
+        and shutil.which("ninja") is not None
+    )
 
 
 def prewarm() -> bool:

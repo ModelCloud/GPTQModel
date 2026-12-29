@@ -66,12 +66,20 @@ def test_tsgo_solver_device_parity(device):
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_tsgo_packed_forward_on_device(device):
+@pytest.mark.parametrize("literal", [False, True], ids=["affine", "literal"])
+def test_tsgo_packed_forward_on_device(device, literal):
     _require_device(device)
     generator = torch.Generator(device="cpu").manual_seed(83)
-    weight = torch.randn(8, 32, generator=generator) * 0.5
-    x = torch.randn(12, 32, generator=generator)
-    layer = nn.Linear(32, 8, bias=False)
+    if literal:
+        positive = torch.tensor([10.0, 15.0]).repeat(8)
+        negative = -positive
+        rows = (torch.cat((positive, negative)), torch.cat((negative, positive)))
+        weight = torch.stack(rows).repeat(4, 1)
+        x = torch.eye(32)
+    else:
+        weight = torch.randn(8, 32, generator=generator) * 0.5
+        x = torch.randn(12, 32, generator=generator)
+    layer = nn.Linear(32, 8, bias=False, device=device)
     with torch.no_grad():
         layer.weight.copy_(weight)
     named = NamedModule(layer, "proj", "model.layers.0.proj", 0)
@@ -81,13 +89,20 @@ def test_tsgo_packed_forward_on_device(device):
         desc_act=False,
         offload_to_disk=False,
         sym=False,
+        literal=literal,
         beta_steps=7,
         use_drift=False,
     )
     task = TSGO(named, config)
     task.quantizer.configure(perchannel=True)
-    task.add_batch(x, None)
+    task.add_batch(x.to(device), None)
     quantized, scales, zeros, g_idx, *_ = task.quantize(blocksize=4)
+    if literal:
+        # At scale 5 the positive group uses codes 2 and 3 with zero point 0.
+        # The negative group uses codes 1 and 0 with zero point 3.
+        expected_zeros = torch.tensor([[0.0, 3.0], [3.0, 0.0]]).repeat(4, 1)
+        torch.testing.assert_close(zeros.cpu(), expected_zeros, rtol=0, atol=0)
+        torch.testing.assert_close(scales.cpu(), torch.full((8, 2), 5.0), rtol=0, atol=0)
 
     packed = TorchLinear(
         bits=2,
@@ -98,16 +113,18 @@ def test_tsgo_packed_forward_on_device(device):
         out_features=8,
         bias=False,
     )
+    layer.cpu()
     with torch.no_grad():
-        layer.weight.data.copy_(quantized)
-    packed.pack_original(layer, scales, zeros, g_idx)
+        layer.weight.copy_(quantized.cpu())
+    packed.pack_original(layer, scales.cpu(), zeros.cpu(), g_idx.cpu())
     packed.post_init()
     packed = packed.to(device)
     packed.eval()
     inputs = torch.randn(5, 32, generator=generator).to(device)
     with torch.inference_mode():
         actual = packed(inputs)
-        expected = inputs @ quantized.to(device).T
+        expected_weight = weight.to(device) if literal else quantized
+        expected = inputs @ expected_weight.T
     assert actual.shape == expected.shape
     torch.testing.assert_close(actual.float(), expected.float(), rtol=2e-3, atol=2e-3)
 

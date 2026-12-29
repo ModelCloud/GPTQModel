@@ -426,6 +426,28 @@ def test_owned_conversion_engine_matches_framework_renaming_and_chunking():
         assert torch.equal(getattr(packed_model, name), getattr(packed_reference, name))
 
 
+def test_unsharded_converter_skips_shard_index(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    spawn = engine.spawn_materialize
+    calls = []
+
+    def record(pool, tensor, device, dtype, **kwargs):
+        calls.append((device, kwargs["sharding_op"], kwargs["tensor_idx"]))
+        return spawn(pool, tensor, device, dtype, **kwargs)
+
+    monkeypatch.setattr(engine, "spawn_materialize", record)
+    model = _engine_model()
+    packed = torch.arange(8, dtype=torch.float32).reshape(4, 2)
+    converter = checkpoint.WeightConverter(
+        "packed", ["first", "second"], operations=[checkpoint.Chunk(dim=0)], force_cpu=True
+    )
+    checkpoint.convert_and_load_state_dict_in_model(model, {"packed": packed}, _engine_load_config([converter]))
+    assert calls == [("cpu", None, None)]
+    torch.testing.assert_close(model.first, packed[:2])
+    torch.testing.assert_close(model.second, packed[2:])
+
+
 def test_owned_conversion_engine_accepts_framework_transforms():
     tensor = torch.arange(8, dtype=torch.float32).reshape(4, 2)
     model = _engine_model()
@@ -845,6 +867,23 @@ def test_owned_special_operations_reverse_is_owned():
     ):
         assert isinstance(operation, checkpoint.ConversionOps)
         assert isinstance(operation.reverse_op, checkpoint.ConversionOps)
+
+
+@pytest.mark.parametrize("prefix", ["", "old."])
+def test_unmatched_lazy_checkpoint_keys_reported_without_reads(prefix):
+    class LazyState(dict):
+        def __getitem__(self, key):
+            assert key == prefix + "first"
+            return super().__getitem__(key)
+
+    model = _engine_model()
+    config = _engine_load_config([checkpoint.WeightRenaming(r"^old\.", "")] if prefix else [])
+    state = LazyState({prefix + "first": torch.ones(2, 2), prefix + "unused": None})
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+
+    assert info.unexpected_keys == {"unused"}
+    assert info.missing_keys == {"second"}
+    torch.testing.assert_close(model.first, torch.ones(2, 2))
 
 
 def test_dense_replay_releases_consumed_lazy_tensors(monkeypatch):

@@ -32,6 +32,7 @@ from .config import (
                      CDQuantConfig,
                      KronQConfig,
                      OWQConfig,
+                     SqueezeLLMConfig,
                      ReCastConfig,
                      EBSSConfig,
                      DRQConfig,
@@ -157,3 +158,4 @@ from .sinq import SINQ
 from .cdquant import CDQuant
 from .owq import OWQ
 from .kronq import KronQ
+from .squeezellm import SqueezeLLM

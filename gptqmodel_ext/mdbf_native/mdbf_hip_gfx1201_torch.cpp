@@ -146,6 +146,7 @@ torch::Tensor linear_dispatch(
     torch::Tensor out_f32;
 
     if (fp16_path) {
+        auto max_abs = torch::empty({1}, float_options);
         for (int64_t p = 0; p < paths; ++p) {
             auto v_hi = torch::empty({k, rank}, half_options);
             auto v_lo = torch::empty({k, rank}, half_options);
@@ -159,14 +160,27 @@ torch::Tensor linear_dispatch(
                 "mdbf_hip_decode_f16_pair(v)");
 
             auto z = at::mm(xc, v_hi, at::kFloat);
-            z.add_(at::mm(xc, v_lo, at::kFloat));
+            at::addmm_out(z, z, xc, v_lo, at::kFloat, 1.0, 1.0);
+            v_hi.reset();
+            v_lo.reset();
             auto z_hi = torch::empty({m, rank}, half_options);
             auto z_lo = torch::empty({m, rank}, half_options);
             check_hip(
-                mdbf_hip_split_f32_to_f16(
-                    z.data_ptr<float>(), m * rank,
-                    z_hi.data_ptr(), z_lo.data_ptr(), stream),
-                "mdbf_hip_split_f32_to_f16");
+                mdbf_hip_absmax(
+                    z.data_ptr<float>(), max_abs.data_ptr<float>(),
+                    m * rank, stream),
+                "mdbf_hip_absmax");
+            const bool first = !out_f32.defined();
+            if (first) out_f32 = torch::empty({m, n}, float_options);
+            check_hip(
+                mdbf_hip_split_or_accumulate(
+                    z.data_ptr<float>(), max_abs.data_ptr<float>(),
+                    u_sign_ptr + p * u_sign_bytes,
+                    u_row_ptr + p * u_row_stride, u_rank_ptr + p * u_rank_stride,
+                    out_f32.data_ptr<float>(), z_hi.data_ptr(), z_lo.data_ptr(),
+                    m, n, rank, envelopes, first, stream),
+                "mdbf_hip_split_or_accumulate");
+            z.reset();
 
             auto u_hi = torch::empty({n, rank}, half_options);
             auto u_lo = torch::empty({n, rank}, half_options);
@@ -179,14 +193,9 @@ torch::Tensor linear_dispatch(
                     u_hi.data_ptr(), u_lo.data_ptr(), stream),
                 "mdbf_hip_decode_f16_pair(u)");
 
-            auto path_out = at::mm(z_hi, u_hi.t(), at::kFloat);
-            path_out.add_(at::mm(z_lo, u_hi.t(), at::kFloat));
-            path_out.add_(at::mm(z_hi, u_lo.t(), at::kFloat));
-            if (out_f32.defined()) {
-                out_f32.add_(path_out);
-            } else {
-                out_f32 = path_out;
-            }
+            at::addmm_out(out_f32, out_f32, z_hi, u_hi.t(), at::kFloat, 1.0, 1.0);
+            at::addmm_out(out_f32, out_f32, z_lo, u_hi.t(), at::kFloat, 1.0, 1.0);
+            at::addmm_out(out_f32, out_f32, z_hi, u_lo.t(), at::kFloat, 1.0, 1.0);
         }
     } else {
         auto x_f32 = x.scalar_type() == at::kFloat ? xc : xc.to(at::kFloat);

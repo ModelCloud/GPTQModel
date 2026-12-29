@@ -14,12 +14,27 @@ without a validated native kernel; `MDBFNativeLinear` is preferred on RTX 4090
 | Regimes | Decode batches `M = 1..16` and prefill batches `M = 512..2048`. The kernel supports arbitrary positive `N`, `K`, envelope rank, and one or two paths that fit the MDBF payload budget. Measured on `N = K = 4096`, `r = 3016`, target `1.5` BPW. |
 | Dispatch domain | `METHOD.MDBF`, `FORMAT.MDBF`, `BACKEND.MDBF_TRITON`, FP16/BF16/FP32 activation, CUDA or ROCm, Triton available. `BACKEND.AUTO` selects native first on SM89/SM120/gfx1201 and otherwise selects Triton. CPU, MPS, missing Triton, or explicit `BACKEND.MDBF_TORCH` uses `MDBFLinear`. No dimension divisibility or padding is required. |
 | Layouts | Unchanged `mdbf_v1` buffers: packed low-bit-first sign masks and FP16 envelope buffers, plus optional FP32 bias. No repack or persistent decoded copy. Output follows the input's leading shape and dtype. |
-| Numerics | FP32 activations, BF16 activations, and factors outside the FP16 range use a Triton FP32 decode and Torch FP32 matmuls. Decoded factors agree with `decode_factor` within `1e-6`. FP16 activations whose decoded envelopes are guaranteed to fit FP16 use high/low FP16 factors: `X @ (V_hi + V_lo)` with FP32 accumulation, then `(Z_hi + Z_lo) @ (U_hi + U_lo)^T` with the `low × low` term omitted. The omitted term is below `2^-22` relative. All outputs are checked against independent dense oracles at `rtol=2e-3`, `atol=2e-3`. |
+| Numerics | FP32 activations, BF16 activations, and factors outside the FP16 range use a Triton FP32 decode and Torch FP32 matmuls. Decoded factors agree with `decode_factor` within `1e-6`. FP16 activations whose decoded envelopes are guaranteed to fit FP16 use high/low FP16 factors: `X @ (V_hi + V_lo)` with FP32 accumulation, then `(Z_hi + Z_lo) @ (U_hi + U_lo)^T` with the `low × low` term omitted. When any element of `Z = X @ V` exceeds the finite FP16 range, the split kernel instead multiplies the original FP32 projection by the packed left factor decoded in FP32. It emits zeros for that path so its FP16 products contribute zero. This preserves small projections in the same row or batch. All outputs are checked against independent dense oracles at `rtol=2e-3`, `atol=2e-3`. |
 | Determinism | The decoder has no atomics or cross-program reductions. Matmul reduction order is fixed for a shape. Repeated forwards are bitwise identical in the contract test. |
 | Architecture coverage | Executed on NVIDIA `sm_89` (RTX 4090), NVIDIA `sm_120` (RTX 5090), and AMD `gfx1201` (Radeon AI PRO R9700). No other architecture is claimed as tested. |
 | Resources | The decoder uses a 1-D `BLOCK=1024` launch with four warps, no opt-in shared-memory carveout, and no persistent workspace. Per path, transient decode and intermediate storage is released before the next path. The FP16 high/low reconstruction uses `torch.addmm(..., out=..., out_dtype=torch.float32)` so the projections accumulate into the existing projected and output buffers instead of allocating another full FP32 product. For an `N x K` projection with inner rank `r` and `M` tokens, the peak transient factor/intermediate allocation is `max(4Kr + 4Mr, 8Mr, 4Nr + 4Mr)` bytes, in addition to the required `4MN`-byte FP32 output accumulator. On `4096 x 4096`, `r = 3016`, `M = 2048`, that transient tensor peak is about 74 MiB. |
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE = False` and `SUPPORTS_COMPILE_LEVEL = EAGER`. Launches enter `torch.cuda.device(x.device)` for multi-GPU correctness. If autograd is active and an activation or bias requires gradients, forward falls back to the differentiable reference path. |
 | Selectability | Force the reference with `backend=BACKEND.MDBF_TORCH`; force the native kernel with `backend=BACKEND.MDBF_NATIVE`; force the Triton fallback with `backend=BACKEND.MDBF_TRITON`. The legacy `BACKEND.TRITON` alias resolves to `MDBF_TRITON` for MDBF checkpoints. |
+
+## FP16 projection range
+
+The split helper requires contiguous FP32 projection and accumulator matrices
+with shapes `[M, rank]` and `[M, N]`, contiguous uint8 signs and contiguous FP16
+envelopes on the same GPU. It checks these before writing the accumulator.
+
+| Projection | Second product | Accumulation |
+| --- | --- | --- |
+| Previous path | Convert the FP32 projection to FP16 high and low parts directly. | A high part outside the finite FP16 range can produce `NaN` in the low part. |
+| Within the FP16 range | Use the FP16 high and low parts and three GEMMs. | Add the products to the FP32 accumulator. |
+| Outside the FP16 range | Use the original FP32 projection and decode the left factor inside the wide product. Supply zeros to the three FP16 GEMMs. | Add the wide product to the FP32 accumulator. |
+
+The range decision stays on the current GPU stream. Each path contributes in
+FP32, then the forward adds bias and rounds once to the input dtype.
 
 ## Accuracy checks
 
@@ -32,6 +47,9 @@ without a validated native kernel; `MDBFNativeLinear` is preferred on RTX 4090
   batches.
 - A worst-case `1024 x 1024` synthetic projection where a single FP16 factor
   exceeds the `2e-3` tolerance, while the high/low path remains within it.
+- A synthetic projection whose decoded factors fit FP16 but whose activation
+  product exceeds the FP16 range, for small and large batches and multiple
+  paths, including small and large projections in the same row and batch.
 - Repeated-forward determinism, the forward dtype lock, differentiable
   fallback, range fallback for factors beyond FP16, backend selection, and
   absence of a retained decoded factor.

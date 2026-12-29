@@ -430,6 +430,37 @@ def recast_tensor_rules(module_config) -> dict[str, TensorRule]:
     return rules
 
 
+def squeezellm_tensor_rules(module_config) -> dict[str, TensorRule]:
+    """Layout declared by the SqueezeLLM codebook + sparse residual module."""
+
+    from ...quantization.squeezellm_codec import packed_words, validate_bits
+
+    in_features = int(module_config["in_features"])
+    out_features = int(module_config["out_features"])
+    bits = int(module_config["bits"])
+    validate_bits(bits)
+    words = packed_words(in_features, bits)
+    max_residuals = out_features * in_features
+    rules = {
+        "squeezellm_qweight": TensorRule.fixed(
+            (words, out_features), (torch.int32,)
+        ),
+        "squeezellm_codebook": TensorRule.fixed(
+            (out_features, 1 << bits), (torch.float32,)
+        ),
+        "squeezellm_rows": TensorRule.fixed((out_features + 1,), (torch.int32,)),
+        "squeezellm_cols": TensorRule.bounded(
+            ((0, max_residuals),), (torch.int32,)
+        ),
+        "squeezellm_vals": TensorRule.bounded(
+            ((0, max_residuals),), (torch.float32,)
+        ),
+    }
+    if module_config.get("bias"):
+        rules["bias"] = TensorRule.fixed((out_features,), (torch.float32,))
+    return rules
+
+
 def tetra_tensor_rules(module_config, *, code_buffer="codes") -> dict[str, TensorRule]:
     """Layout declared by the Tetra 24-weight block module."""
 
@@ -591,6 +622,7 @@ __all__ = [
     "nvfp4_tensor_rules",
     "owq_tensor_rules",
     "recast_tensor_rules",
+    "squeezellm_tensor_rules",
     "tetra_tensor_rules",
     "torch_dtype",
     "twla_tensor_rules",

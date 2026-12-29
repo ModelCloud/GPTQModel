@@ -174,6 +174,11 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "owq_zeros",
     "owq_weak_weight",
     "owq_weak_indices",
+    "squeezellm_qweight",
+    "squeezellm_codebook",
+    "squeezellm_rows",
+    "squeezellm_cols",
+    "squeezellm_vals",
     "recast_codes",
     "recast_scales",
     "recast_zeros",
@@ -2995,6 +3000,23 @@ def ModelWriter(cls):
                 kronq_group_size=str(quantize_config.group_size),
                 kronq_rotation=str(quantize_config.rotation),
                 kronq_seed=str(quantize_config.seed),
+            )
+        elif quant_method == METHOD.SQUEEZELLM:
+            metadata_dict.update(
+                quant_method=METHOD.SQUEEZELLM.value,
+                checkpoint_format=FORMAT.SQUEEZELLM.value,
+                layout_version=quantize_config.layout_version,
+                squeezellm_bits=str(quantize_config.bits),
+                squeezellm_outlier_mode=str(quantize_config.outlier_mode),
+                squeezellm_sensitivity_percent=str(
+                    quantize_config.sensitivity_percent
+                ),
+                squeezellm_outlier_percent=str(
+                    quantize_config.outlier_percent
+                ),
+                squeezellm_outlier_iqr_range=str(
+                    quantize_config.outlier_iqr_range
+                ),
             )
         elif quant_method == METHOD.RECAST:
             metadata_dict.update(

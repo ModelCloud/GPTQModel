@@ -738,13 +738,15 @@ def _direct_checkpoint_keys(state_dict):
 
 
 def _checkpoint_load_entries(
-    state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
+    state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns,
+    *, skip_unmatched_reads=False,
 ):
     if not (renamings or converters):
         prefix = base_model_prefix + "." if base_model_prefix and meta_state_dict is not None else None
         for key in _direct_checkpoint_keys(state_dict):
             target = _resolve_base_prefix(key, prefix, meta_state_dict) if prefix else key
-            yield key, target, None, state_dict[key]
+            tensor = None if skip_unmatched_reads and target not in meta_state_dict else state_dict[key]
+            yield key, target, None, tensor
         return
 
     keys = sorted(state_dict, key=partial(dot_natural_key, cache=_ComponentCache()))
@@ -762,7 +764,8 @@ def _checkpoint_load_entries(
                 original_key, (), (), base_model_prefix, meta_state_dict
             )
 
-        entry = original_key, target_key, source_pattern, state_dict[original_key]
+        tensor = None if skip_unmatched_reads and target_key not in meta_state_dict else state_dict[original_key]
+        entry = original_key, target_key, source_pattern, tensor
         if source_pattern in ordered_source_patterns:
             if not ordered_entries and source_key != original_key:
                 before, after = _source_prefixes(original_key, source_key)
@@ -865,7 +868,9 @@ def convert_and_load_state_dict_in_model(
         del keys, targets
     else:
         load_entries = _checkpoint_load_entries(
-            state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns
+            state_dict, renamings, converters, base_model_prefix, meta_model_state_dict, ordered_source_patterns,
+            # Dtype planning may inspect every source, including unmatched names.
+            skip_unmatched_reads=not plan_dtypes,
         )
         replay = bool(renamings or converters)
     if plan_dtypes:
@@ -877,9 +882,10 @@ def convert_and_load_state_dict_in_model(
             del entries
         else:
             storage_dtypes = load_config.resolve_storage_dtypes(model, state_dict)
+    missing = object()
     for original_key, renamed_key, source_pattern, tensor in load_entries:
-        if renamed_key in meta_model_state_dict:
-            empty_param = meta_model_state_dict.get(renamed_key)
+        empty_param = meta_model_state_dict.get(renamed_key, missing)
+        if empty_param is not missing:
             # Each destination collects all of its inputs in one load-local mapping.
             mapping = param_name_to_load.get(renamed_key)
             if mapping is None:
@@ -916,19 +922,17 @@ def convert_and_load_state_dict_in_model(
             if hf_quantizer and hf_quantizer.pre_quantized:
                 _dtype = hf_quantizer.get_new_dtype(mapping, tensor, _dtype)
 
-            tensor_idx = (
-                len(mapping.collected_tensors.get(source_pattern, []))
-                if is_weight_converter(mapping)
-                else None
-            )
-
-            param_device = _get_device(device_map, renamed_key, valid_torch_device=True)
+            tensor_idx = None
             sharding_op = None
             if _is_dtensor(empty_param):
                 sharding_op = DtensorShardOperation(empty_param)
+                if is_weight_converter(mapping):
+                    tensor_idx = len(mapping.collected_tensors.get(source_pattern, ()))
 
-            if sharding_op is None and is_weight_converter(mapping) and getattr(mapping, "force_cpu", False):
+            if sharding_op is None and getattr(mapping, "force_cpu", False) and is_weight_converter(mapping):
                 param_device = "cpu"
+            else:
+                param_device = _get_device(device_map, renamed_key, valid_torch_device=True)
 
             future_or_tensor = spawn_materialize(
                 thread_pool,

@@ -124,6 +124,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [CDQuant affine group-grid quantization](cdquant.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
 - [OWQ outlier-aware weak-column quantization](owq.md)
+- [SqueezeLLM non-uniform codebook quantization](squeezellm.md)
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [Torch compile fallback](torch-compile-fallback.md)

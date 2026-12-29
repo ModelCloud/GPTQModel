@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "wide_product.h"
+
 namespace {
 
 constexpr int kDecodeBlock = 256;
@@ -265,6 +267,38 @@ __global__ void cutlass_split_pair_kernel(
   const __half high = __float2half_rn(value);
   out_hi[idx] = high;
   out_lo[idx] = __float2half_rn(value - __half2float(high));
+}
+
+__global__ void cutlass_absmax_kernel(
+    const float* __restrict__ src,
+    float* __restrict__ out,
+    int64_t total) {
+  float local = 0.0f;
+  const int64_t stride =
+      static_cast<int64_t>(gridDim.x) * static_cast<int64_t>(blockDim.x);
+  for (int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x +
+                     threadIdx.x;
+       idx < total; idx += stride) {
+    local = fmaxf(local, fabsf(src[idx]));
+  }
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    local = fmaxf(local, __shfl_down_sync(0xffffffffu, local, offset));
+  }
+  __shared__ float warp_max[32];
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+  if (lane == 0) warp_max[warp] = local;
+  __syncthreads();
+  if (warp == 0) {
+    const int warps = (blockDim.x + 31) >> 5;
+    float value = lane < warps ? warp_max[lane] : 0.0f;
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      value = fmaxf(value, __shfl_down_sync(0xffffffffu, value, offset));
+    }
+    if (lane == 0) {
+      atomicMax(reinterpret_cast<unsigned int*>(out), __float_as_uint(value));
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -808,6 +842,38 @@ cudaError_t mdbf_sm89_split_pair(
     int64_t total,
     cudaStream_t stream) {
   return launch_split_pair(src, out_hi, out_lo, total, stream);
+}
+
+cudaError_t mdbf_sm89_absmax(
+    const float* src,
+    float* out,
+    int64_t total,
+    cudaStream_t stream) {
+  if (total <= 0) return cudaSuccess;
+  cudaError_t status = cudaMemsetAsync(out, 0, sizeof(float), stream);
+  if (status != cudaSuccess) return status;
+  const unsigned blocks = static_cast<unsigned>(std::min<int64_t>(
+      (total + kDecodeBlock - 1) / kDecodeBlock, 65535));
+  cutlass_absmax_kernel<<<blocks, kDecodeBlock, 0, stream>>>(src, out, total);
+  return cudaGetLastError();
+}
+
+cudaError_t mdbf_sm89_split_or_accumulate(
+    const float* projection, const float* max_abs, const uint8_t* signs,
+    const __half* row_env, const __half* rank_env, float* output,
+    __half* high, __half* low, int64_t rows, int64_t columns, int64_t rank,
+    int64_t envelopes, bool first, cudaStream_t stream) {
+  if (rows <= 0 || columns <= 0 || rank <= 0) return cudaSuccess;
+  const int64_t total = rows * columns;
+  const int64_t projection_size = rows * rank;
+  const int64_t work = first ? std::max(total, projection_size) : projection_size;
+  const unsigned blocks = static_cast<unsigned>(
+      std::min<int64_t>((work + kWideThreads - 1) / kWideThreads, 1024));
+  cutlass_mdbf_split_or_accumulate_kernel<<<blocks, kWideThreads, 0, stream>>>(
+      projection, max_abs, signs, static_cast<const __half*>(row_env),
+      static_cast<const __half*>(rank_env), output, high, low,
+      projection_size, total, columns, rank, envelopes, first);
+  return cudaGetLastError();
 }
 
 cudaError_t mdbf_sm89_gemv_xv(
