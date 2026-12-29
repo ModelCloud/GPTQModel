@@ -180,79 +180,37 @@ flowchart TD
     G --> H
 ```
 
-When a checkpoint saves only one copy of a tied embedding and output head,
-both names inherit its storage dtype. Explicitly conflicting dtypes still fail.
+#### Shared layers and parameters
+
+- A dynamic rule can select a shared layer through any registered path.
+  The first match wins per path. Conflicting requests for one layer or
+  tied parameter raise an error.
+- The loader groups declared ties and parameters that already share the
+  same object, including chains and cycles. If a checkpoint saves only one
+  copy, every name in the group inherits its storage dtype. For example,
+  a tied output head can use the embedding’s saved dtype.
+- After loading, `model.dtypes` reports storage under every registered
+  name for shared parameters and buffers.
 
 ```mermaid
 flowchart LR
-    A[Missing tied weight] -->|Before| B[Assume compute dtype]
-    A -->|Now| C{Shared copy saved?}
-    C -->|Yes| D[Infer storage from saved copy]
-    C -->|No| B
+    A[One saved copy across tied names] -->|Before| B[Check direct ties only]
+    A -->|Now| C[Group declared and object identity ties]
+    C --> D[Infer storage from any saved name]
+    D --> E[Reject conflicting storage dtypes]
 ```
 
-After loading, `model.dtypes` reports storage under every registered name
-for a shared parameter or buffer. These names refer to the same tensor.
+#### Linear and LayerNorm
 
-```mermaid
-flowchart LR
-    A[Shared FP16 weight] -->|Before| B[Embedding reports FP16, head falls back to compute]
-    A -->|Now| C[Embedding and head both report FP16]
-```
+Standard Linear and LayerNorm layers infer weight and bias storage independently,
+even from different paths. An explicit module conversion applies to both
+eligible parameters. The loader adapts layers in place, preserving shared
+references and existing hook handles.
 
-Standard `torch.nn.LayerNorm` can keep FP16 or BF16 parameters when the
-input uses a different dtype. The layer casts its weight and optional bias
-for each call. Custom LayerNorm subclasses retain their own forward methods
-and require parameter storage in the compute dtype or FP32.
-
-```mermaid
-flowchart LR
-    A[FP16 LayerNorm and FP32 input] -->|Before| B[Load error]
-    A -->|Now| C[Keep FP16 parameters]
-    C --> D[Cast affine parameters to FP32 for this call]
-```
-
-Standard Linear and LayerNorm layers infer weight and bias storage independently
-from the checkpoint. An explicit module conversion applies to both eligible
-parameters. A forward call casts each parameter to the input dtype as needed.
-
-```mermaid
-flowchart LR
-    A[FP16 weight and FP32 bias] -->|Before| B[Both stored as FP16]
-    A -->|Now| C[FP16 weight and FP32 bias retained]
-```
-
-Mixed-dtype loading adapts standard Linear and LayerNorm modules in place.
-References to a shared layer continue to point to the same object, and
-existing forward hooks remain removable through their original handles.
-
-```mermaid
-flowchart LR
-    A[Shared layer with hooks] -->|Before| B[Replace one reference and lose hooks]
-    A -->|Now| C[Adapt the original layer for all references]
-```
-
-A dynamic rule can select a shared layer through any registered path. The
-first matching rule wins per path. If two paths request different dtypes
-for the same layer, loading fails. Without a conversion request, the loader
-can infer weight and bias storage from different paths.
-
-```mermaid
-flowchart LR
-    A[Rule for a second path] -->|Before| B[Unmatched rule]
-    A -->|Now| C[Resolve all paths for the shared layer]
-    C --> D[Adapt once]
-```
-
-If two modules already share a weight or bias object during planning, the
-loader can infer its dtype from either checkpoint name without a declared
-tie. Conflicting storage requests for that parameter raise an error.
-
-```mermaid
-flowchart LR
-    A[One saved copy of a shared bias] -->|Before| B[Missing name defaults to compute]
-    A -->|Now| C[Both names use the saved dtype]
-```
+A forward call casts parameters to the input dtype as needed, so standard
+LayerNorm can retain FP16 or BF16 storage with FP32 input. Custom LayerNorm
+subclasses keep their forward methods and require the compute dtype or FP32
+for parameter storage.
 
 ### Selecting attention
 
