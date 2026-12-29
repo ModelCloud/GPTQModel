@@ -463,7 +463,8 @@ remaining key belongs and sorts the affected suffix if it spans at most 32
 prefix names. For more distant moves, the loader sorts and inserts the group
 as a block if all its keys fit in the same gap. A key equal to the next prefix
 key must follow it, so ties at that boundary require individual insertions.
-The gap check, block sort and local suffix sort reuse up to 32 natural keys.
+For scattered insertions, the loader sorts the tail once and starts each
+search after the previous insertion. Both paths reuse up to 32 natural keys.
 Longer tails within the final eighth use a suffix sort. Other inversions
 trigger a full sort.
 
@@ -478,10 +479,10 @@ mapping. Dense plans with renames or custom converters replay resolved entries o
 
 ```mermaid
 flowchart LR
-    A[Local suffix sort] -->|Before| B[Parse every suffix name again]
-    A -->|Now| C[Reuse trailing keys and parse only prefix names]
-    B --> D[Stable natural order]
-    C --> D
+    A[Scattered tail] -->|Before| B[Parse again and search the entire list]
+    A -->|Now| C[Stable sort using cached keys]
+    C --> D[Insert first name at known position]
+    D --> E[Search after the previous insertion]
 ```
 
 The loader adds or removes a nonempty base model prefix only when the

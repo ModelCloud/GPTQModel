@@ -757,10 +757,17 @@ def _direct_checkpoint_keys(state_dict):
                         # The minimum fits at start. A tie at the upper bound
                         # must follow the prefix entry, so require a strict gap.
                         upper = key(names[start])
-                        if max(tail_keys.values()) < upper:
-                            tail.sort(key=tail_keys.__getitem__)
+                        tail.sort(key=tail_keys.__getitem__)
+                        if tail_keys[tail[-1]] < upper:
                             names[start:start] = tail
                             return names
+                        # The smallest key already has a position. Later keys
+                        # follow it, including ties in their original order.
+                        names.insert(start, tail[0])
+                        for item in tail[1:]:
+                            start = bisect_right(names, tail_keys[item], lo=start + 1, key=key)
+                            names.insert(start, item)
+                        return names
                     for item in tail:
                         insort_right(names, item, key=key)
                     return names

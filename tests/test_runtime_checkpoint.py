@@ -1682,7 +1682,7 @@ def test_distant_checkpoint_tail_moves_as_one_stable_block(monkeypatch):
     assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=engine.dot_natural_key)
 
 
-@pytest.mark.parametrize("prefix", [range(100, 200), range(100)])
+@pytest.mark.parametrize("prefix", [range(100, 200), range(100), range(0, 200, 2)])
 def test_checkpoint_block_parses_each_tail_key_once(monkeypatch, prefix):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 
