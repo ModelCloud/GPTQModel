@@ -27,6 +27,7 @@ class Mask2FormerConfig(ModelingConfig):
     activation_function: str = "relu"
     dropout: float = 0.0
     activation_dropout: float = 0.0
+    scale_queries: bool = False
     layer_norm_eps: float = 1e-5
     initializer_range: float = 0.02
     feature_levels: int = 3
