@@ -787,6 +787,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.vit.configuration.ViTConfig": ["vit"],
     "gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig": ["depth_anything"],
     "gptqmodel.models.ports.dinov2.configuration.Dinov2Config": ["dinov2"],
+    "gptqmodel.models.ports.dinov2.configuration.Dinov2WithRegistersConfig": ["dinov2_with_registers"],
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
         "pp_ocrv5_mobile_rec"
     ],

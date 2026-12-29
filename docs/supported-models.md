@@ -189,6 +189,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small](#dinov2-small) | `dinov2` |
+| [DINOv2 Small with registers](#dinov2-small) | `dinov2_with_registers` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
@@ -1006,6 +1007,11 @@ from gptqmodel import GPTQModel
 encoder = GPTQModel.load("facebook/dinov2-small", device="cpu")
 features = encoder(**encoder.processor(images=image)).pooler_output
 ```
+
+For [DINOv2 Small with registers](https://huggingface.co/facebook/dinov2-with-registers-small/tree/0d9846e56b43a21fa46d7f3f5070f0506a5795a9),
+load `facebook/dinov2-with-registers-small` with the same API. This model
+adds four dense register tokens after the class token. The default crop yields
+261 tokens. Use `last_hidden_state[:, 5:]` for the 256 patch features.
 
 For calibration, pass processor batches containing `pixel_values`. GPTQ and plain
 AWQ pack the four attention and two MLP projections per layer. Embeddings, layer
