@@ -621,6 +621,11 @@ buffer, scaling, or phase plumbing.
 - `VisionRotaryEmbedding` is the vision-tower shape: it owns only the
   `[seqlen, dim / 2]` outer-product table for patch coordinates and takes
   `(dim, theta)` rather than a config. Vision towers never restate it.
+- For canvas M-RoPE, a `crop` is one contiguous run of visual tokens. A `frame`
+  owns the downscaled `thumbnail` crop and any detail `slices`. The `canvas` is
+  their shared spatial grid in decoder tokens, with `origin` the frame position
+  along the temporal axis. Cache-owned `multimodal_rope_delta` offsets the three
+  rotary axes from the ordinary text position after the multimodal prefill.
 - `inv_freq_persistent` preserves a frequency table supplied by a checkpoint.
   Wav2Vec2-Conformer uses this flag for its rotary release.
 - The config field is `rope_parameters`, keyed by layer type for the pattern

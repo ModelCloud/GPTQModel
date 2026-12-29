@@ -2642,6 +2642,16 @@
       }
     }
   },
+  "minicpmv4_7": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/minicpmv4_7/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "minimax": {
     "default": {
       "layers": {

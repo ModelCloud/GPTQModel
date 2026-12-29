@@ -259,6 +259,7 @@
     "minicpmv": "MiniCPMVQModel",
     "minicpm_ocr": "MiniCPMOcrQModel",
     "minicpmv4_6": "MiniCPMV4_6QModel",
+    "minicpmv4_7": "MiniCPMV4_7QModel",
     "minimax": "MiniMaxQModel",
     "minimax_m2": "MiniMaxM2GPTQ",
     "minimax_m3_vl": "MiniMaxM3VLGPTQ",
@@ -3780,6 +3781,20 @@
       ]
     },
     "MiniCPMV4_6QModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
+        ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
+        ["linear_attn.out_proj"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "MiniCPMV4_7QModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],

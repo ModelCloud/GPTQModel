@@ -473,6 +473,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.minicpmv.configuration_minicpm.MiniCPMVConfig": [
         "minicpmv"
     ],
+    "gptqmodel.models.ports.minicpmv4_7.configuration.MiniCPMV4_7Config": [
+        "minicpmv4_7"
+    ],
     "gptqmodel.models.ports.minimax_m2.configuration_minimax.MiniMaxText01Config": [
         "minimax"
     ],
