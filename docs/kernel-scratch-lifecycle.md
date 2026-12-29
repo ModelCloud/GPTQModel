@@ -7116,6 +7116,118 @@ Scratch contract:
   with symmetric bounds) remain exactly zero, and the tested CPU/CUDA solver
   codes and reconstructions matched the base commit bitwise.
 
+## DRQ refinement scratch
+
+DRQ (`gptqmodel/quantization/drq.py::refine_drq`) refines integer codes on a
+fixed grid. The solver is offline and keeps no scratch across calls, but its
+previous implementation materialized several full `[out_features, in_features]`
+planes: expanded `scale_cols` and `zero_cols`, expanded `code_lo_cols` and
+`code_hi_cols` when bounds were supplied, expanded `offset_cols`, a converted
+`weight_w`, a retained `current_weight`, `initial_codes`, and a final decode
+plane. Validation also built full-size boolean masks for finiteness, code
+integer checks, and code bounds. Solver matrices and candidate basis clones
+stayed live longer than their last use.
+
+The revised solver keeps scales, zeros, code bounds, and offsets at their
+group shape `[out_features, groups]` and gathers only the current row chunk.
+It copies codes in chunks, validates weight, codes and calibration rows in
+bounded chunks, decodes directly into a preallocated `current_error`, counts
+changed codes in chunks against the caller's original codes, and fills the
+returned `refined_weight` in chunks after releasing `current_error`. Row-chunk
+and update-scratch budgets are 8 MiB. The solver also releases covariance,
+Cholesky, identity, basis, `e_a`, `a_mat`, and per-prefix basis scratch as soon
+as their last consumer finishes, and bounds row-norm computation in
+`_max_singular`.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart TD
+    A["refine_drq"] --> B["validate weight and codes<br/>full boolean masks"]
+    B --> C["weight_w = weight.to(work_dtype)<br/>full working copy"]
+    B --> D["codes_w.clone and initial_codes.clone<br/>two full int64 planes"]
+    B --> E["scale_cols, zero_cols, code bounds, offsets<br/>expanded full planes"]
+    E --> F["decode(current_codes)<br/>full current_weight plane"]
+    C --> G["current_error = current_weight - weight_w<br/>full plane; current_weight stays live"]
+    F --> G
+    G --> H["_choose_row_updates<br/>fixed 64-row chunk"]
+    H --> I["hessian, covariance, Cholesky, identity<br/>all full square planes live"]
+    I --> J["round loop<br/>base_basis.clone per prefix"]
+    J --> K["refined_weight = decode(current_codes)<br/>while current_error is still live"]
+    B -. "non-finite or out of bounds" .-> X["ValueError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+```mermaid
+flowchart TD
+    A["refine_drq"] --> B["validate weight, codes, calibration rows<br/>8 MiB row chunks"]
+    B --> C["codes_w copied in row chunks<br/>no initial_codes clone"]
+    B --> D["scales_w, zeros_w, bounds, offsets<br/>group shape [out_features, groups]"]
+    C --> E["decode_chunk and refresh_error<br/>8 MiB row chunks into current_error"]
+    D --> E
+    E --> F["_choose_row_updates<br/>gather group values per chunk; score budget"]
+    F --> G["hessian.div_ and in-place covariance<br/>release covariance, Cholesky, identity"]
+    G --> H["round loop<br/>release e_a, a_mat, base_basis, basis"]
+    H --> I["changed_codes counted in row chunks<br/>against caller codes"]
+    I --> J["del current_error<br/>chunked fill of refined_weight"]
+    B -. "non-finite or out of bounds" .-> X["ValueError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+### Measurement and contract
+
+Peak is additional memory above the caller's inputs. CPU peaks use
+`torch.profiler` memory events; CUDA peaks use
+`torch.cuda.max_memory_allocated()`. CPU latency is the median of seven repeats
+after two warmups with four Torch threads; CUDA latency is the median of ten
+repeats after two warmups. Runs used a shared host and a shared GPU: AMD Eng
+Sample 100-000001458-01 (640 logical CPUs, 754 GiB RAM), Python 3.14.4, torch
+2.15.0+cu132, Triton 3.9.0, and GPU 2 (NVIDIA GeForce RTX 5090, 32,607 MiB,
+`CUDA_VISIBLE_DEVICES=2`), which carried 1.7 GiB of other allocations at the
+start and varied between 0% and 3% utilization during runs. Peaks are stable
+across runs; latency medians include shared-host noise.
+
+| Case | CPU peak before -> after | CPU median before -> after | CUDA peak before -> after | CUDA median before -> after |
+| --- | --- | --- | --- | --- |
+| `refine_drq` decode-only, 4096x1024 FP64, group 64, 4-bit, alpha 0, rounds 0 | 288.0 -> 112.0 MiB | 189 -> 140 ms | 288.0 -> 112.0 MiB | 8.16 -> 7.54 ms |
+| `refine_drq` one-round refinement, 1024x1024 FP64, group 64, 4-bit, alpha 0.3, 128 calibration rows | 154.45 -> 98.95 MiB | 527 -> 553 ms | 186.7 -> 131.2 MiB | 60.2 -> 63.4 ms |
+
+The decode-only case removes the full expanded scale/zero/bounds planes, the
+full converted weight, the retained decoded weight, the initial-code clone,
+and the extra decode plane; the remaining full planes are `codes_w`,
+`current_error`, the returned `refined_weight`, and the square solver matrices.
+The one-round case exercises `_choose_row_updates`, projection updates and
+repeated error refreshes; three interleaved CUDA runs varied 60.2-62.9 ms before
+and 62.3-64.1 ms after, and its CPU latency is within 5% on the same loaded
+host. The
+regression lives in
+[tests/test_drq_memory.py](../tests/test_drq_memory.py). On the unmodified base
+commit `a0d19c22d`, its two peak cases fail at CPU and CUDA 288.0 MiB > 160 MiB;
+its two parity cases pass. After the change all four pass, as do
+`tests/test_drq.py`, `tests/test_drq_packing.py`,
+`tests/qcfg/test_drq_config.py` and `tests/test_drq_e2e.py` (206 passed).
+A separate comparison of base and fixed outputs over five configurations
+(plain, calibration rows, offsets, code bounds, `g_idx`) on CPU and CUDA in
+FP32 and FP64 found zero bitwise differences.
+
+Scratch contract:
+
+- Scales, zeros, code bounds and offsets stay at `[out_features, groups]`;
+  only an 8 MiB-bounded row chunk is expanded at a time.
+- Decode, error refresh, output fill, validation masks and changed-code
+  comparison operate in row chunks bounded by 8 MiB; no full-size boolean mask
+  or full expanded metadata plane is allocated.
+- `_choose_row_updates` bounds its score scratch by an 8 MiB per-chunk budget
+  and gathers group scales and bounds per chunk.
+- Covariance, Cholesky and identity are released before the round loop; each
+  round releases `e_a`, `a_mat`, `base_basis` and per-prefix `basis` after use.
+- `current_error` is released before the returned `refined_weight` is filled.
+- Validation order, error messages, public API, dtype handling and deterministic
+  ordering are unchanged; CPU and CUDA results are bitwise identical to the
+  previous full-plane implementation.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to

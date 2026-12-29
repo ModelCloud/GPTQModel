@@ -22,6 +22,17 @@ import torch
 from ..utils.deterministic_order import deterministic_topk
 
 
+_CHUNK_BYTES = 8 * 1024 * 1024
+_UPDATE_CHUNK_BYTES = 8 * 1024 * 1024
+
+
+def _row_chunk_size(rows: int, columns: int, itemsize: int) -> int:
+    """Bound a row-chunk plane by ``_CHUNK_BYTES`` bytes."""
+
+    per_row = max(1, int(columns) * max(1, int(itemsize)))
+    return max(1, min(max(1, int(rows)), _CHUNK_BYTES // per_row))
+
+
 @dataclass
 class DRQResult:
     """Refined codes and decoded weights for one linear layer."""
@@ -86,9 +97,7 @@ class DRQCapture:
         if rows.shape[0] == 0:
             return
         if rows.shape[1] != self.columns:
-            raise ValueError(
-                f"DRQCapture: expected {self.columns} columns, got {rows.shape[1]}."
-            )
+            raise ValueError(f"DRQCapture: expected {self.columns} columns, got {rows.shape[1]}.")
         count = rows.shape[0]
         storage_dtype = torch.float64 if rows.dtype == torch.float64 else torch.float32
         new_rows = rows.to(device="cpu", dtype=storage_dtype)
@@ -161,7 +170,8 @@ def _split_rows(
     # Keep the sparse-data quarter split when it fits the search budget.
     # Give the checks more rows if needed to respect that budget.
     check_count = min(
-        check_size, (count - 1) // 2,
+        check_size,
+        (count - 1) // 2,
         max(1, count // 4, (count - search_size + 1) // 2),
     )
     search_count = min(search_size, count - 2 * check_count)
@@ -181,17 +191,14 @@ def _group_index(
 ) -> torch.Tensor:
     if g_idx is not None:
         if g_idx.numel() != columns:
-            raise ValueError(
-                f"DRQ: g_idx must have {columns} entries, got {g_idx.numel()}."
-            )
+            raise ValueError(f"DRQ: g_idx must have {columns} entries, got {g_idx.numel()}.")
         index = g_idx.detach().to(device=device, dtype=torch.long).reshape(-1)
     else:
         effective = columns if group_size <= 0 else min(int(group_size), columns)
         index = torch.arange(columns, device=device, dtype=torch.long) // effective
     if index.numel() and (int(index.min()) < 0 or int(index.max()) >= groups):
         raise ValueError(
-            f"DRQ: group indices must be in [0, {groups - 1}], got "
-            f"[{int(index.min())}, {int(index.max())}]."
+            f"DRQ: group indices must be in [0, {groups - 1}], got [{int(index.min())}, {int(index.max())}]."
         )
     return index
 
@@ -271,9 +278,7 @@ def _update_projection(
     projection.index_add_(0, selected, dp)
 
 
-def _exceeds_tolerance(
-    candidate: float, initial: float, tolerance: float
-) -> bool:
+def _exceeds_tolerance(candidate: float, initial: float, tolerance: float) -> bool:
     """Whether a candidate loss exceeds ``(1 + tolerance) * initial``."""
 
     if initial == 0.0:
@@ -352,14 +357,10 @@ def _lanczos_top_eigenpair(
     eigenvalues, eigenvectors = torch.linalg.eigh(tridiagonal)
     top_value = eigenvalues[-1]
     eps = torch.finfo(dtype).eps
-    eigenvalue_tolerance = (
-        abs(float(top_value)) * eps * count * 8.0
-    )
+    eigenvalue_tolerance = abs(float(top_value)) * eps * count * 8.0
     selected = eigenvalues >= top_value - eigenvalue_tolerance
     ritz_vectors = basis[:, :count] @ eigenvectors[:, selected]
-    right = _right_singular_from_subspace(
-        ritz_vectors.T, cols, dtype, device
-    )
+    right = _right_singular_from_subspace(ritz_vectors.T, cols, dtype, device)
     return top_value, right
 
 
@@ -389,8 +390,11 @@ def _max_singular(
         if device.type == "cpu" and rows > 1:
             distinct, counts = torch.unique_consecutive(matrix, dim=0, return_counts=True)
             if distinct.size(0) < rows:
-                matrix = distinct * counts.to(dtype).sqrt().unsqueeze(1)
+                distinct.mul_(counts.to(dtype).sqrt().unsqueeze(1))
+                matrix = distinct
+            del distinct, counts
         _, singular, vh = torch.linalg.svd(matrix, full_matrices=False)
+        del _
         sigma_max = singular[0]
         if float(sigma_max) == 0.0:
             vector = torch.zeros(cols, dtype=dtype, device=device)
@@ -398,15 +402,17 @@ def _max_singular(
             return sigma_max.square(), vector
         tolerance = float(sigma_max) * eps * max(rows, cols) * 8.0
         degenerate = singular >= sigma_max - tolerance
-        right = _right_singular_from_subspace(
-            vh[degenerate], cols, dtype, device
-        )
+        right = _right_singular_from_subspace(vh[degenerate], cols, dtype, device)
         return sigma_max.square(), right
 
     starts = []
     # A nonzero row of the matrix is a right-space vector, so a rank-one
     # matrix is found even when a fixed random start is orthogonal to its range.
-    row_norms = matrix.abs().sum(dim=1)
+    row_norms = torch.empty(rows, dtype=dtype, device=device)
+    norm_chunk = _row_chunk_size(rows, cols, matrix.element_size())
+    for start in range(0, rows, norm_chunk):
+        stop = min(start + norm_chunk, rows)
+        row_norms[start:stop] = matrix[start:stop].abs().sum(dim=1)
     nonzero_rows = torch.nonzero(row_norms > 0, as_tuple=False)
     if nonzero_rows.numel():
         row_index = int(nonzero_rows[0, 0])
@@ -450,9 +456,7 @@ def _safe_cholesky(matrix: torch.Tensor) -> Tuple[torch.Tensor, float]:
         for _ in range(8):
             try:
                 return torch.linalg.cholesky(
-                    matrix + jitter * torch.eye(
-                        matrix.shape[0], dtype=matrix.dtype, device=matrix.device
-                    )
+                    matrix + jitter * torch.eye(matrix.shape[0], dtype=matrix.dtype, device=matrix.device)
                 ), jitter
             except RuntimeError:
                 jitter *= 10.0
@@ -463,7 +467,7 @@ def _choose_row_updates(
     errors: torch.Tensor,
     codes: torch.Tensor,
     scales: torch.Tensor,
-    zeros: torch.Tensor,
+    group_map: torch.Tensor,
     a_mat: torch.Tensor,
     e_a: torch.Tensor,
     max_code: int,
@@ -488,71 +492,58 @@ def _choose_row_updates(
     all_new1 = []
     all_new2 = []
     codes_flat = torch.arange(code_count, device=errors.device, dtype=codes.dtype)
+    budget_rows = max(
+        1,
+        _UPDATE_CHUNK_BYTES // max(1, cols * code_count * errors.element_size()),
+    )
+    chunk_rows = max(1, min(int(chunk_rows), rows, budget_rows))
 
     for start in range(0, rows, chunk_rows):
         stop = min(start + chunk_rows, rows)
         ea_chunk = e_a[start:stop]
-        s_chunk = scales[start:stop]
+        s_chunk = scales[start:stop].index_select(1, group_map)
         c_chunk = codes[start:stop]
-        lo_chunk = None if code_lo is None else code_lo[start:stop]
-        hi_chunk = None if code_hi is None else code_hi[start:stop]
+        lo_chunk = None if code_lo is None else code_lo[start:stop].index_select(1, group_map)
+        hi_chunk = None if code_hi is None else code_hi[start:stop].index_select(1, group_map)
         count = stop - start
 
-        delta = s_chunk.unsqueeze(-1) * (
-            codes_flat.view(1, 1, -1) - c_chunk.unsqueeze(-1)
-        )
-        scores = (
-            2.0 * delta * ea_chunk.unsqueeze(-1)
-            + delta.square() * diag.view(1, -1, 1)
-        )
-        scores = scores.masked_fill(
+        delta = s_chunk.unsqueeze(-1) * (codes_flat.view(1, 1, -1) - c_chunk.unsqueeze(-1))
+        scores = 2.0 * delta * ea_chunk.unsqueeze(-1) + delta.square() * diag.view(1, -1, 1)
+        scores.masked_fill_(
             codes_flat.view(1, 1, -1) == c_chunk.unsqueeze(-1),
             float("inf"),
         )
         if lo_chunk is not None or hi_chunk is not None:
-            allowed = torch.ones(
-                (count, cols, code_count), dtype=torch.bool, device=errors.device
-            )
+            code_view = codes_flat.view(1, 1, -1)
+            allowed = None
             if lo_chunk is not None:
-                allowed = allowed & (
-                    codes_flat.view(1, 1, -1) >= lo_chunk.unsqueeze(-1)
-                )
+                allowed = code_view >= lo_chunk.unsqueeze(-1)
             if hi_chunk is not None:
-                allowed = allowed & (
-                    codes_flat.view(1, 1, -1) <= hi_chunk.unsqueeze(-1)
-                )
-            scores = scores.masked_fill(~allowed, float("inf"))
+                upper = code_view <= hi_chunk.unsqueeze(-1)
+                allowed = upper if allowed is None else (allowed & upper)
+            allowed.logical_not_()
+            scores.masked_fill_(allowed, float("inf"))
         flat = scores.reshape(count, cols * code_count)
         if flat.dtype == torch.float32:
-            top_scores, top_index = deterministic_topk(
-                flat, k, dim=-1, largest=False, prefer_direct=True
-            )
+            top_scores, top_index = deterministic_topk(flat, k, dim=-1, largest=False, prefer_direct=True)
         else:
             order = torch.argsort(flat, dim=-1, stable=True)[:, :k]
             top_index = order
             top_scores = flat.gather(1, top_index)
         top_col = top_index // code_count
         top_new = top_index % code_count
-        top_delta = (
-            s_chunk.gather(1, top_col)
-            * (top_new - c_chunk.gather(1, top_col)).to(s_chunk.dtype)
-        )
+        top_delta = s_chunk.gather(1, top_col) * (top_new - c_chunk.gather(1, top_col)).to(s_chunk.dtype)
 
         col_a = top_col.unsqueeze(2).expand(count, k, k)
         col_b = top_col.unsqueeze(1).expand(count, k, k)
         pair_scores = (
             top_scores.unsqueeze(2)
             + top_scores.unsqueeze(1)
-            + 2.0
-            * top_delta.unsqueeze(2)
-            * top_delta.unsqueeze(1)
-            * a_mat[col_a, col_b]
+            + 2.0 * top_delta.unsqueeze(2) * top_delta.unsqueeze(1) * a_mat[col_a, col_b]
         )
         pair_scores = pair_scores.masked_fill(col_a == col_b, float("inf"))
 
-        candidate_scores = torch.cat(
-            (top_scores, pair_scores.reshape(count, k * k)), dim=1
-        )
+        candidate_scores = torch.cat((top_scores, pair_scores.reshape(count, k * k)), dim=1)
         best_index = torch.argsort(candidate_scores, dim=1, stable=True)[:, 0]
         best_score = candidate_scores.gather(1, best_index.unsqueeze(1)).squeeze(1)
 
@@ -563,12 +554,8 @@ def _choose_row_updates(
 
         pair_col1 = col_a.reshape(count, k * k)
         pair_col2 = col_b.reshape(count, k * k)
-        pair_new1 = top_new.unsqueeze(2).expand(count, k, k).reshape(
-            count, k * k
-        )
-        pair_new2 = top_new.unsqueeze(1).expand(count, k, k).reshape(
-            count, k * k
-        )
+        pair_new1 = top_new.unsqueeze(2).expand(count, k, k).reshape(count, k * k)
+        pair_new2 = top_new.unsqueeze(1).expand(count, k, k).reshape(count, k * k)
 
         cand_col1 = torch.cat((single_col1, pair_col1), dim=1)
         cand_col2 = torch.cat((single_col2, pair_col2), dim=1)
@@ -651,8 +638,12 @@ def refine_drq(
         raise ValueError("DRQ: only 2, 3, and 4 bit codes are supported.")
     if weight.ndim != 2 or codes.shape != weight.shape:
         raise ValueError("DRQ: weight and codes must be matching 2-D tensors.")
-    if not bool(torch.isfinite(weight).all()):
-        raise ValueError("DRQ: weight must be finite.")
+    rows_count, columns = weight.shape
+    finite_chunk = _row_chunk_size(rows_count, columns, weight.element_size())
+    for start in range(0, rows_count, finite_chunk):
+        stop = min(start + finite_chunk, rows_count)
+        if not bool(torch.isfinite(weight[start:stop]).all()):
+            raise ValueError("DRQ: weight must be finite.")
     if not (0.0 < beta <= 1.0):
         raise ValueError("DRQ: beta must be in (0, 1].")
     if alpha < 0.0 or not math.isfinite(alpha):
@@ -670,16 +661,23 @@ def refine_drq(
 
     # MPS lacks FP64 and the required SVD. Keep the solver on CPU there.
     device = torch.device("cpu") if weight.device.type == "mps" else weight.device
-    rows_count, columns = weight.shape
     if rows_count <= 0 or columns <= 0:
         raise ValueError("DRQ: weight must have positive rows and columns.")
     max_code = (1 << bits) - 1
-    if codes.is_floating_point() and not bool((codes == codes.round()).all()):
-        raise ValueError("DRQ: codes must be integers.")
-    weight_w = weight.detach().to(device=device, dtype=work_dtype)
-    codes_w = codes.detach().to(device=device, dtype=torch.long).clone()
-    if bool((codes_w < 0).any()) or bool((codes_w > max_code).any()):
-        raise ValueError(f"DRQ: codes must be in [0, {max_code}].")
+    code_chunk = _row_chunk_size(rows_count, columns, codes.element_size())
+    if codes.is_floating_point():
+        for start in range(0, rows_count, code_chunk):
+            stop = min(start + code_chunk, rows_count)
+            chunk = codes[start:stop]
+            if not bool((chunk == chunk.round()).all()):
+                raise ValueError("DRQ: codes must be integers.")
+    codes_w = torch.empty((rows_count, columns), dtype=torch.long, device=device)
+    for start in range(0, rows_count, code_chunk):
+        stop = min(start + code_chunk, rows_count)
+        chunk = codes[start:stop].detach().to(device=device, dtype=torch.long)
+        if bool((chunk < 0).any()) or bool((chunk > max_code).any()):
+            raise ValueError(f"DRQ: codes must be in [0, {max_code}].")
+        codes_w[start:stop] = chunk
 
     scales_w = scales.detach().to(device=device, dtype=work_dtype)
     zeros_w = zeros.detach().to(device=device, dtype=work_dtype)
@@ -698,10 +696,11 @@ def refine_drq(
 
     groups = scales_w.shape[1]
     group_map = _group_index(columns, group_size, g_idx, groups, device)
-    scale_cols = scales_w.index_select(1, group_map)
-    zero_cols = zeros_w.index_select(1, group_map)
-    if scale_cols.shape != (rows_count, columns):
-        raise ValueError("DRQ: expanded scale shape mismatch.")
+    work_chunk = _row_chunk_size(
+        rows_count,
+        columns,
+        8 if work_dtype == torch.float64 else 4,
+    )
 
     if code_lo is not None or code_hi is not None:
         if code_lo is None or code_hi is None:
@@ -713,52 +712,74 @@ def refine_drq(
             or code_lo.shape[0] != rows_count
             or code_lo.shape[1] != groups
         ):
-            raise ValueError(
-                "DRQ: code_lo and code_hi must have shape [out_features, groups]."
-            )
-        if code_lo.is_floating_point() and not bool(
-            (code_lo == code_lo.round()).all()
+            raise ValueError("DRQ: code_lo and code_hi must have shape [out_features, groups].")
+        bound_chunk = _row_chunk_size(rows_count, groups, code_lo.element_size())
+        for tensor, message in (
+            (code_lo, "DRQ: code_lo must contain integers."),
+            (code_hi, "DRQ: code_hi must contain integers."),
         ):
-            raise ValueError("DRQ: code_lo must contain integers.")
-        if code_hi.is_floating_point() and not bool(
-            (code_hi == code_hi.round()).all()
-        ):
-            raise ValueError("DRQ: code_hi must contain integers.")
-        code_lo_w = code_lo.detach().to(device=device, dtype=torch.long)
-        code_hi_w = code_hi.detach().to(device=device, dtype=torch.long)
-        code_lo_cols = code_lo_w.index_select(1, group_map).clamp(0, max_code)
-        code_hi_cols = code_hi_w.index_select(1, group_map).clamp(0, max_code)
-        if bool((code_lo_cols > code_hi_cols).any()):
-            raise ValueError("DRQ: code_lo must not exceed code_hi.")
-        if bool((codes_w < code_lo_cols).any() or (codes_w > code_hi_cols).any()):
-            raise ValueError("DRQ: initial codes are outside the allowed code bounds.")
+            if not tensor.is_floating_point():
+                continue
+            for start in range(0, rows_count, bound_chunk):
+                stop = min(start + bound_chunk, rows_count)
+                chunk = tensor[start:stop]
+                if not bool((chunk == chunk.round()).all()):
+                    raise ValueError(message)
+        code_lo_w = code_lo.detach().to(device=device, dtype=torch.long).clamp(0, max_code)
+        code_hi_w = code_hi.detach().to(device=device, dtype=torch.long).clamp(0, max_code)
+        for start in range(0, rows_count, work_chunk):
+            stop = min(start + work_chunk, rows_count)
+            lo_chunk = code_lo_w[start:stop].index_select(1, group_map)
+            hi_chunk = code_hi_w[start:stop].index_select(1, group_map)
+            if bool((lo_chunk > hi_chunk).any()):
+                raise ValueError("DRQ: code_lo must not exceed code_hi.")
+        for start in range(0, rows_count, work_chunk):
+            stop = min(start + work_chunk, rows_count)
+            lo_chunk = code_lo_w[start:stop].index_select(1, group_map)
+            hi_chunk = code_hi_w[start:stop].index_select(1, group_map)
+            c_chunk = codes_w[start:stop]
+            if bool((c_chunk < lo_chunk).any()) or bool((c_chunk > hi_chunk).any()):
+                raise ValueError("DRQ: initial codes are outside the allowed code bounds.")
     else:
-        code_lo_cols = None
-        code_hi_cols = None
+        code_lo_w = None
+        code_hi_w = None
 
     if offsets is not None:
         if offsets.shape != scales_w.shape or not bool(torch.isfinite(offsets).all()):
             raise ValueError("DRQ: stored offsets must be finite and match the scale shape.")
-        offset_cols = offsets.detach().to(device=device, dtype=work_dtype).index_select(1, group_map)
+        offset_w = offsets.detach().to(device=device, dtype=work_dtype)
     else:
-        offset_cols = None
-
-    def decode(c: torch.Tensor) -> torch.Tensor:
-        if offset_cols is not None:
-            return scale_cols * c + offset_cols
-        return scale_cols * (c - zero_cols)
+        offset_w = None
 
     current_codes = codes_w
-    current_weight = decode(current_codes)
-    current_error = current_weight - weight_w
+
+    def decode_chunk(codes_chunk: torch.Tensor, start: int, stop: int) -> torch.Tensor:
+        scale_chunk = scales_w[start:stop].index_select(1, group_map)
+        if offset_w is not None:
+            offset_chunk = offset_w[start:stop].index_select(1, group_map)
+            return scale_chunk * codes_chunk + offset_chunk
+        zero_chunk = zeros_w[start:stop].index_select(1, group_map)
+        return scale_chunk * (codes_chunk - zero_chunk)
+
+    current_error = torch.empty((rows_count, columns), dtype=work_dtype, device=device)
+
+    def refresh_error(target: torch.Tensor) -> None:
+        for start in range(0, rows_count, work_chunk):
+            stop = min(start + work_chunk, rows_count)
+            decoded = decode_chunk(current_codes[start:stop], start, stop)
+            weight_chunk = weight[start:stop].detach().to(device=device, dtype=work_dtype)
+            target[start:stop] = decoded - weight_chunk
+
+    refresh_error(current_error)
 
     if rows is not None:
         if rows.shape[1] != columns:
-            raise ValueError(
-                f"DRQ: rows must have {columns} columns, got {rows.shape[1]}."
-            )
-        if not bool(torch.isfinite(rows).all()):
-            raise ValueError("DRQ: rows must be finite.")
+            raise ValueError(f"DRQ: rows must have {columns} columns, got {rows.shape[1]}.")
+        row_check_chunk = _row_chunk_size(rows.shape[0], columns, rows.element_size())
+        for start in range(0, rows.shape[0], row_check_chunk):
+            stop = min(start + row_check_chunk, rows.shape[0])
+            if not bool(torch.isfinite(rows[start:stop]).all()):
+                raise ValueError("DRQ: rows must be finite.")
     search_rows, check1_rows, check2_rows = _split_rows(
         rows, search_size=search_size, check_size=check_size, seed=seed
     )
@@ -785,18 +806,22 @@ def refine_drq(
     initial_check2_loss = float(check2_loss) if check2_rows is not None else 0.0
 
     if search_rows is not None:
-        hessian = (search_rows.T @ search_rows) / search_rows.shape[0]
+        hessian = search_rows.T @ search_rows
+        hessian.div_(search_rows.shape[0])
     else:
         hessian = torch.eye(columns, dtype=work_dtype, device=device)
-    covariance = (1.0 - float(beta)) * hessian + float(beta) * torch.eye(
-        columns, dtype=work_dtype, device=device
-    )
+    covariance = torch.eye(columns, dtype=work_dtype, device=device)
+    covariance.mul_(float(beta))
+    covariance.add_(hessian, alpha=1.0 - float(beta))
     cholesky, jitter = _safe_cholesky(covariance)
+    del covariance
+    identity = torch.eye(columns, dtype=work_dtype, device=device)
     inverse_transpose = torch.linalg.solve_triangular(
         cholesky.T,
-        torch.eye(columns, dtype=work_dtype, device=device),
+        identity,
         upper=True,
     )
+    del cholesky, identity
 
     direction = None
     sigma2 = torch.zeros((), dtype=work_dtype, device=device)
@@ -804,13 +829,13 @@ def refine_drq(
     if float(alpha) > 0.0:
         basis = current_error @ inverse_transpose
         sigma2, right_vector = _max_singular(basis)
+        del basis
         direction = inverse_transpose @ right_vector
         current_j = float(search_loss) + float(alpha) * float(sigma2)
 
     if not all(map(math.isfinite, (current_j, initial_check1_loss, initial_check2_loss))):
         raise ValueError("DRQ: initial objective and reconstruction losses must be finite.")
 
-    initial_codes = current_codes.clone()
     accepted_rounds = 0
     changed_codes = 0
     diagnostics: Dict[str, object] = {
@@ -831,20 +856,23 @@ def refine_drq(
         if direction is None:
             a_mat = hessian
         else:
-            a_mat = hessian + float(alpha) * torch.outer(direction, direction)
+            a_mat = torch.outer(direction, direction)
+            a_mat.mul_(float(alpha))
+            a_mat.add_(hessian)
         e_a = current_error @ a_mat
         row_scores, col1, col2, new1, new2 = _choose_row_updates(
             current_error,
             current_codes,
-            scale_cols,
-            zero_cols,
+            scales_w,
+            group_map,
             a_mat,
             e_a,
             max_code,
             int(shortlist),
-            code_lo_cols,
-            code_hi_cols,
+            code_lo_w,
+            code_hi_w,
         )
+        del e_a, a_mat
 
         active = torch.nonzero(row_scores < 0, as_tuple=False).flatten()
         if active.numel() == 0:
@@ -855,29 +883,22 @@ def refine_drq(
         row_arange = torch.arange(rows_count, device=device)
         safe_col1 = col1.clamp_min(0)
         safe_col2 = col2.clamp_min(0)
+        group_col1 = group_map[safe_col1]
+        group_col2 = group_map[safe_col2]
         delta1_all = torch.where(
             col1 >= 0,
-            scale_cols[row_arange, safe_col1]
-            * (new1 - current_codes[row_arange, safe_col1]),
+            scales_w[row_arange, group_col1] * (new1 - current_codes[row_arange, safe_col1]),
             torch.zeros_like(row_scores),
         )
         delta2_all = torch.where(
             col2 >= 0,
-            scale_cols[row_arange, safe_col2]
-            * (new2 - current_codes[row_arange, safe_col2]),
+            scales_w[row_arange, group_col2] * (new2 - current_codes[row_arange, safe_col2]),
             torch.zeros_like(row_scores),
         )
 
         update_count = ordered.numel()
-        prefixes = sorted(
-            {
-                min(update_count, max(1, int(math.ceil(p * update_count))))
-                for p in prefix_fractions
-            }
-        )
-        base_basis = (
-            current_error @ inverse_transpose if float(alpha) > 0.0 else None
-        )
+        prefixes = sorted({min(update_count, max(1, int(math.ceil(p * update_count)))) for p in prefix_fractions})
+        base_basis = current_error @ inverse_transpose if float(alpha) > 0.0 else None
         best = None
         for prefix in prefixes:
             selected = ordered[:prefix]
@@ -887,9 +908,7 @@ def refine_drq(
             d2 = delta2_all.index_select(0, selected)
 
             if search_rows is None:
-                delta_search = _sparse_delta_loss(
-                    current_error, None, None, selected, c1, d1, c2, d2
-                )
+                delta_search = _sparse_delta_loss(current_error, None, None, selected, c1, d1, c2, d2)
                 cand_search_loss = search_loss + delta_search
             else:
                 delta_search = _sparse_delta_loss(
@@ -904,9 +923,7 @@ def refine_drq(
                 )
                 cand_search_loss = search_loss + delta_search
 
-            if _exceeds_tolerance(
-                float(cand_search_loss), initial_search_loss, tolerance
-            ):
+            if _exceeds_tolerance(float(cand_search_loss), initial_search_loss, tolerance):
                 continue
 
             cand_check1 = check1_loss
@@ -921,9 +938,7 @@ def refine_drq(
                     c2,
                     d2,
                 )
-                if _exceeds_tolerance(
-                    float(cand_check1), initial_check1_loss, tolerance
-                ):
+                if _exceeds_tolerance(float(cand_check1), initial_check1_loss, tolerance):
                     continue
             cand_check2 = check2_loss
             if check2_rows is not None:
@@ -937,12 +952,14 @@ def refine_drq(
                     c2,
                     d2,
                 )
-                if _exceeds_tolerance(
-                    float(cand_check2), initial_check2_loss, tolerance
-                ):
+                if _exceeds_tolerance(float(cand_check2), initial_check2_loss, tolerance):
                     continue
 
-            if not (math.isfinite(float(cand_search_loss)) and math.isfinite(float(cand_check1)) and math.isfinite(float(cand_check2))):
+            if not (
+                math.isfinite(float(cand_search_loss))
+                and math.isfinite(float(cand_check1))
+                and math.isfinite(float(cand_check2))
+            ):
                 continue
 
             candidate_j = float(cand_search_loss)
@@ -953,10 +970,10 @@ def refine_drq(
                 basis.index_add_(
                     0,
                     selected,
-                    d1.unsqueeze(1) * inverse_transpose[c1]
-                    + d2.unsqueeze(1) * inverse_transpose[safe_c2],
+                    d1.unsqueeze(1) * inverse_transpose[c1] + d2.unsqueeze(1) * inverse_transpose[safe_c2],
                 )
                 cand_sigma2, candidate_right = _max_singular(basis)
+                del basis
                 candidate_j += float(alpha) * float(cand_sigma2)
 
             if not math.isfinite(candidate_j) or candidate_j >= current_j:
@@ -975,6 +992,7 @@ def refine_drq(
                     candidate_right,
                 )
 
+        del base_basis
         if best is None:
             break
         (
@@ -994,7 +1012,7 @@ def refine_drq(
         current_codes[selected, c1] = n1
         if bool(valid2.any()):
             current_codes[selected[valid2], c2[valid2]] = n2[valid2]
-        current_error = decode(current_codes) - weight_w
+        refresh_error(current_error)
         if search_rows is not None:
             _update_projection(
                 search_projection,
@@ -1037,7 +1055,11 @@ def refine_drq(
             direction = None
         accepted_rounds += 1
 
-    changed_codes = int((current_codes != initial_codes).sum())
+    changed_codes = 0
+    for start in range(0, rows_count, work_chunk):
+        stop = min(start + work_chunk, rows_count)
+        original = codes[start:stop].detach().to(device=device, dtype=torch.long)
+        changed_codes += int((current_codes[start:stop] != original).sum())
     diagnostics.update(
         {
             "rounds": accepted_rounds,
@@ -1048,7 +1070,11 @@ def refine_drq(
             "final_check2_loss": float(check2_loss),
         }
     )
-    refined_weight = decode(current_codes)
+    del current_error
+    refined_weight = torch.empty((rows_count, columns), dtype=work_dtype, device=device)
+    for start in range(0, rows_count, work_chunk):
+        stop = min(start + work_chunk, rows_count)
+        refined_weight[start:stop] = decode_chunk(current_codes[start:stop], start, stop)
     if weight.device.type == "mps":
         refined_weight = refined_weight.to(device=weight.device, dtype=torch.float32)
     return DRQResult(
