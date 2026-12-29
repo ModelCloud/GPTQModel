@@ -278,6 +278,44 @@ def test_recast_block_shaping_uses_prefix_and_config_clips(tmp_path, monkeypatch
     )
 
 
+def test_recast_block_shaping_accumulates_large_token_losses(tmp_path, monkeypatch):
+    from gptqmodel.looper import recast_processor
+
+    token_loss = recast_processor.recast_token_loss
+    optimizer_step = recast_processor.ReCastBlockOptimizer.step
+    shaped_losses = []
+
+    def large_token_loss(produced, target, **kwargs):
+        # A finite batch loss near 1e38 overflows when multiplied by eight tokens in FP32.
+        return token_loss(produced * 0 + 1e19, torch.ones_like(target), **kwargs)
+
+    def record_step(self, *args, **kwargs):
+        loss = optimizer_step(self, *args, **kwargs)
+        shaped_losses.append(loss)
+        return loss
+
+    monkeypatch.setattr(recast_processor, "recast_token_loss", large_token_loss)
+    monkeypatch.setattr(recast_processor.ReCastBlockOptimizer, "step", record_step)
+    source_dir = _tiny_model_dir(tmp_path)
+    qcfg = ReCastConfig(
+        bits=2,
+        group_size=8,
+        quantizer="rtn",
+        steps=1,
+        prefix_width=0,
+        micro_batch=2,
+        offload_to_disk=False,
+        device="cpu",
+    )
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
+    model.quantize(
+        CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1),
+        backend=BACKEND.RECAST_TORCH,
+    )
+    assert shaped_losses == pytest.approx([1e38], rel=1e-6)
+    assert any(isinstance(module, ReCastLinear) for module in model.model.modules())
+
+
 def test_recast_prefix_rescaling_updates_packed_prefix_scales(tmp_path):
     def quantize_prefix(width, directory):
         directory.mkdir()

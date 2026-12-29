@@ -456,15 +456,30 @@ def recast_token_loss(
         raise ValueError("token_floor must be a positive finite number.")
     if not math.isfinite(float(token_floor)) or float(token_floor) <= 0.0:
         raise ValueError("token_floor must be a positive finite number.")
-    _require_finite(produced, "produced")
-    _require_finite(target, "target")
 
     work = _resolve_work_dtype(None, produced, target)
     device = produced.device
+    floor_root = math.sqrt(float(token_floor))
+    accumulation_dtype = work
+    if work == torch.float32 and produced.numel() and device.type in ("cpu", "cuda"):
+        peak = float(produced.detach().abs().amax())
+        if not math.isfinite(peak):
+            raise ValueError("produced contains non-finite values.")
+        limits = torch.finfo(work)
+        # The row scale is at least half the floor root and the normalized
+        # target magnitude is below two. Bound the squared residual sum over
+        # all tokens, leaving headroom for the target-norm gradient as well.
+        safe_peak = floor_root * math.sqrt(limits.max / (64 * produced.numel()))
+        if peak > safe_peak or not limits.tiny <= token_floor <= limits.max:
+            accumulation_dtype = torch.float64
+    else:
+        _require_finite(produced, "produced")
+    _require_finite(target, "target")
+
     hidden = produced.shape[-1]
     leading = produced.shape[:-1]
-    prod_rows = produced.reshape(-1, hidden).to(dtype=work)
-    targ_rows = target.reshape(-1, hidden).to(device=device, dtype=work)
+    prod_rows = produced.reshape(-1, hidden)
+    targ_rows = target.reshape(-1, hidden).to(device=device)
 
     if keep_mask is not None:
         keep_mask = _require_tensor(keep_mask, "keep_mask")
@@ -480,21 +495,20 @@ def recast_token_loss(
         prod_rows = prod_rows[valid]
         targ_rows = targ_rows[valid]
 
+    prod_rows = prod_rows.to(dtype=accumulation_dtype)
+    targ_rows = targ_rows.to(dtype=accumulation_dtype)
     # Normalize both operands before subtracting or squaring. A detached
     # power-of-two scale cancels from Eq. 4 and preserves the relative loss
     # and its gradients even when the unscaled squares overflow.
-    floor_root = math.sqrt(float(token_floor))
     magnitude = targ_rows.detach().abs().amax(dim=-1, keepdim=True).clamp_min(floor_root)
     _, exponent = torch.frexp(magnitude)
     scale = torch.ldexp(torch.ones_like(magnitude), exponent - 1)
     normalized_target = targ_rows / scale
     diff = prod_rows / scale - normalized_target
+    numerator = diff.square().sum(dim=-1)
     denominator = normalized_target.square().sum(dim=-1)
     normalized_floor = (floor_root / scale[:, 0]).square()
-    # Apply the token norm before squaring so a large prediction cannot
-    # overflow the sum while the relative error is still representable.
-    norm = torch.maximum(denominator, normalized_floor).sqrt()
-    return (diff / norm[:, None]).square().sum(dim=-1).mean()
+    return (numerator / torch.maximum(denominator, normalized_floor)).mean().to(dtype=work)
 
 
 def _encode_fixed_grid(
