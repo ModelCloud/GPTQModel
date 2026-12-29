@@ -818,3 +818,20 @@ def test_checkpoint_entries_sort_names_before_reading_values():
     assert reads == ["layers.2.weight"]
     assert list(entries) == [("layers.10.weight", "layers.10.weight", None, 10)]
     assert reads == ["layers.2.weight", "layers.10.weight"]
+
+
+def test_natural_sort_reuses_parts_without_changing_order():
+    cache = {}
+    names = ["layers.02.expert10.w", "layers.2.expert2.w", "layers.2.expert10.w", "layers.10.expert2.w"]
+    keys = [checkpoint.dot_natural_key(name, cache=cache) for name in names]
+    assert keys == [checkpoint.dot_natural_key(name) for name in names]
+    assert keys[0][0] is keys[1][0]
+    assert keys[0][2] is keys[2][2]
+    assert sorted(range(len(keys)), key=keys.__getitem__) == [1, 0, 2, 3]
+
+
+def test_natural_sort_bounds_unique_parts():
+    cache = {}
+    for i in range(5000):
+        assert checkpoint.dot_natural_key(str(i), cache=cache) == [(0, i)]
+    assert len(cache) <= 4096

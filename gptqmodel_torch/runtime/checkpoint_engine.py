@@ -18,6 +18,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import pcre
@@ -666,7 +667,7 @@ def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
 ):
     ordered_entries = []
-    for original_key in sorted(state_dict, key=dot_natural_key):
+    for original_key in sorted(state_dict, key=partial(dot_natural_key, cache={})):
         # Stateful renamings still see the checkpoint's original key order.
         source_key = apply_renamings(original_key, renamings)
         target_key, source_pattern = rename_source_key(

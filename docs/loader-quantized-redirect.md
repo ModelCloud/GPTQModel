@@ -189,6 +189,8 @@ overrides. Converter inputs retain their original keys.
 
 The loader sorts checkpoint names in natural order before fetching values.
 This avoids allocating a temporary pair for every name and tensor handle.
+During the sort, up to 4,096 distinct path components share parsed sort keys.
+The cache is released when sorting finishes, before tensor loading begins.
 If no direct rename changes a lookup key, the dtype planner reads the
 original checkpoint mapping. It still records the load order so stateful
 renames run once.
@@ -197,7 +199,8 @@ renames run once.
 flowchart LR
     A[Checkpoint] -->|Before| B[Sort name and tensor pairs]
     A -->|Now| C[Sort names only]
-    C --> D[Fetch each value in order]
+    C --> F[Reuse parsed path components during sorting]
+    F --> D[Fetch each value in order]
     D --> E[Reuse mapping for canonical keys]
 ```
 
