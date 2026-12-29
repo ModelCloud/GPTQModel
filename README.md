@@ -1054,7 +1054,7 @@ details are available in the [citation reference](docs/citations.md).
 | [CDQuant](docs/cdquant.md) | Pranav Ajit Nair and Arun Sai Suggala, NeurIPS 2024 Compression Workshop | [Paper](https://arxiv.org/abs/2406.17542) |
 | [RPTQ](docs/rptq.md) | Zhihang Yuan, Lin Niu, Jiawei Liu, Wenyu Liu, Xinggang Wang, Yuzhang Shang, Guangyu Sun, Qiang Wu, Jiaxiang Wu, and Bingzhe Wu | [Paper](https://arxiv.org/abs/2304.01089v4) · [Code](https://github.com/hahnyuan/RPTQ4LLM) |
 | [KronQ](docs/kronq.md) | Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda | [Paper](https://arxiv.org/abs/2607.07964) · [Code](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) |
-| [OWQ](docs/owq.md) | Changhun Lee, Jungyu Jin, Taesu Kim, Hyungjun Kim, and Eunhyeok Park | [Paper](https://arxiv.org/abs/2306.02272v4) |
+| [OWQ](docs/owq.md) | Changhun Lee, Jungyu Jin, Taesu Kim, Hyungjun Kim, and Eunhyeok Park | [Paper](https://arxiv.org/abs/2306.02272v4) · [Code](https://github.com/xvyaward/owq) |
 | [ReCast](docs/recast.md) | Zi Yang, Naigang Wang, and Penghang Yin | [Paper](https://arxiv.org/abs/2612.19368) |
 | [GPTVQ](docs/gptvq.md) | Mart van Baalen, Andrey Kuzmin, Ivan Koryakovskiy, Markus Nagel, Peter Couperus, Cedric Bastoul, Eric Mahurin, Tijmen Blankevoort, and Paul Whatmough | [Paper](https://arxiv.org/abs/2402.15319v2) · [Code](https://github.com/Qualcomm-AI-research/gptvq) |
 | [FTQ](docs/ftq.md) | Feiteng Li | [Project](https://github.com/lifeiteng/FTQ) · [Citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) |
