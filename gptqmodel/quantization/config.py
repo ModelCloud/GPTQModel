@@ -302,6 +302,9 @@ class METHOD(str, Enum):
     SINQ = "sinq"
     # Tenstorrent native block-float weights (`bf4_b` / `bf8_b`).
     TT_BLOCKFLOAT = "tt-blockfloat"
+    # OmniQuant: block-wise learnable weight clipping and equivalent
+    # transformation. It exports ordinary GPTQ-packed weights.
+    OMNIQUANT = "omniquant"
 
 
 #: Methods whose weight encoder consumes a host-resident (CPU) source.
@@ -413,6 +416,8 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     # keeps 2 mantissa bits, `bf8_b` keeps 6. Those are the only two
     # widths the hardware has a storage format for.
     METHOD.TT_BLOCKFLOAT: (4, 8),
+    # OmniQuant reuses the GPTQ affine grid, so every GPTQ width is valid.
+    METHOD.OMNIQUANT: (2, 3, 4, 5, 6, 7, 8),
 }
 
 
@@ -3905,6 +3910,14 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.MARLIN,
         FORMAT.BITBLAS,
     },
+    # OmniQuant folds its transformations and writes standard GPTQ tensors.
+    METHOD.OMNIQUANT: {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    },
     METHOD.QESC: {
         FORMAT.GPTQ,
         FORMAT.GPTQ_V2,
@@ -7316,6 +7329,17 @@ _TSGO_META_KEYS = (
     "stage2",
     "drift_device",
 )
+# OmniQuant block optimization controls. They affect only calibration and
+# are persisted under `meta` so a checkpoint can describe its recipe.
+_OMNIQUANT_META_KEYS = (
+    "lwc",
+    "let",
+    "epochs",
+    "lwc_lr",
+    "let_lr",
+    "alpha",
+    "weight_decay",
+)
 # OSTQuant teacher top-k cache placement. The cache only changes calibration
 # time and host/device memory, so it is runtime-only and is not serialized.
 OST_TEACHER_CACHE_MODES = ("auto", "cpu", "device", "none")
@@ -7402,6 +7426,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     *_VQROUND_META_KEYS,
     *_TESSERAQ_META_KEYS,
     *_TSGO_META_KEYS,
+    *_OMNIQUANT_META_KEYS,
     # OSTQuant transformation schedule. These are calibration settings: the
     # exported tensors are already fused, so they never change inference.
     *_OST_META_KEYS,
@@ -7662,6 +7687,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.CDQUANT,
         METHOD.KRONQ,
         METHOD.RECAST,
+        METHOD.OMNIQUANT,
         METHOD.MACAQ,
         METHOD.TWLA,
         METHOD.EXL3,
@@ -8492,6 +8518,156 @@ _UNAPPLIED_OPTION_RULES = (
         "mock_quantization",
         lambda value: value not in (None, False),
         "QESC does not support mock quantization; remove `mock_quantization`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "sym",
+        lambda value: value is True,
+        "OmniQuant learns an asymmetric grid; leave `sym=False`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "desc_act",
+        lambda value: value is True,
+        "OmniQuant keeps input-column groups in order; leave `desc_act=False`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "lm_head",
+        lambda value: value is True,
+        "OmniQuant does not quantize the LM head; leave `lm_head=False`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "rotation",
+        lambda value: value is not None,
+        "OmniQuant owns its equivalent transformations; remove `rotation`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "preprocessors",
+        lambda value: bool(value),
+        "OmniQuant does not run preprocessors; remove `preprocessors`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "smoother",
+        _has_smoother,
+        "OmniQuant does not apply a smoother; remove `smoother`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "offload_to_disk",
+        lambda value: value is True,
+        "OmniQuant requires resident decoder blocks; leave `offload_to_disk=False`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "p2p",
+        lambda value: value is not None,
+        "OmniQuant runs on one device; remove `p2p`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "static_groups",
+        lambda value: value is True,
+        "OmniQuant learns each group grid during block optimization; leave `static_groups=False`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "act_group_aware",
+        lambda value: value is True,
+        "OmniQuant does not permute activation groups; leave `act_group_aware=False`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "mock_quantization",
+        lambda value: value is True,
+        "OmniQuant does not support mock quantization; remove `mock_quantization`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "activation",
+        lambda value: value is not None,
+        "OmniQuant in this release is weight-only; remove `activation`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "gptaq",
+        lambda value: value is not None,
+        "OmniQuant does not run GPTAQ; remove `gptaq`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "foem",
+        lambda value: value is not None,
+        "OmniQuant does not run FOEM; remove `foem`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "qep",
+        lambda value: value is not None,
+        "OmniQuant does not run QEP; remove `qep`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "lpcd",
+        lambda value: value is not None,
+        "OmniQuant does not run LPCD; remove `lpcd`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "rescomp",
+        lambda value: value is not None,
+        "OmniQuant does not run ResComp; remove `rescomp`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "g2ptq",
+        lambda value: value is not None and value is not False,
+        "OmniQuant does not run G2PTQ; remove `g2ptq`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "jointq",
+        lambda value: value is not None and value is not False,
+        "OmniQuant does not run JointQ; remove `jointq`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "magr",
+        lambda value: value is not None,
+        "OmniQuant does not run MagR; remove `magr`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "qronos",
+        lambda value: value is not None,
+        "OmniQuant does not run Qronos; remove `qronos`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "moequant",
+        lambda value: value is not None,
+        "OmniQuant does not run MoEQuant; remove `moequant`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "gsq",
+        lambda value: value not in (None, False),
+        "OmniQuant does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "gsq_training",
+        lambda value: value not in (None, False),
+        "OmniQuant does not run staged GSQ; remove `gsq_training`.",
+    ),
+    (
+        METHOD.OMNIQUANT,
+        "adapter",
+        lambda value: value is not None,
+        "OmniQuant does not support EoRA adapter generation; remove `adapter`.",
     ),
 )
 
@@ -9537,6 +9713,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 METHOD.OSTQUANT,
                 METHOD.QESC,
                 METHOD.TSGO,
+                METHOD.OMNIQUANT,
                 METHOD.TESSERAQ,
             )
             and format_family in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
@@ -14012,6 +14189,274 @@ class ReCastConfig(GPTQConfig):
         }
 
 
+OMNIQUANT_VALID_BITS: Tuple[int, ...] = (2, 3, 4, 5, 6, 7, 8)
+
+
+@dataclass
+class OmniQuantConfig(GPTQConfig):
+    """Configuration for OmniQuant block-wise quantization.
+
+    OmniQuant (arXiv:2308.13137v3) optimizes learnable weight clipping and
+    equivalent transformations on a frozen full-precision copy of each
+    decoder block. This implementation covers the weight-only recipe: LWC
+    learns per-row, per-group lower/upper clipping factors and LET learns
+    input/output channel scaling for norm-to-projection and value-to-output
+    pairs. The learned transformations are folded back into the source
+    weights and the exported tensors use the ordinary GPTQ packing contract,
+    so checkpoints publish ``quant_method: gptq`` while preserving the
+    internal ``method: omniquant`` and calibration settings under ``meta``.
+    """
+
+    method: METHOD = field(default=METHOD.OMNIQUANT)
+    format: FORMAT = field(default=FORMAT.GPTQ)
+    bits: int = field(default=4, metadata={"choices": list(OMNIQUANT_VALID_BITS)})
+    group_size: int = field(default=128)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    lm_head: bool = field(default=False)
+    offload_to_disk: bool = field(default=False)
+
+    lwc: bool = field(default=True)
+    let: bool = field(default=False)
+    epochs: int = field(default=20)
+    lwc_lr: float = field(default=0.01)
+    let_lr: float = field(default=0.01)
+    alpha: float = field(default=0.5)
+    weight_decay: float = field(default=0.0)
+
+    _METHOD = METHOD.OMNIQUANT
+    _EXPORT_FORMATS = GPTQ_EXPORT_FORMATS
+    _FACTORY_FORMATS = GPTQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _META_FIELDS = _OMNIQUANT_META_KEYS
+
+    def export_quant_method(self) -> METHOD:
+        # Every exported tensor uses the GPTQ packing contract.
+        return METHOD.GPTQ
+
+    def __post_init__(self):
+        if isinstance(self.bits, float):
+            raise ValueError(
+                "OmniQuantConfig: `bits` must be an integer bit width, "
+                f"got {self.bits!r}."
+            )
+        if self.activation is not None:
+            raise ValueError(
+                "OmniQuantConfig: `activation` is not supported; OmniQuant is "
+                "weight-only in this release."
+            )
+        if self.rotation is not None:
+            raise ValueError(
+                "OmniQuantConfig: `rotation` is not supported; OmniQuant owns its "
+                "equivalent transformations."
+            )
+        if self.preprocessors:
+            raise ValueError(
+                "OmniQuantConfig: `preprocessors` are not supported; the block "
+                "optimizer runs on the source weights."
+            )
+        if self.smoother is not None or self.smooth is not None:
+            raise ValueError(
+                "OmniQuantConfig: `smoother` is not supported; OmniQuant does not "
+                "apply weight smoothing."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "OmniQuantConfig: `lm_head` quantization is not supported; leave "
+                "`lm_head=False`."
+            )
+        if self.p2p is not None:
+            raise ValueError(
+                "OmniQuantConfig: `p2p` is not supported; OmniQuant runs on one device."
+            )
+        if self.adapter is not None:
+            raise ValueError(
+                "OmniQuantConfig: EoRA adapter generation is not supported."
+            )
+        if self.dynamic is not None:
+            if not isinstance(self.dynamic, Mapping):
+                raise ValueError(
+                    "OmniQuantConfig: `dynamic` must be a mapping of module patterns "
+                    "to per-module overrides."
+                )
+            for layer_name, layer_dict in self.dynamic.items():
+                if not isinstance(layer_name, str):
+                    raise ValueError(
+                        "OmniQuantConfig: `dynamic` keys must be strings, got "
+                        f"{layer_name!r}."
+                    )
+                if layer_name.startswith("-:"):
+                    raise ValueError(
+                        "OmniQuantConfig: dynamic exclusions are not supported; "
+                        f"remove `dynamic[{layer_name!r}]`."
+                    )
+                if not isinstance(layer_dict, dict):
+                    raise ValueError(
+                        "OmniQuantConfig: dynamic overrides must be dictionaries; "
+                        f"`dynamic[{layer_name!r}]` is {layer_dict!r}."
+                    )
+                unsupported = sorted(key for key in layer_dict if key != "bits")
+                if unsupported:
+                    raise ValueError(
+                        "OmniQuantConfig: dynamic overrides for layer "
+                        f"{layer_name!r} may only set `bits` "
+                        f"(got {', '.join(unsupported)})."
+                    )
+        if self.offload_to_disk:
+            log.warn(
+                "OmniQuantConfig: block-level optimization requires resident decoder "
+                "blocks; disabling `offload_to_disk`."
+            )
+            self.offload_to_disk = False
+
+        super().__post_init__()
+
+        if self.sym:
+            raise ValueError(
+                "OmniQuantConfig: OmniQuant learns an asymmetric grid; `sym` must be False."
+            )
+        if self.desc_act:
+            raise ValueError(
+                "OmniQuantConfig: `desc_act=True` is not supported; leave `desc_act=False`."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "OmniQuantConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
+            )
+        if self.static_groups:
+            raise ValueError(
+                "OmniQuantConfig: `static_groups=True` is not supported."
+            )
+        if self.act_group_aware:
+            raise ValueError(
+                "OmniQuantConfig: `act_group_aware=True` is not supported."
+            )
+        if self.mock_quantization:
+            raise ValueError(
+                "OmniQuantConfig: `mock_quantization=True` is not supported."
+            )
+        if self.activation is not None:
+            raise ValueError(
+                "OmniQuantConfig: `activation` is not supported; OmniQuant is weight-only."
+            )
+        if self.rotation is not None:
+            raise ValueError(
+                "OmniQuantConfig: `rotation` is not supported."
+            )
+        if self.preprocessors:
+            raise ValueError(
+                "OmniQuantConfig: `preprocessors` are not supported."
+            )
+        if _has_smoother(self.smoother):
+            raise ValueError(
+                "OmniQuantConfig: `smoother` is not supported."
+            )
+        for name in (
+            "gptaq",
+            "qep",
+            "lpcd",
+            "foem",
+            "rescomp",
+            "g2ptq",
+            "jointq",
+            "magr",
+            "qronos",
+            "moequant",
+        ):
+            if getattr(self, name) is not None:
+                raise ValueError(
+                    f"OmniQuantConfig: `{name}` is not supported."
+                )
+        if self.gsq is not None:
+            raise ValueError("OmniQuantConfig: `gsq` is not supported.")
+        if self.gsq_training is not None:
+            raise ValueError("OmniQuantConfig: `gsq_training` is not supported.")
+        if self.offload_to_disk:
+            raise ValueError("OmniQuantConfig: `offload_to_disk` is not supported.")
+        if self.p2p is not None:
+            raise ValueError("OmniQuantConfig: `p2p` is not supported.")
+        if self.adapter is not None:
+            raise ValueError("OmniQuantConfig: EoRA adapter generation is not supported.")
+
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits not in OMNIQUANT_VALID_BITS:
+            raise ValueError(
+                "OmniQuantConfig: `bits` must be one of "
+                f"{list(OMNIQUANT_VALID_BITS)}, got {self.bits!r}."
+            )
+        if isinstance(self.group_size, bool) or not isinstance(self.group_size, int):
+            raise ValueError(
+                "OmniQuantConfig: `group_size` must be -1 or a positive integer, "
+                f"got {self.group_size!r}."
+            )
+        if self.group_size == 0 or self.group_size < -1:
+            raise ValueError(
+                "OmniQuantConfig: `group_size` must be -1 or a positive integer, "
+                f"got {self.group_size!r}."
+            )
+        if not isinstance(self.lwc, bool) or not isinstance(self.let, bool):
+            raise TypeError(
+                "OmniQuantConfig: `lwc` and `let` must be boolean."
+            )
+        if isinstance(self.epochs, bool) or not isinstance(self.epochs, int) or self.epochs < 0:
+            raise ValueError(
+                "OmniQuantConfig: `epochs` must be a non-negative integer, "
+                f"got {self.epochs!r}."
+            )
+        for name in ("lwc_lr", "let_lr"):
+            value = _validate_finite_float(
+                "OmniQuantConfig", name, getattr(self, name), minimum=0.0
+            )
+            if value <= 0.0:
+                raise ValueError(
+                    f"OmniQuantConfig: `{name}` must be greater than 0, got {value!r}."
+                )
+            setattr(self, name, value)
+        self.alpha = _validate_finite_float(
+            "OmniQuantConfig", "alpha", self.alpha, minimum=0.0
+        )
+        if self.alpha > 1.0:
+            raise ValueError(
+                "OmniQuantConfig: `alpha` must be between 0 and 1, "
+                f"got {self.alpha!r}."
+            )
+        self.weight_decay = _validate_finite_float(
+            "OmniQuantConfig", "weight_decay", self.weight_decay, minimum=0.0
+        )
+        if self.epochs > 0 and not self.lwc and not self.let:
+            raise ValueError(
+                "OmniQuantConfig: `lwc` and `let` cannot both be disabled when `epochs > 0`."
+            )
+        if self.epochs == 0 and (self.lwc or self.let):
+            raise ValueError(
+                "OmniQuantConfig: `epochs` must be positive when `lwc` or `let` is enabled."
+            )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"OmniQuantConfig: dynamic overrides for layer {layer_name!r} may "
+                f"only set `bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format=checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {"kernel": resolve_kernel_config(self)}
+
+
 @dataclass
 class MacaqConfig(PreProcessorConfig):
     """Configuration for MACaQ MXFP4 (W4A4) quantization.
@@ -16037,6 +16482,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.SIGNROUND, None, SignRoundConfig),
     (METHOD.VQROUND, None, VQRoundConfig),
     (METHOD.TSGO, None, TSGOConfig),
+    (METHOD.OMNIQUANT, None, OmniQuantConfig),
     (METHOD.TESSERAQ, None, TesseraQConfig),
     (METHOD.OSTQUANT, None, OstQuantConfig),
     (METHOD.QESC, None, QescConfig),
@@ -16132,7 +16578,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
+    GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
     TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,

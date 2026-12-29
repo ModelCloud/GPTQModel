@@ -40,7 +40,7 @@ _installed_rocm_blas_env = apply_default_rocm_blas_env()
 
 from ._banner import get_startup_banner  # noqa: E402
 from .utils.logger import setup_logger  # noqa: E402
-from .utils.rocm import warn_unsupported_rocm  # noqa: E402
+from .utils.rocm import IS_ROCM as _IS_ROCM, warn_unsupported_rocm  # noqa: E402
 
 # isort: on
 
@@ -56,6 +56,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "APHRODITE_SWORDFISH_DENSE_M": "KernelConfig.swordfish_dense_m",
     "APHRODITE_SWORDFISH_DETERMINISTIC": "KernelConfig.swordfish_deterministic",
     "BITBLAS_ENABLE_TUNING": "KernelConfig.bitblas_enable_tuning",
+    "FLASH_ATTENTION_DETERMINISTIC": "KernelConfig.flash_attention_deterministic",
     "GPTQMODEL_AWQ_DISABLE_FUSED_SPLITK_REDUCE": "KernelConfig.awq_fused_splitk_reduce",
     "GPTQMODEL_AWQ_TRITON_SCHEDULE": "KernelConfig.awq_triton_schedule",
     "GPTQMODEL_BITSANDBYTES_CPU_INT8_DENSE": "KernelConfig.bitsandbytes_cpu_int8_dense",
@@ -155,6 +156,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQ_TORCH_STREAMING": "KernelConfig.torch_streaming",
     "GPTQ_TORCH_STREAM_TILE": "KernelConfig.torch_stream_tile",
     "GPTQ_TORCH_TRITON_DEQUANT": "KernelConfig.torch_triton_dequant",
+    "TRANSFORMERS_SDPA_FORCE_GQA": "KernelConfig.sdpa_force_gqa",
 }
 _WARNED_RETIRED_KERNEL_ENV_VARS: set[str] = set()
 
@@ -189,6 +191,12 @@ if _installed_rocm_blas_env is not None:
     log.info(
         "ENV: Auto setting ROCBLAS_USE_HIPBLASLT='%s' for reproducible quantization.",
         _installed_rocm_blas_env,
+    )
+
+if _IS_ROCM and "ROCR_VISIBLE_DEVICES" in os.environ and "CUDA_VISIBLE_DEVICES" in os.environ:
+    log.warn(
+        "ROCm may filter devices twice when both ROCR_VISIBLE_DEVICES and CUDA_VISIBLE_DEVICES are set. "
+        "This can hide all GPUs. On Linux, use only ROCR_VISIBLE_DEVICES unless you intend to combine filters."
     )
 
 # Fail loudly (once) on ROCm releases older than the supported floor.
@@ -509,6 +517,7 @@ from .quantization import (
     NormConfig,
     NormType,
     NVFP4Config,
+    OmniQuantConfig,
     OstQuantConfig,
     ParoConfig,
     QEPConfig,

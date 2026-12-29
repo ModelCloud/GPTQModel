@@ -1471,6 +1471,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             METHOD.SIGNROUND,
             METHOD.VQROUND,
             METHOD.OSTQUANT,
+            METHOD.OMNIQUANT,
             METHOD.QESC,
             METHOD.TSGO,
             METHOD.TWLA,

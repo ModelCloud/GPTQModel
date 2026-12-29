@@ -38,10 +38,6 @@ if not os.environ.get("CUDA_DEVICE_ORDER", None):
     os.environ["CUDA_DEVICE_ORDER"] = 'PCI_BUS_ID'
     log.info("ENV: Auto setting CUDA_DEVICE_ORDER=PCI_BUS_ID for correctness.")
 
-# FIX ROCm env conflict with CUDA_VISIBLE_DEVICES if both exits
-if 'CUDA_VISIBLE_DEVICES' in os.environ and 'ROCR_VISIBLE_DEVICES' in os.environ:
-    del os.environ['ROCR_VISIBLE_DEVICES']
-
 # if not os.environ.get("NCCL_SHM_DISABLE", None):
 #     os.environ["NCCL_SHM_DISABLE"] = '1'
 #     log.info("ENV: Auto setting NCCL_SHM_DISABLE=1 for multi-gpu memory safety.")
@@ -976,6 +972,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.SIGNROUND,
     METHOD.VQROUND,
     METHOD.OSTQUANT,
+    METHOD.OMNIQUANT,
     METHOD.QESC,
     METHOD.TSGO,
     METHOD.TESSERAQ,
@@ -1695,8 +1692,19 @@ class GPTQModel:
                 **kwargs,
             )
 
+        model = getattr(m, "model", None)
+        if isinstance(model, torch.nn.Module):
+            # Attention forwards use this load's settings even after another
+            # load replaces the shared kernel policy.
+            sdpa_force_gqa = kernel.sdpa_force_gqa if kernel is not None else False
+            flash_attention_deterministic = kernel.flash_attention_deterministic if kernel is not None else False
+            for module in model.modules():
+                if hasattr(module, "num_key_value_groups"):
+                    module._sdpa_force_gqa = sdpa_force_gqa
+                if hasattr(module, "config"):
+                    module._flash_attention_deterministic = flash_attention_deterministic
+
         if dtypes is not None and not hasattr(m, "dtypes"):
-            model = getattr(m, "model", None)
             compute = getattr(getattr(model, "config", None), "dtype", None) or dtypes.compute
             if not isinstance(compute, torch.dtype):
                 compute = getattr(model, "dtype", None)

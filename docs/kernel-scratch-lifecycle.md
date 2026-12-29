@@ -961,6 +961,55 @@ small sizes and no slower at the measured size.  `tests/test_qqq_weight_scratch.
 pins the chunked/full-plane bitwise equality, the small-layer single pass, the
 bounded grouped peak and the absence of a retained expanded plane.
 
+### Non-integer fallback GEMM
+
+The default QQQ Torch portable GEMM decodes a full INT8 weight plane and widens
+it to FP32 for `torch.matmul`. To reduce transient weight memory, pass
+`kernel=KernelConfig(qqq_chunked_fallback=True)` to `GPTQModel.load`. This
+option leaves the fused GPU and packed CPU GEMMs ahead of the portable
+fallback. An eligible CPU `torch._int_mm` still gets first use of the INT8
+plane. If it fails, the plane is released and the failure memo skips that
+attempt for subsequent calls of the same shape.
+
+| Field | Portable QQQ fallback |
+| --- | --- |
+| Operation | Quantize each activation row to INT8. Unpack grouped INT4 into rounded and clamped INT8 values or rescale signed channelwise INT4 by 16. Apply row and channel scales and any bias in FP32 before casting to the input dtype. |
+| Regimes | Decode and prefill at any positive token count. The portable layer requires K and N divisible by 64. Grouped checkpoints require K divisible by 128. |
+| Dispatch and layout | `QQQ_TORCH` handles 4-bit QQQ on CPU, CUDA, ROCm, XPU, NPU and MPS. The fallback reads checkpoint INT32 words and FP16 group / FP32 channel scales. It is selected when the fused GPU, packed CPU and CPU integer GEMMs decline the shape. |
+| Accumulation | Each FP32 dot product in the chunked path consumes at most 1,024 products of magnitude at most 16,384. Longer reductions accumulate those exact partials in INT32 or, beyond 131,071 input features, INT64. The completed integer result is converted to FP32 for the epilogue. |
+| Resources | The weight slice targets at most 1,048,576 elements (4 MiB in FP32), with a minimum of one 16-row packing tile. Wide grouped layers can split a scale group across slices. The slice is released before decoding the next one. Activation, output, unpack and GEMM workspace are additional. |
+| Runtime | The chunked path reduces input rows in order and keeps decoded weights call-local. Explicit graph capture is unsupported. CPU, CUDA and ROCm were exercised. |
+| Selection | The default portable path uses a full-plane FP32 GEMM. `KernelConfig(qqq_chunked_fallback=True)` opts in to the bounded path. |
+
+```mermaid
+flowchart TD
+    A["QQQTorchLinear.forward"] --> B{"_can_use_gpu_qqq_gemm?"}
+    B -- Yes --> C["_gpu_qqq_forward"]
+    B -- No --> Q{"_packed_cpu_matmul returns a result?"}
+    Q -- Yes --> K["scaled_accumulation and bias"]
+    Q -- No --> P{"qqq_chunked_fallback?"}
+    P -- No --> D["_int8_weight_for_forward"]
+    D --> E["_int8_matmul or full-plane torch.matmul"]
+    P -- Yes --> F{"_can_use_int8_matmul?"}
+    F -- Yes --> G["_int8_matmul"]
+    G -- Success --> K["scaled_accumulation and bias"]
+    G -- Failure --> H["release INT8 plane"]
+    H --> I["_int8_chunked_matmul"]
+    F -- No --> I
+    I --> J["_weight_chunk_fp32 and matmul per slice"]
+    J --> K
+    C --> R["output and optional adapter"]
+    E --> K
+    K --> R
+```
+
+The bounded path can reduce the portable GEMM's peak tensor scratch at the
+cost of added decode and matmul launches. Use
+`scripts/bench_qqq_weight_scratch.py --mode fallback` with and without
+`--chunked-fallback` to compare the two paths. The CPU and GPU tests pin
+fallback selection, peak scratch, scale offsets across group slices and an
+integer cancellation case.
+
 ## TorchLinear non-contiguous decode scratch
 
 `TorchLinear.dequantize_weight` uses the canonical group-broadcast path when
@@ -2900,6 +2949,130 @@ for Q6_K/Q1_0, and the forced SM80 u32 BF16 prefill path, each against an
 independent NumPy GGUF decode plus FP64 Torch dot product. The benchmark is
 [scripts/bench_gguf_triton_bias_memory.py](../scripts/bench_gguf_triton_bias_memory.py).
 
+## Paro dense fallback weight tiles
+
+`ParoLinear` and `ParoTritonLinear` keep only packed AWQ weights, scales, zero
+points, rotation buffers and bias resident. Their dense fallback paths used to
+reconstruct the whole dense weight once per forward: an FP32 weight for
+`_dense_matmul_for_dtype`, an activation-dtype weight for
+`_forward_dense_batch`, and, on the Triton dense plan, either one activation
+weight or a source-dtype weight followed by a second full-width cast. On a
+4096x14336 FP16 layer the reconstructed weight is 112 MiB; on 8192x28672 it is
+448 MiB, so one call transiently held several times the output.
+
+The fallback now tiles output channels whenever the full reconstructed weight
+exceeds 64 MiB. A tile decodes only its own output columns, multiplies, adds
+the bias slice, and copies into the preallocated output before the next tile.
+For the Triton path, `paro_dequantize_triton` gained an 8-column-aligned
+`col_start`/`col_stop` range so the kernel reads the full packed operands with
+a tile-local output stride instead of first copying packed slices. Three
+secondary lifetimes are also bounded:
+
+- Triton dense with a scale/activation dtype mismatch streams the decode into
+  one target-dtype buffer in 32 MiB tiles, so the source-dtype and target-dtype
+  full weights never coexist.
+- `ParoTritonLinear` can release the reconstructed weight before the output
+  cast on large batches (`rows >= 512`) by splitting the CUDA wide reduction
+  from its activation-dtype cast.
+- Autograd paths, the full-weight fallback below 64 MiB, and the native fused
+  Triton plans are unchanged. No dequantized weight is cached.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full reconstructed weight per call"]
+        X1["x: M x K"] --> W1["dequantize full weight: K x N"]
+        W1 --> MM1["dense matmul"]
+        MM1 --> B1["FP32 bias and cast"]
+        W1 -.->|"Triton dtype mismatch"| W2["cast full weight to activation dtype"]
+        W2 --> MM1
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: bounded output-column tiles"]
+        X2["x: M x K"] --> L{"rows and weight bytes"}
+        L -- "below 64 MiB" --> F["full-weight fast path"]
+        L -- "tileable" --> T["dequantize K x tile_columns"]
+        T --> MM2["tile matmul"]
+        MM2 --> B2["add bias slice in FP32"]
+        B2 --> C2["copy tile into output: M x N"]
+        C2 --> N{"more columns?"}
+        N -- "Yes" --> T
+        N -- "No" --> OUT["return output"]
+        L -- "Triton dtype mismatch" --> S["decode 32 MiB tiles into one target-dtype weight"]
+        S --> MM3["matmul_fp32_reduce"]
+        L -- "large rows" --> R["wide FP32 matmul, release weight, cast once"]
+    end
+```
+
+Tile policy (`paro.py`, `paro_triton.py`):
+
+| Path | Full-weight gate | Small rows 1-64 | Rows 65-511 | Rows 512-1023 | Rows 1024+ |
+| --- | --- | --- | --- | --- | --- |
+| `_dense_matmul_for_dtype` | FP32 compute weight > 64 MiB | 64 MiB compute-dtype budget | full weight | 64 MiB activation-dtype budget, outputs wider than 8192 columns | 32 MiB activation-dtype budget |
+| `_forward_dense_batch` | activation-dtype weight > 64 MiB | half-width tile capped at 4096 columns | full weight | half-width tile capped at 4096 columns, outputs wider than 8192 columns | same capped tile |
+| `_forward_triton_dense` | activation-dtype weight > 64 MiB | 64 MiB activation-dtype budget | full weight | full weight | full weight |
+
+Measured with
+`PYTHONPATH=. python scripts/bench_paro_dense_tile_memory.py --device cuda:0 --rounds 6 --iters 15 --warmup 4`
+and a focused re-run of the narrowed 8192x8192 mid/prefill cells with
+`--rounds 10 --iters 20`. The baseline arms reproduce the pre-tiling
+algorithms in the same process; peak is the delta of
+`torch.cuda.max_memory_allocated()` around one call. Hardware: RTX 4090
+(SM 8.9, GPU 3 or 0) and RTX 5090 (SM 12.0, GPU 2), torch 2.15.0+cu132,
+Triton 3.9.0. The GPUs were shared with other agents; both arms run
+interleaved and the A/A self-check reported 1.00x with a 3.0-3.8% noise floor.
+
+| Shape and path | Rows | 4090 before / after MiB | 5090 before / after MiB | 4090 latency | 5090 latency |
+| --- | --- | --- | --- | --- | --- |
+| 4096x14336 dense matmul | 1 | 234.5 / 74.3 | 256.1 / 97.9 | 1.20x | 1.10x |
+| 4096x14336 dense matmul | 2048 | 376.1 / 193.9 | 400.0 / 217.8 | 1.01x | 0.99x |
+| 4096x14336 dense batch | 1 | 120.8 / 40.6 | 144.1 / 64.1 | 1.05x | 1.01x |
+| 4096x14336 dense batch | 2048 | 232.1 / 128.2 | 256.0 / 152.1 | 0.97x (within 3% noise) | 1.04x |
+| 4096x14336 Triton dense | 1 | 113.1 / 65.1 | 113.1 / 65.1 | 1.28x | 1.07x |
+| 4096x14336 Triton dense | 2048 | 280.0 / 225.0 | 280.0 / 225.0 | 1.00x | 1.02x |
+| 4096x14336 Triton mismatch | 1 | 224.0 / 128.0 | 224.0 / 128.0 | 1.09x | 1.10x |
+| 4096x14336 Triton mismatch | 2048 | 280.0 / 225.0 | 280.0 / 225.0 | 1.08x | 1.04x |
+| 8192x8192 dense matmul | 1 | 268.0 / 74.6 | 288.1 / 98.1 | 1.05x | 1.02x |
+| 8192x8192 dense matmul | 2048 | 392.1 / 186.2 | 416.0 / 210.0 | 1.00x | 0.99x |
+| 8192x8192 dense batch | 1 | 138.0 / 73.0 | 160.0 / 96.1 | 1.01x | 1.01x |
+| 8192x8192 Triton dense | 1 | 129.0 / 65.0 | 129.0 / 65.0 | 1.26x | 1.77x |
+| 8192x28672 dense matmul | 1 | 918.0 / 79.7 | 928.1 / 103.2 | 1.08x | 1.13x |
+| 8192x28672 dense batch | 1 | 463.0 / 73.2 | 480.1 / 96.2 | 1.11x | 1.14x |
+| 8192x28672 Triton dense | 1 | 449.1 / 65.1 | 449.1 / 65.1 | 1.44x | 1.94x |
+| 8192x28672 dense matmul | 2048 | 1192.1 / 271.2 | 1216.0 / 295.1 | 0.99x | 0.99x |
+| 8192x28672 dense batch | 2048 | 680.1 / 216.2 | 704.0 / 240.1 | 0.98x | 1.03x |
+| 8192x28672 Triton dense | 2048 | 784.0 / 673.0 | 784.0 / 673.0 | 0.99x | 1.00x |
+| 2048x8192 dense matmul | 1 | 73.0 / 73.0 | 96.0 / 96.0 | 1.01x | 1.00x |
+| 2048x8192 dense batch | 1 | 40.5 / 40.5 | 64.0 / 64.0 | 1.00x | 1.00x |
+| 2048x8192 Triton dense | 1 | 33.0 / 33.0 | 33.0 / 33.0 | 0.98x | 0.98x |
+
+The 2048x8192 row stays on the full-weight fast path because its reconstructed
+weight is below the 64 MiB threshold. The 8192x8192 mid and prefill dense batch
+cells were narrowed back to the full weight after a 4096-column split measured
+0.97x on SM 12.0. Latency ratios are candidate/baseline; a value below 1.0 is
+slower. All rows not listed above (16, 256, 512, 1024) measured within the 3%
+noise floor or faster; `8192x8192` at 512 and 2048 rows is 1.00x after the
+narrowing.
+
+The regression tests live in
+[tests/kernels/test_paro_dense_tile_memory.py](../tests/kernels/test_paro_dense_tile_memory.py).
+They pin bitwise column-range equality against the full Triton decode for group
+sizes 32/64/128/-1 and FP16/BF16 outputs, FP64-oracle parity for the tiled
+paths, bitwise equality of the release-before-cast split with
+`matmul_fp32_reduce`, bitwise equality of the streamed cast with full decode
+plus cast, autograd preservation, and peak ceilings on CUDA. On the unmodified
+base commit `4de17d186` the eight peak tests fail with the pre-tiling peaks
+(234.5, 376.1, 120.8, 232.1, 113.1, 280.0, 224.0 and 280.0 MiB) against their
+150, 300, 90, 200, 90, 250, 170 and 250 MiB limits.
+
+Limitations: the Triton dense plan still materializes one full activation-dtype
+weight above 64 rows and when the weight is below 64 MiB; tiling is not applied
+to autograd calls, 2D bias, non-4-bit layers or cross-device operands. The
+measurements cover SM 8.9 and SM 12.0 only; ROCm and other architectures were
+not run.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -2976,6 +3149,7 @@ independent NumPy GGUF decode plus FP64 Torch dot product. The benchmark is
   the persistent kernel, and released with the call.
 - Machete and Swordfish forwards keep no extra output-sized FP32 tensor, activation copy, or reconstructed weight past its consumer. The native FP32 image is folded in place, the permuted activation is materialized once, and the Swordfish reconstructed weight is released before the bias add and output cast.
 - ExLlamaV2 GPTQ/AWQ biased forwards fold the bias into the call-local FP32 kernel output in place; only a wider-than-FP32 bias or a grad-enabled call keeps an out-of-place second output.
+- Paro dense fallbacks dequantize bounded output-column tiles above 64 MiB, stream dtype-mismatch casts in 32 MiB tiles, and release the reconstructed weight before the output cast on large Triton batches; no dequantized weight is retained between forwards.
 - TT int4 packing and reference staging are bounded to chunks of uint8 codes or
   words, never a whole-layer int64 plane or lane stack.  The Triton block-float
   projection negates a negative-view activation in the kernel instead of

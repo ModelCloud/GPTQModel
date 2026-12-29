@@ -17,9 +17,11 @@ import torch
 from torch import nn
 
 import gptqmodel.nn_modules.qlinear.qqq as qqq_module
+from gptqmodel.backend import KernelConfig
 from gptqmodel.nn_modules.qlinear.qqq_gemm_tiles import _TILES
 from gptqmodel.quantization.qqq_activation import qqq_activation_quantize
 from gptqmodel.utils.arch import tuning_family
+from tests.test_qqq_kernel_memory_4387 import _gemm_library_transient_bytes
 
 
 pytestmark = pytest.mark.cuda
@@ -61,6 +63,7 @@ def _build(
     in_features: int = IN_FEATURES,
     out_features: int = OUT_FEATURES,
     seed: int = 20261126,
+    kernel: KernelConfig | None = None,
 ):
     """Build a packed module plus the independent codes/scales behind it."""
 
@@ -105,6 +108,7 @@ def _build(
         out_features=out_features,
         bias=bias,
         register_buffers=False,
+        kernel=kernel,
     )
     module.pack(source, passed_scales, s_extra=s_extra)
     module.post_init()
@@ -402,6 +406,61 @@ def test_portable_torch_path_remains_the_control(monkeypatch):
     assert module._torch_gpu_packed_cache is None
     assert actual.dtype is torch.float16
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("group_size", [GROUP_SIZE, -1])
+def test_portable_gpu_fallback_bounds_its_transient_weight(monkeypatch, group_size):
+    """An unsupported GPU family must not materialize the full FP32 weight.
+
+    Before the chunked fallback, the 2048 x 2048 grouped path allocated an
+    INT8 plane plus a full FP32 copy on every forward (about 28 MiB measured),
+    even though the full FP32 weight alone is 16 MiB.
+    """
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA/HIP runtime is unavailable")
+
+    # FP16 and BF16 are both two-byte activations, so the transient weight
+    # accounting is identical; FP16 keeps the independent FP64 oracle within
+    # the 2e-3 output tolerance without a one-ULP BF16 rounding artifact.
+    dtype = torch.float16
+    size = 2048
+    module, codes, raw_scales, s_extra = _build(
+        group_size, dtype, in_features=size, out_features=size,
+        kernel=KernelConfig(qqq_chunked_fallback=True),
+    )
+    x = torch.randn(8, size, device="cuda", dtype=dtype)
+    monkeypatch.setattr(
+        qqq_module, "tuning_family", lambda device: "unsupported_test_family"
+    )
+
+    chunk_rows = module._fallback_gemm_chunk_rows()
+    gemm_workspace = _gemm_library_transient_bytes(8, chunk_rows, size)
+    with torch.inference_mode():
+        module(x)  # warm
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    with torch.inference_mode():
+        actual = module(x)
+    torch.cuda.synchronize()
+    transient = max(0, torch.cuda.max_memory_allocated() - base - gemm_workspace)
+
+    expected = _oracle(module, codes, raw_scales, s_extra, x, dtype)
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+    assert module._torch_gpu_packed_cache is None
+    assert not hasattr(module, "_torch_weight_cache")
+    for name, tensor in module.named_buffers():
+        assert not (
+            tensor.dtype in (torch.float16, torch.bfloat16, torch.float32)
+            and tensor.numel() >= size * size
+        ), f"{name} retains an expanded weight plane"
+    full_fp32_bytes = size * size * torch.tensor([], dtype=torch.float32).element_size()
+    assert transient < full_fp32_bytes, (
+        f"portable fallback allocated {transient / 2**20:.2f} MiB "
+        f"after excluding {gemm_workspace / 2**20:.2f} MiB GEMM workspace "
+        f"(full FP32 weight is {full_fp32_bytes / 2**20:.2f} MiB)"
+    )
 
 
 @pytest.mark.parametrize(

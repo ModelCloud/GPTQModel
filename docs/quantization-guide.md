@@ -23,6 +23,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | --- | --- | --- | --- |
 | GPTQ | Integer 2, 3, 4, 5, 6, 7, or 8 bits | Normally FP16/BF16; kernel support varies by bit width | Required |
 | [OSTQuant](ostquant.md) | Integer weights in the GPTQ layout; start with 4 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes transform optimization |
+| [OmniQuant](omniquant.md) | Integer weights in the GPTQ layout; 2–8 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes block-wise clipping and equivalent-transformation training |
 | [QuantEase](quantease.md) | GPTQ, 2–8 bits | GPTQ kernels for the selected layout | Required. Revisits columns with cyclic coordinate descent. |
 | [SignRound](signround.md) | GPTQ, 2–8 bits | GPTQ kernels for the selected layout | Required. Learns rounding offsets and group clipping for each linear layer. |
 | [VQRound](vqround.md) | Integer weights in the GPTQ layout; 2–8 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes Hessian-aware residual initialization and vector-quantized rounding |

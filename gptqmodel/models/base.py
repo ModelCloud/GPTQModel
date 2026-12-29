@@ -255,6 +255,7 @@ PROCESSOR_METADATA_FILES = (
 # faster hipBLASLt kernels. AWQ and weight-only (RTN) keep hipBLASLt.
 _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.GPTQ,
+    ProcessorStep.OMNIQUANT,
     ProcessorStep.QESC,
     ProcessorStep.TWLA,
     ProcessorStep.G2PTQ,
@@ -367,6 +368,41 @@ def validate_ost_model_support(model_def) -> None:
     supported = ", ".join(sorted(OST_SUPPORTED_MODEL_TYPES))
     raise ValueError(
         f"OSTQuant is not supported for model {type(model_def).__name__} "
+        f"(model_type={model_type!r}); supported model types: {supported}. "
+        "No weights were modified."
+    )
+
+
+# Model types whose definition class declares `supports_omni`. OmniQuant's
+# block-level clipping and equivalent transformations assume the plain
+# Llama/Qwen2 decoder layout: an `x * w` RMSNorm, a residual stream, separate
+# q/k/v/o and gate/up/down projections, and no attention/MLP bias-shifting
+# norms beyond the declared edges. The opt-in is per model type and never
+# inherited.
+OMNI_SUPPORTED_MODEL_TYPES = frozenset({"llama", "qwen2"})
+
+
+def omni_supported(model_def) -> bool:
+    """Whether this exact definition class opted into OmniQuant."""
+
+    declared = type(model_def).__dict__.get("supports_omni", False)
+    if not isinstance(declared, frozenset):
+        return False
+    config = getattr(getattr(model_def, "model", None), "config", None)
+    return getattr(config, "model_type", None) in declared
+
+
+def validate_omni_model_support(model_def) -> None:
+    """Fail before any weight is touched when OmniQuant is not opted in."""
+
+    if omni_supported(model_def):
+        return
+
+    config = getattr(getattr(model_def, "model", None), "config", None)
+    model_type = getattr(config, "model_type", None)
+    supported = ", ".join(sorted(OMNI_SUPPORTED_MODEL_TYPES))
+    raise ValueError(
+        f"OmniQuant is not supported for model {type(model_def).__name__} "
         f"(model_type={model_type!r}); supported model types: {supported}. "
         "No weights were modified."
     )
@@ -4057,6 +4093,29 @@ class BaseQModel(nn.Module):
                 field="dataset",
             )
 
+        # OmniQuant optimizes and folds one decoder block at a time. Validate
+        # the supported decoder layout and stage the calibration batches
+        # before any live weight or norm is mutated.
+        is_omniquant = self.quantize_config.method == METHOD.OMNIQUANT
+        if is_omniquant:
+            if embed_quant_config is not None:
+                raise NotImplementedError(
+                    "OmniQuant does not support `embed`; it optimizes decoder "
+                    "projections only."
+                )
+            if self.quantize_config.adapter is not None:
+                raise NotImplementedError(
+                    "OmniQuant does not support EoRA adapter generation."
+                )
+            validate_omni_model_support(self)
+            if run_plan.weight_only:
+                raise ValueError("OmniQuant requires calibrated quantization.")
+            prepared_calibration_dataset = self._prepare_calibration_before_mutation(
+                calibration=calibration,
+                batch_size=batch_size,
+                field="dataset",
+            )
+
         # GGUF rows pack in blocks, so a projection whose input width is not a
         # multiple of the requested type's block cannot be stored byte-exactly.
         # The default mirrors llama.cpp's `tensor_type_fallback`; the strict
@@ -4998,7 +5057,12 @@ class BaseQModel(nn.Module):
                     processors.append(factory(**args, kronq_gradients=kronq_gradients))
                 elif step is ProcessorStep.QESC:
                     processors.append(factory(**args, teacher_cache=qesc_teacher_cache))
-                elif step in (ProcessorStep.AWQ, ProcessorStep.PARO, ProcessorStep.G2PTQ):
+                elif step in (
+                    ProcessorStep.AWQ,
+                    ProcessorStep.PARO,
+                    ProcessorStep.G2PTQ,
+                    ProcessorStep.OMNIQUANT,
+                ):
                     processors.append(factory(
                         **args, gptq_model=self, model=self.model,
                     ))
@@ -10260,6 +10324,7 @@ class BaseQModel(nn.Module):
             METHOD.SIGNROUND,
             METHOD.VQROUND,
             METHOD.OSTQUANT,
+            METHOD.OMNIQUANT,
             METHOD.QESC,
             METHOD.TSGO,
             METHOD.TESSERAQ,
@@ -10284,7 +10349,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 
