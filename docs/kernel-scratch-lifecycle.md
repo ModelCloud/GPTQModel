@@ -7228,6 +7228,126 @@ Scratch contract:
   ordering are unchanged; CPU and CUDA results are bitwise identical to the
   previous full-plane implementation.
 
+## JointQ solver scratch
+
+JointQ is an offline GPTQ refinement, so its persistent outputs remain the
+packed checkpoint tensors and the solver's working Hessian, weight, codes and
+scales. The previous solver still materialized several full-width planes at
+once while producing those outputs:
+`_codes_from_reconstruction` expanded the full scale table, cast the full
+reconstruction to FP32, allocated a full zero-scale mask and built a second
+INT64 plane for `torch.where`; `_dequantize` held a full centered plane and a
+full expanded-scale plane beside its result; `_local_search` retained a full
+`difference` plane and a full `updated` plane across group work; and `_refine`
+kept the GPTQ reconstruction while allocating a full FP64 reconstruction and
+then casting it to the module dtype. `_finalize_storage` also allocated full
+boolean masks and replacement code planes, while `_relative_weight_error` cast
+both operands to FP32 and held several full FP32 planes.
+
+The solver now writes elementwise planes into row tiles of `_SCRATCH_ROWS =
+512` rows. The tile width does not change any arithmetic: every operation
+inside a tile is elementwise or row-independent. `_dequantize` fills its
+output plane in place per tile, `_codes_from_reconstruction` writes directly
+into its INT64 output, `_finalize_storage` performs one tiled code update, and
+`_relative_weight_error` computes its peak, numerator and denominator from one
+FP32 terms plane. `_refine` clears the warm-start candidate list, releases the
+GPTQ reconstruction once the codes are recovered, and reconstructs the module
+dtype tile by tile. `_row_objectives` optionally casts the reconstruction per
+512-row chunk for the final loss. Full-width temporaries that remain necessary
+for GEMM shapes (`reconstruction` in local search, `difference` during each
+group proposal, `hessian_weight` and chunk projections in the joint solve) are
+released as soon as their consumer finishes.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart TD
+    A["JointQ._refine and _local_search"] --> B["_codes_from_reconstruction<br/>full FP32 cast, expanded scale, zero mask and INT64 where"]
+    B --> C["_dequantize<br/>full centered and expanded scale planes"]
+    C --> D["_local_search<br/>full difference and updated planes retained across groups"]
+    D --> E["_joint_scale_solve<br/>chunk projections and reconstruction live through solve"]
+    E --> F["_refine<br/>GPTQ reconstruction retained; full FP64 reconstruction then module cast"]
+    F --> G["_finalize_storage<br/>full mask and replacement code plane"]
+    G --> H["_relative_weight_error<br/>full FP32 casts, difference and normalized planes"]
+```
+
+```mermaid
+flowchart TD
+    A["JointQ._refine and _local_search"] --> B["_codes_from_reconstruction<br/>INT64 output plus 512-row tile"]
+    B --> C["_dequantize<br/>in-place output fill per 512-row tile"]
+    C --> D["_local_search<br/>release difference before group search; release updated after objective"]
+    D --> E["_joint_scale_solve<br/>release chunk temporaries before solve and candidate"]
+    E --> F["_refine<br/>clear candidate list; release GPTQ reconstruction after codes; tiled module-dtype cast"]
+    F --> G["_finalize_storage<br/>one output code plane with tile mask updates"]
+    G --> H["_relative_weight_error<br/>one FP32 terms plane with tiled casts"]
+```
+
+### Measurement
+
+Peak is the additional memory above the caller's pre-allocated inputs: CPU
+uses `torch.profiler` memory events and CUDA uses
+`torch.cuda.max_memory_allocated()` minus the pre-call allocation. Latency is
+the median of seven repeats after two warmups each; CPU base/new repeats were
+interleaved, while CUDA runs were consecutive processes under the same shared
+GPU. The
+host is shared: CPU runs were taken with load average 65-84 on an AMD Eng
+Sample 100-000001458-01 (640 logical CPUs, 754 GiB RAM); CUDA runs used GPU 0
+(`CUDA_VISIBLE_DEVICES=0`), an NVIDIA GeForce RTX 4090 (SM89) with driver
+615.71.10, while other agents held 1.2 GiB and briefly 0-14% utilization. CPU
+latencies are sensitive to that shared load; peaks are allocation-stable.
+Environment: Python 3.14.4, torch 2.15.0+cu132, Triton 3.9.0.
+
+| Case | CPU peak before -> after | CPU median before -> after | CUDA peak before -> after | CUDA median before -> after |
+| --- | --- | --- | --- | --- |
+| `_codes_from_reconstruction`, 2048x2048 FP64 reconstruction + FP32 scales, group 64 | 132.00 -> 57.00 MiB | 38.88 -> 18.14 ms | 132.00 -> 57.00 MiB | 0.33 -> 0.27 ms |
+| `_dequantize`, 2048x2048 FP64, group 64 | 96.00 -> 40.00 MiB | 34.87 -> 34.55 ms | 96.00 -> 40.00 MiB | 0.19 -> 0.13 ms |
+| `_relative_weight_error`, 2048x2048 FP16 | 48.00 -> 32.00 MiB | 11.24 -> 13.07 ms | 48.00 -> 32.00 MiB | 0.14 -> 0.33 ms |
+| `_joint_scale_solve`, 1024x1024 FP64, group 64 | 37.34 -> 17.33 MiB | 69.84 -> 81.76 ms | 41.47 -> 25.39 MiB | 9.34 -> 9.33 ms |
+| `_local_search`, 1024x1024 FP64, group 64, 1 pass, cap 1 | 70.50 -> 41.49 MiB | 196.74 -> 209.79 ms | 74.63 -> 49.55 MiB | 22.39 -> 22.43 ms |
+
+The `_codes_from_reconstruction` peak includes its 32 MiB INT64 output plus
+the 512-row tile scratch; `_dequantize` includes its 32 MiB output plus one
+tiled expanded-scale plane. The `_relative_weight_error` and `_local_search`
+latency changes are dominated by shared-host variance and the extra per-tile
+launches on microbenchmarks; `_joint_scale_solve` keeps the same 512-row GEMM
+shape, so its CUDA median is unchanged. The regression lives in
+[tests/test_jointq_memory.py](../tests/test_jointq_memory.py). On the
+unmodified base commit `a66b546f7`, its eight peak-bound cases fail at
+`_codes_from_reconstruction` 132 MiB > 64 MiB, `_dequantize` 96 MiB > 64 MiB,
+`_joint_scale_solve` 37.3 MiB CPU and 41.5 MiB CUDA > 32 MiB, and
+`_local_search` 70.5 MiB CPU and 74.6 MiB CUDA > 60 MiB; the 22 parity,
+validation, mutation and end-to-end cases pass and the 6 tiled-cast cases skip
+because the optional `reconstruction_dtype` keyword is new. After the change
+all 36 cases pass.
+
+Scratch contract:
+
+- Elementwise full-width planes in `_codes_from_reconstruction`,
+  `_dequantize`, `_finalize_storage`, and `_relative_weight_error` are bounded
+  to `_SCRATCH_ROWS = 512` row tiles. The tile width does not change results;
+  tests compare full-plane references and a 2- or 3-row tile bitwise.
+- `_dequantize` fills one output plane in place; `_codes_from_reconstruction`
+  writes its INT64 output directly; zero-scale lanes still pin to the fixed
+  zero point, and FP32 packer arithmetic is unchanged.
+- `_finalize_storage` allocates one code output plane when a fallback or
+  zero-scale correction is needed, applies masks per tile, and never mutates
+  its caller's codes or fallback codes.
+- `_local_search` still keeps the full reconstruction and one full difference
+  plane for the group GEMM, but releases `difference` before the integer search
+  and `updated` after the row objective; no result changes.
+- `_joint_scale_solve` keeps `row_chunk=512` GEMM shapes for bitwise parity
+  with the previous implementation and releases chunk projections,
+  reconstructions and solve inputs as soon as they are consumed.
+- `_refine` clears the warm-start candidate list, releases the GPTQ
+  reconstruction after recovering its codes, and fills the module-dtype
+  reconstruction in 512-row tiles so an FP64 solver does not hold a full FP64
+  plane beside an FP16/BF16 result.
+- `_relative_weight_error` uses one FP32 terms plane for contiguous model
+  weights; non-contiguous views retain the full-plane path so their layout and
+  reduction order stay identical.
+- `_row_objectives` accepts `reconstruction_dtype` and casts only the current
+  512-row objective chunk; solver callers with matching dtypes do not cast.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
