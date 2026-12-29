@@ -7,6 +7,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.nn import sinusoidal_2d_positions
+
 from ..native.auto import NativeModelBase
 from ..native.granite.modeling_granite import GraniteModel
 from ..native.siglip.modeling_siglip import SiglipEncoder, SiglipModelBase, SiglipVisionEmbeddings
@@ -68,21 +70,21 @@ class ConnectorPath(nn.Module):
         out = config.out_hidden_size
         channels = config.hidden_size * factor**2
         self.projection = nn.Linear(channels, out, bias=False)
+        tokens_per_side = config.image_size // config.patch_size
+        self.register_buffer(
+            "pos_embed",
+            sinusoidal_2d_positions(tokens_per_side // factor, out),
+            persistent=False,
+        )
         self.deepstack_mergers = nn.ModuleList(StackMerger(channels, out) for _ in config.deepstack_visual_indexes)
 
     def forward(self, final, intermediate):
         x = self.projection(pack_patches(final, self.factor))
-        side = isqrt(x.shape[1])
-        coord = torch.arange(side, device=x.device, dtype=torch.float32)
-        freq = 10000 ** (-torch.arange(x.shape[-1] // 4, device=x.device, dtype=torch.float32) / (x.shape[-1] // 4))
-        y, w = torch.meshgrid(coord, coord, indexing="ij")
-        ax, ay = w.flatten()[:, None] * freq, y.flatten()[:, None] * freq
-        pos = torch.cat((ax.sin(), ax.cos(), ay.sin(), ay.cos()), dim=-1)
         deep = [
             layer(pack_patches(h, self.factor)).flatten(0, 1)
             for layer, h in zip(self.deepstack_mergers, intermediate, strict=True)
         ]
-        return x + pos.to(x), deep
+        return x + self.pos_embed.to(x.dtype), deep
 
 
 class Connector(nn.Module):
@@ -140,8 +142,15 @@ class DensityRouter(nn.Module):
         self.fc2 = nn.Linear(c.density_router_hidden_size, 1)
 
     def forward(self, x, counts):
-        tiles = (x * self.att(x).softmax(1)).sum(1)
-        samples = torch.stack([row.mean(0) for row in tiles.split(counts)])
+        weights = self.att(x).softmax(1)
+        tiles = (x * weights).sum(1)
+        counts = torch.as_tensor(counts, dtype=torch.long, device=x.device)
+        sample_index = torch.repeat_interleave(torch.arange(counts.shape[0], device=x.device), counts)
+        samples = tiles.new_zeros(counts.shape[0], tiles.shape[-1]).index_add_(0, sample_index, tiles)
+        num_tiles = tiles.new_zeros(counts.shape[0]).index_add_(
+            0, sample_index, tiles.new_ones(tiles.shape[0])
+        )
+        samples = samples / num_tiles.clamp(min=1).unsqueeze(-1)
         return self.fc2(F.gelu(self.fc1(self.norm(samples)))).squeeze(-1)
 
 
@@ -228,7 +237,7 @@ class GraniteDoclingModel(NativeModelBase):
         feats, _ = self.vision_model.encode(pixel_values[pixel_attention_mask.bool()])
         return (
             self.density_router(feats, pixel_attention_mask.sum(-1).tolist()).sigmoid()
-            > self.config.density_router_threshold
+            >= self.config.density_router_threshold
         )
 
     def forward(

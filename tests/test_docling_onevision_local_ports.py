@@ -54,6 +54,72 @@ def local_config(family, kwargs):
     return getattr(importlib.import_module(mod), cls)(**kwargs)
 
 
+def _matching_granite_docling_pair(dtype=torch.float32, **overrides):
+    kwargs = configuration("GraniteDocling", fine=True)
+    kwargs.update(overrides)
+    with torch.random.fork_rng():
+        torch.manual_seed(384)
+        upstream_config = transformers.GraniteDoclingConfig(**kwargs)
+        upstream_config._attn_implementation = "eager"
+        upstream = transformers.GraniteDoclingForConditionalGeneration(
+            upstream_config
+        ).to(dtype).eval()
+        local = owner("GraniteDocling").loader.build(
+            local_config("GraniteDocling", kwargs), attn_implementation="eager"
+        ).to(dtype).eval()
+        state = upstream.state_dict()
+        pairs, missing, unexpected = align_state(state, local.state_dict())
+        assert not missing and not unexpected, f"missing={missing} unexpected={unexpected}"
+        local.load_state_dict({target: state[source] for source, target in pairs.items()}, strict=True)
+    return upstream, local
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_granite_docling_position_embedding_matches_reference(dtype):
+    upstream, local = _matching_granite_docling_pair(dtype=dtype)
+    pixels = torch.randn(2, 2, 3, 8, 8).to(dtype)
+    mask = torch.tensor([[1, 1], [1, 0]], dtype=torch.bool)
+    with torch.inference_mode():
+        expected = torch.cat(
+            upstream.get_image_features(pixel_values=pixels, pixel_attention_mask=mask).pooler_output
+        )
+        actual = torch.cat(
+            local.get_image_features(pixel_values=pixels, pixel_attention_mask=mask).pooler_output
+        )
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+def test_granite_docling_zero_tile_router_matches_reference():
+    upstream, local = _matching_granite_docling_pair()
+    pixels = torch.randn(2, 2, 3, 8, 8)
+    mask = torch.tensor([[1, 1], [0, 0]], dtype=torch.bool)
+    with torch.inference_mode():
+        expected = upstream.get_image_features(
+            pixel_values=pixels, pixel_attention_mask=mask
+        ).router_logits
+        actual = local.get_image_features(
+            pixel_values=pixels, pixel_attention_mask=mask
+        ).router_logits
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+def test_granite_docling_fine_route_uses_inclusive_threshold():
+    upstream, local = _matching_granite_docling_pair(density_router_threshold=0.5)
+    for model in (upstream, local):
+        fc2 = model.model.density_router.fc2
+        with torch.no_grad():
+            fc2.weight.zero_()
+            fc2.bias.zero_()
+    pixels = torch.randn(2, 2, 3, 8, 8)
+    mask = torch.tensor([[1, 1], [1, 0]], dtype=torch.bool)
+    with torch.inference_mode():
+        expected = upstream.model.predict_fine_route(pixels, mask)
+        actual = local.model.predict_fine_route(pixels, mask)
+    assert torch.equal(actual, expected)
+    assert actual.tolist() == [True, True]
+
+
 @pytest.mark.parametrize("backend", ["eager", "sdpa"])
 @pytest.mark.parametrize(
     "family,fine,video",

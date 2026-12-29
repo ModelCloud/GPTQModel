@@ -10,6 +10,7 @@ from .deepseek_vl import _SiglipEncoder
 from .granite import StandaloneGranite
 from .llama import _positive_int
 from .llava import _ImageTokenDecoder
+from .nn import sinusoidal_2d_positions
 from .qwen3_vl import DeepStackDecoder
 from .vision_patches import merge_square_patches
 
@@ -40,14 +41,7 @@ class _TileProjection(nn.Module):
         self.register_buffer("positions", self._positions(self.projection.weight.device), persistent=False)
 
     def _positions(self, device):
-        quarter = self.projection.out_features // 4
-        axis = torch.arange(self.side, device=device, dtype=torch.float64)
-        frequencies = 10000 ** (-torch.arange(quarter, device=device, dtype=torch.float64) / quarter)
-        angles = axis[:, None] * frequencies
-        basis = torch.cat((angles.sin(), angles.cos()), dim=-1)
-        columns = basis.expand(self.side, -1, -1)
-        rows = basis[:, None].expand(-1, self.side, -1)
-        return torch.cat((columns, rows), dim=-1).flatten(0, 1).float()
+        return sinusoidal_2d_positions(self.side, self.projection.out_features).to(device)
 
     def forward(self, patches, intermediate):
         projected = self.projection(merge_square_patches(patches, self.scale))
@@ -179,8 +173,7 @@ class StandaloneGraniteDocling(_ImageTokenDecoder):
             raise ValueError("This Granite Docling checkpoint has no density router")
         tiles, counts = self._tiles(pixel_values, pixel_attention_mask)
         logits = router(self.model.vision_model(tiles), counts)
-        needs_fine = logits.sigmoid() > self.config.get("density_router_threshold", 0.4)
-        return needs_fine & torch.as_tensor(counts, device=logits.device).ne(0)
+        return logits.sigmoid() >= self.config.get("density_router_threshold", 0.4)
 
     def get_image_features(self, pixel_values, pixel_attention_mask=None, tile_fine_mask=None):
         tiles, counts = self._tiles(pixel_values, pixel_attention_mask)

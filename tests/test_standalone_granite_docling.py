@@ -120,6 +120,27 @@ def test_docling_release_tensor_inventory(small):
     )
 
 
+@torch.inference_mode()
+def test_docling_fine_route_threshold_and_zero_tile_match_oracle(docling_checkpoint):
+    from gptqmodel_torch import load_checkpoint
+
+    packed, oracle, has_fine = docling_checkpoint
+    if not has_fine:
+        pytest.skip("checkpoint has no fine route")
+    model = load_checkpoint(packed, device="cpu")
+    model.config["density_router_threshold"] = 0.5
+    oracle.config.density_router_threshold = 0.5
+    for linear in (model.model.density_router.fc2, oracle.model.density_router.fc2):
+        linear.weight.zero_()
+        linear.bias.zero_()
+    pixels = torch.randn(2, 2, 3, 8, 8)
+    mask = torch.tensor([[True, True], [False, False]])
+    expected = oracle.model.predict_fine_route(pixels, mask)
+    actual = model.predict_fine_route(pixels, mask)
+    assert torch.equal(actual, expected)
+    assert actual.tolist() == [True, True]
+
+
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires CUDA",
 ))])
