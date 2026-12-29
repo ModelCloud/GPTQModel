@@ -58,6 +58,29 @@ code index; empty clusters keep their previous center; iteration stops when
 labels no longer change or after `max_iters` rounds. If a row's retained Fisher
 values are all zero, uniform weights over retained positions are used.
 
+### Calibration and solver scratch
+
+Fisher calibration freezes the model weights and computes each projection's
+weight gradient from captured input and output gradient tensors. A projection
+called once per sequence releases those captures in its output hook and adds
+its squared gradient to the CPU accumulator immediately. A projection called
+multiple times, or a model whose loss graph contains reentrant activation
+checkpointing, retains the captures until backward completes so the
+contributions still sum before squaring. Finiteness is checked on the final
+Fisher rather than on each intermediate plane.
+
+The solver never materializes full-size FP32 copies of a BF16/FP16 weight and
+Fisher. It selects outliers in chunks while preserving the lowest-index tie
+rule, then casts, fits, packs and decodes bounded output-row chunks. Sparse
+residuals are computed only at outlier positions, and the objective statistics
+accumulate per chunk; the packed payload, codebook, decoded result and sparse
+CSR arrays match the full-size solver bitwise, while the reported FP32
+objective scalars may differ in the last ulps. The decoded FP32 result is the
+only full-size transient and is released after the processor replays it into
+the module. See [SqueezeLLM solver and Fisher calibration
+scratch](kernel-scratch-lifecycle.md#squeezellm-solver-and-fisher-calibration-scratch)
+for the before/after flow and measurements.
+
 ## Checkpoint layout
 
 The persisted layout is `squeezellm-v1`:

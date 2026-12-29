@@ -59,6 +59,67 @@ def _strip_sequence(
     return ids[keep]
 
 
+def _graph_has_checkpoint(node) -> bool:
+    """Return whether a loss graph contains a reentrant checkpoint node."""
+
+    seen = set()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if "Checkpoint" in type(current).__name__:
+            return True
+        for next_node, _ in getattr(current, "next_functions", ()):
+            if next_node is not None and id(next_node) not in seen:
+                stack.append(next_node)
+    return False
+
+
+def _accumulate_fisher_gradients(
+    accumulators: Dict[str, torch.Tensor],
+    observed: set,
+    name: str,
+    pairs,
+    dims: Dict[str, tuple[int, int]],
+) -> None:
+    """Square one sequence's summed weight gradient and add it to ``name``."""
+
+    out_features, in_features = dims[name]
+    total = None
+    for input_tensor, output_gradient in pairs:
+        if output_gradient is None:
+            continue
+        if input_tensor.shape[:-1] != output_gradient.shape[:-1]:
+            raise SqueezeLLMGradientError(
+                f"SqueezeLLM projection `{name}` input and output leading shapes differ."
+            )
+        if input_tensor.shape[-1] != in_features or output_gradient.shape[-1] != out_features:
+            raise SqueezeLLMGradientError(
+                f"SqueezeLLM projection `{name}` dimensions do not match the captured input/output gradients."
+            )
+        rows = input_tensor.shape[:-1]
+        row_count = 1
+        for size in rows:
+            row_count *= int(size)
+        x = input_tensor.reshape(row_count, in_features).to(dtype=torch.float32)
+        g = output_gradient.reshape(row_count, out_features).to(dtype=torch.float32)
+        contribution = g.transpose(0, 1) @ x
+        if total is None:
+            total = contribution
+        else:
+            total.add_(contribution)
+
+    if total is None:
+        return
+    squared = total.square_()
+    # Finiteness is validated once per Fisher after all sequences are summed;
+    # checking every intermediate plane forces a device sync per projection.
+    accumulators[name].add_(squared.to(device="cpu", dtype=torch.float32))
+    observed.add(name)
+
+
 @torch.inference_mode(False)
 def collect_squeezellm_fishers(
     model: nn.Module,
@@ -115,6 +176,10 @@ def collect_squeezellm_fishers(
     }
     observed = set()
     captures = {name: [] for name in names}
+    # A single-call projection can release its captured input and gradient as
+    # soon as the output hook fires.  Reentrant checkpointing can append a
+    # capture during backward, so the loss graph disables this path.
+    eager_release = [False]
     sequences = 0
 
     try:
@@ -132,6 +197,17 @@ def collect_squeezellm_fishers(
 
                 def save_gradient(gradient):
                     entry[1] = gradient.detach()
+                    if eager_release[0] and len(captures[name]) == 1:
+                        input_tensor, output_gradient = entry[0], entry[1]
+                        entry[0] = None
+                        entry[1] = None
+                        _accumulate_fisher_gradients(
+                            accumulators,
+                            observed,
+                            name,
+                            ((input_tensor, output_gradient),),
+                            dims,
+                        )
 
                 # Frozen weights and detached inputs leave no graph for this projection.
                 if not output.requires_grad:
@@ -235,49 +311,24 @@ def collect_squeezellm_fishers(
                         raise SqueezeLLMGradientError("SqueezeLLM Fisher loss is non-finite.")
                     if not loss.requires_grad:
                         raise SqueezeLLMGradientError("SqueezeLLM Fisher loss does not require grad.")
+                    eager_release[0] = not _graph_has_checkpoint(loss.grad_fn)
                     loss.backward()
                     del output, logits, shift_logits, kept_logits, loss
 
                     for name in names:
-                        out_features, in_features = dims[name]
-                        total = None
-                        for input_tensor, output_gradient in captures[name]:
-                            if output_gradient is None:
-                                continue
-                            if not bool(torch.isfinite(output_gradient).all()):
-                                raise SqueezeLLMGradientError(f"SqueezeLLM gradient for `{name}` is non-finite.")
-                            if input_tensor.shape[:-1] != output_gradient.shape[:-1]:
-                                raise SqueezeLLMGradientError(
-                                    f"SqueezeLLM projection `{name}` input and output leading shapes differ."
-                                )
-                            if input_tensor.shape[-1] != in_features or output_gradient.shape[-1] != out_features:
-                                raise SqueezeLLMGradientError(
-                                    f"SqueezeLLM projection `{name}` dimensions do not match the captured input/output gradients."
-                                )
-                            rows = input_tensor.shape[:-1]
-                            row_count = 1
-                            for size in rows:
-                                row_count *= int(size)
-                            x = input_tensor.reshape(row_count, in_features).to(dtype=torch.float32)
-                            g = output_gradient.reshape(row_count, out_features).to(dtype=torch.float32)
-                            contribution = g.transpose(0, 1) @ x
-                            if total is None:
-                                total = contribution
-                            else:
-                                total.add_(contribution)
-
-                        if total is None:
+                        pending = [
+                            (entry[0], entry[1])
+                            for entry in captures[name]
+                            if entry[0] is not None and entry[1] is not None
+                        ]
+                        if not pending:
                             continue
-                        if not bool(torch.isfinite(total).all()):
-                            raise SqueezeLLMGradientError(f"SqueezeLLM weight gradient for `{name}` is non-finite.")
-                        squared = total.square()
-                        if not bool(torch.isfinite(squared).all()):
-                            raise SqueezeLLMGradientError(
-                                f"SqueezeLLM squared weight gradient for `{name}` is non-finite."
-                            )
-
-                        accumulators[name].add_(squared.to(device="cpu", dtype=torch.float32))
-                        observed.add(name)
+                        _accumulate_fisher_gradients(
+                            accumulators, observed, name, pending, dims
+                        )
+                        for entry in captures[name]:
+                            entry[0] = None
+                            entry[1] = None
 
                     for capture in captures.values():
                         capture.clear()
