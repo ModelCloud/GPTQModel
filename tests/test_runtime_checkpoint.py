@@ -345,6 +345,16 @@ def _engine_load_config(weight_mapping):
     )
 
 
+def test_rename_replaces_only_the_matched_suffix():
+    rule = checkpoint.WeightRenaming(r"weight$", "bias")
+    assert rule.rename_source_key("weight.layer.weight") == ("weight.layer.bias", r"weight$")
+
+
+def test_rename_selects_outer_branch_with_nested_capture():
+    rule = checkpoint.WeightRenaming([r"^old\.(\d+)", r"^other\.(\d+)"], r"layer.\1")
+    assert rule.rename_source_key("other.12.weight") == ("layer.12.weight", r"^other\.(\d+)")
+
+
 def test_direct_checkpoint_keys_are_literal():
     model = _engine_model()
     model.register_parameter("weight[", nn.Parameter(torch.zeros(2, 2)))

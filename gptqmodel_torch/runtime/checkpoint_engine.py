@@ -242,26 +242,26 @@ class WeightTransform:
         match_object = self.compiled_sources.search(key_to_match)
         if match_object is None:
             return None
-        return (prefix, key_to_match, match_object)
+        # Each alternative closes its named wrapper after any nested captures.
+        group_name = match_object.lastgroup
+        start, end = match_object.span()
+        return (prefix or "") + key_to_match[:start], key_to_match[end:], match_object, group_name
 
     def rename_source_key(self, source_key: str) -> tuple[str, str | None]:
         matched = self._scoped_match(source_key)
         if matched is None:
             return source_key, None
 
-        prefix_dot, key_to_match, match_object = matched
+        before, after, match_object, matching_group_name = matched
         self._was_used = True
 
-        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
         source_pattern_that_matched = self.source_patterns[int(matching_group_name[1:])]
         replacement = self.target_patterns[0]
         if r"\1" in replacement:
             replaced_group_idx = self.compiled_sources.groupindex[matching_group_name] + 1
             replacement = replacement.replace(r"\1", match_object.group(replaced_group_idx))
 
-        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
-        if prefix_dot is not None:
-            renamed_key = prefix_dot + renamed_key
+        renamed_key = before + replacement + after
         return renamed_key, source_pattern_that_matched
 
     def reverse_transform(self) -> WeightTransform:
@@ -375,8 +375,7 @@ class GroupWeightRename(WeightRenaming):
         if matched is None:
             return source_key, None
 
-        prefix_dot, key_to_match, match_object = matched
-        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
+        before, after, match_object, matching_group_name = matched
         group_index = int(matching_group_name[1:])
 
         if group_index == 0:
@@ -393,9 +392,7 @@ class GroupWeightRename(WeightRenaming):
                 lambda match: match_object.group(group_start + int(match.group(1))),
                 replacement,
             )
-        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
-        if prefix_dot is not None:
-            renamed_key = prefix_dot + renamed_key
+        renamed_key = before + replacement + after
         return renamed_key, self.source_patterns[group_index]
 
     def reverse_transform(self) -> GroupWeightRename:
@@ -422,14 +419,11 @@ class Inkling2IndexOffsetWeightRename(WeightRenaming):
         if matched is None:
             return source_key, None
 
-        prefix_dot, key_to_match, match_object = matched
+        before, after, match_object, matching_group_name = matched
         self._was_used = True
-        matching_group_name = next(name for name, val in match_object.groupdict().items() if val is not None)
         index = int(match_object.group(self.compiled_sources.groupindex[matching_group_name] + 1))
         replacement = self.target_patterns[0].replace(r"\1", str(index + self.offset))
-        renamed_key = key_to_match.replace(match_object.group(0), replacement, 1)
-        if prefix_dot is not None:
-            renamed_key = prefix_dot + renamed_key
+        renamed_key = before + replacement + after
         return renamed_key, self.source_patterns[int(matching_group_name[1:])]
 
     def reverse_transform(self) -> Inkling2IndexOffsetWeightRename:

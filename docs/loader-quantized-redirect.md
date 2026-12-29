@@ -180,6 +180,19 @@ flowchart TD
     G --> H
 ```
 
+#### Renaming repeated key segments
+
+Each rename rule uses the named branch and span returned by the matcher.
+For example, applying `weight$` → `bias` to `weight.layer.weight` changes only the suffix.
+
+```mermaid
+flowchart LR
+    A[Matched suffix] -->|Before| B[Search again for first equal text]
+    B --> C[bias.layer.weight]
+    A -->|Now| D[Replace matched span]
+    D --> E[weight.layer.bias]
+```
+
 #### Literal checkpoint keys
 
 Once a destination is known, the loader collects tensors under their literal names.
