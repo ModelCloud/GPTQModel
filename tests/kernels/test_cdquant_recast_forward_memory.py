@@ -67,7 +67,7 @@ class _ScalarReads(TorchDispatchMode):
         self.count = 0
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        self.count += int("scalar" in str(func))
+        self.count += int(func is torch.ops.aten._local_scalar_dense.default)
         return func(*args, **(kwargs or {}))
 
 
@@ -83,29 +83,53 @@ def _module(kind: str, *, in_features: int, out_features: int, dtype: torch.dtyp
             dtype=dtype,
         )
         module.cdquant_codes.random_(0, 256)
-        module.cdquant_scales.fill_(1.0)
-        module.cdquant_offsets.zero_()
+        module.cdquant_scales.uniform_(0.25, 1.0)
+        module.cdquant_offsets.uniform_(-1.0, 1.0)
     else:
         module = ReCastLinear(
             bits=2,
             in_features=in_features,
             out_features=out_features,
             group_size=128,
-            sym=True,
-            recast_mode="signed",
+            sym=kind != "asymmetric",
+            recast_mode="signed" if kind == "recast" else kind,
             bias=True,
             format=FORMAT.RECAST,
             dtype=dtype,
         )
-        module.recast_codes.random_(0, 256)
-        module.recast_scales.fill_(1.0)
-    module.bias.zero_()
+        if kind == "ternary":
+            module.recast_codes.random_(0, 243)
+            tail = in_features % 5
+            if tail:
+                module.recast_codes[:, -1].remainder_(3**tail)
+        else:
+            module.recast_codes.random_(0, 256)
+        module.recast_scales.uniform_(0.25, 1.0)
+        if kind == "asymmetric":
+            module.recast_zeros.random_(0, 4)
+    module.bias.uniform_(-1, 1)
     module.post_init()
     return module
 
 
 def _tiled_cat_reference(module, x: torch.Tensor) -> torch.Tensor:
-    """The previous per-output-tile ``cat`` implementation, kept as an oracle."""
+    """Decode fixture bytes independently and preserve the old reduction shapes."""
+
+    columns = torch.arange(module.in_features, device=x.device)
+    groups = columns // module.group_size
+    if isinstance(module, CDQuantLinear):
+        codes = (module.cdquant_codes[:, columns // 4] >> (2 * (columns % 4))) & 3
+        weight = module.cdquant_scales[:, groups].float() * codes.float()
+        weight += module.cdquant_offsets[:, groups].float()
+    else:
+        if module.recast_mode == "ternary":
+            codes = (module.recast_codes[:, columns // 5] // (3 ** (columns % 5))) % 3
+            centered = codes.float() - 1
+        else:
+            codes = (module.recast_codes[:, columns // 4] >> (2 * (columns % 4))) & 3
+            zeros = module.recast_zeros
+            centered = codes.float() - (2 if zeros is None else zeros[:, groups].float())
+        weight = module.recast_scales[:, groups].float() * centered
 
     rows = module.input_rows(x)
     dtype = x.dtype
@@ -114,17 +138,15 @@ def _tiled_cat_reference(module, x: torch.Tensor) -> torch.Tensor:
     chunks = []
     for start in range(0, module.out_features, rows_per_tile):
         stop = min(start + rows_per_tile, module.out_features)
-        weight = module._decoded_rows(start, stop)
-        y = torch.nn.functional.linear(flat, weight)
+        y = torch.nn.functional.linear(flat, weight[start:stop])
         if module.bias is not None:
             y = y + module.bias[start:stop]
         chunks.append(y)
-        del weight
     out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=-1)
     return out.reshape(*x.shape[:-1], module.out_features).to(dtype)
 
 
-@pytest.mark.parametrize("kind", ("cdquant", "recast"))
+@pytest.mark.parametrize("kind", ("cdquant", "recast", "asymmetric", "ternary"))
 @pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16, torch.float32))
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("out_features", (96, 101, 9, 3))
@@ -144,7 +166,7 @@ def test_tiled_forward_matches_cat_reference_bitwise(
     assert torch.equal(actual, expected)
 
 
-@pytest.mark.parametrize("kind", ("cdquant", "recast"))
+@pytest.mark.parametrize("kind", ("cdquant", "recast", "asymmetric", "ternary"))
 @pytest.mark.parametrize("device", DEVICES)
 def test_tiled_forward_does_not_read_device_scalars(kind, device):
     module = _module(
@@ -160,11 +182,41 @@ def test_tiled_forward_does_not_read_device_scalars(kind, device):
     assert probe.count == 0, f"{kind} forward read {probe.count} device scalars"
 
 
+@pytest.mark.parametrize("kind", ("cdquant", "recast", "asymmetric", "ternary"))
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("assign", (False, True))
+def test_state_dict_load_revalidates_forward_payload(kind, device, assign):
+    module = _module(
+        kind, in_features=64, out_features=9, dtype=torch.float32
+    ).to(device)
+    module.DECODE_TILE_VALUES = 8 * module.in_features
+    state = {name: tensor.clone() for name, tensor in module.state_dict().items()}
+    scale_name = "cdquant_scales" if kind == "cdquant" else "recast_scales"
+    scale = state[scale_name][-1, 0].item()
+    state[scale_name][-1, 0] = float("nan")
+    x = torch.randn(3, 64, device=device)
+
+    module.load_state_dict(state, assign=assign)
+    with torch.no_grad(), pytest.raises(ValueError, match="scales contain.*non-finite"):
+        module(x)
+
+    # Retry on a fresh module. A successful forward fixes the module's weights and dtype.
+    restored = _module(kind, in_features=64, out_features=9, dtype=torch.float32).to(device)
+    restored.DECODE_TILE_VALUES = module.DECODE_TILE_VALUES
+    state[scale_name][-1, 0] = scale
+    restored.load_state_dict(state, assign=assign)
+    with torch.no_grad():
+        expected = _tiled_cat_reference(restored, x)
+        actual = restored(x)
+        with _ScalarReads() as probe:
+            repeated = restored(x)
+    assert torch.equal(actual, expected)
+    assert torch.equal(repeated, expected)
+    assert probe.count == 0
+
+
 @pytest.mark.parametrize("kind", ("cdquant", "recast"))
-@pytest.mark.parametrize(
-    "device",
-    ["cpu"] + (["cuda"] if torch.cuda.is_available() else []),
-)
+@pytest.mark.parametrize("device", DEVICES)
 def test_tiled_forward_live_output_assembly_is_bounded(kind, device):
     module = _module(
         kind, in_features=128, out_features=512, dtype=torch.bfloat16

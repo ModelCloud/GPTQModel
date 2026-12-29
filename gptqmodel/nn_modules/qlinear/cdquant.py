@@ -231,6 +231,7 @@ class CDQuantLinear(WeightOnlyQuantLinear):
             raise ValueError(
                 f"CDQuantLinear supports bits {CDQUANT_BITS}, got {self.bits!r}."
             )
+        self._packed_validated = False
         if register_buffers:
             self._allocate_buffers(bias=bias)
         elif not bias:
@@ -327,6 +328,7 @@ class CDQuantLinear(WeightOnlyQuantLinear):
                 )
         if not hasattr(self, "cdquant_codes"):
             self._allocate_buffers(bias=bias is not None)
+        self._packed_validated = False
         device = self.cdquant_codes.device
         self.cdquant_codes.data.copy_(
             cdquant_result.codes.to(device=device)
@@ -339,10 +341,17 @@ class CDQuantLinear(WeightOnlyQuantLinear):
         )
         if stored_bias is not None:
             self.bias.data.copy_(stored_bias.to(device=device))
+        self._packed_validated = True
         self.clear_weight_cache()
 
     # ------------------------------------------------------------------ validation
+    def _load_from_state_dict(self, *args, **kwargs):
+        # Direct state-dict loading can bypass post_init, including assign=True.
+        self._packed_validated = False
+        super()._load_from_state_dict(*args, **kwargs)
+
     def _validate_loaded_state(self) -> None:
+        self._packed_validated = False
         if self.checkpoint_payload_is_meta():
             return
         validate_cdquant_tensors(
@@ -357,6 +366,8 @@ class CDQuantLinear(WeightOnlyQuantLinear):
         bias = getattr(self, "bias", None)
         if bias is not None and not bool(torch.isfinite(bias).all()):
             raise ValueError(f"CDQuantLinear `{self.name}`: bias must be finite.")
+
+        self._packed_validated = True
 
     def validate_decode_range(self) -> None:
         self._validate_loaded_state()
@@ -402,6 +413,8 @@ class CDQuantLinear(WeightOnlyQuantLinear):
                 f"{type(self).__name__}({self.name}) expected input width "
                 f"{self.in_features}, got {x.shape[-1]}."
             )
+        if not self._packed_validated:
+            self._validate_loaded_state()
         dtype = x.dtype
         flat = x.reshape(rows, self.in_features).to(torch.float32)
         rows_per_tile = max(1, self.DECODE_TILE_VALUES // max(1, self.in_features))

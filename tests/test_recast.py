@@ -345,3 +345,42 @@ def test_post_init_and_decode_reject_corrupted_scales():
         module.post_init()
     with pytest.raises(ValueError, match="non-finite"):
         module.dequantize_weight()
+
+
+@pytest.mark.parametrize("scale", (2.0**-26, 65536.0))
+def test_pack_rejects_scale_outside_fp16_storage(scale):
+    module = ReCastLinear(
+        bits=2, in_features=4, out_features=2, group_size=-1,
+        sym=True, recast_mode="signed",
+    )
+    scales = torch.ones((2, 1), dtype=torch.float32)
+    result = recast.ReCastQuantResult(
+        codes=torch.full((2, 1), 0xFF, dtype=torch.uint8),
+        scales=scales,
+        zeros=None,
+        quantized_weight=torch.ones((2, 4)),
+        in_features=4,
+        out_features=2,
+        bits=2,
+        group_size=-1,
+        mode="signed",
+    )
+    buffers = {name: tensor.clone() for name, tensor in module.state_dict().items()}
+    scales[-1, 0] = scale
+    with pytest.raises(ValueError, match="finite and non-zero in float16"):
+        module.pack(recast_result=result)
+    for name, tensor in module.state_dict().items():
+        assert torch.equal(tensor, buffers[name])
+
+    scales[-1, 0] = 0.5
+    module.pack(recast_result=result)
+    assert torch.equal(module(torch.ones(1, 4)), torch.tensor([[4.0, 2.0]]))
+
+
+def test_assign_state_dict_requires_fp16_recast_scales():
+    module = ReCastLinear(bits=2, in_features=4, out_features=2, group_size=-1)
+    state = module.state_dict()
+    state["recast_scales"] = torch.full((2, 1), 1e100, dtype=torch.float64)
+    module.load_state_dict(state, assign=True)
+    with torch.no_grad(), pytest.raises(ValueError, match="scales must be float16"):
+        module(torch.ones((1, 4)))

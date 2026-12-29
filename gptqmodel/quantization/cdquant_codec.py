@@ -425,8 +425,8 @@ def decode_cdquant_weight(
 ) -> torch.Tensor:
     """Decode ``scale * code + offset`` in wide precision.
 
-    ``validate=False`` skips the finite, positive-scale and padding checks for
-    callers whose immutable packed buffers were already validated at load time.
+    ``validate=False`` skips the grid and padding checks for callers whose
+    immutable packed buffers have already been validated.
     """
 
     if not isinstance(packed, torch.Tensor) or packed.ndim != 2:

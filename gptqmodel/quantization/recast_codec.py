@@ -268,6 +268,23 @@ def _validate_packed(packed: torch.Tensor, out_features: int, in_features: int, 
         )
 
 
+def _validate_code_values(
+    packed: torch.Tensor, in_features: int, bits: int, mode: str, *, check_padding: bool
+) -> None:
+    if mode == "ternary":
+        if bool((packed >= 243).any()):
+            raise ValueError("ReCast ternary full byte must be below 243.")
+        tail = in_features % 5
+        if check_padding and tail:
+            limit = 3**tail
+            if bool((packed[:, -1] >= limit).any()):
+                raise ValueError(f"ReCast ternary partial byte must be below {limit}.")
+    elif check_padding:
+        remainder_bits = (in_features * bits) % 8
+        if remainder_bits and bool((packed[:, -1] >> remainder_bits).any()):
+            raise ValueError("ReCast packed codes have non-zero padding bits.")
+
+
 def unpack_recast_codes(
     packed: torch.Tensor,
     out_features: int,
@@ -285,28 +302,22 @@ def unpack_recast_codes(
     if not isinstance(check_padding, bool):
         raise TypeError("check_padding must be a bool.")
     _validate_packed(packed, out_features, in_features, bits, mode)
-    device = packed.device
+    _validate_code_values(packed, in_features, bits, mode, check_padding=check_padding)
+    return _unpack_recast_codes(packed, out_features, in_features, bits, mode)
 
+
+def _unpack_recast_codes(
+    packed: torch.Tensor, out_features: int, in_features: int, bits: int, mode: str
+) -> torch.Tensor:
+    device = packed.device
     if mode == "ternary":
         chunks = math.ceil(in_features / 5)
-        values = packed.to(torch.int64)
-        if check_padding:
-            if bool((values >= 243).any()):
-                raise ValueError("ReCast ternary full byte must be below 243.")
-            tail = in_features % 5
-            if tail:
-                limit = 3**tail
-                if bool((values[:, -1] >= limit).any()):
-                    raise ValueError(
-                        f"ReCast ternary partial byte must be below {limit}."
-                    )
+        remainder = packed.to(torch.int64)
         digits = torch.empty((out_features, chunks, 5), dtype=torch.int64, device=device)
-        remainder = values.clone()
         for index in range(5):
             digits[:, :, index] = remainder % 3
-            remainder = remainder // 3
-        if bool((remainder != 0).any()):
-            raise ValueError("ReCast ternary byte contains a digit above 2.")
+            if index < 4:
+                remainder = remainder // 3
         return digits.view(out_features, chunks * 5)[:, :in_features]
 
     codes_per_chunk = 8 // gcd(8, bits)
@@ -332,19 +343,7 @@ def unpack_recast_codes(
     )
     for index in range(codes_per_chunk):
         codes[:, :, index] = (words >> (index * bits)) & mask
-    flat = codes.view(out_features, chunks * codes_per_chunk)
-    result = flat[:, :in_features]
-    if check_padding:
-        remainder_bits = (in_features * bits) % 8
-        if remainder_bits:
-            last_byte = packed[:, -1].to(torch.int64)
-            if bool((last_byte >> remainder_bits).any()):
-                raise ValueError("ReCast packed codes have non-zero padding bits.")
-        padded_columns = chunks * codes_per_chunk
-        if padded_columns != in_features:
-            if bool((flat[:, in_features:]).any()):
-                raise ValueError("ReCast packed codes have non-zero padded codes.")
-    return result
+    return codes.view(out_features, chunks * codes_per_chunk)[:, :in_features]
 
 
 def _validate_grid_tensors(
@@ -364,9 +363,10 @@ def _validate_grid_tensors(
         raise ValueError(
             f"scales must have shape {(rows, groups)}, got {tuple(scales.shape)}."
         )
-    allowed = (torch.float16, torch.float32, torch.float64)
-    if scales.dtype not in allowed or (strict_scale_dtype and scales.dtype != torch.float16):
-        raise ValueError(f"ReCast scales must be float16/32/64, got {scales.dtype}.")
+    allowed = (torch.float16,) if strict_scale_dtype else (torch.float16, torch.float32, torch.float64)
+    allowed_name = "float16" if strict_scale_dtype else "float16/32/64"
+    if scales.dtype not in allowed:
+        raise ValueError(f"ReCast scales must be {allowed_name}, got {scales.dtype}.")
     if not bool(torch.isfinite(scales).all()):
         raise ValueError("ReCast scales contain non-finite values.")
     if mode == "signed":
@@ -425,6 +425,7 @@ def validate_recast_tensors(
     bits: int,
     mode: str,
     out_features: int | None = None,
+    strict_scale_dtype: bool = False,
 ) -> None:
     """Validate shapes, ranges, finiteness, and stream padding."""
 
@@ -441,11 +442,9 @@ def validate_recast_tensors(
     _validate_packed(packed, rows, in_features, bits, mode)
     groups = recast_group_count(in_features, group_size)
     _validate_grid_tensors(
-        scales, zeros, rows, groups, bits, mode, strict_scale_dtype=False
+        scales, zeros, rows, groups, bits, mode, strict_scale_dtype=strict_scale_dtype
     )
-    unpack_recast_codes(
-        packed, rows, in_features, bits, mode, check_padding=True
-    )
+    _validate_code_values(packed, in_features, bits, mode, check_padding=True)
 
 
 def encode_recast_codes(
@@ -504,8 +503,8 @@ def decode_recast_weight(
 ) -> torch.Tensor:
     """Decode packed codes into ``dtype`` weights ``[rows, in_features]``.
 
-    ``validate=False`` skips the redundant packed-shape and grid checks for
-    callers whose immutable packed buffers were already validated at load time.
+    ``validate=False`` skips the grid and packed-value checks for callers
+    whose immutable packed buffers have already been validated.
     """
 
     mode, bits = _validate_mode_bits(mode, bits)
@@ -520,15 +519,14 @@ def decode_recast_weight(
         )
     in_features = _validate_positive_int(in_features, "in_features")
     _validate_group_size(group_size)
+    _validate_packed(packed, rows, in_features, bits, mode)
     if validate:
-        _validate_packed(packed, rows, in_features, bits, mode)
         groups = recast_group_count(in_features, group_size)
         _validate_grid_tensors(scales, zeros, rows, groups, bits, mode)
+        _validate_code_values(packed, in_features, bits, mode, check_padding=True)
     if mode == "asymmetric" and zeros is None:
         raise ValueError("ReCast asymmetric decode requires zero points.")
-    codes = unpack_recast_codes(
-        packed, rows, in_features, bits, mode, check_padding=False
-    ).to(dtype=dtype, device=packed.device)
+    codes = _unpack_recast_codes(packed, rows, in_features, bits, mode).to(dtype)
     s = scales.to(device=packed.device, dtype=dtype)
     step = _effective_group_size(in_features, group_size)
     group_of_col = torch.arange(in_features, dtype=torch.int64, device=packed.device) // step
