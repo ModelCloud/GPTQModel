@@ -377,3 +377,36 @@ def test_dynamic_rule_order_affects_config_equality():
     assert DtypePlan.resolve(model, general, torch.float32).for_module("0") == torch.bfloat16
     assert specific != general
     assert len({specific, general, DtypeConfig(dynamic=specific.dynamic)}) == 2
+
+
+@pytest.mark.parametrize("field", ["parameters", "buffers"])
+def test_dtype_plan_snapshots_storage(field):
+    from copy import deepcopy
+
+    from gptqmodel import DtypePlan
+
+    entries = {"a": torch.float16, "b": torch.int64}
+    plan = DtypePlan(torch.float32, **{"parameters": {}, field: entries})
+    entries.clear()
+    assert plan.for_tensor("a") == torch.float16
+    assert plan.for_tensor("b") == torch.int64
+    with pytest.raises(TypeError):
+        getattr(plan, field)["a"] = torch.float32
+    reverse = {"b": torch.int64, "a": torch.float16}
+    reordered = DtypePlan(torch.float32, **{"parameters": {}, field: reverse})
+    assert plan == reordered == deepcopy(plan)
+    assert hash(plan) == hash(reordered)
+
+
+def test_installed_dtype_metadata_is_read_only():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    plan = DtypePlan.resolve(model, DtypeConfig(weights=torch.float16), torch.float32)
+    model.half()
+    plan.install(model)
+    with pytest.raises(TypeError):
+        model.dtypes.parameters["0.weight"] = torch.float32
+    with pytest.raises(TypeError):
+        plan.parameters["0.weight"] = torch.float32
+    assert model._planned_storage_dtypes["0.weight"] == model[0].weight.dtype

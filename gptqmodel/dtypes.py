@@ -55,36 +55,47 @@ def _checkpoint_dtype(value):
     return getattr(value, "dtype", None)
 
 
-class _DtypeRules(Mapping[str, torch.dtype]):
-    """Read-only snapshot. Rule order matters because the first match wins."""
+class _DtypeMap(Mapping[str, torch.dtype]):
+    """Read-only dtype snapshot supporting copies and serialization."""
 
-    __slots__ = ("_rules",)
+    __slots__ = ("_data",)
 
-    def __init__(self, rules):
-        self._rules = MappingProxyType(dict(rules))
+    def __init__(self, entries):
+        self._data = MappingProxyType(dict(entries))
 
     def __getitem__(self, key):
-        return self._rules[key]
+        return self._data[key]
 
     def __iter__(self):
-        return iter(self._rules)
+        return iter(self._data)
 
     def __len__(self):
-        return len(self._rules)
-
-    def __eq__(self, other):
-        if isinstance(other, _DtypeRules):
-            return tuple(self.items()) == tuple(other.items())
-        return super().__eq__(other)
+        return len(self._data)
 
     def __hash__(self):
-        return hash(tuple(self.items()))
+        return hash(frozenset(self.items()))
 
     def __reduce__(self):
         return type(self), (dict(self),)
 
     def __repr__(self):
         return repr(dict(self))
+
+
+class _DtypeRules(_DtypeMap):
+    """Rule order matters because the first match wins."""
+
+    __slots__ = ()
+
+    def __eq__(self, other):
+        if isinstance(other, _DtypeRules):
+            return tuple(self.items()) == tuple(other.items())
+        if isinstance(other, _DtypeMap):
+            return False
+        return super().__eq__(other)
+
+    def __hash__(self):
+        return hash(tuple(self.items()))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -141,6 +152,11 @@ class DtypePlan:
     compute: torch.dtype
     parameters: Mapping[str, torch.dtype]
     buffers: Mapping[str, torch.dtype] | None = None
+
+    def __post_init__(self):
+        object.__setattr__(self, "parameters", _DtypeMap(self.parameters))
+        if self.buffers is not None:
+            object.__setattr__(self, "buffers", _DtypeMap(self.buffers))
 
     def for_tensor(self, name: str) -> torch.dtype:
         """Return the storage dtype of a parameter or buffer, defaulting to compute."""
