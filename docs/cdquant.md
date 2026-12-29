@@ -64,6 +64,28 @@ precision. The final projection error uses the decoded stored grid.
 Low-sample fallback uses an identity Hessian. With calibration, weighted rows
 contribute `X.T @ diag(row_weights) @ X` in FP64.
 
+## Quantization scratch
+
+The solver keeps transient work bounded by row chunks. Candidate construction
+reuses one `[rows, gammas, group_width]` residual buffer per group: the quotient,
+rounded codes, decoded grid and residual are written in place instead of
+allocating a fresh plane for each candidate. Initial gamma scoring multiplies
+its product plane in place, and refinement reuses its candidate product plane.
+
+Damping clones the Hessian once and adds `lambda` on the diagonal instead of
+materializing `torch.eye(columns)`, its scaled copy and the sum. The objective
+pair uses one residual plane for both the loss and projection terms. Each row
+chunk writes directly into preallocated packed, scale, offset and decoded
+output tensors, and FP64 projection and calibration-energy sums run in bounded
+row chunks (`_DECODE_CHUNK_ELEMENT_BUDGET`, `_PROJECTION_CHUNK_ELEMENT_BUDGET`
+and `_ENERGY_CHUNK_ELEMENT_BUDGET`). No scratch is cached between calls.
+
+Codes, scales, offsets and decoded weights are bitwise unchanged from the
+uncached formulation; only FP64 scalar projection and energy sums can round
+across chunk boundaries. See
+[CDQuant and ReCast quantization scratch](kernel-scratch-lifecycle.md#cdquant-and-recast-quantization-scratch)
+for the old/new tensor lifecycle and measurements.
+
 ## Checkpoint layout
 
 The persisted layout is `cdquant-affine-v1`:
