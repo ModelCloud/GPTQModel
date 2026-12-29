@@ -102,6 +102,8 @@ class BACKEND(str, Enum):
     FITQ_CUDA = "fitq_cuda"
     # CDQuant affine group-grid decoder
     CDQUANT_TORCH = "cdquant_torch"
+    # OWQ mixed-precision decoder with weak-column compensation
+    OWQ_TORCH = "owq_torch"
     # KronQ bidirectional incoherence affine decoder
     KRONQ_TORCH = "kronq_torch"
     # ReCast uniform group-grid decoder
@@ -219,6 +221,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     },
     "cdquant": {
         BACKEND.TORCH: BACKEND.CDQUANT_TORCH,
+    },
+    "owq": {
+        BACKEND.TORCH: BACKEND.OWQ_TORCH,
     },
     "kronq": {
         BACKEND.TORCH: BACKEND.KRONQ_TORCH,

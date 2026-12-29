@@ -247,6 +247,9 @@ def resolve_module_constructor_config(
             # silently broadcast across every stage (#5659).
             if "krot" in overrides:
                 options["krot"] = _normalize_paro_krot(overrides["krot"])
+        elif format == FORMAT.OWQ:
+            if overrides.get("weak_columns") is not None:
+                options["weak_columns"] = int(overrides["weak_columns"])
         elif format in (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4):
             for key in (
                 "had_block", "activation_precision", "pre_mode", "pre_alpha",
@@ -342,6 +345,11 @@ def module_constructor_config(
         }
     elif quant_type == "recast":
         options = {"recast_mode": module.recast_mode}
+    elif quant_type == "owq":
+        options = {
+            "weak_columns": int(getattr(module, "weak_columns", 0)),
+            "layout_version": getattr(module, "layout_version", "owq-v1"),
+        }
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":

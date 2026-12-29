@@ -31,6 +31,7 @@ from .config import (
                      CPTCodebookConfig,
                      CDQuantConfig,
                      KronQConfig,
+                     OWQConfig,
                      ReCastConfig,
                      EBSSConfig,
                      DRQConfig,
@@ -152,4 +153,5 @@ from .recipe import KEEP, DynamicModuleTargeting, RecipeMix, T
 from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant
+from .owq import OWQ
 from .kronq import KronQ

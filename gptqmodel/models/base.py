@@ -265,6 +265,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.FITQ,
     ProcessorStep.CDQUANT,
     ProcessorStep.KRONQ,
+    ProcessorStep.OWQ,
     ProcessorStep.RECAST,
     ProcessorStep.TESSERAQ,
     ProcessorStep.MACAQ,
@@ -1284,6 +1285,7 @@ _METHOD_PACK_BACKEND = {
     METHOD.FITQ: BACKEND.FITQ_TORCH,
     METHOD.CDQUANT: BACKEND.CDQUANT_TORCH,
     METHOD.KRONQ: BACKEND.KRONQ_TORCH,
+    METHOD.OWQ: BACKEND.OWQ_TORCH,
     METHOD.RECAST: BACKEND.RECAST_TORCH,
     METHOD.FTQ: BACKEND.FTQ,
     METHOD.MDBF: BACKEND.MDBF_TORCH,
@@ -10268,6 +10270,7 @@ class BaseQModel(nn.Module):
             METHOD.FITQ,
             METHOD.CDQUANT,
             METHOD.KRONQ,
+            METHOD.OWQ,
             METHOD.RECAST,
             METHOD.FTQ,
             METHOD.MDBF,
@@ -10278,7 +10281,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/OWQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

@@ -169,6 +169,11 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "kronq_gid",
     "kronq_input_mul",
     "kronq_output_mul",
+    "owq_qweight",
+    "owq_scales",
+    "owq_zeros",
+    "owq_weak_weight",
+    "owq_weak_indices",
     "recast_codes",
     "recast_scales",
     "recast_zeros",
@@ -2966,6 +2971,18 @@ def ModelWriter(cls):
                 layout_version=quantize_config.layout_version,
                 cdquant_bits=str(quantize_config.bits),
                 cdquant_group_size=str(quantize_config.group_size),
+            )
+        elif quant_method == METHOD.OWQ:
+            metadata_dict.update(
+                quant_method=METHOD.OWQ.value,
+                checkpoint_format=FORMAT.OWQ.value,
+                layout_version=quantize_config.layout_version,
+                owq_bits=str(quantize_config.bits),
+                owq_weak_columns=(
+                    "auto"
+                    if quantize_config.weak_columns is None
+                    else str(quantize_config.weak_columns)
+                ),
             )
         elif quant_method == METHOD.KRONQ:
             metadata_dict.update(

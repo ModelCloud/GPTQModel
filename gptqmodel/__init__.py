@@ -509,6 +509,7 @@ from .quantization import (
     NormType,
     NVFP4Config,
     OstQuantConfig,
+    OWQConfig,
     ParoConfig,
     QEPConfig,
     QescConfig,
