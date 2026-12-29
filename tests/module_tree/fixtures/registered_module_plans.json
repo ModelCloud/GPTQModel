@@ -26,6 +26,7 @@
     "depth_anything": "DepthAnythingQModel",
     "dinov2": "Dinov2QModel",
     "dinov2_with_registers": "Dinov2WithRegistersQModel",
+    "dinov3_vit": "DINOv3ViTQModel",
     "pp_ocrv5_mobile_rec": "PPOCRV5MobileRecQModel",
     "pp_ocrv5_server_rec": "PPOCRV5ServerRecQModel",
     "pp_ocrv6_small_rec": "PPOCRV6SmallRecQModel",
@@ -1550,6 +1551,19 @@
       ]
     },
     "Dinov2WithRegistersQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["attention_scale:!"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["mlp_scale:!"]
+      ]
+    },
+    "DINOv3ViTQModel/gptq": {
       "layers": ["encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],

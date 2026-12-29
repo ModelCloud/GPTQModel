@@ -800,6 +800,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.vit_msn.configuration.ViTMSNConfig": ["vit_msn"],
     "gptqmodel.models.ports.dinov2.configuration.Dinov2Config": ["dinov2"],
     "gptqmodel.models.ports.dinov2.configuration.Dinov2WithRegistersConfig": ["dinov2_with_registers"],
+    "gptqmodel.models.ports.dinov3_vit.configuration.DINOv3ViTConfig": ["dinov3_vit"],
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
         "pp_ocrv5_mobile_rec"
     ],
