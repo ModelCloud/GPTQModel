@@ -1194,14 +1194,11 @@ predicts relative depth from an RGB image. This port supports the nonhybrid ViT
 backbone with projected class-token readout. Hybrid convolutional backbones
 are outside this port's scope.
 
-```python
-model = GPTQModel.load("Intel/dpt-large")
-inputs = model.processor(images=image, return_tensors="pt")
-output = model(**inputs)
-depth = model.processor.post_process_depth_estimation(
-    output, target_sizes=[(image.height, image.width)]
-)[0]["predicted_depth"]
-```
+Load with `model = GPTQModel.load("Intel/dpt-large")` and run
+`output = model(**model.processor(images=image))`. The raw map is
+`output.predicted_depth`. To restore the image dimensions, call
+`model.processor.post_process_depth_estimation(output, target_sizes=[(image.height, image.width)])`
+and read `predicted_depth` from the first result.
 
 GPTQ and plain AWQ quantize six attention and MLP projections in each of
 24 encoder blocks. Patch embeddings, readouts, reassembly, fusion and the
