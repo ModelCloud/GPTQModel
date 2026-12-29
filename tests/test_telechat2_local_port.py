@@ -254,7 +254,7 @@ def test_headless_checkpoint_fails_without_inventing_a_language_head(tmp_path):
 
 @pytest.mark.parametrize("kvheads,postnorm,offload", [(4, False, False), (2, True, True), (1, False, True)])
 def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvheads, postnorm, offload):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
     model = _model(vocab_size=131080, num_key_value_heads=kvheads,
@@ -263,7 +263,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
     _assets(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
     wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
-                            attn_implementation="eager")
+                            attn=EagerAttn())
     calibration = [{"input_ids": torch.tensor([[4, 25718, 32471, 5, 9, 10, 11, 12]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
     dense = {key: value.to(torch.float16) for key, value in model.state_dict().items()}
@@ -293,7 +293,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
         wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
         wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-                                 attn_implementation="eager")
+                                 attn=EagerAttn())
         for name, value in wrapper.model.state_dict().items():
             torch.testing.assert_close(value, state[name], atol=0, rtol=0)
         assert {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected
@@ -304,7 +304,7 @@ def test_public_awq_scale_search_all_linears_and_two_exact_reloads(tmp_path, kvh
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path, monkeypatch, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
     if bypass is not None:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     else:
@@ -323,7 +323,7 @@ def test_public_real_tokenizer_model_hostile_selection_and_two_reloads(tmp_path,
         path.write_text(json.dumps(payload))
     for cycle in range(3):
         loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                               attn_implementation="eager")
+                               attn=EagerAttn())
         assert type(loaded.model) is Telechat2ForCausalLM
         assert isinstance(loaded.tokenizer, Telechat2Tokenizer)
         assert not loaded.trust_remote_code

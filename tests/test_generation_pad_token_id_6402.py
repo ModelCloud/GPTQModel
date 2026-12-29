@@ -23,7 +23,7 @@ import pytest
 import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import GPTQModel
+from gptqmodel import EagerAttn, GPTQModel
 from gptqmodel.utils.backend import BACKEND
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -67,7 +67,7 @@ def _load(path):
         device="cpu",
         dtype=torch.float32,
         backend=BACKEND.TORCH,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
 
 

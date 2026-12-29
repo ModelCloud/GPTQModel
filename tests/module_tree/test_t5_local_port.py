@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, EagerAttn, GPTQModel, ModelConfig
 from gptqmodel.models.definitions.t5 import MT5QModel, T5QModel, UMT5QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
@@ -212,7 +212,7 @@ def test_unscaled_shared_checkpoint(tmp_path, model_type):
 def test_local_t5_cached_decoder_and_embedding_ownership(tmp_path, gated):
     original = checkpoint(tmp_path, gated)
     wrapped = GPTQModel.load(tmp_path, dtype=torch.float32, device="cpu", backend=BACKEND.TORCH,
-                             attn_implementation="eager")
+                             attn=EagerAttn())
     model = wrapped.model
     assert isinstance(wrapped.tokenizer.tokenizer, T5Tokenizer)
     row = example()

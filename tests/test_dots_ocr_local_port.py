@@ -23,7 +23,7 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
 from gptqmodel.models.definitions.dots_ocr import DotsOCRQModel
 from gptqmodel.models.ports.dots_ocr import (
     DotsImageProcessor,
@@ -587,7 +587,7 @@ def test_text_only_quantizes_decoder_projections_and_round_trips(method):
             quant=config,
             backend=BACKEND.TORCH,
             dtype=torch.float16,
-            attn_implementation="eager",
+            attn=EagerAttn(),
             tokenizer=_synthetic_tokenizer(),
         )
         if method == "awq_lazy":
@@ -657,7 +657,7 @@ def test_text_only_quantizes_decoder_projections_and_round_trips(method):
             backend=BACKEND.TORCH,
             device="cpu",
             dtype=torch.float16,
-            attn_implementation="eager",
+            attn=EagerAttn(),
             tokenizer=_synthetic_tokenizer(),
         )
         loaded_packed = {

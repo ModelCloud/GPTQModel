@@ -12,7 +12,7 @@ from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.fun_asr_nano import FunAsrNanoQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.fun_asr_nano.checkpoint import checkpoint_key
@@ -191,7 +191,7 @@ def test_nested_assets_and_packed_decoder_round_trip(tmp_path, nested_checkpoint
     root, subfolder = nested_checkpoint
     quant = method(bits=4, group_size=16, sym=method is GPTQConfig, device="cpu",
                    offload_to_disk=method is GPTQConfig, fallback=None)
-    args = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "local_files_only": True, "attn_implementation": "eager"}
+    args = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "local_files_only": True, "attn": EagerAttn()}
     source = GPTQModel.load(root, subfolder=subfolder, quant=quant, **args)
     if source.checkpoint_source is not None:
         assert source.checkpoint_source.resolve_tensor_source("model.language_model.layers.0.self_attn.q", "weight")[0] == (

@@ -85,7 +85,7 @@ from ..utils.linalg_warmup import (  # noqa: E402
 )
 from ..utils.model import auto_dtype, find_modules  # noqa: E402
 from ..utils.kernel import KernelConfig, configure_kernel, resolve_kernel_config  # noqa: E402
-from ..utils.backend_config import Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
+from ..utils.backend_config import AttnConfig, Backend, RuntimeConfig, resolve_quantize_backend  # noqa: E402
 from ..utils.p2p import P2PConfig  # noqa: E402
 from ..utils.torch import torch_empty_cache  # noqa: E402
 from ._const import normalize_device  # noqa: E402
@@ -1414,6 +1414,7 @@ class GPTQModel:
             kernel: Optional[Union[KernelConfig, Dict]] = None,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
+            attn: Optional[AttnConfig] = None,
             state: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[TokenizerBase] = None,
             convert_bin: bool = False,
@@ -1421,6 +1422,15 @@ class GPTQModel:
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
+        if "attn_implementation" in kwargs:
+            raise TypeError(
+                'GPTQModel.load: `attn_implementation` was removed. Use `attn=SDPAttn()` '
+                'or another AttnConfig subclass.'
+            )
+        if attn is not None:
+            if not isinstance(attn, AttnConfig):
+                raise TypeError("attn must be an AttnConfig or None")
+            kwargs["attn_implementation"] = attn.implementation
         validate_checkpoint_auth(auth)
         ensure_nofile_limit()
         for key in (

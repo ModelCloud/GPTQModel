@@ -4,7 +4,7 @@
 
 ``from_quantized`` consumed its known options and let every other keyword reach
 ``QuantizeConfig.load``, which ignored it. A typo of a real option
-(``dtpye=``, ``attn_implmentation=``) or an option that does not apply
+(``dtpye=``, ``atnn=``) or an option that does not apply
 (``bits=``) therefore "succeeded" and changed nothing, while the unquantized
 path raises from the HF constructor. A passed ``quantize_config`` was dropped
 the same way, so the checkpoint's own config won without a word (#4945).
@@ -19,7 +19,7 @@ import pytest
 import torch
 from huggingface_hub import snapshot_download
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, Tokenizer
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, SDPAttn, Tokenizer
 from gptqmodel.models import loader as loader_module
 from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig
 
@@ -68,8 +68,9 @@ def quantized_checkpoint(tmp_path_factory, source_model_path):
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
+    assert model.model.config._attn_implementation == "eager"
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -112,11 +113,11 @@ def test_quantized_load_rejects_attn_implementation_typo_with_a_suggestion(
     quantized_checkpoint,
 ):
     with pytest.raises(TypeError, match="unexpected keyword argument") as excinfo:
-        GPTQModel.load(quantized_checkpoint, device="cpu", attn_implmentation="eager")
+        GPTQModel.load(quantized_checkpoint, device="cpu", atnn="eager")
 
     message = str(excinfo.value)
-    assert "`attn_implmentation`" in message
-    assert "did you mean `attn_implementation`" in message
+    assert "`atnn`" in message
+    assert "did you mean `attn`" in message
 
 
 def test_quantized_load_rejects_an_option_that_does_not_apply(quantized_checkpoint):
@@ -148,11 +149,12 @@ def test_quantized_load_accepts_its_documented_keywords(checkpoint_without_forma
         checkpoint_without_format,
         device="cpu",
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=SDPAttn(),
         backend=BACKEND.TORCH,
         format=FORMAT.GPTQ,
     )
 
+    assert model.model.config._attn_implementation == "sdpa"
     assert model.model.dtype == torch.float16
     assert model.quantize_config.bits == 4
     assert model.quantize_config.group_size == 128

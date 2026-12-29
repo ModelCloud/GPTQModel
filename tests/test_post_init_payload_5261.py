@@ -119,7 +119,7 @@ def _calibration(base: Path):
 
 
 def _quantize_format(base: Path, destination: Path, name: str) -> None:
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
     from gptqmodel.quantization.config import (
         GPTQConfig,
         NF12Config,
@@ -154,7 +154,7 @@ def _quantize_format(base: Path, destination: Path, name: str) -> None:
         quant=qcfg,
         backend=backend,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     model.quantize(
         CalibrationConfig(dataset=_calibration(base), batch_size=1, min_length=1),

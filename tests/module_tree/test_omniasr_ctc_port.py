@@ -8,7 +8,7 @@ import torch
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, decoders, models
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.omniasr import OmniASRCTCQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.omniasr import OmniASRCTCConfig, OmniASRForCTC
@@ -118,7 +118,7 @@ def test_nested_omniasr_ctc_processor_labels_and_greedy_padding(native_snapshot)
 def test_omniasr_ctc_quantization_and_offline_reload(tmp_path, native_snapshot, method):
     root, folder = native_snapshot
     common = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "local_files_only": True,
-              "attn_implementation": "eager"}
+              "attn": EagerAttn()}
     dense = GPTQModel.load(root, subfolder=folder, device="cpu", **common)
     norms = {name: param.detach().clone() for name, param in dense.model.named_parameters()
              if ".layer_norm." in name or ".final_layernorm." in name}

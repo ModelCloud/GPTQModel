@@ -85,11 +85,11 @@ def test_bfloat16_latent_tiles_share_the_projection_scale():
 
 @torch.inference_mode()
 def test_packed_bitnet_sdpa(packed):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, SDPAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     expected = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="sdpa",
+        str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn=SDPAttn(),
     ).model.eval()
     actual = load_checkpoint(packed, device="cpu", dtype=torch.float16)
     actual.set_attn_implementation("sdpa")

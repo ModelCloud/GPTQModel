@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, EagerAttn, GPTQModel, ModelConfig
 from gptqmodel.models.definitions.longt5 import LongT5QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.longt5.configuration import LongT5Config
@@ -139,7 +139,7 @@ def checkpoint(path, mode, *, shared_head=False):
 def test_longt5_packed_round_trip(tmp_path, mode, method):
     shared_head = mode == "local"
     original = checkpoint(tmp_path, mode, shared_head=shared_head)
-    wrapped = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH, attn_implementation="eager")
+    wrapped = GPTQModel.load(tmp_path, device="cpu", dtype=torch.float32, backend=BACKEND.TORCH, attn=EagerAttn())
     assert not wrapped.model.config.scale_decoder_outputs
     assert (wrapped.model.get_input_embeddings().weight is wrapped.model.get_output_embeddings().weight) == shared_head
     row = batches()

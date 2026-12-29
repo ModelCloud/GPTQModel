@@ -78,7 +78,7 @@ def test_gsq_method_checkpoint_roundtrip(tmp_path, method):
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
     from gptqmodel.models._const import DEVICE
     from gptqmodel.models.definitions.llama import LlamaQModel
     from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -130,7 +130,7 @@ def test_gsq_method_checkpoint_roundtrip(tmp_path, method):
     checkpoint = tmp_path / "quantized"
     wrapper.save(str(checkpoint))
     loaded = GPTQModel.load(str(checkpoint), backend=backend, device="cpu",
-                            dtype=torch.float16, attn_implementation="eager")
+                            dtype=torch.float16, attn=EagerAttn())
     assert loaded.quantize_config.gsq == gsq
     with torch.no_grad():
         after = loaded.model(ids, use_cache=False).logits.detach()
@@ -139,7 +139,7 @@ def test_gsq_method_checkpoint_roundtrip(tmp_path, method):
         # versus packed-forward difference even with GSQ disabled. Validate
         # reproducible checkpoint execution and serialized GSQ configuration.
         reloaded = GPTQModel.load(str(checkpoint), backend=backend, device="cpu",
-                                  dtype=torch.float16, attn_implementation="eager")
+                                  dtype=torch.float16, attn=EagerAttn())
         with torch.no_grad():
             again = reloaded.model(ids, use_cache=False).logits.detach()
         torch.testing.assert_close(again, after, rtol=0, atol=0)
@@ -277,7 +277,7 @@ def test_qqq_gsq_torch_checkpoint_roundtrip(tmp_path):
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import CalibrationConfig, GPTQModel
+    from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
     from gptqmodel.models._const import DEVICE
     from gptqmodel.models.definitions.llama import LlamaQModel
     from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
@@ -319,7 +319,7 @@ def test_qqq_gsq_torch_checkpoint_roundtrip(tmp_path):
     logits = []
     for _ in range(2):
         loaded = GPTQModel.load(str(checkpoint), backend=BACKEND.QQQ_TORCH,
-                                device="cpu", dtype=torch.float16, attn_implementation="eager")
+                                device="cpu", dtype=torch.float16, attn=EagerAttn())
         assert loaded.quantize_config.gsq == gsq
         with torch.no_grad():
             logits.append(loaded.model(ids, use_cache=False).logits.detach())

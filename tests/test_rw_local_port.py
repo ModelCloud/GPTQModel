@@ -267,14 +267,14 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
                                                ("mha", "falcon"), ("mqa", "falcon"), ("gqa", "falcon")])
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "0"), (True, "1")])
 def test_public_hostile_load_model_and_tokenizer_policy(tmp_path, monkeypatch, layout, model_type, trust, bypass):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
 
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     reference, marker = save_tiny_checkpoint(tmp_path, layout, model_type, hostile=True)
-    wrapped = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, attn_implementation="eager", dtype=torch.float32)
+    wrapped = GPTQModel.load(str(tmp_path), device="cpu", trust_remote_code=trust, attn=EagerAttn(), dtype=torch.float32)
     assert not marker.exists()
     assert isinstance(wrapped.model, FalconForCausalLM)
     if not reference.config.alibi:
@@ -325,7 +325,7 @@ def test_failure_repair_retry_subfolder_and_assign(tmp_path, layout, alias):
     ("mha", "refinedWebModel", False), ("mqa", "refinedWebModel", True), ("gqa", "refinedWeb", False),
     ("mha", "falcon", True), ("mqa", "falcon", False), ("gqa", "falcon", True)])
 def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tmp_path, layout, alias, offload):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization import FORMAT, METHOD
 
@@ -336,7 +336,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
                           format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
                           offload_to_disk_path=str(tmp_path / "offload"))
     wrapped = GPTQModel.load(str(original_dir), quant=qcfg, backend=BACKEND.TORCH,
-                            attn_implementation="eager", dtype=torch.float16)
+                            attn=EagerAttn(), dtype=torch.float16)
     # Actual public calibration, AWQ scale search, and packing.
     calibration = [{"input_ids": [1, 4, 6, 9, 3, 8, 5, 7] * 4, "attention_mask": [1] * 32},
                    {"input_ids": [1, 7, 5, 9, 8, 6, 4, 3] * 4, "attention_mask": [1] * 32}]
@@ -366,7 +366,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
         assert list(dest.glob("*.safetensors"))
         assert not list(dest.glob("*.bin"))
         wrapped = GPTQModel.load(str(dest), device="cpu", backend=BACKEND.TORCH,
-                                attn_implementation="eager", dtype=torch.float16)
+                                attn=EagerAttn(), dtype=torch.float16)
         restored = wrapped.model.state_dict()
         assert restored.keys() == state.keys()
         for key, tensor in state.items():

@@ -90,6 +90,32 @@ config.save(dst=output)
 processor.save(dst=output)
 ```
 
+### Selecting attention
+
+Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string
+directly to the loader. That keyword now raises `TypeError`, even when set to
+`None`. Select a backend with an `AttnConfig` subclass for dense or packed
+checkpoints. `SDPAttn()` selects scaled dot product attention (`sdpa`).
+Use `EagerAttn()` for eager attention or `Flash2Attn()` for FlashAttention 2.
+
+```python
+from gptqmodel import GPTQModel, SDPAttn
+
+model = GPTQModel.load(src="./checkpoint", attn=SDPAttn())
+```
+
+Omit `attn` to keep the loader's default selection. Checkpoint files need no changes.
+
+```mermaid
+flowchart LR
+    A[GPTQModel.load] --> B{Attention option}
+    B -->|attn_implementation| C[TypeError before checkpoint access]
+    B -->|AttnConfig| D[Forward implementation name]
+    B -->|Omitted or None| E[Use loader defaults]
+    D --> F[Dense or packed loader]
+    E --> F
+```
+
 ### Processor options
 
 Use `Processor.load(src=directory, backend="pil")` or `backend="torchvision"`

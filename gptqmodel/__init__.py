@@ -425,6 +425,10 @@ import torch
 from . import extension
 from .adapter.remote import RemoteAdapter
 from .backend import (  # noqa: F401
+    AttnConfig,
+    EagerAttn,
+    Flash2Attn,
+    SDPAttn,
     AwqGemmConfig,
     AwqTorchConfig,
     AwqTritonConfig,

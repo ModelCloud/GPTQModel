@@ -14,7 +14,7 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
-from gptqmodel import GPTQModel
+from gptqmodel import EagerAttn, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.utils.backend import BACKEND
 
@@ -255,7 +255,7 @@ def rounding_diagnostics(model, plan):
 def benchmark(method, path, args):
     backend = BACKEND.AUTO
     model = GPTQModel.load(path, backend=backend, device="cuda:0", dtype=torch.float16,
-                          fuse=False, attn_implementation="eager")
+                          fuse=False, attn=EagerAttn())
     assert model.quantize_config.bits == 4 and model.quantize_config.group_size == 128
     assert model.quantize_config.sym and not model.quantize_config.desc_act
     expected_kernel = "MarlinLinear" if method == "gptq" else "AwqMarlinLinear"

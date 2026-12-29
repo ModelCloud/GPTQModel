@@ -796,7 +796,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
     from gptqmodel.models.ports.runtime import TokenizersBackend
     from gptqmodel.quantization.config import GPTQConfig
 
@@ -827,7 +827,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
         quant=config,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert wrapper.checkpoint_source is not None
     ids = torch.tensor([[0, 1, 3, 4, 5, 6, 7]])
@@ -861,7 +861,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
         device="cpu",
         dtype=torch.float16,
         backend=BACKEND.TORCH,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     with torch.inference_mode():
         second = restored.model(

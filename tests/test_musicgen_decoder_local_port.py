@@ -63,7 +63,7 @@ def test_parallel_codebook_delay_pattern_and_generation(melody, tmp_path):
 @pytest.mark.parametrize("awq", [False, True])
 def test_conditioned_public_4bit_round_trip(melody, awq, tmp_path):
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import AWQConfig, GPTQConfig
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
@@ -74,7 +74,7 @@ def test_conditioned_public_4bit_round_trip(melody, awq, tmp_path):
     quant = AWQConfig if awq else GPTQConfig
     wrapper = GPTQModel.load(str(src), quant=quant(device="cpu", bits=4, group_size=16,
                                                              offload_to_disk_path=str(tmp_path / "offload")),
-                             backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager")
+                             backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn())
     torch.manual_seed(24)
     samples = [{"input_ids": torch.randint(0, 32, (2, 8)), "encoder_hidden_states": torch.randn(1, 4, 32).half()}
                for _ in range(2)]
@@ -91,7 +91,7 @@ def test_conditioned_public_4bit_round_trip(melody, awq, tmp_path):
     packed = tmp_path / "packed"
     wrapper.save(str(packed))
     restored = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-                              attn_implementation="eager")
+                              attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(before, restored.model(**samples[0]).logits, atol=0, rtol=0)
 

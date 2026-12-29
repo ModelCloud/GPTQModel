@@ -13,7 +13,7 @@ from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
 from transformers.cache_utils import DynamicCache
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.mimo import MimoQModel
 from gptqmodel.models.ports.mimo.configuration_mimo import MiMoConfig
 from gptqmodel.models.ports.mimo.modeling_mimo import MiMoForCausalLM
@@ -106,7 +106,7 @@ def test_public_load_local_model_and_tokenizer(tmp_path, monkeypatch, trust, byp
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust,
-                           attn_implementation="eager")
+                           attn=EagerAttn())
     assert isinstance(loaded, MimoQModel)
     assert type(loaded.model) is MiMoForCausalLM
     assert type(loaded.model.config) is MiMoConfig
@@ -391,7 +391,7 @@ def test_public_subfolder_selection_and_corrupt_config_repair_retry(tmp_path):
     assert not marker.exists()
     config_path.write_text(contents)
     loaded = GPTQModel.load(str(tmp_path), subfolder="nested", dtype=torch.float32, device="cpu",
-                           attn_implementation="eager", trust_remote_code=True)
+                           attn=EagerAttn(), trust_remote_code=True)
     assert type(loaded.model) is MiMoForCausalLM
     with torch.inference_mode():
         ids = torch.tensor([[4, 5, 6]])

@@ -21,7 +21,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.step_robotics import StepRoboticsQModel
 from gptqmodel.models.ports.runtime import DynamicCache, TokenizersBackend
 from gptqmodel.models.ports.step_robotics import (
@@ -896,7 +896,7 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
         quant=quantize_config,
         dtype=torch.float16,
         backend=BACKEND.TORCH,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert type(model.model) is Step3VL10BForCausalLM
     assert isinstance(model.processor, Step3VLProcessor)

@@ -122,12 +122,12 @@ def conditioned_rocbert_probe(model, mode, device):
 
 @torch.inference_mode()
 def test_source_cross_attention_and_type_embeddings(packed_bert):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, EagerAttn, GPTQModel
     from gptqmodel_torch import load_checkpoint
 
     packed = load_checkpoint(packed_bert, dtype=torch.float16)
     reference = GPTQModel.load(
-        str(packed_bert), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu", attn_implementation="eager"
+        str(packed_bert), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu", attn=EagerAttn()
     ).model.eval()
     torch.manual_seed(32)
     ids = torch.tensor([[1, 5, 11, 9]])

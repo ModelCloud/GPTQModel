@@ -16,7 +16,7 @@ from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 import gptqmodel.models.loader as loader_module
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.stage_inputs_capture import StageInputsCapture
 from gptqmodel.models.ports.mimo_v2.configuration_mimo_v2 import MiMoV2Config
@@ -297,7 +297,7 @@ def test_mimo_cpu_gptq_roundtrip(
         backend=BACKEND.TORCH,
         trust_remote_code=True,
         dtype=dtype,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     decoders = [
         item
@@ -324,7 +324,7 @@ def test_mimo_cpu_gptq_roundtrip(
         backend=BACKEND.TORCH,
         trust_remote_code=True,
         dtype=dtype,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert model.model.model.layers[0].self_attn.fused_qkv.weight.is_meta
     captured_batches = []
@@ -421,7 +421,7 @@ def test_mimo_cpu_gptq_roundtrip(
         device="cpu",
         trust_remote_code=True,
         dtype=execution_dtype,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     assert (
         reloaded.model.config.mimo_mtp_source_quantization_config == source_quantization
@@ -521,7 +521,7 @@ def test_mimo_quantization_rejects_incompatible_dtypes_before_construction(
             backend=BACKEND.TORCH,
             trust_remote_code=True,
             dtype=dtype,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         )
 
 
@@ -555,7 +555,7 @@ def test_mimo_rejects_awq_before_construction(
             quant=config,
             backend=BACKEND.TORCH,
             trust_remote_code=True,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         )
     assert config.preprocessors == preprocessors
     assert config.offload_to_disk is False

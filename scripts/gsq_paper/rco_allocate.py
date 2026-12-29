@@ -187,7 +187,7 @@ def main():
         if not arm.exists():
             raise SystemExit(f'Width database arm is missing: {arm}')
 
-    from gptqmodel import GPTQModel
+    from gptqmodel import SDPAttn, GPTQModel
     from gptqmodel.quantization import FORMAT, GPTQConfig
     from gptqmodel.quantization.rco import (
         InterpolatedLlamaLayers,
@@ -210,7 +210,7 @@ def main():
                         act_group_aware=False, format=FORMAT.GPTQ_V2, device=device,
                         offload_to_disk=False)
     wrapper = GPTQModel.load(args.model, quant=config, dtype=torch.bfloat16,
-                            attn_implementation='sdpa')
+                            attn=SDPAttn())
     wrapper.model.to(device).eval().requires_grad_(False)
     blocks = discover_blocks(wrapper)
     layers = len(blocks)

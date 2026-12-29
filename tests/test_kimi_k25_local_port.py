@@ -15,7 +15,7 @@ from tokenizers.models import WordLevel
 from transformers import Kimi_K25Config as OracleConfig
 from transformers import Kimi_K25ForConditionalGeneration as OracleKimi
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP, check_and_get_model_definition
 from gptqmodel.models.definitions.kimi_k25 import KimiK25QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
@@ -323,7 +323,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
     reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH,
-                            dtype=torch.float16, attn_implementation="eager", trust_remote_code=False)
+                            dtype=torch.float16, attn=EagerAttn(), trust_remote_code=False)
     assert wrapper.processor.tokenizer is wrapper.tokenizer.tokenizer
     assert_shared_tokenizer_contract(wrapper.tokenizer.tokenizer, reference)
     calibration = [wrapper.tokenizer(text, return_tensors="pt") for text in (
@@ -358,7 +358,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
         serialized = json.loads((saved / "tokenizer_config.json").read_text())
         assert len(serialized["extra_special_tokens"]) == 13
         wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-                                attn_implementation="eager", trust_remote_code=False)
+                                attn=EagerAttn(), trust_remote_code=False)
         assert wrapper.quantized and wrapper.processor.tokenizer is wrapper.tokenizer.tokenizer
         assert_shared_tokenizer_contract(wrapper.tokenizer.tokenizer, reference)
         assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == packed_count

@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import ClassVar, Optional, Union
 
 from .backend import BACKEND, normalize_backend
@@ -202,6 +202,34 @@ class TTBlockFloatConfig(BackendConfig):
 
 
 @dataclass(frozen=True)
+class AttnConfig:
+    """Select an attention implementation supported by the model."""
+
+    implementation: str
+
+    def __post_init__(self):
+        if not isinstance(self.implementation, str):
+            raise TypeError("AttnConfig.implementation must be a string")
+        if not self.implementation.strip():
+            raise ValueError("AttnConfig.implementation must be non-empty")
+
+
+@dataclass(frozen=True)
+class SDPAttn(AttnConfig):
+    implementation: str = field(default="sdpa", init=False)
+
+
+@dataclass(frozen=True)
+class EagerAttn(AttnConfig):
+    implementation: str = field(default="eager", init=False)
+
+
+@dataclass(frozen=True)
+class Flash2Attn(AttnConfig):
+    implementation: str = field(default="flash_attention_2", init=False)
+
+
+@dataclass(frozen=True)
 class RuntimeConfig(_KernelSettings):
     """Shared quantizer, worker and host controls; does not select a backend."""
 
@@ -368,4 +396,5 @@ __all__ = [
     "AwqTritonConfig", "SwordfishConfig", "GGUFTorchConfig", "GGUFCPPConfig", "GGUFCUDAConfig",
     "ParoCUDAConfig", "ParoTritonConfig", "BitsAndBytesConfig", "TTBlockFloatConfig",
     "EXL3CUDAConfig", "RuntimeConfig",
+    "AttnConfig", "EagerAttn", "Flash2Attn", "SDPAttn",
 ]
