@@ -105,14 +105,14 @@ class IdeficsGatedCrossAttn(nn.Module):
         self.mlp = LlamaMLP(config)
         self.dropout = nn.Dropout(config.dropout)
         gate_shape = (1, 1, config.hidden_size) if config.alpha_type == "vector" else (1,)
-        self.attention_gate = nn.Parameter(torch.empty(gate_shape))
+        self.attn_gate = nn.Parameter(torch.empty(gate_shape))
         self.mlp_gate = nn.Parameter(torch.empty(gate_shape))
 
     def forward(self, hidden_states, image_states, image_attention_mask, image_query_mask):
         if image_states is not None:
             attn = self.cross_attn(self.input_layernorm(hidden_states), image_states, image_attention_mask)
             attn = self.dropout(attn).masked_fill(~image_query_mask, 0)
-            hidden_states = hidden_states + self.attention_gate.tanh() * attn
+            hidden_states = hidden_states + self.attn_gate.tanh() * attn
         update = self.dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
         return hidden_states + self.mlp_gate.tanh() * update
 
@@ -171,7 +171,7 @@ class IdeficsModelBase(TypedModelBase):
         if isinstance(module, IdeficsPerceiverResampler):
             init.normal_(module.latents)
         if isinstance(module, IdeficsGatedCrossAttn):
-            for gate in (module.attention_gate, module.mlp_gate):
+            for gate in (module.attn_gate, module.mlp_gate):
                 scheme = self.config.alpha_initializer
                 if scheme == "zeros":
                     init.zeros_(gate)

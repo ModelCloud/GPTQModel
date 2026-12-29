@@ -37,11 +37,11 @@ class LevitAttn(nn.Module):
             self.qkv_norm = TokenNorm(2 * keys + values)
         self.out = nn.Linear(values, target or width, bias=False)
         self.out_norm = TokenNorm(target or width)
-        self.attention_biases = nn.Parameter(torch.zeros(heads, side**2))
+        self.attn_biases = nn.Parameter(torch.zeros(heads, side**2))
         coords = torch.cartesian_prod(torch.arange(side), torch.arange(side))
         query = coords.reshape(side, side, 2)[::2, ::2].flatten(0, 1) if self.subsample else coords
         delta = (query[:, None] - coords).abs()
-        self.register_buffer("attention_bias_idxs", delta[..., 0] * side + delta[..., 1])
+        self.register_buffer("attn_bias_idxs", delta[..., 0] * side + delta[..., 1])
 
     def forward(self, x):
         if self.subsample:
@@ -53,7 +53,7 @@ class LevitAttn(nn.Module):
             packed = self.qkv_norm(self.fused_qkv(x)).unflatten(-1, (self.heads, -1))
             q, k, v = packed.split((self.dim, self.dim, self.value_dim), -1)
         scores = q.transpose(1, 2) @ k.permute(0, 2, 3, 1)
-        weights = (scores * self.dim**-0.5 + self.attention_biases[:, self.attention_bias_idxs]).softmax(-1)
+        weights = (scores * self.dim**-0.5 + self.attn_biases[:, self.attn_bias_idxs]).softmax(-1)
         values = (weights @ v.transpose(1, 2)).transpose(1, 2).flatten(2)
         return self.out_norm(self.out(F.hardswish(values)))
 

@@ -12,6 +12,13 @@ def test_attention_module_vocabulary():
     definitions = models / "definitions"
     legacy_names = (
         "crossattention",
+        "attention_residual_gate",
+        "self_attention_res_norm",
+        "self_attention_res_proj",
+        "attention_bias_idxs",
+        "attention_biases",
+        "attention_gate",
+        "attention_conv",
         "attention_norm",
         "attention_layernorm",
         "post_attention_residual",
@@ -30,10 +37,16 @@ def test_attention_module_vocabulary():
             for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Attribute) and node.attr in legacy_names:
                     violations.append((str(path.relative_to(root)), node.lineno, node.attr))
-                if directory == definitions and isinstance(node, ast.Dict):
-                    for key in node.keys:
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args:
+                    if node.func.attr in {"register_buffer", "register_parameter", "add_module", "register_module"}:
+                        key = node.args[0]
                         if isinstance(key, ast.Constant) and key.value in legacy_names:
                             violations.append((str(path.relative_to(root)), key.lineno, key.value))
+                if directory == definitions and isinstance(node, ast.Dict):
+                    for key in node.keys:
+                        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                            if key.value.partition(":")[0] in legacy_names:
+                                violations.append((str(path.relative_to(root)), key.lineno, key.value))
     assert not violations
 
 

@@ -18,7 +18,7 @@ class ErgoQModel(BaseQModel):
         "model", "layers", "#", {
             "input_layernorm:!": (), "post_attn_layernorm:!": (),
             "pre_feedforward_layernorm:!": (), "post_feedforward_layernorm:!": (),
-            "attention_residual_gate:!": (), "feedforward_residual_gate:!": (),
+            "attn_residual_gate:!": (), "feedforward_residual_gate:!": (),
             "self_attn": ("fused_qkv:0", "q_norm:!", "k_norm:!", "out:1"),
             "mlp": {
                 "": ("up:0", "down:1"),

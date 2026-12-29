@@ -74,7 +74,7 @@ def checkpoint(tmp_path):
         "lm_head.additional_output.weight": "lm_head.additional_fc.weight",
         "model.layers.2.gated_cross_attn.cross_attn.k.weight": "model.gated_cross_attn_layers.1.cross_attn.k_proj.weight",
         "model.layers.2.gated_cross_attn.cross_attn.v.weight": "model.gated_cross_attn_layers.1.cross_attn.v_proj.weight",
-        "model.layers.2.gated_cross_attn.attention_gate": "model.gated_cross_attn_layers.1.alpha_cross_attn",
+        "model.layers.2.gated_cross_attn.attn_gate": "model.gated_cross_attn_layers.1.alpha_cross_attn",
         "model.layers.2.gated_cross_attn.mlp_gate": "model.gated_cross_attn_layers.1.alpha_dense",
         "model.perceiver_resampler.layers.0.cross_attn.q_norm.weight":
             "model.perceiver_resampler.blocks.0.0.q_layer_norm.weight",
@@ -91,7 +91,11 @@ def test_released_decoder_plan_and_state_shapes():
     config = IdeficsConfig.from_dict(json.loads(fixture.read_text()))
     with torch.device("meta"):
         model = IdeficsForVisionText2Text(config)
-    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    # Preserve the original inventory spelling for the pinned digest.
+    shapes = {
+        name.replace(".attn_gate", ".attention_gate").replace(".post_attn_layernorm.", ".post_attention_layernorm."):
+        list(weight.shape) for name, weight in model.state_dict().items()
+    }
     assert len(shapes) == 1015
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "972b32662ac9d2d3b6ae18bbb65fdd0e7d160241204893f1d23a4506e154bf4e"
@@ -306,3 +310,10 @@ def test_idefics_mixed_image_visibility_matches_reference(device, dtype):
     visibility = torch.tensor([[[0, 0], [1, 0], [1, 0], [0, 1], [1, 1]], [[0, 0]] * 5], device=device)
     opts = {"input_ids": ids, "image_attention_mask": visibility, "perceiver_embeddings": latents, "use_cache": False}
     torch.testing.assert_close(model(**opts).logits, reference(**opts).logits, atol=0, rtol=0)
+
+
+def test_attn_gate_native_alias():
+    prefix = "model.layers.2.gated_cross_attn."
+    for rename in (IdeficsQModel.checkpoint_key_for_load, IdeficsQModel.checkpoint_key_for_lazy_load):
+        assert rename(prefix + "attention_gate") == prefix + "attn_gate"
+        assert rename(prefix + "attn_gate") == prefix + "attn_gate"

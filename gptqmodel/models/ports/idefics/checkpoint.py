@@ -21,7 +21,7 @@ _PERCEIVER_SUFFIXES = {
 }
 
 _GATE_SUFFIXES = {
-    "alpha_cross_attn": "attention_gate",
+    "alpha_cross_attn": "attn_gate",
     "alpha_dense": "mlp_gate",
     "input_layernorm.weight": "input_layernorm.weight",
     "post_attention_layernorm.weight": "post_attn_layernorm.weight",
@@ -48,6 +48,8 @@ def gate_checkpoint_keys(config):
 
 
 def checkpoint_key(name):
+    if name.endswith(".gated_cross_attn.attention_gate"):
+        return name.removesuffix("attention_gate") + "attn_gate"
     if name == "lm_head.additional_fc.weight":
         return "lm_head.additional_output.weight"
     root = "model." if name.startswith("model.") else ""

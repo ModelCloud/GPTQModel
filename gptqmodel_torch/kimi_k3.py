@@ -104,7 +104,7 @@ class _K3Layer(_KDALayer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.index = index
-        for path in ("self_attention", "mlp"):
+        for path in ("self_attn", "mlp"):
             _add_residual_attn(self, path + "_res", config)
 
 
@@ -143,7 +143,7 @@ class _K3Text(_KDADecoder):
         return []
 
     def run_layer(self, layer, x, blocks, mask, recurrent_mask, cache):
-        attn = _attend_residuals(x, blocks, layer.self_attention_res_norm, layer.self_attention_res_proj) if blocks else x
+        attn = _attend_residuals(x, blocks, layer.self_attn_res_norm, layer.self_attn_res_proj) if blocks else x
         if layer.index % self.block_size == 0:
             blocks.append(x)
             x = None

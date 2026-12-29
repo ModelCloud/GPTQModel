@@ -96,6 +96,7 @@ NORM_PROJECTION_ALIASES = {
 }
 
 DEFAULT_CHECKPOINT_LEAVES = {
+    "attn_residual_gate": "attention_residual_gate",
     "post_attn_residual": "post_attention_residual",
     "post_attn_residual_scale": "post_attention_residual_scale",
     "token_embedding": "embed_tokens",
@@ -134,6 +135,7 @@ class DenseExportFusion:
 
 
 _ALIAS_TO_CANONICAL = {
+    "attention_residual_gate": "attn_residual_gate",
     "post_attention_residual": "post_attn_residual",
     "post_attention_residual_scale": "post_attn_residual_scale",
     **dict.fromkeys(TOKEN_EMBEDDING_ALIASES, "token_embedding"),

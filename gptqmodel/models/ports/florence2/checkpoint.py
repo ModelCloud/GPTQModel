@@ -14,7 +14,7 @@ _PROJECTOR = {
     "visual_temporal_embed.pos_idx_to_embed": "temporal_embedding",
 }
 _VISION_LAYER = {
-    "conv1": "attention_conv",
+    "conv1": "attn_conv",
     "conv2": "mlp_conv",
     "norm1": "input_layernorm",
     "norm2": "pre_mlp_layernorm",
@@ -28,6 +28,8 @@ _VISION_LAYER = {
 
 
 def checkpoint_key(name):
+    if name.startswith("model.vision_tower.stages."):
+        return name.replace(".attention_conv.", ".attn_conv.")
     if name.startswith("model.language_model."):
         return canonicalize_checkpoint_key(
             name.replace(".fc1.", ".up.").replace(".fc2.", ".down.")
