@@ -68,10 +68,13 @@ flowchart TD
 For each linear layer the weight `w` is split into contiguous groups of
 `group_size` input columns. A group uses an asymmetric affine grid:
 
-- `s = max(hi - lo, scale_floor) / (2**bits - 1)` (constant groups use an
-  exact grid: all-zero `s=1, z=0`, positive constant `s=c/Q, z=0`, negative
-  constant `s=|c|/Q, z=Q`)
-- `z = clamp(round(-lo / s), 0, Q)`
+- the range is anchored at zero, `lo_eff = min(lo, 0)` and
+  `hi_eff = max(hi, 0)`, because integral zero points in `[0, Q]` require the
+  representable grid to contain zero:
+  `s = max(hi_eff - lo_eff, scale_floor) / (2**bits - 1)`
+  (all-zero groups use `s=1, z=0`; constant groups then get exact endpoint
+  grids: positive constant `s=c/Q, z=0`, negative constant `s=|c|/Q, z=Q`)
+- `z = clamp(round(-lo_eff / s), 0, Q)`
 - soft code `q = clamp(floor(w/s) + alpha + z, 0, Q)`
 - soft decode `w_hat = s * f(v) * (q - z)`
 
