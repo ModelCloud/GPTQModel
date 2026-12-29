@@ -213,3 +213,11 @@ def test_retired_attention_environment_variables_are_reported(monkeypatch):
     warned = set(gptqmodel.warn_retired_kernel_env_vars())
 
     assert {"TRANSFORMERS_SDPA_FORCE_GQA", "FLASH_ATTENTION_DETERMINISTIC"} <= warned
+
+
+def test_attention_options_preserve_kernel_config_positional_arguments():
+    # The fifteenth positional argument selected FP8 row scaling before attention options existed.
+    config = KernelConfig(True, 64, None, False, 2, False, 512, None, True, True, False, False, True, True, True)
+    assert config.fp8_scaled_mm is True
+    assert config.sdpa_force_gqa is False
+    assert config.flash_attention_deterministic is False

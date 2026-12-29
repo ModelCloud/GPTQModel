@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional
 
 import torch
@@ -201,8 +201,8 @@ class KernelConfig:
     # when the package heuristic would repeat K/V; the default keeps the
     # heuristic. ``flash_attention_deterministic`` passes the deterministic
     # flag to FlashAttention kernels that accept it.
-    sdpa_force_gqa: bool = False
-    flash_attention_deterministic: bool = False
+    sdpa_force_gqa: bool = field(default=False, kw_only=True)
+    flash_attention_deterministic: bool = field(default=False, kw_only=True)
 
     # FP8 W8A8 ``torch._scaled_mm`` row-scale contract. Replaces
     # ``GPTQMODEL_FP8_SCALED_MM``: ``None`` measures the kernel contract once
