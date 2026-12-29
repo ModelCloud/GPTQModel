@@ -254,8 +254,10 @@ def signround_train(
     The teacher output ``activations @ weight.T`` is detached.  Each iteration
     samples a batch without replacement, computes MSE between the teacher and
     quantized linear outputs, and applies a linear-decayed SignSGD step.
-    Best-snapshot selection scores pre-update parameters on fixed rows and
-    checks the selected weights against the initial grid on all captured rows.
+    Best-snapshot selection scores the initial grid, every pre-update state,
+    and the final post-update state on fixed rows (up to ``iters + 1``
+    candidates), then checks the selected weights against the initial grid on
+    all captured rows.
     """
 
     if weight.dim() != 2 or activations.dim() != 2:
@@ -353,6 +355,14 @@ def signround_train(
             completed_steps += 1
 
         with torch.no_grad():
+            if use_best_mse and completed_steps > 0:
+                final_error = decode(parameters)[0] - w
+                score = float((score_rows @ final_error.T).square().mean().item())
+                if score < best_score:
+                    best_score = score
+                    best_step = completed_steps
+                    for saved, parameter in zip(best, parameters):
+                        saved.copy_(parameter)
             if not use_best_mse:
                 best_step = completed_steps
             qdq, scale, zero, codes = decode(best)

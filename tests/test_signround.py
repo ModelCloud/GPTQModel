@@ -244,6 +244,93 @@ def test_signround_train_improves_over_rtn_and_records_best_before_update():
     assert result.best_step >= 0
 
 
+def test_signround_best_snapshot_scores_final_update():
+    torch.manual_seed(19)
+    weight = torch.randn(64, 128)
+    activations = torch.randn(8, 128)
+    kwargs = {"bits": 4, "group_size": 128, "iters": 1, "batch_size": 8, "learning_rate": 0.005, "seed": 42}
+    selected = signround_train(weight, activations, use_best_mse=True, **kwargs)
+    final = signround_train(weight, activations, use_best_mse=False, **kwargs)
+    initial = signround_qdq(
+        weight,
+        torch.zeros_like(weight),
+        torch.zeros((64, 1)),
+        torch.zeros((64, 1)),
+        bits=4,
+        group_size=128,
+    )[0]
+    initial_loss = float(
+        (activations.double() @ (initial.double() - weight.double()).T).square().mean().item()
+    )
+    assert final.best_loss < initial_loss
+    assert selected.best_step == 1
+    assert selected.steps == 1
+    assert selected.best_loss == pytest.approx(final.best_loss, rel=1e-6)
+    torch.testing.assert_close(selected.quantized_weight, final.quantized_weight, rtol=0, atol=0)
+    assert torch.equal(selected.codes, final.codes)
+
+
+def test_signround_best_snapshot_keeps_improving_final_update_over_earlier_candidates():
+    torch.manual_seed(7)
+    weight = torch.randn(16, 16)
+    activations = torch.randn(24, 16)
+    kwargs = {"bits": 4, "group_size": 8, "iters": 2, "batch_size": 8, "learning_rate": 0.005, "seed": 7}
+    selected = signround_train(weight, activations, use_best_mse=True, **kwargs)
+    final = signround_train(weight, activations, use_best_mse=False, **kwargs)
+    assert selected.best_step == 2
+    assert selected.steps == 2
+    assert selected.best_loss == pytest.approx(final.best_loss, rel=1e-6)
+    assert torch.equal(selected.codes, final.codes)
+
+
+def test_signround_best_snapshot_rejects_regressing_final_update():
+    weight = torch.tensor([[-1.0, 0.49, 14.0]])
+    activations = torch.eye(3)
+    kwargs = {"bits": 4, "group_size": 3, "iters": 1, "batch_size": 3, "learning_rate": 0.005, "seed": 42}
+    selected = signround_train(weight, activations, use_best_mse=True, **kwargs)
+    final = signround_train(weight, activations, use_best_mse=False, **kwargs)
+    initial = signround_qdq(
+        weight,
+        torch.zeros_like(weight),
+        torch.zeros((1, 1)),
+        torch.zeros((1, 1)),
+        bits=4,
+        group_size=3,
+    )[0]
+    initial_loss = float((activations @ (initial - weight).T).square().mean().item())
+    assert final.best_loss > initial_loss
+    assert selected.best_step == 0
+    assert selected.best_loss == pytest.approx(initial_loss, rel=1e-6)
+    torch.testing.assert_close(selected.quantized_weight, initial, rtol=0, atol=0)
+
+
+def test_signround_best_snapshot_full_reservoir_guard_applies_to_final_update():
+    torch.manual_seed(6)
+    weight = torch.randn(16, 16)
+    activations = torch.randn(24, 16)
+    kwargs = {"bits": 4, "group_size": 8, "iters": 1, "batch_size": 8, "learning_rate": 0.005, "seed": 6}
+    selected = signround_train(weight, activations, use_best_mse=True, **kwargs)
+    final = signround_train(weight, activations, use_best_mse=False, **kwargs)
+    generator = torch.Generator().manual_seed(6)
+    score_rows = activations[torch.randperm(24, generator=generator)[:8]]
+    initial = signround_qdq(
+        weight,
+        torch.zeros_like(weight),
+        torch.zeros((16, 2)),
+        torch.zeros((16, 2)),
+        bits=4,
+        group_size=8,
+    )[0]
+    initial_full = float((activations @ (initial - weight).T).square().mean().item())
+    initial_fixed = float((score_rows @ (initial - weight).T).square().mean().item())
+    final_fixed = float((score_rows @ (final.quantized_weight - weight).T).square().mean().item())
+    assert final_fixed < initial_fixed
+    assert final.best_loss > initial_full
+    assert selected.best_step == 0
+    assert selected.best_loss == pytest.approx(initial_full, rel=1e-6)
+    torch.testing.assert_close(selected.quantized_weight, initial, rtol=0, atol=0)
+
+
 def test_signround_packs_as_gptq_v2_and_decodes():
     weight = torch.randn(32, 32)
     result = signround_train(
