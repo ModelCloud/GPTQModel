@@ -62,6 +62,10 @@ class PI05VisionLanguageConfig(ModelingConfig):
         self.vision_config.projection_dim = projection_dim
         self.text_config.num_image_tokens = (self.vision_config.image_size // self.vision_config.patch_size) ** 2
         self.text_config.use_bidirectional_attention = True
+        if self._attn_implementation is not None:
+            for config in (self.text_config, self.vision_config):
+                if config._attn_implementation is None:
+                    config._attn_implementation = self._attn_implementation
 
 
 class PI05Config(ModelingConfig):
@@ -101,6 +105,13 @@ class PI05Config(ModelingConfig):
         self.dit_config = _local_config(dit_config, GemmaConfig)
         self.dit_config.vocab_size = self.vlm_config.text_config.vocab_size
         self.dit_config.use_bidirectional_attention = True
+        if self._attn_implementation is not None:
+            for config in (self.vlm_config, self.dit_config):
+                if config._attn_implementation is None:
+                    config._attn_implementation = self._attn_implementation
+            for config in (self.vlm_config.text_config, self.vlm_config.vision_config):
+                if config._attn_implementation is None and self.vlm_config._attn_implementation is not None:
+                    config._attn_implementation = self.vlm_config._attn_implementation
         self.chunk_size = chunk_size
         self.max_action_dim = max_action_dim
         self.num_inference_steps = num_inference_steps
