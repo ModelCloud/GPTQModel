@@ -2636,6 +2636,78 @@ bound on CUDA. On base commit
 `4de17d186` the memory assertions fail at 128.0 MiB against the 100.0 MiB
 bound; the parity and autograd cases pass.
 
+## Tetra and LLVQ portable forward scratch
+
+`TetraLinear` is the portable Torch decoder for both Tetra and LLVQ
+checkpoints; `LLVQLinear` inherits its forward.  The old forward allocated a
+full FP32 copy of the activation before the sign multiply, retained every
+tiled `F.linear` output while concatenating them, and then allocated another
+full FP32 output for each tail and bias add.  For an FP16/BF16 prefill this
+kept three full activation-sized buffers during rotation plus a duplicate
+output-sized buffer during the epilogue.
+
+The sign multiply now promotes FP16/BF16 inputs itself because
+`rotation_signs` is FP32, so the separate activation cast is gone.  Dtypes
+wider than FP32 still narrow to FP32 as before.  The tile output list is
+released after concatenation, the tail and bias adds run in place, and the
+rotated activation is released before the final dtype cast.  The GEMM tiles,
+reduction order, and rounding are unchanged; the same packed buffers and
+metadata are retained.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old portable forward scratch"]
+        X1["x: activation dtype"] --> C1["to FP32 copy: M x K"]
+        C1 --> R1["sign multiply: M x K FP32"]
+        R1 --> W1["WHT ping-pong: M x K FP32"]
+        W1 --> G1["row-tile linear outputs"]
+        G1 --> J1["cat: M x N FP32"]
+        J1 --> T1["tail add: new M x N FP32"]
+        T1 --> B1["bias add: new M x N FP32"]
+        B1 --> O1["output: M x N activation dtype"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New portable forward scratch"]
+        X2["x: activation dtype"] --> R2["sign multiply: M x K FP32"]
+        R2 --> W2["WHT ping-pong: M x K FP32"]
+        W2 --> G2["row-tile linear outputs"]
+        G2 --> J2["cat: M x N FP32"]
+        J2 -->|"release tile outputs"| T2["tail add in place"]
+        T2 --> B2["bias add in place"]
+        B2 -->|"release rotated activation"| O2["output: M x N activation dtype"]
+    end
+```
+
+Measured with `python -m scripts.bench_tetra_forward_scratch` on an idle
+NVIDIA GeForce RTX 4090 (torch 2.15.0+cu132, Triton 3.9.0) using synthetic
+packed layers.  Peak is the CUDA allocator peak above the resident inputs and
+packed buffers; latency is the alternating A/B median of four rounds, with a
+3.0% measured noise floor.
+
+| Layer shape (out x in) | Dtype | M | Before peak | After peak | Before median | After median |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4096 x 4096 | FP16 | 1 | 238.2 MiB | 238.2 MiB | 2.744 ms | 2.747 ms |
+| 4096 x 4096 | FP16 | 2048 | 290.6 MiB | 290.6 MiB | 5.016 ms | 4.914 ms |
+| 4096 x 4096 | FP16 | 8192 | 640.0 MiB | 458.8 MiB | 16.758 ms | 16.479 ms |
+| 4096 x 11008 | FP16 | 4096 | 524.1 MiB | 463.4 MiB | 24.388 ms | 23.952 ms |
+| 4096 x 11008 | FP16 | 8192 | 1040.1 MiB | 696.1 MiB | 42.629 ms | 41.965 ms |
+| 4096 x 11008 | BF16 | 8192 | 1040.1 MiB | 696.1 MiB | 42.584 ms | 41.677 ms |
+| 4096 x 4096 | FP32 | 8192 | 640.0 MiB | 458.8 MiB | 16.353 ms | 16.341 ms |
+
+Decode-sized rows are dominated by the bounded weight-tile decode and do not
+change.  Large-prefill rows drop the duplicate activation and output
+allocations; the largest measured reduction is 344.0 MiB (33%) at
+4096 x 11008 and 8192 rows.  Every measured latency stayed within the 3.0%
+noise floor.  The regression is
+[tests/kernels/test_tetra_linear.py](../tests/kernels/test_tetra_linear.py):
+`test_forward_wht_scratch_is_bounded` and
+`test_tiled_forward_releases_tile_outputs_before_epilogue` cover CPU and CUDA.
+On the unmodified base both new FP16/BF16 bounds and both tiled epilogue
+bounds fail (six failures, with the FP32 control passing).
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -2689,6 +2761,10 @@ bound; the parity and autograd cases pass.
 - W4A nibble decode writes one uint8 plane directly, and NVFP4 weight packing
   fills preallocated E2M1 planes in bounded output-column tiles; no full-layer
   FP32/INT64 scratch or redundant contiguous copy survives the call.
+- Tetra and LLVQ portable forwards let the FP32 sign multiply promote
+  FP16/BF16 activations, release the tile outputs after concatenation, and
+  release the rotated activation before the final dtype cast; no activation or
+  output-sized duplicate survives the epilogue.
 - MACaQ Torch fallback weight decode and activation quantization run in bounded
   row tiles and release their dense temporaries after each forward; the packed
   weights, scales and transform buffers are the only retained state.
