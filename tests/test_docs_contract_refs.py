@@ -23,10 +23,14 @@ This guard runs every fenced Python block on every page under `docs/`:
   has to be reviewed again instead of silently staying skipped.
 
 The block runner is bounded: each example gets `BLOCK_TIMEOUT_SECONDS`, and
-the whole execution phase stops at `EXECUTION_BUDGET_SECONDS`.
+the whole execution phase stops at `EXECUTION_BUDGET_SECONDS` of wall time.
+Each example still runs in its own subprocess, but up to `DOC_BLOCK_WORKERS`
+run at once: a fresh `import gptqmodel` costs seconds, so one after another
+the examples outgrew the budget.
 """
 
 import ast
+import concurrent.futures
 import dataclasses
 import hashlib
 import importlib
@@ -217,6 +221,8 @@ NOT_EXECUTED_BLOCKS = {
          "d29c42af6bf2", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/cptc.md", 1): (
         "a4416e7bd022", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
+    ("docs/feed.md", 0): (
+        "d8e2a1c87d66", "downloads `Qwen/Qwen3-30B-A3B`; `calibration_config` comes from the prose"),
     ("docs/fitq.md", 0): (
         "6b5dc16e0643", "downloads a model and quantizes it; `calibration` comes from the prose"),
     ("docs/deepseek-v41-module-inventory.md", 0): (
@@ -300,6 +306,10 @@ NOT_EXECUTED_BLOCKS = {
            "b467f288d12d", "placeholder `/path/to/quantized` checkpoint"),
     ("docs/nf12-tenstorrent.md", 0): (
            "ee6b147e6d6e", "requires the optional Tenstorrent TTNN runtime; `model` is defined in the prose"),
+    ("docs/onecompression-ptq.md", 0): (
+        "dc99722f3715", "uses placeholder `your-llama-checkpoint`; `calibration_rows` comes from the prose"),
+    ("docs/onecompression-ptq.md", 2): (
+        "c9888cd9a136", "uses placeholder `your-dense-checkpoint` checkpoint path"),
     ("docs/parallel-module-trees.md", 1): (
            "412997e62f48", "placeholder `path-or-repo` model id and CUDA"),
     ("docs/prism-bonsai-gguf.md", 0): (
@@ -337,6 +347,166 @@ NOT_EXECUTED_BLOCKS = {
         "d8de1e91bc8d", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
     ("docs/supported-models.md", 0): (
         "da509f634181", "requires a local MusicGen decoder checkpoint and calibration_batches"),
+    ("docs/supported-models.md", 7): (
+        "3f955cd7bdee", "downloads `microsoft/kosmos-2-patch14-224`; `image` comes from the prose"),
+    ("docs/supported-models.md", 8): (
+        "f79e1ed84ac9",
+        "downloads `florence-community/Florence-2-base-ft`; reads reader-supplied `photo.png`; needs CUDA"),
+    ("docs/supported-models.md", 9): (
+        "0598661b4822",
+        "downloads `microsoft/udop-large`; reads reader-supplied `invoice.png`; `words`, `boxes` come from the prose; needs CUDA"),
+    ("docs/supported-models.md", 10): (
+        "632e41dd3b57", "downloads `microsoft/kosmos-2.5`; `image` comes from the prose"),
+    ("docs/supported-models.md", 11): (
+        "63e2d750eabf",
+        "downloads `Salesforce/blip-image-captioning-large`; reads reader-supplied `photo.jpg`; needs CUDA"),
+    ("docs/supported-models.md", 12): (
+        "b5787300ff1a",
+        "downloads `deepseek-community/deepseek-vl-7b-chat`; reads reader-supplied `photo.jpg`; needs CUDA"),
+    ("docs/supported-models.md", 13): (
+        "ba677ddaae86", "downloads `deepseek-community/Janus-Pro-1B`; reads reader-supplied `photo.jpg`; needs CUDA"),
+    ("docs/supported-models.md", 14): (
+        "efaee60cae5b", "downloads `KamilaMila/FastVLM-0.5B`; reads reader-supplied `scene.jpg`; needs CUDA"),
+    ("docs/supported-models.md", 15): (
+        "cbb7fd29c69f", "downloads `openbmb/MiniCPM-V-4.7-1B`; reads reader-supplied `photo.png`; needs CUDA"),
+    ("docs/supported-models.md", 16): (
+        "8ab239da9033", "downloads `openbmb/MiniCPM-OCR-1.0`; reads reader-supplied `document.png`; needs CUDA"),
+    ("docs/supported-models.md", 17): (
+        "591a02901e28",
+        "downloads `PaddlePaddle/PP-Chart2Table_safetensors`; reads reader-supplied `chart.png`; needs CUDA"),
+    ("docs/supported-models.md", 18): (
+        "d3ce92827dc7",
+        "downloads `PaddlePaddle/PP-FormulaNet_plus-L_safetensors`; reads reader-supplied `equation.png`; needs CUDA"),
+    ("docs/supported-models.md", 19): (
+        "bf1292ac6b7e", "downloads `facebook/dinov2-small`; `image` comes from the prose"),
+    ("docs/supported-models.md", 20): (
+        "effd4a5feb2a", "downloads `facebook/vit-msn-small`; `image` comes from the prose"),
+    ("docs/supported-models.md", 21): (
+        "8a9cb39f6d1c", "downloads `facebook/deit-tiny-distilled-patch16-224`; reads reader-supplied `photo.jpg`"),
+    ("docs/supported-models.md", 22): (
+        "c3ac59e41c4b", "downloads `MCG-NJU/videomae-base-finetuned-kinetics`; `frames` comes from the prose"),
+    ("docs/supported-models.md", 23): (
+        "29732e1ab079", "downloads `google/vit-base-patch16-224`; reads reader-supplied `photo.jpg`"),
+    ("docs/supported-models.md", 24): (
+        "116317b317b2", "downloads `nvidia/segformer-b0-finetuned-ade-512-512`; reads reader-supplied `photo.jpg`"),
+    ("docs/supported-models.md", 25): (
+        "3b973d70079b", "downloads `depth-anything/Depth-Anything-V2-Small-hf`; reads reader-supplied `scene.jpg`"),
+    ("docs/supported-models.md", 26): (
+        "cc2246108e85", "downloads `hustvl/yolos-tiny`; `image` comes from the prose"),
+    ("docs/supported-models.md", 27): (
+        "b95ff38389c5", "downloads `ustc-community/dfine-nano-coco`; reads reader-supplied `scene.jpg`"),
+    ("docs/supported-models.md", 28): (
+        "6146f737498d", "downloads `PekingU/rtdetr_v2_r18vd`; reads reader-supplied `photo.jpg`"),
+    ("docs/supported-models.md", 29): (
+        "719cee13e0c2",
+        "downloads `PaddlePaddle/PP-OCRv5_mobile_rec_safetensors`; reads reader-supplied `text-line.png`; needs CUDA"),
+    ("docs/supported-models.md", 30): (
+        "a0ae4652a57b",
+        "downloads `PaddlePaddle/PP-OCRv5_server_rec_safetensors`; reads reader-supplied `text-line.png`"),
+    ("docs/supported-models.md", 31): (
+        "afd5addcc759",
+        "downloads `PaddlePaddle/PP-OCRv6_small_rec_safetensors`; reads reader-supplied `text-line.png`"),
+    ("docs/supported-models.md", 32): (
+        "89fc7e6d6904", "downloads `microsoft/trocr-base-printed`; reads reader-supplied `line.png`; needs CUDA"),
+    ("docs/supported-models.md", 33): (
+        "48817dae178f", "downloads `IDEA-Research/grounding-dino-tiny`; reads reader-supplied `garden.jpg`"),
+    ("docs/supported-models.md", 34): (
+        "083e5f570c77",
+        "downloads `naver-clova-ix/donut-base-finetuned-docvqa`; reads reader-supplied `invoice.png`"),
+    ("docs/supported-models.md", 35): (
+        "659013972da9", "downloads `facebook/nougat-small`; reads reader-supplied `paper-page.png`"),
+    ("docs/supported-models.md", 36): (
+        "d5409005172a", "downloads `google/pix2struct-docvqa-base`; reads reader-supplied `invoice.png`"),
+    ("docs/supported-models.md", 37): (
+        "5f675e1dbdee", "downloads `Salesforce/blip2-opt-2.7b`; reads reader-supplied `photo.jpg`; needs CUDA"),
+    ("docs/supported-models.md", 38): (
+        "229d8ed17402", "downloads `Salesforce/blip2-flan-t5-xl`; reads reader-supplied `photo.jpg`; needs CUDA"),
+    ("docs/supported-models.md", 39): (
+        "e0e9ed66dff0",
+        "downloads `Salesforce/instructblip-flan-t5-xl`; reads reader-supplied `photo.jpg`; needs CUDA"),
+    ("docs/supported-models.md", 40): (
+        "7e64f1d8fd35", "downloads `Salesforce/instructblip-flan-t5-xl`; needs CUDA"),
+    ("docs/supported-models.md", 41): (
+        "f298f117ee9a", "downloads `baidu/Qianfan-OCR`; reads reader-supplied `invoice.png`"),
+    ("docs/supported-models.md", 42): (
+        "3d412f6988fa", "downloads `HuggingFaceM4/idefics-9b-instruct`; reads reader-supplied `birds.png`"),
+    ("docs/supported-models.md", 43): (
+        "d313741cbc5d", "downloads `HuggingFaceM4/idefics2-8b`; reads reader-supplied `page.png`"),
+    ("docs/supported-models.md", 44): (
+        "4e7b4dcdaed0", "downloads `HuggingFaceM4/Idefics3-8B-Llama3`; reads reader-supplied `page.png`"),
+    ("docs/supported-models.md", 45): (
+        "687746853b33", "downloads `nvidia/canary-1b-v2`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 46): (
+        "853367128c9a", "downloads `facebook/hf-seamless-m4t-medium`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 47): (
+        "832b4742e95a", "downloads `facebook/seamless-m4t-v2-large`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 48): (
+        "9c4d44d977c8", "downloads `microsoft/speecht5_asr`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 49): (
+        "2490757e7d44", "downloads `facebook/wav2vec2-base-960h`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 50): (
+        "771f57ffb89d", "downloads `samwell/medasr-ghana`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 51): (
+        "2ff21eaa4481", "downloads `hf-audio/wav2vec2-bert-CV16-en`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 52): (
+        "7ce1d5d55fdc",
+        "downloads `facebook/wav2vec2-conformer-rope-large-960h-ft`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 53): (
+        "60d94dc7a1ac", "downloads `facebook/data2vec-audio-base-960h`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 54): (
+        "277569909321", "downloads `microsoft/unispeech-1350-en-168-es-ft-1h`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 55): (
+        "db6b23a03dae", "downloads `microsoft/unispeech-sat-base-100h-libri-ft`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 56): (
+        "0440c984e648", "downloads `FunAudioLLM/Fun-ASR-Nano-2512-hf`; `waveform` comes from the prose; needs CUDA"),
+    ("docs/supported-models.md", 57): (
+        "a2a1294c43ee",
+        "downloads `ibm-granite/granite-speech-5.0-470m-turboctc`; `waveform` comes from the prose; needs CUDA"),
+    ("docs/supported-models.md", 58): (
+        "8443f3d12e3d", "downloads `hf-audio/omniasr-ctc-300m-v2`; `waveforms` comes from the prose; needs CUDA"),
+    ("docs/supported-models.md", 59): (
+        "a02be3004070", "downloads `asapp/sew-tiny-100k-ft-ls100h`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 60): (
+        "b7140401848c", "downloads `asapp/sew-d-tiny-100k-ft-ls100h`; `waveforms` comes from the prose"),
+    ("docs/supported-models.md", 61): (
+        "9d923940a1d1",
+        "downloads `patrickvonplaten/wavlm-libri-clean-100h-base-plus`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 62): (
+        "aa9417008c3c", "downloads `openai/whisper-tiny`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 63): (
+        "24c0a3e5190a", "downloads `nvidia/parakeet-tdt-0.6b-v3`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 64): (
+        "d888c6b827a2", "downloads `google/flan-t5-base`"),
+    ("docs/supported-models.md", 65): (
+        "c7c71265ce2e", "downloads `google/switch-base-8`"),
+    ("docs/supported-models.md", 66): (
+        "61f637594913", "downloads `facebook/wmt19-en-de`"),
+    ("docs/supported-models.md", 67): (
+        "5e9a29a6e01a", "downloads `Helsinki-NLP/opus-mt-fr-en`"),
+    ("docs/supported-models.md", 68): (
+        "baa4ee810b42", "downloads `allenai/led-base-16384-ms2`; needs CUDA"),
+    ("docs/supported-models.md", 69): (
+        "e6accad52c9f", "downloads `google/pegasus-x-base`; needs CUDA"),
+    ("docs/supported-models.md", 70): (
+        "c2c8b857c9f6", "downloads `facebook/mbart-large-50-many-to-many-mmt`"),
+    ("docs/supported-models.md", 71): (
+        "914289aa43d6", "downloads `facebook/nllb-200-distilled-600M`"),
+    ("docs/supported-models.md", 72): (
+        "dc4dbc492965", "downloads `kyutai/stt-2.6b-en-trfs`; `waveform_24khz` comes from the prose; needs CUDA"),
+    ("docs/supported-models.md", 73): (
+        "d017d8f5d559", "downloads `nvidia/nemotron-speech-streaming-en-0.6b`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 74): (
+        "65e03ff658fa", "downloads `MIT/ast-finetuned-audioset-10-10-0.4593`; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 75): (
+        "3e04c0e3dfdd", "downloads `nvidia/audio-flamingo-3-hf`; `samples` comes from the prose; needs CUDA"),
+    ("docs/supported-models.md", 76): (
+        "dfb6684b269d", "downloads `nvidia/music-flamingo-2601-hf`; `samples` comes from the prose; needs CUDA"),
+    ("docs/supported-models.md", 77): (
+        "045e72d051fe", "uses placeholder `/path/to/checkpoint` checkpoint path; `waveform` comes from the prose"),
+    ("docs/supported-models.md", 78): (
+        "4a76465688c5", "downloads `microsoft/VibeVoice-ASR-HF`; `waveform` comes from the prose; needs CUDA"),
+    ("docs/supported-models.md", 79): (
+        "f497bcdf6500", "downloads `facebook/mms-tts-eng`"),
     ("docs/tenstorrent.md", 1): (
             "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
     ("docs/transformers5-model-ports.md", 0): (
@@ -357,6 +527,9 @@ SOURCE_SYMBOL_CITATION = pcre.compile(r"(gptqmodel/[A-Za-z0-9_./-]+\.py)::([A-Za
 # broken example cannot turn the suite into a multi-hour job.
 BLOCK_TIMEOUT_SECONDS = 30
 EXECUTION_BUDGET_SECONDS = 240
+# Each example pays a fresh `import gptqmodel` (about 4.5 s on a 2026 Xeon).
+# #6296 set the budget for 27 examples; 134 run now, so they run concurrently.
+DOC_BLOCK_WORKERS = max(1, min(8, (os.cpu_count() or 2) // 2))
 
 # Modules whose import needs a third-party runtime that is not a test
 # dependency. The block itself is still skip-listed in `NOT_EXECUTED_BLOCKS`.
@@ -493,32 +666,7 @@ def test_every_doc_python_block_compiles(rel, index, block):
     compile(block, f"{rel}:{index}", "exec")
 
 
-_EXECUTION_DEADLINE = None
-
-
-def _remaining_execution_budget(rel: str, index: int) -> float:
-    global _EXECUTION_DEADLINE
-    now = time.monotonic()
-    if _EXECUTION_DEADLINE is None:
-        _EXECUTION_DEADLINE = now + EXECUTION_BUDGET_SECONDS
-    remaining = _EXECUTION_DEADLINE - now
-    if remaining <= 1:
-        pytest.fail(
-            f"docs block execution budget ({EXECUTION_BUDGET_SECONDS}s) exhausted "
-            f"before {rel}:{index}; an earlier example is too slow or hangs"
-        )
-    return remaining
-
-
-@pytest.mark.docs_blocks
-@pytest.mark.parametrize(
-    "rel,index,block",
-    _EXECUTABLE_BLOCKS,
-    ids=[_block_id(rel, index) for rel, index, _block in _EXECUTABLE_BLOCKS],
-)
-def test_doc_python_example_runs(rel, index, block, tmp_path):
-    timeout = min(BLOCK_TIMEOUT_SECONDS, _remaining_execution_budget(rel, index))
-
+def _doc_block_env() -> dict[str, str]:
     env = dict(os.environ)
     env["CUDA_VISIBLE_DEVICES"] = ""
     env["HF_HUB_OFFLINE"] = "1"
@@ -528,51 +676,139 @@ def test_doc_python_example_runs(rel, index, block, tmp_path):
         entry for entry in env.get("PYTHONPATH", "").split(os.pathsep) if entry
     )
     env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    return env
 
-    cwd = REPO_ROOT
-    if rel == "docs/loader-quantized-redirect.md" or (rel, index) == ("docs/weight-loader.md", 0):
-        # Give each example a real, offline checkpoint and isolate its export.
-        from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
-        from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
-        from tests.tiny_tokenizer import write_tiny_tokenizer
 
-        cwd = tmp_path
-        checkpoint = cwd / "checkpoint"
-        config = LlamaConfig(vocab_size=128, hidden_size=16, intermediate_size=32,
-                             num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2)
-        model = LlamaForCausalLM(config)
-        if rel == "docs/weight-loader.md":
-            # Exercise the legacy input converter with a trusted local fixture.
-            import torch
+def _doc_block_cwd(rel: str, index: int, tmp_path: Path) -> Path:
+    # Every example gets its own empty working directory: examples write files
+    # such as `projection.safetensors`, which would otherwise land in the
+    # checkout and race between concurrent examples.
+    if not (rel == "docs/loader-quantized-redirect.md" or (rel, index) == ("docs/weight-loader.md", 0)):
+        return tmp_path
+    # Give each example a real, offline checkpoint and isolate its export.
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+    from tests.tiny_tokenizer import write_tiny_tokenizer
 
-            config.save(dst=checkpoint)
-            torch.save(model.state_dict(), checkpoint / "pytorch_model.bin")
-        else:
-            model.save(dst=checkpoint)
-        write_tiny_tokenizer(checkpoint)
+    checkpoint = tmp_path / "checkpoint"
+    config = LlamaConfig(vocab_size=128, hidden_size=16, intermediate_size=32,
+                         num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=2)
+    model = LlamaForCausalLM(config)
+    if rel == "docs/weight-loader.md":
+        # Exercise the legacy input converter with a trusted local fixture.
+        import torch
 
-    try:
-        result = subprocess.run(
-            [sys.executable, "-c", _BLOCK_RUNNER],
-            input=block,
-            text=True,
-            capture_output=True,
-            cwd=cwd,
-            env=env,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
+        config.save(dst=checkpoint)
+        torch.save(model.state_dict(), checkpoint / "pytorch_model.bin")
+    else:
+        model.save(dst=checkpoint)
+    write_tiny_tokenizer(checkpoint)
+    return tmp_path
+
+
+@dataclasses.dataclass(frozen=True)
+class _DocBlockOutcome:
+    kind: str  # "ok", "failed", "timeout" or "budget"
+    returncode: int = 0
+    detail: str = ""
+    timeout: float = 0.0
+
+
+def _run_doc_blocks(blocks, tmp_path_factory, *, workers: int, budget: float, block_timeout: float):
+    """Run each block in its own subprocess, `workers` at a time, within one wall budget."""
+
+    env = _doc_block_env()
+    # Fixtures import GPT-QModel in this process, so build them before the pool starts.
+    jobs = [
+        (rel, index, block, _doc_block_cwd(rel, index, tmp_path_factory.mktemp("docblock")))
+        for rel, index, block in blocks
+    ]
+    deadline = time.monotonic() + budget
+
+    def run(job):
+        rel, index, block, cwd = job
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            return (rel, index), _DocBlockOutcome("budget")
+        timeout = min(block_timeout, remaining)
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", _BLOCK_RUNNER],
+                input=block,
+                text=True,
+                capture_output=True,
+                cwd=cwd,
+                env=env,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return (rel, index), _DocBlockOutcome("timeout", timeout=timeout)
+        if result.returncode != 0:
+            detail = (result.stdout + result.stderr).strip()
+            return (rel, index), _DocBlockOutcome("failed", result.returncode, detail[-3000:])
+        return (rel, index), _DocBlockOutcome("ok")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        return dict(pool.map(run, jobs))
+
+
+@pytest.fixture(scope="module")
+def doc_block_outcomes(request, tmp_path_factory):
+    # Run only the examples this session selected (`-k`, node ids, xdist split).
+    selected = [
+        (item.callspec.params["rel"], item.callspec.params["index"], item.callspec.params["block"])
+        for item in request.session.items
+        if getattr(item, "originalname", None) == "test_doc_python_example_runs"
+    ]
+    return _run_doc_blocks(
+        selected,
+        tmp_path_factory,
+        workers=DOC_BLOCK_WORKERS,
+        budget=EXECUTION_BUDGET_SECONDS,
+        block_timeout=BLOCK_TIMEOUT_SECONDS,
+    )
+
+
+@pytest.mark.docs_blocks
+@pytest.mark.parametrize(
+    "rel,index,block",
+    _EXECUTABLE_BLOCKS,
+    ids=[_block_id(rel, index) for rel, index, _block in _EXECUTABLE_BLOCKS],
+)
+def test_doc_python_example_runs(rel, index, block, doc_block_outcomes):
+    outcome = doc_block_outcomes[(rel, index)]
+    if outcome.kind == "budget":
         pytest.fail(
-            f"{rel}:{index} did not finish within {timeout:.0f}s; make the "
+            f"docs block execution budget ({EXECUTION_BUDGET_SECONDS}s) exhausted "
+            f"before {rel}:{index}; an earlier example is too slow or hangs"
+        )
+    if outcome.kind == "timeout":
+        pytest.fail(
+            f"{rel}:{index} did not finish within {outcome.timeout:.0f}s; make the "
             "example cheaper or add it to NOT_EXECUTED_BLOCKS with a reason"
         )
-
-    if result.returncode != 0:
-        detail = (result.stdout + result.stderr).strip()
+    if outcome.kind == "failed":
         pytest.fail(
             f"{rel}:{index} failed in a CPU-only, Hub-offline subprocess "
-            f"(exit {result.returncode}):\n{detail[-3000:]}"
+            f"(exit {outcome.returncode}):\n{outcome.detail}"
         )
+    assert outcome.kind == "ok", outcome
+
+
+def test_doc_block_runner_reports_failures_timeouts_and_budget(tmp_path_factory):
+    blocks = [
+        ("docs/a.md", 0, "pass\n"),
+        ("docs/a.md", 1, "raise SystemExit(3)\n"),
+        ("docs/a.md", 2, "import time\ntime.sleep(30)\n"),
+    ]
+    outcomes = _run_doc_blocks(blocks, tmp_path_factory, workers=3, budget=60, block_timeout=3)
+    assert outcomes[("docs/a.md", 0)].kind == "ok"
+    assert (outcomes[("docs/a.md", 1)].kind, outcomes[("docs/a.md", 1)].returncode) == ("failed", 3)
+    assert outcomes[("docs/a.md", 2)].kind == "timeout"
+
+    # Blocks that would start after the wall budget are reported, not run.
+    late = _run_doc_blocks(blocks[:1], tmp_path_factory, workers=1, budget=0.5, block_timeout=3)
+    assert late == {("docs/a.md", 0): _DocBlockOutcome("budget")}
 
 
 def test_doc_block_skip_lists_are_current():
