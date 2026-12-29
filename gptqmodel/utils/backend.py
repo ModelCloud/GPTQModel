@@ -296,7 +296,9 @@ def _normalize_method(method: Optional[Union[str, Any]]) -> Optional[str]:
     if method is None:
         return None
     value = getattr(method, "value", method)
-    return str(value).lower()
+    normalized = str(value).lower()
+    # QESC reuses the GPTQ kernels and checkpoint format.
+    return "gptq" if normalized == "qesc" else normalized
 
 
 def normalize_backend(

@@ -502,6 +502,7 @@ from .quantization import (
     OstQuantConfig,
     ParoConfig,
     QEPConfig,
+    QescConfig,
     QQQConfig,
     QronosConfig,
     QuantEaseConfig,

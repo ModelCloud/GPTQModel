@@ -156,6 +156,7 @@ compatible deployment engine.
 | **[QuantEase](docs/quantease.md)** | Cyclic coordinate descent over the GPTQ affine grid with optional relaxed rounds. Exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[VQRound](docs/vqround.md)** | Hessian-aware residual initialization plus vector-quantized adaptive rounding over the GPTQ affine grid. Exports standard GPTQ checkpoints. Supports 2–8 bits. |
 | **[OSTQuant](docs/ostquant.md)** | Calibration-time orthogonal and scaling transformations learned with KL-Top distillation, then fused before the ordinary GPTQ solve. Exports standard GPTQ W4A16 checkpoints for Llama/Qwen2. |
+| **[QESC](docs/qesc.md)** | Frozen-teacher Top-K router calibration for MoE models before the ordinary GPTQ expert solve. Routers stay unquantized and saved in their original dtype; experts export standard GPTQ checkpoints. |
 | **[TSGO](docs/tsgo.md)** | Two-stage grid optimization: a per-row, per-group affine grid from a coarse beta ladder, frozen-grid GPTQ error feedback, and Hessian/drift scale refinement. Exports standard GPTQ checkpoints for 2–8 bits. |
 | **[G²PTQ](docs/g2ptq.md)** | GPTQ-family solver with block-refresh first-order gradient compensation and a per-row trust region. Produces ordinary GPTQ checkpoints. |
 | **[JointQ](docs/jointq.md)** | Joint scale-and-integer refinement of a GPTQ solution. Keeps the GPTQ checkpoint layout and kernels; opt-in through `GPTQConfig(jointq=...)`. |

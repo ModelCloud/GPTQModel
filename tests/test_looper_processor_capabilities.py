@@ -30,6 +30,7 @@ from gptqmodel.looper.macaq_processor import MacaqProcessor
 from gptqmodel.looper.module_preprocessor import ModulePreProcessor
 from gptqmodel.looper.native_processor import NativeProcessor
 from gptqmodel.looper.paro_processor import ParoProcessor
+from gptqmodel.looper.qesc_processor import QESCProcessor
 from gptqmodel.looper.qqq_processor import QQQProcessor
 from gptqmodel.looper.vptq_processor import VPTQProcessor
 from gptqmodel.looper.weight_only_processor import WeightOnlyProcessor
@@ -40,6 +41,7 @@ PROCESSOR_CLASSES = (
     GPTQProcessor,
     G2PTQProcessor,
     QQQProcessor,
+    QESCProcessor,
     VPTQProcessor,
     MacaqProcessor,
     EXL3Processor,
@@ -160,7 +162,8 @@ OLD_OPTIONAL_HOOK_IMPLEMENTERS = {
     "restore_subset_capture_batches": (EXL3Processor,),
     "commit_subset_capture_frontier": (EXL3Processor,),
     "validate_subset_capture_readiness": (EXL3Processor,),
-    "subset_forward_capture_context": (EXL3Processor,),
+    "prepare_subset_forward_capture": (QESCProcessor,),
+    "subset_forward_capture_context": (EXL3Processor, QESCProcessor),
     "plan_subset_zero_route_recovery": (EXL3Processor,),
     "finish_subset_zero_route_recovery": (EXL3Processor,),
     "forward_committed_batch_indices": (EXL3Processor,),
@@ -206,6 +209,13 @@ def test_optional_hook_defaults_return_the_old_absent_hook_values():
     layer = object()
 
     assert processor.restore_subset_capture_frontier(layer_index=0, subset_index=0, subset_total=1, subset=subset) is False
+    assert processor.prepare_subset_forward_capture(
+        layer_module=layer,
+        subset=subset,
+        run_forward_batches=lambda **kwargs: None,
+        shared_kv_cache_dict={},
+        reuse_kv=False,
+    ) is None
     assert processor.restore_subset_capture_batches(
         layer_index=0, subset_index=0, subset_total=1, expected_batches=2, subset=subset
     ) == frozenset()

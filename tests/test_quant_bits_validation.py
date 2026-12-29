@@ -19,6 +19,7 @@ from gptqmodel.quantization.config import (
     GGUFConfig,
     GPTQConfig,
     ParoConfig,
+    QescConfig,
     QQQConfig,
     QuantEaseConfig,
     QuantizeConfig,
@@ -38,6 +39,7 @@ SUPPORTED_BITS = {
     QuantEaseConfig: (2, 3, 4, 5, 6, 7, 8),
     TSGOConfig: (2, 3, 4, 5, 6, 7, 8),
     VQRoundConfig: (2, 3, 4, 5, 6, 7, 8),
+    QescConfig: (2, 3, 4, 5, 6, 7, 8),
     AWQConfig: (2, 3, 4, 8),
     QQQConfig: (4,),
     ReCastConfig: (2, 3, 4),
@@ -51,6 +53,8 @@ SUPPORTED_BITS = {
 
 
 def _build(config_cls, bits, **kwargs):
+    if config_cls is QescConfig:
+        kwargs.setdefault("qesc_top_k", 4)
     return config_cls(bits=bits, offload_to_disk=False, **kwargs)
 
 

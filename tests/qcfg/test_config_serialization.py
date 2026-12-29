@@ -29,6 +29,7 @@ from gptqmodel.quantization.config import (
     MSEConfig,
     NF12Config,
     ParoConfig,
+    QescConfig,
     QQQConfig,
     QuantEaseConfig,
     QuantizeConfig,
@@ -61,23 +62,31 @@ CONFIG_CLASSES = (
     KronQConfig,
     ReCastConfig,
     VQRoundConfig,
+    QescConfig,
 )
 
 
 #: Methods whose quantizer reads the MSE shrink grid. Every other config
 #: refuses a non-default ``mse`` at construction (#5583), so the sweep
 #: exercises the dict-to-dataclass normalization with the default value there.
-MSE_APPLIED = (GPTQConfig, QQQConfig, QuantEaseConfig, VQRoundConfig, RTNConfig)
+MSE_APPLIED = (GPTQConfig, QQQConfig, QescConfig, QuantEaseConfig, VQRoundConfig, RTNConfig)
+
+
+def _config_kwargs(config_cls, **kwargs):
+    if config_cls is QescConfig:
+        kwargs.setdefault("qesc_top_k", 4)
+    return kwargs
 
 
 @pytest.mark.parametrize("config_cls", CONFIG_CLASSES, ids=lambda cls: cls.__name__)
 def test_every_concrete_config_normalizes_serialized_fields(config_cls):
     mse = 2.4 if config_cls in MSE_APPLIED else {"norm": 0.0}
-    config = config_cls(
+    config = config_cls(**_config_kwargs(
+        config_cls,
         auto_dtype_cast="off",
         telemetry={"device": True},
         mse=mse,
-    )
+    ))
 
     assert config.auto_dtype_cast is AutoDtypeCast.OFF
     assert isinstance(config.telemetry, TelemetryConfig)
@@ -161,7 +170,7 @@ def test_static_groups_written_to_meta_reloads():
 def test_true_sequential_round_trips_for_every_concrete_config(config_cls):
     """#4382: the shared serializer must not drop `true_sequential`."""
 
-    config = config_cls(true_sequential=False)
+    config = config_cls(**_config_kwargs(config_cls, true_sequential=False))
 
     payload = config.to_dict()
 

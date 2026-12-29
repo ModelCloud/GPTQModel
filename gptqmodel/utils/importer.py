@@ -2313,6 +2313,8 @@ def hf_select_quant_linear_v2(
         raise ValueError(f"Unsupported {field}: `{value}`")
 
     method = _normalize_quant_method(quant_method)
+    if method == METHOD.QESC:
+        method = METHOD.GPTQ
     fmt = _normalize_format(format)
     normalized_dtype = _normalize_dtype(dtype, "dtype")
 
@@ -2473,6 +2475,8 @@ def select_quant_linear(
         format = FORMAT(format.lower())
     if isinstance(quant_method, str):
         quant_method = METHOD(quant_method.lower())
+    if quant_method == METHOD.QESC:
+        quant_method = METHOD.GPTQ
     if pack_dtype is None:
         pack_dtype = _default_pack_dtype(quant_method, format)
     backend = normalize_backend(backend, quant_method=quant_method)

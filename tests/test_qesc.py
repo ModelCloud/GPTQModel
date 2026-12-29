@@ -1,0 +1,403 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Clean-room QESC router calibration tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import torch
+from torch import nn
+
+from gptqmodel.quantization.config import FORMAT, METHOD, QuantizeConfig
+
+
+def _qesc():
+    from gptqmodel.quantization import qesc
+
+    return qesc
+
+
+def test_qesc_config_requires_explicit_teacher_top_k():
+    with pytest.raises(ValueError, match="qesc_top_k"):
+        QuantizeConfig(method="qesc")
+    cfg = QuantizeConfig(method="qesc", qesc_top_k=4, qesc_steps=20, bits=4, group_size=16)
+    assert cfg.method == METHOD.QESC
+    assert cfg.format == FORMAT.GPTQ
+    assert cfg.export_quant_method() == METHOD.GPTQ
+    assert cfg.qesc_top_k == 4
+    payload = cfg.to_dict()
+    assert payload["method"] == "qesc"
+    assert payload["quant_method"] == "gptq"
+    restored = QuantizeConfig.from_quant_config(payload)
+    assert restored.qesc_top_k == 4
+    assert restored.qesc_steps == 20
+
+
+def test_qesc_router_oracle_hand_fixture():
+    qesc = _qesc()
+    X = torch.eye(2, dtype=torch.float64)
+    Xq = torch.diag(torch.tensor([1.0, 2.0], dtype=torch.float64))
+    W0 = torch.tensor([[2.0, 0.0], [0.0, 1.0]], dtype=torch.float64)
+    T = X @ W0.T
+    W, loss = qesc.qesc_calibrate_router(
+        T, Xq, W0, top_k=1, steps=1, variant="frozen_teacher"
+    )
+    assert loss.item() == pytest.approx(0.5, abs=1e-12)
+    expected = torch.tensor([[2.0, 0.0], [0.0, 0.6]], dtype=torch.float64)
+    torch.testing.assert_close(W, expected, atol=1e-12, rtol=1e-12)
+
+
+def test_qesc_ties_resolve_by_lower_expert_index():
+    qesc = _qesc()
+    logits = torch.tensor([[1.0, 1.0, 0.0]], dtype=torch.float32)
+    values, indices = qesc.qesc_teacher_mask(logits, top_k=1)
+    assert indices.tolist() == [[0]]
+    assert values.tolist() == [[1.0]]
+
+
+def test_qesc_zero_student_input_stops_without_update():
+    qesc = _qesc()
+    W0 = torch.tensor([[1.0, 2.0], [3.0, 4.0]], dtype=torch.float32)
+    Xq = torch.zeros(2, 2, dtype=torch.float32)
+    T = torch.tensor([[1.0, 0.0], [0.0, 1.0]], dtype=torch.float32)
+    W, loss = qesc.qesc_calibrate_router(T, Xq, W0, top_k=1, steps=20)
+    assert torch.equal(W, W0)
+    assert torch.isfinite(loss)
+
+
+def test_qesc_shared_control_can_reach_zero_loss():
+    qesc = _qesc()
+    X = torch.tensor([[1.0, 0.0]], dtype=torch.float32)
+    Xq = torch.tensor([[0.0, 1.0]], dtype=torch.float32)
+    W0 = torch.zeros(2, 2, dtype=torch.float32)
+    T = X @ W0.T
+    W, loss = qesc.qesc_calibrate_router(
+        T, Xq, W0, top_k=1, steps=20, variant="shared_w", teacher_inputs=X
+    )
+    assert loss.item() == pytest.approx(0.0, abs=1e-8)
+    torch.testing.assert_close(W, W0, atol=1e-8, rtol=0)
+
+
+def test_qesc_gradient_matches_finite_difference():
+    qesc = _qesc()
+    torch.manual_seed(0)
+    n_rows, experts, hidden, top_k = 4, 3, 5, 2
+    X = torch.randn(n_rows, hidden, dtype=torch.float64)
+    Xq = torch.randn(n_rows, hidden, dtype=torch.float64)
+    W0 = torch.randn(experts, hidden, dtype=torch.float64)
+    T = X @ W0.T
+    W1, _ = qesc.qesc_calibrate_router(T, Xq, W0, top_k=top_k, steps=1)
+    alpha = (n_rows * top_k) / (2.0 * Xq.square().sum().item())
+    analytic = (W0 - W1) / alpha
+
+    top_values, top_indices = qesc.qesc_teacher_mask(T, top_k)
+    delta = torch.zeros_like(T)
+    delta.scatter_(-1, top_indices, (Xq @ W0.T).gather(-1, top_indices) - top_values)
+    grad = (delta.T @ Xq) * (2.0 / (n_rows * top_k))
+    torch.testing.assert_close(analytic, grad, atol=1e-10, rtol=1e-10)
+
+    def loss(W):
+        selected = (Xq @ W.T).gather(-1, top_indices)
+        return ((selected - top_values) ** 2).sum() / (n_rows * top_k)
+
+    eps = 1e-6
+    numeric = torch.zeros_like(W0)
+    for i in range(experts):
+        for j in range(hidden):
+            plus = W0.clone()
+            minus = W0.clone()
+            plus[i, j] += eps
+            minus[i, j] -= eps
+            numeric[i, j] = (loss(plus) - loss(minus)) / (2 * eps)
+    torch.testing.assert_close(grad, numeric, atol=1e-7, rtol=1e-6)
+
+
+def test_qesc_full_k_equals_full_mse_and_unselected_rows_stay():
+    qesc = _qesc()
+    torch.manual_seed(1)
+    X = torch.randn(3, 4, dtype=torch.float64)
+    Xq = torch.randn(3, 4, dtype=torch.float64)
+    W0 = torch.randn(4, 4, dtype=torch.float64)
+    T = X @ W0.T
+    W_full, loss_full = qesc.qesc_calibrate_router(T, Xq, W0, top_k=4, steps=1)
+    expected_loss = ((Xq @ W0.T - T) ** 2).mean()
+    assert loss_full.item() == pytest.approx(expected_loss.item(), abs=1e-12)
+    expected_grad = 2.0 * ((Xq @ W0.T - T).T @ Xq) / (3 * 4)
+    alpha = (3 * 4) / (2.0 * Xq.square().sum().item())
+    torch.testing.assert_close((W0 - W_full) / alpha, expected_grad, atol=1e-10, rtol=1e-10)
+
+    # Top-k=1 on a 4-expert router leaves at least one row untouched.
+    W_one, _ = qesc.qesc_calibrate_router(T, Xq, W0, top_k=1, steps=1)
+    changed = (W_one - W0).abs().sum(dim=1) > 0
+    assert changed.sum().item() < 4
+
+
+def test_qesc_returns_original_dtype_and_validates_inputs():
+    qesc = _qesc()
+    W0 = torch.randn(3, 4, dtype=torch.bfloat16)
+    Xq = torch.randn(2, 4, dtype=torch.float32)
+    T = torch.randn(2, 3, dtype=torch.float32)
+    W, _ = qesc.qesc_calibrate_router(T, Xq, W0, top_k=2, steps=1)
+    assert W.dtype is torch.bfloat16 and W.shape == W0.shape
+    with pytest.raises(ValueError, match="exceeds"):
+        qesc.qesc_teacher_mask(torch.randn(2, 3), top_k=4)
+    with pytest.raises(ValueError, match="non-finite"):
+        qesc.qesc_calibrate_router(
+            torch.tensor([[float("nan"), 0.0]]), torch.randn(1, 2), torch.randn(2, 2), top_k=1
+        )
+    with pytest.raises(ValueError, match="zero token rows"):
+        qesc.qesc_calibrate_router(
+            torch.empty(0, 2), torch.empty(0, 2), torch.randn(2, 2), top_k=1
+        )
+
+
+def test_qesc_fp64_ties_select_lower_indices():
+    qesc = _qesc()
+    logits = torch.tensor([[1.0, 1.0, 0.0]], dtype=torch.float64)
+    values, indices = qesc.qesc_teacher_mask(logits, top_k=1)
+    assert values.dtype is torch.float64
+    assert indices.tolist() == [[0]]
+
+
+def test_qesc_find_routers_includes_named_linear_routers_only():
+    from gptqmodel.quantization.qesc import find_routers
+
+    class _Expert(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate = nn.Linear(4, 8)
+
+    class _Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.router = nn.Linear(4, 3)
+            self.experts = nn.ModuleList([_Expert()])
+
+    model = _Model()
+    found = [name for name, _ in find_routers(model)]
+    assert found == ["router"]
+
+
+def test_qesc_config_validation():
+    from gptqmodel.quantization.config import (
+        ExpertsRoutingBypass,
+        ExpertsRoutingOverride,
+        MoEConfig,
+        QescConfig,
+        SmootherConfig,
+    )
+
+    with pytest.raises(ValueError, match="qesc_top_k"):
+        QescConfig()
+    for bad in (0, -1, True):
+        with pytest.raises(ValueError, match="qesc_top_k"):
+            QescConfig(qesc_top_k=bad)
+    for bad in (0, -1, True):
+        with pytest.raises(ValueError, match="qesc_steps"):
+            QescConfig(qesc_top_k=4, qesc_steps=bad)
+    with pytest.raises(ValueError, match="qesc_variant"):
+        QescConfig(qesc_top_k=4, qesc_variant="shared_w")
+    with pytest.raises(ValueError, match="desc_act"):
+        QescConfig(qesc_top_k=4, desc_act=True)
+    with pytest.raises(ValueError, match="activation"):
+        QescConfig(qesc_top_k=4, activation="w4afp8")
+    with pytest.raises(ValueError, match="rotation"):
+        QescConfig(qesc_top_k=4, rotation="hadamard")
+    with pytest.raises((TypeError, ValueError), match="preprocessors"):
+        QescConfig(qesc_top_k=4, preprocessors=[SmootherConfig()])
+    for routing in (ExpertsRoutingBypass(), ExpertsRoutingOverride()):
+        with pytest.raises(ValueError, match="MoE routing"):
+            QescConfig(qesc_top_k=4, moe=MoEConfig(routing=routing))
+    cfg = QescConfig(qesc_top_k=4, offload_to_disk=True, auto_forward_data_parallel=True)
+    assert cfg.offload_to_disk is False
+    assert cfg.auto_forward_data_parallel is False
+    cfg = QescConfig(qesc_top_k=2, group_size=16)
+    assert cfg.act_group_aware is True
+
+
+def test_qesc_config_dynamic_overrides_are_restricted():
+    from gptqmodel.quantization.config import QescConfig
+
+    cfg = QescConfig(
+        qesc_top_k=4,
+        dynamic={"model.layers.0.*": {"bits": 4, "group_size": 16, "desc_act": False}},
+    )
+    assert cfg.dynamic["model.layers.0.*"]["bits"] == 4
+    with pytest.raises(ValueError, match="desc_act"):
+        QescConfig(qesc_top_k=2, dynamic={"model.layers.0.*": {"desc_act": True}})
+    for rule in (
+        {"activation": "w4afp8"},
+        {"true_sequential": False},
+        {"qesc_top_k": 8},
+        {"offload_to_disk": True},
+    ):
+        with pytest.raises(ValueError, match="dynamic overrides"):
+            QescConfig(qesc_top_k=2, dynamic={"model.layers.0.*": rule})
+
+
+def test_qesc_kernel_backend_aliases_to_gptq():
+    from gptqmodel.utils.backend import BACKEND, normalize_backend
+    from gptqmodel.utils.importer import select_quant_linear
+
+    assert normalize_backend(BACKEND.TORCH, quant_method=METHOD.QESC) == BACKEND.GPTQ_TORCH
+    kernel = select_quant_linear(
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        sym=True,
+        device=torch.device("cpu"),
+        backend=BACKEND.TORCH,
+        format=FORMAT.GPTQ,
+        quant_method=METHOD.QESC,
+        pack=False,
+    )
+    assert issubclass(kernel, torch.nn.Module)
+
+
+def _tiny_qwen3_moe_dir(root: Path) -> Path:
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+
+    from gptqmodel.models.ports.native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
+    from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
+    config = Qwen3MoeConfig(
+        num_hidden_layers=1,
+        hidden_size=32,
+        intermediate_size=64,
+        moe_intermediate_size=16,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        num_experts=4,
+        num_experts_per_tok=2,
+        vocab_size=64,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    model = Qwen3MoeForCausalLM(config)
+    model.save(root)
+    vocab = {"[PAD]": 0, "[UNK]": 1, "[BOS]": 2, "[EOS]": 3}
+    vocab.update({f"tok{i}": i for i in range(4, 64)})
+    tokenizer = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = Whitespace()
+    backend = TokenizersBackend(
+        tokenizer_object=tokenizer,
+        bos_token="[BOS]",
+        eos_token="[EOS]",
+        unk_token="[UNK]",
+        pad_token="[PAD]",
+    )
+    backend.save(root)
+    return root
+
+
+def _qesc_calibration():
+    ids = torch.tensor([[1, 3, 4, 5, 6, 7, 8, 9]], dtype=torch.long)
+    padded = torch.tensor([[1, 3, 4, 5, 6, 0, 0, 0]], dtype=torch.long)
+    return [
+        {"input_ids": ids, "attention_mask": torch.ones_like(ids)},
+        {
+            "input_ids": padded,
+            "attention_mask": torch.tensor([[1, 1, 1, 1, 1, 0, 0, 0]]),
+        },
+    ]
+
+
+def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path):
+    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import QuantizeConfig as PublicQuantizeConfig
+    from gptqmodel.quantization.config import (
+        CalibrationConfig,
+        QuantizeEmbed,
+        SinkTokenPolicy,
+    )
+
+    model_dir = _tiny_qwen3_moe_dir(tmp_path / "native")
+    qcfg = PublicQuantizeConfig(
+        method=METHOD.QESC,
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        device="cpu",
+        qesc_top_k=3,
+        qesc_steps=2,
+        offload_to_disk=False,
+    )
+    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    router = model.model.model.layers[0].mlp.router
+    before = router.weight.detach().clone()
+    bad_cfg = PublicQuantizeConfig(
+        method=METHOD.QESC,
+        bits=4,
+        group_size=16,
+        desc_act=False,
+        device="cpu",
+        qesc_top_k=3,
+        qesc_steps=2,
+        true_sequential=False,
+        offload_to_disk=False,
+    )
+    bad_model = GPTQModel.load(str(model_dir), quant=bad_cfg, backend=BACKEND.TORCH)
+    with pytest.raises(ValueError, match="true_sequential"):
+        bad_model.quantize(
+            CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),
+            backend=BACKEND.TORCH,
+        )
+    with pytest.raises(NotImplementedError, match="embed"):
+        model.quantize(
+            CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),
+            embed=QuantizeEmbed.OUTPUT,
+            backend=BACKEND.TORCH,
+        )
+    with pytest.raises(ValueError, match="attention-sink"):
+        model.quantize(
+            CalibrationConfig(
+                dataset=_qesc_calibration(),
+                batch_size=1,
+                min_length=1,
+                attention_sink=(SinkTokenPolicy(token_id=1, exclude=True),),
+            ),
+            backend=BACKEND.TORCH,
+        )
+    model.quantize(
+        CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),
+        backend=BACKEND.TORCH,
+    )
+    assert model.quantized
+    assert model.quantize_config.method == METHOD.QESC
+    assert model.quantize_config.qesc_top_k == 3
+    after = model.model.model.layers[0].mlp.router.weight.detach()
+    assert after.dtype == before.dtype and after.shape == before.shape
+    assert not torch.equal(after, before), "QESC router calibration did not update router weights"
+    assert not hasattr(model.model, "_qesc_teacher_cache")
+    with pytest.raises(NotImplementedError, match="requantize"):
+        model.requantize(
+            CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),
+            embed=QuantizeEmbed.OUTPUT,
+            backend=BACKEND.TORCH,
+        )
+
+    saved = tmp_path / "saved"
+    model.save(str(saved))
+    from safetensors import safe_open
+
+    with safe_open(str(saved / "model.safetensors"), framework="pt", device="cpu") as handle:
+        keys = list(handle.keys())
+        router_key = "model.layers.0.mlp.router.weight"
+        assert router_key in keys
+        assert not any("teacher" in key.lower() or "qesc" in key.lower() for key in keys)
+        assert torch.equal(handle.get_tensor(router_key), after)
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+    assert reloaded.quantize_config.method == METHOD.QESC
+    assert reloaded.quantize_config.qesc_top_k == 3
+    assert reloaded.quantize_config.qesc_steps == 2
+    reloaded_router = reloaded.model.model.layers[0].mlp.router
+    assert torch.equal(reloaded_router.weight, after)
+    ids = torch.tensor([[1, 3, 4, 5]], dtype=torch.long)
+    out = reloaded.generate(ids, attention_mask=torch.ones_like(ids), max_new_tokens=2, do_sample=False)
+    assert out.shape == (1, 6)
