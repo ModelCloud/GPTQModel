@@ -1,5 +1,7 @@
 # Calibration config
 
+For audio checkpoints, see [preparing speech calibration rows](speech-calibration.md#prepare-calibration-rows).
+
 `quantize()` takes every calibration choice of a run in one frozen dataclass,
 `CalibrationConfig` (`gptqmodel/quantization/config.py`, exported as
 `gptqmodel.CalibrationConfig` and `gptqmodel.quantization.CalibrationConfig`).
