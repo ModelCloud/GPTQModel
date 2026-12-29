@@ -130,8 +130,14 @@ class MDBFTritonLinear(MDBFLinear):
                         self.mdbf_v_rank[path],
                     )
                     projected = torch.mm(rows, right[0], out_dtype=torch.float32)
-                    projected.add_(
-                        torch.mm(rows, right[1], out_dtype=torch.float32)
+                    torch.addmm(
+                        projected,
+                        rows,
+                        right[1],
+                        beta=1,
+                        alpha=1,
+                        out=projected,
+                        out_dtype=torch.float32,
                     )
                     del right
 
@@ -146,14 +152,32 @@ class MDBFTritonLinear(MDBFLinear):
                     )
                     # Three terms recover the second product to roughly FP32
                     # precision; the omitted low*low term is below 1e-7.
-                    output.add_(
-                        torch.mm(projected_hi, left[0].T, out_dtype=torch.float32)
+                    torch.addmm(
+                        output,
+                        projected_hi,
+                        left[0].T,
+                        beta=1,
+                        alpha=1,
+                        out=output,
+                        out_dtype=torch.float32,
                     )
-                    output.add_(
-                        torch.mm(projected_lo, left[0].T, out_dtype=torch.float32)
+                    torch.addmm(
+                        output,
+                        projected_lo,
+                        left[0].T,
+                        beta=1,
+                        alpha=1,
+                        out=output,
+                        out_dtype=torch.float32,
                     )
-                    output.add_(
-                        torch.mm(projected_hi, left[1].T, out_dtype=torch.float32)
+                    torch.addmm(
+                        output,
+                        projected_hi,
+                        left[1].T,
+                        beta=1,
+                        alpha=1,
+                        out=output,
+                        out_dtype=torch.float32,
                     )
                     del left, projected_hi, projected_lo
             else:
