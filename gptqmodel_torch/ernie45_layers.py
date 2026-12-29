@@ -34,9 +34,12 @@ class Ernie4_5_MoeTopKRouter(nn.Module):
         self.moe_statics = Ernie4_5_MoeStatics(config)
 
     def forward(self, hidden_states):
-        logits = F.linear(hidden_states.float(), self.weight.float())
-        scores = logits.softmax(dim=-1)
-        # The correction affects expert selection. Mixture weights use the original probabilities.
-        indices = self.moe_statics(scores).topk(self.top_k, dim=-1).indices
-        weights = scores.gather(-1, indices)
-        return logits, weights / weights.sum(-1, keepdim=True).clamp_min(self.norm_min), indices
+        device_type = hidden_states.device.type if isinstance(hidden_states.device.type, str) else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            logits = F.linear(hidden_states.float(), self.weight.float())
+            scores = logits.softmax(dim=-1, dtype=torch.float32)
+            # The correction affects expert selection. Mixture weights use the original probabilities.
+            indices = self.moe_statics(scores).topk(self.top_k, dim=-1).indices
+            weights = scores.gather(-1, indices)
+            weights = weights / weights.sum(-1, keepdim=True).clamp_min(self.norm_min)
+        return logits, weights.to(hidden_states.dtype), indices
