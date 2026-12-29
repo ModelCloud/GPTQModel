@@ -398,6 +398,7 @@ from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
 from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
+from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
 from .definitions.blip2 import Blip2QModel  # noqa: E402
 from .definitions.instructblip import InstructBlipQModel, InstructBlipVideoQModel  # noqa: E402
 from .definitions.gpt_neox_japanese import GPTNeoXJapaneseQModel  # noqa: E402
@@ -535,6 +536,8 @@ MODEL_MAP = {
     "pp_formulanet": PPFormulaNetQModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
     "pp_ocrv5_server_rec": PPOCRV5ServerRecQModel,
+    "pp_ocrv6_small_rec": PPOCRV6SmallRecQModel,
+    "pp_ocrv6_tiny_rec": PPOCRV6TinyRecQModel,
     "blip-2": Blip2QModel,
     "instructblip": InstructBlipQModel,
     "instructblipvideo": InstructBlipVideoQModel,
