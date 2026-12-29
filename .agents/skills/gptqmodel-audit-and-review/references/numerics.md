@@ -13,6 +13,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 - For [router precision](../../gptqmodel-regression-test-design/references/arithmetic.md#router-precision),
   check that rounding would erase a gap across the selection boundary and
   that the test observes probabilities even if the selected ID survives.
+  For grouped selection, check whether an inactive slot can outrank a
+  negative winner and whether correction bias belongs in the returned weight.
 - When sibling kernels apply a scale at different stages, check that each
   dispatch predicate bounds the operand its kernel reads. Look for a
   [same-row batch comparison](../../gptqmodel-regression-test-design/references/arithmetic.md#when-batch-size-changes-where-a-weight-rounds)

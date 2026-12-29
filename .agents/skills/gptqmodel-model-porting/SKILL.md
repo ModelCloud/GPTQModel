@@ -213,8 +213,14 @@ forward-path hits that discover model geometry or select a module.
    - **Attention policy.** For hybrid decoders, compare
      [visible keys per query](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape)
      in native forward and calibration under each supported policy.
+     For encoder-decoder ports, check [source visibility](../gptqmodel-regression-test-design/references/model-ports.md#encoder-and-cross-attention-visibility)
+     during unpadded prompt processing and cached decoding. Exercise
+     [generation and labeled scoring](../gptqmodel-regression-test-design/references/model-ports.md#generation-and-labeled-logits)
+     with the same position selector.
    - **Routed experts and packed vision.** Test [router selection](../gptqmodel-regression-test-design/references/arithmetic.md#router-precision)
      before fixing the expert IDs for a multiplication test.
+     For grouped routing, distinguish inactive scores from negative winners
+     and verify which scores supply the final weights.
      When an expert representation changes,
      hand-label physical rows in released checkpoint order. Use distinct gate
      and up values and a fractional routing weight that distinguishes BF16
