@@ -1116,3 +1116,20 @@ def test_short_unordered_tail_reuses_sorted_prefix(monkeypatch):
     keys = list(engine._direct_checkpoint_keys(state))
     assert keys[:5] == ["layer.0", "layer.1", "layer.01", "layer.2", "layer.02"]
     assert keys[5:] == list(state)[3:100]
+
+
+def test_long_local_checkpoint_tail_skips_verified_prefix(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    calls = []
+    natural_key = engine.dot_natural_key
+
+    def track(name, **kwargs):
+        calls.append(name)
+        return natural_key(name, **kwargs)
+
+    monkeypatch.setattr(engine, "dot_natural_key", track)
+    state = {f"layer.{i}": i for i in (*range(1000), *reversed(range(1000, 1100)))}
+    state["layer.0999"] = -1
+    assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=natural_key)
+    assert calls.count("layer.0") == 1
