@@ -198,6 +198,7 @@ class PPOCRV5MobileRecOutput(BaseModelOutputWithNoAttention):
 
 class PPOCRV5MobileRecForTextRecognition(TypedModelBase):
     config_class = PPOCRV5MobileRecConfig
+    feature_extractor_class = PPLCNetV3Features
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _supports_sdpa = True
@@ -207,7 +208,7 @@ class PPOCRV5MobileRecForTextRecognition(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.feature_extractor = PPLCNetV3Features(config.backbone_config)
+        self.feature_extractor = self.feature_extractor_class(config.backbone_config)
         self.encoder = SVTRNeck(config)
         self.ctc_head = nn.Linear(config.hidden_size, config.vocab)
         self.post_init()

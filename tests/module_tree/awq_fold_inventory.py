@@ -99,6 +99,8 @@ _STEP5_VL_OVERRIDES = {
     "projector_bias": False, "vision_select_layer": -1,
 }
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
+    "granite4_vision": {"default": _released("granite4_vision/config.json")},
+    "pp_ocrv5_server_rec": {"default": _released("pp_ocrv5_server_rec/config.json")},
     "qianfan_ocr": {"default": _released("qianfan_ocr/config.json")},
     "blip-2": {"flan-t5-xl": _released("blip2/flan_t5_xl_config.json")},
     "instructblip": {"default": _released("instructblip/flan_t5_xl_config.json")},

@@ -132,6 +132,10 @@
       "definition": "PPOCRV5MobileRecQModel",
       "reason": "PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
     },
+    "pp_ocrv5_server_rec": {
+      "definition": "PPOCRV5ServerRecQModel",
+      "reason": "PP-OCRv5 server uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
+    },
     "pp_ocrv6_small_rec": {
       "definition": "PPOCRV6SmallRecQModel",
       "reason": "PP-OCRv6 small uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."

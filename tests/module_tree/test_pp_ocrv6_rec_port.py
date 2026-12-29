@@ -119,7 +119,9 @@ def _fixture(path, case, characters):
             "block_configs": blocks,
         },
     )
-    model = case["model"](config).eval()
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(84)
+        model = case["model"](config).eval()
     state = model.state_dict()
     legacy = {
         **case["released_keys"],
