@@ -547,6 +547,7 @@ layout alone does not authorize it.
 | `vit` | `ViTQModel` | ViT uses bidirectional attention. Projection fusion remains unqualified. |
 | `vit_mae` | `ViTMAEQModel` | ViTMAE uses bidirectional attention. Projection fusion remains unqualified. |
 | `vit_msn` | `ViTMSNQModel` | ViT-MSN encoder projection fusion awaits qualification. |
+| `vitmatte` | `VitMatteQModel` | VitMatte uses relative position biases and native fused QKV. Fusion remains unqualified. |
 | `vits` | `VitsQModel` | VITS retains separate relative key and value terms and uses unfused encoder attention. |
 | `vivit` | `VivitQModel` | ViViT uses bidirectional attention. Projection fusion remains unqualified. |
 | `vjepa2` | `VJEPA2QModel` | V-JEPA 2 encoder projection fusion awaits qualification. |
