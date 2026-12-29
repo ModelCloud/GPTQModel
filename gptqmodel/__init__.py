@@ -446,6 +446,7 @@ from .backend import (  # noqa: F401
     TorchConfig,
     TTBlockFloatConfig,
 )
+from .dtypes import DtypeConfig, DtypePlan  # noqa: F401
 from .load_config import HubConfig, RemoteCodeConfig  # noqa: F401
 from .looper.checkpoint import CheckpointStopped
 from .looper.checkpoint_store import CheckpointConfig
@@ -526,6 +527,7 @@ from .quantization import (
 from .reshard import ShardConfig, ShardLayout, reshard
 from .utils import BACKEND, PROFILE
 from .utils.engram import EngramConfig
+from .utils.kernel import KernelConfig  # noqa: F401
 from .utils.leapquant import LeapQuantConfig
 from .utils.p2p import P2PConfig
 from .utils.sealkv import KVBitsConfig, SealKVConfig

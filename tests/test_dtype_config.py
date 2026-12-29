@@ -1,0 +1,123 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+import pytest
+import torch
+
+from gptqmodel import GPTQModel, RuntimeConfig
+from gptqmodel.utils.backend_config import resolve_backend_config
+from gptqmodel.utils.kernel import KernelConfig
+
+
+def test_dtype_config_required_for_dtypes(tmp_path):
+    with pytest.raises(TypeError, match="DtypeConfig"):
+        GPTQModel.load(tmp_path, dtypes=torch.float16)
+
+
+def test_kernel_and_runtime_compose():
+    _, policy = resolve_backend_config(
+        "auto", KernelConfig(cpu_bf16x3_matmul=False), RuntimeConfig(cpu_workers=2),
+    )
+    assert policy.cpu_workers == 2
+    assert policy.cpu_bf16x3_matmul is False
+
+
+def test_mixed_dense_forward_and_reload(tmp_path):
+    from test_resave_preserves_checkpoint_dtypes_4379 import _save_tokenizer, _tiny_source
+
+    from gptqmodel import DtypeConfig
+
+    source = _tiny_source(tmp_path / "source")
+    policy = DtypeConfig(
+        compute=torch.bfloat16, weights=torch.float16,
+        dynamic={"model.layers.*.input_layernorm": torch.float32, "lm_head": torch.float32},
+    )
+    wrapped = GPTQModel.load(source, device="cpu", dtypes=policy)
+    model = wrapped.model
+    assert model.dtype == torch.bfloat16
+    assert model.model.layers[0].self_attn.q.weight.dtype == torch.float16
+    assert model.model.layers[0].input_layernorm.weight.dtype == torch.float32
+    assert model.lm_head.weight.dtype == torch.float32
+    assert wrapped.dtypes.for_module("lm_head") == torch.float32
+    ids = torch.tensor([[1, 2, 3, 4]])
+    with torch.inference_mode():
+        logits = model(ids).logits
+        assert torch.isfinite(logits).all()
+    wrapped.save(tmp_path / "saved")
+    _save_tokenizer(tmp_path / "saved")
+    restored = GPTQModel.load(tmp_path / "saved", device="cpu", dtypes=policy)
+    with torch.inference_mode():
+        torch.testing.assert_close(restored.model(ids).logits, logits, rtol=0, atol=0)
+
+
+def test_compute_only_preserves_dense_checkpoint_storage(tmp_path):
+    from test_resave_preserves_checkpoint_dtypes_4379 import _tiny_source
+
+    from gptqmodel import DtypeConfig
+
+    source = _tiny_source(tmp_path / "source")
+    loaded = GPTQModel.load(source, device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    assert loaded.model.lm_head.weight.dtype == torch.bfloat16
+    assert loaded.model.dtype == torch.float32
+    assert loaded.model(torch.tensor([[1, 2, 3]])).logits.dtype == torch.float32
+
+
+def test_plan_protects_exact_storage_and_ties():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.Linear(8, 8))
+    model.all_tied_weights_keys = {"1.weight": "0.weight"}
+    with pytest.raises(ValueError, match="tied"):
+        DtypePlan.resolve(model, DtypeConfig(dynamic={"0": torch.float16}), torch.float32)
+    model.all_tied_weights_keys = {}
+    model[0].CHECKPOINT_EXACT_DTYPE_PARAMETERS = ("weight",)
+    plan = DtypePlan.resolve(model, DtypeConfig(weights=torch.float16), torch.float32)
+    assert plan.for_module("0") == torch.float32
+    assert plan.for_module("1") == torch.float16
+    with pytest.raises(ValueError, match="no eligible"):
+        DtypePlan.resolve(model, DtypeConfig(dynamic={"missing": torch.float16}), torch.float32)
+
+
+def test_invalid_dtype_controls(tmp_path):
+    from gptqmodel import DtypeConfig
+
+    with pytest.raises(TypeError, match="legacy dtype"):
+        GPTQModel.load(tmp_path, dtype=torch.bfloat16, dtypes=DtypeConfig())
+    for kwargs in ({"weights": torch.int8}, {"compute": "fp16"}, {"dynamic": {"lm_head": None}}):
+        with pytest.raises(TypeError):
+            DtypeConfig(**kwargs)
+
+
+def test_packed_float_budget_uses_storage_width():
+    from gptqmodel.weight_loader import Placement
+
+    model = torch.nn.Linear(4, 4, bias=False, device="meta").to(torch.float8_e4m3fn)
+    assert Placement.budget({"cpu": 16}).bind(model, dtype=torch.bfloat16).is_bound
+
+
+def test_typed_backend_owns_its_tuning():
+    from gptqmodel import EXL3CUDAConfig, ParoCUDAConfig
+
+    assert EXL3CUDAConfig(tile_batch=2).to_kernel_config().exl3_tile_batch == 2
+    assert ParoCUDAConfig(rotate_autotune=False).to_kernel_config().paro_rotate_autotune is False
+    with pytest.raises(TypeError):
+        RuntimeConfig(cpu_bf16x3_matmul=False)
+
+
+def test_storage_is_not_rounded_through_compute(tmp_path):
+    from safetensors.torch import load_file, save_file
+    from test_resave_preserves_checkpoint_dtypes_4379 import _tiny_source
+
+    from gptqmodel import DtypeConfig
+
+    source = _tiny_source(tmp_path / "source")
+    file = source / "model.safetensors"
+    tensors = load_file(file)
+    weight = tensors["lm_head.weight"].float() + 0.000123
+    tensors["lm_head.weight"] = weight
+    save_file(tensors, file)
+    policy = DtypeConfig(compute=torch.bfloat16, dynamic={"lm_head": torch.float32})
+    loaded = GPTQModel.load(source, device="cpu", dtypes=policy)
+    torch.testing.assert_close(loaded.model.lm_head.weight, weight, atol=0, rtol=0)
+    with pytest.warns(DeprecationWarning, match="DtypeConfig"):
+        legacy = GPTQModel.load(source, device="cpu", dtype=torch.bfloat16)
+    assert legacy.model.lm_head.weight.dtype == torch.bfloat16

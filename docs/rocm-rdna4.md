@@ -152,10 +152,10 @@ quantization config so each quantization run installs it:
 
 ```python
 from gptqmodel import CalibrationConfig, GPTQModel
-from gptqmodel.backend import RuntimeConfig
+from gptqmodel import KernelConfig
 from gptqmodel.quantization import GPTQConfig
 
-qcfg = GPTQConfig(bits=4, runtime=RuntimeConfig(rocm_quant_blas="hipblaslt"))
+qcfg = GPTQConfig(bits=4, kernel=KernelConfig(rocm_quant_blas="hipblaslt"))
 model = GPTQModel.load(src="org/model", quant=qcfg)
 model.quantize(CalibrationConfig(dataset=calibration_dataset))
 ```

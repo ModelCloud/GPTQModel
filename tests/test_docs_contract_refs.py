@@ -319,7 +319,7 @@ NOT_EXECUTED_BLOCKS = {
             "77ac43b6fe65",
             "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder"),
     ("docs/rocm-rdna4.md", 0): (
-            "16f9e56f3ac1", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
+            "9cd81be2d538", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
     ("docs/sealkv-k2v2-research.md", 1): (
         "89e4efb28518", "requires a supplied Hub model id and the MLX runtime"),
     ("docs/sinq.md", 0): (
