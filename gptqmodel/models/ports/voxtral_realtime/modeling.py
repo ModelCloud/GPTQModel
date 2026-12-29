@@ -10,7 +10,8 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 from ..model_entry import TypedModelBase
 from ..native.mistral.modeling_mistral import (
@@ -226,6 +227,7 @@ class VoxtralRealtimeForConditionalGeneration(TypedModelBase, GenerationMixin):
     def prepare_inputs_for_generation(self, input_ids, audio_embeddings=None, **kwargs):
         inputs = super().prepare_inputs_for_generation(input_ids, **kwargs)
         cache = inputs.get("cache")
+        # Sliding caches retain only nearby keys but report the absolute consumed length.
         start = 0 if cache is None else cache.get_seq_length()
         length = inputs["input_ids"].shape[-1]
         inputs["audio_embeddings"] = audio_embeddings[:, start:start + length]
@@ -293,4 +295,4 @@ def checkpoint_key(key):
         key = key.replace(".linear_1.", ".up.").replace(".linear_2.", ".down.")
     key = key.replace(".ada_rms_norm.linear1.", ".delay_gate.gate_up_projection.")
     key = key.replace(".ada_rms_norm.linear2.", ".delay_gate.gate_down_projection.")
-    return canonicalize_checkpoint_key(key)
+    return canonicalize_checkpoint_leaf(canonicalize_attention_key(key))

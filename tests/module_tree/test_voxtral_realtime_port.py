@@ -56,6 +56,7 @@ def test_released_weights_and_quantization_plan():
     assert model.lm_head.weight is model.get_input_embeddings().weight
     assert checkpoint_key("audio_tower.layers.31.mlp.down_proj.bias") in weights
     assert checkpoint_key("multi_modal_projector.linear_2.weight") in weights
+    assert all(checkpoint_key(key) == key for key in weights)
     assert checkpoint_key("language_model.model.layers.25.ada_rms_norm.linear2.weight") in weights
 
     plan = ModulePlan.from_tree(VoxtralRealtimeQModel.module_tree)
@@ -144,6 +145,16 @@ def test_chunked_generation_matches_causal_offline_and_reloads_processor(nested_
     assert torch.equal(initial.input_ids, offline.input_ids)
     n = initial.input_ids.shape[-1]
     with torch.inference_mode():
+        projected = model.model.get_audio_features(offline.input_features)
+        prefix = model.model(input_ids=initial.input_ids, audio_embeddings=projected[:, :n], use_cache=True)
+        cache = prefix.cache
+        assert cache.get_seq_length() == n > model.config.text_config.sliding_window
+        assert cache.layers[0].keys.shape[-2] < n
+        next_ids = torch.cat((initial.input_ids, torch.tensor([[5]])), dim=-1)
+        continuation = model.model.prepare_inputs_for_generation(
+            next_ids, next_sequence_length=1, cache=cache, audio_embeddings=projected,
+        )
+        torch.testing.assert_close(continuation["audio_embeddings"], projected[:, n:n + 1])
         assert torch.equal(model.generate(**offline, max_new_tokens=3, eos_token_id=None)[:, n:],
                            model.generate(**offline, max_new_tokens=3, eos_token_id=None, use_cache=False)[:, n:])
         model.model.config.eos_token_id = None
@@ -158,7 +169,7 @@ def test_chunked_generation_matches_causal_offline_and_reloads_processor(nested_
 def test_public_packed_round_trip(tmp_path, nested_checkpoint, method):
     root, subfolder = nested_checkpoint
     common = {"backend": BACKEND.TORCH, "attn": EagerAttn(), "dtype": torch.bfloat16}
-    quant = method(bits=4, group_size=16, sym=True, device="cpu",
+    quant = method(bits=4, group_size=16, sym=method is GPTQConfig, device="cpu",
                    offload_to_disk=method is GPTQConfig, fallback=None)
     model = GPTQModel.load(root, hub=HubConfig(subfolder=subfolder, offline=True), quant=quant, **common)
     waveform = torch.sin(torch.arange(15000) / 160) / 8

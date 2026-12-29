@@ -11,15 +11,15 @@ import torch.nn.functional as F
 
 from ....utils.hub import cached_file
 from ..native.auto import NativeTokenizer
-from ..runtime import BatchFeature
+from ..runtime import BatchFeature, ProcessorMixin, safe_load_json_file
 from ..runtime.audio_utils import mel_filter_bank
 
 
-class VoxtralRealtimeProcessor:
+class VoxtralRealtimeProcessor(ProcessorMixin):
     model_input_names = ["input_ids", "attention_mask", "input_features", "num_delay_tokens"]
 
     def __init__(self, tokenizer, settings):
-        self.tokenizer = tokenizer
+        super().__init__(tokenizer=tokenizer)
         self.settings = settings
         features = settings["feature_extractor"]
         audio = settings.get("audio", {})
@@ -55,21 +55,25 @@ class VoxtralRealtimeProcessor:
         return self.raw_audio_length_per_tok + self.n_fft
 
     @classmethod
-    def load(cls, src, tokenizer=None, auth=None, subfolder="", **kwargs):
+    def load(cls, src, tokenizer=None, config=None, auth=None, subfolder="", **kwargs):
         selection = {key: kwargs[key] for key in ("revision", "cache_dir", "local_files_only", "token") if key in kwargs}
         selection["subfolder"] = subfolder
         if auth is not None:
             selection["token"] = auth
         path = cached_file(src, "processor_config.json", **selection)
-        settings = json.loads(Path(path).read_text(encoding="utf-8"))
+        settings = safe_load_json_file(path)
         if "audio" not in settings:
             path = cached_file(src, "tekken.json", _raise_exceptions_for_missing_entries=False, **selection)
             if path is not None:
                 # Tekken's audio timing is checkpoint metadata. Tokenicer owns the text graph.
-                settings["audio"] = json.loads(Path(path).read_text(encoding="utf-8"))["audio"]
+                settings["audio"] = safe_load_json_file(path)["audio"]
         if tokenizer is None:
             tokenizer = NativeTokenizer.load(src, subfolder=subfolder, auth=auth, **kwargs)
-        return cls(tokenizer, settings)
+        processor = cls(tokenizer, settings)
+        if config is not None and (processor.feature_size != config.audio_config.num_mel_bins
+                                   or processor.audio_length_per_tok != config.audio_length_per_tok):
+            raise ValueError("The Voxtral Realtime audio settings do not match the model")
+        return processor
 
     def save(self, dst, **kwargs):
         root = Path(dst)
