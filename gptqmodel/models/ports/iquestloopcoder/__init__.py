@@ -5,7 +5,7 @@
 from .cache import IQuestLoopCoderCache
 from .configuration import IQuestLoopCoderConfig
 from .modeling import (
-    IQuestLoopCoderAttention,
+    IQuestLoopCoderAttn,
     IQuestLoopCoderDecoderLayer,
     IQuestLoopCoderForCausalLM,
     IQuestLoopCoderModel,
@@ -16,7 +16,7 @@ from .modeling import (
 
 
 __all__ = [
-    "IQuestLoopCoderAttention",
+    "IQuestLoopCoderAttn",
     "IQuestLoopCoderCache",
     "IQuestLoopCoderConfig",
     "IQuestLoopCoderDecoderLayer",

@@ -9,12 +9,12 @@ from torch import nn
 from .activations import ACT2FN
 from .hunyuan_config import hunyuan_config, hunyuan_moe_config
 from .hunyuan_layers import hunyuan_position_qk, hunyuan_route
-from .llama import _Attention, _Layer, _RMSNorm, _ScaledRotaryDecoder, packed_linear
+from .llama import _Attn, _Layer, _RMSNorm, _ScaledRotaryDecoder, packed_linear
 from .llama_layers import GatedMLP
 from .mixtral import apply_experts, normalize_expert_index
 
 
-class _HunyuanAttention(_Attention):
+class _HunyuanAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         epsilon = config["rms_norm_eps"]
@@ -38,7 +38,7 @@ class _HunyuanMLP(GatedMLP):
 
 
 class _HunyuanLayer(_Layer):
-    attention_class = _HunyuanAttention
+    attn_class = _HunyuanAttn
     mlp_class = _HunyuanMLP
 
 

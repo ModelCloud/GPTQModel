@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from .attention import split_heads
 from .checkpoint import rename_checkpoint_keys
 from .gemma import _Gemma2Layer
-from .llama import _Attention, _rotary, _StandaloneDecoder, packed_linear
+from .llama import _Attn, _rotary, _StandaloneDecoder, packed_linear
 from .llava import _ImageTokenDecoder, _Projector
 from .model_config import _positive_float, _positive_int
 from .nn import rms_norm, softcap_logits
@@ -37,7 +37,7 @@ def _vision_key(name, aliases):
     return name
 
 
-class _MuseAttention(_Attention):
+class _MuseAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.eps = config["rms_norm_eps"]
@@ -54,13 +54,13 @@ class _MuseAttention(_Attention):
     def position_qk(self, q, k, rotations):
         return super().position_qk(q, k, rotations.get(self.theta))
 
-    def attention_context(self, x, q, k, v, mask):
+    def attn_context(self, x, q, k, v, mask):
         gate = split_heads(self.gate(x), self.head_dim).sigmoid().transpose(1, 2)
-        return super().attention_context(x, q, k, v, mask) * gate
+        return super().attn_context(x, q, k, v, mask) * gate
 
 
 class _MuseLayer(_Gemma2Layer):
-    attention_class = _MuseAttention
+    attn_class = _MuseAttn
 
     @staticmethod
     def post_norm_eps(config, eps):

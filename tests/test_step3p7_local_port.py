@@ -31,7 +31,7 @@ from gptqmodel.models.ports.step3p7.configuration_step3p7 import (
     Step3p7TextConfig,
 )
 from gptqmodel.models.ports.step3p7.modeling_step3p7 import (
-    Step3p7Attention,
+    Step3p7Attn,
     Step3p7ForConditionalGeneration,
 )
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
@@ -304,7 +304,7 @@ def test_step3p7_port_is_independent_of_step3p5_implementation_classes():
         "Step3p7Experts",
         "Step3p7Router",
         "Step3p7MoE",
-        "Step3p7Attention",
+        "Step3p7Attn",
     ):
         cls = getattr(modeling_module, name)
         assert all(
@@ -1221,7 +1221,7 @@ def test_step3p7_attention_honors_query_pre_attn_scalar(layer_idx, dtype, pre_at
     layer_config._attn_implementation = "eager"
     local_config._attn_implementation = "eager"
     reference = ReferenceAttention(layer_config, layer_idx).eval().to(dtype)
-    local = Step3p7Attention(local_config, layer_idx).eval().to(dtype)
+    local = Step3p7Attn(local_config, layer_idx).eval().to(dtype)
     generator = torch.Generator().manual_seed(123)
     with torch.no_grad():
         for reference_name, local_name in (

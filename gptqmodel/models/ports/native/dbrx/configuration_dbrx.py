@@ -27,7 +27,7 @@ from ...rope_parameters import RopeParameters
     custom_intro="This config is used to instantiate attention layers.",
     checkpoint="transformers-community/dbrx-instruct",
 )
-class DbrxAttentionConfig(ModelingConfig):
+class DbrxAttnConfig(ModelingConfig):
     r"""
     attn_pdrop (`float`, *optional*, defaults to 0.0):
         The dropout probability for the attention layers.
@@ -114,7 +114,7 @@ class DbrxConfig(ModelingConfig):
     """
 
     model_type = "dbrx"
-    sub_configs = {"attn_config": DbrxAttentionConfig, "ffn_config": DbrxFFNConfig}
+    sub_configs = {"attn_config": DbrxAttnConfig, "ffn_config": DbrxFFNConfig}
     attribute_map = {
         "num_attention_heads": "n_heads",
         "hidden_size": "d_model",
@@ -129,7 +129,7 @@ class DbrxConfig(ModelingConfig):
     vocab_size: int = 32000
     resid_pdrop: float | None = 0.0
     emb_pdrop: float | None = 0.0
-    attn_config: DbrxAttentionConfig | dict | None = None
+    attn_config: DbrxAttnConfig | dict | None = None
     ffn_config: DbrxFFNConfig | dict | None = None
     use_cache: bool = True
     initializer_range: float = 0.02
@@ -142,9 +142,9 @@ class DbrxConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         if self.attn_config is None:
-            self.attn_config = DbrxAttentionConfig()
+            self.attn_config = DbrxAttnConfig()
         elif isinstance(self.attn_config, dict):
-            self.attn_config = DbrxAttentionConfig(**self.attn_config)
+            self.attn_config = DbrxAttnConfig(**self.attn_config)
 
         if self.ffn_config is None:
             self.ffn_config = DbrxFFNConfig()

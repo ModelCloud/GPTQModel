@@ -13,7 +13,7 @@ from .hybrid_decoder import HybridDecoder, _HybridCache
 from .inkling_checkpoint import inkling_checkpoint_config, normalize_inkling_index
 from .inkling_ops import InklingRelativeLogits, InklingRouter, InklingSharedProjection, InklingShortResidual
 from .inkling_vocabulary import with_output_rows
-from .llama import _MLP, _Attention, _Layer, _positive_float, _positive_int, _RMSNorm, packed_linear
+from .llama import _MLP, _Attn, _Layer, _positive_float, _positive_int, _RMSNorm, packed_linear
 from .llama_layers import GatedMLP
 from .mixtral import apply_experts
 
@@ -80,7 +80,7 @@ class _InklingCache(_HybridCache):
         return super().update_conv_state(signal, (layer_idx, state_idx), conv_kernel_size=conv_kernel_size)
 
 
-class _InklingAttention(_Attention):
+class _InklingAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         sliding = config["layer_types"][index] == "hybrid_sliding"
         if sliding:
@@ -166,7 +166,7 @@ class _RoutedMLP(nn.Module):
 
 
 class _InklingLayer(_Layer):
-    attention_class = _InklingAttention
+    attn_class = _InklingAttn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         mlp = _DenseMLP if config["mlp_layer_types"][index] == "dense" else _RoutedMLP

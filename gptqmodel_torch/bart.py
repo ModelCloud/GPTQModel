@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .dispatch import ContinuousDispatch
-from .encoder_decoder import EncoderDecoderAdapter, _CrossAttentionCache, _EncoderDecoderCache
+from .encoder_decoder import EncoderDecoderAdapter, _CrossAttnCache, _EncoderDecoderCache
 from .llama import _AppendCache, _positive_int, _StandaloneDecoder, packed_group_size
 from .opt import _OPTLayer
 from .outputs import DecoderOutput
@@ -29,15 +29,15 @@ class _SelfCache(_AppendCache):
         return self.get_seq_length() + query_length, 0
 
 
-class _CrossAttention(nn.Module):
+class _CrossAttn(nn.Module):
     def __init__(
         self, width, heads, index, *, key_bias=True, bias=True, source_width=None, linear=nn.Linear,
-        attention=F.scaled_dot_product_attention,
+        attn=F.scaled_dot_product_attention,
     ):
         super().__init__()
         self.heads = heads
         self.index = index
-        self.attend = attention
+        self.attend = attn
         # Production BART retains cross_attn in checkpoint precision.
         self.q = linear(width, width, bias=bias)
         self.k = linear(source_width or width, width, bias=key_bias and bias)
@@ -65,19 +65,19 @@ class _SourceLayer(_OPTLayer):
 
     def __init__(
         self, config, index, group, activation, *, key_bias=None, attention_bias=None, cross_linear=nn.Linear,
-        attention=F.scaled_dot_product_attention,
+        attn=F.scaled_dot_product_attention,
     ):
         if attention_bias is None:
             attention_bias = config.get("use_bias", False) if config["model_type"] == "bigbird_pegasus" else True
         super().__init__(
-            config, index, group, activation, key_bias=key_bias, attention_bias=attention_bias, attention=attention,
+            config, index, group, activation, key_bias=key_bias, attention_bias=attention_bias, attn=attn,
         )
         if config["add_cross_attention"]:
             width = config["hidden_size"]
-            self.cross_attn = _CrossAttention(
+            self.cross_attn = _CrossAttn(
                 width, config["attention_heads"], index, key_bias=key_bias is not False,
                 bias=attention_bias, source_width=config.get("cross_attention_hidden_size"), linear=cross_linear,
-                attention=attention,
+                attn=attn,
             )
             self.cross_attn_layer_norm = nn.LayerNorm(width)
 
@@ -186,7 +186,7 @@ class _SourceDecoder(_StandaloneDecoder):
         if cache is None and use_cache:
             cache = _SelfCache(self.layer_windows)
         if cache is not None and encoder_hidden_states is not None and not hasattr(cache, "cross_attention_cache"):
-            cache = _EncoderDecoderCache(cache, _CrossAttentionCache())
+            cache = _EncoderDecoderCache(cache, _CrossAttnCache())
         offset = cache.get_seq_length() if cache is not None else 0
         timeline = torch.arange(x.size(1), device=x.device) + offset
         if position_ids is None:

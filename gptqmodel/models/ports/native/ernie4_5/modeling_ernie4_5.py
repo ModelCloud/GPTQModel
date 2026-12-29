@@ -4,7 +4,7 @@
 
 from torch import nn
 
-from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
+from gptqmodel_torch.attention import eager_masked_grouped_attn as eager_attn_forward
 from gptqmodel_torch.ernie45_layers import ernie_rotary_qk
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
@@ -25,16 +25,16 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return ernie_rotary_qk(q, k, cos.unsqueeze(unsqueeze_dim), sin.unsqueeze(unsqueeze_dim))
 
 
-class Ernie4_5Attention(nn.Module):
+class Ernie4_5Attn(nn.Module):
     @staticmethod
-    def attention_head_dim(config):
+    def attn_head_dim(config):
         return config.head_dim
 
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.head_dim = self.attention_head_dim(config)
+        self.head_dim = self.attn_head_dim(config)
         self.scaling = self.head_dim ** -0.5
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.attention_dropout = 0.0
@@ -55,8 +55,8 @@ class Ernie4_5Attention(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling, dropout=0.0, **kwargs)
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling, dropout=0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights
 
 
@@ -74,7 +74,7 @@ class Ernie4_5DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Ernie4_5Attention(config, layer_idx)
+        self.self_attn = Ernie4_5Attn(config, layer_idx)
         self.mlp = Ernie4_5MLP(config)
         self.input_layernorm = Ernie4_5RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Ernie4_5RMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -87,7 +87,7 @@ class Ernie4_5ModelBase(NativeModelBase):
     _no_split_modules = ["Ernie4_5DecoderLayer"]
     _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
     _can_compile_fullgraph = _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": Ernie4_5DecoderLayer, "attentions": Ernie4_5Attention}
+    _can_record_outputs = {"hidden_states": Ernie4_5DecoderLayer, "attentions": Ernie4_5Attn}
 
 
 class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5ModelBase):

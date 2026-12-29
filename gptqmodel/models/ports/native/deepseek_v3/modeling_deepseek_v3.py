@@ -12,7 +12,7 @@ from gptqmodel_torch.expert_selection import typed_selection
 from gptqmodel_torch.mla import deepseek_v3_topk, expand_mla_key_value
 from gptqmodel_torch.mla_config import typed_projection
 
-from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward
+from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     DynamicCache,
@@ -54,7 +54,7 @@ class DeepseekV3RotaryEmbedding(mistral.MistralRotaryEmbedding):
     pass
 
 
-class DeepseekV3Attention(nn.Module):
+class DeepseekV3Attn(nn.Module):
     norm_class = DeepseekV3RMSNorm
     has_indexer = False
 
@@ -103,7 +103,7 @@ class DeepseekV3Attention(nn.Module):
             self.kv_b_proj(kv_nope), k_rot, self.num_heads, self.qk_nope_head_dim, self.v_head_dim
         )
 
-    def _project_attention(self, hidden_states, position_embeddings, cache):
+    def _project_attn(self, hidden_states, position_embeddings, cache):
         batch, length, _ = hidden_states.shape
         latent_q = None
         if self.q_lora_rank is None:
@@ -125,7 +125,7 @@ class DeepseekV3Attention(nn.Module):
         return torch.cat((q, qr), -1), key, value, latent_q
 
     def _attend(self, hidden_states, query, key, value, attention_mask, **kwargs):
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attend(
             self,
             query,
@@ -141,7 +141,7 @@ class DeepseekV3Attention(nn.Module):
         return self.out(result.reshape(*hidden_states.shape[:2], -1)), weights
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
-        query, key, value, latent_q = self._project_attention(hidden_states, position_embeddings, cache)
+        query, key, value, latent_q = self._project_attn(hidden_states, position_embeddings, cache)
         if self.has_indexer:
             attention_mask = self.indexed_mask(hidden_states, latent_q, position_embeddings, attention_mask, cache)
         return self._attend(hidden_states, query, key, value, attention_mask, **kwargs)
@@ -233,14 +233,14 @@ class DeepseekV3MoE(nn.Module):
 
 
 class DeepseekV3DecoderLayer(mistral.MistralDecoderLayer):
-    attention_class = DeepseekV3Attention
+    attn_class = DeepseekV3Attn
     norm_class = DeepseekV3RMSNorm
     moe_class = DeepseekV3MoE
     mlp_class = DeepseekV3MLP
 
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
-        self.self_attn = self.attention_class(config, layer_idx)
+        self.self_attn = self.attn_class(config, layer_idx)
         sparse = config.mlp_layer_types[layer_idx] != "dense"
         self.mlp = self.moe_class(config) if sparse and config.n_routed_experts else self.mlp_class(config)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
@@ -255,7 +255,7 @@ class DeepseekV3ModelBase(mistral.MistralModelBase):
     _can_set_experts_implementation_cached_value = True
     _can_record_outputs = {
         "hidden_states": DeepseekV3DecoderLayer,
-        "attentions": DeepseekV3Attention,
+        "attentions": DeepseekV3Attn,
         "router_logits": OutputRecorder(DeepseekV3TopkRouter, index=0),
     }
 
@@ -280,7 +280,7 @@ class DeepseekV3Model(DeepseekV3ModelBase, mistral.MistralModel):
         return hidden_states
 
     @staticmethod
-    def prepare_attention_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
+    def prepare_attn_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
         return create_causal_mask(config, states, mask, cache, position_ids)
 
     @merge_with_config_defaults
@@ -306,7 +306,7 @@ class DeepseekV3Model(DeepseekV3ModelBase, mistral.MistralModel):
         mask_options = {}
         if (boundaries := kwargs.get("cu_seq_lens_q")) is not None:
             mask_options["cu_seq_lens_q"] = boundaries
-        mask = self.prepare_attention_mask(self.config, x, attention_mask, cache, position_ids, **mask_options)
+        mask = self.prepare_attn_mask(self.config, x, attention_mask, cache, position_ids, **mask_options)
         rotary = self.rotary_emb(x, position_ids)
         x = self._forward_layers(
             x, attention_mask=mask, cache=cache, position_ids=position_ids,

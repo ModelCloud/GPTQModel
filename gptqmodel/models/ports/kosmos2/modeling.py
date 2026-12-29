@@ -12,7 +12,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.trocr_positions import TokenPositions
 
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartAttention
+from ..native.bart.modeling_bart import BartAttn
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -58,7 +58,7 @@ class Kosmos2TextLayer(GradientCheckpointingLayer):
         super().__init__()
         width, eps = config.hidden_size, config.layer_norm_eps
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
-        self.self_attn = BartAttention(
+        self.self_attn = BartAttn(
             width, config.attention_heads, config.attention_dropout, is_causal=True, is_decoder=True,
             config=config, layer_idx=index, context_layer_norm_eps=self.context_layer_norm_eps(config),
         )
@@ -78,7 +78,7 @@ class Kosmos2TextModel(TypedModelBase):
     layer_class = Kosmos2TextLayer
     _can_record_outputs = {
         "hidden_states": Kosmos2TextLayer,
-        "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
     }
 
     def __init__(self, config):
@@ -148,7 +148,7 @@ class Kosmos2ImageProjection(nn.Module):
         width = text.hidden_size
         self.input_projection = nn.Linear(vision.hidden_size, width)
         self.query_embeddings = nn.Parameter(torch.empty(config.latent_query_num, width))
-        self.cross_attn = BartAttention(width, text.attention_heads, text.attention_dropout, config=text)
+        self.cross_attn = BartAttn(width, text.attention_heads, text.attention_dropout, config=text)
 
     def forward(self, features):
         projected = self.input_projection(features)

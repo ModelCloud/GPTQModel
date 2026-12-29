@@ -9,7 +9,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
 from ..moshi import MoshiMLP
 from ..native.mistral.modeling_mistral import (
-    MistralAttention,
+    MistralAttn,
     MistralDecoderLayer,
     MistralForCausalLM,
     MistralModel,
@@ -35,7 +35,7 @@ class KyutaiSpeechToTextModel(MistralModel):
     layer_class = KyutaiSpeechToTextLayer
     norm_class = Float32GainRMSNorm
     _no_split_modules = ["KyutaiSpeechToTextLayer"]
-    _can_record_outputs = {"hidden_states": KyutaiSpeechToTextLayer, "attentions": MistralAttention}
+    _can_record_outputs = {"hidden_states": KyutaiSpeechToTextLayer, "attentions": MistralAttn}
 
     def __init__(self, config):
         MistralModelBase.__init__(self, config)

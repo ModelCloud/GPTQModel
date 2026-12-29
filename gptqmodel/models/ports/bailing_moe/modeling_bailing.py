@@ -25,7 +25,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
-from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import rms_norm
 
 from ...dispatch import is_dispatch_cache
@@ -189,11 +189,11 @@ class SparseMoeBlock(nn.Module):
         return out, (logits.reshape(*x.shape[:-1], -1), indices.reshape(*x.shape[:-1], -1))
 
 
-def attention_interface(config):
-    return ALL_ATTENTION_FUNCTIONS.get_interface(config._attn_implementation, eager_attention_forward)
+def attn_interface(config):
+    return ALL_ATTENTION_FUNCTIONS.get_interface(config._attn_implementation, eager_attn_forward)
 
 
-class DenseAttention(nn.Module):
+class DenseAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
@@ -222,14 +222,14 @@ class DenseAttention(nn.Module):
         q, k, v = self.project(hidden_states, position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        out, weights = attention_interface(self.config)(
+        out, weights = attn_interface(self.config)(
             self, q, k, v, attention_mask, scaling=self.head_dim ** -0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,
         )
         return self.out(out.reshape(*hidden_states.shape[:-1], -1)), weights
 
 
-class MLAttention(nn.Module):
+class MLAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
@@ -273,7 +273,7 @@ class MLAttention(nn.Module):
         k = torch.cat((k_pass, k_rot.expand(*k_pass.shape[:-1], -1)), dim=-1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        out, weights = attention_interface(c)(
+        out, weights = attn_interface(c)(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=c.attention_dropout if self.training else 0.0, **kwargs,
         )
@@ -292,7 +292,7 @@ def lightning_slopes(heads):
     return power_of_two(closest) + lightning_slopes(2 * closest)[0::2][:heads - closest]
 
 
-class LinearAttention(DenseAttention):
+class LinearAttn(DenseAttn):
     def __init__(self, config, layer_idx):
         # Ling's linear branch uses all heads for K/V, regardless of dense GQA.
         super().__init__(config, layer_idx)
@@ -399,8 +399,8 @@ class LingLayer(GradientCheckpointingLayer):
         mtp = self.is_mtp
         hybrid = config.model_type == "bailing_hybrid"
         linear = is_linear_layer(config, layer_idx)
-        attention_cls = LinearAttention if linear else MLAttention if hybrid or config.q_lora_rank is not None else DenseAttention
-        self.self_attn = attention_cls(config, layer_idx)
+        attn_cls = LinearAttn if linear else MLAttn if hybrid or config.q_lora_rank is not None else DenseAttn
+        self.self_attn = attn_cls(config, layer_idx)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = SparseMoeBlock(config) if config.experts is not None and (
@@ -461,8 +461,8 @@ class BailingModelBase(TypedModelBase):
     _can_record_outputs = {
         "hidden_states": DecoderLayer,
         "attentions": [
-            OutputRecorder(DenseAttention, index=1),
-            OutputRecorder(MLAttention, index=1),
+            OutputRecorder(DenseAttn, index=1),
+            OutputRecorder(MLAttn, index=1),
         ],
         "router_logits": OutputRecorder(SparseMoeBlock, index=1),
     }
@@ -485,7 +485,7 @@ class BailingModelBase(TypedModelBase):
         elif isinstance(module, RotaryEmbedding):
             frequency, _ = module._parameters_for_length(module.config.max_position_embeddings)
             init.copy_(module.inv_freq, frequency.to(module.inv_freq.device))
-        elif isinstance(module, LinearAttention):
+        elif isinstance(module, LinearAttn):
             slope = -torch.tensor(lightning_slopes(module.num_heads), device=module.slope.device) * (
                 1 - (module.layer_idx - 1) / max(module.config.layers_hidden - 1, 1) + 1e-5
             )
@@ -502,7 +502,7 @@ class BailingModel(BailingModelBase):
         ])
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = RotaryEmbedding(config)
-        self.has_mla_rotary = any(isinstance(layer.self_attn, MLAttention) for layer in self.layers)
+        self.has_mla_rotary = any(isinstance(layer.self_attn, MLAttn) for layer in self.layers)
         if self.has_mla_rotary:
             self.rotary_emb_mla = RotaryEmbedding(config, mla=True)
         self.post_init()
@@ -554,9 +554,9 @@ class BailingModel(BailingModelBase):
                 mtp_ids = torch.roll(mtp_ids, -1, -1).clone()
                 mtp_ids[:, -1] = 0
                 embeds = self.token_embedding(mtp_ids)
-            linear = isinstance(layer.self_attn, LinearAttention)
+            linear = isinstance(layer.self_attn, LinearAttn)
             hidden = layer(
-                hidden, position_embeddings=mla_positions if isinstance(layer.self_attn, MLAttention) else positions,
+                hidden, position_embeddings=mla_positions if isinstance(layer.self_attn, MLAttn) else positions,
                 attention_mask=attention_mask if linear else causal_mask, cache=active_cache, input_embeds=embeds,
             )
             if idx == self.config.layers_hidden - 1:

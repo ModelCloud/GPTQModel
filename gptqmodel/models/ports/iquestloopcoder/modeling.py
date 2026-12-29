@@ -11,11 +11,11 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.iquestloopcoder_ops import (
-    attention_context,
-    is_additive_attention_mask,
-    local_attention_masks,
-    mix_loop_attention,
-    prepare_attention_mask,
+    attn_context,
+    is_additive_attn_mask,
+    local_attn_masks,
+    mix_loop_attn,
+    prepare_attn_mask,
     rotate_qk,
     split_heads,
 )
@@ -74,7 +74,7 @@ def _default_causal_mask(query_length, key_length, query_offset, dtype, device):
     return mask
 
 
-class IQuestLoopCoderAttention(nn.Module):
+class IQuestLoopCoderAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -139,7 +139,7 @@ class IQuestLoopCoderAttention(nn.Module):
                 query_offset,
                 query.dtype,
             )
-            context, weights = attention_context(
+            context, weights = attn_context(
                 query,
                 global_key,
                 global_value,
@@ -180,7 +180,7 @@ class IQuestLoopCoderAttention(nn.Module):
                 query_offset,
                 query.dtype,
             )
-            local_mask, local_sdpa_mask = local_attention_masks(
+            local_mask, local_sdpa_mask = local_attn_masks(
                 global_mask,
                 explicit_additive=attention_mask_explicit,
                 query_offset=query_offset,
@@ -191,7 +191,7 @@ class IQuestLoopCoderAttention(nn.Module):
                 device=query.device,
             )
             gate = self.query_gate(query)
-            context, weights = mix_loop_attention(
+            context, weights = mix_loop_attn(
                 query,
                 global_key,
                 global_value,
@@ -229,7 +229,7 @@ class IQuestLoopCoderDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.layer_idx = layer_idx
         self.input_layernorm = _RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.self_attn = IQuestLoopCoderAttention(config, layer_idx)
+        self.self_attn = IQuestLoopCoderAttn(config, layer_idx)
         self.post_attn_layernorm = _RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = _MLP(config)
 
@@ -341,7 +341,7 @@ def _normalize_position_ids(position_ids, batch, length, past, device):
 class IQuestLoopCoderModel(IQuestLoopCoderModelBase):
     _can_record_outputs = {
         "hidden_states": IQuestLoopCoderDecoderLayer,
-        "attentions": OutputRecorder(IQuestLoopCoderAttention, index=1),
+        "attentions": OutputRecorder(IQuestLoopCoderAttn, index=1),
     }
 
     def __init__(self, config):
@@ -417,8 +417,8 @@ class IQuestLoopCoderModel(IQuestLoopCoderModelBase):
         )
         cos, sin = self.rotary_embeddings(position_ids, hidden.dtype)
         position_embeddings = (cos, sin)
-        attention_mask_explicit = is_additive_attention_mask(attention_mask)
-        attention_mask = prepare_attention_mask(
+        attention_mask_explicit = is_additive_attn_mask(attention_mask)
+        attention_mask = prepare_attn_mask(
             self.loop_geometry.heads,
             attention_mask,
             position_ids,
@@ -614,7 +614,7 @@ IQuestLoopForCausalLM = IQuestLoopCoderForCausalLM
 
 
 __all__ = [
-    "IQuestLoopCoderAttention",
+    "IQuestLoopCoderAttn",
     "IQuestLoopCoderDecoderLayer",
     "IQuestLoopCoderForCausalLM",
     "IQuestLoopCoderModel",

@@ -10,26 +10,26 @@ import torch
 from torch import nn
 
 from .activations import ACT2FN
-from .deepseek import _LatentAttention
+from .deepseek import _LatentAttn
 from .granite import _GraniteLayer
-from .llama import _Attention, _FixedRowRMSNorm, _positive_float, _positive_int, _StandaloneDecoder, packed_linear
+from .llama import _Attn, _FixedRowRMSNorm, _positive_float, _positive_int, _StandaloneDecoder, packed_linear
 from .minicpm_config import minicpm3_config, minicpm_config
 from .minicpm_layers import MiniCPMMLP, MiniCPMMoE, MiniCPMRotaryEmbedding, _rotate
 from .model_config import mla_config, rotary_parameters
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
-class _MiniCPMAttention(_Attention):
+class _MiniCPMAttn(_Attn):
     def position_qk(self, q, k, rotations):
         return _rotate(q, *rotations), _rotate(k, *rotations)
 
 
 class _MiniCPMLayer(_GraniteLayer):
-    attention_class = _MiniCPMAttention
+    attn_class = _MiniCPMAttn
 
     def __init__(self, config, index, heads, kv, dim, group):
         nn.Module.__init__(self)
-        self.self_attn = self.attention_class(config, index, heads, kv, dim, group)
+        self.self_attn = self.attn_class(config, index, heads, kv, dim, group)
         mlp = MiniCPMMoE if config["experts"] else MiniCPMMLP
         self.mlp = mlp(SimpleNamespace(**config), linear=partial(packed_linear, config, group_size=group))
         self.input_layernorm = self.norm_class(config["hidden_size"], config["rms_norm_eps"])
@@ -128,7 +128,7 @@ class StandaloneMiniCPM(_MiniCPMDecoder):
             raise ValueError("MiniCPM requires head_dim = hidden_size / num_attention_heads")
 
 
-class _MiniCPM3Attention(_LatentAttention):
+class _MiniCPM3Attn(_LatentAttn):
     norm_class = _FixedRowRMSNorm
 
     def rotate(self, tensor, rotations):
@@ -136,7 +136,7 @@ class _MiniCPM3Attention(_LatentAttention):
 
 
 class _MiniCPM3Layer(_MiniCPMLayer):
-    attention_class = _MiniCPM3Attention
+    attn_class = _MiniCPM3Attn
     norm_class = _FixedRowRMSNorm
 
 

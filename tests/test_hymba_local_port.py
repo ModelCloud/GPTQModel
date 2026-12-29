@@ -15,7 +15,7 @@ from gptqmodel.models.definitions.hymba import HymbaQModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.hymba.configuration_hymba import HymbaConfig
 from gptqmodel.models.ports.hymba.modeling_hymba import (
-    HybridMambaAttentionDynamicCache,
+    HybridMambaAttnDynamicCache,
     HymbaForCausalLM,
     selective_scan_reference,
 )
@@ -444,7 +444,7 @@ def test_cache_rejects_cross_request_ownership_and_unsupported_rollback():
 
 
 def test_cache_rejects_other_thread_before_any_tensor_access():
-    cache = HybridMambaAttentionDynamicCache(tiny_config(), batch_size=1)
+    cache = HybridMambaAttnDynamicCache(tiny_config(), batch_size=1)
     errors = []
     def second_request():
         try:

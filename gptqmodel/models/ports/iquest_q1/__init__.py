@@ -5,7 +5,7 @@
 from .configuration_iquest_q1 import IQuestQ1Config
 from .generation_iquest_q1 import IQuestQ1GenerationConfig
 from .modeling_iquest_q1 import (
-    IQuestQ1Attention,
+    IQuestQ1Attn,
     IQuestQ1Cache,
     IQuestQ1DecoderLayer,
     IQuestQ1Experts,
@@ -20,7 +20,7 @@ from .tokenization_iquest_q1 import IQuestQ1Tokenizer
 
 
 __all__ = [
-    "IQuestQ1Attention",
+    "IQuestQ1Attn",
     "IQuestQ1Cache",
     "IQuestQ1Config",
     "IQuestQ1DecoderLayer",

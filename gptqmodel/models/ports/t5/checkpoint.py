@@ -6,7 +6,7 @@ from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 _ATTENTION = {
-    "SelfAttention": "self_attn", "EncDecAttention": "cross_attn",
+    "SelfAttn": "self_attn", "EncDecAttention": "cross_attn",
     "LocalSelfAttention": "self_attn", "TransientGlobalSelfAttention": "self_attn",
 }
 _ATTENTION_LEAVES = {"o": "out", "global_input_layer_norm": "global_input_layernorm"}

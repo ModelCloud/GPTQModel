@@ -30,8 +30,8 @@ from torch.nn import CrossEntropyLoss
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
-from gptqmodel_torch.attention import sliced_mask_eager_attention as eager_attention_forward
-from gptqmodel_torch.llada_sampling import LLaDA2Generation, prepare_attention_mask
+from gptqmodel_torch.attention import sliced_mask_eager_attn as eager_attn_forward
+from gptqmodel_torch.llada_sampling import LLaDA2Generation, prepare_attn_mask
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
@@ -242,7 +242,7 @@ class LLaDA2MoeSparseMoeBlock(nn.Module):
         return final_out
 
 
-class LLaDA2MoeAttention(nn.Module):
+class LLaDA2MoeAttn(nn.Module):
     def __init__(self, config: LLaDA2MoeConfig, layer_idx: int):
         super().__init__()
         self.config = config
@@ -289,10 +289,10 @@ class LLaDA2MoeAttention(nn.Module):
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -311,7 +311,7 @@ class LLaDA2MoeDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: LLaDA2MoeConfig, layer_idx: int):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = LLaDA2MoeAttention(config=config, layer_idx=layer_idx)
+        self.self_attn = LLaDA2MoeAttn(config=config, layer_idx=layer_idx)
         self.mlp = (
             LLaDA2MoeSparseMoeBlock(config)
             if config.experts is not None and layer_idx >= config.first_k_dense_replace
@@ -359,7 +359,7 @@ class LLaDA2MoeModelBase(TypedModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(LLaDA2MoeSparseMoeBlock, index=1),
         "hidden_states": LLaDA2MoeDecoderLayer,
-        "attentions": LLaDA2MoeAttention,
+        "attentions": LLaDA2MoeAttn,
     }
 
     @torch.no_grad()
@@ -421,7 +421,7 @@ class LLaDA2MoeModel(LLaDA2MoeModelBase):
         if position_ids is None:
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_seen_tokens
             position_ids = position_ids.unsqueeze(0)
-        attention_mask = prepare_attention_mask(attention_mask, inputs_embeds, past_seen_tokens)
+        attention_mask = prepare_attn_mask(attention_mask, inputs_embeds, past_seen_tokens)
         hidden_states = inputs_embeds
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
         for decoder_layer in self.layers:

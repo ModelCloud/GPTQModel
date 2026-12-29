@@ -13,7 +13,7 @@ from ..depth_anything.modeling import (
     RelativeDepthHead,
 )
 from ..runtime import can_return_tuple, capture_outputs
-from ..vit.modeling import ViTAttention, ViTBackbone
+from ..vit.modeling import ViTAttn, ViTBackbone
 from .checkpoint import normalize_checkpoint_state
 from .configuration import DPTConfig
 
@@ -66,7 +66,7 @@ class DPTForDepthEstimation(DinoV2ModelBase):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["ViTLayer"]
-    _can_record_outputs = {"attentions": ViTAttention}
+    _can_record_outputs = {"attentions": ViTAttn}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

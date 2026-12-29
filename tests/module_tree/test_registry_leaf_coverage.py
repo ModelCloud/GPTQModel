@@ -46,7 +46,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.utils.model import get_layers_with_prefixes
-from gptqmodel_torch.attention_keys import attention_checkpoint_key_candidates
+from gptqmodel_torch.attention_keys import attn_checkpoint_key_candidates
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_key,
     checkpoint_leaf_candidates,
@@ -444,7 +444,7 @@ def _declared(plan: ModulePlan, path: str) -> bool:
     candidates = {path, canonicalize_checkpoint_key(path)}
     for candidate in tuple(candidates):
         candidates.update(_attention_container_variants(candidate))
-    for resolve in (attention_checkpoint_key_candidates, checkpoint_leaf_candidates,
+    for resolve in (attn_checkpoint_key_candidates, checkpoint_leaf_candidates,
                     moe_router_checkpoint_candidates):
         for candidate in tuple(candidates):
             candidates.update(resolve(candidate))

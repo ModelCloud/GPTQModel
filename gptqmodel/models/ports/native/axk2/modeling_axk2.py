@@ -50,7 +50,7 @@ class AXK2Indexer(indexed.DeepseekV32Indexer):
         return scaled_index_scores(dot, weights, self.head_dim)
 
 
-class AXK2Attention(indexed.DeepseekV32Attention):
+class AXK2Attn(indexed.DeepseekV32Attn):
     norm_class = AXK2RMSNorm
 
     def __init__(self, config, layer_idx):
@@ -98,7 +98,7 @@ class AXK2Attention(indexed.DeepseekV32Attention):
         query = torch.cat((q, qr), -1)
         if self.has_indexer:
             attention_mask = self.indexed_mask(hidden_states, latent_q, position_embeddings, attention_mask, cache)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         result, weights = attend(
             self,
             query,
@@ -134,7 +134,7 @@ class AXK2MoE(mla.DeepseekV3MoE):
 
 
 class AXK2DecoderLayer(mla.DeepseekV3DecoderLayer):
-    attention_class = AXK2Attention
+    attn_class = AXK2Attn
     mlp_class = AXK2MLP
     moe_class = AXK2MoE
     norm_class = AXK2RMSNorm
@@ -154,7 +154,7 @@ class AXK2ModelBase(mla.DeepseekV3ModelBase):
     _no_split_modules = ["AXK2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": AXK2DecoderLayer,
-        "attentions": AXK2Attention,
+        "attentions": AXK2Attn,
         "router_logits": OutputRecorder(AXK2TopkRouter, index=0),
     }
 

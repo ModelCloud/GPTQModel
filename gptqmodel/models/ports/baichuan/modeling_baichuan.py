@@ -16,11 +16,11 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.baichuan_layers import (
-    Attention,
+    Attn,
     NormHead,
     RMSNorm,
     RotaryEmbedding,
-    attention_bias,
+    attn_bias,
     document_mask,
 )
 
@@ -52,7 +52,7 @@ class MLP(nn.Module):
 class DecoderLayer(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = Attention(config, layer_idx)
+        self.self_attn = Attn(config, layer_idx)
         self.mlp = MLP(config)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -60,12 +60,12 @@ class DecoderLayer(nn.Module):
     def forward(self, hidden_states, attention_mask=None, position_ids=None,
                 cache=None, output_attentions=False, use_cache=False, **kwargs):
         residual = hidden_states
-        attention, weights = self.self_attn(
+        attn, weights = self.self_attn(
             self.input_layernorm(hidden_states), attention_mask=attention_mask,
             position_ids=position_ids, cache=cache,
             output_attentions=output_attentions, use_cache=use_cache,
         )
-        hidden_states = residual + attention
+        hidden_states = residual + attn
         hidden_states = hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
         return hidden_states, weights
 
@@ -120,7 +120,7 @@ class BaichuanModel(BaichuanModelBase):
         # attention input can be corrected and retried with the same Cache.
         alibi = self.config.position_embedding_type == "alibi"
         allowed = document_mask(hidden_states, length, past, attention_mask, alibi)
-        mask = attention_bias(hidden_states, allowed, self.config.attention_heads if alibi else None,
+        mask = attn_bias(hidden_states, allowed, self.config.attention_heads if alibi else None,
                               relative_positions=positions if self.training else None)
         active_cache = (cache if cache is not None else DynamicCache(config=self.config)) if use_cache else None
         all_hidden, all_attn = (() if output_hidden_states else None), (() if output_attentions else None)

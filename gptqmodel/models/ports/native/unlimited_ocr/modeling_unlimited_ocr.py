@@ -21,7 +21,7 @@ from ...runtime import (
 )
 from ...runtime import initialization as init
 from ..auto import NativeModelBase
-from ..clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
+from ..clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer
 from ..deepseek_ocr2.modeling_deepseek_ocr2 import (
     DeepseekOcr2CausalLMOutputWithPast,
     DeepseekOcr2ForConditionalGeneration,
@@ -34,7 +34,7 @@ from ..deepseek_ocr2.modeling_deepseek_ocr2 import (
     DeepseekOcr2TextModel,
     DeepseekOcr2TextModelBase,
 )
-from ..llama.modeling_llama import LlamaAttention, apply_rotary_pos_emb
+from ..llama.modeling_llama import LlamaAttn, apply_rotary_pos_emb
 from .configuration_unlimited_ocr import (
     UnlimitedOcrConfig,
     UnlimitedOcrSamVisionConfig,
@@ -99,7 +99,7 @@ class UnlimitedOcrVisionEncoder(NativeModelBase):
 
     config_class = UnlimitedOcrVisionEncoderConfig
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": CLIPEncoderLayer, "attentions": CLIPAttention}
+    _can_record_outputs = {"hidden_states": CLIPEncoderLayer, "attentions": CLIPAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -296,7 +296,7 @@ def _reference_cache(config, offloading=False, max_cache_len=None):
     return cache
 
 
-class UnlimitedOcrTextAttention(LlamaAttention):
+class UnlimitedOcrTextAttn(LlamaAttn):
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
         if isinstance(attention_mask, dict):
             attention_mask = attention_mask[self.config.layer_types[self.layer_idx]]
@@ -319,7 +319,7 @@ class UnlimitedOcrTextAttention(LlamaAttention):
 
 
 class UnlimitedOcrTextDecoderLayer(DeepseekOcr2TextDecoderLayer):
-    attention_class = UnlimitedOcrTextAttention
+    attn_class = UnlimitedOcrTextAttn
 
 
 class UnlimitedOcrTextModelBase(DeepseekOcr2TextModelBase):
@@ -331,7 +331,7 @@ class UnlimitedOcrTextModel(DeepseekOcr2TextModel, UnlimitedOcrTextModelBase):
     layer_class = UnlimitedOcrTextDecoderLayer
 
     @staticmethod
-    def prepare_attention_mask(config, inputs_embeds, attention_mask, cache, position_ids, *, cu_seq_lens_q=None):
+    def prepare_attn_mask(config, inputs_embeds, attention_mask, cache, position_ids, *, cu_seq_lens_q=None):
         if isinstance(attention_mask, dict):
             return attention_mask
         masks = {}

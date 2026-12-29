@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn
 from gptqmodel_torch.nn import apply_rotary
 
 from ..rotary import SPLIT_HALF, RotaryEmbedding
@@ -43,7 +43,7 @@ class Wav2Vec2ConformerRelativePositions(nn.Module):
         return torch.stack((phase.sin(), phase.cos()), dim=-1).flatten(-2).to(state.dtype).unsqueeze(0)
 
 
-class Wav2Vec2ConformerAttention(nn.Module):
+class Wav2Vec2ConformerAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -92,10 +92,10 @@ class Wav2Vec2ConformerAttention(nn.Module):
             bias_u = getattr(self, "bias_u", None)
             if bias_u is not None:
                 q = q + bias_u[:, None]
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, encoder_eager_attention
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, encoder_eager_attn
         )
-        context, weights = attention(
+        context, weights = attn(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=self.dropout.p if self.training else 0.0,
             position_bias=position_bias, **kwargs,
@@ -132,7 +132,7 @@ class Wav2Vec2ConformerConvolution(nn.Module):
 
 
 class Wav2Vec2ConformerEncoderLayer(GradientCheckpointingLayer):
-    attention_class = Wav2Vec2ConformerAttention
+    attn_class = Wav2Vec2ConformerAttn
     convolution_class = Wav2Vec2ConformerConvolution
 
     def __init__(self, config, layer_idx):
@@ -141,20 +141,20 @@ class Wav2Vec2ConformerEncoderLayer(GradientCheckpointingLayer):
         self.mlp_before_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp_before = Speech2TextMLP(config)
         self.self_attn_layer_norm = nn.LayerNorm(width, eps=eps)
-        self.self_attn = self.attention_class(config)
+        self.self_attn = self.attn_class(config)
         self.conv = self.convolution_class(config)
         self.mlp_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = Speech2TextMLP(config)
         self.final_layernorm = nn.LayerNorm(width, eps=eps)
         self.dropout = nn.Dropout(config.dropout)
 
-    def _dropout_attention(self, attn):
+    def _dropout_attn(self, attn):
         return self.dropout(attn)
 
     def forward(self, state, attention_mask=None, position_embeddings=None, conv_attention_mask=None, **kwargs):
         state = state + 0.5 * self.dropout(self.mlp_before(self.mlp_before_layernorm(state)))
         attn, _ = self.self_attn(self.self_attn_layer_norm(state), position_embeddings, attention_mask, **kwargs)
-        state = state + self._dropout_attention(attn)
+        state = state + self._dropout_attn(attn)
         state = state + self.conv(state, conv_attention_mask)
         state = state + 0.5 * self.dropout(self.mlp(self.mlp_layernorm(state)))
         return self.final_layernorm(state)
@@ -167,7 +167,7 @@ class Wav2Vec2ConformerEncoder(Wav2Vec2Encoder):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": Wav2Vec2ConformerEncoderLayer,
-        "attentions": OutputRecorder(Wav2Vec2ConformerAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(Wav2Vec2ConformerAttn, index=1, layer_name="self_attn"),
     }
 
     def __init__(self, config):
@@ -181,7 +181,7 @@ class Wav2Vec2ConformerEncoder(Wav2Vec2Encoder):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, Wav2Vec2ConformerAttention) and not module.rotary:
+        if isinstance(module, Wav2Vec2ConformerAttn) and not module.rotary:
             init.xavier_uniform_(module.bias_u)
             init.xavier_uniform_(module.bias_v)
 

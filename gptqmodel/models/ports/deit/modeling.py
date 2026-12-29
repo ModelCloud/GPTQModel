@@ -10,7 +10,7 @@ from torch.nn import functional as F
 from ..model_entry import TypedModelBase
 from ..runtime import ModelOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
-from ..vit.modeling import ViTAttention, ViTBackbone, ViTLayer
+from ..vit.modeling import ViTAttn, ViTBackbone, ViTLayer
 from .checkpoint import normalize_checkpoint_state
 from .configuration import DeiTConfig
 
@@ -60,7 +60,7 @@ class DeiTForImageClassificationWithTeacher(TypedModelBase):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["ViTLayer"]
-    _can_record_outputs = {"attentions": ViTAttention, "hidden_states": ViTLayer}
+    _can_record_outputs = {"attentions": ViTAttn, "hidden_states": ViTLayer}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

@@ -13,7 +13,7 @@ from ....quantization.dtype import decode_e8m0_scale
 from ..layer_rotary import LayerRotaryEmbedding
 from ..model_entry import TypedModelBase
 from ..native.gptj.modeling_gptj import rotate_every_two
-from ..native.llama.modeling_llama import eager_attention_forward
+from ..native.llama.modeling_llama import eager_attn_forward
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     DynamicCache,
@@ -41,7 +41,7 @@ def projection_dtype(projection):
     return weight.dtype if weight is not None else projection.scales.dtype
 
 
-class ErgoAttention(nn.Module):
+class ErgoAttn(nn.Module):
     def __init__(self, c, layer_idx):
         super().__init__()
         self.config = c
@@ -73,8 +73,8 @@ class ErgoAttention(nn.Module):
             q, k = q * factor, k * factor
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        out, weights = attention(self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        out, weights = attn(self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
                                  sliding_window=self.sliding_window, **kwargs)
         return self.out(out.reshape_as(hidden_states)), weights
 
@@ -202,7 +202,7 @@ class ErgoMoE(nn.Module):
 class ErgoDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, i):
         super().__init__()
-        self.self_attn = ErgoAttention(config, i)
+        self.self_attn = ErgoAttn(config, i)
         self.mlp = (ErgoMLP(config, config.first_dense_intermediate_size)
                     if config.mlp_layer_types[i] == "dense" else ErgoMoE(config))
         width, eps = config.hidden_size, config.rms_norm_eps
@@ -231,7 +231,7 @@ class ErgoModelBase(TypedModelBase):
         "mlp.router.linear.weight", "post_feedforward_layernorm", "q_norm", "attention_residual_gate",
         "k_norm", "e_score_correction_bias", "feedforward_residual_gate", "post_attn_layernorm",
     ]
-    _can_record_outputs = {"hidden_states": ErgoDecoderLayer, "attentions": OutputRecorder(ErgoAttention, index=1),
+    _can_record_outputs = {"hidden_states": ErgoDecoderLayer, "attentions": OutputRecorder(ErgoAttn, index=1),
                            "router_logits": OutputRecorder(ErgoTopkRouter, index=0)}
 
     def _init_weights(self, module):

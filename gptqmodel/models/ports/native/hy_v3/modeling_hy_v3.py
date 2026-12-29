@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
-from ..dots1.modeling_dots1 import Dots1Attention
+from ..dots1.modeling_dots1 import Dots1Attn
 from ..mistral import modeling_mistral as mistral
 from .configuration_hy_v3 import HYV3Config
 
@@ -29,7 +29,7 @@ class HYV3Experts(mla.DeepseekV3Experts):
     pass
 
 
-class HYV3Attention(Dots1Attention):
+class HYV3Attn(Dots1Attn):
     norm_class = HYV3RMSNorm
 
 
@@ -67,7 +67,7 @@ class HYV3MoE(nn.Module):
 class HYV3DecoderLayer(mistral.MistralDecoderLayer):
     def __init__(self, config, index):
         nn.Module.__init__(self)
-        self.self_attn = HYV3Attention(config, index)
+        self.self_attn = HYV3Attn(config, index)
         self.mlp = HYV3MLP(config) if config.mlp_layer_types[index] == "dense" else HYV3MoE(config)
         self.input_layernorm = HYV3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = HYV3RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -80,7 +80,7 @@ class HYV3ModelBase(mla.DeepseekV3ModelBase):
     _no_split_modules = ["HYV3DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": HYV3DecoderLayer,
-        "attentions": HYV3Attention,
+        "attentions": HYV3Attn,
         "router_logits": OutputRecorder(HYV3TopKRouter, index=0),
     }
 

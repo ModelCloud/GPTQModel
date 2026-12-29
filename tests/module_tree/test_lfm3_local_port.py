@@ -14,7 +14,7 @@ from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
 from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from gptqmodel_torch.lfm2 import export_lfm_mlp_key
 from tests.test_lfm3_local_port import shell, tiny_config
@@ -99,7 +99,7 @@ def test_pinned_checkpoint_shapes_and_conversion_owners():
     for key, value in model.state_dict().items():
         if key == "lm_head.weight":
             continue
-        key = default_checkpoint_attention_key(key).replace(".g_proj.", ".gate_proj.")
+        key = default_checkpoint_attn_key(key).replace(".g_proj.", ".gate_proj.")
         key = export_lfm_mlp_key(key)
         # Reverse the canonical `mlp` container rename: this inventory is the
         # released checkpoint layout, which spells the FFN `feed_forward`.

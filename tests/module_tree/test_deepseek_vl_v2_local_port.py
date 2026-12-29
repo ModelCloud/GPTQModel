@@ -99,7 +99,7 @@ def test_pinned_checkpoint_key_inventory_matches_actual_meta_model(variant):
     fixture = json.loads((FIXTURES / "checkpoints.json").read_text())[variant]
     with torch.device("meta"):
         model = DeepseekVLV2ForCausalLM(DeepseekVLV2Config(**fixture["config"]))
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
 
     def released(name):
@@ -114,7 +114,7 @@ def test_pinned_checkpoint_key_inventory_matches_actual_meta_model(variant):
                 )
         if not name.startswith("language.model."):
             return name
-        name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        name = default_checkpoint_leaf(default_checkpoint_attn_key(name))
         candidates = moe_router_checkpoint_candidates(name)
         return candidates[0] if candidates else name
 

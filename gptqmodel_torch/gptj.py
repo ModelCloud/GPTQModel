@@ -20,7 +20,7 @@ def _rotate_prefix(value, cos, sin):
     return torch.cat((rotated, value[..., width:]), dim=-1)
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
@@ -66,7 +66,7 @@ class _Block(nn.Module):
     def __init__(self, config, index, group, eps):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config["n_embd"], eps=eps)
-        self.self_attn = _Attention(config, index, group)
+        self.self_attn = _Attn(config, index, group)
         self.mlp = _MLP(config, group)
 
     def forward(self, hidden, rotations, mask, cache):

@@ -18,7 +18,7 @@ from .llama import (
     packed_linear,
 )
 from .llama_layers import FusedSwiGLU
-from .native_dense import _InterleavedRotaryAttention
+from .native_dense import _InterleavedRotaryAttn
 
 
 class _ChatGLMRMSNorm(_RMSNorm):
@@ -27,7 +27,7 @@ class _ChatGLMRMSNorm(_RMSNorm):
         return super().forward(hidden.float()).to(hidden.dtype)
 
 
-class _ChatGLMAttention(_InterleavedRotaryAttention):
+class _ChatGLMAttn(_InterleavedRotaryAttn):
     output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -66,7 +66,7 @@ class _ChatGLMLayer(nn.Module):
         width, eps = config["hidden_size"], config["layernorm_epsilon"]
         self.input_layernorm = norm(width, eps=eps)
         self.post_attn_layernorm = norm(width, eps=eps)
-        self.self_attn = _ChatGLMAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _ChatGLMAttn(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _ChatGLMMLP(config, group)
         self.post_norm_residual = config.get("apply_residual_connection_post_layernorm", False)
         self.wide_residual = config.get("fp32_residual_connection", False)
@@ -162,7 +162,7 @@ class StandaloneChatGLM(_StandaloneDecoder):
     def run_layers(self, x, input_ids, rotations, masks, cache, **layer_inputs):
         return super().run_layers(x, input_ids, rotations, masks, cache, **layer_inputs).to(self.dtype)
 
-    def padding_attention_mask(self, causal, padding, dtype):
+    def padding_attn_mask(self, causal, padding, dtype):
         live = padding[:, None, None, :].bool()
         mask = causal & live
         if causal.size(-2) == causal.size(-1):

@@ -113,7 +113,7 @@ class AcousticEncoder(nn.Module):
         return self.stages(x.transpose(1, 2)).transpose(1, 2)
 
 
-class RelativeAttention(nn.Module):
+class RelativeAttn(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         width = cfg["hidden_size"]
@@ -171,7 +171,7 @@ class SemanticLayer(nn.Module):
         for name in ("ffn1_layer_norm", "self_attn_layer_norm", "ffn2_layer_norm", "final_layer_norm"):
             setattr(self, name, nn.LayerNorm(cfg["hidden_size"], eps=cfg["layer_norm_eps"]))
         self.ffn1 = FeedForward(cfg)
-        self.self_attn = RelativeAttention(cfg)
+        self.self_attn = RelativeAttn(cfg)
         self.conv_module = ConformerConv(cfg)
         self.ffn2 = FeedForward(cfg)
 

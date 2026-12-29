@@ -12,10 +12,10 @@ from gptqmodel_torch.liquid_codec import LiquidCodec
 
 
 def _published_key(name):
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.lfm2 import export_lfm_mlp_key
 
-    name = export_lfm_mlp_key(default_checkpoint_attention_key(name))
+    name = export_lfm_mlp_key(default_checkpoint_attn_key(name))
     return name.replace(".mlp.", ".feed_forward.").replace(".self_attn.g_proj.", ".self_attn.gate_proj.")
 
 

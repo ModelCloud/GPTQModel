@@ -27,7 +27,7 @@ from .._qwen_delta import (
     torch_recurrent_gated_delta_rule,
 )
 from .._qwen_hybrid import (
-    HybridAttention,
+    HybridAttn,
     HybridDecoderLayer,
     HybridMoE,
     HybridMultimodalRotaryEmbedding,
@@ -36,7 +36,7 @@ from .._qwen_hybrid import (
     HybridTextModel,
     apply_rotary_pos_emb,
 )
-from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM, eager_attention_forward
+from ..qwen2.modeling_qwen2 import Qwen2ForCausalLM, eager_attn_forward
 from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
 from ..qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeExperts,
@@ -47,7 +47,7 @@ from ..qwen3_moe.modeling_qwen3_moe import (
 from ..qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLForConditionalGeneration,
     Qwen3VLModel,
-    Qwen3VLVisionAttention,
+    Qwen3VLVisionAttn,
     Qwen3VLVisionBlock,
     Qwen3VLVisionMLP,
     Qwen3VLVisionModel,
@@ -70,7 +70,7 @@ class Qwen3_5MoeMLP(Qwen2MoeMLP):
     pass
 
 
-class Qwen3_5MoeAttention(HybridAttention):
+class Qwen3_5MoeAttn(HybridAttn):
     norm_class = Qwen3_5MoeRMSNorm
 
 
@@ -101,7 +101,7 @@ class Qwen3_5MoeDecoderLayer(HybridDecoderLayer):
     mlp_class = Qwen3_5MoeMLP
     moe_class = Qwen3_5MoeSparseMoeBlock
     delta_class = Qwen3_5MoeGatedDeltaNet
-    attn_class = Qwen3_5MoeAttention
+    attn_class = Qwen3_5MoeAttn
     norm_class = Qwen3_5MoeRMSNorm
 
 
@@ -116,7 +116,7 @@ class Qwen3_5MoeTextModel(HybridTextModel, Qwen3_5MoeModelBase):
     layer_class = Qwen3_5MoeDecoderLayer
     rotary_class = Qwen3_5MoeTextRotaryEmbedding
     multimodal = True
-    _can_record_outputs = {"hidden_states": Qwen3_5MoeDecoderLayer, "attentions": Qwen3_5MoeAttention, "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0)}
+    _can_record_outputs = {"hidden_states": Qwen3_5MoeDecoderLayer, "attentions": Qwen3_5MoeAttn, "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0)}
     output_class = MoeModelOutputWithPast
 
 
@@ -144,7 +144,7 @@ class Qwen3_5MoeCausalLMOutputWithPast(MultimodalMoeCausalLMOutputWithPast):
     pass
 
 
-class Qwen3_5MoeVisionAttention(Qwen3VLVisionAttention):
+class Qwen3_5MoeVisionAttn(Qwen3VLVisionAttn):
     pass
 
 
@@ -165,7 +165,7 @@ class Qwen3_5MoeVisionMLP(Qwen3VLVisionMLP):
 
 
 class Qwen3_5MoeVisionBlock(Qwen3VLVisionBlock):
-    attention_class = Qwen3_5MoeVisionAttention
+    attn_class = Qwen3_5MoeVisionAttn
     mlp_class = Qwen3_5MoeVisionMLP
 
 

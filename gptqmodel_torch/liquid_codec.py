@@ -10,7 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention_keys import canonicalize_attention_key
+from .attention_keys import canonicalize_attn_key
 from .checkpoint import _checkpoint_index, rename_checkpoint_keys
 from .checkpoint_metadata import checkpoint_config, source_file
 from .lfm2 import import_lfm_mlp_key
@@ -27,12 +27,12 @@ _DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 
 
 def _lfm_config(width, window):
-    attention = "full_attention" if window is None else "sliding_attention"
+    attn = "full_attention" if window is None else "sliding_attention"
     return {
         "model_type": "lfm3", "hidden_size": width, "intermediate_size": 2304, "layers_hidden": 8,
         "attention_heads": 8, "key_value_heads": 2, "head_dim": 64,
-        "layer_types": [attention if index in (2, 4, 6) else "conv" for index in range(8)],
-        "rope_parameters": {attention: {"rope_type": "default", "rope_theta": 1e6}},
+        "layer_types": [attn if index in (2, 4, 6) else "conv" for index in range(8)],
+        "rope_parameters": {attn: {"rope_type": "default", "rope_theta": 1e6}},
         "vocab": 1, "max_position_embeddings": 131072, "sliding_window": window,
     }
 
@@ -42,7 +42,7 @@ def _checkpoint_name(name):
         if name.startswith(old):
             return new + name[len(old):]
     name = import_lfm_mlp_key(name.replace(".feed_forward.", ".mlp."))
-    name = canonicalize_attention_key(name)
+    name = canonicalize_attn_key(name)
     return name.replace(".self_attn.gate.", ".self_attn.g_proj.").replace(".self_attn.gate_proj.", ".self_attn.g_proj.")
 
 

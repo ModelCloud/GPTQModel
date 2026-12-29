@@ -57,10 +57,10 @@ def test_minicpm5_moe_packed_cache_and_interleaving(packed_minicpm5, tmp_path, d
     "device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
 )
 def test_minicpm5_attention_preserves_bf16_context_across_prefill_shapes(device):
-    from gptqmodel_torch.minicpm5_moe import _MiniCPM5Attention
+    from gptqmodel_torch.minicpm5_moe import _MiniCPM5Attn
 
     with torch.device("meta"):
-        attention = _MiniCPM5Attention({"model_type": "minicpm5_moe", "hidden_size": 2048}, 0, 32, 2, 128, None)
+        attention = _MiniCPM5Attn({"model_type": "minicpm5_moe", "hidden_size": 2048}, 0, 32, 2, 128, None)
     generator = torch.Generator(device=device).manual_seed(1)
     query = torch.randn((1, 32, 11, 128), device=device, generator=generator).bfloat16()
     key, value = [

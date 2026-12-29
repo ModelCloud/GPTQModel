@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD
 from gptqmodel.models.definitions.rw import FalconQModel
 from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
-from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconAttention, FalconForCausalLM
+from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconAttn, FalconForCausalLM
 from gptqmodel.models.ports.rw import RWConfig
 from gptqmodel.utils.loading import load_model_config
 
@@ -152,7 +152,7 @@ def test_falcon_attention_scaling_matches_reference(layout, dtype):
     reference_config = transformers.FalconConfig(**options, attn_implementation="eager")
     local_config = FalconConfig(**options, attn_implementation="eager")
     reference = ReferenceAttention(reference_config, layer_idx=0).eval().to(dtype)
-    local = FalconAttention(local_config, layer_idx=0).eval().to(dtype)
+    local = FalconAttn(local_config, layer_idx=0).eval().to(dtype)
     generator = torch.Generator().manual_seed(32)
     with torch.no_grad():
         query_key_value = torch.randn(
@@ -199,7 +199,7 @@ def test_falcon_attention_training_dropout_matches_reference(implementation, dty
     reference_config = transformers.FalconConfig(**options, attn_implementation=implementation)
     local_config = FalconConfig(**options, attn_implementation=implementation)
     reference = ReferenceAttention(reference_config, layer_idx=0).train().to(dtype)
-    local = FalconAttention(local_config, layer_idx=0).train().to(dtype)
+    local = FalconAttn(local_config, layer_idx=0).train().to(dtype)
     generator = torch.Generator().manual_seed(7)
     with torch.no_grad():
         query_key_value = torch.randn(
@@ -533,8 +533,8 @@ def test_legacy_mqa_accepts_only_equivalent_explicit_kv_metadata(kv):
 @pytest.mark.parametrize("scaling", [None, 0.25])
 def test_eager_attention_uses_configured_scaling(dtype, scaling):
     from gptqmodel.models.ports.native.falcon.modeling_falcon import (
-        FalconAttention,
-        eager_attention_forward,
+        FalconAttn,
+        eager_attn_forward,
     )
     from gptqmodel_torch.attention import expand_grouped_kv
 
@@ -546,7 +546,7 @@ def test_eager_attention_uses_configured_scaling(dtype, scaling):
         attention_dropout=0.0,
         attn_implementation="eager",
     )
-    attn = FalconAttention(cfg, 0).to(dtype).eval()
+    attn = FalconAttn(cfg, 0).to(dtype).eval()
     for param in attn.parameters():
         param.data.mul_(0.5)
     hidden = torch.randn(1, 17, cfg.hidden_size, dtype=dtype) * 2
@@ -557,7 +557,7 @@ def test_eager_attention_uses_configured_scaling(dtype, scaling):
     mask = torch.full((1, 1, length, length), torch.finfo(dtype).min, dtype=dtype).triu(1)
     effective_scale = attn.scaling if scaling is None else scaling
 
-    out, weights = eager_attention_forward(attn, query, key, value, mask, scaling=effective_scale)
+    out, weights = eager_attn_forward(attn, query, key, value, mask, scaling=effective_scale)
 
     expanded_key = expand_grouped_kv(key, attn.num_key_value_groups)
     expanded_value = expand_grouped_kv(value, attn.num_key_value_groups)
@@ -585,7 +585,7 @@ def test_falcon_attention_dropout_independent_of_alibi(alibi, dtype, monkeypatch
         alibi=alibi,
         attention_dropout=0.5,
     )
-    attn = modeling_falcon.FalconAttention(cfg, 0).to(dtype).train()
+    attn = modeling_falcon.FalconAttn(cfg, 0).to(dtype).train()
     for param in attn.parameters():
         param.data.mul_(0.2)
     hidden = torch.randn(1, 9, cfg.hidden_size, dtype=dtype) * 0.2
@@ -606,7 +606,7 @@ def test_falcon_attention_dropout_independent_of_alibi(alibi, dtype, monkeypatch
         attention_dropout=0.5,
     )
     sdpa_cfg._attn_implementation = "sdpa"
-    sdpa_attn = modeling_falcon.FalconAttention(sdpa_cfg, 0).to(dtype).train()
+    sdpa_attn = modeling_falcon.FalconAttn(sdpa_cfg, 0).to(dtype).train()
     captured = {}
 
     class _StubRegistry:
@@ -615,7 +615,7 @@ def test_falcon_attention_dropout_independent_of_alibi(alibi, dtype, monkeypatch
             def _capture(*args, **kwargs):
                 captured["backend"] = name
                 captured["dropout"] = kwargs["dropout"]
-                return modeling_falcon.eager_attention_forward(*args, **kwargs)
+                return modeling_falcon.eager_attn_forward(*args, **kwargs)
 
             return _capture
 

@@ -130,7 +130,7 @@ def _reduce_query_to_kv_groups(query: torch.Tensor, num_kv_groups: int) -> torch
     ).mean(dim=2)
 
 
-def _depth_attention_mix_value(
+def _depth_attn_mix_value(
     query: torch.Tensor,
     current_key: torch.Tensor,
     current_value: torch.Tensor,
@@ -161,7 +161,7 @@ def _depth_attention_mix_value(
     return (depth_probs.unsqueeze(-1) * value_stack).sum(dim=0).to(current_value.dtype)
 
 
-def _apply_depth_attention(
+def _apply_depth_attn(
     config: NanbeigeConfig,
     layer_idx: Optional[int],
     depth_attention_kv_cache: Optional[List[DepthAttentionCacheEntry]],
@@ -175,7 +175,7 @@ def _apply_depth_attention(
     if layer_idx is None:
         raise ValueError("layer_idx must be set when enable_depth_attention=True.")
     source_kv = [(key, value) for _, key, value in depth_attention_kv_cache]
-    value_states = _depth_attention_mix_value(
+    value_states = _depth_attn_mix_value(
         query_states, key_states, value_states, source_kv, softmax_scale=softmax_scale
     )
     if layer_idx % config.depth_attention_stride == 0:
@@ -183,7 +183,7 @@ def _apply_depth_attention(
     return (key_states, value_states)
 
 
-def _apply_depth_attention_then_update_cache(
+def _apply_depth_attn_then_update_cache(
     config: NanbeigeConfig,
     layer_idx: Optional[int],
     depth_attention_kv_cache: Optional[List[DepthAttentionCacheEntry]],
@@ -196,7 +196,7 @@ def _apply_depth_attention_then_update_cache(
     skip_cache_update: bool = False,
     softmax_scale: Optional[float] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    key_states, value_states = _apply_depth_attention(
+    key_states, value_states = _apply_depth_attn(
         config,
         layer_idx,
         depth_attention_kv_cache,
@@ -248,7 +248,7 @@ def _get_double_loop_split_layer_order_with_mhc_loop_indices(
     )
 
 
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key_states = repeat_kv(key, module.num_key_value_groups)
     value_states = repeat_kv(value, module.num_key_value_groups)
     attn_weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
@@ -770,7 +770,7 @@ class NanbeigeMLP(BiasedDecoderMLP):
     pass
 
 
-class NanbeigeAttention(nn.Module):
+class NanbeigeAttn(nn.Module):
     def __init__(self, config: NanbeigeConfig, layer_idx: Optional[int] = None):
         super().__init__()
         self.config = config
@@ -866,7 +866,7 @@ class NanbeigeAttention(nn.Module):
             key_states, value_states = _apply_loop_shared_kv(
                 loop_share_kv_cache, self.layer_idx, loop_share_kv_repeat_idx, key_states, value_states
             )
-            key_states, value_states = _apply_depth_attention_then_update_cache(
+            key_states, value_states = _apply_depth_attn_then_update_cache(
                 self.config,
                 self.layer_idx,
                 depth_attention_kv_cache,
@@ -882,10 +882,10 @@ class NanbeigeAttention(nn.Module):
         causal_mask = attention_mask
         if attention_mask is not None:
             causal_mask = causal_mask[:, :, :, : key_states.shape[-2]]
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -927,7 +927,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
             else False
         )
         self.num_residual_streams = self._get_layer_num_residual_streams()
-        self.self_attn = NanbeigeAttention(config=config, layer_idx=layer_idx)
+        self.self_attn = NanbeigeAttn(config=config, layer_idx=layer_idx)
         self.mlp = NanbeigeMLP(config)
         self.input_layernorm = NanbeigeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attn_layernorm = NanbeigeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -1073,7 +1073,7 @@ class NanbeigeModelBase(TypedModelBase):
     _supports_attention_backend = False
     _can_record_outputs = {
         "hidden_states": OutputRecorder(NanbeigeHiddenStateTap, capture_initial_hidden_state=False),
-        "attentions": OutputRecorder(NanbeigeAttention, index=1),
+        "attentions": OutputRecorder(NanbeigeAttn, index=1),
     }
 
     @classmethod

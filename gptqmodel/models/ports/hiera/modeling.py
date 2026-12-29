@@ -31,7 +31,7 @@ class HieraEmbeddings(nn.Module):
         return tiles.permute(0, 4, 8, 3, 7, 2, 6, 1, 5, 9).reshape_as(tokens)
 
 
-class HieraAttention(nn.Module):
+class HieraAttn(nn.Module):
     def __init__(self, source, width, heads, windows, pool):
         super().__init__()
         self.heads = heads
@@ -73,7 +73,7 @@ class HieraBlock(nn.Module):
         windows = math.prod(config.grid_size) // 64 if local else 1
         self.input_layernorm = nn.LayerNorm(source, eps=config.layer_norm_eps)
         self.residual_projection = nn.Linear(source, width) if pool else None
-        self.self_attn = HieraAttention(source, width, config.heads[stage], windows, pool)
+        self.self_attn = HieraAttn(source, width, config.heads[stage], windows, pool)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = HieraMLP(width, int(width * config.mlp_ratio))
 
@@ -81,8 +81,8 @@ class HieraBlock(nn.Module):
         normalized = self.input_layernorm(states)
         if self.residual_projection is not None:
             states = self.residual_projection(normalized).unflatten(1, (4, -1)).amax(dim=1)
-        attention, weights = self.self_attn(normalized)
-        states = states + attention
+        attn, weights = self.self_attn(normalized)
+        states = states + attn
         states = states + self.mlp(self.post_attn_layernorm(states))
         return (states, weights) if output_attentions else states
 

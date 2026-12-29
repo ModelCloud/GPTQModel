@@ -3,7 +3,7 @@
 """CPM-Ant's prompt-conditioned decoder and segment-relative attention bias."""
 from torch import nn
 
-from gptqmodel_torch.cpmant_layers import CpmAntAttention, CpmAntLayer, build_backbone, decode
+from gptqmodel_torch.cpmant_layers import CpmAntAttn, CpmAntLayer, build_backbone, decode
 
 from ..configuration import ModelingConfig
 from ..inkling2_loop.conversion import CheckpointRename
@@ -63,7 +63,7 @@ class CpmAntModel(NativeModelBase):
     config_class = CpmAntConfig
     base_model_prefix = "cpmant"
     _no_split_modules = ["CpmAntDecoderLayer"]
-    _can_record_outputs = {"hidden_states": CpmAntDecoderLayer, "attentions": CpmAntAttention}
+    _can_record_outputs = {"hidden_states": CpmAntDecoderLayer, "attentions": CpmAntAttn}
 
     def __init__(self, config):
         super().__init__(config)

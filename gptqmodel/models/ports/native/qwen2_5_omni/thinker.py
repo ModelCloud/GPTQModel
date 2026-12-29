@@ -5,7 +5,7 @@
 from torch import nn
 
 from .._qwen2_multimodal import MultimodalTextModel
-from .._qwen2_vision import PackedVisionModel, VisionAttention
+from .._qwen2_vision import PackedVisionModel, VisionAttn
 from .._qwen_omni_audio import OmniAudioEncoder
 from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel, OmniVisionRotaryAlias
 from .base import Qwen2_5OmniModelBase, Qwen2_5OmniModelBaseForConditionalGeneration
@@ -17,7 +17,7 @@ from .configuration_qwen2_5_omni import (
 )
 
 
-class Qwen2_5OmniVisionAttention(VisionAttention):
+class Qwen2_5OmniVisionAttn(VisionAttn):
     def __init__(self, config):
         nn.Module.__init__(self)
         width = config.hidden_size
@@ -43,7 +43,7 @@ class Qwen2_5OmniVisionEncoder(OmniVisionRotaryAlias, PackedVisionModel, Qwen2_5
     def __init__(self, config):
         super().__init__(config)
         for block in self.blocks:
-            block.self_attn = Qwen2_5OmniVisionAttention(config)
+            block.self_attn = Qwen2_5OmniVisionAttn(config)
         self.post_init()
 
 

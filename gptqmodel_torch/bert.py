@@ -11,7 +11,7 @@ from .bart import _SelfCache, _SourceAdapter
 from .bert_layers import BertPredictionTransform, CharacterEmbeddings, RemBertPredictionHead
 from .checkpoint import CheckpointIndexView
 from .dispatch import ContinuousDispatch
-from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
+from .encoder_decoder import _CrossAttnCache, _EncoderDecoderCache
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 from .nn import positions_from_nonpadding_ids, rotate_pairs
 from .outputs import DecoderOutput
@@ -42,7 +42,7 @@ _HEADS = {
 }
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, group, index, cross):
         super().__init__()
         width = config["hidden_size"]
@@ -103,9 +103,9 @@ class _Layer(nn.Module):
     def __init__(self, config, index, group, activation):
         super().__init__()
         width, inner = config["hidden_size"], config["intermediate_size"]
-        self.attention = _Attention(config, group, index, False)
+        self.attention = _Attn(config, group, index, False)
         if config.get("add_cross_attention"):
-            self.cross_attn = _Attention(config, group, index, True)
+            self.cross_attn = _Attn(config, group, index, True)
         self.intermediate = nn.Module()
         self.intermediate.up = packed_linear(config, width, inner, group, True)
         self.output = nn.Module()
@@ -383,7 +383,7 @@ class StandaloneBert(_StandaloneDecoder):
             ):
                 raise ValueError("Source must have shape [batch, source length, hidden size]")
             if cache is not None and not hasattr(cache, "cross_attention_cache"):
-                cache = _EncoderDecoderCache(cache, _CrossAttentionCache())
+                cache = _EncoderDecoderCache(cache, _CrossAttnCache())
         offset = cache.get_seq_length() if cache is not None else 0
         timeline = torch.arange(x.size(1), device=x.device) + offset
         if position_ids is None:

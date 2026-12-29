@@ -53,7 +53,7 @@ sys.path.insert(0, str(ROOT))
 from gptqmodel.models.auto import MODEL_MAP  # noqa: E402
 from gptqmodel.models.loader import _checkpoint_key_converter  # noqa: E402
 from gptqmodel_torch.attention_keys import (  # noqa: E402
-    default_checkpoint_attention_key,
+    default_checkpoint_attn_key,
 )
 from gptqmodel_torch.checkpoint_keys import (  # noqa: E402
     default_checkpoint_leaf,
@@ -66,7 +66,7 @@ def _generic_save(name: str) -> str:
     router = moe_router_checkpoint_candidates(name)
     if router:
         name = router[0]
-    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
 
 def _unmatched_runtime_patterns(definition, model, runtime_keys):

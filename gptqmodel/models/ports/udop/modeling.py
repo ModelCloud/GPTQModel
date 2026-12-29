@@ -10,7 +10,7 @@ from torch import nn
 
 from ..runtime import BaseModelOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
-from ..t5.modeling import T5Decoder, T5Encoder, T5ForConditionalGeneration, T5RelativeAttentionBias
+from ..t5.modeling import T5Decoder, T5Encoder, T5ForConditionalGeneration, T5RelativeAttnBias
 from .configuration import UdopConfig, UdopStackConfig
 
 
@@ -26,8 +26,8 @@ class UdopLayoutBias(nn.Module):
             attention_heads=heads, relative_attention_num_buckets=32,
             relative_attention_max_distance=100, is_causal=False,
         )
-        self.horizontal = T5RelativeAttentionBias(geometry)
-        self.vertical = T5RelativeAttentionBias(geometry)
+        self.horizontal = T5RelativeAttnBias(geometry)
+        self.vertical = T5RelativeAttnBias(geometry)
 
     def forward(self, bbox):
         centers = (bbox[..., :2] + bbox[..., 2:]) * 0.5
@@ -116,7 +116,7 @@ class UdopEncoder(T5Encoder):
         )
         if attention_mask is None:
             attention_mask = torch.ones(hidden.shape[:2], device=hidden.device, dtype=torch.bool)
-        mask = self._prepare_attention_mask(hidden, attention_mask)
+        mask = self._prepare_attn_mask(hidden, attention_mask)
         sequence_bias = self.layers[0].self_attn.relative_attention_bias
         indices = torch.arange(hidden.shape[1], device=sequence_bias.weight.device)
         horizontal, vertical = self.layout_bias(bbox)

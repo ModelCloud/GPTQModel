@@ -8,17 +8,17 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel_torch.attention import doge_attention_bias
+from gptqmodel_torch.attention import doge_attn_bias
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaMLP, LlamaRMSNorm, LlamaRotaryEmbedding
 from ..native.qwen3_moe.modeling_qwen3_moe import (
-    Qwen3MoeAttention,
+    Qwen3MoeAttn,
     Qwen3MoeForCausalLM,
     Qwen3MoeModel,
     Qwen3MoeModelBase,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
@@ -42,7 +42,7 @@ class DogeConfig(LlamaConfig):
     router_aux_loss_coef: float = 0.001
 
 
-class DogeAttention(Qwen3MoeAttention):
+class DogeAttn(Qwen3MoeAttn):
     def __init__(self, config, idx):
         super().__init__(config, idx)
         self.keep_window_size = config.keep_window_size
@@ -58,9 +58,9 @@ class DogeAttention(Qwen3MoeAttention):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        bias = doge_attention_bias(v, attention_mask, t, self.num_key_value_groups, self.A, self.dt_proj,
+        bias = doge_attn_bias(v, attention_mask, t, self.num_key_value_groups, self.A, self.dt_proj,
                                    self.keep_window_size)
-        interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         output, weights = interface(self, q, k, v, bias, scaling=self.scaling,
                                     dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(output.reshape(b, t, -1)), weights
@@ -99,7 +99,7 @@ class DogeDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.input_residual = nn.Parameter(torch.ones(config.hidden_size))
         self.post_attn_residual = nn.Parameter(torch.ones(config.hidden_size))
-        self.self_attn = DogeAttention(config, idx)
+        self.self_attn = DogeAttn(config, idx)
         self.mlp = DogeCDMoE(config) if config.is_moe else LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -121,7 +121,7 @@ class DogeModel(Qwen3MoeModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(DogeCDMoE, index=1),
         "hidden_states": DogeDecoderLayer,
-        "attentions": DogeAttention,
+        "attentions": DogeAttn,
     }
     _supports_flash_attn = False
     forward = Qwen3MoeModel.forward

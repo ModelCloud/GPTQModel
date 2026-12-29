@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 from .attention import eager_gqa
 from .checkpoint import rename_checkpoint_keys
-from .llama import _MLP, _Attention, _Layer, _StandaloneDecoder
+from .llama import _MLP, _Attn, _Layer, _StandaloneDecoder
 from .mixtral import SparseExpertMLP, normalize_expert_index
 from .phi_config import grinmoe_config, phimoe_config
 from .phimoe_ops import longrope_tables, sparsemixer
@@ -29,7 +29,7 @@ class _SparseMixerExperts(SparseExpertMLP):
         return sparsemixer(logits, self.jitter, False, self.top_k)
 
 
-class _SparseMixerAttention(_Attention):
+class _SparseMixerAttn(_Attn):
     def attend(self, q, k, v, mask):
         # SparseMixer makes discrete decisions at the jitter cutoff. Match
         # the native eager oracle's FP16 attention rounding before routing.
@@ -42,7 +42,7 @@ class _SparseMixerAttention(_Attention):
 
 
 class _SparseMixerLayer(_Layer):
-    attention_class = _SparseMixerAttention
+    attn_class = _SparseMixerAttn
     norm_class = nn.LayerNorm
     mlp_class = _SparseMixerExperts
 

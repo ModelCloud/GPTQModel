@@ -110,7 +110,7 @@ def patch_deepseek_v4_checkpoint_precision(model) -> dict[str, int]:
     """
 
     from ..ports.native.deepseek_v4.modeling_deepseek_v4 import (
-        DeepseekV4Attention,
+        DeepseekV4Attn,
         DeepseekV4Compressor,
         DeepseekV4HyperConnection,
         DeepseekV4HyperHead,
@@ -152,7 +152,7 @@ def patch_deepseek_v4_checkpoint_precision(model) -> dict[str, int]:
                 fp32_parameter(module, name)
             counts["hyper_heads"] += 1
 
-        if isinstance(module, DeepseekV4Attention):
+        if isinstance(module, DeepseekV4Attn):
             fp32_parameter(module, "sinks")
             counts["attention_sinks"] += 1
         if isinstance(

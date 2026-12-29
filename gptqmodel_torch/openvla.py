@@ -8,7 +8,7 @@ from torch import nn
 from .checkpoint_metadata import checkpoint_config
 from .dimensions import StandaloneConfigBoundary
 from .llama import _LlamaBackbone
-from .llava import _ExpandedPromptPrefill, _VisionAttention, _VisionMLP
+from .llava import _ExpandedPromptPrefill, _VisionAttn, _VisionMLP
 from .model_config import _positive_float, _positive_int
 from .openvla_ops import (
     PrismaticProjector,
@@ -28,7 +28,7 @@ _TOWERS = (
 )
 
 
-class _PrismaticAttention(_VisionAttention):
+class _PrismaticAttn(_VisionAttn):
     output_projection_name = "proj"
 
 
@@ -47,7 +47,7 @@ class _PatchBlock(nn.Module):
         width = config["hidden_size"]
         self.input_layernorm = nn.LayerNorm(width, eps=1e-6)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=1e-6)
-        self.self_attn = _PrismaticAttention(config, fused_qkv=True)
+        self.self_attn = _PrismaticAttn(config, fused_qkv=True)
         self.mlp = _VisionMLP(config)
         self.ls1 = _ResidualScale(width) if scale else nn.Identity()
         self.ls2 = _ResidualScale(width) if scale else nn.Identity()

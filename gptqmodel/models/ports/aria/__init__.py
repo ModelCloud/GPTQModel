@@ -47,7 +47,7 @@ class AriaConfig(ModelingConfig):
         super().__post_init__(**kwargs)
 
 
-class _CrossAttention(nn.Module):
+class _CrossAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         size = config.hidden_size
@@ -82,7 +82,7 @@ class _AriaProjector(nn.Module):
         super().__init__()
         size = config.vision_config.hidden_size
         self.query = nn.Parameter(torch.empty(config.max_value_projector_patch_to_query_dict, size))
-        self.cross_attn = _CrossAttention(config.vision_config)
+        self.cross_attn = _CrossAttn(config.vision_config)
         self.layer_norm = nn.LayerNorm(size)
         self.feed_forward = _ProjectorMLP(size, config.text_config.hidden_size)
         self.query_counts = config.projector_patch_to_query_dict

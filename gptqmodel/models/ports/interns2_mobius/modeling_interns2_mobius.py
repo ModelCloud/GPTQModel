@@ -27,9 +27,9 @@ from gptqmodel_torch.vision_patches import SpatiotemporalPatchEmbedding
 
 from ..native._qwen2_vision import AxialRotaryEmbedding, apply_rotary_pos_emb_vision
 from ..native._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
-from ..native._qwen_hybrid import HybridAttention, HybridModelBase, HybridMultimodalRotaryEmbedding
+from ..native._qwen_hybrid import HybridAttn, HybridModelBase, HybridMultimodalRotaryEmbedding
 from ..native.causal_lm_forward import RoutedCausalLMForward
-from ..native.qwen2.modeling_qwen2 import eager_attention_forward
+from ..native.qwen2.modeling_qwen2 import eager_attn_forward
 from ..native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
 from ..native.qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func
 from ..runtime import (
@@ -69,7 +69,7 @@ class InternS2MobiusRMSNormGated(GatedRMSNorm):
     pass
 
 
-class InternS2MobiusAttention(HybridAttention):
+class InternS2MobiusAttn(HybridAttn):
     norm_class = InternS2MobiusRMSNorm
 
 
@@ -188,7 +188,7 @@ class InternS2MobiusDecoderLayer(GradientCheckpointingLayer):
         if self.block_type == "linear_attention":
             self.linear_attn = InternS2MobiusGatedDeltaNet(config, layer_idx)
         else:
-            self.self_attn = InternS2MobiusAttention(config, layer_idx)
+            self.self_attn = InternS2MobiusAttn(config, layer_idx)
         self.mlp = InternS2MobiusLocalExpert(config)
         self.input_layernorm = InternS2MobiusRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = InternS2MobiusRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -264,7 +264,7 @@ class InternS2MobiusTextModel(InternS2MobiusModelBase):
     _gptqmodel_state_quant = None
     _can_record_outputs = {
         "hidden_states": InternS2MobiusDecoderLayer,
-        "attentions": InternS2MobiusAttention,
+        "attentions": InternS2MobiusAttn,
         "router_logits": OutputRecorder(InternS2MobiusRouter, index=0),
     }
 
@@ -291,7 +291,7 @@ class InternS2MobiusTextModel(InternS2MobiusModelBase):
     def bank_for_layer(self, layer):
         return self.meta_mlp[layer.layer_idx % len(self.meta_mlp)] if layer.routed else None
 
-    def _full_attention_layer(self):
+    def _full_attn_layer(self):
         for index, layer_type in enumerate(self.config.layer_types):
             if layer_type == "full_attention":
                 return index
@@ -339,7 +339,7 @@ class InternS2MobiusTextModel(InternS2MobiusModelBase):
             masks = attention_mask
         else:
             masks = {}
-            full_layer = self._full_attention_layer()
+            full_layer = self._full_attn_layer()
             if full_layer is not None:
                 masks["full_attention"] = create_causal_mask(
                     self.config,
@@ -378,7 +378,7 @@ class InternS2MobiusVisionPatchEmbedding(SpatiotemporalPatchEmbedding):
         )
 
 
-class InternS2MobiusVisionAttention(nn.Module):
+class InternS2MobiusVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -400,13 +400,13 @@ class InternS2MobiusVisionAttention(nn.Module):
         length = hidden_states.shape[0]
         q, k, v = self.project(hidden_states)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
         q, k, v = [tensor.transpose(0, 1).unsqueeze(0) for tensor in (q, k, v)]
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
         if is_flash_attention_requested(self.config):
-            values, _ = attention(
+            values, _ = attn(
                 self,
                 q,
                 k,
@@ -421,7 +421,7 @@ class InternS2MobiusVisionAttention(nn.Module):
         else:
             lengths = cu_seqlens.diff().tolist()
             groups = zip(*(tensor.split(lengths, dim=2) for tensor in (q, k, v)))
-            values = torch.cat([attention(self, *group, None, **options)[0] for group in groups], dim=1)
+            values = torch.cat([attn(self, *group, None, **options)[0] for group in groups], dim=1)
         return self.out(values.reshape(length, -1))
 
 
@@ -430,7 +430,7 @@ class InternS2MobiusVisionBlock(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.self_attn = InternS2MobiusVisionAttention(config)
+        self.self_attn = InternS2MobiusVisionAttn(config)
         self.mlp = Qwen3VLVisionMLP(config)
 
     def forward(self, hidden_states, **kwargs):
@@ -446,7 +446,7 @@ class InternS2MobiusVisionModel(InternS2MobiusModelBase):
     input_modalities = ("image", "video")
     _can_record_outputs = {
         "hidden_states": InternS2MobiusVisionBlock,
-        "attentions": InternS2MobiusVisionAttention,
+        "attentions": InternS2MobiusVisionAttn,
     }
 
     def __init__(self, config):

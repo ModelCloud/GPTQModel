@@ -15,7 +15,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.qwen.configuration_qwen import QWenConfig
 from gptqmodel.models.ports.qwen.modeling_qwen import QWenLMHeadModel
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_container_key
 from tests.port_assets import read_port_json
 
@@ -52,7 +52,7 @@ def expected_shapes(c):
 
 
 def canonical_released_name(name):
-    return canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(name)))
+    return canonicalize_checkpoint_leaf(canonicalize_attn_key(canonicalize_container_key(name)))
 
 
 @pytest.mark.parametrize("release", ["Qwen-1_8B", "Qwen-7B", "Qwen-14B", "Qwen-72B", "Qwen-7B-Chat"])

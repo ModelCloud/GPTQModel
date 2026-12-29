@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
+from ..native.clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer
 from ..runtime import SequenceClassifierOutput, can_return_tuple, capture_outputs
 from .checkpoint import normalize_checkpoint_state
 from .configuration import ASTConfig
@@ -31,7 +31,7 @@ class ASTEmbeddings(nn.Module):
         return torch.cat((prefix.expand(len(values), -1, -1), patches), dim=1) + self.position_embedding
 
 
-class ASTAttention(CLIPAttention):
+class ASTAttn(CLIPAttn):
     is_causal = False
 
     def __init__(self, config):
@@ -39,7 +39,7 @@ class ASTAttention(CLIPAttention):
 
 
 class ASTLayer(CLIPEncoderLayer):
-    attention_class = ASTAttention
+    attn_class = ASTAttn
 
     def forward(self, hidden_states, attention_mask=None, use_cache=False):
         return super().forward(hidden_states, attention_mask)
@@ -56,7 +56,7 @@ class ASTForAudioClassification(TypedModelBase):
     _supports_sdpa = True
     _owns_checkpoint_key_normalization = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
-    _can_record_outputs = {"hidden_states": ASTLayer, "attentions": ASTAttention}
+    _can_record_outputs = {"hidden_states": ASTLayer, "attentions": ASTAttn}
 
     def __init__(self, config):
         super().__init__(config)

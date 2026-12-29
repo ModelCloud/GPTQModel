@@ -15,7 +15,7 @@ def _rotate_2d(x, cos, sin):
     return torch.cat((first * cos - second * sin, second * cos + first * sin), dim=-1).to(x.dtype)
 
 
-class _VisionAttention(nn.Module):
+class _VisionAttn(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
         width = config.hidden_size
@@ -47,7 +47,7 @@ class _VisionBlock(nn.Module):
         eps = config.rms_norm_eps
         self.input_layernorm = V41RMSNorm(config.hidden_size, eps, dtype)
         self.post_attn_layernorm = V41RMSNorm(config.hidden_size, eps, dtype)
-        self.self_attn = _VisionAttention(config, dtype)
+        self.self_attn = _VisionAttn(config, dtype)
         self.mlp = _VisionMLP(config, dtype)
 
     def forward(self, x, cos, sin):

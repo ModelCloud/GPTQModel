@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .attention import split_heads
-from .llava import _VisionAttention, _VisionLayer
+from .llava import _VisionAttn, _VisionLayer
 from .model_config import _positive_float, _positive_int
 
 
@@ -35,7 +35,7 @@ def vision_blocks(types):
     return begins.long().cumsum(-1).masked_fill(types == 0, -1)
 
 
-class _MolmoVisionAttention(_VisionAttention):
+class _MolmoVisionAttn(_VisionAttn):
     output_projection_name = "out"
 
 
@@ -53,7 +53,7 @@ class _MolmoVisionMLP(nn.Module):
 
 
 class _MolmoVisionLayer(_VisionLayer):
-    attention_class = _MolmoVisionAttention
+    attn_class = _MolmoVisionAttn
 
     def __init__(self, config):
         super().__init__(config)
@@ -85,7 +85,7 @@ class MolmoVision(nn.Module):
         return torch.cat([states[i] for i in self.feature_states], dim=-1)
 
 
-class _PoolingAttention(nn.Module):
+class _PoolingAttn(nn.Module):
     def __init__(self, width, heads, head_dim, bias):
         super().__init__()
         self.head_dim = head_dim
@@ -119,7 +119,7 @@ class MolmoMediaProjector(nn.Module):
         self.num_pooling_positions = config["pooling_positions"]
         self.positional_embeddings = nn.Module()
         self.positional_embeddings.bias = nn.Parameter(torch.empty(self.num_pooling_positions, patch_width))
-        self.image_pooling_2d = _PoolingAttention(patch_width, heads, head_dim, config["attention_bias"])
+        self.image_pooling_2d = _PoolingAttn(patch_width, heads, head_dim, config["attention_bias"])
         self.image_projector = _PoolingProjector(
             heads * head_dim, config["intermediate_size"], text_width, config["hidden_act"], config["mlp_bias"],
         )

@@ -16,7 +16,7 @@ from ..native.qwen2.modeling_qwen2 import (
     Qwen2RMSNorm,
     Qwen2RotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -77,7 +77,7 @@ class UniversalTransformerCache(DynamicCache):
         self.layers = []
 
 
-class OuroAttention(nn.Module):
+class OuroAttn(nn.Module):
     """Qwen2 attention without q/k/v bias; KV slot = recurrent step * depth + layer."""
 
     def __init__(self, config, layer_idx):
@@ -113,10 +113,10 @@ class OuroAttention(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, current_ut * self.config.layers_hidden + self.layer_idx)
         # Masks are built for config._attn_implementation, so the kernel must match it.
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        result, weights = attention_interface(
+        result, weights = attn_interface(
             self,
             q,
             k,
@@ -133,7 +133,7 @@ class OuroAttention(nn.Module):
 class OuroDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = OuroAttention(config, layer_idx)
+        self.self_attn = OuroAttn(config, layer_idx)
         self.mlp = Qwen2MLP(config)
         for name in ("input_layernorm", "input_layernorm_2", "post_attn_layernorm", "post_attn_layernorm_2"):
             setattr(self, name, Qwen2RMSNorm(config.hidden_size, config.rms_norm_eps))
@@ -141,10 +141,10 @@ class OuroDecoderLayer(GradientCheckpointingLayer):
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, **kwargs):
         residual = hidden_states
-        attention, _ = self.self_attn(
+        attn, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings, attention_mask=attention_mask, **kwargs
         )
-        hidden_states = residual + self.input_layernorm_2(attention)
+        hidden_states = residual + self.input_layernorm_2(attn)
         hidden_states = hidden_states + self.post_attn_layernorm_2(
             self.mlp(self.post_attn_layernorm(hidden_states))
         )
@@ -158,7 +158,7 @@ class OuroModelBase(TypedModelBase):
     _no_split_modules = ["OuroDecoderLayer"]
     _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": OuroDecoderLayer, "attentions": OuroAttention}
+    _can_record_outputs = {"hidden_states": OuroDecoderLayer, "attentions": OuroAttn}
 
 
 class OuroModel(OuroModelBase):

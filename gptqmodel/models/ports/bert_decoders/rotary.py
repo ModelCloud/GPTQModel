@@ -3,7 +3,7 @@
 import torch
 from torch import nn
 
-from ..native.roberta.modeling_roberta import RobertaSelfAttention, eager_attention_forward
+from ..native.roberta.modeling_roberta import RobertaSelfAttn, eager_attn_forward
 from ..runtime import ALL_ATTENTION_FUNCTIONS
 
 
@@ -24,7 +24,7 @@ def _rotate(value, sine, cosine):
     return value * cosine + swapped * sine
 
 
-class RotaryAttention(RobertaSelfAttention):
+class RotaryAttn(RobertaSelfAttn):
     def __init__(self, config, layer_index):
         super().__init__(config, is_causal=True, layer_idx=layer_index)
         self.rotary_value = config.rotary_value
@@ -42,8 +42,8 @@ class RotaryAttention(RobertaSelfAttention):
         if cache is not None:
             kv = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             key, value = kv.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        attended, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        attended, weights = attn(
             self,
             query,
             key,

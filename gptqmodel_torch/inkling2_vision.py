@@ -58,7 +58,7 @@ class Inkling2LoopVisionRotary(nn.Module):
         return angles.cos(), angles.sin()
 
 
-class Inkling2LoopVisionAttention(nn.Module):
+class Inkling2LoopVisionAttn(nn.Module):
     def __init__(self, config: Any):
         super().__init__()
         self.num_heads = config.attention_heads
@@ -112,7 +112,7 @@ class Inkling2LoopVisionMLP(nn.Module):
 class Inkling2LoopVisionLayer(nn.Module):
     def __init__(self, config: Any):
         super().__init__()
-        self.self_attn = Inkling2LoopVisionAttention(config)
+        self.self_attn = Inkling2LoopVisionAttn(config)
         self.mlp = Inkling2LoopVisionMLP(config)
         self.layernorm_before = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.layernorm_after = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)

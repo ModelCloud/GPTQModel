@@ -18,7 +18,7 @@ from gptqmodel_torch.mllama_vision import (
     prepend_class_token,
 )
 from gptqmodel_torch.mllama_vision import (
-    MllamaVisionAttention as SharedVisionAttention,
+    MllamaVisionAttn as SharedVisionAttn,
 )
 from gptqmodel_torch.mllama_vision import (
     MllamaVisionEncoder as SharedVisionEncoder,
@@ -42,13 +42,13 @@ from ...runtime import (
 from ..auto import NativeModelBase
 from ..clip.modeling_clip import CLIPMLP
 from ..llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaMLP,
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from .configuration_mllama import MllamaConfig, MllamaTextConfig, MllamaVisionConfig
 
@@ -63,19 +63,19 @@ class MllamaModelBase(NativeModelBase):
     input_modalities = ("image", "text")
     _no_split_modules = [
         "MllamaVisionEncoderLayer",
-        "MllamaSelfAttentionDecoderLayer",
-        "MllamaCrossAttentionDecoderLayer",
+        "MllamaSelfAttnDecoderLayer",
+        "MllamaCrossAttnDecoderLayer",
     ]
 
 
-class MllamaVisionAttention(SharedVisionAttention):
+class MllamaVisionAttn(SharedVisionAttn):
     def attend(self, q, k, v, mask, **kwargs):
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         return fn(self, q, k, v, mask, scaling=self.head_dim ** -0.5, **kwargs)
 
 
 class MllamaVisionEncoderLayer(SharedVisionEncoderLayer, GradientCheckpointingLayer):
-    attention_class = MllamaVisionAttention
+    attn_class = MllamaVisionAttn
 
     def make_mlp(self, config):
         return CLIPMLP(config)
@@ -86,7 +86,7 @@ class MllamaVisionEncoder(SharedVisionEncoder):
     output_class = BaseModelOutput
 
 
-class MllamaTextSelfAttention(LlamaAttention):
+class MllamaTextSelfAttn(LlamaAttn):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.config = config
@@ -104,7 +104,7 @@ class MllamaTextSelfAttention(LlamaAttention):
         self.out = nn.Linear(d, d, bias=False)
 
 
-class MllamaTextCrossAttention(MllamaTextSelfAttention):
+class MllamaTextCrossAttn(MllamaTextSelfAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.is_causal = False
@@ -113,7 +113,7 @@ class MllamaTextCrossAttention(MllamaTextSelfAttention):
 
     def forward(self, hidden_states, cross_attention_states=None, cache=None, attention_mask=None, **kwargs):
         q, k, v = cross_qkv(self, hidden_states, cross_attention_states, cache)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, w = fn(
             self,
             q,
@@ -137,19 +137,19 @@ class MllamaTextMLP(LlamaMLP):
         self.act_fn = ACT2FN[config.hidden_act]
 
 
-class MllamaSelfAttentionDecoderLayer(LlamaDecoderLayer):
+class MllamaSelfAttnDecoderLayer(LlamaDecoderLayer):
     def __init__(self, config, layer_idx):
         GradientCheckpointingLayer.__init__(self)
-        self.self_attn = MllamaTextSelfAttention(config, layer_idx)
+        self.self_attn = MllamaTextSelfAttn(config, layer_idx)
         self.mlp = MllamaTextMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class MllamaCrossAttentionDecoderLayer(GradientCheckpointingLayer):
+class MllamaCrossAttnDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.cross_attn = MllamaTextCrossAttention(config, layer_idx)
+        self.cross_attn = MllamaTextCrossAttn(config, layer_idx)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.cross_attn_attn_gate = nn.Parameter(torch.zeros(1))
         self.cross_attn_mlp_gate = nn.Parameter(torch.zeros(1))
@@ -176,8 +176,8 @@ class MllamaTextModel(MllamaModelBase):
     input_modalities = ("text",)
     base_model_prefix = "language_model.model"
     _can_record_outputs = {
-        "hidden_states": [MllamaSelfAttentionDecoderLayer, MllamaCrossAttentionDecoderLayer],
-        "attentions": MllamaTextSelfAttention,
+        "hidden_states": [MllamaSelfAttnDecoderLayer, MllamaCrossAttnDecoderLayer],
+        "attentions": MllamaTextSelfAttn,
     }
 
     def __init__(self, config):
@@ -185,9 +185,9 @@ class MllamaTextModel(MllamaModelBase):
         self.token_embedding = nn.Embedding(config.vocab + 8, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(
             (
-                MllamaCrossAttentionDecoderLayer
+                MllamaCrossAttnDecoderLayer
                 if i in config.cross_attention_layers
-                else MllamaSelfAttentionDecoderLayer
+                else MllamaSelfAttnDecoderLayer
             )(config, i)
             for i in range(config.layers_hidden)
         )
@@ -221,7 +221,7 @@ class MllamaTextModel(MllamaModelBase):
         mask = create_causal_mask(self.config, x, attention_mask, cache, position_ids)
         rotary = self.rotary_emb(x, position_ids)
         for i, layer in enumerate(self.layers):
-            if isinstance(layer, MllamaCrossAttentionDecoderLayer):
+            if isinstance(layer, MllamaCrossAttnDecoderLayer):
                 if cross_attention_states is not None or (cache is not None and cache.get_seq_length(i) > 0):
                     x = layer(
                         x,

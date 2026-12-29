@@ -16,10 +16,10 @@ from .checkpoint import (
     rename_checkpoint_prefixes,
 )
 from .llama import StandaloneQwen3, _positive_int
-from .llava import _ImageTokenDecoder, _ModalPrefill, _VisionAttention, _VisionLayer
+from .llava import _ImageTokenDecoder, _ModalPrefill, _VisionAttn, _VisionLayer
 from .mixtral import normalize_expert_index
 from .nn import apply_rotary
-from .qwen2_vl import _segmented_vision_attention, _vision_grid, _vision_rotary, _window_groups
+from .qwen2_vl import _segmented_vision_attn, _vision_grid, _vision_rotary, _window_groups
 from .qwen3_moe import StandaloneQwen3Moe
 from .qwen_hybrid import StandaloneQwenHybrid
 from .visual_tokens import OVIS2_INDICATOR_IDS, OVIS2_PROMPT_SENTINELS, OVIS2_VISUAL_ATOM_ID
@@ -42,18 +42,18 @@ _VISION_DEFAULTS = {
 }
 
 
-class _NaViTAttention(_VisionAttention):
+class _NaViTAttn(_VisionAttn):
     def forward(self, tokens, attention_mask=None):
         tables, lengths = attention_mask
         q, k, v = (value.reshape(tokens.size(0), self.heads, -1) for value in self.project_qkv(tokens))
         if tables is not None:
             q, k = (apply_rotary(value.float(), *tables).to(value.dtype) for value in (q, k))
-        attended = _segmented_vision_attention(q, k, v, lengths)
+        attended = _segmented_vision_attn(q, k, v, lengths)
         return self.out(attended.reshape_as(tokens))
 
 
 class _NaViTLayer(_VisionLayer):
-    attention_class = _NaViTAttention
+    attn_class = _NaViTAttn
 
 
 class _NaViTEmbeddings(nn.Module):

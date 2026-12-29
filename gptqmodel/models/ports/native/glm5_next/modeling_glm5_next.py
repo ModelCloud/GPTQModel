@@ -32,8 +32,8 @@ from ...runtime import initialization as init
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from ..deepseek_v3 import modeling_deepseek_v3 as core
-from ..deepseek_v32.modeling_deepseek_v32 import indexed_attention_mask
-from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
+from ..deepseek_v32.modeling_deepseek_v32 import indexed_attn_mask
+from ..llama.modeling_llama import LlamaRMSNorm, eager_attn_forward
 from .configuration_glm5_next import Glm5NextConfig, Glm5NextTextConfig, Glm5NextVisionConfig
 
 
@@ -97,7 +97,7 @@ class Glm5NextVisionBlock(GradientCheckpointingLayer):
         width = config.hidden_size
         self.input_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.post_attn_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
-        self.self_attn = Glm5NextVisionAttention(config, width)
+        self.self_attn = Glm5NextVisionAttn(config, width)
         self.mlp = Glm5NextVisionMLP(config)
 
     def forward(self, x, **kwargs):
@@ -105,7 +105,7 @@ class Glm5NextVisionBlock(GradientCheckpointingLayer):
         return x + self.mlp(self.post_attn_layernorm(x))
 
 
-class Glm5NextVisionAttention(vision.VisionAttention):
+class Glm5NextVisionAttn(vision.VisionAttn):
     def __init__(self, config, width):
         super().__init__(config, width)
         self.q_norm = Glm5NextRMSNorm(width // self.num_heads, config.rms_norm_eps)
@@ -114,10 +114,10 @@ class Glm5NextVisionAttention(vision.VisionAttention):
     def forward(self, hidden_states, cu_seqlens, position_embeddings, **kwargs):
         q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.num_heads, self.q_norm.weight.numel()).unbind(1)
         q, k = vision.apply_rotary_pos_emb_vision(self.q_norm(q), self.k_norm(k), *position_embeddings)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         lengths = cu_seqlens.diff().tolist()
         heads = (x.transpose(0, 1).unsqueeze(0).split(lengths, dim=2) for x in (q, k, v))
-        result = [attention(self, *group, None, scaling=self.scaling, is_causal=False)[0] for group in zip(*heads)]
+        result = [attn(self, *group, None, scaling=self.scaling, is_causal=False)[0] for group in zip(*heads)]
         return self.proj(torch.cat(result, dim=1).reshape_as(hidden_states))
 
 
@@ -155,7 +155,7 @@ class Glm5NextVisionModel(Glm5NextModelBase):
     block_class = Glm5NextVisionBlock
     merger_class = Glm5NextVisionPatchMerger
     config_class = Glm5NextVisionConfig
-    _can_record_outputs = {"hidden_states": Glm5NextVisionBlock, "attentions": Glm5NextVisionAttention}
+    _can_record_outputs = {"hidden_states": Glm5NextVisionBlock, "attentions": Glm5NextVisionAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -277,7 +277,7 @@ def chunked_delta(query, key, value, log_decay, beta, initial=None, block_size=6
     return torch.cat(output, 2).transpose(1, 2).contiguous(), state
 
 
-class Glm5NextTextLinearAttention(nn.Module):
+class Glm5NextTextLinearAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         width, d, h = config.hidden_size, config.linear_head_dim, config.linear_num_heads
@@ -414,7 +414,7 @@ class Glm5NextTextIndexer(nn.Module):
         return positions.reshape_as(ix).masked_fill(ix < 0, -1)
 
 
-class Glm5NextTextAttention(nn.Module):
+class Glm5NextTextAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx, self.config = layer_idx, config
@@ -450,8 +450,8 @@ class Glm5NextTextAttention(nn.Module):
         indices = prev_topk_indices if self.skip_topk else self.indexer(
             hidden_states, latent, attention_mask, cache=cache,
         )
-        mask = indexed_attention_mask(q, indices, k.shape[-2], cfg._attn_implementation)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(cfg._attn_implementation, eager_attention_forward)
+        mask = indexed_attn_mask(q, indices, k.shape[-2], cfg._attn_implementation)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(cfg._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self, q, k, v, mask, scaling=cfg.qk_head_dim**-0.5, dropout=cfg.attention_dropout if self.training else 0.0
         )
@@ -498,7 +498,7 @@ class Glm5NextTextDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.is_linear = config.layer_types[layer_idx] == "linear_attention"
-        self.self_attn = (Glm5NextTextLinearAttention if self.is_linear else Glm5NextTextAttention)(config, layer_idx)
+        self.self_attn = (Glm5NextTextLinearAttn if self.is_linear else Glm5NextTextAttn)(config, layer_idx)
         self.mlp = Glm5NextTextMLP(config) if config.mlp_layer_types[layer_idx] == "dense" else Glm5NextTextMoE(config)
         self.input_layernorm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Glm5NextTextRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -533,7 +533,7 @@ class Glm5NextTextModel(Glm5NextModelBase):
     config_class = Glm5NextTextConfig
     _can_record_outputs = {
         "hidden_states": Glm5NextTextDecoderLayer,
-        "attentions": Glm5NextTextAttention,
+        "attentions": Glm5NextTextAttn,
         "router_logits": OutputRecorder(core.DeepseekV3TopkRouter, index=0),
     }
 

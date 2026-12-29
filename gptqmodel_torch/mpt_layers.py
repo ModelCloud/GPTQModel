@@ -21,7 +21,7 @@ def build_mpt_alibi_tensor(num_heads, sequence_length, alibi_bias_max=8, device=
     return slopes[:, None, None] * positions
 
 
-class MptAttention(nn.Module):
+class MptAttn(nn.Module):
     def __init__(self, config, layer_idx=None, *, linear=nn.Linear):
         super().__init__()
         self.layer_idx = layer_idx
@@ -74,7 +74,7 @@ class MptBlock(nn.Module):
     def __init__(self, config, layer_idx=None, *, linear=nn.Linear):
         super().__init__()
         self.norm_1 = nn.LayerNorm(config.d_model, bias=False, eps=config.layer_norm_epsilon)
-        self.self_attn = MptAttention(config, layer_idx, linear=linear)
+        self.self_attn = MptAttn(config, layer_idx, linear=linear)
         self.norm_2 = nn.LayerNorm(config.d_model, bias=False, eps=config.layer_norm_epsilon)
         self.mlp = MptMLP(config, linear=linear)
         self.resid_attn_dropout = nn.Dropout(getattr(config, "resid_pdrop", 0.0))

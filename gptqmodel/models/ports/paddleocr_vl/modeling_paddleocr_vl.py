@@ -12,7 +12,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import tiled_eager_grouped_attention
+from gptqmodel_torch.attention import tiled_eager_grouped_attn
 from gptqmodel_torch.llama_layers import GatedMLP, TwoProjectionMLP
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 
@@ -71,7 +71,7 @@ class PaddleOCRVLMLP(GatedMLP):
         return super().forward(hidden_states, self.act_fn)
 
 
-class PaddleOCRVLAttention(nn.Module):
+class PaddleOCRVLAttn(nn.Module):
     def __init__(self, config: PaddleOCRVLConfig, layer_idx: int):
         super().__init__()
         self.config = config
@@ -111,11 +111,11 @@ class PaddleOCRVLAttention(nn.Module):
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
 
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, tiled_eager_grouped_attention
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, tiled_eager_grouped_attn
         )
         kwargs.setdefault("is_causal", self.is_causal)
-        context, weights = attention_interface(
+        context, weights = attn_interface(
             self,
             query,
             key,
@@ -135,7 +135,7 @@ class PaddleOCRVLDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.input_layernorm = PaddleOCRVLRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.self_attn = PaddleOCRVLAttention(config, layer_idx)
+        self.self_attn = PaddleOCRVLAttn(config, layer_idx)
         self.post_attn_layernorm = PaddleOCRVLRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = PaddleOCRVLMLP(config)
 
@@ -260,7 +260,7 @@ def _vision_rope_angles(height: int, width: int, head_dim: int, device: torch.de
     return torch.cat((rows[:, None] * inverse[None, :], cols[:, None] * inverse[None, :]), dim=-1)
 
 
-class PaddleOCRVisionAttention(nn.Module):
+class PaddleOCRVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -291,10 +291,10 @@ class PaddleOCRVisionAttention(nn.Module):
         query = query.transpose(0, 1).unsqueeze(0)
         key = key.transpose(0, 1).unsqueeze(0)
         value = value.transpose(0, 1).unsqueeze(0)
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, tiled_eager_grouped_attention
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, tiled_eager_grouped_attn
         )
-        context, _ = attention_interface(
+        context, _ = attn_interface(
             self,
             query,
             key,
@@ -323,7 +323,7 @@ class PaddleOCRVisionEncoderLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = PaddleOCRVisionAttention(config)
+        self.self_attn = PaddleOCRVisionAttn(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = PaddleOCRVisionMLP(config)
 
@@ -358,7 +358,7 @@ class PaddleOCRVisionEmbeddings(nn.Module):
         self.packing_position_embedding = nn.Embedding(PACKING_POSITION_ROWS, config.hidden_size)
 
 
-class PaddleOCRVisionHeadAttention(nn.Module):
+class PaddleOCRVisionHeadAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.fused_qkv = nn.Linear(config.hidden_size, 3 * config.hidden_size, bias=True)
@@ -377,7 +377,7 @@ class PaddleOCRVisionHead(nn.Module):
         super().__init__()
         self.probe = nn.Parameter(torch.zeros(1, 1, config.hidden_size))
         self.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = PaddleOCRVisionHeadAttention(config)
+        self.self_attn = PaddleOCRVisionHeadAttn(config)
         self.mlp = PaddleOCRVisionHeadMLP(config)
 
 
@@ -531,7 +531,7 @@ def _validity_mask(attention_mask: torch.Tensor | None, batch: int, length: int,
     return attention_mask.to(device=device) != 0
 
 
-def _prepare_attention_mask(
+def _prepare_attn_mask(
     attention_mask: torch.Tensor | None,
     batch: int,
     query_length: int,
@@ -905,7 +905,7 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLModelBase, GenerationMixin)
         if cache is not None and (past_length == 0 or position_ids is not None):
             cache._paddleocr_vl_delta = delta
 
-        attention_mask_4d = _prepare_attention_mask(
+        attention_mask_4d = _prepare_attn_mask(
             attention_mask, batch, length, past_length, cache, device
         )
         cos, sin = _text_rope(positions, self.config)

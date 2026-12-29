@@ -10,10 +10,10 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.iquest_q1_attention import (
-    attention_context,
-    attention_visibility,
-    prepare_attention_mask,
-    validate_attention_mask,
+    attn_context,
+    attn_visibility,
+    prepare_attn_mask,
+    validate_attn_mask,
 )
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix, topk_softmax
@@ -143,7 +143,7 @@ class IQuestQ1RMSNorm(nn.Module):
         return (normed * self.weight.float()).to(hidden_states.dtype)
 
 
-class IQuestQ1Attention(nn.Module):
+class IQuestQ1Attn(nn.Module):
     def __init__(self, config: IQuestQ1Config, layer_idx: int):
         super().__init__()
         self.config = config
@@ -282,7 +282,7 @@ class IQuestQ1Attention(nn.Module):
             key_positions = position_ids
 
         if diagnostics is None and not output_attentions:
-            context = attention_context(
+            context = attn_context(
                 q, k, v, position_ids, key_positions, attention_mask,
                 window=self.window, scale=self.scaling, sink_key=self.sink_key,
             )
@@ -290,10 +290,10 @@ class IQuestQ1Attention(nn.Module):
             return self.out(context), None
 
         keys = key_positions.shape[-1]
-        mask = prepare_attention_mask(
+        mask = prepare_attn_mask(
             attention_mask, batch, self.num_heads, seq_len, keys, q.device
         )
-        allowed = attention_visibility(position_ids, key_positions, self.window, mask).expand(
+        allowed = attn_visibility(position_ids, key_positions, self.window, mask).expand(
             batch, self.num_heads, seq_len, keys
         )
         _put_diag(
@@ -645,7 +645,7 @@ class IQuestQ1DecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = IQuestQ1RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
-        self.self_attn = IQuestQ1Attention(config, layer_idx)
+        self.self_attn = IQuestQ1Attn(config, layer_idx)
         self.post_self_attn_layernorm = IQuestQ1RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
@@ -745,7 +745,7 @@ class IQuestQ1Model(NativeModelBase):
     _no_split_modules = ["IQuestQ1DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": IQuestQ1DecoderLayer,
-        "attentions": OutputRecorder(IQuestQ1Attention, index=1),
+        "attentions": OutputRecorder(IQuestQ1Attn, index=1),
         "router_logits": OutputRecorder(IQuestQ1MoE, index=1),
     }
 
@@ -787,7 +787,7 @@ class IQuestQ1Model(NativeModelBase):
         elif isinstance(module, IQuestQ1Experts):
             for parameter in module.parameters(recurse=False):
                 init.normal_(parameter, mean=0.0, std=std)
-        elif isinstance(module, IQuestQ1Attention):
+        elif isinstance(module, IQuestQ1Attn):
             if module.sink_key is not None:
                 init.normal_(module.sink_key, mean=0.0, std=std)
         elif isinstance(module, nn.Linear):
@@ -887,7 +887,7 @@ class IQuestQ1Model(NativeModelBase):
             cache = IQuestQ1Cache()
 
         past_length = int(cache.get_seq_length(0)) if cache is not None else 0
-        validate_attention_mask(
+        validate_attn_mask(
             attention_mask, batch_size, self.config.attention_heads, seq_len, past_length + seq_len
         )
 
@@ -1146,7 +1146,7 @@ class IQuestQ1ForCausalLM(NativeModelBase, GenerationMixin):
 
 
 __all__ = [
-    "IQuestQ1Attention",
+    "IQuestQ1Attn",
     "IQuestQ1Cache",
     "IQuestQ1DecoderLayer",
     "IQuestQ1Experts",

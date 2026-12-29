@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed causal inference for separately saved Cohere Compass text checkpoints."""
 
-from .cohere import _CohereAttention, _Layer
+from .cohere import _CohereAttn, _Layer
 from .cohere2 import StandaloneCohere2
 from .llama import _positive_int, _rope_config, _rotary
 from .nn import apply_rotary
 
 
-class _CompassAttention(_CohereAttention):
+class _CompassAttn(_CohereAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.kind = config["layer_types"][index]
@@ -21,7 +21,7 @@ class _CompassAttention(_CohereAttention):
 
 
 class _CompassLayer(_Layer):
-    attention_class = _CompassAttention
+    attn_class = _CompassAttn
 
 
 class StandaloneCohereCompassText(StandaloneCohere2):

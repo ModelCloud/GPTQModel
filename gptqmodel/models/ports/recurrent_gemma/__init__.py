@@ -14,7 +14,7 @@ from ..native.falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
 from ..native.gemma.modeling_gemma import GemmaRMSNorm
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModelBase
-from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
+from ..native.stablelm.modeling_stablelm import StableLmAttn, StableLmRotaryEmbedding
 from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
@@ -140,7 +140,7 @@ class GriffinLayer(nn.Module):
         if self.recurrent:
             self.temporal_block = RecurrentBlock(config, index)
         else:
-            self.temporal_block = StableLmAttention(config, index)
+            self.temporal_block = StableLmAttn(config, index)
             self.temporal_block.out = nn.Linear(config.hidden_size, config.hidden_size)
             self.temporal_block.rotary_emb = StableLmRotaryEmbedding(config)
         self.channel_pre_norm = GemmaRMSNorm(config.hidden_size, config.rms_norm_eps)

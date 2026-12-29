@@ -1107,7 +1107,7 @@ class RepMixerBlock(nn.Module):
         return x
 
 
-class AttentionBlock(nn.Module):
+class AttnBlock(nn.Module):
     """Implementation of metaformer block with MHSA as token mixer.
 
     For more details on Metaformer structure, please refer to:
@@ -1244,7 +1244,7 @@ def basic_blocks(
             )
         elif token_mixer_type == "attention":
             blocks.append(
-                AttentionBlock(
+                AttnBlock(
                     dim,
                     mlp_ratio=mlp_ratio,
                     act_layer=act_layer,

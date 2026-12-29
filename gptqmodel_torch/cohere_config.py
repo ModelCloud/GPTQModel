@@ -5,7 +5,7 @@
 from .model_config import _positive_int
 
 
-def periodic_attention_layers(count, period):
+def periodic_attn_layers(count, period):
     return ["sliding_attention" if (i + 1) % period else "full_attention" for i in range(count)]
 
 
@@ -16,7 +16,7 @@ def cohere2_config(config):
     kinds = config.get("layer_types")
     if kinds is None:
         pattern = _positive_int(config.get("sliding_window_pattern", 4), "sliding_window_pattern")
-        kinds = periodic_attention_layers(count, pattern)
+        kinds = periodic_attn_layers(count, pattern)
     config["layer_types"] = kinds
     return config
 
@@ -44,7 +44,7 @@ def cohere2_moe_config(config):
         config["layer_types"] = []
         for length, key, default in patterns:
             pattern = _positive_int(config.get(key, default), key)
-            config["layer_types"].extend(periodic_attention_layers(length, pattern))
+            config["layer_types"].extend(periodic_attn_layers(length, pattern))
     if config.get("prefix_dense_intermediate_size") is None:
         config["prefix_dense_intermediate_size"] = config["intermediate_size"]
     _positive_int(config["prefix_dense_intermediate_size"], "prefix_dense_intermediate_size")

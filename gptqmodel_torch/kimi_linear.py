@@ -5,12 +5,12 @@
 import pcre
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
-from .deepseek import _LatentAttention, _RoutedMLP
+from .deepseek import _LatentAttn, _RoutedMLP
 from .hybrid_config import kimi_linear_config
 from .kda import _KDADecoder, _KDALayer
 
 
-class _KimiLatentAttention(_LatentAttention):
+class _KimiLatentAttn(_LatentAttn):
     def rotate(self, tensor, rotations):
         return tensor
 
@@ -29,7 +29,7 @@ class _KimiRoutedMLP(_RoutedMLP):
 
 
 class _KimiLinearLayer(_KDALayer):
-    attention_class = _KimiLatentAttention
+    attn_class = _KimiLatentAttn
     routed_mlp_class = _KimiRoutedMLP
 
 
@@ -71,10 +71,10 @@ class StandaloneKimiLinear(_KDADecoder):
             if not layer.linear:
                 continue
             prefix = f"model.layers.{i}.self_attn"
-            attention = layer.self_attn
+            attn = layer.self_attn
             split_checkpoint_rows(
                 refs, f"{prefix}.conv1d.weight",
-                [(f"{prefix}.{part}_conv1d.weight", attention.heads * attention.dim) for part in "qkv"],
-                (1, attention.kernel),
+                [(f"{prefix}.{part}_conv1d.weight", attn.heads * attn.dim) for part in "qkv"],
+                (1, attn.kernel),
             )
         return CheckpointIndexView(refs) if refs.keys() != index.refs.keys() else index

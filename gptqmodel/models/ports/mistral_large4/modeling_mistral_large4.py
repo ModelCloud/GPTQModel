@@ -251,7 +251,7 @@ class MistralLarge4SparseMoeBlock(nn.Module):
 
 
 @dataclass
-class MistralLarge4AttentionContext:
+class MistralLarge4AttnContext:
     valid: torch.Tensor
     segments: torch.Tensor
     history_length: int
@@ -286,7 +286,7 @@ def _prepare_context(
     device: torch.device,
     cu_seq_lens_q,
     output_attentions: bool,
-) -> MistralLarge4AttentionContext:
+) -> MistralLarge4AttnContext:
     history_length = cache.get_seq_length() if cache is not None else 0
     total_length = history_length + length
     has_history = history_length > 0
@@ -441,7 +441,7 @@ def _prepare_context(
         else:
             valid = torch.ones((batch, length), dtype=torch.bool, device=device)
         segments = torch.cumsum(boundary.long(), dim=1) - 1
-        return MistralLarge4AttentionContext(
+        return MistralLarge4AttnContext(
             valid=valid,
             segments=segments,
             history_length=0,
@@ -533,7 +533,7 @@ def _prepare_context(
         else:
             segments = _segments_from_positions(positions)
 
-    return MistralLarge4AttentionContext(
+    return MistralLarge4AttnContext(
         valid=valid,
         segments=segments,
         history_length=history_length,
@@ -912,7 +912,7 @@ class MistralLarge4Cache(Cache):
                 self._cumulative_counts = self._cumulative_counts.index_select(0, indices)
 
 
-class MistralLarge4Attention(nn.Module):
+class MistralLarge4Attn(nn.Module):
     def __init__(self, config: MistralLarge4TextConfig, layer_idx: int):
         super().__init__()
         self.config = config
@@ -968,7 +968,7 @@ class MistralLarge4Attention(nn.Module):
         q: torch.Tensor,
         k: torch.Tensor,
         weights: torch.Tensor,
-        context: MistralLarge4AttentionContext,
+        context: MistralLarge4AttnContext,
     ) -> torch.Tensor:
         batch, length, total_length = (
             q.shape[0],
@@ -1014,7 +1014,7 @@ class MistralLarge4Attention(nn.Module):
         position_ids: torch.Tensor,
         cos_half: torch.Tensor,
         sin_half: torch.Tensor,
-        context: MistralLarge4AttentionContext,
+        context: MistralLarge4AttnContext,
         cache: MistralLarge4Cache | None,
         kv_state: dict,
         index_state: dict,
@@ -1111,8 +1111,8 @@ class MistralLarge4Attention(nn.Module):
 
         mask = build_selection_mask(selected, key.shape[2]).unsqueeze(1)
         implementation = "eager" if context.output_attentions else self.config._attn_implementation
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, eager_gqa_forward)
-        output, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, eager_gqa_forward)
+        output, weights = attn(
             self, q, key, values_heads, mask,
             scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0,
@@ -1136,7 +1136,7 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
         self.post_attn_layernorm = MistralLarge4RMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
-        self.self_attn = MistralLarge4Attention(config, layer_idx)
+        self.self_attn = MistralLarge4Attn(config, layer_idx)
         if config.mlp_layer_types[layer_idx] == "dense":
             self.mlp = MistralLarge4MLP(
                 config.hidden_size,
@@ -1193,7 +1193,7 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
                 segments = torch.cat(
                     (history_segments, segments + 1), dim=1
                 )
-        context = MistralLarge4AttentionContext(
+        context = MistralLarge4AttnContext(
             valid=valid,
             segments=segments,
             history_length=history_length,
@@ -1336,7 +1336,7 @@ class MistralLarge4TextModel(MistralLarge4ModelBase):
     input_modalities = ("text",)
     _can_record_outputs = {
         "hidden_states": MistralLarge4DecoderLayer,
-        "attentions": OutputRecorder(MistralLarge4Attention, index=1),
+        "attentions": OutputRecorder(MistralLarge4Attn, index=1),
         "router_logits": OutputRecorder(MistralLarge4Router, index=0),
     }
 
@@ -1469,7 +1469,7 @@ def _normalize_image_sizes(image_sizes) -> list[tuple[int, int]]:
     return sizes
 
 
-class MistralLarge4VisionAttention(nn.Module):
+class MistralLarge4VisionAttn(nn.Module):
     def __init__(self, config: MistralLarge4VisionConfig):
         super().__init__()
         self.config = config
@@ -1517,8 +1517,8 @@ class MistralLarge4VisionAttention(nn.Module):
         q = rotate(q)
         k = rotate(k)
         implementation = "eager" if output_attentions else self.config._attn_implementation
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, eager_gqa_forward)
-        output, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, eager_gqa_forward)
+        output, weights = attn(
             self, q, k, v, attention_mask[None, None],
             scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0,
@@ -1535,7 +1535,7 @@ class MistralLarge4VisionLayer(GradientCheckpointingLayer):
         self.post_attn_layernorm = MistralLarge4RMSNorm(
             config.hidden_size, 1e-5
         )
-        self.self_attn = MistralLarge4VisionAttention(config)
+        self.self_attn = MistralLarge4VisionAttn(config)
         self.mlp = PixtralMLP(config)
 
     def forward(

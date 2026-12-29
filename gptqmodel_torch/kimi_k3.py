@@ -8,7 +8,7 @@ from torch import nn
 from .deepseek import _RoutedMLP
 from .dimensions import StandaloneConfigBoundary
 from .hybrid_config import kimi_linear_config
-from .kda import KimiDeltaAttention, _KDADecoder, _KDALayer
+from .kda import KimiDeltaAttn, _KDADecoder, _KDALayer
 from .kimi_k3_checkpoint import native_k3_quantization, normalize_k3_index
 from .kimi_k3_media import (
     K3MediaPrefill,
@@ -18,7 +18,7 @@ from .kimi_k3_media import (
     expand_k3_media,
     validate_moonvit_v2,
 )
-from .kimi_linear import _KimiLatentAttention
+from .kimi_linear import _KimiLatentAttn
 from .llama import _MLP, _RMSNorm, packed_linear
 from .llama_layers import gate_up_product
 from .mixtral import apply_experts
@@ -77,7 +77,7 @@ class _K3RoutedMLP(_RoutedMLP):
         return routed if self.shared_experts is None else routed + self.shared_experts(hidden)
 
 
-class _K3MLA(_KimiLatentAttention):
+class _K3MLA(_KimiLatentAttn):
     norm_class = _K3Norm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -88,15 +88,15 @@ class _K3MLA(_KimiLatentAttention):
         return self.out(context.flatten(2) * self.g_proj(x).sigmoid())
 
 
-class _K3DeltaAttention(KimiDeltaAttention):
+class _K3DeltaAttn(KimiDeltaAttn):
     def __init__(self, config, index, group):
         super().__init__(config, index, group)
         self.A_log = nn.Parameter(self.A_log.detach().reshape(self.heads))
 
 
 class _K3Layer(_KDALayer):
-    attention_class = _K3MLA
-    delta_class = _K3DeltaAttention
+    attn_class = _K3MLA
+    delta_class = _K3DeltaAttn
     dense_mlp_class = _K3MLP
     routed_mlp_class = _K3RoutedMLP
     norm_class = _K3Norm
@@ -105,10 +105,10 @@ class _K3Layer(_KDALayer):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.index = index
         for path in ("self_attention", "mlp"):
-            _add_residual_attention(self, path + "_res", config)
+            _add_residual_attn(self, path + "_res", config)
 
 
-def _add_residual_attention(module, prefix, config):
+def _add_residual_attn(module, prefix, config):
     width = config["hidden_size"]
     module.add_module(prefix + "_norm", _K3Norm(width, config["rms_norm_eps"]))
     module.add_module(prefix + "_proj", nn.Linear(width, 1, bias=False))
@@ -136,19 +136,19 @@ class _K3Text(_KDADecoder):
             norm_topk_prob=config.get("moe_renormalize", True) and config["experts_per_token"] > 1,
         )
         super().__init__(kimi_linear_config(settings, k3=True))
-        _add_residual_attention(self.model, "output_attn_res", settings)
+        _add_residual_attn(self.model, "output_attn_res", settings)
         self.eval()
 
     def layer_context(self, x, rotations):
         return []
 
     def run_layer(self, layer, x, blocks, mask, recurrent_mask, cache):
-        attention = _attend_residuals(x, blocks, layer.self_attention_res_norm, layer.self_attention_res_proj) if blocks else x
+        attn = _attend_residuals(x, blocks, layer.self_attention_res_norm, layer.self_attention_res_proj) if blocks else x
         if layer.index % self.block_size == 0:
             blocks.append(x)
             x = None
-        attention = layer.self_attn(layer.input_layernorm(attention), None, recurrent_mask if layer.linear else mask, cache)
-        prefix = attention if x is None else x + attention
+        attn = layer.self_attn(layer.input_layernorm(attn), None, recurrent_mask if layer.linear else mask, cache)
+        prefix = attn if x is None else x + attn
         mlp = _attend_residuals(prefix, blocks, layer.mlp_res_norm, layer.mlp_res_proj)
         return prefix + layer.mlp(layer.post_attn_layernorm(mlp))
 

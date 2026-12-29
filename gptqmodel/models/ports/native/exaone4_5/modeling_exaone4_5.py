@@ -12,12 +12,12 @@ from .._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .._qwen2_vision import AxialRotaryEmbedding, PackedVisionModel, VisionBlock, apply_rotary_pos_emb_vision
 from ..dense_mlp import ActivatedGatedMLP
 from ..exaone4.modeling_exaone4 import (
-    Exaone4Attention,
+    Exaone4Attn,
     Exaone4DecoderLayer,
     Exaone4Model,
     Exaone4ModelBase,
     Exaone4RMSNorm,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from .configuration_exaone4_5 import Exaone4_5_Config, Exaone4_5_VisionConfig
 
@@ -52,7 +52,7 @@ class Exaone4_5_PatchMerger(nn.Module):
         return self.mlp(self.ln_q(x).reshape(-1, self.mlp[0].in_features))
 
 
-class Exaone4_5_VisionAttention(nn.Module):
+class Exaone4_5_VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -70,7 +70,7 @@ class Exaone4_5_VisionAttention(nn.Module):
         q, k, v = qkv.split((self.num_heads, self.num_key_value_heads, self.num_key_value_heads), dim=1)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
         if is_flash_attention_requested(self.config):
             out, _ = attend(
@@ -104,11 +104,11 @@ class Exaone4_5_VisionBlock(VisionBlock):
         nn.Module.__init__(self)
         self.input_layernorm = Exaone4_5_RMSNorm(config.hidden_size, 1e-6)
         self.post_attn_layernorm = Exaone4_5_RMSNorm(config.hidden_size, 1e-6)
-        self.self_attn = Exaone4_5_VisionAttention(config)
+        self.self_attn = Exaone4_5_VisionAttn(config)
         self.mlp = Exaone4_5_MLP(config, bias=True)
 
 
-class Exaone4_5_Attention(Exaone4Attention):
+class Exaone4_5_Attn(Exaone4Attn):
     pass
 
 
@@ -124,7 +124,7 @@ class Exaone4_5_ModelBase(Exaone4ModelBase):
 
 class Exaone4_5_VisionModel(PackedVisionModel, Exaone4_5_ModelBase):
     config_class = Exaone4_5_VisionConfig
-    _can_record_outputs = {"hidden_states": Exaone4_5_VisionBlock, "attentions": Exaone4_5_VisionAttention}
+    _can_record_outputs = {"hidden_states": Exaone4_5_VisionBlock, "attentions": Exaone4_5_VisionAttn}
 
     def __init__(self, config, *inputs, **kwargs):
         Exaone4_5_ModelBase.__init__(self, config, *inputs, **kwargs)

@@ -18,7 +18,7 @@ from ..runtime import (
     merge_with_config_defaults,
 )
 from .configuration_vision_geometry import axial_rope_parameters
-from .qwen2.modeling_qwen2 import Qwen2ModelBase, Qwen2RMSNorm, eager_attention_forward, rotate_half
+from .qwen2.modeling_qwen2 import Qwen2ModelBase, Qwen2RMSNorm, eager_attn_forward, rotate_half
 
 
 class PatchEmbedding(SpatiotemporalPatchEmbedding):
@@ -52,7 +52,7 @@ def apply_rotary_pos_emb_vision(q, k, cos, sin):
     return rotate(q), rotate(k)
 
 
-class VisionAttention(nn.Module):
+class VisionAttn(nn.Module):
     def __init__(self, config, width):
         super().__init__()
         self.config = config
@@ -70,11 +70,11 @@ class VisionAttention(nn.Module):
         n = hidden_states.shape[0]
         q, k, v = self.project(hidden_states)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in (q, k, v)]
         options = dict(scaling=self.scaling, is_causal=False, **kwargs)
         if is_flash_attention_requested(self.config):
-            values, _ = attention(
+            values, _ = attn(
                 self,
                 q,
                 k,
@@ -89,7 +89,7 @@ class VisionAttention(nn.Module):
         else:
             lengths = cu_seqlens.diff().tolist()
             groups = zip(*(x.split(lengths, dim=2) for x in (q, k, v)))
-            values = torch.cat([attention(self, *group, None, **options)[0] for group in groups], dim=1)
+            values = torch.cat([attn(self, *group, None, **options)[0] for group in groups], dim=1)
         return self.proj(values.reshape(n, -1))
 
 
@@ -118,7 +118,7 @@ class VisionBlock(GradientCheckpointingLayer):
         norm = Qwen2RMSNorm if gated else nn.LayerNorm
         self.input_layernorm = norm(width, eps=1e-6)
         self.post_attn_layernorm = norm(width, eps=1e-6)
-        self.self_attn = VisionAttention(config, width)
+        self.self_attn = VisionAttn(config, width)
         self.mlp = VisionMLP(config, width, gated)
 
     def forward(self, hidden_states, **kwargs):
@@ -142,7 +142,7 @@ class SpatialMerger(nn.Module):
 class PackedVisionModel(Qwen2ModelBase):
     input_modalities = ("image", "video")
     windowed = True
-    _can_record_outputs = {"hidden_states": VisionBlock, "attentions": VisionAttention}
+    _can_record_outputs = {"hidden_states": VisionBlock, "attentions": VisionAttn}
     _no_split_modules = ["VisionBlock"]
 
     def __init__(self, config):

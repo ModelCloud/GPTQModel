@@ -10,7 +10,7 @@ from gptqmodel_torch.model_nodes import inherit_module_node
 from ..configuration import ModelingConfig
 from ..native.bart.modeling_bart import BartScaledWordEmbedding
 from ..native.llama.modeling_llama import LlamaForCausalLM
-from ..native.opt.modeling_opt import OPTAttention, OPTModelBase
+from ..native.opt.modeling_opt import OPTAttn, OPTModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     DynamicCache,
@@ -50,7 +50,7 @@ class BioGptConfig(ModelingConfig):
 class BioGptDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = OPTAttention(config, index, pre_scale_query=False)
+        self.self_attn = OPTAttn(config, index, pre_scale_query=False)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         self.final_layernorm = nn.LayerNorm(config.hidden_size)
         self.up = nn.Linear(config.hidden_size, config.intermediate_size)
@@ -71,7 +71,7 @@ class BioGptModel(OPTModelBase):
     config_class = BioGptConfig
     base_model_prefix = "biogpt"
     _no_split_modules = ["BioGptDecoderLayer"]
-    _can_record_outputs = {"hidden_states": BioGptDecoderLayer, "attentions": OPTAttention}
+    _can_record_outputs = {"hidden_states": BioGptDecoderLayer, "attentions": OPTAttn}
 
     def __init__(self, config):
         super().__init__(config)

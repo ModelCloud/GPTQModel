@@ -11,7 +11,7 @@ from gptqmodel_torch.diffllama_attention import DifferentialMaps
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaMLP,
@@ -20,7 +20,7 @@ from ..native.llama.modeling_llama import (
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
@@ -66,7 +66,7 @@ def bitnet_linear(layer, x, online):
     return F.linear(x, rounded, layer.bias)
 
 
-class DifferentialAttention(DifferentialMaps, LlamaAttention):
+class DifferentialAttn(DifferentialMaps, LlamaAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.initialize_lambda(layer_idx, config.lambda_std_dev)
@@ -99,7 +99,7 @@ class BitNetMLP(LlamaMLP):
         return bitnet_linear(self.down, bitnet_input(self.ffn_sub_norm(x), self.online), self.online)
 
 
-class BitNetAttention(LlamaAttention):
+class BitNetAttn(LlamaAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.online = config.bitnet_online
@@ -115,8 +115,8 @@ class BitNetAttention(LlamaAttention):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         x = bitnet_input(self.attn_sub_norm(context.reshape(batch, length, -1)), self.online)
         return bitnet_linear(self.out, x, self.online), weights
@@ -125,9 +125,9 @@ class BitNetAttention(LlamaAttention):
 class DecoderBlock(GradientCheckpointingLayer):
     forward = LlamaDecoderLayer.forward
 
-    def __init__(self, config, index, attention, mlp):
+    def __init__(self, config, index, attn, mlp):
         super().__init__()
-        self.self_attn = attention(config, index)
+        self.self_attn = attn(config, index)
         self.mlp = mlp(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -138,14 +138,14 @@ class DiffLlamaModel(LlamaModelBase):
     config_class = DiffLlamaConfig
     _supports_flash_attn = False
     _supports_flex_attn = False
-    attention = DifferentialAttention
+    attn_class = DifferentialAttn
     mlp = LlamaMLP
     _no_split_modules = ["DecoderBlock"]
 
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList(DecoderBlock(config, i, self.attention, self.mlp) for i in range(config.layers_hidden))
+        self.layers = nn.ModuleList(DecoderBlock(config, i, self.attn_class, self.mlp) for i in range(config.layers_hidden))
         self.norm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = LlamaRotaryEmbedding(config)
         self.gradient_checkpointing = False
@@ -154,7 +154,7 @@ class DiffLlamaModel(LlamaModelBase):
 
 class BitNetModel(DiffLlamaModel):
     config_class = BitNetConfig
-    attention = BitNetAttention
+    attn_class = BitNetAttn
     mlp = BitNetMLP
 
 

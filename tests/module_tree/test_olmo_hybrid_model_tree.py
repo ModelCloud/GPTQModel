@@ -189,8 +189,8 @@ def test_hybrid_registration_and_block_shapes(hybrid_case):
     assert hybrid_case.layer_names[0] == f"{LAYERS_NODE}.0"
 
     linear_layer, full_layer = hybrid_case.layers
-    assert type(linear_layer).__name__ == "OlmoHybridLinearAttentionDecoderLayer"
-    assert type(full_layer).__name__ == "OlmoHybridAttentionDecoderLayer"
+    assert type(linear_layer).__name__ == "OlmoHybridLinearAttnDecoderLayer"
+    assert type(full_layer).__name__ == "OlmoHybridAttnDecoderLayer"
 
     linear_children = {name for name, _ in linear_layer.named_children()}
     full_children = {name for name, _ in full_layer.named_children()}

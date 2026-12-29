@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
-from gptqmodel_torch.attention_keys import FUSED_PROJECTION_ALIASES, rename_attention_projection
+from gptqmodel_torch.attention_keys import FUSED_PROJECTION_ALIASES, rename_attn_projection
 
 from ..base import BaseQModel
 from ..local import LocalModelLoader
@@ -29,7 +29,7 @@ class Spark2_5QModel(BaseQModel):
 
     @staticmethod
     def checkpoint_key_for_load(name):
-        return rename_attention_projection(name, FUSED_PROJECTION_ALIASES)
+        return rename_attn_projection(name, FUSED_PROJECTION_ALIASES)
 
     # Spark has no rotary-embedding module: it computes RoPE tensors directly
     # in the package-owned model's forward method.

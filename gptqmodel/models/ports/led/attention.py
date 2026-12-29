@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 
-class LEDAttentionMask(NamedTuple):
+class LEDAttnMask(NamedTuple):
     keep: torch.Tensor
     local: torch.Tensor
     global_indices: torch.Tensor
@@ -30,7 +30,7 @@ class LEDAttentionMask(NamedTuple):
         return cls(keep, keep & ~global_keep, global_indices, valid_slots, rows, positions, slots, -keep.shape[1] % window)
 
 
-class LEDAttention(nn.Module):
+class LEDAttn(nn.Module):
     def __init__(self, config, window):
         super().__init__()
         width = config.hidden_size

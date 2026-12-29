@@ -15,16 +15,16 @@ from ..kosmos2.modeling import (
     Kosmos2TextModel,
 )
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartAttention
+from ..native.bart.modeling_bart import BartAttn
 from ..pix2struct.modeling import Pix2StructVisionEncoder, Pix2StructVisionLayer
 from ..runtime import BaseModelOutputWithPooling, OutputRecorder, can_return_tuple
-from ..t5.modeling import T5Attention
+from ..t5.modeling import T5Attn
 from .configuration import Kosmos25Config, Kosmos25TextConfig, Kosmos25VisionConfig
 
 
 class Kosmos25VisionLayer(Pix2StructVisionLayer):
     @staticmethod
-    def attention_scaling(config):
+    def attn_scaling(config):
         return config.attention_head_dim ** -0.5
 
 
@@ -33,7 +33,7 @@ class Kosmos25VisionEncoder(Pix2StructVisionEncoder):
     layer_class = Kosmos25VisionLayer
     _can_record_outputs = {
         "hidden_states": Kosmos25VisionLayer,
-        "attentions": OutputRecorder(T5Attention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(T5Attn, index=1, layer_name="self_attn"),
     }
 
 
@@ -48,7 +48,7 @@ class Kosmos25TextModel(Kosmos2TextModel):
     layer_class = Kosmos25TextLayer
     _can_record_outputs = {
         "hidden_states": Kosmos25TextLayer,
-        "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
     }
 
     def _init_embeddings(self, config):

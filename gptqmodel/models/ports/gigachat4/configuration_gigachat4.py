@@ -268,12 +268,12 @@ class GigaChat4Config(ModelingConfig):
 
         super().__post_init__(**kwargs)
 
-    def is_dsa_attention_layer(self, layer_idx: int) -> bool:
+    def is_dsa_attn_layer(self, layer_idx: int) -> bool:
         return layer_idx in self.full_attention_layers and layer_idx not in self.dense_attention_layers
 
     @property
     def attention_type(self) -> str:
-        if any(self.is_dsa_attention_layer(index) for index in range(self.num_hidden_layers)):
+        if any(self.is_dsa_attn_layer(index) for index in range(self.num_hidden_layers)):
             return "LlamaLatentSparseAttention"
         return "LlamaLatentAttention"
 

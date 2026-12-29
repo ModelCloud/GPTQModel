@@ -146,7 +146,7 @@ def test_longllama_dispatch_cohorts_preserve_each_window_partition(checkpoint, d
 
 
 def test_longllama_released_safetensors_inventory():
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
     from gptqmodel_torch.longllama import StandaloneLongLlama
@@ -161,7 +161,7 @@ def test_longllama_released_safetensors_inventory():
         model = StandaloneLongLlama(config)
     shapes, packed = _source_shapes(model)
     assert len(shapes) == 263 and len(packed) == 182
-    released = {default_checkpoint_leaf(default_checkpoint_attention_key(name)): shape for name, shape in shapes.items()}
+    released = {default_checkpoint_leaf(default_checkpoint_attn_key(name)): shape for name, shape in shapes.items()}
     assert len(released) == len(shapes)
     digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "b53f67a90f78cd85bd4af52fd6339fb276cdbd5c162b6f3fa0a0ae22d6e9f610"

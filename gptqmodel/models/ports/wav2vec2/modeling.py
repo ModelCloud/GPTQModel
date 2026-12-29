@@ -10,7 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ..ctc import Wav2Vec2CTCOutput as Wav2Vec2CTCOutput
 from ..ctc import greedy_ctc_output
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartAttention
+from ..native.bart.modeling_bart import BartAttn
 from ..runtime import (
     BaseModelOutput,
     CausalLMOutput,
@@ -112,12 +112,12 @@ class Wav2Vec2PositionEmbedding(nn.Module):
 
 
 class Wav2Vec2EncoderLayer(GradientCheckpointingLayer):
-    attention_class = BartAttention
+    attn_class = BartAttn
 
     def __init__(self, config, layer_idx):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = self.attention_class(width, config.attention_heads, config.attention_dropout, config=config,
+        self.self_attn = self.attn_class(width, config.attention_heads, config.attention_dropout, config=config,
                                        layer_idx=layer_idx)
         self.self_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
@@ -144,7 +144,7 @@ class Wav2Vec2Encoder(TypedModelBase):
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": Wav2Vec2EncoderLayer,
-        "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
     }
 
     def __init__(self, config):
@@ -168,14 +168,14 @@ class Wav2Vec2Encoder(TypedModelBase):
         else:
             super()._init_weights(module)
 
-    def _attention_inputs(self, state, attention_mask):
+    def _attn_inputs(self, state, attention_mask):
         return {"attention_mask": create_bidirectional_mask(self.config, state, attention_mask)}
 
-    def _encode_layers(self, state, attention_inputs, **kwargs):
+    def _encode_layers(self, state, attn_inputs, **kwargs):
         for layer in self.layers:
             if self.training and self.config.layerdrop and torch.rand((), device=state.device) < self.config.layerdrop:
                 continue
-            state = layer(state, **attention_inputs, **kwargs)
+            state = layer(state, **attn_inputs, **kwargs)
         return state
 
     @merge_with_config_defaults
@@ -183,12 +183,12 @@ class Wav2Vec2Encoder(TypedModelBase):
     def forward(self, state, attention_mask=None, **kwargs):
         if attention_mask is not None:
             state = state.masked_fill(~attention_mask[:, :, None], 0)
-        attention_inputs = self._attention_inputs(state, attention_mask)
+        attn_inputs = self._attn_inputs(state, attention_mask)
         state = state + self.position_embedding(state)
         if not self.config.do_stable_layer_norm:
             state = self.layernorm(state)
         state = self.dropout(state)
-        state = self._encode_layers(state, attention_inputs, **kwargs)
+        state = self._encode_layers(state, attn_inputs, **kwargs)
         if self.config.do_stable_layer_norm:
             state = self.layernorm(state)
         return BaseModelOutput(last_hidden_state=state)

@@ -11,7 +11,7 @@ from .dense_decoder_config import internlm2_config
 from .llama import (
     _MLP,
     _AppendCache,
-    _Attention,
+    _Attn,
     _dynamic_ntk_frequencies,
     _Layer,
     _positive_float,
@@ -37,7 +37,7 @@ class _InternLMCache(_AppendCache):
         return current
 
 
-class _RawKeyAttention(_Attention):
+class _RawKeyAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.rotary_emb = nn.Module()
@@ -63,7 +63,7 @@ class _RawKeyAttention(_Attention):
 
 
 class _InternLMLayer(_Layer):
-    attention_class = _RawKeyAttention
+    attn_class = _RawKeyAttn
 
 
 class StandaloneInternLM(_StandaloneDecoder):
@@ -130,7 +130,7 @@ class StandaloneInternLM(_StandaloneDecoder):
         return super().project_logits(hidden).float()
 
 
-class _InternAttention(_Attention):
+class _InternAttn(_Attn):
     output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -155,7 +155,7 @@ class _InternAttention(_Attention):
 class _InternLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = _InternAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _InternAttn(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _MLP(config, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(width, eps)

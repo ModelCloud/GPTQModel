@@ -10,14 +10,14 @@ from .llama import _AppendCache, _positive_int, _StandaloneDecoder, packed_group
 from .outputs import DecoderOutput
 
 
-class _OPTAttention(nn.Module):
-    def __init__(self, config, index, group, *, key_bias=None, attention_bias=None, attention=F.scaled_dot_product_attention):
+class _OPTAttn(nn.Module):
+    def __init__(self, config, index, group, *, key_bias=None, attention_bias=None, attn=F.scaled_dot_product_attention):
         super().__init__()
         width = config["hidden_size"]
         self.index = index
         self.heads = config["attention_heads"]
         self.head_dim = width // self.heads
-        self.attend = attention
+        self.attend = attn
         if attention_bias is None:
             attention_bias = config.get("enable_bias", True)
         for name in ("q", "k", "v", "out"):
@@ -38,14 +38,14 @@ class _OPTAttention(nn.Module):
 class _OPTLayer(nn.Module):
     def __init__(
         self, config, index, group, activation, *, key_bias=None, attention_bias=None,
-        attention=F.scaled_dot_product_attention,
+        attn=F.scaled_dot_product_attention,
     ):
         super().__init__()
         width, inner = config["hidden_size"], config["ffn_dim"]
         self.before = config.get("do_layer_norm_before", True)
         self.activation = activation
-        self.self_attn = _OPTAttention(
-            config, index, group, key_bias=key_bias, attention_bias=attention_bias, attention=attention,
+        self.self_attn = _OPTAttn(
+            config, index, group, key_bias=key_bias, attention_bias=attention_bias, attn=attn,
         )
         self.up = packed_linear(config, width, inner, group, config.get("enable_bias", True))
         self.down = packed_linear(config, inner, width, group, config.get("enable_bias", True))

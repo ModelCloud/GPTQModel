@@ -16,7 +16,7 @@ from transformers.models.hy_v4_vl.modeling_hy_v4_vl import HYV4VLVisionModel as 
 from gptqmodel.models.definitions.hy_v4_vl import HYV4VLQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.hy_v4_vl import HYV4VLConfig, HYV4VLTextConfig, HYV4VLVisionConfig
-from gptqmodel.models.ports.hy_v4_vl.modeling import HYV4VLVisionModel, _IndexedAttention
+from gptqmodel.models.ports.hy_v4_vl.modeling import HYV4VLVisionModel, _IndexedAttn
 from gptqmodel.models.ports.hy_v4_vl.processing import HYV4VLImageProcessor, HYV4VLVideoProcessor
 from gptqmodel.models.ports.runtime import create_causal_mask
 from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
@@ -270,7 +270,7 @@ def test_indexed_attention_matches_reference_with_yarn_and_fp32_sinks(dtype):
     }
     local_config = HYV4VLTextConfig(**config, attn_implementation="eager")
     reference_config = ReferenceTextConfig(**config, attn_implementation="eager")
-    local = _IndexedAttention(local_config, 1).eval()
+    local = _IndexedAttn(local_config, 1).eval()
     reference = ReferenceAttention(reference_config, 1).eval()
 
     reference_state = reference.state_dict()

@@ -6,10 +6,10 @@ import math
 
 from torch.nn import functional as F
 
-from .llama import _Attention, _Layer, _positive_int, _StandaloneDecoder
+from .llama import _Attn, _Layer, _positive_int, _StandaloneDecoder
 
 
-class _MinistralAttention(_Attention):
+class _MinistralAttn(_Attn):
     def position_qk(self, q, k, rotations):
         cos, sin, gain = rotations
         q, k = super().position_qk(q, k, (cos, sin))
@@ -19,7 +19,7 @@ class _MinistralAttention(_Attention):
 
 
 class _MinistralLayer(_Layer):
-    attention_class = _MinistralAttention
+    attn_class = _MinistralAttn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)

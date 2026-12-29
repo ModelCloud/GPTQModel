@@ -211,10 +211,10 @@ def test_public_owned_media_processor_ignores_hostile_assets(tmp_path, monkeypat
 def test_vision_attention_against_independent_float64_segment_equations(full, kv):
     import torch.nn.functional as F
 
-    from gptqmodel.models.ports.mimo_v2.modeling_mimo_v2 import MiMoVisionAttention
+    from gptqmodel.models.ports.mimo_v2.modeling_mimo_v2 import MiMoVisionAttn
 
     torch.manual_seed(41)
-    attention = MiMoVisionAttention(dim=16, num_heads=4, num_kv_heads=kv, head_dim=4,
+    attention = MiMoVisionAttn(dim=16, num_heads=4, num_kv_heads=kv, head_dim=4,
                                     use_sinks=True, window_size=1).eval()
     attention.sinks.data.copy_(torch.tensor([-1.1, -0.3, 0.4, 1.3]))
     x = torch.randn(7, 16)

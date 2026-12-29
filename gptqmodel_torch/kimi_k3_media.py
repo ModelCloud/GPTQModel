@@ -12,7 +12,7 @@ from .llava import _ExpandedPromptPrefill
 from .model_config import _positive_float, _positive_int
 from .moonvit import moonvit_grids, moonvit_merge, moonvit_position_tables
 from .nn import rotate_pairs
-from .qwen2_vl import _segmented_vision_attention
+from .qwen2_vl import _segmented_vision_attn
 
 
 class _MoonV2Block(nn.Module):
@@ -32,7 +32,7 @@ class _MoonV2Block(nn.Module):
         shape = (tokens.size(0), 3, self.heads, self.head_dim)
         q, k, v = self.wqkv(self.norm0(tokens)).reshape(shape).unbind(1)
         q, k = (rotate_pairs(value.float(), sin, cos).to(v.dtype) for value in (q, k))
-        features = _segmented_vision_attention(q, k, v, lengths)
+        features = _segmented_vision_attn(q, k, v, lengths)
         tokens = tokens + self.wo(features.flatten(1))
         return tokens + self.mlp.fc1(F.gelu(self.mlp.fc0(self.input_layernorm(tokens)), approximate="tanh"))
 

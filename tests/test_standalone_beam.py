@@ -91,14 +91,14 @@ def beam_checkpoint(request, tmp_path_factory):
 
     packed_weights = dict(checkpoint_tensors(packed))
     from gptqmodel_torch import load_checkpoint
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
 
     shell_keys = set(_source_shapes(load_checkpoint(packed, device="cpu"))[0])
 
     def canonical(name):
-        attention = canonicalize_attention_key(name)
+        attention = canonicalize_attn_key(name)
         for candidate in (
             canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
             canonicalize_checkpoint_leaf(attention),

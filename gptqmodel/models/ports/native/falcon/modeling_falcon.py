@@ -47,14 +47,14 @@ class FalconLinear(nn.Linear):
         return output if self.bias is None else output + self.bias
 
 
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return eager_gqa(
         query, key, value, attention_mask, scaling,
         module.num_key_value_groups, dropout, module.training,
     )
 
 
-class FalconAttention(nn.Module):
+class FalconAttn(nn.Module):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
@@ -94,9 +94,9 @@ class FalconAttention(nn.Module):
             query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if layer_past is not None:
             key, value = layer_past.update(key, value, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         if output_attentions:
-            backend = eager_attention_forward
+            backend = eager_attn_forward
         context, weights = backend(
             self,
             query,
@@ -124,7 +124,7 @@ class FalconDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
-        self.self_attn = FalconAttention(config, layer_idx)
+        self.self_attn = FalconAttn(config, layer_idx)
         self.mlp = FalconMLP(config)
 
         def norm():
@@ -175,7 +175,7 @@ class FalconModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     _no_split_modules = ["FalconDecoderLayer"]
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": FalconDecoderLayer, "attentions": FalconAttention}
+    _can_record_outputs = {"hidden_states": FalconDecoderLayer, "attentions": FalconAttn}
 
 
 class FalconModel(FalconModelBase):

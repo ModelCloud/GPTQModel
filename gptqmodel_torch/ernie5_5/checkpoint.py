@@ -14,7 +14,7 @@ class TensorSpec:
     alpha_slot: int | None = None
 
 
-def _attention_leaf(rest):
+def _attn_leaf(rest):
     if rest == "linear_o_group_proj":
         return "self_attn.wo_a.weight"
     if rest == "linear_o_group_proj_scale_inv":
@@ -135,7 +135,7 @@ def _layer_leaf(leaf):
         if leaf == prefix:
             return TensorSpec(target, transpose, slot)
     if leaf.startswith("self_attn."):
-        return TensorSpec(_attention_leaf(leaf[len("self_attn."):]))
+        return TensorSpec(_attn_leaf(leaf[len("self_attn."):]))
     if leaf.startswith(("mlp.", "block_sparse_moe.")):
         return TensorSpec(_moe_leaf(leaf))
     if leaf.startswith(("input_layernorm.", "post_attn_layernorm.", "attn_hc.", "ffn_hc.", "mlp.")):

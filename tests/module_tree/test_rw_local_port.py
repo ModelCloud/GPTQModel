@@ -17,7 +17,7 @@ from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
 from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconForCausalLM
 from gptqmodel.models.ports.rw import RWConfig
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_leaf,
     canonicalize_container_key,
@@ -51,7 +51,7 @@ def _runtime_checkpoint_key(name, runtime_names):
         return any(runtime.startswith(prefix) for runtime in runtime_names)
 
     leaf = canonicalize_checkpoint_leaf(
-        canonicalize_attention_key(canonicalize_container_key(name, exists=has_module))
+        canonicalize_attn_key(canonicalize_container_key(name, exists=has_module))
     )
     routed = canonicalize_moe_router(leaf)
     return routed if routed in runtime_names else leaf

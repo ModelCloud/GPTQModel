@@ -161,7 +161,7 @@ class _HymbaStep:
             key, value = self.cache.update_memory(index, key, value)
         return torch.cat((key, text_key), dim=2), torch.cat((value, text_value), dim=2), start
 
-    def attention_mask(self, start, window):
+    def attn_mask(self, start, window):
         name = start, window
         if name not in self.masks:
             distance = self.timeline[..., None] - self.text_positions[:, None, start:]

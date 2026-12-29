@@ -13,7 +13,7 @@ from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import _LAYER_TYPE_MASK_UNSUPPORTED
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ..ports.native.gemma4_unified.modeling_gemma4_unified import resolve_gemma4_attention_masks
+from ..ports.native.gemma4_unified.modeling_gemma4_unified import resolve_gemma4_attn_masks
 from . import LlamaQModel
 from ._kv_shared_replay import (
     kv_shared_attention_folds,
@@ -108,7 +108,7 @@ def _build_gemma4_layer_type_attention_masks(
             return dict.fromkeys(patterns, _LAYER_TYPE_MASK_UNSUPPORTED)
         mm_token_type_ids = move_to(mm_token_type_ids, device=hidden_states.device)
     try:
-        masks = resolve_gemma4_attention_masks(
+        masks = resolve_gemma4_attn_masks(
             config=config,
             inputs_embeds=hidden_states,
             attention_mask=raw_attention_mask,

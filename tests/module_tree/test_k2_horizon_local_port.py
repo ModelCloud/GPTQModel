@@ -21,7 +21,7 @@ from gptqmodel.models.definitions.k2_horizon import K2HorizonGPTQ, K2HorizonQMod
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.k2_horizon import K2HorizonConfig, K2HorizonForCausalLM
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from tests.test_k2_horizon_local_port import variant_config
 
@@ -36,7 +36,7 @@ def test_full_meta_keyset_matches_pinned_upstream_checkpoint(layout):
         model = K2HorizonForCausalLM(config)
     keys = []
     for key in model.state_dict():
-        released = default_checkpoint_attention_key(key)
+        released = default_checkpoint_attn_key(key)
         if ".mlp.router." in released:
             released = released.replace(".mlp.router.", ".mlp.gate.")
         else:

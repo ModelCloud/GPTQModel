@@ -12,7 +12,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ..native.auto import NativeModel, NativeModelBase
 from ..native.deepseek_vl.modeling_deepseek_vl import DeepseekVLModelBase, ImageTokenDecoder, ImageTokenGeneration
 from ..native.siglip.modeling_siglip import (
-    SiglipAttention,
+    SiglipAttn,
     SiglipEncoder,
     SiglipEncoderLayer,
     SiglipMLP,
@@ -33,7 +33,7 @@ from .checkpoint import normalized_state, vision_checkpoint_key
 from .configuration import JanusConfig, JanusVisionConfig
 
 
-class JanusVisionAttention(SiglipAttention):
+class JanusVisionAttn(SiglipAttn):
     def __init__(self, config):
         super().__init__(config, qkv_bias=config.attention_bias)
         self.output_dropout = nn.Dropout(config.projection_dropout)
@@ -53,7 +53,7 @@ class JanusVisionMLP(SiglipMLP):
 
 
 class JanusVisionLayer(SiglipEncoderLayer):
-    attention_type = JanusVisionAttention
+    attn_class = JanusVisionAttn
     mlp_type = JanusVisionMLP
 
 
@@ -64,7 +64,7 @@ class JanusVisionEncoder(SiglipEncoder):
 class JanusVisionModel(SiglipVisionModel):
     config_class = JanusVisionConfig
     encoder_type = JanusVisionEncoder
-    _can_record_outputs = {"hidden_states": JanusVisionLayer, "attentions": JanusVisionAttention}
+    _can_record_outputs = {"hidden_states": JanusVisionLayer, "attentions": JanusVisionAttn}
     _normalize_checkpoint_state_dict = staticmethod(partial(normalized_state, key_for_load=vision_checkpoint_key))
 
     def _init_weights(self, module):

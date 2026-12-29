@@ -15,7 +15,7 @@ import torch
 from torch import nn
 
 from ..native.deepseek_v2.modeling_deepseek_v2 import (
-    DeepseekV2Attention,
+    DeepseekV2Attn,
     DeepseekV2Experts,
     DeepseekV2MLP,
     DeepseekV2ModelBase,
@@ -146,7 +146,7 @@ class DeepseekV2DecoderLayer(NativeDeepseekV2DecoderLayer):
         # Retain the native decoder forward, including residual and cache order.
         GradientCheckpointingLayer.__init__(self)
         self.hidden_size = config.hidden_size
-        self.self_attn = DeepseekV2Attention(config, layer_idx)
+        self.self_attn = DeepseekV2Attn(config, layer_idx)
         is_moe = (
             config.n_routed_experts is not None
             and layer_idx >= config.first_k_dense_replace

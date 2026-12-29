@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bamba decoder with alternating grouped state-space and partial-rotary attention layers."""
 
-from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
+from .decoder_variants import _partial_rotary_width, _PartialRotaryAttn
 from .hybrid_config import bamba_config
 from .hybrid_decoder import HybridDecoder, SequentialHybridLayer
 from .llama import _MLP, _RMSNorm, _rotary
@@ -17,7 +17,7 @@ class _BambaLayer(SequentialHybridLayer):
         self.mlp = _MLP(config, group)
         self.is_attention = index in config["attn_layer_indices"]
         if self.is_attention:
-            self.self_attn = _PartialRotaryAttention(config, index, heads, kv_heads, head_dim, group)
+            self.self_attn = _PartialRotaryAttn(config, index, heads, kv_heads, head_dim, group)
         else:
             self.mamba = _Mixer(config["mamba_settings"], index, group)
 

@@ -5,7 +5,7 @@
 import torch
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
-from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.router_loss import load_balancing_loss_func
@@ -22,4 +22,4 @@ def router_query_mask(attention_mask, query_length, cache):
     return attention_mask.index_select(1, positions)
 
 
-__all__ = ["apply_rotary_pos_emb", "eager_attention_forward", "load_balancing_loss_func", "repeat_kv", "router_query_mask", "rotate_half"]
+__all__ = ["apply_rotary_pos_emb", "eager_attn_forward", "load_balancing_loss_func", "repeat_kv", "router_query_mask", "rotate_half"]

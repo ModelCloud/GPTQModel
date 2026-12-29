@@ -10,11 +10,11 @@ from .attention import eager_gqa
 from .checkpoint import rename_checkpoint_keys
 from .ernie45_layers import Ernie4_5_MoeTopKRouter, ernie_rotary_qk
 from .ernie_config import ernie45_config, ernie45_moe_config
-from .llama import _MLP, _Attention, _Layer, _StandaloneDecoder
+from .llama import _MLP, _Attn, _Layer, _StandaloneDecoder
 from .mixtral import apply_experts, normalize_expert_index
 
 
-class _ErnieAttention(_Attention):
+class _ErnieAttn(_Attn):
     def position_qk(self, query, key, rotations):
         return ernie_rotary_qk(query, key, *rotations)
 
@@ -27,7 +27,7 @@ class _ErnieAttention(_Attention):
 
 
 class _ErnieLayer(_Layer):
-    attention_class = _ErnieAttention
+    attn_class = _ErnieAttn
 
 
 class _ErnieExperts(nn.Module):

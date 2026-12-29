@@ -13,7 +13,7 @@ from .granitemoe import (
 )
 from .hybrid_config import granite_moe_hybrid_config
 from .hybrid_decoder import HybridDecoder
-from .llama import _Attention, _RMSNorm
+from .llama import _Attn, _RMSNorm
 from .mamba2 import _Mixer
 
 
@@ -25,7 +25,7 @@ class _Layer(nn.Module):
         self.residual_multiplier = c["residual_multiplier"]
         self.full_attention = c["layers_block_type"][index] == "full_attention"
         if self.full_attention:
-            self.self_attn = _Attention(c, index, heads, kv_heads, head_dim, group)
+            self.self_attn = _Attn(c, index, heads, kv_heads, head_dim, group)
             self.self_attn.scale = c["attention_multiplier"]
         else:
             self.mamba = _Mixer(c["mamba_settings"], index, group)

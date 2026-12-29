@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.beam import (
     BeamRMSNorm,
-    beam_attention_gate,
+    beam_attn_gate,
     beam_gated_product,
     beam_query_scale,
     beam_residual,
@@ -19,7 +19,7 @@ from gptqmodel_torch.nn import softcap_logits
 
 from ..model_entry import TypedModelBase
 from ..native.lfm3.modeling_lfm3 import Lfm3RotaryEmbedding
-from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
+from ..native.llama.modeling_llama import apply_rotary_pos_emb, eager_attn_forward
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     Concatenate,
@@ -44,7 +44,7 @@ from ..runtime import initialization as init
 from .configuration import BeamConfig
 
 
-class BeamAttention(nn.Module):
+class BeamAttn(nn.Module):
     def __init__(self, c, index):
         super().__init__()
         self.config = c
@@ -81,10 +81,10 @@ class BeamAttention(nn.Module):
             q = (q.float() * positions).to(v.dtype)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         attended, weights = fn(self, q, k, v, attention_mask, scaling=self.scaling, sliding_window=self.sliding_window,
                                dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
-        gated = beam_attention_gate(attended, self.gate(x), self.gate_bias)
+        gated = beam_attn_gate(attended, self.gate(x), self.gate_bias)
         return self.out(gated.reshape(b, t, -1)), weights
 
 
@@ -175,7 +175,7 @@ class BeamLayer(GradientCheckpointingLayer):
     def __init__(self, c, index):
         super().__init__()
         self.index = index
-        self.self_attn = BeamAttention(c, index)
+        self.self_attn = BeamAttn(c, index)
         self.mlp = DenseMLP(c) if c.mlp_layer_types[index] == "dense" else SparseMLP(c)
         self.input_layernorm = BeamRMSNorm(c.hidden_size, eps=c.rms_norm_eps)
         self.post_attn_layernorm = BeamRMSNorm(c.hidden_size, eps=c.rms_norm_eps)
@@ -199,7 +199,7 @@ class BeamModelBase(TypedModelBase):
     _supports_sdpa = True
     _no_split_modules = ["BeamLayer"]
     _keep_in_fp32_modules_strict = ["mlp.router.weight", "e_score_correction_bias"]
-    _can_record_outputs = {"hidden_states": BeamLayer, "attentions": BeamAttention,
+    _can_record_outputs = {"hidden_states": BeamLayer, "attentions": BeamAttn,
                            "router_logits": OutputRecorder(Router, index=0)}
 
     def _init_weights(self, module):
@@ -217,7 +217,7 @@ class BeamModelBase(TypedModelBase):
             initialized = Lfm3RotaryEmbedding(module.config)
             for name, value in initialized.named_buffers():
                 init.copy_(getattr(module, name), value)
-        elif isinstance(module, BeamAttention):
+        elif isinstance(module, BeamAttn):
             init.zeros_(module.gate_bias)
 
     def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):

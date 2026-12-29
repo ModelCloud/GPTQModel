@@ -12,7 +12,7 @@ from ...runtime import get_vision_attention_seqlens, get_vision_position_ids
 from ...runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_config_defaults
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalRotaryEmbedding, MultimodalTextModel
-from ..glm4.modeling_glm4 import Glm4Attention, Glm4DecoderLayer, Glm4MLP, Glm4ModelBase, Glm4RMSNorm
+from ..glm4.modeling_glm4 import Glm4Attn, Glm4DecoderLayer, Glm4MLP, Glm4ModelBase, Glm4RMSNorm
 from ..glm5_next.modeling_glm5_next import Glm5NextVisionBlock, Glm5NextVisionPatchMerger
 from .configuration_glm4v import Glm4vConfig, Glm4vTextConfig, Glm4vVisionConfig
 
@@ -43,7 +43,7 @@ class Glm4vVisionBlock(Glm5NextVisionBlock):
         width = config.hidden_size
         self.input_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
         self.post_attn_layernorm = Glm4RMSNorm(width, config.rms_norm_eps)
-        self.self_attn = vision.VisionAttention(config, width)
+        self.self_attn = vision.VisionAttn(config, width)
         if not config.attention_bias:
             self.self_attn.fused_qkv.register_parameter("bias", None)
             self.self_attn.proj.register_parameter("bias", None)
@@ -56,7 +56,7 @@ class Glm4vVisionBlock(Glm5NextVisionBlock):
 
 class Glm4vVisionModel(Glm4vModelBase):
     config_class = Glm4vVisionConfig
-    _can_record_outputs = {"hidden_states": Glm4vVisionBlock, "attentions": vision.VisionAttention}
+    _can_record_outputs = {"hidden_states": Glm4vVisionBlock, "attentions": vision.VisionAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -104,7 +104,7 @@ class Glm4vTextModel(MultimodalTextModel):
     config_class = Glm4vTextConfig
     layer_class = Glm4vTextDecoderLayer
     rotary_class = MultimodalRotaryEmbedding
-    _can_record_outputs = {"hidden_states": Glm4vTextDecoderLayer, "attentions": Glm4Attention}
+    _can_record_outputs = {"hidden_states": Glm4vTextDecoderLayer, "attentions": Glm4Attn}
 
 
 class Glm4vModel(CompositeModel, Glm4vModelBase):

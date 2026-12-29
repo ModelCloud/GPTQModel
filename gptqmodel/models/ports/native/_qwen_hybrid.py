@@ -20,7 +20,7 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from ._qwen_delta import GatedDeltaNet, OffsetRMSNorm
-from .qwen2.modeling_qwen2 import Qwen2RotaryEmbedding, eager_attention_forward
+from .qwen2.modeling_qwen2 import Qwen2RotaryEmbedding, eager_attn_forward
 from .qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
 from .qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeModelBase, Qwen3MoeTopKRouter
 from .qwen3_vl.modeling_qwen3_vl import Qwen3VLTextRotaryEmbedding
@@ -45,7 +45,7 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return apply_rotary_prefix(q, cos, sin), apply_rotary_prefix(k, cos, sin)
 
 
-class HybridAttention(nn.Module):
+class HybridAttn(nn.Module):
     norm_class = OffsetRMSNorm
 
     def __init__(self, config, layer_idx):
@@ -78,8 +78,8 @@ class HybridAttention(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        x, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        x, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                dropout=self.attention_dropout if self.training else 0., **kwargs)
         return self.out(x.reshape(batch, length, -1) * gate.reshape(batch, length, -1).sigmoid()), weights
 
@@ -108,7 +108,7 @@ class HybridDecoderLayer(GradientCheckpointingLayer):
     mlp_class = Qwen2MoeMLP
     moe_class = HybridMoE
     delta_class = GatedDeltaNet
-    attn_class = HybridAttention
+    attn_class = HybridAttn
     norm_class = OffsetRMSNorm
 
     def __init__(self, config, layer_idx):

@@ -10,7 +10,7 @@ from torch import nn
 from .grouped_expert_config import afmoe_config
 from .llama import (
     _MLP,
-    _Attention,
+    _Attn,
     _Layer,
     _RMSNorm,
     _StandaloneDecoder,
@@ -19,7 +19,7 @@ from .llama import (
 from .mixtral import apply_experts, normalize_expert_index, select_expert_scores
 
 
-class _AfmoeAttention(_Attention):
+class _AfmoeAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.scale = head_dim**-0.5
@@ -33,8 +33,8 @@ class _AfmoeAttention(_Attention):
     def position_qk(self, q, k, rotations):
         return super().position_qk(q, k, rotations if self.rotates else None)
 
-    def attention_context(self, x, q, k, v, mask):
-        attended = super().attention_context(x, q, k, v, mask)
+    def attn_context(self, x, q, k, v, mask):
+        attended = super().attn_context(x, q, k, v, mask)
         gate = self.gate(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         return attended * gate.sigmoid()
 
@@ -74,7 +74,7 @@ class _AfmoeMoE(nn.Module):
 
 
 class _AfmoeLayer(_Layer):
-    attention_class = _AfmoeAttention
+    attn_class = _AfmoeAttn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         mlp_class = None if index < config["dense_layers"] else _AfmoeMoE

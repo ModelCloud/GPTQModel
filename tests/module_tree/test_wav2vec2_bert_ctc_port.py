@@ -14,7 +14,7 @@ from gptqmodel.models.ports.seamless_m4t.processing import SeamlessM4TFeatureExt
 from gptqmodel.models.ports.wav2vec2_bert.checkpoint import checkpoint_key
 from gptqmodel.models.ports.wav2vec2_bert.configuration import Wav2Vec2BertConfig
 from gptqmodel.models.ports.wav2vec2_bert.modeling import (
-    Wav2Vec2BertAttention,
+    Wav2Vec2BertAttn,
     Wav2Vec2BertForCTC,
     Wav2Vec2BertRelativePositions,
 )
@@ -134,7 +134,7 @@ def test_relative_key_bias_matches_dense_embedding():
         left_max_position_embeddings=2, right_max_position_embeddings=1,
         position_embeddings_type="relative_key",
     )
-    attention = Wav2Vec2BertAttention(config)
+    attention = Wav2Vec2BertAttn(config)
     query = torch.randn(1, 2, 5, attention.head_dim)
     positions = Wav2Vec2BertRelativePositions(config)(torch.empty(1, 5, 16))
     expected = torch.einsum(

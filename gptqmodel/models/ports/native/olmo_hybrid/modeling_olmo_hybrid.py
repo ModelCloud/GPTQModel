@@ -29,12 +29,12 @@ class OlmoHybridRMSNormGated(GatedRMSNorm):
     pass
 
 
-class OlmoHybridAttention(olmo.Olmo2Attention):
+class OlmoHybridAttn(olmo.Olmo2Attn):
     norm_class = OlmoHybridRMSNorm
 
 
-class OlmoHybridAttentionDecoderLayer(olmo.Olmo2DecoderLayer):
-    attention_class = OlmoHybridAttention
+class OlmoHybridAttnDecoderLayer(olmo.Olmo2DecoderLayer):
+    attn_class = OlmoHybridAttn
     norm_class = OlmoHybridRMSNorm
     mlp_class = OlmoHybridMLP
 
@@ -43,7 +43,7 @@ class OlmoHybridGatedDeltaNet(OlmoGatedDeltaNet, GatedDeltaNet):
     gated_norm_class = OlmoHybridRMSNormGated
 
 
-class OlmoHybridLinearAttentionDecoderLayer(GradientCheckpointingLayer):
+class OlmoHybridLinearAttnDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.mlp = OlmoHybridMLP(config)
@@ -58,8 +58,8 @@ class OlmoHybridLinearAttentionDecoderLayer(GradientCheckpointingLayer):
 
 class OlmoHybridModelBase(olmo.Olmo2ModelBase):
     config_class = OlmoHybridConfig
-    _can_record_outputs = {"hidden_states": [OlmoHybridAttentionDecoderLayer, OlmoHybridLinearAttentionDecoderLayer],
-                           "attentions": OlmoHybridAttention}
+    _can_record_outputs = {"hidden_states": [OlmoHybridAttnDecoderLayer, OlmoHybridLinearAttnDecoderLayer],
+                           "attentions": OlmoHybridAttn}
 
 
 class OlmoHybridModel(OlmoHybridModelBase):
@@ -74,7 +74,7 @@ class OlmoHybridModel(OlmoHybridModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
-        self.layers = nn.ModuleList((OlmoHybridLinearAttentionDecoderLayer if kind == "linear_attention" else OlmoHybridAttentionDecoderLayer)(config, i)
+        self.layers = nn.ModuleList((OlmoHybridLinearAttnDecoderLayer if kind == "linear_attention" else OlmoHybridAttnDecoderLayer)(config, i)
                                     for i, kind in enumerate(config.layer_types))
         self.norm = OlmoHybridRMSNorm(config.hidden_size, config.rms_norm_eps)
         # Released OLMo Hybrid checkpoints declare ``rope_parameters`` with a

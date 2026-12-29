@@ -137,7 +137,7 @@ class _PagedInternLMCache:
         return keys, values, self.positions
 
 
-class InternLMAttention(nn.Module):
+class InternLMAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -183,7 +183,7 @@ class InternLMAttention(nn.Module):
 class InternLMDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = InternLMAttention(config, layer_idx)
+        self.self_attn = InternLMAttn(config, layer_idx)
         self.mlp = InternLMMLP(config)
         self.input_layernorm = InternLMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = InternLMRMSNorm(config.hidden_size, config.rms_norm_eps)

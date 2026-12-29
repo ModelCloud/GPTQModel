@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.trocr_positions import TokenPositions
 
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding, shift_tokens_right
+from ..native.bart.modeling_bart import BartAttn, BartScaledWordEmbedding, shift_tokens_right
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
@@ -38,7 +38,7 @@ from ..wav2vec2.modeling import (
 from .configuration import SpeechT5Config, SpeechT5DecoderConfig, SpeechT5EncoderConfig
 
 
-def speecht5_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, relative_keys=None,
+def speecht5_eager_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, relative_keys=None,
                               **kwargs):
     batch, heads, frames, width = query.shape
     query = (query * scaling).flatten(0, 1)
@@ -55,20 +55,20 @@ def speecht5_eager_attention(module, query, key, value, attention_mask, scaling,
     return context.reshape(batch, heads, frames, width).transpose(1, 2), weights
 
 
-class SpeechT5Attention(BartAttention):
-    eager_attention = staticmethod(speecht5_eager_attention)
+class SpeechT5Attn(BartAttn):
+    eager_attn = staticmethod(speecht5_eager_attn)
 
 
 class SpeechT5Layer(GradientCheckpointingLayer):
     def __init__(self, config, index, *, decoder=False):
         super().__init__()
         width = config.hidden_size
-        attention = {"config": config, "layer_idx": index, "is_decoder": decoder}
-        self.self_attn = SpeechT5Attention(width, config.attention_heads, config.attention_dropout,
-                                           is_causal=decoder, **attention)
+        attn = {"config": config, "layer_idx": index, "is_decoder": decoder}
+        self.self_attn = SpeechT5Attn(width, config.attention_heads, config.attention_dropout,
+                                           is_causal=decoder, **attn)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         if decoder:
-            self.cross_attn = SpeechT5Attention(width, config.attention_heads, config.attention_dropout, **attention)
+            self.cross_attn = SpeechT5Attn(width, config.attention_heads, config.attention_dropout, **attn)
             self.cross_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
@@ -97,8 +97,8 @@ class SpeechT5ModelBase(TypedModelBase):
 class SpeechT5Stack(SpeechT5ModelBase):
     _can_record_outputs = {
         "hidden_states": SpeechT5Layer,
-        "attentions": OutputRecorder(SpeechT5Attention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(SpeechT5Attention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(SpeechT5Attn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(SpeechT5Attn, index=1, layer_name="cross_attn"),
     }
     supports_gradient_checkpointing = True
 

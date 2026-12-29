@@ -89,11 +89,11 @@ def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, kind, a
     upstream.load_state_dict(released, strict=True)
     upstream.to(device)
     reference = ReformerModelWithLMHead(ReformerConfig.from_dict(config.to_dict())).to(device).eval()
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
     reference.load_state_dict(
-        {canonicalize_checkpoint_leaf(canonicalize_attention_key(name)): value for name, value in dense.items()},
+        {canonicalize_checkpoint_leaf(canonicalize_attn_key(name)): value for name, value in dense.items()},
         strict=True,
     )
     packed = load_checkpoint(out, device=device)

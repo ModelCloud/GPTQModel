@@ -6,9 +6,9 @@ import torch
 from torch import nn
 
 from .activations import ACT2FN
-from .attention import bounded_math_attention, eager_gqa
+from .attention import bounded_math_attn, eager_gqa
 from .checkpoint import rename_checkpoint_keys
-from .llama import _Attention, _positive_float, _positive_int, _rotary, _StandaloneDecoder, packed_linear
+from .llama import _Attn, _positive_float, _positive_int, _rotary, _StandaloneDecoder, packed_linear
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
@@ -45,10 +45,10 @@ def dory_release_names(layers):
     }
     for index in range(layers):
         block = f"model.layers.{index}."
-        attention, ffn = f"backbone.layers.{2 * index}.", f"backbone.layers.{2 * index + 1}."
-        names[block + "lambda_1"], names[block + "lambda_2"] = attention + "attn_alpha", ffn + "mlp_alpha"
+        attn, ffn = f"backbone.layers.{2 * index}.", f"backbone.layers.{2 * index + 1}."
+        names[block + "lambda_1"], names[block + "lambda_2"] = attn + "attn_alpha", ffn + "mlp_alpha"
         for prefix, path, projections, scales in (
-            ("self_attn.", attention, ("q", "k", "v", "out", "gate"), ("s_gate", "sqk")),
+            ("self_attn.", attn, ("q", "k", "v", "out", "gate"), ("s_gate", "sqk")),
             ("mlp.", ffn, ("gate", "up", "down"), ("suv_gate", "suv_up")),
         ):
             for projection in projections:
@@ -83,7 +83,7 @@ def dory_ffn_input(gate, feature, gate_scale, feature_scale, activation, width_s
     return activation(gate * (gate_scale * width_scale)) * (feature * (feature_scale * width_scale))
 
 
-class _DoryAttention(_Attention):
+class _DoryAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         width, query_width = config["hidden_size"], heads * head_dim
@@ -112,7 +112,7 @@ class _DoryAttention(_Attention):
             k, v = update(k, v, self.index if cache_slot is None else cache_slot)
         if q.device.type == "cuda" and q.dtype in (torch.bfloat16, torch.float16):
             # Keep attention reductions stable across continuation batch and history shapes.
-            context = bounded_math_attention(q, k, v, mask, self.scale).transpose(1, 2)
+            context = bounded_math_attn(q, k, v, mask, self.scale).transpose(1, 2)
         else:
             context, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=True)
         gate = dory_gate(self.gate(x), self.s_gate, self.initial, x.size(-1))
@@ -141,7 +141,7 @@ class _DoryMLP(nn.Module):
 class _DoryLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = _DoryAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _DoryAttn(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _DoryMLP(config, group)
         self.norm = _FixedDoryL2Norm()
         self.lambda_1 = nn.Parameter(torch.empty(config["hidden_size"]))

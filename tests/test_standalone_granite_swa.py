@@ -107,7 +107,7 @@ def test_sink_attention_matches_explicit_zero_value(device, dtype):
 def test_granite_swa_attention_matches_reference(device, dtype):
     transformers = pytest.importorskip("transformers", minversion="5.26.0")
     from gptqmodel.models.ports.native.granite_swa.configuration_granite_swa import GraniteSWAConfig
-    from gptqmodel.models.ports.native.granite_swa.modeling_granite_swa import GraniteSWAAttention
+    from gptqmodel.models.ports.native.granite_swa.modeling_granite_swa import GraniteSWAAttn
 
     options = {
         "hidden_size": 32,
@@ -132,7 +132,7 @@ def test_granite_swa_attention_matches_reference(device, dtype):
     reference_config._attn_implementation = "eager"
 
     torch.manual_seed(1234)
-    local = GraniteSWAAttention(local_config, layer_idx=0).eval()
+    local = GraniteSWAAttn(local_config, layer_idx=0).eval()
     reference = transformers.models.granite_swa.modeling_granite_swa.GraniteSWAAttention(
         reference_config, layer_idx=0
     ).eval()

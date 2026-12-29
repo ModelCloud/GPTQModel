@@ -59,12 +59,12 @@ class HunYuanVLMLP(core.HunYuanDenseV1MLP):
     pass
 
 
-class HunYuanVLDenseV1Attention(core.HunYuanDenseV1Attention):
+class HunYuanVLDenseV1Attn(core.HunYuanDenseV1Attn):
     norm_class = HunYuanVLRMSNorm
 
 
 class HunYuanVLDenseV1DecoderLayer(core.HunYuanDenseV1DecoderLayer):
-    attention_class = HunYuanVLDenseV1Attention
+    attn_class = HunYuanVLDenseV1Attn
     mlp_class = HunYuanVLMLP
     norm_class = HunYuanVLRMSNorm
 
@@ -79,7 +79,7 @@ class HunYuanVLTextModel(MultimodalTextModel, HunYuanVLModelBase):
     rotary_class = HunYuanVLRotaryEmbedding
     norm_class = HunYuanVLRMSNorm
     rotary_axes = 4
-    _can_record_outputs = {"hidden_states": HunYuanVLDenseV1DecoderLayer, "attentions": core.HunYuanDenseV1Attention}
+    _can_record_outputs = {"hidden_states": HunYuanVLDenseV1DecoderLayer, "attentions": core.HunYuanDenseV1Attn}
 
 
 class HunYuanVLVisionPatchEmbed(nn.Module):
@@ -106,7 +106,7 @@ class HunYuanVLVisionPatchEmbed(nn.Module):
         return (x + torch.cat(pos).to(x)).unsqueeze(0)
 
 
-class HunYuanVLVisionAttention(nn.Module):
+class HunYuanVLVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -126,12 +126,12 @@ class HunYuanVLVisionAttention(nn.Module):
             layer(hidden_states).reshape(b, n, -1, self.head_dim).transpose(1, 2)
             for layer in (self.q, self.k, self.v)
         ]
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, core.eager_attention_forward
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, core.eager_attn_forward
         )
         sizes = cu_seqlens.diff().tolist()
         outputs = [
-            attention(self, *group, None, scaling=self.scaling, is_causal=False)[0]
+            attn(self, *group, None, scaling=self.scaling, is_causal=False)[0]
             for group in zip(*(t.split(sizes, dim=2) for t in (q, k, v)))
         ]
         return self.out(torch.cat(outputs, 1).reshape_as(hidden_states)), None
@@ -152,7 +152,7 @@ class HunYuanVLVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.self_attn = HunYuanVLVisionAttention(config)
+        self.self_attn = HunYuanVLVisionAttn(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = HunYuanVLVisionMLP(config)
 
@@ -189,7 +189,7 @@ class HunYuanVLVisionPatchMerger(nn.Module):
 
 class HunYuanVLVisionTransformer(HunYuanVLModelBase):
     config_class = HunYuanVLVisionConfig
-    _can_record_outputs = {"hidden_states": HunYuanVLVisionBlock, "attentions": HunYuanVLVisionAttention}
+    _can_record_outputs = {"hidden_states": HunYuanVLVisionBlock, "attentions": HunYuanVLVisionAttn}
 
     def __init__(self, config):
         super().__init__(config)

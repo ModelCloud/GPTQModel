@@ -149,7 +149,7 @@ def _window_groups(frames, height, width, window, offset, device):
     ]
 
 
-def _segmented_vision_attention(q, k, v, lengths, *, enable_gqa=False):
+def _segmented_vision_attn(q, k, v, lengths, *, enable_gqa=False):
     partitions = [value.transpose(0, 1).split(lengths, dim=1) for value in (q, k, v)]
     return torch.cat(
         [F.scaled_dot_product_attention(*group, enable_gqa=enable_gqa) for group in zip(*partitions, strict=True)],
@@ -157,7 +157,7 @@ def _segmented_vision_attention(q, k, v, lengths, *, enable_gqa=False):
     ).transpose(0, 1)
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, width, heads, kv_heads=None, *, qk_norm_eps=None, bias=True, split_qkv=False, rotary_fp32=True):
         super().__init__()
         self.heads = heads
@@ -188,7 +188,7 @@ class _Attention(nn.Module):
             apply_rotary_prefix(z.float() if self.rotary_fp32 else z, *tables).to(z.dtype)
             for z in (self.q_norm(q), self.k_norm(k))
         )
-        attended = _segmented_vision_attention(q, k, v, lengths, enable_gqa=self.heads != self.kv_heads)
+        attended = _segmented_vision_attn(q, k, v, lengths, enable_gqa=self.heads != self.kv_heads)
         return self.proj(attended.reshape_as(x))
 
 
@@ -223,7 +223,7 @@ class _Block(nn.Module):
         norm = _RMSNorm if gated else nn.LayerNorm
         self.input_layernorm = norm(width, eps=norm_eps)
         self.post_attn_layernorm = norm(width, eps=norm_eps)
-        self.self_attn = _Attention(
+        self.self_attn = _Attn(
             width, config["attention_heads"], kv_heads, qk_norm_eps=norm_eps if qk_norm else None,
             bias=attention_bias, split_qkv=split_qkv, rotary_fp32=rotary_fp32,
         )

@@ -8,7 +8,7 @@ from .config_group import FlatConfigGroup
 
 
 @dataclass(frozen=True)
-class SlidingAttentionConfig(FlatConfigGroup):
+class SlidingAttnConfig(FlatConfigGroup):
     attention_heads: int = 64
     key_value_heads: int = 16
     head_dim: int = 128
@@ -31,7 +31,7 @@ class SlidingAttentionConfig(FlatConfigGroup):
 
 
 @dataclass(frozen=True)
-class Inkling2SlidingAttentionConfig(SlidingAttentionConfig):
+class Inkling2SlidingAttnConfig(SlidingAttnConfig):
     default_hidden_size = 4608
     attention_heads: int = 48
     key_value_heads: int = 8
@@ -59,6 +59,6 @@ class Inkling2SlidingAttentionConfig(SlidingAttentionConfig):
 
 
 @dataclass(frozen=True)
-class Inkling2LoopSlidingAttentionConfig(Inkling2SlidingAttentionConfig):
+class Inkling2LoopSlidingAttnConfig(Inkling2SlidingAttnConfig):
     default_hidden_size = 2304
     attention_heads: int = 24

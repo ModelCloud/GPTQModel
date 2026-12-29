@@ -5,9 +5,9 @@
 import torch
 from torch import nn
 
-from .attention import bounded_math_attention
+from .attention import bounded_math_attn
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys
-from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttention
+from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttn
 from .deepseek import _fp32_router_keys, _GroupedExpertDecoder, _RoutedMLP
 from .llama import _FixedRowRMSNorm, _Layer
 from .mimo_v2_config import mimo_v2_config
@@ -15,7 +15,7 @@ from .mla import mimo_v2_topk
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
-class _MiMoV2Attention(_PartialRotaryAttention):
+class _MiMoV2Attn(_PartialRotaryAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         self.kind = config["layer_types"][index]
         sliding = self.kind == "sliding_attention"
@@ -36,7 +36,7 @@ class _MiMoV2Attention(_PartialRotaryAttention):
 
     def attend(self, q, k, v, mask):
         if self.attention_sink_bias is not None or q.dtype in (torch.float16, torch.bfloat16):
-            return bounded_math_attention(q, k, v, mask, self.scale, sinks=self.attention_sink_bias)
+            return bounded_math_attn(q, k, v, mask, self.scale, sinks=self.attention_sink_bias)
         return super().attend(q, k, v, mask)
 
 
@@ -51,7 +51,7 @@ class _MiMoV2Experts(_RoutedMLP):
 
 
 class _MiMoV2Layer(_Layer):
-    attention_class = _MiMoV2Attention
+    attn_class = _MiMoV2Attn
     norm_class = _FixedRowRMSNorm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):

@@ -21,7 +21,7 @@ from .nn import apply_rotary
 from .outputs import DecoderOutput
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, group, index):
         super().__init__()
         width = config["hidden_size"]
@@ -73,7 +73,7 @@ class _Block(nn.Module):
         super().__init__()
         width, eps = config["hidden_size"], config.get("layer_norm_epsilon", 1e-6)
         self.input_layernorm = _RMSNorm(width, eps)
-        self.self_attn = _Attention(config, group, index)
+        self.self_attn = _Attn(config, group, index)
         self.post_attn_layernorm = _RMSNorm(width, eps)
         self.mlp = _MLP(config, group)
 

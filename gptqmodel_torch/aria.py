@@ -81,7 +81,7 @@ class StandaloneAriaText(_StandaloneDecoder):
         return _aria_expert_index(index, self.config, "model.layers")
 
 
-class _VisionCrossAttention(nn.Module):
+class _VisionCrossAttn(nn.Module):
     def __init__(self, width, heads):
         super().__init__()
         self.layer_norm = nn.LayerNorm(width)
@@ -110,7 +110,7 @@ class _AriaProjector(nn.Module):
             int(patches): _positive_int(count, "projector queries") for patches, count in query_counts.items()
         }
         self.query = nn.Parameter(torch.empty(max(self.query_counts.values()), width))
-        self.cross_attn = _VisionCrossAttention(width, heads)
+        self.cross_attn = _VisionCrossAttn(width, heads)
         self.layer_norm = nn.LayerNorm(width)
         self.feed_forward = nn.Module()
         self.feed_forward.linear_in = nn.Linear(width, text_width, bias=False)

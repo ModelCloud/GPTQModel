@@ -9,11 +9,11 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import BoundedMathAttention
+from .attention import BoundedMathAttn
 from .llama import (
     _MLP,
     CUDA_PROJECTION_TILE_ROWS,
-    _Attention,
+    _Attn,
     _Layer,
     _positive_float,
     _positive_int,
@@ -65,7 +65,7 @@ def _route(tokens, router, config, top_k, *, normalize):
     return weights.to(tokens.dtype), selected
 
 
-class _HorizonAttention(BoundedMathAttention, _Attention):
+class _HorizonAttn(BoundedMathAttn, _Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.rope_width = config["rope_head_dim"]
@@ -101,8 +101,8 @@ class _HorizonAttention(BoundedMathAttention, _Attention):
 
         return rotate(q), rotate(k)
 
-    def attention_context(self, x, q, k, v, mask):
-        context = super().attention_context(x, q, k, v, mask)
+    def attn_context(self, x, q, k, v, mask):
+        context = super().attn_context(x, q, k, v, mask)
         if self.gate_func is None:
             return context
         gate = self.gate(x).reshape(*x.shape[:2], -1, self.head_dim).transpose(1, 2)
@@ -111,7 +111,7 @@ class _HorizonAttention(BoundedMathAttention, _Attention):
         return context * F.softplus(gate, beta=math.log(2))
 
 
-class _RoutedValueAttention(_HorizonAttention):
+class _RoutedValueAttn(_HorizonAttn):
     dense_values = False
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -153,10 +153,10 @@ class _HorizonMoE(nn.Module):
 class _HorizonLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         sparse = config["experts"] and index not in config["mlp_only_layers"] and (index + 1) % config["decoder_sparse_step"] == 0
-        attention = _RoutedValueAttention if sparse and config["mova_num_experts"] else _HorizonAttention
+        attn = _RoutedValueAttn if sparse and config["mova_num_experts"] else _HorizonAttn
         self.norm_class = partial(_GroupedRMSNorm, groups=config["layernorm_num_groups"])
         super().__init__(config, index, heads, kv_heads, head_dim, group,
-                         attention_class=attention, mlp_class=_HorizonMoE if sparse else None)
+                         attn_class=attn, mlp_class=_HorizonMoE if sparse else None)
 
 
 class StandaloneK2Horizon(_StandaloneDecoder):

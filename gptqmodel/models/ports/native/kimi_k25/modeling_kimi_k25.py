@@ -24,7 +24,7 @@ from ...runtime import (
 )
 from ...runtime import initialization as init
 from ..auto import NativeModel, NativeModelBase
-from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
+from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attn_forward
 from .configuration_kimi_k25 import Kimi_K25Config, Kimi_K25VisionConfig
 
 
@@ -106,7 +106,7 @@ class Kimi_K25VisionMLP(nn.Module):
         return self.down(self.act(self.up(x)))
 
 
-class Kimi_K25VisionAttention(nn.Module):
+class Kimi_K25VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -125,7 +125,7 @@ class Kimi_K25VisionAttention(nn.Module):
         q, k, v = [project(p) for p in (self.q, self.k, self.v)]
         cos, sin = position_embeddings
         q, k = apply_rotary_pos_emb(q, k, cos[None], sin[None])
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         if segment_lengths is None:
             segment_lengths = cu_seqlens.diff().tolist()
         if self.config._attn_implementation == "sdpa" and len(segment_lengths) > 1 and len(set(segment_lengths)) == 1:
@@ -149,7 +149,7 @@ class Kimi_K25VisionEncoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size)
-        self.self_attn = Kimi_K25VisionAttention(config)
+        self.self_attn = Kimi_K25VisionAttn(config)
         self.mlp = Kimi_K25VisionMLP(config)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, **kwargs):
@@ -177,7 +177,7 @@ class Kimi_K25ModelBase(NativeModelBase):
 
 class Kimi_K25VisionModel(Kimi_K25ModelBase):
     config_class = Kimi_K25VisionConfig
-    _can_record_outputs = {"hidden_states": Kimi_K25VisionEncoderLayer, "attentions": Kimi_K25VisionAttention}
+    _can_record_outputs = {"hidden_states": Kimi_K25VisionEncoderLayer, "attentions": Kimi_K25VisionAttn}
 
     def __init__(self, config):
         super().__init__(config)

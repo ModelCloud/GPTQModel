@@ -8,7 +8,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.mamba2_ops import gated_rms_norm, selective_scan
 
-from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward
+from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..jamba.modeling_jamba import apply_mask_to_padding_states, causal_conv1d_forward
 from ..mistral import modeling_mistral as mistral
@@ -96,7 +96,7 @@ def adapters(count, in_size, out_size, rank):
     )
 
 
-class Zamba2Attention(zamba.ZambaAttention):
+class Zamba2Attn(zamba.ZambaAttn):
     def __init__(self, config, block_id=0):
         super().__init__(config)
         self.layer_dic = {idx: n for n, idx in enumerate(config.hybrid_layer_ids[block_id :: config.mem_blocks])}
@@ -127,7 +127,7 @@ class Zamba2Attention(zamba.ZambaAttention):
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, weights = attend(
             self,
             q,
@@ -162,10 +162,10 @@ class Zamba2MLP(nn.Module):
         return self.down(self.act_fn(gate) * value)
 
 
-class Zamba2AttentionDecoderLayer(GradientCheckpointingLayer):
+class Zamba2AttnDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, block_id=0, layer_idx=None):
         super().__init__()
-        self.self_attn = Zamba2Attention(config, block_id)
+        self.self_attn = Zamba2Attn(config, block_id)
         self.mlp = Zamba2MLP(config, block_id=block_id)
         self.input_layernorm = Zamba2RMSNorm(config.attention_hidden_size, config.rms_norm_eps)
         self.pre_ff_layernorm = Zamba2RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -187,7 +187,7 @@ class Zamba2HybridLayer(GradientCheckpointingLayer):
         self.linear = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
         self.mamba_decoder = Zamba2MambaDecoderLayer(config, layer_idx)
         block_id = config.hybrid_layer_ids.index(layer_idx) % config.mem_blocks
-        self.shared_transformer = Zamba2AttentionDecoderLayer(config, block_id)
+        self.shared_transformer = Zamba2AttnDecoderLayer(config, block_id)
 
     def forward(
         self,
@@ -208,7 +208,7 @@ class Zamba2HybridLayer(GradientCheckpointingLayer):
 class Zamba2ModelBase(zamba.ZambaModelBase):
     config_class = Zamba2Config
     _no_split_modules = ["Zamba2MambaDecoderLayer", "Zamba2HybridLayer"]
-    _can_record_outputs = {"hidden_states": Zamba2MambaDecoderLayer, "attentions": Zamba2Attention}
+    _can_record_outputs = {"hidden_states": Zamba2MambaDecoderLayer, "attentions": Zamba2Attn}
 
 
 class Zamba2Model(Zamba2ModelBase, zamba.ZambaModel):

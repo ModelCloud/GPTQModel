@@ -339,7 +339,7 @@ def audit(checkpoint: Path, variant: str, *, require_full_coverage: bool = True,
             kind = "decoder_layer"
         elif module.__class__.__name__ == "LlamaRMSNorm":
             kind = "rms_norm"
-        elif module.__class__.__name__ == "LlamaAttention":
+        elif module.__class__.__name__ == "LlamaAttn":
             kind = "attention"
         elif module.__class__.__name__ == "LlamaMLP":
             kind = "mlp"

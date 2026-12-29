@@ -12,7 +12,7 @@ from .deepseek_config import axk2_config
 from .deepseek_v32 import (
     StandaloneDeepseekV32,
     _fp32_indexed_router_keys,
-    _IndexedAttention,
+    _IndexedAttn,
     _IndexedLayer,
     _ScaledIndexer,
 )
@@ -47,7 +47,7 @@ class _AXK2Indexer(_ScaledIndexer):
     pack_projections = False
 
 
-class _AXK2Attention(_IndexedAttention):
+class _AXK2Attn(_IndexedAttn):
     indexer_class = _AXK2Indexer
     query_expansion_name = "q_gate_proj"
     fused_query_gate = True
@@ -68,7 +68,7 @@ class _AXK2Experts(_RoutedMLP):
 
 class _AXK2Layer(_IndexedLayer):
     routed_mlp_class = _AXK2Experts
-    attention_class = _AXK2Attention
+    attn_class = _AXK2Attn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)

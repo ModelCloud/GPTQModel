@@ -57,7 +57,7 @@ def _kv_sources(config, depth):
     return tuple(sources)
 
 
-class _HymbaAttention(nn.Module):
+class _HymbaAttn(nn.Module):
     def __init__(self, config, heads, kv_heads, width):
         super().__init__()
         self.width = width
@@ -85,7 +85,7 @@ class _HymbaAttention(nn.Module):
         key, value, start = shared
         attended = F.scaled_dot_product_attention(
             query, repeat_kv(key, self.groups), repeat_kv(value, self.groups),
-            attn_mask=step.attention_mask(start, window), dropout_p=self.dropout if self.training else 0.0,
+            attn_mask=step.attn_mask(start, window), dropout_p=self.dropout if self.training else 0.0,
         )
         return attended.transpose(1, 2).flatten(2), shared
 
@@ -113,7 +113,7 @@ class _HymbaMixer(nn.Module):
         self.dt_proj = nn.ModuleList([nn.Linear(self.rank, inner)])
         self.A_log = nn.ParameterList([nn.Parameter(torch.empty(inner, self.states))])
         self.D = nn.ParameterList([nn.Parameter(torch.empty(inner))])
-        self.self_attn = _HymbaAttention(config, heads, kv_heads, head_dim)
+        self.self_attn = _HymbaAttn(config, heads, kv_heads, head_dim)
         eps = config["rms_norm_eps"]
         self.pre_avg_layernorm1 = _RMSNorm(inner, eps)
         self.pre_avg_layernorm2 = _RMSNorm(inner, eps)

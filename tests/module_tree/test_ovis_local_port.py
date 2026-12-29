@@ -16,7 +16,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.ovis.configuration_ovis import OvisConfig
 from gptqmodel.models.ports.ovis.modeling_ovis import Ovis
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from tests.test_ovis_local_port import LAYOUTS, tiny_config
 
@@ -62,7 +62,7 @@ CANONICAL_DIGESTS = {
 
 def _released_key(name):
     """Map a canonical runtime key back to the released checkpoint spelling."""
-    name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    name = default_checkpoint_leaf(default_checkpoint_attn_key(name))
     vision_layers = "visual_tokenizer.backbone.vision_model.encoder.layers."
     if name.startswith(vision_layers):
         name = name.replace(".input_layernorm.", ".layer_norm1.")

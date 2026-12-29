@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.vision_windows import partition_vision_windows, restore_vision_windows
 
@@ -45,7 +45,7 @@ class Florence2PatchProjection(nn.Module):
         return image
 
 
-class Florence2VisionAttention(nn.Module):
+class Florence2VisionAttn(nn.Module):
     def __init__(self, width, groups, *, window, bias):
         super().__init__()
         self.groups = groups
@@ -57,7 +57,7 @@ class Florence2VisionAttention(nn.Module):
         query, key, value = self.qkv(tokens).unflatten(-1, (3, self.groups, -1)).permute(2, 0, 3, 1, 4)
         if channel_attention:
             query, key, value = (tensor.transpose(-1, -2) for tensor in (query, key, value))
-        mixed, _ = encoder_eager_attention(self, query, key, value, scaling=query.size(-1) ** -0.5)
+        mixed, _ = encoder_eager_attn(self, query, key, value, scaling=query.size(-1) ** -0.5)
         if channel_attention:
             mixed = mixed.permute(0, 3, 2, 1)
         return self.out(mixed.reshape_as(tokens))
@@ -75,7 +75,7 @@ class Florence2VisionLayer(GradientCheckpointingLayer):
         super().__init__()
         self.attention_conv = nn.Conv2d(width, width, 3, padding=1, groups=width)
         self.input_layernorm = nn.LayerNorm(width)
-        self.self_attn = Florence2VisionAttention(width, groups, window=window, bias=config.qkv_bias)
+        self.self_attn = Florence2VisionAttn(width, groups, window=window, bias=config.qkv_bias)
         self.mlp_conv = nn.Conv2d(width, width, 3, padding=1, groups=width)
         self.pre_mlp_layernorm = nn.LayerNorm(width)
         self.mlp = TwoProjectionMLP(width, int(width * config.mlp_ratio), bias=True, linear=nn.Linear)

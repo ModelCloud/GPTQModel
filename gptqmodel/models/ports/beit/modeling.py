@@ -4,7 +4,7 @@
 import torch
 from torch import nn
 
-from ..depth_anything.modeling import DinoV2Attention, DinoV2Layer, DinoV2ModelBase
+from ..depth_anything.modeling import DinoV2Attn, DinoV2Layer, DinoV2ModelBase
 from ..native.clip.modeling_clip import CLIPEncoder
 from ..runtime import ImageClassifierOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
@@ -24,7 +24,7 @@ class BeitEmbeddings(nn.Module):
         return torch.cat((self.class_embedding.expand(pixels.shape[0], -1, -1), patches), dim=1)
 
 
-class BeitAttention(DinoV2Attention):
+class BeitAttn(DinoV2Attn):
     def __init__(self, config, *, qkv_bias):
         super().__init__(config, qkv_bias=qkv_bias)
         self.k.register_parameter("bias", None)
@@ -51,7 +51,7 @@ class BeitAttention(DinoV2Attention):
 
 
 class BeitLayer(DinoV2Layer):
-    attention_class = BeitAttention
+    attn_class = BeitAttn
 
 
 class BeitEncoder(CLIPEncoder):
@@ -78,7 +78,7 @@ class BeitForImageClassification(DinoV2ModelBase):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["BeitLayer"]
-    _can_record_outputs = {"attentions": BeitAttention, "hidden_states": BeitLayer}
+    _can_record_outputs = {"attentions": BeitAttn, "hidden_states": BeitLayer}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):
@@ -91,7 +91,7 @@ class BeitForImageClassification(DinoV2ModelBase):
         super()._init_weights(module)
         if isinstance(module, BeitEmbeddings):
             init.trunc_normal_(module.class_embedding, std=self.config.initializer_range)
-        elif isinstance(module, BeitAttention):
+        elif isinstance(module, BeitAttn):
             init.zeros_(module.relative_position_bias)
             init.copy_(module.relative_position_index, module.position_index(module.relative_position_index.device))
 

@@ -28,7 +28,7 @@ from gptqmodel.models.ports.step5 import (
     Step5VisionConfig,
 )
 from gptqmodel.models.ports.step5.checkpoint import step5_checkpoint_key_for_save
-from gptqmodel.models.ports.step5.modeling_step5 import Step5Attention
+from gptqmodel.models.ports.step5.modeling_step5 import Step5Attn
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -297,7 +297,7 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
         assert name in excluded, name
 
     replay_widths = set()
-    attention_forward = Step5Attention.forward
+    attention_forward = Step5Attn.forward
 
     def record_replay(self, hidden_states, **kwargs):
         cos, _ = kwargs["position_embeddings"]
@@ -305,7 +305,7 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
         return attention_forward(self, hidden_states, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Step5Attention, "forward", record_replay)
+        patch.setattr(Step5Attn, "forward", record_replay)
         result = wrapper.quantize(
             CalibrationConfig(
                 dataset=_calibration(),

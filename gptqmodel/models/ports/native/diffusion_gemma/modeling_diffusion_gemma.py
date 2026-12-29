@@ -22,7 +22,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attention_forward, rotate_half
+from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attn_forward, rotate_half
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
 from ..gemma4.modeling_gemma4 import (
     Gemma4ModelBase,
@@ -56,7 +56,7 @@ class DiffusionGemmaModelBase(Gemma4ModelBase):
     _no_split_modules = ["DiffusionGemmaEncoderTextLayer", "DiffusionGemmaDecoderTextLayer"]
 
 
-class DiffusionGemmaAttention(nn.Module):
+class DiffusionGemmaAttn(nn.Module):
     def __init__(self, config, layer_idx, decoder):
         super().__init__()
         layer = config.per_layer_config[layer_idx]
@@ -103,7 +103,7 @@ class DiffusionGemmaAttention(nn.Module):
         value = self.v_norm(v).transpose(1, 2)
         if cache is not None:
             key, value = self.append_to_cache(cache, key, value)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(
             self,
             query,
@@ -121,7 +121,7 @@ class DiffusionGemmaEncoderTextLayer(Gemma4TextDecoderLayer):
     def __init__(self, config, layer_idx, decoder=False):
         nn.Module.__init__(self)
         self.hidden_size_per_layer_input = 0
-        self.self_attn = DiffusionGemmaAttention(config, layer_idx, decoder)
+        self.self_attn = DiffusionGemmaAttn(config, layer_idx, decoder)
         self.mlp = Gemma4UnifiedTextMLP(config, config.per_layer_config[layer_idx].intermediate_size)
         size = config.hidden_size
         for name in (
@@ -176,7 +176,7 @@ def _run_stack(module, config, x, position_ids, masks, cache, kwargs):
 
 class DiffusionGemmaEncoderTextModel(DiffusionGemmaModelBase):
     config_class = DiffusionGemmaTextConfig
-    _can_record_outputs = {"hidden_states": DiffusionGemmaEncoderTextLayer, "attentions": DiffusionGemmaAttention}
+    _can_record_outputs = {"hidden_states": DiffusionGemmaEncoderTextLayer, "attentions": DiffusionGemmaAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -297,7 +297,7 @@ class DiffusionGemmaSelfConditioning(nn.Module):
 
 
 class DiffusionGemmaDecoderModel(DiffusionGemmaModelBase):
-    _can_record_outputs = {"hidden_states": DiffusionGemmaDecoderTextLayer, "attentions": DiffusionGemmaAttention}
+    _can_record_outputs = {"hidden_states": DiffusionGemmaDecoderTextLayer, "attentions": DiffusionGemmaAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -306,7 +306,7 @@ class DiffusionGemmaDecoderModel(DiffusionGemmaModelBase):
         self.post_init()
 
     @staticmethod
-    def create_diffusion_decoder_attention_mask(config, inputs_embeds, cache, decoder_attention_mask=None):
+    def create_diffusion_decoder_attn_mask(config, inputs_embeds, cache, decoder_attention_mask=None):
         if isinstance(decoder_attention_mask, dict):
             return decoder_attention_mask
         masks = {}
@@ -354,7 +354,7 @@ class DiffusionGemmaDecoderModel(DiffusionGemmaModelBase):
         if decoder_position_ids is None:
             offset = cache.get_seq_length()
             decoder_position_ids = torch.arange(offset, offset + x.shape[1], device=x.device).unsqueeze(0)
-        masks = self.create_diffusion_decoder_attention_mask(self.config, x, cache, decoder_attention_mask)
+        masks = self.create_diffusion_decoder_attn_mask(self.config, x, cache, decoder_attention_mask)
         h = _run_stack(self, self.config.text_config, x, decoder_position_ids, masks, cache, kwargs)
         return BaseModelOutput(last_hidden_state=h)
 

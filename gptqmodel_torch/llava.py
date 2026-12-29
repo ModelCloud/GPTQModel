@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from torch.utils._pytree import tree_leaves, tree_map
 
 from .activations import ACT2FN
-from .attention import _AttentionProjections
+from .attention import _AttnProjections
 from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousBatcher
@@ -71,7 +71,7 @@ class _VisionEmbeddings(nn.Module):
         return tokens + pos
 
 
-class _VisionAttention(_AttentionProjections):
+class _VisionAttn(_AttnProjections):
     def forward(self, tokens, attention_mask=None):
         batch, length, width = tokens.shape
         shape = (batch, length, self.heads, width // self.heads)
@@ -94,11 +94,11 @@ class _VisionMLP(nn.Module):
 
 
 class _VisionLayer(nn.Module):
-    attention_class = _VisionAttention
+    attn_class = _VisionAttn
 
     def __init__(self, config):
         super().__init__()
-        self.self_attn = self.attention_class(config)
+        self.self_attn = self.attn_class(config)
         self.input_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])
         self.mlp = _VisionMLP(config)
         self.post_attn_layernorm = nn.LayerNorm(config["hidden_size"], eps=config["layer_norm_eps"])

@@ -11,7 +11,7 @@ from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .internvl import (
     _internvl_merge_size,
     _internvl_vision_config,
-    _InternVLAttention,
+    _InternVLAttn,
     _patch_tokens,
     _select_vision_patches,
     _vision_layer_norm,
@@ -57,14 +57,14 @@ class _ChatPatchEmbeddings(nn.Module):
         return _patch_tokens(pixels, self.patch_embedding, self.class_embedding, self.position_embedding, self.grid)
 
 
-class _ChatVisionAttention(_InternVLAttention):
+class _ChatVisionAttn(_InternVLAttn):
     output_projection_name = "proj"
 
 
 class _ChatVisionLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.self_attn = _ChatVisionAttention(config, fused_qkv=True)
+        self.self_attn = _ChatVisionAttn(config, fused_qkv=True)
         self.mlp = _VisionMLP(config)
         self.input_layernorm = _vision_layer_norm(config)
         self.post_attn_layernorm = _vision_layer_norm(config)

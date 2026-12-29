@@ -18,7 +18,7 @@ from ..native.glm4_moe.modeling_glm4_moe import (
     Glm4MoeRMSNorm,
     Glm4MoeTopkRouter,
 )
-from ..native.llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
+from ..native.llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attn_forward
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
 
@@ -68,7 +68,7 @@ class MiniCPM5MoeConfig(ModelingConfig):
         super().__post_init__(**kwargs)
 
 
-class MiniCPM5Attention(nn.Module):
+class MiniCPM5Attn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -93,8 +93,8 @@ class MiniCPM5Attention(nn.Module):
         q, k = apply_rotary_pos_emb(q.transpose(1, 2), k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        result, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        result, weights = attn(
             self,
             q,
             k,
@@ -121,7 +121,7 @@ class MiniCPM5MoeMoE(Glm4MoeMoE):
 class MiniCPM5DecoderLayer(Glm4MoeDecoderLayer):
     def __init__(self, config, layer_idx):
         GradientCheckpointingLayer.__init__(self)
-        self.self_attn = MiniCPM5Attention(config, layer_idx)
+        self.self_attn = MiniCPM5Attn(config, layer_idx)
         self.mlp = MiniCPM5MoeMoE(config) if config.mlp_layer_types[layer_idx] == "sparse" else Glm4MoeMLP(config)
         self.input_layernorm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attn_layernorm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -133,7 +133,7 @@ class MiniCPM5MoeModel(Glm4MoeModel):
     _no_split_modules = ["MiniCPM5DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MiniCPM5DecoderLayer,
-        "attentions": MiniCPM5Attention,
+        "attentions": MiniCPM5Attn,
         "router_logits": OutputRecorder(MiniCPM5MoeTopkRouter, index=0),
     }
 

@@ -18,7 +18,7 @@ from ..model_entry import TypedModelBase
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3MLP,
     DeepseekV3TopkRouter,
-    eager_attention_forward,
+    eager_attn_forward,
     yarn_apply_mscale,
 )
 from ..rotary import RotaryEmbedding
@@ -191,7 +191,7 @@ def apply_rotary_pos_emb_interleave(q, k, cos, sin, position_ids=None, unsqueeze
     return q_embed.to(ori_dtype), k_embed.to(ori_dtype)
 
 
-class Xing4_0Attention(nn.Module):
+class Xing4_0Attn(nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
 
     def __init__(self, config: Xing4_0Config, layer_idx: int):
@@ -280,11 +280,11 @@ class Xing4_0Attention(nn.Module):
         if is_flash_attention_requested(self.config) and self.qk_head_dim != self.v_head_dim:
             value_states = F.pad(value_states, [0, self.qk_head_dim - self.v_head_dim])
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
 
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -343,7 +343,7 @@ class Xing4_0DecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
 
-        self.self_attn = Xing4_0Attention(config=config, layer_idx=layer_idx)
+        self.self_attn = Xing4_0Attn(config=config, layer_idx=layer_idx)
 
         if layer_idx >= config.first_k_dense_replace:
             self.mlp = Xing4_0MoE(config)
@@ -399,7 +399,7 @@ class Xing4_0ModelBase(TypedModelBase):
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": Xing4_0DecoderLayer,
-        "attentions": Xing4_0Attention,
+        "attentions": Xing4_0Attn,
     }
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",

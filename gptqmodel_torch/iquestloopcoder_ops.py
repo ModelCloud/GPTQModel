@@ -431,7 +431,7 @@ def _mask_minimum(dtype):
     return torch.finfo(dtype).min if dtype.is_floating_point else -torch.inf
 
 
-def _center_attention_bias(bias, visible):
+def _center_attn_bias(bias, visible):
     minimum = _mask_minimum(bias.dtype)
     bias = bias.masked_fill(~visible, minimum)
     # A common row offset does not affect softmax. Removing it before adding
@@ -439,7 +439,7 @@ def _center_attention_bias(bias, visible):
     return (bias - bias.amax(dim=-1, keepdim=True)).masked_fill(~visible, minimum)
 
 
-def prepare_attention_mask(
+def prepare_attn_mask(
     heads,
     attention_mask,
     position_ids,
@@ -512,11 +512,11 @@ def prepare_attention_mask(
         bias_dtype = torch.float32
     bias = mask.to(dtype=bias_dtype)
     if dtype in (torch.float16, torch.bfloat16):
-        return _center_attention_bias(bias, visible)
+        return _center_attn_bias(bias, visible)
     return bias.masked_fill(~visible, _mask_minimum(bias_dtype))
 
 
-def is_additive_attention_mask(attention_mask):
+def is_additive_attn_mask(attention_mask):
     return (
         torch.is_tensor(attention_mask)
         and attention_mask.ndim == 4
@@ -534,7 +534,7 @@ def _mask_parts(mask, device):
     return visible, torch.where(visible, mask, torch.zeros_like(mask))
 
 
-def local_attention_masks(
+def local_attn_masks(
     mask,
     *,
     explicit_additive,
@@ -560,7 +560,7 @@ def local_attention_masks(
     eager = bias.masked_fill(~local_visible, minimum)
     if explicit_additive:
         if query_dtype in (torch.float16, torch.bfloat16):
-            eager = _center_attention_bias(bias, local_visible)
+            eager = _center_attn_bias(bias, local_visible)
         allowed_bias = torch.where(visible, bias, torch.zeros_like(bias))
         fallback = torch.where(window, allowed_bias, torch.full_like(bias, minimum))
         has_allowed = local_visible.any(dim=-1, keepdim=True)
@@ -570,7 +570,7 @@ def local_attention_masks(
     return eager, sdpa
 
 
-def attention_context(
+def attn_context(
     query,
     key,
     value,
@@ -616,7 +616,7 @@ def attention_context(
     raise ValueError(f"Unsupported attention backend {backend!r}")
 
 
-def mix_loop_attention(
+def mix_loop_attn(
     query,
     global_key,
     global_value,
@@ -635,7 +635,7 @@ def mix_loop_attention(
     output_attentions=False,
 ):
     """Combine global and local attention by the per-head query gate."""
-    global_context, global_weights = attention_context(
+    global_context, global_weights = attn_context(
         query,
         global_key,
         global_value,
@@ -646,7 +646,7 @@ def mix_loop_attention(
         training=training,
         explicit_additive=explicit_additive,
     )
-    local_context, local_weights = attention_context(
+    local_context, local_weights = attn_context(
         query,
         local_key,
         local_value,
@@ -777,10 +777,10 @@ __all__ = [
     "LoopCache",
     "apply_rotary",
     "attention_context",
-    "is_additive_attention_mask",
-    "local_attention_masks",
-    "mix_loop_attention",
-    "prepare_attention_mask",
+    "is_additive_attn_mask",
+    "local_attn_masks",
+    "mix_loop_attn",
+    "prepare_attn_mask",
     "repeat_kv",
     "rotate_half",
     "rotate_qk",

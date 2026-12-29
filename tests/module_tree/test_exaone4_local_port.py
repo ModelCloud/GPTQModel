@@ -22,7 +22,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.config import AWQConfig
 from gptqmodel.utils.model import get_layers_with_prefixes
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_leaf,
     canonicalize_container_key,
@@ -40,7 +40,7 @@ CHECKPOINTS = json.loads((Path(__file__).resolve().parents[1] / "fixtures/ports/
 def _canonicalize_live_key(key, live):
     """Canonicalize a released key, renaming the attention container only where live owns it."""
     key = canonicalize_container_key(key, exists=live)
-    key = canonicalize_attention_key(key)
+    key = canonicalize_attn_key(key)
     key = canonicalize_moe_router(key)
     return canonicalize_checkpoint_leaf(key)
 

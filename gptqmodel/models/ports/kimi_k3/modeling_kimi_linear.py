@@ -39,7 +39,7 @@ from ....utils.leapquant import (
 )
 from ..model_entry import TypedModelBase
 from ..native.kimi_linear.modeling_kimi_linear import KimiLinearRMSNorm as KimiRMSNorm
-from ..native.kimi_linear.modeling_kimi_linear import eager_attention_forward
+from ..native.kimi_linear.modeling_kimi_linear import eager_attn_forward
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
@@ -259,7 +259,7 @@ class KimiMLP(nn.Module):
         return down
 
 
-class KimiMLAAttention(nn.Module):
+class KimiMLAAttn(nn.Module):
     """
     Multi-Latent Attention adapted from deepseek-v3
     """
@@ -369,11 +369,11 @@ class KimiMLAAttention(nn.Module):
         if self.config._attn_implementation == "flash_attention_2" and self.q_head_dim != self.v_head_dim:
             value_states = F.pad(value_states, [0, self.q_head_dim - self.v_head_dim])
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
 
-        attn_output, _ = attention_interface(
+        attn_output, _ = attn_interface(
             self,
             query_states,
             key_states,
@@ -395,7 +395,7 @@ class KimiMLAAttention(nn.Module):
         return attn_output
 
 
-class KimiDeltaAttention(nn.Module):
+class KimiDeltaAttn(nn.Module):
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
         key = prefix + "A_log"
         if key in state_dict:
@@ -829,10 +829,10 @@ class KimiDecoderLayer(nn.Module):
         self.layer_idx = layer_idx
         if config.is_kda_layer(layer_idx):
             self.is_linear_attn = True
-            self.self_attn = KimiDeltaAttention(config=config, layer_idx=layer_idx)
+            self.self_attn = KimiDeltaAttn(config=config, layer_idx=layer_idx)
         elif config.is_mla:
             self.is_linear_attn = False
-            self.self_attn = KimiMLAAttention(config=config, layer_idx=layer_idx)
+            self.self_attn = KimiMLAAttn(config=config, layer_idx=layer_idx)
         else:
             raise NotImplementedError
         self.is_moe = (
@@ -997,7 +997,7 @@ class KimiModelBase(KimiCheckpointMixin, TypedModelBase):
         if isinstance(module, KimiMoEGate):
             init.kaiming_uniform_(module.weight, a=math.sqrt(5))
             init.zeros_(module.e_score_correction_bias)
-        elif isinstance(module, KimiDeltaAttention):
+        elif isinstance(module, KimiDeltaAttn):
             init.copy_(module.A_log, init.uniform_(module.A_log, a=1.0, b=16.0).log())
             init.zeros_(module.dt_bias)
 

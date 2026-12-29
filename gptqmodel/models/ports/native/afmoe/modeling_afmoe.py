@@ -39,7 +39,7 @@ class AfmoeExperts(mla.DeepseekV3Experts):
     pass
 
 
-class AfmoeAttention(nn.Module):
+class AfmoeAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -75,10 +75,10 @@ class AfmoeAttention(nn.Module):
             q, k = qwen.apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, qwen.eager_attention_forward
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, qwen.eager_attn_forward
         )
-        context, weights = attention(
+        context, weights = attn(
             self,
             q,
             k,
@@ -127,7 +127,7 @@ class AfmoeSparseMoeBlock(nn.Module):
 class AfmoeDecoderLayer(mistral.GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = AfmoeAttention(config, index)
+        self.self_attn = AfmoeAttn(config, index)
         self.input_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_mlp_layernorm = AfmoeRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -158,7 +158,7 @@ class AfmoeModelBase(mla.DeepseekV3ModelBase):
     _no_split_modules = ["AfmoeDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": AfmoeDecoderLayer,
-        "attentions": AfmoeAttention,
+        "attentions": AfmoeAttn,
         "router_logits": OutputRecorder(AfmoeTokenChoiceRouter, index=0),
     }
 
@@ -169,7 +169,7 @@ class AfmoeModel(AfmoeModelBase, mla.DeepseekV3Model):
     norm_class = AfmoeRMSNorm
 
     @staticmethod
-    def prepare_attention_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
+    def prepare_attn_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
         return create_masks_for_generate(config, states, mask, cache, position_ids=position_ids)
 
     @merge_with_config_defaults
@@ -194,7 +194,7 @@ class AfmoeModel(AfmoeModelBase, mla.DeepseekV3Model):
         if position_ids is None:
             offset = cache.get_seq_length() if cache is not None else 0
             position_ids = (torch.arange(x.shape[1], device=x.device) + offset).unsqueeze(0)
-        make_mask = self.prepare_attention_mask
+        make_mask = self.prepare_attn_mask
         mask = make_mask(self.config, x, attention_mask, cache, position_ids)
         rotary = self.rotary_emb(x, position_ids)
         for layer in self.layers:

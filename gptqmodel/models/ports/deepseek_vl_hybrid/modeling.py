@@ -16,7 +16,7 @@ from ..native.deepseek_vl.modeling_deepseek_vl import (
     ImageTokenDecoder,
     ImageTokenGeneration,
 )
-from ..native.got_ocr2.modeling_got_ocr2 import GotOcr2VisionAttention, GotOcr2VisionEncoder, GotOcr2VisionNeck
+from ..native.got_ocr2.modeling_got_ocr2 import GotOcr2VisionAttn, GotOcr2VisionEncoder, GotOcr2VisionNeck
 from ..native.llama.modeling_llama import LlamaModel
 from ..native.siglip.modeling_siglip import SiglipVisionModel
 from ..runtime import BaseModelOutputWithPooling, GenerationMixin, can_return_tuple
@@ -50,7 +50,7 @@ class DeepseekVLHybridSamEncoder(GotOcr2VisionEncoder):
         super()._init_weights(module)
         if isinstance(module, DeepseekVLHybridSamEncoder) and module.pos_embed is not None:
             init.zeros_(module.pos_embed)
-        elif isinstance(module, GotOcr2VisionAttention) and module.rel_pos_h is not None:
+        elif isinstance(module, GotOcr2VisionAttn) and module.rel_pos_h is not None:
             init.zeros_(module.rel_pos_h)
             init.zeros_(module.rel_pos_w)
 

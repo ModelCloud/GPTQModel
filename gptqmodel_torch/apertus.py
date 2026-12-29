@@ -9,13 +9,13 @@ from torch import nn
 
 from .activations import ACT2FN
 from .apertus_layers import ApertusMLP
-from .llama import _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
+from .llama import _Attn, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 
 
 class _ApertusLayer(nn.Module):
     def __init__(self, config, index, heads, kv, dim, group):
         super().__init__()
-        self.self_attn = _Attention(config, index, heads, kv, dim, group)
+        self.self_attn = _Attn(config, index, heads, kv, dim, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(width, eps)
         self.feedforward_layernorm = _RMSNorm(width, eps)

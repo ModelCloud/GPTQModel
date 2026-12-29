@@ -3,7 +3,7 @@
 
 from torch import nn
 
-from ..depth_anything.modeling import DinoV2Attention, DinoV2Embeddings
+from ..depth_anything.modeling import DinoV2Attn, DinoV2Embeddings
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPEncoder, CLIPEncoderLayer
 from ..runtime import ImageClassifierOutput, can_return_tuple, capture_outputs
@@ -12,13 +12,13 @@ from .checkpoint import normalize_checkpoint_state
 from .configuration import ViTConfig
 
 
-class ViTAttention(DinoV2Attention):
+class ViTAttn(DinoV2Attn):
     def __init__(self, config):
         super().__init__(config, qkv_bias=config.qkv_bias)
 
 
 class ViTLayer(CLIPEncoderLayer):
-    attention_class = ViTAttention
+    attn_class = ViTAttn
 
     def forward(self, hidden_states, attention_mask=None, use_cache=False):
         return super().forward(hidden_states, attention_mask)
@@ -50,7 +50,7 @@ class ViTForImageClassification(TypedModelBase):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["ViTLayer"]
-    _can_record_outputs = {"attentions": ViTAttention, "hidden_states": ViTLayer}
+    _can_record_outputs = {"attentions": ViTAttn, "hidden_states": ViTLayer}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

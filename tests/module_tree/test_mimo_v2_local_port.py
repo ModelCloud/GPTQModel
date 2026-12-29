@@ -16,7 +16,7 @@ from gptqmodel.models.definitions.mimo_v2 import MimoV2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.mimo_v2.configuration_mimo_v2 import MiMoV2Config
 from gptqmodel.models.ports.mimo_v2.modeling_mimo_v2 import MiMoV2ForCausalLM
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_leaf,
     canonicalize_container_key,
@@ -50,7 +50,7 @@ def _canonicalize_live_key(key, live):
         return any(name.startswith(prefix) for name in live)
 
     key = canonicalize_container_key(key, exists=owns)
-    key = canonicalize_attention_key(key)
+    key = canonicalize_attn_key(key)
     key = canonicalize_moe_router(key)
     return canonicalize_checkpoint_leaf(key)
 

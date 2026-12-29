@@ -58,7 +58,7 @@ class SDARRotaryEmbedding(RotaryEmbedding):
         return inv_freq, 1.0
 
 
-def _all_visible_attention(query, key, value):
+def _all_visible_attn(query, key, value):
     if query.device.type == "cuda" and query.dtype in (torch.float16, torch.bfloat16) and torch.version.hip is None:
         try:
             with sdpa_kernel([SDPBackend.FLASH_ATTENTION]):
@@ -68,7 +68,7 @@ def _all_visible_attention(query, key, value):
     return F.scaled_dot_product_attention(query, key, value, is_causal=False)
 
 
-def _grouped_attention(query, key, value, mask):
+def _grouped_attn(query, key, value, mask):
     """Run noncausal attention with one flash group for all-visible rows and SDPA for masked rows."""
     batch, heads, query_length, _ = query.shape
     output = torch.empty_like(query)
@@ -105,7 +105,7 @@ def _grouped_attention(query, key, value, mask):
             indices = torch.tensor(query_indices, device=query.device, dtype=torch.long)
             query_group = query_batch[:, :, indices, :]
             if pattern is None or all(pattern):
-                group_output = _all_visible_attention(query_group, key_batch, value_batch)
+                group_output = _all_visible_attn(query_group, key_batch, value_batch)
             else:
                 source_index = 0 if mask_batch.shape[2] == 1 else query_indices[0]
                 row_mask = mask_batch[:, :, source_index, :]
@@ -119,7 +119,7 @@ def _grouped_attention(query, key, value, mask):
     return output
 
 
-class SDARSelfAttention(nn.Module):
+class SDARSelfAttn(nn.Module):
     def __init__(self, config: SDARConfig, layer_idx: int):
         super().__init__()
         self.config = config
@@ -168,7 +168,7 @@ class SDARSelfAttention(nn.Module):
             key_for_attention = torch.cat((layer.keys[..., :prefix_length, :], key), dim=2)
             value_for_attention = torch.cat((layer.values[..., :prefix_length, :], value), dim=2)
 
-        attention_output = _grouped_attention(
+        attention_output = _grouped_attn(
             query, key_for_attention, value_for_attention, attention_mask
         )
         if use_cache and store_kv and cache is not None:
@@ -197,7 +197,7 @@ class SDARDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.input_layernorm = SDARRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.self_attn = SDARSelfAttention(config, layer_idx)
+        self.self_attn = SDARSelfAttn(config, layer_idx)
         self.post_attn_layernorm = SDARRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = SDARMLP(config)
 

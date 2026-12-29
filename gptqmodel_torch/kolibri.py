@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from .attention import split_heads
 from .checkpoint import rename_checkpoint_keys
 from .kolibri_attention import IndexedTimeline, KolibriIndex
-from .llama import _MLP, _Attention, _positive_int, _RMSNorm, _StandaloneDecoder
+from .llama import _MLP, _Attn, _positive_int, _RMSNorm, _StandaloneDecoder
 from .mixtral import SparseExpertMLP, apply_experts, normalize_expert_index, select_expert_scores
 
 
@@ -39,7 +39,7 @@ class _KolibriExperts(SparseExpertMLP):
         return routed + self.shared_experts(hidden)
 
 
-class _KolibriAttention(_Attention):
+class _KolibriAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         source = config["kv_source_layers"][index]
         super().__init__(config, index, heads, kv_heads, head_dim, group, owns_kv=source == index)
@@ -74,7 +74,7 @@ class _KolibriAttention(_Attention):
 class _KolibriLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = _KolibriAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _KolibriAttn(config, index, heads, kv_heads, head_dim, group)
         eps, width = config["rms_norm_eps"], config["hidden_size"]
         self.input_layernorm = _RMSNorm(width, eps)
         self.post_self_attn_layernorm = _RMSNorm(width, eps)
@@ -218,16 +218,16 @@ class StandaloneKolibri1(_StandaloneDecoder):
         return _KolibriLayerState(timeline)
 
     def run_layer(self, layer, hidden, rotations, mask, cache, state, *, commit=True):
-        attention = layer.self_attn
-        selector = attention.indexer is not None and attention.indexer.make_pool
+        attn = layer.self_attn
+        selector = attn.indexer is not None and attn.indexer.make_pool
         pool = None if selector else state.pool
         hidden, pool = layer(
             hidden, rotations, mask, cache, shared=state.shared, pool=pool, timeline=state.timeline, commit=commit,
         )
         if commit:
             state.pool = pool
-            if attention.last_consumer:
-                del state.shared[attention.source]
+            if attn.last_consumer:
+                del state.shared[attn.source]
         return hidden
 
     def run_layers(self, x, input_ids, rotations, masks, cache):
@@ -241,6 +241,6 @@ class StandaloneKolibri1_1(StandaloneKolibri1):
     family = "kolibri1_1"
     indexed = True
 
-    def full_attention_mask(self, mask, offset, timeline, hidden):
+    def full_attn_mask(self, mask, offset, timeline, hidden):
         # The indexed path applies the causal limit in each bounded query tile.
         return mask

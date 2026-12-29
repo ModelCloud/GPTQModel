@@ -15,7 +15,7 @@ from ..native.llama.modeling_llama import (
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
-from ..native.mistral.modeling_mistral import MistralAttention, MistralModel
+from ..native.mistral.modeling_mistral import MistralAttn, MistralModel
 from ..runtime import (
     GradientCheckpointingLayer,
     get_checkpoint_conversion_mapping,
@@ -66,7 +66,7 @@ class MoshiDecoderLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = MistralAttention(config, index)
+        self.self_attn = MistralAttn(config, index)
         for name in ("q", "k", "v", "out"):
             setattr(self.self_attn, name, MoshiProjection(getattr(self.self_attn, name)))
         self.mlp = MoshiMLP(config)
@@ -78,7 +78,7 @@ class MoshiModel(LlamaModelBase):
     config_class = MoshiConfig
     output_class = MistralModel.output_class
     _no_split_modules = ["MoshiDecoderLayer"]
-    _can_record_outputs = {"hidden_states": MoshiDecoderLayer, "attentions": MistralAttention}
+    _can_record_outputs = {"hidden_states": MoshiDecoderLayer, "attentions": MistralAttn}
     forward = MistralModel.forward
 
     def __init__(self, config):

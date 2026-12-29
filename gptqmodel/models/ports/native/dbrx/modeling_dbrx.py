@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import dbrx_activation
 from gptqmodel_torch.nn import dbrx_topk
 
-from ...dbrx_ops import apply_rotary_pos_emb, eager_attention_forward, load_balancing_loss_func, router_query_mask
+from ...dbrx_ops import apply_rotary_pos_emb, eager_attn_forward, load_balancing_loss_func, router_query_mask
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     DynamicCache,
@@ -38,7 +38,7 @@ class DbrxRotaryEmbedding(MistralRotaryEmbedding):
         return 1 / config.rope_parameters["rope_theta"] ** exponent, 1.0
 
 
-class DbrxAttention(nn.Module):
+class DbrxAttn(nn.Module):
     def __init__(self, config, layer_idx=None, **kwargs):
         super().__init__()
         self.config = config
@@ -62,18 +62,18 @@ class DbrxAttention(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        result, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        result, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                     dropout=self.config.attn_config.attn_pdrop if self.training else 0.0, **kwargs)
         return self.out(result.reshape(batch, length, width)), weights
 
 
-class DbrxNormAttentionNorm(nn.Module):
+class DbrxNormAttnNorm(nn.Module):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.resid_pdrop = config.resid_pdrop
         self.norm_1 = nn.LayerNorm(config.d_model, bias=False)
-        self.self_attn = DbrxAttention(config, layer_idx)
+        self.self_attn = DbrxAttn(config, layer_idx)
         self.norm_2 = nn.LayerNorm(config.d_model, bias=False)
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
@@ -148,7 +148,7 @@ class DbrxFFN(nn.Module):
 class DbrxBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.norm_attn_norm = DbrxNormAttentionNorm(config, layer_idx)
+        self.norm_attn_norm = DbrxNormAttnNorm(config, layer_idx)
         self.ffn = DbrxFFN(config)
         self.resid_pdrop = config.resid_pdrop
 
@@ -166,7 +166,7 @@ class DbrxModelBase(NativeModelBase):
     _supports_flash_attn = True
     _supports_flex_attn = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": DbrxBlock, "attentions": DbrxAttention,
+    _can_record_outputs = {"hidden_states": DbrxBlock, "attentions": DbrxAttn,
                            "router_logits": OutputRecorder(DbrxRouter, index=0)}
 
     @torch.no_grad()

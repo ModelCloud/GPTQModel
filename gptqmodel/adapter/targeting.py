@@ -95,8 +95,8 @@ def module_name_candidates(module_name: str) -> tuple[str, ...]:
     """
 
     from gptqmodel_torch.attention_keys import (
-        attention_checkpoint_key_candidates,
-        canonicalize_attention_key,
+        attn_checkpoint_key_candidates,
+        canonicalize_attn_key,
     )
     from gptqmodel_torch.checkpoint_keys import (
         canonicalize_checkpoint_leaf,
@@ -104,10 +104,10 @@ def module_name_candidates(module_name: str) -> tuple[str, ...]:
     )
 
     candidates = [module_name]
-    canonical = canonicalize_checkpoint_leaf(canonicalize_attention_key(module_name))
+    canonical = canonicalize_checkpoint_leaf(canonicalize_attn_key(module_name))
     for name in (
         canonical,
-        *attention_checkpoint_key_candidates(canonical),
+        *attn_checkpoint_key_candidates(canonical),
         *checkpoint_leaf_candidates(canonical),
     ):
         if name and name not in candidates:

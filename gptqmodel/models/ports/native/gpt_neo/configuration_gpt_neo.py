@@ -75,7 +75,7 @@ class GPTNeoConfig(ModelingConfig):
     def __post_init__(self, **kwargs):
         if self.attention_types is None:
             self.attention_types = [[["global", "local"], 12]]
-        self.attention_layers = self.expand_attention_types_params(self.attention_types)
+        self.attention_layers = self.expand_attn_types_params(self.attention_types)
         super().__post_init__(**kwargs)
 
     def validate_architecture(self):
@@ -91,7 +91,7 @@ class GPTNeoConfig(ModelingConfig):
             )
 
     @staticmethod
-    def expand_attention_types_params(attention_types):
+    def expand_attn_types_params(attention_types):
         attentions = []
         for item in attention_types:
             for _ in range(item[1]):

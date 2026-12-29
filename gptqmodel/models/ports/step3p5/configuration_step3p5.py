@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
-from gptqmodel_torch.inkling_sliding import SlidingAttentionConfig
+from gptqmodel_torch.inkling_sliding import SlidingAttnConfig
 
 from ..runtime import ConfigBase
 
@@ -272,7 +272,7 @@ class Step3p5Config(ConfigBase):
         self.output_router_logits = output_router_logits
 
         # Normalize attention settings for full and sliding layers.
-        self.attention_other_setting = self._normalize_attention_other_setting(
+        self.attention_other_setting = self._normalize_attn_other_setting(
             attention_other_setting,
             num_attention_heads=num_attention_heads,
             num_attention_groups=num_attention_groups,
@@ -349,7 +349,7 @@ class Step3p5Config(ConfigBase):
             )
         return primary
 
-    def _normalize_attention_other_setting(
+    def _normalize_attn_other_setting(
         self, setting, *, num_attention_heads, num_attention_groups, head_dim
     ):
         if setting is None:
@@ -951,7 +951,7 @@ class Step3p5Config(ConfigBase):
 
     @property
     def sliding_attention(self):
-        return SlidingAttentionConfig(
+        return SlidingAttnConfig(
             attention_heads=self.sliding_attention_heads,
             key_value_heads=self.sliding_attention_key_value_heads,
             head_dim=self.sliding_attention_head_dim,

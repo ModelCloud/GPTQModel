@@ -70,7 +70,7 @@ class StepRoboticsLayerScale(nn.Module):
         return hidden_states * self.gamma
 
 
-class StepRoboticsVisionAttention(nn.Module):
+class StepRoboticsVisionAttn(nn.Module):
     def __init__(self, config: StepRoboticsVisionConfig):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -126,7 +126,7 @@ class StepRoboticsVisionBlock(GradientCheckpointingLayer):
         super().__init__()
         self.config = config
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-5)
-        self.self_attn = StepRoboticsVisionAttention(config)
+        self.self_attn = StepRoboticsVisionAttn(config)
         self.layer_scale_1 = StepRoboticsLayerScale(
             config.hidden_size, config.ls_init_value
         )
@@ -144,10 +144,10 @@ class StepRoboticsVisionBlock(GradientCheckpointingLayer):
         grid_h: int,
         grid_w: int,
     ) -> torch.Tensor:
-        attention = self.self_attn(
+        attn = self.self_attn(
             self.input_layernorm(hidden_states), grid_h, grid_w
         )
-        hidden_states = hidden_states + self.layer_scale_1(attention)
+        hidden_states = hidden_states + self.layer_scale_1(attn)
         return hidden_states + self.layer_scale_2(
             self.mlp(self.post_attn_layernorm(hidden_states))
         )
@@ -560,7 +560,7 @@ __all__ = [
     "Step3VL10BForCausalLM",
     "Step3VLModel",
     "StepRoboticsLayerScale",
-    "StepRoboticsVisionAttention",
+    "StepRoboticsVisionAttn",
     "StepRoboticsVisionBlock",
     "StepRoboticsVisionMLP",
     "StepRoboticsVisionModel",

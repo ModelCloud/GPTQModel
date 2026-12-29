@@ -413,22 +413,22 @@ def canonicalize_checkpoint_key(name):
     FFN projection is not mistaken for a router ``mlp.gate``.
     """
 
-    from .attention_keys import canonicalize_attention_key
+    from .attention_keys import canonicalize_attn_key
 
     return canonicalize_checkpoint_leaf(
-        canonicalize_moe_router(canonicalize_attention_key(canonicalize_container_key(name)))
+        canonicalize_moe_router(canonicalize_attn_key(canonicalize_container_key(name)))
     )
 
 
 def iquestloopcoder_checkpoint_key_for_load(name):
     """Resolve the released gate bank and the usual dense projection spellings."""
-    from .attention_keys import canonicalize_attention_key
+    from .attention_keys import canonicalize_attn_key
 
     prefix = "model.gate_projections."
     if name.startswith(prefix):
         layer, _, leaf = name[len(prefix):].partition(".")
         return f"model.layers.{layer}.self_attn.query_gate.{leaf}"
-    return canonicalize_checkpoint_leaf(canonicalize_attention_key(name))
+    return canonicalize_checkpoint_leaf(canonicalize_attn_key(name))
 
 
 def moe_router_checkpoint_candidates(name):
@@ -456,7 +456,7 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys, base_model_pre
     ``mlp.router``, and to ``mlp.router`` when it does.
     """
 
-    from .attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attention_key
+    from .attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attn_key
 
     runtime = set(runtime_names)
     prefix = (base_model_prefix or "").strip(".")
@@ -487,20 +487,20 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys, base_model_pre
         if key in runtime:
             continue
         container = canonicalize_container_key(key, exists=has_module)
-        attention = canonicalize_attention_key(container)
+        attn = canonicalize_attn_key(container)
         # Nemotron-H puts attention under a hybrid mixer's slot. Resolve a
         # direct projection only when its runtime destination actually exists.
-        attention_prefix, _, leaf = attention.rpartition(".")
+        attention_prefix, _, leaf = attn.rpartition(".")
         owner, _, projection = attention_prefix.rpartition(".")
         if owner.endswith(".mixer") and projection in ATTENTION_PROJECTION_ALIASES:
             candidate = ".".join((owner, ATTENTION_PROJECTION_ALIASES[projection], leaf))
             if resolve_runtime(candidate) is not None:
-                attention = candidate
+                attn = candidate
         candidates = (
-            canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
-            canonicalize_checkpoint_leaf(attention),
-            canonicalize_moe_router(attention),
-            attention,
+            canonicalize_moe_router(canonicalize_checkpoint_leaf(attn)),
+            canonicalize_checkpoint_leaf(attn),
+            canonicalize_moe_router(attn),
+            attn,
             canonicalize_moe_router(container),
             container,
         )
@@ -524,7 +524,7 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys, base_model_pre
             rewritten[index] = replacement
             rewritten_key = ".".join(rewritten)
             rewritten_container = canonicalize_container_key(rewritten_key, exists=has_module)
-            rewritten_attention = canonicalize_attention_key(rewritten_container)
+            rewritten_attention = canonicalize_attn_key(rewritten_container)
             for candidate in (
                 canonicalize_moe_router(canonicalize_checkpoint_leaf(rewritten_attention)),
                 canonicalize_checkpoint_leaf(rewritten_attention),

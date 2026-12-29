@@ -75,7 +75,7 @@ def mimo_mask_config(config):
     return config
 
 
-def eager_attention_forward(
+def eager_attn_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -178,7 +178,7 @@ class MiMoV2MoE(nn.Module):
         return hidden_states
 
 
-class MiMoV2Attention(nn.Module):
+class MiMoV2Attn(nn.Module):
     """MiMoV2 attention.
 
     `projection_layout` only controls how checkpoint weights are named and
@@ -246,7 +246,7 @@ class MiMoV2Attention(nn.Module):
             self.v = nn.Linear(config.hidden_size, self.v_size, bias=attention_bias)
         self.out = nn.Linear(self.o_hidden_size, config.hidden_size, bias=False)
 
-    def _forward_attention(
+    def _forward_attn(
         self,
         query_states: torch.Tensor,
         key_states: torch.Tensor,
@@ -277,14 +277,14 @@ class MiMoV2Attention(nn.Module):
                 "Please use eager, sdpa, flex_attention, or flash_attention_2."
             )
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            attn_implementation, eager_attn_forward
         )
         if self.attention_sink_bias is not None and attn_implementation == "sdpa":
             logger.warning_once(
                 "MiMoV2 attention sink bias is not supported by SDPA; falling back to eager attention for correctness."
             )
-            attention_interface = eager_attention_forward
+            attn_interface = eager_attn_forward
 
         attention_kwargs = {
             "dropout": 0.0 if not self.training else self.attention_dropout,
@@ -292,7 +292,7 @@ class MiMoV2Attention(nn.Module):
             "position_ids": position_ids,
             "is_causal": self.is_causal,
         }
-        if attention_interface is eager_attention_forward:
+        if attn_interface is eager_attn_forward:
             attention_kwargs["sinks"] = self.attention_sink_bias
         else:
             if self.attention_sink_bias is not None:
@@ -300,7 +300,7 @@ class MiMoV2Attention(nn.Module):
             if self.sliding_window is not None:
                 attention_kwargs["sliding_window"] = self.sliding_window
 
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -334,7 +334,7 @@ class MiMoV2Attention(nn.Module):
         query_states = query_states.view(*input_shape, self.num_attention_heads, self.head_dim).transpose(1, 2)
         key_states = key_states.view(*input_shape, self.num_key_value_heads, self.head_dim).transpose(1, 2)
         value_states = value_states.view(*input_shape, self.num_key_value_heads, self.v_head_dim).transpose(1, 2)
-        return self._forward_attention(
+        return self._forward_attn(
             query_states,
             key_states,
             value_states,
@@ -354,7 +354,7 @@ class MiMoV2DecoderLayer(GradientCheckpointingLayer):
         attention_projection_layout = attention_projection_layout or self.attention_projection_layout
         is_swa_layer = config.hybrid_layer_pattern[layer_idx] == 1
         self.attention_type = "sliding_window_attention" if is_swa_layer else "full_attention"
-        self.self_attn = MiMoV2Attention(
+        self.self_attn = MiMoV2Attn(
             config, is_swa_layer, layer_idx, projection_layout=attention_projection_layout
         )
         self.mlp = (
@@ -557,7 +557,7 @@ class MiMoVisionSwiGLUMLP(nn.Module):
         return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
-class MiMoVisionAttention(nn.Module):
+class MiMoVisionAttn(nn.Module):
     def __init__(
         self,
         dim: int,
@@ -659,7 +659,7 @@ class MiMoVisionBlock(nn.Module):
         super().__init__()
         self.input_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
         self.post_attn_layernorm = nn.RMSNorm(dim, eps=rms_norm_eps)
-        self.self_attn = MiMoVisionAttention(
+        self.self_attn = MiMoVisionAttn(
             dim=dim, num_heads=num_heads, num_kv_heads=num_kv_heads, head_dim=head_dim,
             use_sinks=use_sinks, window_size=window_size,
         )
@@ -933,7 +933,7 @@ class MiMoV2ModelBase(TypedModelBase):
     _no_split_modules = ["MiMoV2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MiMoV2DecoderLayer,
-        "attentions": MiMoV2Attention,
+        "attentions": MiMoV2Attn,
     }
 
     @torch.no_grad()
@@ -946,9 +946,9 @@ class MiMoV2ModelBase(TypedModelBase):
             init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
             if hasattr(module, "e_score_correction_bias"):
                 init.zeros_(module.e_score_correction_bias)
-        elif isinstance(module, MiMoV2Attention) and module.attention_sink_bias is not None:
+        elif isinstance(module, MiMoV2Attn) and module.attention_sink_bias is not None:
             init.zeros_(module.attention_sink_bias)
-        elif isinstance(module, MiMoVisionAttention) and module.sinks is not None:
+        elif isinstance(module, MiMoVisionAttn) and module.sinks is not None:
             init.zeros_(module.sinks)
         elif isinstance(module, VisionRotaryEmbedding):
             inv = 1.0 / (module.theta ** (torch.arange(0, module.dim, 2, dtype=torch.float32,
@@ -1210,7 +1210,7 @@ class MiMoV2ForCausalLM(MiMoV2ModelBase, GenerationMixin):
 
 
 __all__ = [
-    "MiMoV2Attention",
+    "MiMoV2Attn",
     "MiMoV2DecoderLayer",
     "MiMoV2ForCausalLM",
     "MiMoV2MLP",

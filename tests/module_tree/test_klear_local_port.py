@@ -50,13 +50,13 @@ EXPECTED_PLAN = {
 def _checkpoint_key(name):
     """Map a canonical runtime tensor name to the released checkpoint spelling."""
 
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
 
     routed = moe_router_checkpoint_candidates(name)
     if routed:
-        return default_checkpoint_attention_key(routed[0])
-    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        return default_checkpoint_attn_key(routed[0])
+    return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
 
 def _wrapper(model):

@@ -52,7 +52,7 @@ def _rope_enabled(schedule, index: int) -> bool:
     return bool(schedule)
 
 
-def _attention_shape(config, layer_type: str):
+def _attn_shape(config, layer_type: str):
     if layer_type == "sliding_attention":
         geometry = config.sliding_attention
         return (
@@ -89,7 +89,7 @@ class Step3p5RMSNorm(nn.Module):
         return (normed * gain).to(hidden_states.dtype)
 
 
-def _eager_attention_forward(
+def _eager_attn_forward(
     module,
     query,
     key,
@@ -112,14 +112,14 @@ def _eager_attention_forward(
     return output, weights
 
 
-class Step3p5Attention(nn.Module):
+class Step3p5Attn(nn.Module):
     def __init__(self, config, layer_idx: int):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
         self.is_causal = config.is_causal
-        self.num_heads, self.num_key_value_heads, self.head_dim = _attention_shape(
+        self.num_heads, self.num_key_value_heads, self.head_dim = _attn_shape(
             config, self.layer_type
         )
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
@@ -171,7 +171,7 @@ class Step3p5Attention(nn.Module):
             return torch.where(mask, torch.zeros((), dtype=dtype, device=mask.device), minimum)
         return mask
 
-    def _attention_mask(
+    def _attn_mask(
         self,
         hidden_states: torch.Tensor,
         attention_mask,
@@ -250,14 +250,14 @@ class Step3p5Attention(nn.Module):
 
         # Build the mask before updating the cache: mask sizing uses the
         # pre-update cache length and offsets.
-        mask = self._attention_mask(hidden_states, attention_mask, cache)
+        mask = self._attn_mask(hidden_states, attention_mask, cache)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
 
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, _eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, _eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             q,
             k,
@@ -456,7 +456,7 @@ class Step3p5DecoderLayer(GradientCheckpointingLayer):
             eps=config.rms_norm_eps,
             zero_centered=config.zero_centered,
         )
-        self.self_attn = Step3p5Attention(config, layer_idx)
+        self.self_attn = Step3p5Attn(config, layer_idx)
         self.post_attn_layernorm = Step3p5RMSNorm(
             config.hidden_size,
             eps=config.rms_norm_eps,
@@ -887,7 +887,7 @@ class Step3p5ForCausalLM(NativeModelBase, GenerationMixin):
 
 
 __all__ = [
-    "Step3p5Attention",
+    "Step3p5Attn",
     "Step3p5DecoderLayer",
     "Step3p5Experts",
     "Step3p5ForCausalLM",

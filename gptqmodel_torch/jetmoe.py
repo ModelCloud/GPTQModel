@@ -77,7 +77,7 @@ class _JetMoeMLP(_ExpertPair):
         return self.combine(F.silu(gate) * up, indices, weights).reshape_as(hidden)
 
 
-class _JetMoeAttention(nn.Module):
+class _JetMoeAttn(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         width = kv_heads * head_dim
@@ -110,8 +110,8 @@ class _JetMoeAttention(nn.Module):
 
 
 class _JetMoeLayer(_Layer):
-    attention_name = "self_attn"
-    attention_class = _JetMoeAttention
+    attn_name = "self_attn"
+    attn_class = _JetMoeAttn
     mlp_class = _JetMoeMLP
 
 

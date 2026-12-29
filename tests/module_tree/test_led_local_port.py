@@ -14,7 +14,7 @@ from torch.nn import functional as F
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.led import LEDQModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.led.attention import LEDAttentionMask
+from gptqmodel.models.ports.led.attention import LEDAttnMask
 from gptqmodel.models.ports.led.checkpoint import checkpoint_key
 from gptqmodel.models.ports.led.configuration import LEDConfig
 from gptqmodel.models.ports.led.modeling import LEDForConditionalGeneration
@@ -109,9 +109,9 @@ def test_sparse_attention_obeys_global_and_local_visibility():
     keep = torch.tensor([[1] * 12 + [0], [1] * 7 + [0] * 6, [0] * 13], dtype=torch.bool)
     global_keep = torch.zeros_like(keep)
     global_keep[0, [1, 10]] = True
-    mask = LEDAttentionMask.build(keep, global_keep, 8)
+    mask = LEDAttnMask.build(keep, global_keep, 8)
     transported = send_to_device(mask, "meta")
-    assert type(transported) is LEDAttentionMask
+    assert type(transported) is LEDAttnMask
     assert transported.global_indices.device.type == transported.slots.device.type == "meta"
 
     actual, local_weights, global_weights = attention(hidden, mask, output_attentions=True)

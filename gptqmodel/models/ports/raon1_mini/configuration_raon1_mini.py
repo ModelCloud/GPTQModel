@@ -14,7 +14,7 @@ from typing import ClassVar
 from gptqmodel_torch.raon1_mini_config import (
     RELEASED_MLA_LAYERS,
     RELEASED_RDA_LAYERS,
-    RaonDeltaAttentionConfig,
+    RaonDeltaAttnConfig,
     is_raon_moe_layer,
     validate_mxfp8_source,
 )
@@ -29,7 +29,7 @@ class Raon1MiniConfig(ModelingConfig):
     MLA) are 1-based; ``layer_types`` converts.
     """
 
-    DeltaAttentionConfig = RaonDeltaAttentionConfig
+    DeltaAttentionConfig = RaonDeltaAttnConfig
     model_type = "raon1_mini"
     keys_to_ignore_at_inference: ClassVar[list[str]] = ["cache"]
 
@@ -146,7 +146,7 @@ class Raon1MiniConfig(ModelingConfig):
             geometry = {"rda_config": {} if implicit_layout else rda_config, "recurrent_attention": kwargs.pop("recurrent_attention")}
             if "rda_decay_rank" in kwargs:
                 geometry["rda_decay_rank"] = kwargs["rda_decay_rank"]
-            geometry = RaonDeltaAttentionConfig.expand_checkpoint(geometry)
+            geometry = RaonDeltaAttnConfig.expand_checkpoint(geometry)
             rda_config = {**rda_config, **geometry["rda_config"]}
             if "rda_decay_rank" in geometry:
                 kwargs["rda_decay_rank"] = geometry["rda_decay_rank"]
@@ -173,15 +173,15 @@ class Raon1MiniConfig(ModelingConfig):
 
     # ---- derived views -------------------------------------------------------------------
     @property
-    def recurrent_attention(self) -> RaonDeltaAttentionConfig:
+    def recurrent_attention(self) -> RaonDeltaAttnConfig:
         # The public checkpoint mapping is mutable; normalize its current values at block construction.
-        return RaonDeltaAttentionConfig.from_layout(
+        return RaonDeltaAttnConfig.from_layout(
             self.rda_config, self.rda_decay_rank, self.attention_heads, self.head_dim,
         )
 
     @recurrent_attention.setter
     def recurrent_attention(self, value):
-        geometry = RaonDeltaAttentionConfig.expand_checkpoint({"rda_config": {}, "recurrent_attention": value})
+        geometry = RaonDeltaAttnConfig.expand_checkpoint({"rda_config": {}, "recurrent_attention": value})
         self.rda_config.update(geometry["rda_config"])
         if "rda_decay_rank" in geometry:
             self.rda_decay_rank = geometry["rda_decay_rank"]

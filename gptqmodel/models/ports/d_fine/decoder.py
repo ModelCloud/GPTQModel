@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..runtime.vision import deformable_bilinear_sample
-from .encoder import DFineFeedForward, DFineSelfAttention
+from .encoder import DFineFeedForward, DFineSelfAttn
 
 
 class RegressionHead(nn.Module):
@@ -22,7 +22,7 @@ class RegressionHead(nn.Module):
         return self.layers[-1](state)
 
 
-class DFineCrossAttention(nn.Module):
+class DFineCrossAttn(nn.Module):
     def __init__(self, config, *, fixed_points=None):
         super().__init__()
         self.heads = config.decoder_attention_heads
@@ -67,9 +67,9 @@ class DFineDecoderLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = DFineSelfAttention(config, width, config.decoder_attention_heads, config.attention_dropout)
+        self.self_attn = DFineSelfAttn(config, width, config.decoder_attention_heads, config.attention_dropout)
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.cross_attn = DFineCrossAttention(config)
+        self.cross_attn = DFineCrossAttn(config)
         self.gateway = DFineResidualGate(width, config.layer_norm_eps)
         self.mlp = DFineFeedForward(width, config.decoder_ffn_dim, config.decoder_activation_function)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)

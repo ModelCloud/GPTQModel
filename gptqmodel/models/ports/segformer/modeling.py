@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..d_fine.encoder import DFineFeedForward, DFineSelfAttention
+from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
 from ..runtime import GradientCheckpointingLayer, ModelOutput, can_return_tuple
 from .checkpoint import normalize_checkpoint_state
@@ -23,7 +23,7 @@ def _tokens(feature):
     return feature.flatten(2).transpose(1, 2)
 
 
-class ReducedAttention(DFineSelfAttention):
+class ReducedAttn(DFineSelfAttn):
     def __init__(self, config, width, heads, ratio):
         super().__init__(config, width, heads, config.attention_probs_dropout_prob)
         self.reduction = nn.Conv2d(width, width, ratio, stride=ratio)
@@ -54,16 +54,16 @@ class SegformerLayer(GradientCheckpointingLayer):
         self.input_layernorm = nn.LayerNorm(width, eps=config.encoder_norm_eps)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.encoder_norm_eps)
         if ratio == 1:
-            self.self_attn = DFineSelfAttention(config, width, heads, config.attention_probs_dropout_prob)
+            self.self_attn = DFineSelfAttn(config, width, heads, config.attention_probs_dropout_prob)
         else:
-            self.self_attn = ReducedAttention(config, width, heads, ratio)
+            self.self_attn = ReducedAttn(config, width, heads, ratio)
         self.mlp = SpatialMLP(width, width * config.mlp_ratios[index], config.hidden_act)
 
     def forward(self, hidden_states, **kwargs):
         shape = hidden_states.shape[-2:]
         tokens = _tokens(hidden_states)
         normalized = self.input_layernorm(tokens)
-        if isinstance(self.self_attn, ReducedAttention):
+        if isinstance(self.self_attn, ReducedAttn):
             tokens = tokens + self.self_attn(normalized, shape)
         else:
             tokens = tokens + self.self_attn(normalized)

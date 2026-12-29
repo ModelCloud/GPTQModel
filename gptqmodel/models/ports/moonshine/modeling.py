@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_grouped_attention
+from gptqmodel_torch.attention import eager_grouped_attn
 from gptqmodel_torch.nn import rotate_adjacent_pairs
 
 from ..model_entry import TypedModelBase
@@ -42,7 +42,7 @@ def rotate_prefix(x, tables):
     return torch.cat((prefix * cos + rotate_adjacent_pairs(prefix) * sin, tail), dim=-1)
 
 
-class MoonshineAttention(nn.Module):
+class MoonshineAttn(nn.Module):
     def __init__(self, config, index, cross=False):
         super().__init__()
         self.config = config
@@ -86,7 +86,7 @@ class MoonshineAttention(nn.Module):
         if self.head_dim_padding:
             pad = (0, self.head_dim_padding)
             q, k, v = F.pad(q, pad), F.pad(k, pad), F.pad(v, pad)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attn)
         output, weights = attend(self, q, k, v, mask, scaling=self.scaling,
                                  dropout=self.dropout if self.training else 0.0)
         return self.out(output[..., :self.head_dim].flatten(-2)), weights
@@ -118,7 +118,7 @@ class DecoderMLP(nn.Module):
 class MoonshineEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = MoonshineAttention(config, index)
+        self.self_attn = MoonshineAttn(config, index)
         self.mlp = EncoderMLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, bias=False)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, bias=False)
@@ -131,8 +131,8 @@ class MoonshineEncoderLayer(GradientCheckpointingLayer):
 class MoonshineDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = MoonshineAttention(config, index)
-        self.cross_attn = MoonshineAttention(config, index, cross=True)
+        self.self_attn = MoonshineAttn(config, index)
+        self.cross_attn = MoonshineAttn(config, index, cross=True)
         self.mlp = DecoderMLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, bias=False)
         self.cross_attn_layer_norm = nn.LayerNorm(config.hidden_size, bias=False)
@@ -148,7 +148,7 @@ class MoonshineEncoderOutput(SpeechEncoderOutput):
     pass
 
 
-def frame_attention_mask(mask, frames):
+def frame_attn_mask(mask, frames):
     return None if mask is None else mask[:, ::SAMPLES_PER_FRAME][:, :frames]
 
 
@@ -156,7 +156,7 @@ class MoonshineEncoder(TypedModelBase):
     config_class = MoonshineTowerConfig
     main_input_name = "input_values"
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": MoonshineEncoderLayer, "attentions": MoonshineAttention}
+    _can_record_outputs = {"hidden_states": MoonshineEncoderLayer, "attentions": MoonshineAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -178,7 +178,7 @@ class MoonshineEncoder(TypedModelBase):
         hidden = self.groupnorm(self.conv1(input_values.unsqueeze(1).to(self.conv1.weight)).tanh())
         hidden = F.gelu(self.conv2(hidden))
         hidden = F.gelu(self.conv3(hidden).transpose(1, 2))
-        keep = frame_attention_mask(attention_mask, hidden.shape[1])
+        keep = frame_attn_mask(attention_mask, hidden.shape[1])
         mask = create_bidirectional_mask(self.config, hidden, keep)
         position_ids = torch.arange(hidden.shape[1], device=hidden.device).unsqueeze(0)
         tables = self.rotary_emb(hidden, position_ids)
@@ -192,8 +192,8 @@ class MoonshineDecoder(TypedModelBase):
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": MoonshineDecoderLayer,
-        "attentions": OutputRecorder(MoonshineAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(MoonshineAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(MoonshineAttn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(MoonshineAttn, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):
@@ -242,7 +242,7 @@ class MoonshineForConditionalGeneration(TypedModelBase, GenerationMixin):
     _no_split_modules = ["MoonshineEncoderLayer", "MoonshineDecoderLayer"]
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
     backbone_class = MoonshineModel
-    frame_attention_mask = staticmethod(frame_attention_mask)
+    frame_attn_mask = staticmethod(frame_attn_mask)
 
     def __init__(self, config):
         super().__init__(config)
@@ -283,7 +283,7 @@ class MoonshineForConditionalGeneration(TypedModelBase, GenerationMixin):
         memory = encoder_outputs.last_hidden_state
         keep = encoder_outputs.get("attention_mask")
         if keep is None:
-            keep = self.frame_attention_mask(attention_mask, memory.shape[1])
+            keep = self.frame_attn_mask(attention_mask, memory.shape[1])
         if decoder_position_ids is None:
             decoder_position_ids = position_ids
         decoder = self.model.decoder(

@@ -15,10 +15,10 @@ from ...runtime import (
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward
-from ..glm.modeling_glm import GlmAttention
+from ..glm.modeling_glm import GlmAttn
 from ..llama.modeling_llama import LlamaRMSNorm
 from ..phi.modeling_phi import PhiRotaryEmbedding
-from ..qwen2.modeling_qwen2 import eager_attention_forward
+from ..qwen2.modeling_qwen2 import eager_attn_forward
 from .configuration_glm4 import Glm4Config
 
 
@@ -42,8 +42,8 @@ class Glm4MLP(nn.Module):
         return self.down(self.activation_fn(gate) * up)
 
 
-class Glm4Attention(GlmAttention):
-    eager_attention = staticmethod(eager_attention_forward)
+class Glm4Attn(GlmAttn):
+    eager_attn = staticmethod(eager_attn_forward)
 
 
 class Glm4DecoderLayer(GradientCheckpointingLayer):
@@ -52,7 +52,7 @@ class Glm4DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Glm4Attention(config, layer_idx)
+        self.self_attn = Glm4Attn(config, layer_idx)
         self.mlp = self.mlp_class(config)
         self.input_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Glm4RMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -91,7 +91,7 @@ class Glm4ModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": Glm4DecoderLayer, "attentions": Glm4Attention}
+    _can_record_outputs = {"hidden_states": Glm4DecoderLayer, "attentions": Glm4Attn}
 
 
 class Glm4Model(DenseDecoderForward, Glm4ModelBase):

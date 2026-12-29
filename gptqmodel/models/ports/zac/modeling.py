@@ -59,7 +59,7 @@ class CodeDecoder(nn.Module):
         return prediction + sum(book(codes[:, i]) for i, book in enumerate(books, 1))
 
 
-class LocalAttention(nn.Module):
+class LocalAttn(nn.Module):
     def __init__(self, width, cfg, window):
         super().__init__()
         self.dim = cfg["head_dim"]
@@ -102,7 +102,7 @@ class Block(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(width, eps=cfg["norm_eps"])
         self.post_attn_layernorm = nn.LayerNorm(width, eps=cfg["norm_eps"])
-        self.self_attn = LocalAttention(width, cfg, window)
+        self.self_attn = LocalAttn(width, cfg, window)
         self.mlp = nn.Module()
         inner = width * cfg["mlp_ratio"]
         self.mlp.up = nn.Linear(width, inner, bias=False)

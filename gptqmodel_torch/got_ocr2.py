@@ -10,10 +10,10 @@ from .activations import ACT2FN
 from .llama import StandaloneQwen2, _positive_int, _UnpaddedCausalMask
 from .llava import _ImageTokenDecoder, _normalize_image_checkpoint_index
 from .ocr_config import ocr_sam_config
-from .vision_windows import grid_attention, partition_vision_windows, restore_vision_windows
+from .vision_windows import grid_attn, partition_vision_windows, restore_vision_windows
 
 
-class _GridAttention(nn.Module):
+class _GridAttn(nn.Module):
     def __init__(self, config, side):
         super().__init__()
         width = config["hidden_size"]
@@ -26,7 +26,7 @@ class _GridAttention(nn.Module):
         self.rel_pos_w = nn.Parameter(torch.zeros(shape)) if config["use_rel_pos"] else None
 
     def forward(self, grid):
-        context, _ = grid_attention(
+        context, _ = grid_attn(
             self.fused_qkv(grid), self.heads, self.rel_pos_h, self.rel_pos_w,
         )
         return self.proj(context)
@@ -38,7 +38,7 @@ class _GridBlock(nn.Module):
         width = config["hidden_size"]
         self.local_window = local_window
         self.input_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
-        self.self_attn = _GridAttention(config, local_window or side)
+        self.self_attn = _GridAttn(config, local_window or side)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
         self.mlp = nn.Module()
         self.mlp.lin1 = nn.Linear(width, config["mlp_dim"])

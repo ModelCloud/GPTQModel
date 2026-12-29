@@ -18,7 +18,7 @@ from gptqmodel_torch.visual_tokens import OVIS2_VISUAL_ATOM_ID as VISUAL_ATOM_ID
 from ..model_entry import TypedModelBase
 from ..native.qwen2_5_vl.modeling_qwen2_5_vl import apply_rotary_pos_emb_vision
 from ..native.siglip.image_processing_siglip import SiglipImageProcessor
-from ..native.siglip2.modeling_siglip2 import Siglip2MLP, eager_attention_forward
+from ..native.siglip2.modeling_siglip2 import Siglip2MLP, eager_attn_forward
 from ..ovis2_5.vision_ovis2_5 import PackedVisionEncoder, Siglip2VisionEmbeddings
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
@@ -37,7 +37,7 @@ VIDEO_PLACEHOLDER = "<video>"
 VIDEO_PLACEHOLDER_ID = -201
 
 
-class Siglip2Attention(nn.Module):
+class Siglip2Attn(nn.Module):
     """SigLIP attention over packed NaViT sequences (one call per ``cu_seqlens`` window)."""
 
     def __init__(self, config):
@@ -64,12 +64,12 @@ class Siglip2Attention(nn.Module):
         if self.use_rope:
             cos, sin = position_embeddings
             queries, keys = apply_rotary_pos_emb_vision(queries, keys, cos, sin)
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
         lengths = (cu_seqlens[1:] - cu_seqlens[:-1]).tolist()
         outputs = [
-            attention_interface(
+            attn_interface(
                 self,
                 q.transpose(0, 1)[None],
                 k.transpose(0, 1)[None],
@@ -90,7 +90,7 @@ class Siglip2EncoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.embed_dim = config.hidden_size
         self.input_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
-        self.self_attn = Siglip2Attention(config)
+        self.self_attn = Siglip2Attn(config)
         self.post_attn_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
         self.mlp = Siglip2MLP(config)
 

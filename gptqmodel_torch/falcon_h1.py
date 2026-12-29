@@ -9,12 +9,12 @@ from torch.nn import functional as F
 
 from .hybrid_config import falcon_h1_config
 from .hybrid_decoder import HybridDecoder
-from .llama import _MLP, _Attention, _RMSNorm
+from .llama import _MLP, _Attn, _RMSNorm
 from .mamba2 import _Mixer
 from .mamba2_ops import gated_rms_norm
 
 
-class _FalconAttention(_Attention):
+class _FalconAttn(_Attn):
     def position_qk(self, q, k, rotations):
         return super().position_qk(q, k * self.key_multiplier, rotations)
 
@@ -46,7 +46,7 @@ class _FalconMixer(_Mixer):
 class _HybridLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = _FalconAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _FalconAttn(config, index, heads, kv_heads, head_dim, group)
         self.self_attn.key_multiplier = config["key_multiplier"]
         self.mamba = _FalconMixer(config, index, group)
         self.mlp = _MLP(config, group)

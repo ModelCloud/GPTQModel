@@ -11,7 +11,7 @@ from transformers.models.gemma4.modeling_gemma4 import Gemma4AudioRelPositionalE
 
 from gptqmodel.models.ports.native.gemma4.configuration_gemma4 import Gemma4AudioConfig as LocalConfig
 from gptqmodel.models.ports.native.gemma4.modeling_gemma4 import Gemma4AudioModel as LocalAudioModel
-from gptqmodel_torch.gemma4_media import Gemma4AudioAttention as LocalAttention
+from gptqmodel_torch.gemma4_media import Gemma4AudioAttn as LocalAttn
 from gptqmodel_torch.gemma4_media import Gemma4AudioRelPositionalEncoding as LocalPosition
 
 
@@ -72,7 +72,7 @@ def test_audio_attention_matches_reference(mask_kind, dtype):
     torch.manual_seed(23)
     reference_config, local_config = _configs()
     reference = ReferenceAttention(reference_config, 0).eval()
-    local = LocalAttention(local_config, 0).eval()
+    local = LocalAttn(local_config, 0).eval()
     with torch.no_grad():
         reference.per_dim_scale.copy_(torch.linspace(-0.5, 0.5, reference.head_dim))
         local.q.linear.weight.copy_(reference.q_proj.linear.weight)

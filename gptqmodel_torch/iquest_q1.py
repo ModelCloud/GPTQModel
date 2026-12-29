@@ -12,10 +12,10 @@ from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView
 from .dimensions import model_dimensions
-from .iquest_q1_attention import attention_context, validate_attention_mask
+from .iquest_q1_attention import attn_context, validate_attn_mask
 from .llama import _MLP, _StandaloneDecoder, packed_linear
 from .llama_layers import Float32GainRMSNorm
-from .model_config import _positive_float, _positive_int, attention_head_dim, normalize_iquest_q1_router_dtype
+from .model_config import _positive_float, _positive_int, attn_head_dim, normalize_iquest_q1_router_dtype
 from .model_nodes import describe_text_model
 from .nn import apply_rotary_prefix, rotary_cos_sin, topk_softmax
 from .outputs import DecoderOutput
@@ -93,7 +93,7 @@ def iquest_q1_config(config):
     kv_heads = _positive_int(config.get("key_value_heads"), "key_value_heads")
     if heads % kv_heads:
         raise ValueError("attention_heads must be divisible by key_value_heads")
-    head_dim = attention_head_dim(config.get("head_dim"), hidden, heads)
+    head_dim = attn_head_dim(config.get("head_dim"), hidden, heads)
     if head_dim % 2:
         raise ValueError("head_dim must be even")
     expert_width = _positive_int(config.get("intermediate_size"), "intermediate_size")
@@ -280,7 +280,7 @@ class _IQuestQ1Cache:
         self.batch_select_indices(beam_idx)
 
 
-class _IQuestQ1Attention(nn.Module):
+class _IQuestQ1Attn(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.index = index
@@ -329,7 +329,7 @@ class _IQuestQ1Attention(nn.Module):
             k, v, key_positions = cache.update(k, v, self.index, positions)
         else:
             key_positions = positions
-        context = attention_context(
+        context = attn_context(
             q, k, v, positions, key_positions, mask,
             window=self.window, scale=self.scale, sink_key=self.sink_key,
         )
@@ -404,7 +404,7 @@ class _IQuestQ1Layer(nn.Module):
         self.index = index
         self.layer_type = config["layer_types"][index]
         self.no_rope = index in config["no_rope_layers"]
-        self.self_attn = _IQuestQ1Attention(
+        self.self_attn = _IQuestQ1Attn(
             config, index, heads, kv_heads, head_dim, group
         )
         eps = config.get("rms_norm_eps", 1e-6)
@@ -440,14 +440,14 @@ class _IQuestQ1Layer(nn.Module):
             )
             layer_rotations = rotations
         attention_input = self.input_layernorm(hidden)
-        attention = self.self_attn(
+        attn = self.self_attn(
             attention_input, layer_rotations, mask, cache, positions
         )
-        attention = self.post_self_attn_layernorm(attention) * self.attn_scale
+        attn = self.post_self_attn_layernorm(attn) * self.attn_scale
         if self.index == 0:
-            residual = hidden + attention
+            residual = hidden + attn
         else:
-            residual = attention_input + attention
+            residual = attention_input + attn
         ffn_input = self.post_attn_layernorm(residual)
         mlp = self.mlp(ffn_input)
         if self.index == 0:
@@ -562,7 +562,7 @@ class StandaloneIQuestQ1(_StandaloneDecoder):
         offset = cache.get_seq_length() if cache is not None else 0
         length = hidden.shape[1]
         batch = hidden.shape[0]
-        validate_attention_mask(attention_mask, batch, self.config["attention_heads"], length, offset + length)
+        validate_attn_mask(attention_mask, batch, self.config["attention_heads"], length, offset + length)
         if position_ids is None:
             position_ids = (
                 torch.arange(offset, offset + length, device=hidden.device)[None, :]

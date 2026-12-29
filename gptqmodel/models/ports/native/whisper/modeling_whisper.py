@@ -32,7 +32,7 @@ from ...runtime import (
 )
 from ...runtime.loss import seq2seq_logits_and_loss
 from ..auto import NativeModelBase
-from ..bart.modeling_bart import BartAttention, shift_tokens_right
+from ..bart.modeling_bart import BartAttn, shift_tokens_right
 from .configuration_whisper import WhisperConfig
 from .generation_whisper import WhisperGenerationMixin
 
@@ -52,7 +52,7 @@ class WhisperPositionalEmbedding(nn.Embedding):
         return self.weight[position_ids]
 
 
-class WhisperAttention(BartAttention):
+class WhisperAttn(BartAttn):
     def __init__(self, embed_dim, num_heads, dropout=0.0, is_decoder=False, bias=True, is_causal=False,
                  layer_idx=None, config=None):
         super().__init__(embed_dim, num_heads, dropout, is_decoder, bias, is_causal,
@@ -72,11 +72,11 @@ class WhisperEncoderLayer(GradientCheckpointingLayer):
         width = config.d_model
         heads = config.decoder_attention_heads if decoder else config.encoder_attention_heads
         inner = config.decoder_ffn_dim if decoder else config.encoder_ffn_dim
-        self.self_attn = WhisperAttention(width, heads, config.attention_dropout, is_decoder=decoder,
+        self.self_attn = WhisperAttn(width, heads, config.attention_dropout, is_decoder=decoder,
                                           is_causal=decoder, config=config, layer_idx=layer_idx)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         if decoder:
-            self.cross_attn = WhisperAttention(width, heads, config.attention_dropout, is_decoder=True,
+            self.cross_attn = WhisperAttn(width, heads, config.attention_dropout, is_decoder=True,
                                                 config=config, layer_idx=layer_idx)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         self.activation_fn = ACT2FN[config.activation_function]
@@ -138,7 +138,7 @@ class WhisperModelBase(NativeModelBase):
 
 
 class WhisperEncoder(WhisperModelBase):
-    _can_record_outputs = {"hidden_states": WhisperEncoderLayer, "attentions": WhisperAttention}
+    _can_record_outputs = {"hidden_states": WhisperEncoderLayer, "attentions": WhisperAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -174,8 +174,8 @@ class WhisperDecoder(WhisperModelBase):
     main_input_name = "input_ids"
     _can_record_outputs = {
         "hidden_states": WhisperDecoderLayer,
-        "attentions": OutputRecorder(WhisperAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(WhisperAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(WhisperAttn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(WhisperAttn, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):

@@ -20,8 +20,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_gqa_forward as eager_attention_forward
-from gptqmodel_torch.deci_sink import nas_attention_mask, rerotate
+from gptqmodel_torch.attention import eager_gqa_forward as eager_attn_forward
+from gptqmodel_torch.deci_sink import nas_attn_mask, rerotate
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
@@ -257,7 +257,7 @@ class DeciLMLinear(nn.Module):
         return self.get_submodule(self.name)(x)
 
 
-class DeciLMAttention(nn.Module):
+class DeciLMAttn(nn.Module):
     def __init__(self, config, part, layer_idx):
         super().__init__()
         self.config, self.part, self.layer_idx = config, part, layer_idx
@@ -286,13 +286,13 @@ class DeciLMAttention(nn.Module):
         k = k * cos[:, None] + rotate_half(k) * sin[:, None]
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx, {"cos": cos, "sin": sin})
-        mask = nas_attention_mask(
+        mask = nas_attn_mask(
             q, k, attention_mask, self.part.get("window_length"), self.part.get("num_sink_tokens"),
             self.part.get("unshifted_sink", False), self.part.get("use_prefill_window_in_sink_attention", False),
         )
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation,
-                                                                    eager_attention_forward)
-        output, weights = attention_interface(
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation,
+                                                                    eager_attn_forward)
+        output, weights = attn_interface(
             self, q, k, v, mask, dropout=self.config.attention_dropout if self.training else 0.0,
             scaling=self.scaling, **kwargs,
         )
@@ -311,7 +311,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
         if self.has_attention:
             self.input_layernorm = DeciLMRMSNorm(config.hidden_size, config.rms_norm_eps)
             self.self_attn = (DeciLMLinear(config, "linear_attn") if attn.get("replace_with_linear")
-                              else DeciLMAttention(config, attn, layer_idx))
+                              else DeciLMAttn(config, attn, layer_idx))
         if self.has_mlp:
             self.post_attn_layernorm = DeciLMRMSNorm(config.hidden_size, config.rms_norm_eps)
             self.mlp = (DeciLMLinear(config, "linear_mlp") if ffn.get("replace_with_linear")
@@ -345,7 +345,7 @@ class DeciLMModelBase(TypedModelBase):
     _supports_sdpa = True
     _supports_flash_attn = False
     _supports_attention_backend = False
-    _can_record_outputs = {"hidden_states": DeciLMDecoderLayer, "attentions": DeciLMAttention}
+    _can_record_outputs = {"hidden_states": DeciLMDecoderLayer, "attentions": DeciLMAttn}
     # TF5's default _init_weights covers Linear, padded Embedding and DeciLMRMSNorm.
 
 

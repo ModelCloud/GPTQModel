@@ -119,19 +119,19 @@ class Gemma3nAudioRelativePositionEmbedding(nn.Module):
         return self.pos_proj(torch.cat((angles.sin(), angles.cos()), dim=-1))
 
 
-class Gemma3nAudioAttention(nn.Module):
+class Gemma3nAudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         # See ``_ClippedAudioModule``: the loader needs the config to rebuild
         # the init-only ``q_scale``/``softcap``/mask buffers on a shell.
         self.config = config
-        attention = config.conformer_attention
-        self.heads = attention.heads
+        attn = config.conformer_attention
+        self.heads = attn.heads
         self.head_dim = config.hidden_size // self.heads
-        self.chunk = attention.chunk_size
-        self.left = attention.context_left - 1
-        self.right = attention.context_right
-        self.cap = attention.logit_cap
+        self.chunk = attn.chunk_size
+        self.left = attn.context_left - 1
+        self.right = attn.context_right
+        self.cap = attn.logit_cap
         self.per_dim_scale = nn.Parameter(torch.zeros(self.head_dim))
         self.relative_position_embedding = Gemma3nAudioRelativePositionEmbedding(config)
         for name in ("q", "k", "v"):
@@ -183,12 +183,12 @@ class Gemma3nAudioAttention(nn.Module):
         return context.transpose(2, 3).reshape(batch, -1, self.heads * self.head_dim)[:, :time]
 
 
-class Gemma3nAudioConformerAttention(_ClippedAudioModule):
+class Gemma3nAudioConformerAttn(_ClippedAudioModule):
     def __init__(self, config):
         super().__init__(config)
         size = config.hidden_size
         self.pre_attn_norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
-        self.attn = Gemma3nAudioAttention(config)
+        self.attn = Gemma3nAudioAttn(config)
         self.post = nn.Linear(size, size, bias=False)
         self.post_norm = Gemma3nRMSNorm(size, config.rms_norm_eps)
 
@@ -217,7 +217,7 @@ class Gemma3nAudioConformerBlock(_ClippedAudioModule):
     def __init__(self, config):
         super().__init__(config)
         self.ffw_layer_start = Gemma3nAudioConformerFeedForward(config)
-        self.self_attn = Gemma3nAudioConformerAttention(config)
+        self.self_attn = Gemma3nAudioConformerAttn(config)
         self.lconv1d = Gemma3nAudioConformerLightConv1d(config)
         self.ffw_layer_end = Gemma3nAudioConformerFeedForward(config)
         self.norm = Gemma3nRMSNorm(config.hidden_size, config.rms_norm_eps)

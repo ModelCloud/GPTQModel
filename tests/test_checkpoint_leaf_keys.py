@@ -39,7 +39,7 @@ def test_checkpoint_key_chain_normalizes_released_names(key, expected):
 
 
 def test_bert_attention_container_is_preserved_against_the_runtime_tree():
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_container_key
 
     # The BERT encoder block keeps a distinct ``attention`` container whose
@@ -48,7 +48,7 @@ def test_bert_attention_container_is_preserved_against_the_runtime_tree():
     exists = lambda path: path == "encoder.layer.0.attention"  # noqa: E731
     container = canonicalize_container_key(key, exists=exists)
     assert container == key
-    assert canonicalize_attention_key(container) == "encoder.layer.0.attention.self.q.weight"
+    assert canonicalize_attn_key(container) == "encoder.layer.0.attention.self.q.weight"
 
 
 def test_dense_gate_is_not_renamed_without_ffn_context():

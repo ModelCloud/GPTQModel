@@ -118,7 +118,7 @@ class ParakeetEncoderFeedForward(nn.Module):
         return self.linear2(inner)
 
 
-class ParakeetEncoderAttention(nn.Module):
+class ParakeetEncoderAttn(nn.Module):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
@@ -203,7 +203,7 @@ class ParakeetEncoderBlock(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.feed_forward1 = ParakeetEncoderFeedForward(config)
-        self.self_attn = ParakeetEncoderAttention(config)
+        self.self_attn = ParakeetEncoderAttn(config)
         self.conv = ParakeetEncoderConvolutionModule(config)
         self.feed_forward2 = ParakeetEncoderFeedForward(config)
         self.norm_feed_forward1 = nn.LayerNorm(config.hidden_size)
@@ -236,7 +236,7 @@ class ParakeetModelBase(NativeModelBase):
             width = module.inv_freq.numel() * 2
             exponent = torch.arange(0, width, 2, device=module.inv_freq.device).float() / width
             init.copy_(module.inv_freq, 1 / (10000**exponent))
-        if isinstance(module, ParakeetEncoderAttention):
+        if isinstance(module, ParakeetEncoderAttn):
             std = self.config.initializer_range
             init.normal_(module.bias_u, std=std)
             init.normal_(module.bias_v, std=std)
@@ -244,7 +244,7 @@ class ParakeetModelBase(NativeModelBase):
     def _get_subsampling_output_length(self, input_lengths):
         return self.encoder._get_subsampling_output_length(input_lengths)
 
-    def _get_output_attention_mask(self, attention_mask, target_length=None):
+    def _get_output_attn_mask(self, attention_mask, target_length=None):
         lengths = self._get_subsampling_output_length(attention_mask.sum(-1))
         if target_length is None:
             target_length = self._get_subsampling_output_length(attention_mask.size(1))
@@ -256,7 +256,7 @@ class ParakeetEncoder(ParakeetModelBase):
         factor = self.config.subsampling_factor
         return (input_lengths + factor - 1) // factor
 
-    _can_record_outputs = {"hidden_states": ParakeetEncoderBlock, "attentions": ParakeetEncoderAttention}
+    _can_record_outputs = {"hidden_states": ParakeetEncoderBlock, "attentions": ParakeetEncoderAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -274,7 +274,7 @@ class ParakeetEncoder(ParakeetModelBase):
         positions = self.encode_positions(state)
         positions = F.dropout(positions, self.config.dropout_positions, self.training)
         state = F.dropout(state, self.config.dropout, self.training)
-        valid = self._get_output_attention_mask(attention_mask, state.size(1)) if attention_mask is not None else None
+        valid = self._get_output_attn_mask(attention_mask, state.size(1)) if attention_mask is not None else None
         mask = None if valid is None else (valid[:, None, :, None] & valid[:, None, None, :])
         for layer in self.layers:
             if self.training and torch.rand(()) < self.config.layerdrop:
@@ -345,7 +345,7 @@ class ParakeetForCTC(ParakeetModelBase, GenerationMixin):
         output = self(input_features, attention_mask=attention_mask, **kwargs)
         tokens = output.logits.argmax(-1)
         if attention_mask is not None:
-            valid = self._get_output_attention_mask(attention_mask, tokens.size(1))
+            valid = self._get_output_attn_mask(attention_mask, tokens.size(1))
             tokens = tokens.masked_fill(~valid, self.config.pad_token_id)
         if return_dict_in_generate:
             return ParakeetCTCGenerateOutput(tokens, output.logits, output.attentions, output.hidden_states)

@@ -31,7 +31,7 @@ from ...runtime import (
 )
 
 
-def get_cross_attention_token_mask(input_ids: list[int], image_token_id: int) -> list[list[int]]:
+def get_cross_attn_token_mask(input_ids: list[int], image_token_id: int) -> list[list[int]]:
     """
     Generate a cross-attention token mask for image tokens in the input sequence.
 
@@ -79,7 +79,7 @@ def get_cross_attention_token_mask(input_ids: list[int], image_token_id: int) ->
     return vision_masks
 
 
-def convert_sparse_cross_attention_mask_to_dense(
+def convert_sparse_cross_attn_mask_to_dense(
     cross_attention_token_mask: list[list[list[int]]],
     num_tiles: list[list[int]],
     max_num_tiles: int,
@@ -223,10 +223,10 @@ class MllamaProcessor(ProcessorMixin):
         # Create cross attention mask
         if images is not None and text is not None:
             cross_attention_token_mask = [
-                get_cross_attention_token_mask(token_ids, self.image_token_id)
+                get_cross_attn_token_mask(token_ids, self.image_token_id)
                 for token_ids in text_inputs["input_ids"]
             ]
-            cross_attention_mask = convert_sparse_cross_attention_mask_to_dense(
+            cross_attention_mask = convert_sparse_cross_attn_mask_to_dense(
                 cross_attention_token_mask,
                 num_tiles=num_tiles,
                 max_num_tiles=self.image_processor.max_image_tiles,

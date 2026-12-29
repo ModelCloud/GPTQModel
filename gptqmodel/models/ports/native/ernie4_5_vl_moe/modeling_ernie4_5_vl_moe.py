@@ -27,7 +27,7 @@ class Ernie4_5_VLMoeRMSNorm(core.Ernie4_5_MoeRMSNorm):
     pass
 
 
-class Ernie4_5_VLMoeTextAttention(core.Ernie4_5_MoeAttention):
+class Ernie4_5_VLMoeTextAttn(core.Ernie4_5_MoeAttn):
     pass
 
 
@@ -84,7 +84,7 @@ class Ernie4_5_VLMoeVisionBlock(vision.VisionBlock):
 
 class Ernie4_5_VLMoeVisionTransformerModel(Ernie4_5_VLMoeModelBase):
     config_class = Ernie4_5_VLMoeVisionConfig
-    _can_record_outputs = {"hidden_states": Ernie4_5_VLMoeVisionBlock, "attentions": vision.VisionAttention}
+    _can_record_outputs = {"hidden_states": Ernie4_5_VLMoeVisionBlock, "attentions": vision.VisionAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -193,7 +193,7 @@ class Ernie4_5_VLMoeMoeBlock(nn.Module):
 class Ernie4_5_VLMoeDecoderLayer(core.Ernie4_5_MoeDecoderLayer):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
-        self.self_attn = Ernie4_5_VLMoeTextAttention(config, layer_idx)
+        self.self_attn = Ernie4_5_VLMoeTextAttn(config, layer_idx)
         self.self_attn.layer_type = "full_attention"
         self.mlp = (
             Ernie4_5_VLMoeMoeBlock(config)
@@ -261,7 +261,7 @@ class Ernie4_5_VLMoeTextModel(MultimodalTextModel, Ernie4_5_VLMoeModelBase):
     output_class = MoeModelOutputWithPast
     _can_record_outputs = {
         "hidden_states": Ernie4_5_VLMoeDecoderLayer,
-        "attentions": core.Ernie4_5_MoeAttention,
+        "attentions": core.Ernie4_5_MoeAttn,
         "router_logits": OutputRecorder(Ernie4_5_VLMoeMoeBlock, index=1),
     }
 

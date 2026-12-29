@@ -12,8 +12,8 @@ from transformers import CpmAntForCausalLM as HFCpmAntForCausalLM
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.cpmant import CpmAntConfig, CpmAntForCausalLM
 from gptqmodel_torch.attention_keys import (
-    attention_checkpoint_key_candidates,
-    canonicalize_attention_key,
+    attn_checkpoint_key_candidates,
+    canonicalize_attn_key,
     resolve_projection_name,
 )
 from gptqmodel_torch.cpmant import StandaloneCpmAnt
@@ -66,12 +66,12 @@ def test_cpmant_released_projection_names_map_to_canonical_runtime():
         assert definition.checkpoint_key_for_load(released_key) == canonical_key
         assert definition.checkpoint_key_for_save(canonical_key) == released_key
         assert StandaloneCpmAnt.checkpoint_export_key(canonical_key) == released_key
-        assert canonicalize_attention_key(
+        assert canonicalize_attn_key(
             f"cpmant.encoder.layers.0.self_attn.attention.{released}.weight"
         ) == canonical_key
         assert (
             f"cpmant.encoder.layers.0.self_attn.attention.{released}.weight"
-            in attention_checkpoint_key_candidates(canonical_key)
+            in attn_checkpoint_key_candidates(canonical_key)
         )
 
 

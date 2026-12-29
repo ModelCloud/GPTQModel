@@ -47,13 +47,13 @@ class _Inkling2Plan(_RoutedGatedPlan):
         return {"bank": _ResidualBank(inkling2_empty_bank(hidden))}
 
     def replay_phases(self, layer):
-        attention_inputs = (
+        attn_inputs = (
             ("self_attn.q.linear", "self_attn.out.gate"),
             ("self_attn.k.linear",),
             ("self_attn.v.linear",),
         )
         return (
-            _CalibrationPhase(attention_inputs),
+            _CalibrationPhase(attn_inputs),
             _CalibrationPhase((("self_attn.out.linear",),)),
             *self.expert_phases(layer),
         )

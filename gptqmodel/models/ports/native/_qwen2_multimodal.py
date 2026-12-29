@@ -24,14 +24,14 @@ from ..runtime import (
 )
 from .configuration_vision_geometry import normalize_video_timing
 from .qwen2.modeling_qwen2 import (
-    Qwen2Attention,
+    Qwen2Attn,
     Qwen2DecoderLayer,
     Qwen2MLP,
     Qwen2ModelBase,
     Qwen2RMSNorm,
     Qwen2RotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 
 
@@ -44,7 +44,7 @@ class MultimodalRotaryEmbedding(Qwen2RotaryEmbedding):
         return select_multimodal_rotary(cos, sections), select_multimodal_rotary(sin, sections)
 
 
-class MultimodalAttention(Qwen2Attention):
+class MultimodalAttn(Qwen2Attn):
     def forward(
         self, hidden_states, attention_mask=None, position_ids=None, cache=None, position_embeddings=None, **kwargs
     ):
@@ -56,8 +56,8 @@ class MultimodalAttention(Qwen2Attention):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        result, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        result, weights = attn(
             self,
             q,
             k,
@@ -75,7 +75,7 @@ class MultimodalDecoderLayer(Qwen2DecoderLayer):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.hidden_size = config.hidden_size
-        self.self_attn = MultimodalAttention(config, layer_idx)
+        self.self_attn = MultimodalAttn(config, layer_idx)
         self.mlp = Qwen2MLP(config)
         self.input_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Qwen2RMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -87,7 +87,7 @@ class MultimodalTextModel(Qwen2ModelBase):
     output_class = BaseModelOutputWithPast
     layer_class = MultimodalDecoderLayer
     rotary_class = MultimodalRotaryEmbedding
-    _can_record_outputs = {"hidden_states": MultimodalDecoderLayer, "attentions": MultimodalAttention}
+    _can_record_outputs = {"hidden_states": MultimodalDecoderLayer, "attentions": MultimodalAttn}
 
     def __init__(self, config):
         super().__init__(config)

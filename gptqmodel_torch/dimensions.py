@@ -9,7 +9,7 @@ from .deepseek_v41.engram_config import EngramConfig
 from .deltanet_config import AgnesDeltaNetConfig, DeltaNetConfig, LaraDeltaNetConfig, OlmoDeltaNetConfig
 from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig
 from .gemma3n_altup_config import AltUpConfig
-from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
+from .gemma3n_conformer_config import ConformerAttnConfig, SubsamplingConvConfig
 from .gemma4_patch_config import VisionPatchConfig
 from .gemma4_unified_patch_config import PatchEmbeddingConfig
 from .gemma4_window_config import AudioWindowConfig
@@ -17,7 +17,7 @@ from .gemma_ple_config import GemmaPleConfig
 from .hunyuan_patch_grid import PatchGridConfig
 from .hybrid_mamba_config import JambaMixerConfig, ZambaMixerConfig
 from .inkling2_loop_config import InklingLoopConfig, SinglePassConfig
-from .inkling_sliding import Inkling2LoopSlidingAttentionConfig, Inkling2SlidingAttentionConfig, SlidingAttentionConfig
+from .inkling_sliding import Inkling2LoopSlidingAttnConfig, Inkling2SlidingAttnConfig, SlidingAttnConfig
 from .inkling_vocabulary import INKLING_TEXT_TYPES, INKLING_VOCABULARIES
 from .mimo_projection import MiMoProjectionConfig
 from .mla_config import LATENT_PROJECTION_FAMILIES, LatentProjectionConfig
@@ -35,9 +35,9 @@ from .ssd_config import BambaMixerConfig, Zamba2MixerConfig
 _SLIDING_ATTENTION = {
     "mimo_v2": MiMoProjectionConfig,
     "mimo_v2_flash": MiMoProjectionConfig,
-    "inkling_text": SlidingAttentionConfig,
-    "inkling2_text": Inkling2SlidingAttentionConfig,
-    "inkling2_loop_text": Inkling2LoopSlidingAttentionConfig,
+    "inkling_text": SlidingAttnConfig,
+    "inkling2_text": Inkling2SlidingAttnConfig,
+    "inkling2_loop_text": Inkling2LoopSlidingAttnConfig,
 }
 _DELTA_NET_FAMILIES = {
     **dict.fromkeys(("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text", *QWEN4_TEXT_FAMILIES), DeltaNetConfig),
@@ -179,9 +179,9 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     ):
         PatchGridConfig.translate(result, "patch_grid", checkpoint=checkpoint, source=source)
     if family == "raon1_mini":
-        from .raon1_mini_config import RaonDeltaAttentionConfig
+        from .raon1_mini_config import RaonDeltaAttnConfig
 
-        result = RaonDeltaAttentionConfig.expand_checkpoint(result)
+        result = RaonDeltaAttnConfig.expand_checkpoint(result)
     if "latent_projection" in result and (
         family in LATENT_PROJECTION_FAMILIES or isinstance(result["latent_projection"], LatentProjectionConfig)
     ):
@@ -282,7 +282,7 @@ def _dimensions(config, checkpoint, source=None, family=None, layer_field=None, 
     if family == "gemma4_audio":
         AudioWindowConfig.translate(result, "attention_window", checkpoint=checkpoint, source=source)
     if family == "gemma3n_audio":
-        ConformerAttentionConfig.translate(result, "conformer_attention", checkpoint=checkpoint, source=source)
+        ConformerAttnConfig.translate(result, "conformer_attention", checkpoint=checkpoint, source=source)
         SubsamplingConvConfig.translate(result, "subsampling_conv", checkpoint=checkpoint, source=source)
     if family == "gemma3n_text":
         AltUpConfig.translate(result, "altup", checkpoint=checkpoint, source=source)

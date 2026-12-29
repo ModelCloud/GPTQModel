@@ -13,7 +13,7 @@ import torch
 from torch import nn
 
 from ..native.qwen2.modeling_qwen2 import (
-    Qwen2Attention,
+    Qwen2Attn,
     Qwen2ForCausalLM,
     Qwen2MLP,
     Qwen2Model,
@@ -33,7 +33,7 @@ class MiMoMTPLayers(nn.Module):
         self.hidden_layernorm = Qwen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.input_proj = nn.Linear(2 * config.hidden_size, config.hidden_size, bias=False)
         self.final_layernorm = Qwen2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.self_attn = Qwen2Attention(config, layer_idx=0)
+        self.self_attn = Qwen2Attn(config, layer_idx=0)
         self.mlp = Qwen2MLP(config)
 
     def forward(

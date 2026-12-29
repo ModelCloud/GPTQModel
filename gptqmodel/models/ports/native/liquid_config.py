@@ -6,7 +6,7 @@ from gptqmodel_torch.lfm_config import adjusted_ffn_width
 from .decoder_geometry import DecoderGeometryOverrides, InferredHeadDim
 
 
-class LiquidAttentionConfig(InferredHeadDim):
+class LiquidAttnConfig(InferredHeadDim):
     """Resolve per-layer geometry and checkpoint gating options before building the decoder."""
 
     geometry_fields = (*DecoderGeometryOverrides.geometry_fields, "num_attention_heads_per_layer", "gating", "use_attention_gate")
@@ -32,8 +32,8 @@ class LiquidFeedForwardConfig(DecoderGeometryOverrides):
         self.ffn_width = width
 
 
-class LiquidDecoderConfig(LiquidAttentionConfig, LiquidFeedForwardConfig):
-    geometry_fields = (*LiquidAttentionConfig.geometry_fields, *LiquidFeedForwardConfig.width_fields)
+class LiquidDecoderConfig(LiquidAttnConfig, LiquidFeedForwardConfig):
+    geometry_fields = (*LiquidAttnConfig.geometry_fields, *LiquidFeedForwardConfig.width_fields)
 
 
 def normalize_liquid_decoder_config(config):

@@ -111,7 +111,7 @@ def rotate(x, tables):
     return x * cos + rotate_half(x) * sin
 
 
-class DecoderAttention(nn.Module):
+class DecoderAttn(nn.Module):
     def __init__(self, cfg, index, cross=False):
         super().__init__()
         self.index = index
@@ -151,8 +151,8 @@ class DecoderAttention(nn.Module):
 class DecoderLayer(nn.Module):
     def __init__(self, cfg, index):
         super().__init__()
-        self.self_attn = DecoderAttention(cfg, index)
-        self.cross_attn = DecoderAttention(cfg, index, cross=True)
+        self.self_attn = DecoderAttn(cfg, index)
+        self.cross_attn = DecoderAttn(cfg, index, cross=True)
         self.mlp = FeedForward(cfg)
         self.input_layernorm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
         self.cross_attn_layer_norm = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)

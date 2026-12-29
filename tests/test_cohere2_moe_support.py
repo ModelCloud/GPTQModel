@@ -109,7 +109,7 @@ def test_cohere2_moe_dense_full_attention_matches_reference_rope(prefix_pattern,
     )
 
     from gptqmodel.models.ports.native.cohere2_moe.configuration_cohere2_moe import Cohere2MoeConfig
-    from gptqmodel.models.ports.native.cohere2_moe.modeling_cohere2_moe import Cohere2MoeAttention
+    from gptqmodel.models.ports.native.cohere2_moe.modeling_cohere2_moe import Cohere2MoeAttn
 
     options = {
         "vocab_size": 64,
@@ -133,7 +133,7 @@ def test_cohere2_moe_dense_full_attention_matches_reference_rope(prefix_pattern,
         "attn_implementation": "eager",
     }
     reference = ReferenceCohere2MoeAttention(transformers.Cohere2MoeConfig(**options), 1).to(dtype).eval()
-    candidate = Cohere2MoeAttention(Cohere2MoeConfig(**options), 1).to(dtype).eval()
+    candidate = Cohere2MoeAttn(Cohere2MoeConfig(**options), 1).to(dtype).eval()
 
     assert candidate.sliding_window is None
     assert candidate.force_rope == (prefix_pattern == 1)

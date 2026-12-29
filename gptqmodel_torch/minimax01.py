@@ -8,21 +8,21 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .decoder_variants import _PartialRotaryAttention
+from .decoder_variants import _PartialRotaryAttn
 from .hybrid_decoder import HybridDecoder
 from .lightning import lightning_blocks, lightning_head_rates
-from .llama import _MLP, _Attention, _Layer, _RMSNorm, _rotary, packed_linear
+from .llama import _MLP, _Attn, _Layer, _RMSNorm, _rotary, packed_linear
 from .mixtral import SparseExpertMLP, StandaloneMixtral
-from .model_config import _partial_rotary_width, _positive_int, attention_head_dim
+from .model_config import _partial_rotary_width, _positive_int, attn_head_dim
 
 
-class _MiniMaxFullAttention(_PartialRotaryAttention):
+class _MiniMaxFullAttn(_PartialRotaryAttn):
     def position_qk(self, q, k, rotations):
         q_rotated, k_rotated = super().position_qk(q, k, rotations)
         return q_rotated.to(q.dtype), k_rotated.to(k.dtype)
 
 
-class _MiniMaxLightningAttention(_Attention):
+class _MiniMaxLightningAttn(_Attn):
     is_fused_qkv = True
     output_projection_name = "out"
 
@@ -63,8 +63,8 @@ class _MiniMax01Layer(_Layer):
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         self.lightning = config["layer_types"][index] == "linear_attention"
-        attention = _MiniMaxLightningAttention if self.lightning else _MiniMaxFullAttention
-        super().__init__(config, index, heads, kv_heads, head_dim, group, attention_class=attention)
+        attn = _MiniMaxLightningAttn if self.lightning else _MiniMaxFullAttn
+        super().__init__(config, index, heads, kv_heads, head_dim, group, attn_class=attn)
         self.postnorm = config["postnorm"]
         prefix = "linear_attn" if self.lightning else "full_attn"
         self.attn_alpha = config.get(f"{prefix}_alpha_factor", 1.0)
@@ -79,10 +79,10 @@ class _MiniMax01Layer(_Layer):
 
     def forward(self, x, rotations, mask, recurrent_mask, cache):
         h = self.input_layernorm(x)
-        attention = self.self_attn
+        attn = self.self_attn
         update = (
-            attention(h, rotations, mask, cache, recurrent_mask=recurrent_mask)
-            if self.lightning else attention(h, rotations, mask, cache)
+            attn(h, rotations, mask, cache, recurrent_mask=recurrent_mask)
+            if self.lightning else attn(h, rotations, mask, cache)
         )
         x = (h if self.postnorm else x) * self.attn_alpha + update * self.attn_beta
         h = self.post_attn_layernorm(x)
@@ -109,7 +109,7 @@ class StandaloneMiniMax01(HybridDecoder, StandaloneMixtral):
         layers = _positive_int(settings.get("layers_hidden"), "layers_hidden")
         heads = _positive_int(settings.get("attention_heads"), "attention_heads")
         width = _positive_int(settings.get("hidden_size"), "hidden_size")
-        head_dim = attention_head_dim(settings.get("head_dim"), width, heads)
+        head_dim = attn_head_dim(settings.get("head_dim"), width, heads)
         _positive_int(settings["block_size"], "block_size")
         if settings.get("layer_types") is None:
             settings["layer_types"] = ["linear_attention" if i % 2 else "full_attention" for i in range(layers)]

@@ -13,7 +13,7 @@ from .exaone_config import exaone4_config, exaone_config, exaone_moe_config
 from .gpt2 import _Transformer
 from .llama import (
     _MLP,
-    _Attention,
+    _Attn,
     _Layer,
     _positive_float,
     _positive_int,
@@ -33,7 +33,7 @@ class _ReleasedBlock(nn.Module):
         super().__init__()
         self.input_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.self_attn = nn.Module()
-        self.self_attn.attention = _Attention(config, index, heads, kv, dim, group)
+        self.self_attn.attention = _Attn(config, index, heads, kv, dim, group)
         self.post_attn_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.mlp = _MLP(config, group)
 
@@ -69,12 +69,12 @@ class StandaloneExaone(_StandaloneDecoder):
                     factor = self.max_context / self.original_context
                 self.short_factor = fixed.pop("short_factor", None)
                 self.long_factor = fixed.pop("long_factor", None)
-                attention = fixed.pop("attention_factor", None)
-                if attention is None and factor > 1:
+                attn = fixed.pop("attention_factor", None)
+                if attn is None and factor > 1:
                     if self.original_context <= 1:
                         raise ValueError("LongRoPE requires an original context greater than one")
-                    attention = math.sqrt(1 + math.log(factor) / math.log(self.original_context))
-                self.attention_factor = _positive_float(1.0 if attention is None else attention, "attention_factor")
+                    attn = math.sqrt(1 + math.log(factor) / math.log(self.original_context))
+                self.attention_factor = _positive_float(1.0 if attn is None else attn, "attention_factor")
             self.position_factor = _positive_float(factor, "factor")
             settings["rope_parameters"] = fixed
         else:
@@ -145,7 +145,7 @@ class StandaloneExaone(_StandaloneDecoder):
         return rename_checkpoint_keys(index, rename, "EXAONE")
 
 
-class _Exaone4Attention(_Attention):
+class _Exaone4Attn(_Attn):
     def __init__(self, config, index, heads, kv, dim, group):
         super().__init__(config, index, heads, kv, dim, group)
         self.per_head_qk_norm = True
@@ -157,7 +157,7 @@ class _Exaone4Attention(_Attention):
 
 
 class _Exaone4Layer(_PostNormLayer):
-    attention_class = _Exaone4Attention
+    attn_class = _Exaone4Attn
     norm_class = _RMSNorm
 
 
@@ -188,7 +188,7 @@ class _ExaoneClampedExperts(_RoutedMLP):
 
 
 class _ExaoneMoeLayer(_Layer):
-    attention_class = _Exaone4Attention
+    attn_class = _Exaone4Attn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         limit = config["swiglu_limits"][index]

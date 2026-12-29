@@ -16,7 +16,7 @@ from gptqmodel_torch.qwen4_ple import TorchNGramEmbedding, TorchPLELayer
 
 from ._qwen_delta import GatedDeltaNet
 from ._qwen_hybrid import HybridMoE, HybridMultimodalRotaryEmbedding, HybridModelBase
-from .qwen2.modeling_qwen2 import eager_attention_forward
+from .qwen2.modeling_qwen2 import eager_attn_forward
 from .qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
 from .qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel
 from .qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeTopKRouter, load_balancing_loss_func
@@ -103,6 +103,6 @@ __all__ = [
     "Qwen4ExpVisionConfig",
     "Qwen4ExpVisionModel",
     "apply_rotary_pos_emb",
-    "eager_attention_forward",
+    "eager_attn_forward",
     "load_balancing_loss_func",
 ]

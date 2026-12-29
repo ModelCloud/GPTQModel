@@ -73,7 +73,7 @@ def apply_rotary_pos_emb(tensor, positions, alpha, config):
     return torch.cat((rot, tensor[..., dim:].float()), dim=-1).to(tensor.dtype)
 
 
-class QWenAttention(nn.Module):
+class QWenAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -159,7 +159,7 @@ class QWenBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.self_attn = QWenAttention(config, layer_idx)
+        self.self_attn = QWenAttn(config, layer_idx)
         self.post_attn_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = QWenMLP(config)
 

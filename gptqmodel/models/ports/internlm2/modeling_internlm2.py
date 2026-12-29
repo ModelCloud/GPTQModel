@@ -24,7 +24,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
-from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -114,7 +114,7 @@ class InternLM2MLP(nn.Module):
         return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
-class InternLM2Attention(nn.Module):
+class InternLM2Attn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -148,10 +148,10 @@ class InternLM2Attention(nn.Module):
         query, key = apply_rotary_pos_emb(query, key, cos, sin)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        output, weights = attention_interface(
+        output, weights = attn_interface(
             self, query, key, value, attention_mask, dropout=0.0, scaling=self.scaling, **kwargs,
         )
         output = output.reshape(batch, length, -1).contiguous()
@@ -166,7 +166,7 @@ class InternLM2Attention(nn.Module):
 class InternLM2DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = InternLM2Attention(config, layer_idx)
+        self.self_attn = InternLM2Attn(config, layer_idx)
         self.mlp = InternLM2MLP(config)
         self.input_layernorm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.ffn_norm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -192,7 +192,7 @@ class InternLM2ModelBase(TypedModelBase):
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": InternLM2DecoderLayer,
-        "attentions": InternLM2Attention,
+        "attentions": InternLM2Attn,
     }
 
     @torch.no_grad()

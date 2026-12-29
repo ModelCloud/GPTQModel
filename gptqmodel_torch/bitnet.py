@@ -8,7 +8,7 @@ from .activations import ACT2FN
 from .attention import eager_gqa
 from .bitnet_ops import bitnet_input, ternary_weights
 from .dense_decoder_config import bitnet_config
-from .llama import _MLP, _Attention, _Layer, _RMSNorm, _StandaloneDecoder
+from .llama import _MLP, _Attn, _Layer, _RMSNorm, _StandaloneDecoder
 
 
 class _TernaryProjection:
@@ -26,7 +26,7 @@ class _TernaryProjection:
         return self.tensor if rows is None else self.tensor[slice(*rows)]
 
 
-class _BitNetAttention(_Attention):
+class _BitNetAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.online = config["bitnet_online"]
@@ -64,7 +64,7 @@ class _BitNetMLP(_MLP):
 
 
 class _BitNetLayer(_Layer):
-    attention_class = _BitNetAttention
+    attn_class = _BitNetAttn
     mlp_class = _BitNetMLP
 
 

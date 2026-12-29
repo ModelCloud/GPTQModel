@@ -5,12 +5,12 @@
 import torch
 from torch import nn
 
-from .attention import doge_attention_bias
+from .attention import doge_attn_bias
 from .dense_decoder_config import doge_config
-from .llama import _Attention, _Layer, _StandaloneDecoder
+from .llama import _Attn, _Layer, _StandaloneDecoder
 
 
-class _DogeAttention(_Attention):
+class _DogeAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.keep = config["keep_window_size"]
@@ -18,12 +18,12 @@ class _DogeAttention(_Attention):
         self.dt_proj = nn.Linear(kv_heads * head_dim, kv_heads, bias=config["attention_bias"])
 
     def attend(self, q, k, v, mask):
-        bias = doge_attention_bias(v, mask, q.size(-2), self.repeats, self.A, self.dt_proj, self.keep)
+        bias = doge_attn_bias(v, mask, q.size(-2), self.repeats, self.A, self.dt_proj, self.keep)
         return super().attend(q, k, v, bias)
 
 
 class _DogeLayer(_Layer):
-    attention_class = _DogeAttention
+    attn_class = _DogeAttn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)

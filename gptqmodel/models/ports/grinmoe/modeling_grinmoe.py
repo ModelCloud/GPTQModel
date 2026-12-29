@@ -21,7 +21,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
-from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.phimoe_ops import sparsemixer as _sparsemixer
@@ -129,7 +129,7 @@ class GRINMoERotaryEmbedding(nn.Module):
         return emb.cos().to(x.dtype).unsqueeze(1), emb.sin().to(x.dtype).unsqueeze(1)
 
 
-class GRINMoEAttention(nn.Module):
+class GRINMoEAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -158,10 +158,10 @@ class GRINMoEAttention(nn.Module):
         key = key * cos + rotate_half(key) * sin
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        output, weights = attention_interface(
+        output, weights = attn_interface(
             self, query, key, value, attention_mask,
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,
         )
@@ -171,7 +171,7 @@ class GRINMoEAttention(nn.Module):
 class GRINMoEDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = GRINMoEAttention(config, layer_idx)
+        self.self_attn = GRINMoEAttn(config, layer_idx)
         self.mlp = GRINMoESparseMoeBlock(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -199,7 +199,7 @@ class GRINMoEModelBase(TypedModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(GRINMoESparseMoeBlock, index=1),
         "hidden_states": GRINMoEDecoderLayer,
-        "attentions": GRINMoEAttention,
+        "attentions": GRINMoEAttn,
     }
 
     def _init_weights(self, module):

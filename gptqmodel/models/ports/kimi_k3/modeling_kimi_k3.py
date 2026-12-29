@@ -44,7 +44,7 @@ from .configuration_kimi_k3 import KimiK3Config
 from .modeling_kimi_linear import KimiDynamicCache, KimiLinearForCausalLM
 
 
-def multihead_attention(
+def multihead_attn(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
@@ -89,7 +89,7 @@ def multihead_attention(
     return attn_out
 
 
-def eager_attention(
+def eager_attn(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
@@ -119,7 +119,7 @@ def eager_attention(
     return attn_output
 
 
-def sdpa_attention(q, k, v, q_cu_seqlens=None, k_cu_seqlens=None, **kwargs):
+def sdpa_attn(q, k, v, q_cu_seqlens=None, k_cu_seqlens=None, **kwargs):
     outputs = []
     for (qa, qb), (ka, kb) in zip(zip(q_cu_seqlens[:-1], q_cu_seqlens[1:]), zip(k_cu_seqlens[:-1], k_cu_seqlens[1:])):
         output = F.scaled_dot_product_attention(
@@ -130,9 +130,9 @@ def sdpa_attention(q, k, v, q_cu_seqlens=None, k_cu_seqlens=None, **kwargs):
 
 
 VL_VISION_ATTENTION_FUNCTIONS = {
-    "flash_attention_2": multihead_attention,
-    "eager": eager_attention,
-    "sdpa": sdpa_attention,
+    "flash_attention_2": multihead_attn,
+    "eager": eager_attn,
+    "sdpa": sdpa_attn,
 }
 
 
@@ -454,7 +454,7 @@ class MoonViTEncoderLayer(nn.Module):
         self.wqkv = nn.Linear(hidden_dim, self.qkv_hidden_size * 3, bias=attn_bias)
         self.wo = nn.Linear(self.qkv_hidden_size, hidden_dim, bias=attn_bias)
 
-    def attention_qkvpacked(
+    def attn_qkvpacked(
         self,
         x: torch.Tensor,
         cu_seqlens: torch.Tensor,
@@ -504,7 +504,7 @@ class MoonViTEncoderLayer(nn.Module):
         residual = hidden_states
         hidden_states = self.norm0(hidden_states)
 
-        hidden_states = self.attention_qkvpacked(hidden_states, cu_seqlens, max_seqlen, rope_freqs_cis)
+        hidden_states = self.attn_qkvpacked(hidden_states, cu_seqlens, max_seqlen, rope_freqs_cis)
         hidden_states = residual + hidden_states
 
         residual = hidden_states

@@ -19,14 +19,14 @@ from gptqmodel_torch.gemma3n_layers import (
 )
 from gptqmodel_torch.gemma3n_media import (
     AudioTower,
-    Gemma3nAudioAttention,
+    Gemma3nAudioAttn,
     Gemma3nAudioRelativePositionEmbedding,
     Gemma3nMultimodalEmbedder,
     MediaInputs,
     _ClippedAudioModule,
 )
 from gptqmodel_torch.gemma3n_media import (
-    Gemma3nAudioConformerAttention as Gemma3nAudioConformerAttention,
+    Gemma3nAudioConformerAttn,
 )
 from gptqmodel_torch.gemma3n_media import (
     Gemma3nAudioConformerBlock as Gemma3nAudioConformerBlock,
@@ -70,7 +70,7 @@ from ..gemma3.modeling_gemma3 import (
     Gemma3ForCausalLM,
     Gemma3RotaryEmbedding,
     Gemma3TextScaledWordEmbedding,
-    eager_attention_forward,
+    eager_attn_forward,
     rotate_half,
 )
 from .configuration_gemma3n import Gemma3nAudioConfig, Gemma3nConfig, Gemma3nTextConfig
@@ -107,7 +107,7 @@ class Gemma3nModelBase(NativeModelBase):
             module.reset_frequencies()
         elif isinstance(module, _ClippedAudioModule):
             init.constant_(module.gradient_clipping, module.clip_value)
-        elif isinstance(module, Gemma3nAudioAttention):
+        elif isinstance(module, Gemma3nAudioAttn):
             init.zeros_(module.per_dim_scale)
             init.constant_(module.q_scale, module.query_scale())
             init.constant_(module.softcap, module.cap)
@@ -116,7 +116,7 @@ class Gemma3nModelBase(NativeModelBase):
             init.copy_(module.inv_timescales, module.timescales(module.inv_timescales.device))
 
 
-class Gemma3nTextAttention(nn.Module):
+class Gemma3nTextAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -167,8 +167,8 @@ class Gemma3nTextAttention(nn.Module):
                 key, value = cache.update(key, value, self.layer_idx)
             if self.store_full_length_kv and shared_kv_states is not None:
                 shared_kv_states[self.layer_type] = key, value
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self,
             query,
             key,
@@ -187,7 +187,7 @@ class Gemma3nTextDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.self_attn = Gemma3nTextAttention(config, layer_idx)
+        self.self_attn = Gemma3nTextAttn(config, layer_idx)
         self.mlp = Gemma3nTextMLP(config, layer_idx)
         size = config.hidden_size
         for name in (
@@ -216,7 +216,7 @@ class Gemma3nTextDecoderLayer(GradientCheckpointingLayer):
         **kwargs,
     ):
         def attend(normalized):
-            attention, _ = self.self_attn(
+            attn, _ = self.self_attn(
                 normalized,
                 position_embeddings,
                 attention_mask=attention_mask,
@@ -225,14 +225,14 @@ class Gemma3nTextDecoderLayer(GradientCheckpointingLayer):
                 position_ids=position_ids,
                 **kwargs,
             )
-            return attention
+            return attn
 
         return decoder_step(self, hidden_states, per_layer_input, attend)
 
 
 class Gemma3nAudioEncoder(AudioTower, Gemma3nModelBase):
     config_class = Gemma3nAudioConfig
-    _can_record_outputs = {"hidden_states": Gemma3nTextDecoderLayer, "attentions": Gemma3nTextAttention}
+    _can_record_outputs = {"hidden_states": Gemma3nTextDecoderLayer, "attentions": Gemma3nTextAttn}
     main_input_name = "audio_mel"
     input_modalities = "audio"
 
@@ -251,7 +251,7 @@ class Gemma3nAudioEncoder(AudioTower, Gemma3nModelBase):
 class Gemma3nTextModel(Gemma3nModelBase):
     input_modalities = ("text",)
     config_class = Gemma3nTextConfig
-    _can_record_outputs = {"hidden_states": Gemma3nTextDecoderLayer, "attentions": Gemma3nTextAttention}
+    _can_record_outputs = {"hidden_states": Gemma3nTextDecoderLayer, "attentions": Gemma3nTextAttn}
 
     def __init__(self, config):
         super().__init__(config)

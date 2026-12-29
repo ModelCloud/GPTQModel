@@ -10,12 +10,12 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 from ..model_entry import TypedModelBase
 from ..native.mistral.modeling_mistral import (
-    MistralAttention,
+    MistralAttn,
     MistralDecoderLayer,
     MistralMLP,
     MistralModel,
@@ -34,7 +34,7 @@ from ..runtime import (
 from .configuration import VoxtralRealtimeConfig
 
 
-class VoxtralRealtimeAudioAttention(MistralAttention):
+class VoxtralRealtimeAudioAttn(MistralAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         for projection in (self.q, self.v, self.out):
@@ -48,7 +48,7 @@ class VoxtralRealtimeAudioMLP(MistralMLP):
 
 
 class VoxtralRealtimeEncoderLayer(MistralDecoderLayer):
-    attention_class = VoxtralRealtimeAudioAttention
+    attn_class = VoxtralRealtimeAudioAttn
     mlp_class = VoxtralRealtimeAudioMLP
 
 
@@ -295,4 +295,4 @@ def checkpoint_key(key):
         key = key.replace(".linear_1.", ".up.").replace(".linear_2.", ".down.")
     key = key.replace(".ada_rms_norm.linear1.", ".delay_gate.gate_up_projection.")
     key = key.replace(".ada_rms_norm.linear2.", ".delay_gate.gate_down_projection.")
-    return canonicalize_checkpoint_leaf(canonicalize_attention_key(key))
+    return canonicalize_checkpoint_leaf(canonicalize_attn_key(key))

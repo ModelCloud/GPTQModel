@@ -984,7 +984,7 @@ class DiffusionGemmaGenerationMixin:
         # (The same applies to the self-conditioning logits)
         self_conditioning_logits = model_kwargs.pop("self_conditioning_logits", None)
 
-        mask_mapping = self.model.decoder.create_diffusion_decoder_attention_mask(
+        mask_mapping = self.model.decoder.create_diffusion_decoder_attn_mask(
             config=self.config,
             inputs_embeds=current_canvas.unsqueeze(-1),  # we only need a dummy tensor with the same shape[:2] here
             cache=cache,

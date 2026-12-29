@@ -94,11 +94,11 @@ def test_puzzle_is_not_the_native_homogeneous_architecture():
 
 def _released_checkpoint_key(name):
     """Map a canonical runtime tensor name to the released Puzzle checkpoint spelling."""
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
     name = name.replace("model.final_layernorm.", "model.norm_f.")
-    name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    name = default_checkpoint_leaf(default_checkpoint_attn_key(name))
     parts = name.split(".")
     if "mixer" in parts:
         index = parts.index("mixer") + 1

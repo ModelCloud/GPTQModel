@@ -9,7 +9,7 @@ from ..configuration import ModelingConfig
 from ..inkling2_loop.conversion import CheckpointRename
 from ..native.gemma2.modeling_gemma2 import Gemma2Model
 from ..native.gemma3.modeling_gemma3 import Gemma3ModelBase, Gemma3RotaryEmbedding
-from ..native.llama.modeling_llama import LlamaAttention
+from ..native.llama.modeling_llama import LlamaAttn
 from ..runtime import (
     CausalLMOutputWithPast,
     GenerationMixin,
@@ -99,7 +99,7 @@ class ModernBertDecoderMLP(nn.Module):
         return self.down(self.drop(self.act(gate) * value))
 
 
-class ModernBertDecoderAttention(LlamaAttention):
+class ModernBertDecoderAttn(LlamaAttn):
     """Attention with the canonical ``out`` projection registered by ``LlamaAttention``."""
 
 
@@ -107,7 +107,7 @@ class ModernBertDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
         self.attn_norm = _norm(config) if index else nn.Identity()
-        self.self_attn = ModernBertDecoderAttention(config, index)
+        self.self_attn = ModernBertDecoderAttn(config, index)
         self.mlp_norm = _norm(config)
         self.mlp = ModernBertDecoderMLP(config)
         self.attn_drop = nn.Dropout(config.attention_dropout)
@@ -138,7 +138,7 @@ class ModernBertDecoderModel(Gemma3ModelBase):
     input_modalities = ("text",)
     config_class = ModernBertDecoderConfig
     _no_split_modules = ["ModernBertDecoderLayer"]
-    _can_record_outputs = {"hidden_states": ModernBertDecoderLayer, "attentions": ModernBertDecoderAttention}
+    _can_record_outputs = {"hidden_states": ModernBertDecoderLayer, "attentions": ModernBertDecoderAttn}
 
     def __init__(self, config):
         super().__init__(config)

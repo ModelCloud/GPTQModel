@@ -83,7 +83,7 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
             name = name.replace(".self_attn.out.", ".attn.to_out.")
             return name.replace(".mlp.", ".ff.")
 
-        from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+        from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
         from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
         name = super().checkpoint_key_for_save(name)
@@ -105,7 +105,7 @@ class BaseQwen2_5_OmniGPTQ(OmniThinkerCheckpointLayoutMixin, BaseQModel):
                 ".post_attn_layernorm.", ".norm2."
             )
             return default_checkpoint_leaf(name)
-        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
     def after_model_load(self, model, load_quantized_model=False):
         # The thinker decoder lives under `thinker.model` before transformers

@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 
-from gptqmodel_torch.vision_windows import grid_attention, partition_vision_windows, restore_vision_windows
+from gptqmodel_torch.vision_windows import grid_attn, partition_vision_windows, restore_vision_windows
 
 from ...runtime import (
     BaseModelOutputWithPooling,
@@ -59,7 +59,7 @@ class GotOcr2MLPBlock(nn.Module):
         return self.lin2(self.act(self.lin1(x)))
 
 
-class GotOcr2VisionAttention(nn.Module):
+class GotOcr2VisionAttn(nn.Module):
     dispatch_sdpa = False
 
     def __init__(self, config, window_size):
@@ -74,7 +74,7 @@ class GotOcr2VisionAttention(nn.Module):
         self.rel_pos_w = nn.Parameter(torch.zeros(2 * size - 1, self.head_dim)) if config.use_rel_pos else None
 
     def forward(self, hidden_states, output_attentions=True):
-        context, weights = grid_attention(
+        context, weights = grid_attn(
             self.fused_qkv(hidden_states), self.heads, self.rel_pos_h, self.rel_pos_w,
             dropout=self.config.attention_dropout if self.training else 0.0,
             output_attentions=output_attentions,
@@ -88,7 +88,7 @@ class GotOcr2VisionLayer(GradientCheckpointingLayer):
         super().__init__()
         self.window_size = window_size
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = GotOcr2VisionAttention(config, window_size)
+        self.self_attn = GotOcr2VisionAttn(config, window_size)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = GotOcr2MLPBlock(config)
 
@@ -140,7 +140,7 @@ class GotOcr2VisionEncoder(GotOcr2ModelBase):
     position_antialias = False
     config_class = GotOcr2VisionConfig
     input_modalities = ("image",)
-    _can_record_outputs = {"hidden_states": GotOcr2VisionLayer, "attentions": GotOcr2VisionAttention}
+    _can_record_outputs = {"hidden_states": GotOcr2VisionLayer, "attentions": GotOcr2VisionAttn}
     _no_split_modules = ["GotOcr2VisionLayer"]
 
     def __init__(self, config):

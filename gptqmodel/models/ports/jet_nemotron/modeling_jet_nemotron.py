@@ -18,7 +18,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb_cast
 
 from ..model_entry import TypedModelBase
-from ..native.llama.modeling_llama import eager_attention_forward
+from ..native.llama.modeling_llama import eager_attn_forward
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -318,7 +318,7 @@ class JetNemotronMLP(nn.Module):
         return self.down(F.silu(self.gate(hidden_states)) * self.up(hidden_states))
 
 
-class JetNemotronAttention(nn.Module):
+class JetNemotronAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -351,10 +351,10 @@ class JetNemotronAttention(nn.Module):
                 k, v = k[:, :, -keep:, :], v[:, :, -keep:, :]
             else:
                 k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        context, weights = attention(
+        context, weights = attn(
             self,
             q,
             k,
@@ -542,7 +542,7 @@ class JetNemotronDecoderLayer(GradientCheckpointingLayer):
         if self.layer_type == "linear_attention":
             self.self_attn = JetNemotronMixer(config, layer_idx)
         else:
-            self.self_attn = JetNemotronAttention(config, layer_idx)
+            self.self_attn = JetNemotronAttn(config, layer_idx)
         self.mlp = JetNemotronMLP(config, layer_idx)
         self.input_layernorm = JetNemotronRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = JetNemotronRMSNorm(
@@ -569,7 +569,7 @@ class JetNemotronPreTrainedModel(TypedModelBase):
     _keep_in_fp32_modules_strict = ["A_log", "dt_bias"]
     _can_record_outputs = {
         "hidden_states": JetNemotronDecoderLayer,
-        "attentions": OutputRecorder(JetNemotronAttention, index=1),
+        "attentions": OutputRecorder(JetNemotronAttn, index=1),
     }
 
     def _init_weights(self, module):
@@ -758,7 +758,7 @@ class JetNemotronForCausalLM(JetNemotronPreTrainedModel, GenerationMixin):
 
 
 __all__ = [
-    "JetNemotronAttention",
+    "JetNemotronAttn",
     "JetNemotronCache",
     "JetNemotronDecoderLayer",
     "JetNemotronForCausalLM",

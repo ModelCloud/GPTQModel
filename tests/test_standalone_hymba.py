@@ -73,7 +73,7 @@ def test_packed_hymba_append_batched_and_radix(checkpoint, device, tmp_path):
 
 
 def test_hymba_released_dense_and_packed_projection_inventory():
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
     from gptqmodel_torch.hymba import StandaloneHymba
@@ -85,7 +85,7 @@ def test_hymba_released_dense_and_packed_projection_inventory():
         model = StandaloneHymba(config)
     shapes, projections = _source_shapes(model)
     del shapes["lm_head.weight"]  # The release serializes the tied embedding once.
-    released = {default_checkpoint_leaf(default_checkpoint_attention_key(name)): shape for name, shape in shapes.items()}
+    released = {default_checkpoint_leaf(default_checkpoint_attn_key(name)): shape for name, shape in shapes.items()}
     assert len(released) == len(shapes)
     digest = hashlib.sha256(json.dumps(released, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     # Independently audited from both NVIDIA safetensors headers.

@@ -20,14 +20,14 @@ from ...runtime import (
 )
 from ...runtime import initialization as init
 from ..granite.modeling_granite import (
-    GraniteAttention,
+    GraniteAttn,
     GraniteForCausalLM,
     GraniteModel,
     GraniteModelBase,
     GraniteRMSNorm,
     GraniteRotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
     repeat_kv,
     rotate_half,
 )
@@ -90,7 +90,7 @@ class GraniteMoeMoE(nn.Module):
         return self.experts(tokens, indices, weights).reshape_as(layer_input)
 
 
-class GraniteMoeAttention(GraniteAttention):
+class GraniteMoeAttn(GraniteAttn):
     pass
 
 
@@ -103,7 +103,7 @@ class GraniteMoeRotaryEmbedding(GraniteRotaryEmbedding):
 
 
 class GraniteMoeDecoderLayer(GradientCheckpointingLayer):
-    attention_class = GraniteMoeAttention
+    attn_class = GraniteMoeAttn
     norm_class = GraniteMoeRMSNorm
     moe_class = GraniteMoeMoE
 
@@ -111,7 +111,7 @@ class GraniteMoeDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.residual_multiplier = config.residual_multiplier
-        self.self_attn = self.attention_class(config, layer_idx)
+        self.self_attn = self.attn_class(config, layer_idx)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.mlp = self.moe_class(config)
@@ -120,9 +120,9 @@ class GraniteMoeDecoderLayer(GradientCheckpointingLayer):
         return self.mlp(values)
 
     def forward(self, hidden_states, attention_mask=None, cache=None, position_embeddings=None, **kwargs):
-        attention, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask,
+        attn, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask,
                                       cache=cache, position_embeddings=position_embeddings, **kwargs)
-        residual = hidden_states + self.residual_multiplier * attention
+        residual = hidden_states + self.residual_multiplier * attn
         return residual + self.residual_multiplier * self._feed_forward(self.post_attn_layernorm(residual))
 
 
@@ -133,7 +133,7 @@ class GraniteMoeModelBase(GraniteModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(GraniteMoeTopKRouter, index=0),
         "hidden_states": GraniteMoeDecoderLayer,
-        "attentions": GraniteMoeAttention,
+        "attentions": GraniteMoeAttn,
     }
 
     @torch.no_grad()

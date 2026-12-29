@@ -9,13 +9,13 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 from gptqmodel_torch.bert_layers import BertPredictionTransform
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPEncoder, CLIPEncoderLayer, CLIPTextEmbeddings
-from ..native.roberta.modeling_roberta import RobertaAttention, RobertaCrossAttention, RobertaSelfAttention
+from ..native.roberta.modeling_roberta import RobertaAttn, RobertaCrossAttn, RobertaSelfAttn
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
@@ -60,7 +60,7 @@ class BlipVisionEmbeddings(nn.Module):
         return tokens + positions[:, :tokens.size(1)]
 
 
-class BlipVisionAttention(nn.Module):
+class BlipVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -74,7 +74,7 @@ class BlipVisionAttention(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         q, k, v = self.fused_qkv(hidden_states).unflatten(-1, (3, self.heads, self.head_dim)).permute(2, 0, 3, 1, 4)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(
             self, q, k, v, attention_mask, scaling=self.scaling, dropout=self.dropout if self.training else 0.0,
             **kwargs,
@@ -83,7 +83,7 @@ class BlipVisionAttention(nn.Module):
 
 
 class BlipVisionLayer(CLIPEncoderLayer):
-    attention_class = BlipVisionAttention
+    attn_class = BlipVisionAttn
 
 
 class BlipVisionEncoder(CLIPEncoder):
@@ -94,7 +94,7 @@ class BlipVisionModel(TypedModelBase):
     config_class = BlipVisionConfig
     main_input_name = "pixel_values"
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": BlipVisionLayer, "attentions": BlipVisionAttention}
+    _can_record_outputs = {"hidden_states": BlipVisionLayer, "attentions": BlipVisionAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -136,10 +136,10 @@ class BlipMultimodalLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, *, is_causal, cross_attention, layer_idx=None):
         super().__init__()
-        self.self_attn = RobertaAttention(config, is_causal=is_causal, layer_idx=layer_idx)
+        self.self_attn = RobertaAttn(config, is_causal=is_causal, layer_idx=layer_idx)
         self.cross_attn = None
         if cross_attention:
-            self.cross_attn = RobertaAttention(
+            self.cross_attn = RobertaAttn(
                 config, layer_idx=layer_idx, is_cross_attention=True, source_width=config.encoder_hidden_size,
             )
         self.mlp = TwoProjectionMLP(config.hidden_size, config.intermediate_size, bias=True, linear=nn.Linear)
@@ -175,8 +175,8 @@ class BlipTextDecoder(TypedModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "embeddings.token_embedding.weight"}
     _can_record_outputs = {
         "hidden_states": BlipTextLayer,
-        "attentions": RobertaSelfAttention,
-        "cross_attentions": RobertaCrossAttention,
+        "attentions": RobertaSelfAttn,
+        "cross_attentions": RobertaCrossAttn,
     }
 
     def __init__(self, config):

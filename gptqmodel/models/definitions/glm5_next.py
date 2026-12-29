@@ -67,7 +67,7 @@ class Glm5NextMTPDecoderLayer(nn.Module):
     def __init__(self, config, *, language_model: nn.Module):
         super().__init__()
         from ..ports.native.glm5_next.modeling_glm5_next import (
-            Glm5NextTextAttention,
+            Glm5NextTextAttn,
             Glm5NextTextMoE,
             Glm5NextTextRMSNorm,
         )
@@ -97,7 +97,7 @@ class Glm5NextMTPDecoderLayer(nn.Module):
             config.hidden_size,
             eps=config.rms_norm_eps,
         )
-        self.self_attn = Glm5NextTextAttention(
+        self.self_attn = Glm5NextTextAttn(
             self.config,
             GLM5_NEXT_MTP_LAYER,
         )

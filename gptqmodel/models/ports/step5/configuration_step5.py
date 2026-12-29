@@ -684,7 +684,7 @@ class Step5TextConfig(ConfigBase):
             raise ValueError(f"Attention heads for {kind!r} must be divisible by groups")
         return {"num_attention_heads": heads, "num_attention_groups": groups, "head_dim": head_dim}
 
-    def attention_geometry(self, layer_idx: int):
+    def attn_geometry(self, layer_idx: int):
         return self._geometry_for_kind(self.layer_types[layer_idx])
 
     def _configure_rope(

@@ -5,20 +5,20 @@
 import torch
 from torch import nn
 
-from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
+from .decoder_variants import _partial_rotary_width, _PartialRotaryAttn
 from .dense_decoder_config import seed_oss_config
 from .gptj import _rotate_prefix
-from .llama import _MLP, _Attention, _Layer, _positive_float, _rotary, _StandaloneDecoder
+from .llama import _MLP, _Attn, _Layer, _positive_float, _rotary, _StandaloneDecoder
 from .model_config import rotary_parameters
 
 
-class _InterleavedRotaryAttention(_Attention):
+class _InterleavedRotaryAttn(_Attn):
     def position_qk(self, q, k, rotations):
         return _rotate_prefix(q, *rotations), _rotate_prefix(k, *rotations)
 
 
 class _InterleavedRotaryLayer(_Layer):
-    attention_class = _InterleavedRotaryAttention
+    attn_class = _InterleavedRotaryAttn
 
 
 class StandaloneHelium(_StandaloneDecoder):
@@ -58,7 +58,7 @@ class _PerHeadNorm(nn.Module):
         return torch.stack([norm(head) for norm, head in zip(self.norms, values.unbind(1))], dim=1)
 
 
-class _StableLmAttention(_PartialRotaryAttention):
+class _StableLmAttn(_PartialRotaryAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         if config.get("qk_layernorm", False):
@@ -74,7 +74,7 @@ class _StableLmAttention(_PartialRotaryAttention):
 class _StableLmLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = _StableLmAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _StableLmAttn(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _MLP(config, group)
         width, eps = config["hidden_size"], config["layer_norm_eps"]
         self.input_layernorm = nn.LayerNorm(width, eps=eps)

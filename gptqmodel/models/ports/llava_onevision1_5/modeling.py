@@ -6,7 +6,7 @@ from torch import nn
 from ..native.auto import NativeModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..native.qwen3_vl.modeling_qwen3_vl import (
-    Qwen3VLVisionAttention,
+    Qwen3VLVisionAttn,
     Qwen3VLVisionPatchMerger,
     Qwen3VLVisionRotaryEmbedding,
 )
@@ -27,7 +27,7 @@ class VisionBlock(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = Qwen3VLVisionAttention(config)
+        self.self_attn = Qwen3VLVisionAttn(config)
         self.mlp = SiglipMLP(config)
 
     def forward(self, x, boundaries, embeddings):

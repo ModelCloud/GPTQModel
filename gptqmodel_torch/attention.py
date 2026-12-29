@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 
-class _AttentionProjections(nn.Module):
+class _AttnProjections(nn.Module):
     output_projection_name = "out"
 
     def __init__(self, config, *, qkv_bias=True, fused_qkv=False, out_bias=True):
@@ -29,7 +29,7 @@ class _AttentionProjections(nn.Module):
         return self.q(tokens), self.k(tokens), self.v(tokens)
 
 
-def normalize_empty_attention_queries(query, mask, *, empty=None):
+def normalize_empty_attn_queries(query, mask, *, empty=None):
     """Give fully masked queries the eager finite-mask softmax's uniform weights."""
     if mask is None:
         return query, None
@@ -38,7 +38,7 @@ def normalize_empty_attention_queries(query, mask, *, empty=None):
     return query.masked_fill(empty, 0), mask.masked_fill(empty, 0)
 
 
-def image_attention_bias(visibility, patches, dtype, *, unmask_empty_queries=False):
+def image_attn_bias(visibility, patches, dtype, *, unmask_empty_queries=False):
     """Expand per-slot visibility to patch bias and return the visible query rows."""
     allowed = visibility.unsqueeze(1).bool()
     visible_rows = allowed.any(dim=-1, keepdim=True)
@@ -82,31 +82,31 @@ def expand_single_head_kv(hidden_states, n_rep):
     return hidden_states.repeat_interleave(n_rep, dim=1)
 
 
-def qwen_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def qwen_eager_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = expand_single_head_kv(key, module.num_key_value_groups)
     value = expand_single_head_kv(value, module.num_key_value_groups)
-    return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+    return eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
-def eager_grouped_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_grouped_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = repeat_kv(key, module.num_key_value_groups)
     value = repeat_kv(value, module.num_key_value_groups)
-    return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+    return eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
-def expanded_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def expanded_eager_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = expand_grouped_kv(key, module.num_key_value_groups)
     value = expand_grouped_kv(value, module.num_key_value_groups)
-    return eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+    return eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
-def sliced_mask_eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def sliced_mask_eager_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     if attention_mask is not None:
         attention_mask = attention_mask[:, :, :, :key.size(-2)]
-    return expanded_eager_attention(module, query, key, value, attention_mask, scaling, dropout)
+    return expanded_eager_attn(module, query, key, value, attention_mask, scaling, dropout)
 
 
-def eager_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     scores = (query @ key.transpose(-2, -1)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask
@@ -115,7 +115,7 @@ def eager_attention(module, query, key, value, attention_mask, scaling, dropout=
     return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
-def encoder_eager_attention(
+def encoder_eager_attn(
     module, query, key, value, attention_mask=None, scaling=None, dropout=0.0, position_bias=None, **kwargs
 ):
     if scaling is None:
@@ -129,7 +129,7 @@ def encoder_eager_attention(
     return (weights @ value).transpose(1, 2).contiguous(), weights
 
 
-def softcapped_eager_attention(module, query, key, value, attention_mask, dropout=0.0, scaling=None, softcap=None, **kwargs):
+def softcapped_eager_attn(module, query, key, value, attention_mask, dropout=0.0, scaling=None, softcap=None, **kwargs):
     keys = repeat_kv(key, module.num_key_value_groups)
     if scaling is None:
         scaling = query.shape[-1] ** -0.5
@@ -165,7 +165,7 @@ def selected_gqa(query, key, value, indices, mask, *, transform=None):
     return output.reshape(batch, groups, length, heads // groups, value.size(-1)).transpose(2, 3).flatten(1, 2)
 
 
-def doge_attention_bias(value, mask, queries, groups, decay, project_decay, keep):
+def doge_attn_bias(value, mask, queries, groups, decay, project_decay, keep):
     """Rank visible keys by Doge's value-dependent bias, breaking ties by position."""
     keys = value.size(-2)
     projected = project_decay(value.transpose(1, 2).flatten(2))
@@ -328,7 +328,7 @@ def tiled_eager_gqa(
     return context.transpose(1, 2).contiguous(), weights
 
 
-def tiled_eager_grouped_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def tiled_eager_grouped_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return tiled_eager_gqa(
         query,
         key,
@@ -343,7 +343,7 @@ def tiled_eager_grouped_attention(module, query, key, value, attention_mask, sca
     )
 
 
-def bounded_math_attention(q, k, v, mask, scale, *, sinks=None):
+def bounded_math_attn(q, k, v, mask, scale, *, sinks=None):
     batch, heads, queries, _ = q.shape
     kv_heads, keys = k.shape[1:3]
     repeats = heads // kv_heads
@@ -391,16 +391,16 @@ def bounded_math_attention(q, k, v, mask, scale, *, sinks=None):
             )[0]
     return result
 
-class BoundedMathAttention:
+class BoundedMathAttn:
     """Use bounded score tiles for low-precision attention with prefix-sensitive routing."""
 
     def attend(self, q, k, v, mask):
         if q.dtype in (torch.float16, torch.bfloat16):
-            return bounded_math_attention(q, k, v, mask, self.scale)
+            return bounded_math_attn(q, k, v, mask, self.scale)
         return super().attend(q, k, v, mask)
 
 
-def eager_masked_grouped_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_masked_grouped_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return eager_gqa(query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training)
 
 

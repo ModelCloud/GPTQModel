@@ -4,7 +4,7 @@
 
 from typing import ClassVar
 
-from ..blip.configuration import BlipAttentionConfig, BlipVisionConfig
+from ..blip.configuration import BlipAttnConfig, BlipVisionConfig
 from ..configuration import ModelingConfig
 from ..native.auto import NativeConfig
 from ..runtime import SubConfigSpec
@@ -21,7 +21,7 @@ class Blip2VisionConfig(BlipVisionConfig):
     layer_norm_eps: float = 1e-6
 
 
-class Blip2QFormerConfig(BlipAttentionConfig):
+class Blip2QFormerConfig(BlipAttnConfig):
     model_type = "blip_2_qformer"
     base_config_key = "qformer_config"
 

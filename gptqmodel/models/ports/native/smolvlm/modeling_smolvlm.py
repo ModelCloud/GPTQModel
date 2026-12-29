@@ -8,7 +8,7 @@ from ...runtime import GenerationMixin
 from gptqmodel_torch.vision_patches import merge_square_patches
 
 from ...runtime import MultimodalBaseModelOutputWithPast, MultimodalCausalLMOutputWithPast
-from ..clip.modeling_clip import CLIPMLP, CLIPAttention
+from ..clip.modeling_clip import CLIPMLP, CLIPAttn
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder
 from ..idefics2.modeling_idefics2 import (
     Idefics2Encoder,
@@ -38,7 +38,7 @@ class SmolVLMVisionEmbeddings(Idefics2VisionEmbeddings):
     pass
 
 
-class SmolVLMVisionAttention(CLIPAttention):
+class SmolVLMVisionAttn(CLIPAttn):
     is_causal = False
 
 
@@ -49,7 +49,7 @@ class SmolVLMVisionMLP(CLIPMLP):
 class SmolVLMEncoderLayer(Idefics2EncoderLayer):
     def __init__(self,config):
         nn.Module.__init__(self)
-        self.self_attn=SmolVLMVisionAttention(config)
+        self.self_attn=SmolVLMVisionAttn(config)
         self.input_layernorm=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
         self.mlp=SmolVLMVisionMLP(config)
         self.post_attn_layernorm=nn.LayerNorm(config.hidden_size,eps=config.layer_norm_eps)
@@ -64,7 +64,7 @@ class SmolVLMEncoder(Idefics2Encoder):
 class SmolVLMVisionTransformer(Idefics2VisionTransformer):
     embeddings_type=SmolVLMVisionEmbeddings
     encoder_type=SmolVLMEncoder
-    _can_record_outputs={"hidden_states":SmolVLMEncoderLayer,"attentions":SmolVLMVisionAttention}
+    _can_record_outputs={"hidden_states":SmolVLMEncoderLayer,"attentions":SmolVLMVisionAttn}
     _no_split_modules=["SmolVLMEncoderLayer"]
     config_class = SmolVLMVisionConfig
 

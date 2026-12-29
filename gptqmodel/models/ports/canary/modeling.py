@@ -8,13 +8,13 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_masked_grouped_attention, split_heads
+from gptqmodel_torch.attention import eager_masked_grouped_attn, split_heads
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.log_mel_encoder import audio_sinusoids
 
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import shift_tokens_right
-from ..native.dense_attention import DenseGqaAttention
+from ..native.dense_attention import DenseGqaAttn
 from ..native.parakeet.modeling_parakeet import ParakeetEncoder
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -55,7 +55,7 @@ class CanaryPositionEmbedding(nn.Module):
         return self.position_table[position_ids] / self.scale
 
 
-class CanaryAttention(DenseGqaAttention):
+class CanaryAttn(DenseGqaAttn):
     def __init__(self, config, index, *, cross=False):
         super().__init__(config, index)
         self.is_causal = not cross
@@ -75,7 +75,7 @@ class CanaryAttention(DenseGqaAttention):
                 key, value = bank.update(key, value, self.layer_idx)
                 if cross:
                     cache.is_updated[self.layer_idx] = True
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_masked_grouped_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_masked_grouped_attn)
         context, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs,
@@ -94,9 +94,9 @@ class CanaryDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         width = config.hidden_size
         self.input_layernorm = nn.LayerNorm(width)
-        self.self_attn = CanaryAttention(config, index)
+        self.self_attn = CanaryAttn(config, index)
         self.cross_attn_layer_norm = nn.LayerNorm(width)
-        self.cross_attn = CanaryAttention(config, index, cross=True)
+        self.cross_attn = CanaryAttn(config, index, cross=True)
         self.pre_mlp_layernorm = nn.LayerNorm(width)
         self.mlp = CanaryMLP(config)
 
@@ -125,8 +125,8 @@ class CanaryDecoder(CanaryModelBase):
     main_input_name = "input_ids"
     _can_record_outputs = {
         "hidden_states": CanaryDecoderLayer,
-        "attentions": OutputRecorder(CanaryAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(CanaryAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(CanaryAttn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(CanaryAttn, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):
@@ -198,7 +198,7 @@ class CanaryModel(CanaryModelBase):
         memory = encoder_outputs.last_hidden_state
         keep = encoder_outputs.get("attention_mask")
         if keep is None and attention_mask is not None:
-            keep = self.encoder._get_output_attention_mask(attention_mask, memory.shape[1])
+            keep = self.encoder._get_output_attn_mask(attention_mask, memory.shape[1])
         decoded = self.decoder(
             decoder_input_ids, decoder_attention_mask, decoder_position_ids, cache=cache,
             inputs_embeds=decoder_inputs_embeds, use_cache=use_cache, memory=memory,

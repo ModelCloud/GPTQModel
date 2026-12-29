@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from ..model_entry import TypedModelBase
-from ..native.granite.modeling_granite import GraniteAttention, GraniteDecoderLayer, GraniteModel
+from ..native.granite.modeling_granite import GraniteAttn, GraniteDecoderLayer, GraniteModel
 from ..runtime import BaseModelOutputWithPooling, CausalLMOutputWithPast, GenerationMixin, slice_logits_to_keep
 from .audio import GraniteSpeechEncoder, GraniteSpeechProjector
 from .configuration import GraniteSpeechConfig
@@ -32,7 +32,7 @@ class SpeechProjection(nn.Module):
         return result
 
 
-class SpeechTextAttention(GraniteAttention):
+class SpeechTextAttn(GraniteAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.q = SpeechProjection(self.q, config.speech_adapter_rank, config.speech_adapter_alpha)
@@ -40,7 +40,7 @@ class SpeechTextAttention(GraniteAttention):
 
 
 class SpeechTextLayer(GraniteDecoderLayer):
-    attention_class = SpeechTextAttention
+    attn_class = SpeechTextAttn
 
     def forward(self, *args, speech_adapter=False, **kwargs):
         scope = _speech_adapter.set(speech_adapter)

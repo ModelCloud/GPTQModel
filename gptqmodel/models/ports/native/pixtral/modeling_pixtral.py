@@ -15,12 +15,12 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
-from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
+from ..llama.modeling_llama import LlamaRMSNorm, eager_attn_forward
 from .configuration_pixtral import PixtralVisionConfig
 from ...runtime import initialization as init
 
 
-class PixtralAttention(nn.Module):
+class PixtralAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -44,8 +44,8 @@ class PixtralAttention(nn.Module):
 
         q, k = rotate(self.q), rotate(self.k)
         v = self.v(hidden_states).reshape(shape).transpose(1, 2)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        result, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        result, weights = attn(
             self,
             q,
             k,
@@ -58,12 +58,12 @@ class PixtralAttention(nn.Module):
         return self.out(result.reshape_as(hidden_states)), weights
 
 
-class PixtralAttentionLayer(GradientCheckpointingLayer):
+class PixtralAttnLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, eps=1e-5)
         self.mlp = PixtralMLP(config)
-        self.self_attn = PixtralAttention(config)
+        self.self_attn = PixtralAttn(config)
         self.ffn_norm = LlamaRMSNorm(config.hidden_size, eps=1e-5)
 
     def forward(self, hidden_states, attention_mask, position_embeddings, **kwargs):
@@ -75,7 +75,7 @@ class PixtralAttentionLayer(GradientCheckpointingLayer):
 class PixtralTransformer(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.layers = nn.ModuleList(PixtralAttentionLayer(config) for _ in range(config.layers_hidden))
+        self.layers = nn.ModuleList(PixtralAttnLayer(config) for _ in range(config.layers_hidden))
 
     def forward(self, inputs_embeds, attention_mask, position_embeddings, **kwargs):
         for layer in self.layers:
@@ -92,8 +92,8 @@ class PixtralModelBase(NativeModelBase):
     _supports_flex_attn = True
     _supports_attention_backend = True
     _supports_sdpa = True
-    _no_split_modules = ["PixtralAttentionLayer"]
-    _can_record_outputs = {"hidden_states": PixtralAttentionLayer, "attentions": PixtralAttention}
+    _no_split_modules = ["PixtralAttnLayer"]
+    _can_record_outputs = {"hidden_states": PixtralAttnLayer, "attentions": PixtralAttn}
 
     def _init_weights(self, module):
         if isinstance(module, PixtralVisionRotaryEmbedding):

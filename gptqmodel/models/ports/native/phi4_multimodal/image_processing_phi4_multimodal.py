@@ -132,7 +132,7 @@ class Phi4MultimodalImageProcessor(TorchvisionBackend):
 
         return target_aspect_ratio, new_size, (padding_width, padding_height)
 
-    def _get_crop_attention_mask(self, target_aspect_ratio, padding, patch_size, mask_size, device=None):
+    def _get_crop_attn_mask(self, target_aspect_ratio, padding, patch_size, mask_size, device=None):
         padding_width, padding_height = padding
         attention_mask = torch.ones(
             (int(mask_size * target_aspect_ratio[1]), int(mask_size * target_aspect_ratio[0])),
@@ -178,7 +178,7 @@ class Phi4MultimodalImageProcessor(TorchvisionBackend):
         target_aspect_ratio, new_size, (padding_width, padding_height) = self._get_crop_layout(
             orig_height, orig_width, image_size, max_num=max_num, min_num=min_num
         )
-        attention_mask = self._get_crop_attention_mask(
+        attention_mask = self._get_crop_attn_mask(
             target_aspect_ratio, (padding_width, padding_height), patch_size, mask_size, device=image.device
         )
 
@@ -299,7 +299,7 @@ class Phi4MultimodalImageProcessor(TorchvisionBackend):
         image_size = size["height"]
         mask_size = image_size // patch_size
         target_aspect_ratio, _, padding = self._get_crop_layout(height, width, image_size, max_num=dynamic_hd)
-        attention_mask = self._get_crop_attention_mask(target_aspect_ratio, padding, patch_size, mask_size)
+        attention_mask = self._get_crop_attn_mask(target_aspect_ratio, padding, patch_size, mask_size)
         return self._get_num_image_tokens(attention_mask, mask_size)
 
 

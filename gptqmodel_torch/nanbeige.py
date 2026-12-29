@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed Nanbeige decoder with independent KV slots for every loop."""
 
-from .llama import _Attention, _Layer, _positive_int, _RMSNorm, _ScaledRotaryDecoder
+from .llama import _Attn, _Layer, _positive_int, _RMSNorm, _ScaledRotaryDecoder
 
 
-class _NanbeigeAttention(_Attention):
+class _NanbeigeAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.q_norm = self.k_norm = None
@@ -21,7 +21,7 @@ class _NanbeigeAttention(_Attention):
 
 
 class _NanbeigeLayer(_Layer):
-    attention_class = _NanbeigeAttention
+    attn_class = _NanbeigeAttn
 
 
 class StandaloneNanbeige(_ScaledRotaryDecoder):

@@ -13,7 +13,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.ouro import OuroQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.ouro import OuroConfig, OuroForCausalLM
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
 
@@ -65,7 +65,7 @@ def test_every_pinned_released_key_and_shape_matches_meta(release):
     # The released inventory is the same shape map under the published
     # spellings: only the canonical leaves were renamed.
     released = sorted(
-        f"{default_checkpoint_leaf(default_checkpoint_attention_key(k))}:{tuple(v.shape)}"
+        f"{default_checkpoint_leaf(default_checkpoint_attn_key(k))}:{tuple(v.shape)}"
         for k, v in state.items()
     )
     assert hashlib.sha256("\n".join(released).encode()).hexdigest() == legacy_digest

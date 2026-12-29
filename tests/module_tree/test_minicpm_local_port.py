@@ -50,7 +50,7 @@ def test_released_minicpm4_longrope_configs_load(checkpoint):
 
 @pytest.mark.parametrize("checkpoint", sorted(INVENTORIES))
 def test_pinned_real_checkpoint_keys_and_all_shapes_equal_meta_model(checkpoint):
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
 
     inventory = INVENTORIES[checkpoint]
@@ -60,7 +60,7 @@ def test_pinned_real_checkpoint_keys_and_all_shapes_equal_meta_model(checkpoint)
     # The runtime uses the canonical ``mlp.router`` name and keeps the routed
     # experts' released ``w1``/``w3``/``w2`` leaves.
     def canonical(name):
-        name = canonicalize_moe_router(canonicalize_attention_key(name))
+        name = canonicalize_moe_router(canonicalize_attn_key(name))
         if ".mlp.experts." in name:
             return name
         return canonicalize_checkpoint_leaf(name)

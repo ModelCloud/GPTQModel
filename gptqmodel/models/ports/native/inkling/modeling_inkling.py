@@ -54,7 +54,7 @@ class InklingRMSNorm(LlamaRMSNorm):
     pass
 
 
-def eager_attention_forward(
+def eager_attn_forward(
     module, query, key, value, attention_mask, scaling, dropout=0.0, position_bias=None, **kwargs
 ):
     scores = (query @ repeat_kv(key, module.num_key_value_groups).transpose(-1, -2)) * scaling
@@ -74,7 +74,7 @@ class InklingShortConvolution(InklingShortResidual):
         return super().forward(hidden_states, padding, cache)
 
 
-class InklingAttention(nn.Module):
+class InklingAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -124,7 +124,7 @@ class InklingAttention(nn.Module):
             tau = tau.view(1, 1, -1, 1)
             q = (q.float() * tau).to(q.dtype)
             bias = (bias.float() * tau).to(bias.dtype)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             q,
@@ -187,7 +187,7 @@ class InklingDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.layer_type = config.layer_types[layer_idx]
-        self.self_attn = InklingAttention(config, layer_idx)
+        self.self_attn = InklingAttn(config, layer_idx)
         self.mlp = InklingMLP(config) if config.mlp_layer_types[layer_idx] == "dense" else InklingMoE(config)
         self.input_layernorm = InklingRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = InklingRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -223,7 +223,7 @@ class InklingModelBase(LlamaModelBase):
     _can_set_experts_implementation_cached_value = True
     _can_record_outputs = {
         "hidden_states": InklingDecoderLayer,
-        "attentions": InklingAttention,
+        "attentions": InklingAttn,
         "router_logits": OutputRecorder(InklingTopkRouter, index=0),
     }
     _no_split_modules = ["InklingDecoderLayer"]

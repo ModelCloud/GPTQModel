@@ -11,12 +11,12 @@ from torch import nn
 
 from .activations import dbrx_activation
 from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
-from .llama import _Attention, _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
+from .llama import _Attn, _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 from .mixtral import apply_experts
 from .nn import dbrx_topk
 
 
-class _DbrxAttention(_Attention):
+class _DbrxAttn(_Attn):
 
     def __init__(self, config, index, group):
         nn.Module.__init__(self)
@@ -62,7 +62,7 @@ class _Block(nn.Module):
         width, ffn = config["d_model"], config["ffn_config"]
         self.norm_attn_norm = nn.Module()
         self.norm_attn_norm.norm_1 = nn.LayerNorm(width, bias=False)
-        self.norm_attn_norm.self_attn = _DbrxAttention(config, index, group)
+        self.norm_attn_norm.self_attn = _DbrxAttn(config, index, group)
         self.norm_attn_norm.norm_2 = nn.LayerNorm(width, bias=False)
         self.ffn = nn.Module()
         self.ffn.router = nn.Module()

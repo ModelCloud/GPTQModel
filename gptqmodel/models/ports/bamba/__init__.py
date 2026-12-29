@@ -14,7 +14,7 @@ from ..native.granitemoehybrid.modeling_granitemoehybrid import (
 )
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaMLP, LlamaModelBase, LlamaRMSNorm
-from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
+from ..native.stablelm.modeling_stablelm import StableLmAttn, StableLmRotaryEmbedding
 from ..runtime import BaseModelOutputWithPast, GenerationMixin, GradientCheckpointingLayer
 
 
@@ -66,7 +66,7 @@ class BambaBlock(GradientCheckpointingLayer):
         self.pre_ff_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.full_attention = config.layer_types[index] == "full_attention"
         if self.full_attention:
-            self.self_attn = StableLmAttention(config, index)
+            self.self_attn = StableLmAttn(config, index)
             if config.attention_bias:
                 self.self_attn.out = nn.Linear(config.hidden_size, config.hidden_size)
         else:

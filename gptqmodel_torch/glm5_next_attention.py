@@ -6,14 +6,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .deepseek import _LatentAttention
-from .deepseek_v32 import _IndexedAttention
+from .deepseek import _LatentAttn
+from .deepseek_v32 import _IndexedAttn
 from .llama import _RMSNorm, packed_linear
 from .mamba import causal_convolution
 from .qwen_delta import l2norm, recurrent_delta
 
 
-class _Glm5DeltaAttention(nn.Module):
+class _Glm5DeltaAttn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
@@ -129,7 +129,7 @@ class _Glm5KPool(nn.Module):
         ).masked_fill(positions < 0, capacity)
 
 
-class _Glm5NopeAttention(_LatentAttention):
+class _Glm5NopeAttn(_LatentAttn):
     indexed_attention = True
     pack_latent_adapters = False
 
@@ -147,5 +147,5 @@ class _Glm5NopeAttention(_LatentAttention):
             index_selection.indices = self.indexer(x, query_residual, counts, cache, capacity)
         if index_selection.indices is None:
             raise ValueError("GLM-5 Next shared indexer requires a preceding pooled selection")
-        selected = _IndexedAttention._selection_mask(x, index_selection.indices, capacity)
+        selected = _IndexedAttn._selection_mask(x, index_selection.indices, capacity)
         return latent, kr, x.new_zeros(selected.shape).masked_fill_(~selected, torch.finfo(x.dtype).min)

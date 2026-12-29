@@ -78,12 +78,12 @@ def ocr_checkpoint(request, tmp_path_factory):
     projection_names = {name for name in tensors if name.endswith(".qweight")}
     assert len(projection_names) == 26
     assert all(name.startswith("model.language_model.layers.") for name in projection_names)
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_moe_router
     from gptqmodel_torch.deepseek_ocr2 import _checkpoint_key
 
     def canonical(name):
-        mapped = canonicalize_attention_key(_checkpoint_key(name))
+        mapped = canonicalize_attn_key(_checkpoint_key(name))
         # The SAM grid block keeps its released ``lin1``/``lin2`` MLP names, so
         # it skips the generic FFN leaf table.
         if ".sam_encoder." not in mapped:

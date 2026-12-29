@@ -11,7 +11,7 @@ from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .decoder_variants import _TwoProjectionMLP
 from .hybrid_config import nemotron_h_config
 from .hybrid_decoder import HybridDecoder
-from .llama import _Attention, _positive_int, _RMSNorm, packed_linear
+from .llama import _Attn, _positive_int, _RMSNorm, packed_linear
 from .mamba2 import _Mixer
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v3_topk
@@ -95,7 +95,7 @@ class _Block(nn.Module):
                 group,
             )
         elif self.block_type == "full_attention":
-            self.mixer = _Attention(c, index, heads, kv_heads, head_dim, group)
+            self.mixer = _Attn(c, index, heads, kv_heads, head_dim, group)
         elif self.block_type == "moe":
             self.mixer = self.moe_class(c, group)
         else:
@@ -143,7 +143,7 @@ class StandaloneNemotronH(HybridDecoder):
         index = rename_checkpoint_prefixes(index, ((f"{prefix}backbone.", f"{prefix}model."),), "Nemotron-H")
         layers = f"{prefix}model.layers."
 
-        def attention_key(name):
+        def attn_key(name):
             if name.startswith(layers):
                 parts = name[len(layers):].split(".", 3)
                 if len(parts) == 4 and parts[1] == "mixer" and parts[2] in _MIXER_ATTENTION_KEYS:
@@ -151,7 +151,7 @@ class StandaloneNemotronH(HybridDecoder):
                     return layers + ".".join(parts)
             return name
 
-        index = rename_checkpoint_keys(index, attention_key, "Nemotron-H attention")
+        index = rename_checkpoint_keys(index, attn_key, "Nemotron-H attention")
         c = self.config
         return normalize_expert_index(
             index,

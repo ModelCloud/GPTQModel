@@ -34,7 +34,7 @@ from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
 from ..dense_mlp import ActivatedGatedMLP
 from ..expert_forward import GatedExpertsForward
-from ..qwen2.modeling_qwen2 import Qwen2Attention
+from ..qwen2.modeling_qwen2 import Qwen2Attn
 from .configuration_qwen2_moe import Qwen2MoeConfig
 
 
@@ -42,7 +42,7 @@ class Qwen2MoeRotaryEmbedding(RotaryEmbedding):
     pass
 
 
-class Qwen2MoeAttention(Qwen2Attention):
+class Qwen2MoeAttn(Qwen2Attn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx, qkv_bias=config.qkv_bias)
 
@@ -115,7 +115,7 @@ class Qwen2MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Qwen2MoeAttention(config, layer_idx)
+        self.self_attn = Qwen2MoeAttn(config, layer_idx)
         sparse = (layer_idx not in config.mlp_only_layers and config.experts > 0
                   and (layer_idx + 1) % config.decoder_sparse_step == 0)
         self.mlp = Qwen2MoeSparseMoeBlock(config) if sparse else Qwen2MoeMLP(config)
@@ -138,7 +138,7 @@ class Qwen2MoeModelBase(NativeModelBase):
         elif isinstance(module, Qwen2MoeTopKRouter):
             init.normal_(module.weight, std=self.config.initializer_range)
 
-    _can_record_outputs = {"router_logits": OutputRecorder(Qwen2MoeTopKRouter, index=0), "hidden_states": Qwen2MoeDecoderLayer, "attentions": Qwen2MoeAttention}
+    _can_record_outputs = {"router_logits": OutputRecorder(Qwen2MoeTopKRouter, index=0), "hidden_states": Qwen2MoeDecoderLayer, "attentions": Qwen2MoeAttn}
 
 
 class Qwen2MoeModel(Qwen2MoeModelBase):

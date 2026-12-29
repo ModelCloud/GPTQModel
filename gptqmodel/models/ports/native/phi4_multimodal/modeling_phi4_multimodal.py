@@ -9,9 +9,9 @@ from torch import nn
 from torch.nn import functional as F
 
 from ...runtime import BaseModelOutputWithPooling, GenerationMixin, capture_outputs, create_bidirectional_mask
-from ..clip.modeling_clip import eager_attention_forward as simple_eager_attention_forward
+from ..clip.modeling_clip import eager_attn_forward as simple_eager_attn_forward
 from ..phi3.modeling_phi3 import (
-    Phi3Attention as Phi4MultimodalAttention,
+    Phi3Attn as Phi4MultimodalAttn,
 )
 from ..phi3.modeling_phi3 import (
     Phi3DecoderLayer as Phi4MultimodalDecoderLayer,
@@ -21,7 +21,7 @@ from ..phi3.modeling_phi3 import (
     Phi3Model,
     Phi3ModelBase,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
     repeat_kv,
     rotate_half,
 )
@@ -35,7 +35,7 @@ from ..phi3.modeling_phi3 import (
     Phi3RotaryEmbedding as Phi4MultimodalRotaryEmbedding,
 )
 from ..siglip.modeling_siglip import (
-    SiglipAttention,
+    SiglipAttn,
     SiglipEncoder,
     SiglipEncoderLayer,
 )
@@ -43,10 +43,10 @@ from ..siglip.modeling_siglip import (
     SiglipMLP as Phi4MultimodalVisionMLP,
 )
 from ..siglip.modeling_siglip import (
-    SiglipMultiheadAttentionPoolingHead as Phi4MultimodalVisionMultiheadAttentionPoolingHead,
+    SiglipMultiheadAttnPoolingHead as Phi4MultimodalVisionMultiheadAttnPoolingHead,
 )
 from .audio_encoder import (
-    Phi4MultimodalAudioAttention,
+    Phi4MultimodalAudioAttn,
     Phi4MultimodalAudioConformerEncoderLayer,
     Phi4MultimodalAudioConvModule,
     Phi4MultimodalAudioDepthWiseSeparableConv1d,
@@ -57,19 +57,19 @@ from .audio_encoder import (
     Phi4MultimodalAudioModel,
     Phi4MultimodalAudioModelBase,
     Phi4MultimodalAudioNemoConvSubsampling,
-    Phi4MultimodalAudioRelativeAttentionBias,
+    Phi4MultimodalAudioRelativeAttnBias,
     adaptive_enc_mask,
     unfold_tensor,
 )
 from .configuration_phi4_multimodal import Phi4MultimodalConfig, Phi4MultimodalVisionConfig
 
 
-class Phi4MultimodalVisionAttention(SiglipAttention):
+class Phi4MultimodalVisionAttn(SiglipAttn):
     is_causal = True
 
 
 class Phi4MultimodalVisionEncoderLayer(SiglipEncoderLayer):
-    attention_type = Phi4MultimodalVisionAttention
+    attn_class = Phi4MultimodalVisionAttn
 
 
 class Phi4MultimodalVisionEncoder(SiglipEncoder):
@@ -120,7 +120,7 @@ class Phi4MultimodalVisionModelBase(Phi3ModelBase):
     main_input_name = "pixel_values"
     _can_record_outputs = {
         "hidden_states": Phi4MultimodalVisionEncoderLayer,
-        "attentions": Phi4MultimodalVisionAttention,
+        "attentions": Phi4MultimodalVisionAttn,
     }
 
 
@@ -130,7 +130,7 @@ class Phi4MultimodalVisionModel(Phi4MultimodalVisionModelBase):
         self.embeddings = Phi4MultimodalVisionEmbeddings(config)
         self.encoder = Phi4MultimodalVisionEncoder(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.head = Phi4MultimodalVisionMultiheadAttentionPoolingHead(config)
+        self.head = Phi4MultimodalVisionMultiheadAttnPoolingHead(config)
         self.post_init()
 
     def get_input_embeddings(self):

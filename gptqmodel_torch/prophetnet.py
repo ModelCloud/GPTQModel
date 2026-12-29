@@ -9,7 +9,7 @@ from torch import nn
 
 from .bart import _SelfCache, _SourceDecoder
 from .checkpoint import rename_checkpoint_keys
-from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
+from .encoder_decoder import _CrossAttnCache, _EncoderDecoderCache
 from .llama import _positive_int, packed_group_size, packed_linear
 from .prophetnet_layers import ProphetNetDecoder, ProphetNetLayer, decode_streams
 
@@ -125,7 +125,7 @@ class StandaloneProphetNet(_SourceDecoder):
         if cache is None and (self.settings.use_cache if use_cache is None else use_cache):
             cache = _SelfCache(self.layer_windows)
         if cache is not None and encoder_hidden_states is not None and not hasattr(cache, "cross_attention_cache"):
-            cache = _EncoderDecoderCache(cache, _CrossAttentionCache())
+            cache = _EncoderDecoderCache(cache, _CrossAttnCache())
         return _Output(
             decode_streams(
                 self.settings,

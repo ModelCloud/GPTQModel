@@ -23,7 +23,7 @@ class MLlamaQModel(BaseQModel):
         model_class="gptqmodel.models.ports.native.auto.NativeForPreTraining",
         processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
     )
-    _cross_attention_decoder_layer = "MllamaCrossAttentionDecoderLayer"
+    _cross_attention_decoder_layer = "MllamaCrossAttnDecoderLayer"
 
     require_load_processor = True
 

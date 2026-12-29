@@ -11,7 +11,7 @@ from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..kolibri1_1.modeling import Kolibri1_1ForCausalLM, Kolibri1_1Model
 from ..native.deepseek_v3.modeling_deepseek_v3 import (
-    DeepseekV3Attention,
+    DeepseekV3Attn,
     DeepseekV3DecoderLayer,
     DeepseekV3Experts,
     DeepseekV3ForCausalLM,
@@ -22,7 +22,7 @@ from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3TopkRouter,
 )
 from ..native.gemma2.modeling_gemma2 import (
-    Gemma2Attention,
+    Gemma2Attn,
     Gemma2DecoderLayer,
     Gemma2ForCausalLM,
     Gemma2MLP,
@@ -33,7 +33,7 @@ from ..native.gemma2.modeling_gemma2 import (
     Gemma2TextScaledWordEmbedding,
 )
 from ..native.llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaMLP,
@@ -42,8 +42,8 @@ from ..native.llama.modeling_llama import (
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
-from ..native.qwen2.modeling_qwen2 import Qwen2Attention, Qwen2Model
-from ..native.stablelm.modeling_stablelm import StableLmAttention, StableLmRotaryEmbedding
+from ..native.qwen2.modeling_qwen2 import Qwen2Attn, Qwen2Model
+from ..native.stablelm.modeling_stablelm import StableLmAttn, StableLmRotaryEmbedding
 from ..runtime import (
     CausalLMOutputWithPast,
     GenerationMixin,
@@ -84,14 +84,14 @@ class _ArceeLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = LlamaAttention(config, idx)
+        self.self_attn = LlamaAttn(config, idx)
         self.mlp = _TwoProjectionMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class _NemotronAttention(LlamaAttention):
-    forward = StableLmAttention.forward
+class _NemotronAttn(LlamaAttn):
+    forward = StableLmAttn.forward
 
     def __init__(self, config, idx):
         super().__init__(config, idx)
@@ -107,14 +107,14 @@ class _NemotronLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = _NemotronAttention(config, idx)
+        self.self_attn = _NemotronAttn(config, idx)
         self.mlp = _TwoProjectionMLP(config)
         self.input_layernorm = _LayerNorm1P(config.hidden_size, eps=config.norm_eps)
         self.post_attn_layernorm = _LayerNorm1P(config.hidden_size, eps=config.norm_eps)
 
 
-class _MinistralAttention(LlamaAttention):
-    forward = Qwen2Attention.forward
+class _MinistralAttn(LlamaAttn):
+    forward = Qwen2Attn.forward
 
     def __init__(self, config, idx):
         super().__init__(config, idx)
@@ -127,7 +127,7 @@ class _MinistralLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = _MinistralAttention(config, idx)
+        self.self_attn = _MinistralAttn(config, idx)
         self.mlp = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -146,8 +146,8 @@ class _HyperLayer(LlamaDecoderLayer):
         )
 
     def forward(self, hidden_states, **kwargs):
-        attention, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
-        x = hidden_states + self.multiplier * self.post_norm1(attention)
+        attn, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
+        x = hidden_states + self.multiplier * self.post_norm1(attn)
         return x + self.multiplier * self.post_norm2(self.mlp(self.post_attn_layernorm(x)))
 
 
@@ -176,7 +176,7 @@ class _Decoder(LlamaModelBase):
 
 class ArceeModel(_Decoder):
     _no_split_modules = ["_ArceeLayer"]
-    _can_record_outputs = {"hidden_states": _ArceeLayer, "attentions": LlamaAttention}
+    _can_record_outputs = {"hidden_states": _ArceeLayer, "attentions": LlamaAttn}
     config_class = ArceeConfig
     layer = _ArceeLayer
 
@@ -211,7 +211,7 @@ class HyperCLOVAXModel(_Decoder):
 
 class NemotronModel(_Decoder):
     _no_split_modules = ["_NemotronLayer"]
-    _can_record_outputs = {"hidden_states": _NemotronLayer, "attentions": _NemotronAttention}
+    _can_record_outputs = {"hidden_states": _NemotronLayer, "attentions": _NemotronAttn}
     config_class = NemotronConfig
     layer = _NemotronLayer
     rotary = StableLmRotaryEmbedding
@@ -227,7 +227,7 @@ class NemotronModel(_Decoder):
 
 class MinistralModel(_Decoder):
     _no_split_modules = ["_MinistralLayer"]
-    _can_record_outputs = {"hidden_states": _MinistralLayer, "attentions": _MinistralAttention}
+    _can_record_outputs = {"hidden_states": _MinistralLayer, "attentions": _MinistralAttn}
     layer = _MinistralLayer
     config_class = MinistralConfig
     forward = Qwen2Model.forward
@@ -313,7 +313,7 @@ class _VaultLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = Gemma2Attention(config, idx)
+        self.self_attn = Gemma2Attn(config, idx)
         self.mlp = Gemma2MLP(config)
         self.input_layernorm = Gemma2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.pre_feedforward_layernorm = Gemma2RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -323,7 +323,7 @@ class _VaultLayer(GradientCheckpointingLayer):
 
 class VaultGemmaModel(Gemma2ModelBase):
     _no_split_modules = ["_VaultLayer"]
-    _can_record_outputs = {"hidden_states": _VaultLayer, "attentions": Gemma2Attention}
+    _can_record_outputs = {"hidden_states": _VaultLayer, "attentions": Gemma2Attn}
     config_class = VaultGemmaConfig
     forward = Gemma2Model.forward
 
@@ -372,7 +372,7 @@ class _AXK1Layer(GradientCheckpointingLayer):
 
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = DeepseekV3Attention(config, idx)
+        self.self_attn = DeepseekV3Attn(config, idx)
         self.mlp = DeepseekV3MLP(config) if config.mlp_layer_types[idx] == "dense" else _AXK1MoE(config)
         self.input_layernorm = DeepseekV3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = DeepseekV3RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -382,7 +382,7 @@ class AXK1Model(DeepseekV3Model):
     _no_split_modules = ["_AXK1Layer"]
     _can_record_outputs = {
         "hidden_states": _AXK1Layer,
-        "attentions": DeepseekV3Attention,
+        "attentions": DeepseekV3Attn,
         "router_logits": OutputRecorder(_AXK1Router, index=0),
     }
     config_class = AXK1Config

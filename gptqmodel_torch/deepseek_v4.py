@@ -43,7 +43,7 @@ class _Compressor(ops.DeepseekV4Compressor):
     indexer_class = _Indexer
 
 
-class _Attention(ops.V4AttentionForward, nn.Module):
+class _Attn(ops.V4AttnForward, nn.Module):
     def __init__(self, cfg, index, packed):
         super().__init__()
         self.config = cfg
@@ -65,8 +65,8 @@ class _Attention(ops.V4AttentionForward, nn.Module):
         if self.layer_type != "sliding_attention":
             self.compressor = _Compressor(cfg, index)
 
-    def get_attention(self):
-        return ops.eager_attention_forward
+    def get_attn(self):
+        return ops.eager_attn_forward
 
 
 class _Expert(ops.DeepseekV4MLP):
@@ -98,7 +98,7 @@ class _MoE(nn.Module):
 class _Layer(ops.V4LayerForward, nn.Module):
     def __init__(self, cfg, index, packed):
         super().__init__()
-        self.self_attn = _Attention(cfg, index, packed)
+        self.self_attn = _Attn(cfg, index, packed)
         self.mlp = _MoE(cfg, index, packed)
         self.input_layernorm = ops.DeepseekV4RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
         self.post_attn_layernorm = ops.DeepseekV4RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)

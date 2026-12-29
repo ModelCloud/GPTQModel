@@ -14,7 +14,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb
 from ..blip2.modeling import Blip2QFormerModel
 from ..llava_next.geometry import content_slices, tile_grid
 from ..model_entry import TypedModelBase
-from ..native.granite.modeling_granite import GraniteAttention, GraniteDecoderLayer, GraniteModel
+from ..native.granite.modeling_granite import GraniteAttn, GraniteDecoderLayer, GraniteModel
 from ..native.siglip.modeling_siglip import SiglipVisionModel
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -142,7 +142,7 @@ class Granite4VisionLowRank(nn.Module):
         return base + (self.scale * delta).to(base.dtype).masked_fill(~vision_rows, 0)
 
 
-class Granite4VisionAttention(GraniteAttention):
+class Granite4VisionAttn(GraniteAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.vision_adapter = nn.ModuleDict({name: Granite4VisionLowRank() for name in ("q", "k", "v", "out")})
@@ -166,8 +166,8 @@ class Granite4VisionAttention(GraniteAttention):
         value = heads("v")
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attention)
-        result, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
+        result, weights = attn(
             self,
             query,
             key,
@@ -197,7 +197,7 @@ class Granite4VisionMLP(nn.Module):
 
 
 class Granite4VisionDecoderLayer(GraniteDecoderLayer):
-    attention_class = Granite4VisionAttention
+    attn_class = Granite4VisionAttn
     mlp_class = Granite4VisionMLP
 
     def forward(
@@ -234,7 +234,7 @@ class Granite4VisionDecoderLayer(GraniteDecoderLayer):
 
 class Granite4VisionTextModel(GraniteModel):
     decoder_class = Granite4VisionDecoderLayer
-    _can_record_outputs = {"hidden_states": Granite4VisionDecoderLayer, "attentions": Granite4VisionAttention}
+    _can_record_outputs = {"hidden_states": Granite4VisionDecoderLayer, "attentions": Granite4VisionAttn}
 
 
 class Granite4VisionModel(TypedModelBase):

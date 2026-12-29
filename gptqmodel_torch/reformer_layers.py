@@ -76,7 +76,7 @@ class ReformerEmbeddings(nn.Module):
         return self.dropout(inputs) + self.dropout(self.position_embeddings(positions))
 
 
-class ChunkAttention(nn.Module):
+class ChunkAttn(nn.Module):
     def __init__(self, config, kind, linear=nn.Linear):
         super().__init__()
         self.config = config
@@ -240,11 +240,11 @@ class ChunkAttention(nn.Module):
         return result.transpose(1, 2).flatten(-2)
 
 
-class AttentionBlock(nn.Module):
+class AttnBlock(nn.Module):
     def __init__(self, config, kind, linear=nn.Linear):
         super().__init__()
         self.layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.attention = ChunkAttention(config, kind, linear)
+        self.attention = ChunkAttn(config, kind, linear)
         self.output = nn.Module()
         self.output.out = linear(config.attention_heads * config.attention_head_size, config.hidden_size, bias=False)
         self.dropout = nn.Dropout(config.hidden_dropout_prob)
@@ -273,7 +273,7 @@ class ReformerFeedForward(nn.Module):
 class ReformerLayer(nn.Module):
     def __init__(self, config, kind, linear=nn.Linear):
         super().__init__()
-        self.self_attn = AttentionBlock(config, kind, linear)
+        self.self_attn = AttnBlock(config, kind, linear)
         self.mlp = ReformerFeedForward(config, linear)
 
     def forward(self, hidden_states, attention_mask, num_hashes=None, cache=None, layer_idx=0, valid_length=None,

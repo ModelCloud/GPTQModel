@@ -63,7 +63,7 @@ def test_olmoe_gptq_parity(olmoe_packed, tmp_path, checkpoint_format):
 
 
 def test_clipping_precedes_projection_wide_normalization():
-    from gptqmodel_torch.olmoe import _OlmoeAttention
+    from gptqmodel_torch.olmoe import _OlmoeAttn
 
     config = {
         "model_type": "olmoe",
@@ -72,7 +72,7 @@ def test_clipping_precedes_projection_wide_normalization():
         "clip_qkv": 2.0,
         "quantization_config": {"quant_method": "awq"},
     }
-    layer = _OlmoeAttention(config, 0, 2, 1, 8, 8)
+    layer = _OlmoeAttn(config, 0, 2, 1, 8, 8)
     x = torch.arange(1, 17, dtype=torch.float32).view(1, 1, 16) / 3
     with torch.no_grad():
         eye = torch.eye(16)

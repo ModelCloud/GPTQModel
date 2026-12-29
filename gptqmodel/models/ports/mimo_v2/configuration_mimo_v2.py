@@ -92,7 +92,7 @@ class MiMoVisionConfig(dict):
 
 class MiMoV2Config(GroupedConfigMixin, ModelingConfig):
     config_groups = {"sliding_attention": MiMoProjectionConfig}
-    SlidingAttentionConfig = MiMoProjectionConfig
+    SlidingAttnConfig = MiMoProjectionConfig
 
     model_type = "mimo_v2"
     keys_to_ignore_at_inference = ["cache"]

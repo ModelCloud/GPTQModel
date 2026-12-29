@@ -19,7 +19,7 @@ from torch import nn
 
 from gptqmodel.models.definitions.bailing_moe import BailingMoeQModel
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_leaf,
     canonicalize_container_key,
@@ -109,7 +109,7 @@ def _runtime_owner(plan: ModulePlan, owner: str, exists=None) -> str:
 
     container = canonicalize_container_key(owner, exists=exists)
     canonical = canonicalize_checkpoint_leaf(
-        canonicalize_moe_router(canonicalize_attention_key(container))
+        canonicalize_moe_router(canonicalize_attn_key(container))
     )
     if plan.find(canonical) is not None:
         return canonical

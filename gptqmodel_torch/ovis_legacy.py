@@ -16,7 +16,7 @@ from .deepseek_vl import _SiglipEncoder
 from .gemma import StandaloneGemma2
 from .llama import StandaloneQwen2, _LlamaBackbone, _positive_int
 from .llama_layers import GatedMLP, LlamaRMSNorm
-from .llava import _ClipVision, _ImageTokenDecoder, _ModalPrefill, _ModalRequest, _VisionAttention
+from .llava import _ClipVision, _ImageTokenDecoder, _ModalPrefill, _ModalRequest, _VisionAttn
 from .llava_config import clip_vision_config
 from .vision_patches import merge_square_patches
 from .visual_tokens import OVIS_IMAGE_ATOM_ID, OVIS_IMAGE_INDICATOR_IDS, OVIS_IMAGE_TOKEN_ID
@@ -72,7 +72,7 @@ class _AIMBlock(nn.Module):
         super().__init__()
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         bias = config.get("use_bias", False)
-        self.self_attn = _VisionAttention(
+        self.self_attn = _VisionAttn(
             config, qkv_bias=config.get("qkv_bias", False), fused_qkv=not community,
             out_bias=bias and not community,
         )

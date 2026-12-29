@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
+from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb_cast as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rms_norm_with_float32_gain
@@ -29,7 +29,7 @@ from ...runtime import (
 from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import PostNormDecoderForward
-from ..dense_attention import DenseGqaAttention
+from ..dense_attention import DenseGqaAttn
 from ..dense_mlp import DenseDecoderMLP
 from .configuration_olmo3 import Olmo3Config
 
@@ -39,7 +39,7 @@ class Olmo3RotaryEmbedding(PatternRotaryEmbedding):
         super().__init__(config, layer_types=list(dict.fromkeys(config.layer_types)))
 
 
-class Olmo3Attention(DenseGqaAttention):
+class Olmo3Attn(DenseGqaAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.attention_type = config.layer_types[layer_idx]
@@ -57,9 +57,9 @@ class Olmo3Attention(DenseGqaAttention):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         kwargs["sliding_window"] = self.sliding_window
-        context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling, dropout=self.attention_dropout if self.training else 0.0, **kwargs)
+        context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling, dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights
 
 
@@ -79,7 +79,7 @@ class Olmo3DecoderLayer(PostNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Olmo3Attention(config, layer_idx)
+        self.self_attn = Olmo3Attn(config, layer_idx)
         self.mlp = Olmo3MLP(config)
         self.post_attn_layernorm = Olmo3RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Olmo3RMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -92,7 +92,7 @@ class Olmo3ModelBase(NativeModelBase):
     _no_split_modules = ["Olmo3DecoderLayer"]
     _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
     _can_compile_fullgraph = _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": Olmo3DecoderLayer, "attentions": Olmo3Attention}
+    _can_record_outputs = {"hidden_states": Olmo3DecoderLayer, "attentions": Olmo3Attn}
 
     def _init_weights(self, module):
         super()._init_weights(module)

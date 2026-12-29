@@ -26,7 +26,7 @@ from ..auto import NativeModelBase
 from .configuration_opt import OPTConfig
 
 
-def eager_attention_forward(module, query, key, value, attention_mask=None, scaling=1.0, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask=None, scaling=1.0, dropout=0.0, **kwargs):
     scores = (query @ key.transpose(-1, -2)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask
@@ -35,7 +35,7 @@ def eager_attention_forward(module, query, key, value, attention_mask=None, scal
     return context.transpose(1, 2), weights
 
 
-class OPTAttention(nn.Module):
+class OPTAttn(nn.Module):
     def __init__(self, config, layer_idx, pre_scale_query=True):
         super().__init__()
         self.config = config
@@ -63,8 +63,8 @@ class OPTAttention(nn.Module):
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
         dropout = self.config.attention_dropout if self.training else 0.0
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self, query, key, value, attention_mask, scaling=scaling, dropout=dropout, **kwargs
         )
         return self.out(context.reshape_as(hidden_states)), weights
@@ -73,7 +73,7 @@ class OPTAttention(nn.Module):
 class OPTDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = OPTAttention(config, layer_idx)
+        self.self_attn = OPTAttn(config, layer_idx)
         self.activation_fn = ACT2FN[config.activation_function]
         self.do_layer_norm_before = config.do_layer_norm_before
         self.dropout = config.dropout

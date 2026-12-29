@@ -814,11 +814,11 @@ def test_left_padded_batch_cache_and_beam_reorder(mode):
 @pytest.mark.parametrize("q_rank", [None, 4])
 @pytest.mark.parametrize("gated", [False, True])
 def test_mla_attention_against_float64_tensor_oracle(q_rank, gated):
-    from gptqmodel.models.ports.kimi_k3.modeling_kimi_linear import KimiMLAAttention
+    from gptqmodel.models.ports.kimi_k3.modeling_kimi_linear import KimiMLAAttn
 
     config = tiny_config("mla", q_lora_rank=q_rank, mla_use_output_gate=gated)
     config._attn_implementation = "eager"
-    module = KimiMLAAttention(config, 0).eval()
+    module = KimiMLAAttn(config, 0).eval()
     inputs = torch.randn(2, 5, 16)
     mask = torch.full((1, 1, 5, 5), -torch.inf).triu(1)
 
@@ -1169,12 +1169,12 @@ def test_foreign_cache_and_ambiguous_inputs_fail_before_state_mutation():
 
 
 def test_real_vision_eager_sdpa_agree_with_unequal_packed_image_lengths():
-    from gptqmodel.models.ports.kimi_k3.modeling_kimi_k3 import eager_attention, sdpa_attention
+    from gptqmodel.models.ports.kimi_k3.modeling_kimi_k3 import eager_attn, sdpa_attn
 
     q, k, v = (torch.randn(8, 2, 4) for _ in range(3))
     cumulative = torch.tensor([0, 3, 8], dtype=torch.int32)
-    actual = sdpa_attention(q, k, v, cumulative, cumulative)
-    expected = eager_attention(q, k, v, cumulative, cumulative)
+    actual = sdpa_attn(q, k, v, cumulative, cumulative)
+    expected = eager_attn(q, k, v, cumulative, cumulative)
     torch.testing.assert_close(actual, expected, rtol=2e-5, atol=1e-6)
 
 

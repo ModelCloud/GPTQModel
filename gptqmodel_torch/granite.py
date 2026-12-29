@@ -8,7 +8,7 @@ from torch import nn
 
 from .attention import eager_gqa
 from .dense_decoder_config import granite_config
-from .llama import _Attention, _Layer, _rotary, _StandaloneDecoder
+from .llama import _Attn, _Layer, _rotary, _StandaloneDecoder
 
 
 class _GraniteLayer(_Layer):
@@ -51,7 +51,7 @@ class StandaloneGranite(_StandaloneDecoder):
         return super().project_logits(hidden) / self.logits_scaling
 
 
-class _GraniteSWAAttention(_Attention):
+class _GraniteSWAAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.sinks = nn.Parameter(torch.zeros(heads))
@@ -69,7 +69,7 @@ class _GraniteSWAAttention(_Attention):
 
 
 class _GraniteSWALayer(_GraniteLayer):
-    attention_class = _GraniteSWAAttention
+    attn_class = _GraniteSWAAttn
 
 
 class StandaloneGraniteSWA(StandaloneGranite):

@@ -12,7 +12,7 @@ from weakref import WeakKeyDictionary
 import torch
 from torch.utils._pytree import tree_leaves, tree_map
 
-from .encoder_decoder import _CrossAttentionCache as _SourceAttentionCache
+from .encoder_decoder import _CrossAttnCache as _SourceAttnCache
 from .encoder_decoder import _EncoderDecoderCache
 from .media_config import conditional_media_tokens
 from .visual_prompt import VisualPrompt
@@ -45,7 +45,7 @@ class ConditionalContext:
     text_forward: object = None
     extra_prompt_tokens: int = 0
     cross_attention: dict = field(default_factory=dict)
-    source_cache: _SourceAttentionCache | None = None
+    source_cache: _SourceAttnCache | None = None
 
 
 class _CrossLayers:
@@ -57,7 +57,7 @@ class _CrossLayers:
         return self.cross[index] if index in self.cross else self.text_layers[index]
 
 
-class _CrossAttentionCache:
+class _CrossAttnCache:
     """Mllama's image K/V spans patches, separately from the paged text sequence."""
 
     def __init__(self, text_cache, cross_layers, cross):
@@ -226,10 +226,10 @@ class ConditionalDispatchAdapter:
                 raise ValueError("Processor input_ids differ from the submitted text prompt")
         if values.get("encoder_hidden_states") is not None:
             if context.source_cache is None:
-                context.source_cache = _SourceAttentionCache()
+                context.source_cache = _SourceAttnCache()
             cache = _EncoderDecoderCache(cache, context.source_cache)
         if self.cross_layers:
-            cache = _CrossAttentionCache(cache, self.cross_layers, context.cross_attention)
+            cache = _CrossAttnCache(cache, self.cross_layers, context.cross_attention)
         with self._restore_request(context):
             if context.text_forward is not None:
                 output = context.text_forward(input_ids=input_ids, attention_mask=attention_mask, cache=cache,

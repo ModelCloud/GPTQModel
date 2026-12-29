@@ -100,7 +100,7 @@ class Apertus1p5VisionTokenizerModelBase(TypedModelBase):
     config_class = Apertus1p5VisionTokenizerConfig
     base_model_prefix = "vision_tokenizer"
     input_modalities = ("image",)
-    _no_split_modules = ["_SpatialResidual", "_SpatialAttention"]
+    _no_split_modules = ["_SpatialResidual", "_SpatialAttn"]
 
     @torch.no_grad()
     def _init_weights(self, module):
@@ -159,7 +159,7 @@ class Apertus1p5ModelBase(TypedModelBase):
     _no_split_modules = [
         "ApertusDecoderLayer",
         "_SpatialResidual",
-        "_SpatialAttention",
+        "_SpatialAttn",
     ]
 
 

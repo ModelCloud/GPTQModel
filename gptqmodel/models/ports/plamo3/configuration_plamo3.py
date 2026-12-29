@@ -88,7 +88,7 @@ def _normalize_layer_types(
     return values
 
 
-def _yarn_attention_factor(
+def _yarn_attn_factor(
     factor: float,
     mscale: float,
     mscale_all_dim: float,
@@ -325,7 +325,7 @@ def _normalize_rope_parameters(
         )
         attention_factor = base.get("attention_factor")
         if attention_factor is None:
-            attention_factor_value = _yarn_attention_factor(
+            attention_factor_value = _yarn_attn_factor(
                 factor, mscale, mscale_all_dim
             )
         else:

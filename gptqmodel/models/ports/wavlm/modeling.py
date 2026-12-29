@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from ..runtime import OutputRecorder
 from ..runtime import initialization as init
 from ..runtime.attention import create_position_bias_mask
-from ..t5.modeling import T5RelativeAttentionBias
+from ..t5.modeling import T5RelativeAttnBias
 from ..wav2vec2.modeling import (
     Wav2Vec2Encoder,
     Wav2Vec2EncoderLayer,
@@ -39,7 +39,7 @@ class WavLMQueryKeyValue(nn.Linear):
         return F.linear(state, self.weight) + self.bias
 
 
-class WavLMAttention(nn.Module):
+class WavLMAttn(nn.Module):
     def __init__(self, width, heads, dropout, *, config, layer_idx):
         super().__init__()
         self.config = config
@@ -85,15 +85,15 @@ class WavLMAttention(nn.Module):
 class WavLMPositionEmbedding(Wav2Vec2PositionEmbedding):
     def __init__(self, config):
         super().__init__(config)
-        self.relative_attention_bias = T5RelativeAttentionBias(config)
+        self.relative_attention_bias = T5RelativeAttnBias(config)
 
-    def attention_bias(self, frames):
+    def attn_bias(self, frames):
         positions = torch.arange(frames, device=self.relative_attention_bias.weight.device)
         return self.relative_attention_bias(positions, positions, consecutive=True)
 
 
 class WavLMEncoderLayer(Wav2Vec2EncoderLayer):
-    attention_class = WavLMAttention
+    attn_class = WavLMAttn
 
 
 class WavLMEncoder(Wav2Vec2Encoder):
@@ -103,7 +103,7 @@ class WavLMEncoder(Wav2Vec2Encoder):
     _supports_sdpa = False
     _can_record_outputs = {
         "hidden_states": WavLMEncoderLayer,
-        "attentions": OutputRecorder(WavLMAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(WavLMAttn, index=1, layer_name="self_attn"),
     }
 
     def _init_weights(self, module):
@@ -112,9 +112,9 @@ class WavLMEncoder(Wav2Vec2Encoder):
         else:
             super()._init_weights(module)
 
-    def _attention_inputs(self, state, attention_mask):
-        inputs = super()._attention_inputs(state, attention_mask)
-        inputs["relative_bias"] = self.position_embedding.attention_bias(state.size(1))
+    def _attn_inputs(self, state, attention_mask):
+        inputs = super()._attn_inputs(state, attention_mask)
+        inputs["relative_bias"] = self.position_embedding.attn_bias(state.size(1))
         return inputs
 
 

@@ -5,7 +5,7 @@ from torch import nn
 
 from ..native.gpt_neox.modeling_gpt_neox import GPTNeoXMLP, GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
 from ..native.llama.configuration_llama import LlamaConfig
-from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaModelBase, eager_attention_forward
+from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaModelBase, eager_attn_forward
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
@@ -29,7 +29,7 @@ class PersimmonConfig(LlamaConfig):
         super().__post_init__(**kwargs)
 
 
-class PersimmonAttention(nn.Module):
+class PersimmonAttn(nn.Module):
     def __init__(self, config, index):
         super().__init__()
         self.config = config
@@ -52,8 +52,8 @@ class PersimmonAttention(nn.Module):
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(self, query, key, value, attention_mask,
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(self, query, key, value, attention_mask,
                                      scaling=self.head_dim**-0.5,
                                      dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights
@@ -64,7 +64,7 @@ class PersimmonDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = PersimmonAttention(config, index)
+        self.self_attn = PersimmonAttn(config, index)
         self.mlp = GPTNeoXMLP(config)
         self.dropout = nn.Dropout(config.hidden_dropout)
 
@@ -77,7 +77,7 @@ class PersimmonDecoderLayer(GradientCheckpointingLayer):
 class PersimmonModel(LlamaModelBase):
     config_class = PersimmonConfig
     _no_split_modules = ["PersimmonDecoderLayer"]
-    _can_record_outputs = {"hidden_states": PersimmonDecoderLayer, "attentions": PersimmonAttention}
+    _can_record_outputs = {"hidden_states": PersimmonDecoderLayer, "attentions": PersimmonAttn}
     forward = LlamaModel.forward
 
     @property

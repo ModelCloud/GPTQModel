@@ -40,7 +40,7 @@ class SegmentPositionBias(nn.Module):
         return F.embedding(indices, self.relative_attention_bias).movedim(-1, 1)
 
 
-class CpmAntAttention(nn.Module):
+class CpmAntAttn(nn.Module):
     def __init__(self, config, index, linear):
         super().__init__()
         self.index = index
@@ -73,7 +73,7 @@ class CpmAntLayer(nn.Module):
         width, inner = config.hidden_size, config.dim_ff
         self.self_attn = nn.Module()
         self.self_attn.layernorm_before_attention = LlamaRMSNorm(width, config.eps)
-        self.self_attn.attention = CpmAntAttention(config, index, linear)
+        self.self_attn.attention = CpmAntAttn(config, index, linear)
         self.mlp = nn.Module()
         self.mlp.layernorm_before_ffn = LlamaRMSNorm(width, config.eps)
         self.mlp.ffn = nn.Module()
@@ -85,10 +85,10 @@ class CpmAntLayer(nn.Module):
 
     def forward(self, hidden_states, attention_mask=None, position_bias=None, cache=None, **kwargs):
         projected = self.self_attn.layernorm_before_attention(hidden_states)
-        attention, _ = self.self_attn.attention(
+        attn, _ = self.self_attn.attention(
             projected, attention_mask, position_bias, cache,
         )
-        hidden = hidden_states + self.dropout(attention)
+        hidden = hidden_states + self.dropout(attn)
         normalized = self.mlp.layernorm_before_ffn(hidden)
         ffn = self.mlp.ffn
         gated = F.gelu(ffn.w_in.w_0(normalized)) * ffn.w_in.w_1(normalized)

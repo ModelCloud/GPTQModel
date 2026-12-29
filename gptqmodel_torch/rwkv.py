@@ -29,7 +29,7 @@ class StandaloneRWKV(RecurrentDecoder):
         width = _positive_int(config.get("hidden_size", 4096), "hidden_size")
         vocab = _positive_int(config.get("vocab", 50277), "vocab")
         count = _positive_int(config.get("layers_hidden", 32), "layers_hidden")
-        attention = config.get("attention_hidden_size")
+        attn = config.get("attention_hidden_size")
         intermediate = config.get("intermediate_size")
         eps = _positive_float(config.get("layer_norm_epsilon", 1e-5), "layer_norm_epsilon")
         rescale = config.get("rescale_every", 6)
@@ -38,7 +38,7 @@ class StandaloneRWKV(RecurrentDecoder):
             raise ValueError("Expected integer rescale_every and boolean tie_word_embeddings")
         sizes = SimpleNamespace(
             hidden_size=width,
-            attention_hidden_size=_positive_int(width if attention is None else attention, "attention_hidden_size"),
+            attention_hidden_size=_positive_int(width if attn is None else attn, "attention_hidden_size"),
             intermediate_size=_positive_int(4 * width if intermediate is None else intermediate, "intermediate_size"),
             layer_norm_epsilon=eps,
             rescale_every=rescale,

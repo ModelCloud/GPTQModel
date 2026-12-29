@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
-from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
+from .decoder_variants import _partial_rotary_width, _PartialRotaryAttn
 from .gemma import _GemmaNorm
 from .hybrid_decoder import HybridDecoder, _HybridCache
 from .llama import _positive_float, _positive_int, _rotary, packed_linear
@@ -106,7 +106,7 @@ class _GriffinLayer(nn.Module):
         if self.recurrent:
             self.temporal_block = _GriffinRecurrent(config, index, group)
         else:
-            self.temporal_block = _PartialRotaryAttention(config, index, heads, kv_heads, head_dim, group)
+            self.temporal_block = _PartialRotaryAttn(config, index, heads, kv_heads, head_dim, group)
         self.temporal_pre_norm = _GemmaNorm(hidden, eps)
         self.channel_pre_norm = _GemmaNorm(hidden, eps)
         self.mlp = GatedMLP(

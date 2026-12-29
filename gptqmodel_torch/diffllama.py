@@ -7,10 +7,10 @@ import math
 import torch
 
 from .diffllama_attention import DifferentialMaps
-from .llama import _Attention, _Layer, _positive_int, _StandaloneDecoder
+from .llama import _Attn, _Layer, _positive_int, _StandaloneDecoder
 
 
-class _DifferentialAttention(DifferentialMaps, _Attention):
+class _DifferentialAttn(DifferentialMaps, _Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.initialize_lambda(index, config["lambda_std_dev"])
@@ -27,7 +27,7 @@ class _DifferentialAttention(DifferentialMaps, _Attention):
 
 
 class _DifferentialLayer(_Layer):
-    attention_class = _DifferentialAttention
+    attn_class = _DifferentialAttn
 
 
 class StandaloneDiffLlama(_StandaloneDecoder):
@@ -56,8 +56,8 @@ class StandaloneDiffLlama(_StandaloneDecoder):
         self._validate_implementation(self.implementation)
         super().__init__(config)
 
-    def padding_attention_mask(self, causal, padding, dtype):
-        keep = super().padding_attention_mask(causal, padding, dtype)
+    def padding_attn_mask(self, causal, padding, dtype):
+        keep = super().padding_attn_mask(causal, padding, dtype)
         if self.implementation == "eager":
             # Native 2-D padding becomes a finite additive mask. Explicit 4-D
             # boolean masks retain their distinct fully-masked-row behavior.

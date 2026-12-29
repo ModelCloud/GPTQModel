@@ -19,14 +19,14 @@ from ...runtime import (
 from ..auto import NativeModelBase
 from ..clip.modeling_clip import (
     CLIPMLP,
-    CLIPAttention,
+    CLIPAttn,
     CLIPEncoder,
     CLIPOutput,
     CLIPTextEmbeddings,
     CLIPTextModelOutput,
     CLIPVisionModelOutput,
 )
-from ..clip.modeling_clip import eager_attention_forward as eager_attention_forward
+from ..clip.modeling_clip import eager_attn_forward
 from .configuration_siglip import SiglipConfig, SiglipTextConfig, SiglipVisionConfig
 
 
@@ -81,7 +81,7 @@ class SiglipVisionEmbeddings(nn.Module):
         return tokens + self.position_embedding(self.position_ids)
 
 
-class SiglipAttention(CLIPAttention):
+class SiglipAttn(CLIPAttn):
     is_causal = False
 
 
@@ -90,13 +90,13 @@ class SiglipMLP(CLIPMLP):
 
 
 class SiglipEncoderLayer(GradientCheckpointingLayer):
-    attention_type = SiglipAttention
+    attn_class = SiglipAttn
     mlp_type = SiglipMLP
 
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = self.attention_type(config)
+        self.self_attn = self.attn_class(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = self.mlp_type(config)
 
@@ -115,7 +115,7 @@ class SiglipEncoder(CLIPEncoder):
         self.layers = nn.ModuleList(self.layer_type(config) for _ in range(config.layers_hidden))
 
 
-class SiglipMultiheadAttentionPoolingHead(nn.Module):
+class SiglipMultiheadAttnPoolingHead(nn.Module):
     _init_target_attrs = ("self_attn.in_proj_weight",)
     mlp_type = SiglipMLP
 
@@ -143,7 +143,7 @@ class SiglipModelBase(NativeModelBase):
     _supports_flex_attn = True
     _supports_attention_backend = True
     _no_split_modules = ["SiglipEncoderLayer", "SiglipTextEmbeddings", "SiglipVisionEmbeddings"]
-    _can_record_outputs = {"hidden_states": SiglipEncoderLayer, "attentions": SiglipAttention}
+    _can_record_outputs = {"hidden_states": SiglipEncoderLayer, "attentions": SiglipAttn}
 
     @classmethod
     def _can_set_attn_implementation(cls):
@@ -153,7 +153,7 @@ class SiglipModelBase(NativeModelBase):
         super()._init_weights(module)
         if isinstance(module, (SiglipVisionEmbeddings, SiglipTextEmbeddings)):
             init.copy_(module.position_ids, torch.arange(module.position_ids.shape[1], device=module.position_ids.device)[None])
-        if isinstance(module, (SiglipAttention, SiglipMLP)):
+        if isinstance(module, (SiglipAttn, SiglipMLP)):
             for child in module.children():
                 if isinstance(child, nn.Linear):
                     init.xavier_uniform_(child.weight)
@@ -161,7 +161,7 @@ class SiglipModelBase(NativeModelBase):
                         init.normal_(child.bias, std=1e-6)
                     else:
                         init.zeros_(child.bias)
-        elif isinstance(module, SiglipMultiheadAttentionPoolingHead):
+        elif isinstance(module, SiglipMultiheadAttnPoolingHead):
             init.xavier_uniform_(module.probe)
             init.xavier_uniform_(module.self_attn.in_proj_weight)
         elif isinstance(module, (nn.Conv2d, nn.Linear)):
@@ -204,7 +204,7 @@ class SiglipVisionModel(SiglipModelBase):
     _input_embed_layer = "patch_embedding"
     embeddings_type = SiglipVisionEmbeddings
     encoder_type = SiglipEncoder
-    head_type = SiglipMultiheadAttentionPoolingHead
+    head_type = SiglipMultiheadAttnPoolingHead
 
     def __init__(self, config):
         super().__init__(config)

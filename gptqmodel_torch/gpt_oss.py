@@ -7,7 +7,7 @@ from torch import nn
 
 from .attention import eager_gqa
 from .gpt_oss_checkpoint import normalize_expert_banks
-from .llama import _Attention, _Layer, _positive_float, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
+from .llama import _Attn, _Layer, _positive_float, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts
 from .mx import E8M0Linear
 from .nn import rms_norm, topk_softmax
@@ -23,7 +23,7 @@ class _GptOssRMSNorm(_RMSNorm):
         return (rms_norm(x.float(), self.eps) * self.weight).to(x.dtype)
 
 
-class _GptOssAttention(_Attention):
+class _GptOssAttn(_Attn):
     score_dtype = None
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -82,7 +82,7 @@ class _GptOssMLP(nn.Module):
 
 
 class _GptOssLayer(_Layer):
-    attention_class = _GptOssAttention
+    attn_class = _GptOssAttn
     mlp_class = _GptOssMLP
     norm_class = _GptOssRMSNorm
 

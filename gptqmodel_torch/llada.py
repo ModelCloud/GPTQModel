@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 import torch
 
-from .bailing import _PackedGroupedAttention
+from .bailing import _PackedGroupedAttn
 from .deepseek import _RoutedMLP
 from .diffusion_dispatch import DiffusionDispatch
 from .dispatch import _BatchCache, _Page
-from .llada_sampling import LLADA_VERSIONS, LLaDA2Generation, block_visibility, prepare_attention_mask
+from .llada_sampling import LLADA_VERSIONS, LLaDA2Generation, block_visibility, prepare_attn_mask
 from .llama import _MLP, _Layer, _rotary, _StandaloneDecoder
 from .mixtral import apply_experts
 from .model_config import _partial_rotary_width, _positive_float, _positive_int, rotary_parameters
@@ -77,7 +77,7 @@ def _llada_config(config):
     return settings
 
 
-class _LladaAttention(_PackedGroupedAttention):
+class _LladaAttn(_PackedGroupedAttn):
     is_causal = False
 
 
@@ -111,8 +111,8 @@ class _LladaExperts(_RoutedMLP):
 
 
 class _LladaLayer(_Layer):
-    attention_class = _LladaAttention
-    attention_name = "self_attn"
+    attn_class = _LladaAttn
+    attn_name = "self_attn"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         routed = config["experts"] is not None and index >= config["first_k_dense_replace"]
@@ -208,8 +208,8 @@ class StandaloneLlada2(_StandaloneDecoder, LLaDA2Generation):
             raise ValueError("LLaDA2.2 routing requires complete block_size token blocks")
         return hidden
 
-    def full_attention_mask(self, mask, offset, timeline, hidden):
-        return prepare_attention_mask(mask, hidden, offset)
+    def full_attn_mask(self, mask, offset, timeline, hidden):
+        return prepare_attn_mask(mask, hidden, offset)
 
     def project_logits(self, hidden):
         return super().project_logits(hidden).float()

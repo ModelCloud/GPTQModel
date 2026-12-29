@@ -8,13 +8,13 @@ import torch
 from torch import nn
 
 from .attention import eager_gqa
-from .deci_sink import nas_attention_mask, shifted_update
+from .deci_sink import nas_attn_mask, shifted_update
 from .decilm_config import nas_config
-from .llama import _MLP, _AppendCache, _Attention, _RMSNorm, _ScaledRotaryDecoder, packed_linear
+from .llama import _MLP, _AppendCache, _Attn, _RMSNorm, _ScaledRotaryDecoder, packed_linear
 from .outputs import DecoderOutput
 
 
-class _NASAttention(_Attention):
+class _NASAttn(_Attn):
     def __init__(self, config, index, part, head_dim, group):
         heads = config["attention_heads"]
         super().__init__(config, index, heads, part["key_value_heads"], head_dim, group)
@@ -43,7 +43,7 @@ class _NASAttention(_Attention):
         return state[:2]
 
     def attend(self, q, k, v, mask):
-        additive = nas_attention_mask(q, k, mask, self.window, self.sinks, self.unshifted, self.prefill_window)
+        additive = nas_attn_mask(q, k, mask, self.window, self.sinks, self.unshifted, self.prefill_window)
         context, _ = eager_gqa(q, k, v, additive, self.head_dim**-0.5, self.repeats, 0.0, self.training)
         return context.transpose(1, 2)
 
@@ -68,7 +68,7 @@ class _NASLayer(nn.Module):
             self.self_attn = (
                 _replacement(config, group, "linear_attn")
                 if self.linear_attn
-                else _NASAttention(config, index, attn, head_dim, group)
+                else _NASAttn(config, index, attn, head_dim, group)
             )
         self.use_mlp = not ffn["no_op"]
         if self.use_mlp:

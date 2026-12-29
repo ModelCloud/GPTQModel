@@ -45,11 +45,11 @@ def test_pinned_released_checkpoint_header_has_exact_owners_on_meta():
     cfg = Config(**RELEASED_CONFIG)
     with torch.device("meta"):
         model = Model(cfg)
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
     actual = {
-        default_checkpoint_leaf(default_checkpoint_attention_key(k)): list(v.shape)
+        default_checkpoint_leaf(default_checkpoint_attn_key(k)): list(v.shape)
         for k, v in model.state_dict().items()
     }
     digest = hashlib.sha256(json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

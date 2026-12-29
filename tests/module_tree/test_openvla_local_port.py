@@ -16,7 +16,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.openvla.configuration_prismatic import OpenVLAConfig
 from gptqmodel.models.ports.openvla.modeling_prismatic import OpenVLAForActionPrediction
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from tests.test_openvla_local_port import _config, _model, _write_assets
 
 
@@ -45,12 +45,12 @@ def _canonical_tree(node, container=""):
 def _canonical_spec(spec, container=""):
     path, separator, flags = spec.partition(":")
     if container:
-        mapped = canonicalize_attention_key(f"{container}.{path}")
+        mapped = canonicalize_attn_key(f"{container}.{path}")
         prefix = f"{container}."
         if mapped.startswith(prefix):
             path = mapped[len(prefix):]
     else:
-        path = canonicalize_attention_key(path)
+        path = canonicalize_attn_key(path)
     return f"{path}:{flags}" if separator else path
 
 
@@ -69,7 +69,7 @@ def test_openvla_real_weight_owners_and_module_plans(llm, kv_heads, bias, device
     plan = ModulePlan.from_tree(_canonical_tree(wrapper.effective_module_tree))
     phi = llm == "phi-2-3b"
     declared = {
-        canonicalize_attention_key(path)
+        canonicalize_attn_key(path)
         for block in wrapper.simple_layer_modules(model.config, SimpleNamespace(dynamic=None))
         for path in block
     }
@@ -150,11 +150,11 @@ def test_openvla_full_pinned_release_header_inventory():
     with torch.device("meta"):
         model = OpenVLAForActionPrediction(OpenVLAConfig(**RELEASED_CONFIG))
     _convert_model_with_defuser(OpenVLAQModel, model, cleanup_original=False)
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
     def released_key(name):
-        name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        name = default_checkpoint_leaf(default_checkpoint_attn_key(name))
         if name.startswith("vision_backbone."):
             name = name.replace(".attn.qkv_proj.", ".attn.qkv.")
         return name

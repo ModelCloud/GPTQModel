@@ -83,7 +83,7 @@ def test_attention_forwards_kwargs_to_the_cache():
     """
 
     from gptqmodel.models.ports.native.cohere.configuration_cohere import CohereConfig
-    from gptqmodel.models.ports.native.cohere.modeling_cohere import CohereAttention
+    from gptqmodel.models.ports.native.cohere.modeling_cohere import CohereAttn
 
     config = CohereConfig(
         vocab_size=32,
@@ -99,7 +99,7 @@ def test_attention_forwards_kwargs_to_the_cache():
         pad_token_id=0,
     )
     config._attn_implementation = "eager"
-    attention = CohereAttention(config, layer_idx=0).eval()
+    attention = CohereAttn(config, layer_idx=0).eval()
 
     class KwargRequiringCache:
         def __init__(self):

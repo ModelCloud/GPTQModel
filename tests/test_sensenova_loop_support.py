@@ -28,7 +28,7 @@ from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.utils.model import find_modules
 from gptqmodel.utils.security import BYPASS_ENV
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 
@@ -172,7 +172,7 @@ def test_sensenova_loop_tree_never_declares_the_mhc_routers():
 def test_sensenova_loop_declared_paths_exist_in_the_published_checkpoint():
     declared = sorted({_strip_flags(entry) for entry in _declared_entries(SenseNovaLoopQModel)})
     canonical_checkpoint_suffixes = {
-        canonicalize_checkpoint_leaf(canonicalize_attention_key(suffix))
+        canonicalize_checkpoint_leaf(canonicalize_attn_key(suffix))
         for suffix in CHECKPOINT_LAYER_SUFFIXES
     }
     parents = {
@@ -186,7 +186,7 @@ def test_sensenova_loop_declared_paths_exist_in_the_published_checkpoint():
         if path in parents:
             # A parent entry such as `linear_attn:!` groups its own children.
             continue
-        canonical_path = canonicalize_checkpoint_leaf(canonicalize_attention_key(path))
+        canonical_path = canonicalize_checkpoint_leaf(canonicalize_attn_key(path))
         assert f"{canonical_path}.weight" in canonical_checkpoint_suffixes, path
 
 

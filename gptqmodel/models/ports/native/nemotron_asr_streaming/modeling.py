@@ -15,7 +15,7 @@ from ...runtime import GradientCheckpointingLayer, can_return_tuple, capture_out
 from ...runtime.cache import Cache, DynamicSlidingWindowLayer
 from ..parakeet.generation_parakeet import ParakeetRNNTDecoderCache, ParakeetRNNTGenerateOutput
 from ..parakeet.modeling_parakeet import (
-    ParakeetEncoderAttention,
+    ParakeetEncoderAttn,
     ParakeetEncoderModelOutput,
     ParakeetEncoderRelPositionalEncoding,
     ParakeetForRNNT,
@@ -158,7 +158,7 @@ class NemotronConformerLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.mlp_before = NemotronAcousticMLP(config)
-        self.self_attn = ParakeetEncoderAttention(config, layer_idx=layer_idx)
+        self.self_attn = ParakeetEncoderAttn(config, layer_idx=layer_idx)
         self.conv = NemotronConformerConvolution(config)
         self.mlp = NemotronAcousticMLP(config)
         self.mlp_before_layernorm = nn.LayerNorm(config.hidden_size)
@@ -193,7 +193,7 @@ class NemotronRNNTOutput(ParakeetRNNTOutput):
 
 class NemotronAsrStreamingEncoder(ParakeetModelBase):
     config_class = NemotronAsrStreamingEncoderConfig
-    _can_record_outputs = {"hidden_states": NemotronConformerLayer, "attentions": ParakeetEncoderAttention}
+    _can_record_outputs = {"hidden_states": NemotronConformerLayer, "attentions": ParakeetEncoderAttn}
 
     def __init__(self, config):
         super().__init__(config)

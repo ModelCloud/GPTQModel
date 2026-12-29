@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
@@ -35,7 +35,7 @@ class GPTNeoXRotaryEmbedding(RotaryEmbedding):
     pass
 
 
-class GPTNeoXAttention(nn.Module):
+class GPTNeoXAttn(nn.Module):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
@@ -56,8 +56,8 @@ class GPTNeoXAttention(nn.Module):
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if layer_past is not None:
             key, value = layer_past.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self,
             query,
             key,
@@ -90,7 +90,7 @@ class GPTNeoXLayer(GradientCheckpointingLayer):
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_attn_dropout = nn.Dropout(config.hidden_dropout)
         self.post_mlp_dropout = nn.Dropout(config.hidden_dropout)
-        self.self_attn = GPTNeoXAttention(config, layer_idx)
+        self.self_attn = GPTNeoXAttn(config, layer_idx)
         self.mlp = GPTNeoXMLP(config)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, use_cache=False, layer_past=None,
@@ -115,7 +115,7 @@ class GPTNeoXModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": GPTNeoXLayer, "attentions": GPTNeoXAttention}
+    _can_record_outputs = {"hidden_states": GPTNeoXLayer, "attentions": GPTNeoXAttn}
 
 
 class GPTNeoXModel(GPTNeoXModelBase):

@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from .attention import eager_gqa
 from .bailing_config import _validate_routing
-from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
+from .decoder_variants import _partial_rotary_width, _PartialRotaryAttn
 from .llama import _MLP, _Layer, _positive_int, _rotary, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v3_topk
@@ -16,7 +16,7 @@ from .model_config import rotary_parameters
 from .nn import softmax_expert_topk
 
 
-class _PackedGroupedAttention(_PartialRotaryAttention):
+class _PackedGroupedAttn(_PartialRotaryAttn):
     output_projection_name = "out"
     q_norm_name = "query_layernorm"
     k_norm_name = "key_layernorm"
@@ -39,7 +39,7 @@ class _PackedGroupedAttention(_PartialRotaryAttention):
         return self.fused_qkv(x).split(self.fused_qkv_widths, dim=-1)
 
 
-class _BailingAttention(_PackedGroupedAttention):
+class _BailingAttn(_PackedGroupedAttn):
     def attend(self, q, k, v, mask):
         # Preserve the released rounding of scores and probabilities in the activation dtype.
         context, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=True)
@@ -84,8 +84,8 @@ class _BailingMoE(nn.Module):
 
 
 class _BailingLayer(_Layer):
-    attention_class = _BailingAttention
-    attention_name = "self_attn"
+    attn_class = _BailingAttn
+    attn_name = "self_attn"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         sparse = config["experts"] is not None and index >= config["first_k_dense_replace"]

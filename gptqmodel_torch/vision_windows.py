@@ -35,7 +35,7 @@ def decomposed_relative_position(query, rel_pos_h, rel_pos_w, q_size, k_size):
     return (y.unsqueeze(-1) + x.unsqueeze(-2)).flatten(-2)
 
 
-def grid_attention(projected, heads, rel_pos_h, rel_pos_w, *, dropout=0.0, output_attentions=False, sdpa=False):
+def grid_attn(projected, heads, rel_pos_h, rel_pos_w, *, dropout=0.0, output_attentions=False, sdpa=False):
     """Apply SAM-style attention over a projected image or batch of windows."""
     batch, height, width, channels = projected.shape
     count = height * width

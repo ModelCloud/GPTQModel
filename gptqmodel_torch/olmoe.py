@@ -6,11 +6,11 @@ import math
 
 from torch import nn
 
-from .llama import _Attention, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder
+from .llama import _Attn, _Layer, _positive_int, _RMSNorm, _StandaloneDecoder
 from .mixtral import SparseExpertMLP, normalize_expert_index
 
 
-class _OlmoeAttention(_Attention):
+class _OlmoeAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.q_norm = _RMSNorm(heads * head_dim, config["rms_norm_eps"])
@@ -34,7 +34,7 @@ class _OlmoeExperts(SparseExpertMLP):
 class _OlmoeLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = _OlmoeAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _OlmoeAttn(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _OlmoeExperts(config, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(width, eps)

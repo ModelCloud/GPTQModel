@@ -12,7 +12,7 @@ from .audio_text import _AudioTokenDecoder, normalize_audio_checkpoint
 from .checkpoint_metadata import checkpoint_config
 from .llama import _positive_float, _positive_int
 from .llama_layers import TwoProjectionMLP
-from .log_mel_encoder import _AudioAttention
+from .log_mel_encoder import _AudioAttn
 from .whisper_audio import _pcm_batch
 
 
@@ -139,7 +139,7 @@ class _EncoderLayer(nn.Module):
         super().__init__()
         width, eps = config["hidden_size"], config["layer_norm_eps"]
         self.layer_norm = nn.LayerNorm(width, eps=eps)
-        self.self_attn = _AudioAttention(width, config["attention_heads"], key_bias=True)
+        self.self_attn = _AudioAttn(width, config["attention_heads"], key_bias=True)
         self.final_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = _AudioFeedForward(config)
 

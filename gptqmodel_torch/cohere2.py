@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed Cohere2 decoder with local rotary and global position-free attention."""
 
-from .cohere import StandaloneCohere, _CohereAttention, _Layer
+from .cohere import StandaloneCohere, _CohereAttn, _Layer
 from .cohere_config import cohere2_config
 
 
-class _Cohere2Attention(_CohereAttention):
+class _Cohere2Attn(_CohereAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.use_rope = config["layer_types"][index] == "sliding_attention"
@@ -16,7 +16,7 @@ class _Cohere2Attention(_CohereAttention):
 
 
 class _Cohere2Layer(_Layer):
-    attention_class = _Cohere2Attention
+    attn_class = _Cohere2Attn
 
 
 class StandaloneCohere2(StandaloneCohere):

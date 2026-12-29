@@ -79,12 +79,12 @@ def test_muse_glimmer_packed_media_and_dispatch(tmp_path, mode, device):
     tensors = dict(checkpoint_tensors(packed))
     assert "model.vision_tower.layers.0.attn.q_proj.weight" in tensors
     assert "model.language_model.layers.0.self_attn.gate.qweight" in tensors
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_container_key
 
     oracle.load_state_dict(
         {
-            canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(name))): value
+            canonicalize_checkpoint_leaf(canonicalize_attn_key(canonicalize_container_key(name))): value
             for name, value in unpack_weights(tensors, fmt, 16, torch.float32).items()
         },
         strict=True,

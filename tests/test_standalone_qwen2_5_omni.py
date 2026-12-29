@@ -265,11 +265,11 @@ def test_qwen_omni_integrated_audio_masks_partial_convolution_chunk(omni_source)
     native.set_attn_implementation("sdpa")
     prefix = "thinker.audio_tower."
     weights = {key[len(prefix):]: value for key, value in checkpoint_tensors(omni_source) if key.startswith(prefix)}
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
     native.load_state_dict(
-        {canonicalize_checkpoint_leaf(canonicalize_attention_key(key)): value for key, value in weights.items()}
+        {canonicalize_checkpoint_leaf(canonicalize_attn_key(key)): value for key, value in weights.items()}
     )
     reference.model.audio_tower.load_state_dict(weights)
     prompt = _inputs("cpu")

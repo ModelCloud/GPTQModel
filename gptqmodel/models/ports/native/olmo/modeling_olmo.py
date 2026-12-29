@@ -5,8 +5,8 @@
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
+from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
@@ -21,7 +21,7 @@ from ...runtime import (
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward, PreNormDecoderForward
-from ..dense_attention import DenseGqaAttention
+from ..dense_attention import DenseGqaAttn
 from ..dense_mlp import DenseDecoderMLP
 from .configuration_olmo import OlmoConfig
 
@@ -43,7 +43,7 @@ class OlmoRotaryEmbedding(RotaryEmbedding):
     pass
 
 
-class OlmoAttention(DenseGqaAttention):
+class OlmoAttn(DenseGqaAttn):
 
     @lpcd_gqa(clip_qkv=True)
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
@@ -60,8 +60,8 @@ class OlmoAttention(DenseGqaAttention):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs,
         )
@@ -72,7 +72,7 @@ class OlmoDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = OlmoAttention(config, layer_idx)
+        self.self_attn = OlmoAttn(config, layer_idx)
         self.mlp = OlmoMLP(config)
         self.input_layernorm = OlmoLayerNorm(self.hidden_size)
         self.post_attn_layernorm = OlmoLayerNorm(self.hidden_size)
@@ -88,7 +88,7 @@ class OlmoModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": OlmoDecoderLayer, "attentions": OlmoAttention}
+    _can_record_outputs = {"hidden_states": OlmoDecoderLayer, "attentions": OlmoAttn}
 
 
 class OlmoModel(DenseDecoderForward, OlmoModelBase):

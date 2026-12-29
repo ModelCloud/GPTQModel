@@ -20,7 +20,7 @@ from gptqmodel.models.ports.phi3small import (
     phi3small_key_for_load,
 )
 from gptqmodel.models.ports.phi3small.modeling_phi3small import (
-    Phi3SmallAttention,
+    Phi3SmallAttn,
     Phi3SmallMLP,
 )
 
@@ -145,7 +145,7 @@ def test_canonical_module_tree_and_bias_contract():
                 forbidden not in name.split(".") for name in modules
             ), forbidden
         layer_module = model.model.layers[layer]
-        assert isinstance(layer_module.self_attn, Phi3SmallAttention)
+        assert isinstance(layer_module.self_attn, Phi3SmallAttn)
         assert isinstance(layer_module.mlp, Phi3SmallMLP)
         assert layer_module.is_sparse is (layer == 0)
         assert layer_module.self_attn.is_sparse is (layer == 0)

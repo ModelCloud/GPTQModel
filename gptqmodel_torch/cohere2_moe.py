@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from .cohere import _Layer, _LayerNorm
-from .cohere2 import StandaloneCohere2, _Cohere2Attention
+from .cohere2 import StandaloneCohere2, _Cohere2Attn
 from .cohere_config import cohere2_moe_config
 from .llama import _MLP, _RMSNorm
 from .mixtral import SparseExpertMLP, apply_experts, normalize_expert_index
@@ -43,7 +43,7 @@ class _SparseMLP(SparseExpertMLP):
 class _MoeLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = _Cohere2Attention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _Cohere2Attn(config, index, heads, kv_heads, head_dim, group)
         if config["mlp_layer_types"][index] == "dense":
             self.self_attn.use_rope = True
             self.mlp = _MLP({**config, "intermediate_size": config["prefix_dense_intermediate_size"]}, group)

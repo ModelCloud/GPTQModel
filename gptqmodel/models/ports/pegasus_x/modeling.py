@@ -22,7 +22,7 @@ from ..runtime import (
 )
 from ..runtime.loss import seq2seq_logits_and_loss
 from ..speech_to_text.modeling import Speech2TextDecoder, Speech2TextLayer, Speech2TextMLP
-from .attention import PegasusXGlobalLocalAttention
+from .attention import PegasusXGlobalLocalAttn
 from .checkpoint import normalize_checkpoint_state
 from .configuration import PegasusXConfig
 
@@ -44,7 +44,7 @@ class PegasusXEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, block_size, stagger):
         super().__init__()
         self.shift = block_size // 2 if stagger else 0
-        self.self_attn = PegasusXGlobalLocalAttention(
+        self.self_attn = PegasusXGlobalLocalAttn(
             config.hidden_size, config.attention_heads, block_size, config.attention_dropout,
         )
         self.input_layernorm = nn.LayerNorm(config.hidden_size)
@@ -77,7 +77,7 @@ class PegasusXEncoder(TypedModelBase):
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": OutputRecorder(PegasusXEncoderLayer, index=0),
-        "attentions": OutputRecorder(PegasusXGlobalLocalAttention, index=2),
+        "attentions": OutputRecorder(PegasusXGlobalLocalAttn, index=2),
     }
 
     def __init__(self, config):

@@ -14,7 +14,7 @@ from .llava import (
     _normalize_image_checkpoint_index,
     _pair,
     _Projector,
-    _VisionAttention,
+    _VisionAttn,
     _VisionMLP,
 )
 from .vision_patches import merge_square_patches
@@ -56,7 +56,7 @@ class _PatchEmbeddings(nn.Module):
         return _patch_tokens(pixels, self.patch_embeddings.projection, self.cls_token, self.position_embeddings, self.grid)
 
 
-class _InternVLAttention(_VisionAttention):
+class _InternVLAttn(_VisionAttn):
     output_projection_name = "projection_layer"
 
     def __init__(self, config, *, fused_qkv=False):
@@ -87,7 +87,7 @@ class _VisionLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config["hidden_size"]
-        self.self_attn = _InternVLAttention(config)
+        self.self_attn = _InternVLAttn(config)
         self.layernorm_before = _vision_layer_norm(config)
         self.mlp = _VisionMLP(config)
         self.layernorm_after = _vision_layer_norm(config)

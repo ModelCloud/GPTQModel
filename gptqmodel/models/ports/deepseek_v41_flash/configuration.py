@@ -5,13 +5,13 @@
 from gptqmodel_torch.deepseek_v41.candidate_config import CandidateSelectionConfig
 from gptqmodel_torch.deepseek_v41.dspark_config import DSparkConfig
 from gptqmodel_torch.deepseek_v41.engram_config import EngramConfig
-from gptqmodel_torch.deepseek_v41.schedule import attention_schedule
+from gptqmodel_torch.deepseek_v41.schedule import attn_schedule
 
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 
 
-__all__ = ["DeepSeekV41FlashConfig", "DeepSeekV41TextConfig", "DeepSeekV41VisionConfig", "attention_schedule"]
+__all__ = ["DeepSeekV41FlashConfig", "DeepSeekV41TextConfig", "DeepSeekV41VisionConfig", "attn_schedule"]
 
 
 class DeepSeekV41TextConfig(GroupedConfigMixin, ModelingConfig):

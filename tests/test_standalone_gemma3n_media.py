@@ -164,7 +164,7 @@ def test_conformer_attention_config_preserves_flat_audio_checkpoints(tmp_path):
     from gptqmodel.models.ports.native.gemma3n.configuration_gemma3n import Gemma3nAudioConfig
     from gptqmodel_torch.dimensions import checkpoint_dimensions, model_dimensions
 
-    group = Gemma3nAudioConfig.ConformerAttentionConfig(heads=2, chunk_size=3, context_left=4, context_right=1, logit_cap=16.0)
+    group = Gemma3nAudioConfig.ConformerAttnConfig(heads=2, chunk_size=3, context_left=4, context_right=1, logit_cap=16.0)
     wire = group.to_checkpoint()
     typed = Gemma3nAudioConfig(conformer_attention=group)
     assert typed.conformer_attention == Gemma3nAudioConfig(**wire).conformer_attention

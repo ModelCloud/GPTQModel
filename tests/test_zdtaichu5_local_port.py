@@ -21,7 +21,7 @@ from gptqmodel.models.ports.zdtaichu5.configuration import ZDTaichu5_0_Config
 from gptqmodel.models.ports.zdtaichu5.image_processing import ZDTaichu5_0_ImageProcessor
 from gptqmodel.models.ports.zdtaichu5.modeling import ZDTaichu5_0_ForConditionalGeneration
 from gptqmodel.models.ports.zdtaichu5.processing import ZDTaichu5_0_Processor
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 from tests.port_assets import read_port_asset, read_port_json
 
@@ -192,7 +192,7 @@ def test_full_release_inventory_and_config_isolation():
     def released_name(name):
         # Only the text tower uses the standard decoder leaf names.
         if name.startswith("language_model."):
-            return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+            return default_checkpoint_leaf(default_checkpoint_attn_key(name))
         return name
 
     actual = {released_name(name): list(tensor.shape) for name, tensor in model.state_dict().items()}

@@ -44,8 +44,8 @@ class _OuroLayer(_Layer):
         self.post_attn_layernorm_2 = self.norm_class(width, eps)
 
     def forward(self, hidden, rotations, mask, cache, *, slot):
-        attention = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache, cache_slot=slot)
-        hidden = hidden + self.input_layernorm_2(attention)
+        attn = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache, cache_slot=slot)
+        hidden = hidden + self.input_layernorm_2(attn)
         return hidden + self.post_attn_layernorm_2(self.mlp(self.post_attn_layernorm(hidden)))
 
 

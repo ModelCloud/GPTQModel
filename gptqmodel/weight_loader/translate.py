@@ -1006,11 +1006,11 @@ class CheckpointTranslator:
         # still spell them the released way (`token_embedding` -> `embed_tokens`,
         # `q` -> `q_proj`, `up` -> `up_proj`). Expand those spellings here so a
         # lazy shell materializes the tensor instead of leaving it on `meta`.
-        from gptqmodel_torch.attention_keys import attention_checkpoint_key_candidates
+        from gptqmodel_torch.attention_keys import attn_checkpoint_key_candidates
         from gptqmodel_torch.checkpoint_keys import checkpoint_leaf_candidates, moe_router_checkpoint_candidates
 
         for candidate in tuple(candidates):
-            for aliased in attention_checkpoint_key_candidates(candidate):
+            for aliased in attn_checkpoint_key_candidates(candidate):
                 add(aliased)
             for aliased in moe_router_checkpoint_candidates(candidate):
                 add(aliased)

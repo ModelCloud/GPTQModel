@@ -2,7 +2,7 @@
 """Inkling 2 Small uses a single traversal of the block-attention-residual decoder."""
 
 from gptqmodel_torch.inkling2_loop_config import SinglePassConfig
-from gptqmodel_torch.inkling_sliding import Inkling2SlidingAttentionConfig
+from gptqmodel_torch.inkling_sliding import Inkling2SlidingAttnConfig
 
 from ..inkling2_loop.configuration import Inkling2LoopConfig, Inkling2LoopTextConfig, Inkling2LoopVisionConfig
 from ..inkling2_loop.modeling import (
@@ -20,9 +20,9 @@ class Inkling2VisionConfig(Inkling2LoopVisionConfig):
 
 
 class Inkling2TextConfig(Inkling2LoopTextConfig):
-    SlidingAttentionConfig = Inkling2SlidingAttentionConfig
+    SlidingAttnConfig = Inkling2SlidingAttnConfig
     LoopConfig = SinglePassConfig
-    config_groups = {**Inkling2LoopTextConfig.config_groups, "sliding_attention": SlidingAttentionConfig, "loop": LoopConfig}
+    config_groups = {**Inkling2LoopTextConfig.config_groups, "sliding_attention": SlidingAttnConfig, "loop": LoopConfig}
     model_type = "inkling2_text"
     hidden_size: int = 4608
     num_hidden_layers: int = 48

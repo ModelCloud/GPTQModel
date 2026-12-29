@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from ..model_entry import TypedModelBase
 from ..native._qwen2_vision import apply_rotary_pos_emb_vision
 from ..native.clip.modeling_clip import CLIPMLP
-from ..native.qwen2.modeling_qwen2 import eager_attention_forward
+from ..native.qwen2.modeling_qwen2 import eager_attn_forward
 from ..rotary import SPLIT_HALF, RotaryEmbedding, default_rotary_frequencies
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -46,7 +46,7 @@ class VideoLlama3VisionRotaryEmbedding(RotaryEmbedding):
         return tuple(table.unflatten(-1, (2, -1)).transpose(-3, -2).flatten(1) for table in angles)
 
 
-class VideoLlama3VisionAttention(nn.Module):
+class VideoLlama3VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -63,11 +63,11 @@ class VideoLlama3VisionAttention(nn.Module):
     def forward(self, hidden, frame_lengths, position_embeddings, output_attentions=True):
         q, k, v = (projection(hidden).unflatten(-1, (self.heads, -1)) for projection in (self.q, self.k, self.v))
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         frames = zip(*(state.transpose(0, 1).unsqueeze(0).split(frame_lengths, dim=2) for state in (q, k, v)))
         outputs, weights = [], []
         for frame in frames:
-            context, probabilities = attention(
+            context, probabilities = attn(
                 self, *frame, None, dropout=self.dropout if self.training else 0.0, scaling=self.scaling, is_causal=False,
             )
             outputs.append(context)
@@ -82,7 +82,7 @@ class VideoLlama3VisionLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = VideoLlama3VisionAttention(config)
+        self.self_attn = VideoLlama3VisionAttn(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = CLIPMLP(config)
 
@@ -111,7 +111,7 @@ class VideoLlama3VisionModel(TypedModelBase):
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": VideoLlama3VisionLayer,
-        "attentions": OutputRecorder(VideoLlama3VisionAttention, index=1),
+        "attentions": OutputRecorder(VideoLlama3VisionAttn, index=1),
     }
 
     def __init__(self, config):

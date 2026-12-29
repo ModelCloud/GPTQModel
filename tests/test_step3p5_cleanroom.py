@@ -33,7 +33,7 @@ from gptqmodel.models.ports.step3p5 import (
     Step3p5Model,
 )
 from gptqmodel.models.ports.step3p5.modeling_step3p5 import (
-    Step3p5Attention,
+    Step3p5Attn,
     Step3p5DecoderLayer,
     Step3p5Experts,
     Step3p5MLP,
@@ -558,7 +558,7 @@ def test_model_construction_requirements():
     )
     model = Step3p5ForCausalLM(valid)
     assert len(model.model.layers) == 2
-    assert isinstance(model.model.layers[0].self_attn, Step3p5Attention)
+    assert isinstance(model.model.layers[0].self_attn, Step3p5Attn)
     assert model.get_input_embeddings() is model.model.token_embedding
     assert model.get_output_embeddings() is model.lm_head
 

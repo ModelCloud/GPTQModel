@@ -11,7 +11,7 @@ from ..seamless_m4t.modeling import (
     SeamlessM4TSubsampler,
 )
 from ..wav2vec2_bert.modeling import (
-    Wav2Vec2BertAttention,
+    Wav2Vec2BertAttn,
     Wav2Vec2BertEncoderLayer,
     Wav2Vec2BertRelativePositions,
 )
@@ -22,11 +22,11 @@ class SeamlessM4Tv2Conformer(SeamlessM4TConformer):
     layer_class = Wav2Vec2BertEncoderLayer
     _make_positions = Wav2Vec2BertRelativePositions
 
-    def _attention_mask(self, state, attention_mask):
+    def _attn_mask(self, state, attention_mask):
         chunk_size = self.config.chunk_size
         left_chunks = self.config.left_chunks
         if chunk_size is None or state.size(1) <= chunk_size:
-            return super()._attention_mask(state, attention_mask)
+            return super()._attn_mask(state, attention_mask)
 
         def chunk_mask(batch_idx, head_idx, query_idx, key_idx):
             distance = query_idx // chunk_size - key_idx // chunk_size
@@ -40,7 +40,7 @@ class SeamlessM4Tv2SpeechEncoder(SeamlessM4TSpeechEncoder):
     encoder_class = SeamlessM4Tv2Conformer
     _can_record_outputs = {
         "hidden_states": Wav2Vec2BertEncoderLayer,
-        "attentions": OutputRecorder(Wav2Vec2BertAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(Wav2Vec2BertAttn, index=1, layer_name="self_attn"),
     }
 
     @staticmethod

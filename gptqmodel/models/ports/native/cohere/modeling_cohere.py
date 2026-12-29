@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
+from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ...residual_paths import lpcd_gqa, lpcd_residual_paths, parallel_residual_paths
@@ -24,7 +24,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
-from ..dense_attention import DenseGqaAttention
+from ..dense_attention import DenseGqaAttn
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_cohere import CohereConfig
 
@@ -58,7 +58,7 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return rotate(q), rotate(k)
 
 
-class CohereAttention(DenseGqaAttention):
+class CohereAttn(DenseGqaAttn):
     apply_rotary = staticmethod(apply_rotary_pos_emb)
     _supports_qk_norm = True
 
@@ -83,7 +83,7 @@ class CohereAttention(DenseGqaAttention):
             query, key = self.apply_rotary(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx, kwargs=kwargs)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(
             self,
             query,
@@ -105,7 +105,7 @@ class CohereMLP(ActivatedGatedMLP):
 class CohereDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = CohereAttention(config, layer_idx)
+        self.self_attn = CohereAttn(config, layer_idx)
         self.mlp = CohereMLP(config)
         self.input_layernorm = CohereLayerNorm(config.hidden_size, config.layer_norm_eps)
 
@@ -142,7 +142,7 @@ class CohereModelBase(NativeModelBase):
     _supports_flex_attn = True
     _supports_attention_backend = True
     _can_compile_fullgraph = True
-    _can_record_outputs = {"hidden_states": CohereDecoderLayer, "attentions": CohereAttention}
+    _can_record_outputs = {"hidden_states": CohereDecoderLayer, "attentions": CohereAttn}
 
 
 class CohereModel(CohereModelBase):

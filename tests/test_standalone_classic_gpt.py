@@ -112,16 +112,16 @@ def test_classic_release_default_schema(family):
         model = decoder_class(settings)(settings)
     shapes, projections = _source_shapes(model)
     expected = {k: tuple(v.shape) for k, v in oracle.state_dict().items()}
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_container_key
 
     expected = {
-        canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(k))): v
+        canonicalize_checkpoint_leaf(canonicalize_attn_key(canonicalize_container_key(k))): v
         for k, v in expected.items()
     }
     if family == "openai-gpt":
         for key in projections:
-            canonical = canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(key)))
+            canonical = canonicalize_checkpoint_leaf(canonicalize_attn_key(canonicalize_container_key(key)))
             expected[canonical] = expected[canonical][::-1]
     assert shapes == expected
 
@@ -199,7 +199,7 @@ def test_standalone_gpt_neo_attention_matches_reference(dtype, mask_kind):
     from transformers import GPTNeoConfig
     from transformers.models.gpt_neo.modeling_gpt_neo import GPTNeoAttention
 
-    from gptqmodel_torch.classic_gpt import _NeoAttention
+    from gptqmodel_torch.classic_gpt import _NeoAttn
 
     torch.manual_seed(17)
     width, heads, batch, length = 32, 4, 2, 7
@@ -222,7 +222,7 @@ def test_standalone_gpt_neo_attention_matches_reference(dtype, mask_kind):
     )
     config._attn_implementation = "eager"
     reference = GPTNeoAttention(config, 0).eval()
-    local = _NeoAttention(
+    local = _NeoAttn(
         {"hidden_size": width, "attention_heads": heads, "scale_attn_weights": True, "model_type": "gpt_neo"},
         0,
         None,

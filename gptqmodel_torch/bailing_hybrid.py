@@ -5,10 +5,10 @@
 import torch
 from torch import nn
 
-from .bailing import _BailingAttention, _BailingMoE
+from .bailing import _BailingAttn, _BailingMoE
 from .bailing_config import _validate_routing, recurrent_schedule
 from .decoder_variants import _partial_rotary_width
-from .deepseek import _LatentAttention
+from .deepseek import _LatentAttn
 from .hybrid_decoder import HybridDecoder
 from .lightning import lightning_head_rates, lightning_step
 from .llama import _MLP, _Layer, _positive_int, _rotary, packed_linear
@@ -33,7 +33,7 @@ def _lightning_decay(heads, index, layers):
     return (-lightning_head_rates(heads) * (1 - (index - 1) / max(layers - 1, 1) + 1e-5)).exp()
 
 
-class _LightningAttention(_BailingAttention):
+class _LightningAttn(_BailingAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, heads, head_dim, group)
         channels = heads * head_dim
@@ -63,7 +63,7 @@ class _LightningAttention(_BailingAttention):
         return self.out(self.g_norm(context) * self.g_proj(x).sigmoid())
 
 
-class _BailingLatentAttention(_LatentAttention):
+class _BailingLatentAttn(_LatentAttn):
     output_projection_name = "out"
 
 
@@ -82,19 +82,19 @@ class _BailingHybridDecoder(HybridDecoder):
 
 
 class _BailingHybridLayer(_Layer):
-    attention_name = "self_attn"
+    attn_name = "self_attn"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         self.lightning = config["recurrent_layers"][index]
-        attention = _LightningAttention if self.lightning else _BailingLatentAttention
+        attn = _LightningAttn if self.lightning else _BailingLatentAttn
         mlp = _BailingMoE if index >= config["first_k_dense_replace"] else _MLP
-        super().__init__(config, index, heads, kv_heads, head_dim, group, attention_class=attention, mlp_class=mlp)
+        super().__init__(config, index, heads, kv_heads, head_dim, group, attn_class=attn, mlp_class=mlp)
 
-    def forward(self, x, rotations, mask, cache, *, recurrent_mask=None, **attention_inputs):
+    def forward(self, x, rotations, mask, cache, *, recurrent_mask=None, **attn_inputs):
         lightning, latent = rotations
         if self.lightning:
-            return super().forward(x, lightning, mask, cache, recurrent_mask=recurrent_mask, **attention_inputs)
-        return super().forward(x, latent, mask, cache, **attention_inputs)
+            return super().forward(x, lightning, mask, cache, recurrent_mask=recurrent_mask, **attn_inputs)
+        return super().forward(x, latent, mask, cache, **attn_inputs)
 
 
 class StandaloneBailingHybrid(_BailingHybridDecoder):

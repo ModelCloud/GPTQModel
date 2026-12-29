@@ -53,7 +53,7 @@ class InternS1VisionRMSNorm(LlamaRMSNorm):
     pass
 
 
-def eager_attention_forward(
+def eager_attn_forward(
         module: nn.Module,
         query: torch.Tensor,
         key: torch.Tensor,
@@ -80,7 +80,7 @@ def eager_attention_forward(
     return attn_output, attn_weights
 
 
-class InternS1VisionAttention(nn.Module):
+class InternS1VisionAttn(nn.Module):
     """Attention Class for InternS1 Vision Encoder"""
 
     def __init__(self, config: InternS1VisionConfig):
@@ -130,11 +130,11 @@ class InternS1VisionAttention(nn.Module):
         key_states = key_states.reshape(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
         value_states = value_states.view(batch_size, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
 
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -357,7 +357,7 @@ class InternS1VisionLayer(GradientCheckpointingLayer):
         super().__init__()
         self.chunk_size_feed_forward = config.chunk_size_feed_forward
         self.seq_len_dim = 1
-        self.self_attn = InternS1VisionAttention(config)
+        self.self_attn = InternS1VisionAttn(config)
         self.mlp = InternS1VisionMLP(config)
         # InternS1 uses different layernorm implementations for different models
         self.layernorm_before = NORM2FN[config.norm_type](config.hidden_size, eps=config.layer_norm_eps)
@@ -400,7 +400,7 @@ class InternS1VisionLayer(GradientCheckpointingLayer):
 
 InternS1VisionModelBase._can_record_outputs = {
     "hidden_states": InternS1VisionLayer,
-    "attentions": InternS1VisionAttention,
+    "attentions": InternS1VisionAttn,
 }
 
 

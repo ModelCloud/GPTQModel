@@ -55,7 +55,7 @@ class BloomGelu(nn.Module):
         return x * 0.5 * (1.0 + torch.tanh(0.79788456 * x * (1.0 + 0.044715 * x * x)))
 
 
-class BloomAttention(nn.Module):
+class BloomAttn(nn.Module):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
@@ -64,7 +64,7 @@ class BloomAttention(nn.Module):
         self.head_dim = config.hidden_size // self.num_heads
         self.fused_qkv = nn.Linear(config.hidden_size, config.hidden_size * 3)
         self.out = nn.Linear(config.hidden_size, config.hidden_size)
-        self.attention_dropout = nn.Dropout(config.attention_dropout)
+        self.attn_dropout = nn.Dropout(config.attention_dropout)
 
     def forward(self, hidden_states, residual, alibi, attention_mask, layer_past=None, **kwargs):
         batch, length, width = hidden_states.shape
@@ -76,7 +76,7 @@ class BloomAttention(nn.Module):
         scores = scores.reshape(batch, self.num_heads, length, -1)
         if attention_mask is not None:
             scores = scores + attention_mask
-        probs = self.attention_dropout(scores.softmax(-1, dtype=torch.float32).to(v.dtype))
+        probs = self.attn_dropout(scores.softmax(-1, dtype=torch.float32).to(v.dtype))
         context = (probs @ v).transpose(1, 2).reshape(batch, length, width)
         return residual + F.dropout(
             _project_partial_sums(self.out, context, self.config), self.config.hidden_dropout, self.training
@@ -102,7 +102,7 @@ class BloomBlock(GradientCheckpointingLayer):
         super().__init__()
         self.apply_residual_connection_post_layernorm = config.apply_residual_connection_post_layernorm
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.self_attn = BloomAttention(config, layer_idx)
+        self.self_attn = BloomAttn(config, layer_idx)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = BloomMLP(config)
 
@@ -120,7 +120,7 @@ class BloomModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     _no_split_modules = ["BloomBlock"]
     _supports_sdpa = False
-    _can_record_outputs = {"hidden_states": BloomBlock, "attentions": BloomAttention}
+    _can_record_outputs = {"hidden_states": BloomBlock, "attentions": BloomAttn}
 
 
 class BloomModel(BloomModelBase):

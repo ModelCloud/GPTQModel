@@ -14,7 +14,7 @@ def get_llama_4_attn_scale(positions_ids, beta, max_position_embeddings):
     return (1 + beta * torch.log1p(segments.float()))[:, None, :, None]
 
 
-class Ministral3Attention(mistral.MistralAttention):
+class Ministral3Attn(mistral.MistralAttn):
     def scale_queries(self, queries, position_ids):
         parameters = self.config.rope_parameters
         beta = parameters.get("llama_4_scaling_beta")
@@ -42,7 +42,7 @@ class Ministral3RotaryEmbedding(mistral.MistralRotaryEmbedding):
 
 
 class Ministral3DecoderLayer(mistral.MistralDecoderLayer):
-    attention_class = Ministral3Attention
+    attn_class = Ministral3Attn
     mlp_class = Ministral3MLP
     norm_class = Ministral3RMSNorm
 
@@ -50,7 +50,7 @@ class Ministral3DecoderLayer(mistral.MistralDecoderLayer):
 class Ministral3ModelBase(mistral.MistralModelBase):
     config_class = Ministral3Config
     _no_split_modules = ["Ministral3DecoderLayer"]
-    _can_record_outputs = {"hidden_states": Ministral3DecoderLayer, "attentions": Ministral3Attention}
+    _can_record_outputs = {"hidden_states": Ministral3DecoderLayer, "attentions": Ministral3Attn}
 
 
 class Ministral3Model(Ministral3ModelBase, mistral.MistralModel):

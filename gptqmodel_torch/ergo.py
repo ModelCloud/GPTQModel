@@ -10,14 +10,14 @@ from torch import nn
 from .activations import ACT2FN
 from .ergo_checkpoint import is_native_ergo, normalize_ergo_index
 from .ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm, ergo_fp32_linear
-from .llama import _Attention, _Layer, _positive_float, _positive_int, _rotary, _StandaloneDecoder, packed_linear
+from .llama import _Attn, _Layer, _positive_float, _positive_int, _rotary, _StandaloneDecoder, packed_linear
 from .llama_layers import TwoProjectionMLP
 from .mixtral import apply_experts, select_expert_scores
 from .mx import E8M0Linear
 from .nn import rotate_pairs
 
 
-class _ErgoAttention(_Attention):
+class _ErgoAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
         if heads * head_dim != config["hidden_size"]:
@@ -96,7 +96,7 @@ class _ErgoMoE(nn.Module):
 
 
 class _ErgoLayer(_Layer):
-    attention_class = _ErgoAttention
+    attn_class = _ErgoAttn
     norm_class = ErgoRMSNorm
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):

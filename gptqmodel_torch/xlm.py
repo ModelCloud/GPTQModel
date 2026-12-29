@@ -11,7 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .checkpoint import rename_checkpoint_keys
-from .classic_gpt import _SplitAttention
+from .classic_gpt import _SplitAttn
 from .dispatch import ContinuousDispatch
 from .gpt2 import _MLP
 from .llama import _AppendCache, _positive_float, _positive_int, _StandaloneDecoder, packed_group_size
@@ -34,7 +34,7 @@ def _release_layer(name):
     return f"transformer.layers.{match.group(2)}.{_LAYER_TARGET[match.group(1)]}." + name[match.end():]
 
 
-class _Attention(_SplitAttention):
+class _Attn(_SplitAttn):
     projection_bias = True
     input_projection_names = ("q", "k", "v")
     output_projection_name = "out"
@@ -50,7 +50,7 @@ class _Layer(nn.Module):
     def __init__(self, config, layer, group, activation):
         super().__init__()
         width, epsilon = config["emb_dim"], config["layer_norm_eps"]
-        self.self_attn = _Attention(config, layer, group)
+        self.self_attn = _Attn(config, layer, group)
         self.input_layernorm = nn.LayerNorm(width, eps=epsilon)
         self.ffns = _FeedForward(config, group, activation)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=epsilon)

@@ -8,12 +8,12 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..runtime import ALL_ATTENTION_FUNCTIONS
 
 
-class TextAttention(nn.Module):
+class TextAttn(nn.Module):
     def __init__(self, config, attn_implementation="sdpa"):
         super().__init__()
         width = config["d_model"]
@@ -30,7 +30,7 @@ class TextAttention(nn.Module):
 
     def forward(self, x, bias):
         views = [p(x).unflatten(-1, (self.heads, self.dim)).transpose(1, 2) for p in (self.q, self.k, self.v)]
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.attn_implementation, encoder_eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.attn_implementation, encoder_eager_attn)
         context, _ = attend(
             self, *views, None, scaling=1.0, dropout=self.dropout if self.training else 0.0,
             position_bias=bias,
@@ -61,7 +61,7 @@ class TextFeedForward(nn.Module):
 class TextLayer(nn.Module):
     def __init__(self, config, attn_implementation="sdpa"):
         super().__init__()
-        self.self_attn = TextAttention(config, attn_implementation)
+        self.self_attn = TextAttn(config, attn_implementation)
         self.mlp = TextFeedForward(config)
         self.input_layernorm = nn.RMSNorm(config["d_model"], eps=config["layer_norm_epsilon"])
         self.post_attn_layernorm = nn.RMSNorm(config["d_model"], eps=config["layer_norm_epsilon"])

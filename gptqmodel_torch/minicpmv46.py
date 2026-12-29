@@ -9,7 +9,7 @@ from torch import nn
 
 from .deepseek_vl import _SiglipEncoder
 from .llama import _positive_int
-from .llava import _activation, _ImageTokenDecoder, _pair, _VisionAttention
+from .llava import _activation, _ImageTokenDecoder, _pair, _VisionAttn
 from .qwen_hybrid import StandaloneQwenHybrid
 from .vision_patches import pack_image_tiles, patch_windows
 
@@ -24,7 +24,7 @@ class _WindowMerger(nn.Module):
         channels = config["hidden_size"]
         area = math.prod(window)
         self.window = window
-        self.self_attn = _VisionAttention(config)
+        self.self_attn = _VisionAttn(config)
         self.input_layernorm = nn.LayerNorm(channels, eps=config["layer_norm_eps"])
         self.pre_norm = nn.LayerNorm(channels * area, eps=config["layer_norm_eps"])
         self.linear_1 = nn.Linear(channels * area, config["intermediate_size"] * area)

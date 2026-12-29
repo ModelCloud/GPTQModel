@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from ..model_entry import TypedModelBase
-from ..molmo3.modeling_molmo3 import Molmo3TextModel, Molmo3VisionModel, VisionAttention, VisionProjection
+from ..molmo3.modeling_molmo3 import Molmo3TextModel, Molmo3VisionModel, VisionAttn, VisionProjection
 from ..runtime import (
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
@@ -44,7 +44,7 @@ class Molmo2Adapter(nn.Module):
     def __init__(self, config, feature_width):
         super().__init__()
         self.config = config
-        self.image_pooling_2d = VisionAttention(config, feature_width, output_projection=True)
+        self.image_pooling_2d = VisionAttn(config, feature_width, output_projection=True)
         self.image_projector = VisionProjection(config)
 
     def forward(self, features, groups):

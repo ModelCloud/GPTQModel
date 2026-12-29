@@ -186,7 +186,7 @@ def test_public_load_ignores_all_hostile_checkpoint_maps(tmp_path, monkeypatch, 
 def _native_qwen3_oracle(model, dtype=None):
     from transformers import Qwen3Config, Qwen3ForCausalLM
 
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
     config = Qwen3Config.from_dict(copy.deepcopy(model.config.text_config.to_dict()))
@@ -195,7 +195,7 @@ def _native_qwen3_oracle(model, dtype=None):
         native = native.to(dtype)
     llm = model.model.language_model
     state = {
-        default_checkpoint_leaf(default_checkpoint_attention_key(name), llm): tensor
+        default_checkpoint_leaf(default_checkpoint_attn_key(name), llm): tensor
         for name, tensor in llm.state_dict().items()
     }
     native.model.load_state_dict(state)

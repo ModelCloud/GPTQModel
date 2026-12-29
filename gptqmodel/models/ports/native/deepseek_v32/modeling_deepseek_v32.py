@@ -78,7 +78,7 @@ class DeepseekV32Indexer(nn.Module):
         return (dot.relu() * weights.transpose(1, 2).unsqueeze(-1)).sum(1)
 
 
-def indexed_attention_mask(states, indices, capacity, implementation):
+def indexed_attn_mask(states, indices, capacity, implementation):
     batch, length, _ = indices.shape
     selected = states.new_zeros((batch, length, capacity + 1), dtype=torch.bool)
     selected.scatter_(-1, indices.long().masked_fill(indices < 0, capacity), True)
@@ -88,7 +88,7 @@ def indexed_attention_mask(states, indices, capacity, implementation):
     return states.new_zeros(allowed.shape).masked_fill(~allowed, torch.finfo(states.dtype).min)
 
 
-class DeepseekV32Attention(mla.DeepseekV3Attention):
+class DeepseekV32Attn(mla.DeepseekV3Attn):
     norm_class = DeepseekV32RMSNorm
     has_indexer = True
 
@@ -99,7 +99,7 @@ class DeepseekV32Attention(mla.DeepseekV3Attention):
     def indexed_mask(self, states, latent, rotary, mask, cache):
         indices = self.indexer(states, latent, rotary, mask, cache=cache)
         capacity = states.size(1) if mask.ndim == 1 else mask.shape[-1] - 1
-        return indexed_attention_mask(states, indices, capacity, self.config._attn_implementation)
+        return indexed_attn_mask(states, indices, capacity, self.config._attn_implementation)
 
 
 class DeepseekV32TopkRouter(mla.DeepseekV3TopkRouter):
@@ -121,7 +121,7 @@ class DeepseekV32MoE(mla.DeepseekV3MoE):
 
 
 class DeepseekV32DecoderLayer(mla.DeepseekV3DecoderLayer):
-    attention_class = DeepseekV32Attention
+    attn_class = DeepseekV32Attn
     mlp_class = DeepseekV32MLP
     moe_class = DeepseekV32MoE
     norm_class = DeepseekV32RMSNorm
@@ -134,14 +134,14 @@ class DeepseekV32ModelBase(mla.DeepseekV3ModelBase):
     _no_split_modules = ["DeepseekV32DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": DeepseekV32DecoderLayer,
-        "attentions": DeepseekV32Attention,
+        "attentions": DeepseekV32Attn,
         "router_logits": OutputRecorder(DeepseekV32TopkRouter, index=0),
     }
 
 
 class DeepseekV32Model(DeepseekV32ModelBase, mla.DeepseekV3Model):
     @staticmethod
-    def prepare_attention_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
+    def prepare_attn_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
         if cu_seq_lens_q is not None and cache is not None:
             raise ValueError("Packed token-level indexed attention requires use_cache=False.")
         return create_compression_mask(config, states, mask, cache, cu_seq_lens_q=cu_seq_lens_q)

@@ -74,7 +74,7 @@ def apply_rotary(x, cos, sin):
     return x * cos[:, None] + torch.cat([-last, first], dim=-1) * sin[:, None]
 
 
-def attention_keep_mask(length, prefix, device, *, causal, sliding_window=None, block_size=None):
+def attn_keep_mask(length, prefix, device, *, causal, sliding_window=None, block_size=None):
     q = torch.arange(length, device=device)[:, None]
     k = torch.arange(prefix + length, device=device)[None, :]
     if block_size is not None:
@@ -93,7 +93,7 @@ def attention_keep_mask(length, prefix, device, *, causal, sliding_window=None, 
     return torch.ones(length, prefix + length, dtype=torch.bool, device=device)
 
 
-class Ministral3Attention(nn.Module):
+class Ministral3Attn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -128,7 +128,7 @@ class Ministral3Attention(nn.Module):
             elif prefix:
                 layer = cache.layers[self.layer_idx]
                 k, v = torch.cat([layer.keys, k], dim=-2), torch.cat([layer.values, v], dim=-2)
-        keep = attention_keep_mask(length, prefix, q.device, causal=not diffusion_lm,
+        keep = attn_keep_mask(length, prefix, q.device, causal=not diffusion_lm,
                                    sliding_window=self.config.sliding_window,
                                    block_size=self.config.block_size if block_training else None)
         keep = keep[None, None]
@@ -166,7 +166,7 @@ class Ministral3Attention(nn.Module):
 class Ministral3DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = Ministral3Attention(config, layer_idx)
+        self.self_attn = Ministral3Attn(config, layer_idx)
         self.mlp = Ministral3MLP(config)
         self.input_layernorm = Ministral3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Ministral3RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -182,7 +182,7 @@ class Ministral3ModelBase(TypedModelBase):
     base_model_prefix = "encoder"
     supports_gradient_checkpointing = True
     _no_split_modules = ["Ministral3DecoderLayer"]
-    _can_record_outputs = {"hidden_states": Ministral3DecoderLayer, "attentions": Ministral3Attention}
+    _can_record_outputs = {"hidden_states": Ministral3DecoderLayer, "attentions": Ministral3Attn}
     _supports_sdpa = True
     _supports_flash_attn = False
     _supports_flex_attn = False

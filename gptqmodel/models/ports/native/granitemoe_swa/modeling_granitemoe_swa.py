@@ -9,13 +9,13 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import FlashAttentionKwargs, MoeModelOutputWithPast, OutputRecorder
 from ..granite_swa.modeling_granite_swa import (
-    GraniteSWAAttention,
+    GraniteSWAAttn,
     GraniteSWAModel,
     GraniteSWAModelBase,
     GraniteSWARMSNorm,
     GraniteSWARotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
     repeat_kv,
     rotate_half,
 )
@@ -31,7 +31,7 @@ from ..granitemoe.modeling_granitemoe import (
 from .configuration_granitemoe_swa import GraniteMoeSWAConfig
 
 
-class GraniteFlashAttentionKwargs(FlashAttentionKwargs, total=False):
+class GraniteFlashAttnKwargs(FlashAttentionKwargs, total=False):
     pass
 
 
@@ -48,7 +48,7 @@ class GraniteMoeSWAMoE(GraniteMoeMoE):
     experts_class = GraniteMoeSWAExperts
 
 
-class GraniteMoeSWAAttention(GraniteSWAAttention):
+class GraniteMoeSWAAttn(GraniteSWAAttn):
     pass
 
 
@@ -75,7 +75,7 @@ class GraniteMoeSWAMLP(nn.Module):
 
 
 class GraniteMoeSWADecoderLayer(GraniteMoeDecoderLayer):
-    attention_class = GraniteMoeSWAAttention
+    attn_class = GraniteMoeSWAAttn
     norm_class = GraniteMoeSWARMSNorm
     moe_class = GraniteMoeSWAMoE
 
@@ -100,7 +100,7 @@ class GraniteMoeSWAModelBase(GraniteSWAModelBase, GraniteMoeModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(GraniteMoeSWATopKRouter, index=0),
         "hidden_states": GraniteMoeSWADecoderLayer,
-        "attentions": GraniteMoeSWAAttention,
+        "attentions": GraniteMoeSWAAttn,
     }
 
 

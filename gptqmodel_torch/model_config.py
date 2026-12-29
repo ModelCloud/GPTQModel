@@ -92,7 +92,7 @@ def _positive_int(value, name):
     return value
 
 
-def attention_head_dim(value, hidden, heads):
+def attn_head_dim(value, hidden, heads):
     if value is None and hidden % heads:
         raise ValueError("hidden_size must be divisible by num_attention_heads without an explicit head_dim")
     return _positive_int(hidden // heads if value is None else value, "head_dim")
@@ -214,7 +214,7 @@ def _rope_config(config):
             raise ValueError("LongRoPE requires at least two original positions")
         if scale is None:
             scale = math.sqrt(1 + math.log(max(1, factor)) / math.log(original))
-        width = attention_head_dim(config.get("head_dim"), config["hidden_size"], config["attention_heads"])
+        width = attn_head_dim(config.get("head_dim"), config["hidden_size"], config["attention_heads"])
         rope["longrope"] = LongRoPEConfig.from_parameters(scaling, width, rope["theta"], original, scale)
     if kind == "yarn":
         maximum = config.get("max_position_embeddings", 32768)
@@ -450,7 +450,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if heads % kv_heads:
         raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
     head_dim = config.get("head_dim", 128 if family == "qwen3" else None)
-    head_dim = attention_head_dim(head_dim, hidden, heads)
+    head_dim = attn_head_dim(head_dim, hidden, heads)
     if head_dim % 2:
         raise ValueError("head_dim must be even for rotary embeddings")
     if family == "iquestloopcoder":

@@ -21,9 +21,9 @@ from ...runtime import (
 )
 from ...runtime import initialization as init
 from ..auto import NativeModel, NativeModelBase
-from ..clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
+from ..clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
-from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
+from ..llama.modeling_llama import LlamaRMSNorm, eager_attn_forward
 from .configuration_idefics2 import Idefics2Config, Idefics2PerceiverConfig, Idefics2VisionConfig
 
 
@@ -78,7 +78,7 @@ class Idefics2VisionTransformer(Idefics2ModelBase):
     config_class = Idefics2VisionConfig
     input_modalities = ("image",)
     _input_embed_layer = "patch_embedding"
-    _can_record_outputs = {"hidden_states": Idefics2EncoderLayer, "attentions": CLIPAttention}
+    _can_record_outputs = {"hidden_states": Idefics2EncoderLayer, "attentions": CLIPAttn}
     embeddings_type = Idefics2VisionEmbeddings
     encoder_type = Idefics2Encoder
     _no_split_modules = ["Idefics2EncoderLayer"]
@@ -121,7 +121,7 @@ class Idefics2MLP(nn.Module):
         return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
-class Idefics2PerceiverAttention(nn.Module):
+class Idefics2PerceiverAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -145,7 +145,7 @@ class Idefics2PerceiverAttention(nn.Module):
         q, k, v = heads(self.q(latents)), heads(self.k(memory)), heads(self.v(memory))
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         values, weights = fn(
             self,
             q,
@@ -165,7 +165,7 @@ class Idefics2PerceiverLayer(GradientCheckpointingLayer):
         d = config.hidden_size
         self.input_latents_norm = LlamaRMSNorm(d, config.rms_norm_eps)
         self.input_context_norm = LlamaRMSNorm(d, config.rms_norm_eps)
-        self.self_attn = Idefics2PerceiverAttention(config, layer_idx)
+        self.self_attn = Idefics2PerceiverAttn(config, layer_idx)
         self.post_attn_layernorm = LlamaRMSNorm(d, config.rms_norm_eps)
         self.mlp = Idefics2MLP(d, 4 * d, d, config.hidden_act)
 

@@ -21,7 +21,7 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
 from gptqmodel.quantization import QQQConfig
 from gptqmodel.utils.model_dequant import dequantize_model, detect_format
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
 
@@ -54,7 +54,7 @@ def source(tmp_path_factory):
 
 
 def _published_key(name):
-    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
 
 def _kernel_state(model):

@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from gptqmodel.models.ports.native.llama import modeling_llama
-from gptqmodel.models.ports.native.llama.modeling_llama import LlamaAttention, LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaAttn, LlamaConfig
 
 
 pytestmark = [pytest.mark.cpu]
@@ -33,7 +33,7 @@ def test_llama_attention_forwards_paged_cache_kwargs(monkeypatch):
         head_dim=16,
     )
     config._attn_implementation = "sdpa"
-    attention = LlamaAttention(config, layer_idx=3)
+    attention = LlamaAttn(config, layer_idx=3)
 
     captured = {}
 

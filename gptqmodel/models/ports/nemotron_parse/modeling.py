@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
 from ..native.bart.configuration_bart import BartConfig
-from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding
+from ..native.bart.modeling_bart import BartAttn, BartScaledWordEmbedding
 from ..native.radio.configuration_radio import RadioConfig
 from ..native.radio.modeling_radio import RadioMLP, RadioPatchEmbeddings
 from ..runtime import (
@@ -52,7 +52,7 @@ class NemotronParseConfig(BartConfig):
         }))
 
 
-class VisionAttention(nn.Module):
+class VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         d = config.hidden_size
@@ -71,7 +71,7 @@ class VisionLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = VisionAttention(config)
+        self.self_attn = VisionAttn(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = RadioMLP(config)
 
@@ -134,9 +134,9 @@ class DecoderLayer(nn.Module):
         self.input_layernorm = nn.LayerNorm(d)
         self.cross_attn_layer_norm = nn.LayerNorm(d)
         self.post_attn_layernorm = nn.LayerNorm(d)
-        self.self_attn = BartAttention(d, config.decoder_attention_heads, is_decoder=True, is_causal=True,
+        self.self_attn = BartAttn(d, config.decoder_attention_heads, is_decoder=True, is_causal=True,
                                        config=config, layer_idx=index)
-        self.cross_attn = BartAttention(d, config.decoder_attention_heads, is_decoder=True,
+        self.cross_attn = BartAttn(d, config.decoder_attention_heads, is_decoder=True,
                                         config=config, layer_idx=index)
         self.mlp = DecoderMLP(config)
 

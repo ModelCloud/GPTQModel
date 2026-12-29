@@ -19,7 +19,7 @@ from ..seamless_m4t.modeling import SeamlessM4TFeatureProjection, SeamlessM4TSub
 from ..speech_to_text.modeling import Speech2TextMLP
 from ..wav2vec2.modeling import Wav2Vec2ForCTC, Wav2Vec2MaskEmbedding
 from ..wav2vec2_conformer.modeling import (
-    Wav2Vec2ConformerAttention,
+    Wav2Vec2ConformerAttn,
     Wav2Vec2ConformerConvolution,
     Wav2Vec2ConformerEncoderLayer,
 )
@@ -37,7 +37,7 @@ class Wav2Vec2BertRelativePositions(nn.Module):
         return (frames[None, :] - frames[:, None]).clamp(-self.left, self.right) + self.left
 
 
-class Wav2Vec2BertAttention(Wav2Vec2ConformerAttention):
+class Wav2Vec2BertAttn(Wav2Vec2ConformerAttn):
     def _init_relative_positions(self, config):
         self.relative_left = config.relative_left
         self.relative_right = config.relative_right
@@ -80,14 +80,14 @@ class Wav2Vec2BertConvolution(Wav2Vec2ConformerConvolution):
 
 
 class Wav2Vec2BertEncoderLayer(Wav2Vec2ConformerEncoderLayer):
-    attention_class = Wav2Vec2BertAttention
+    attn_class = Wav2Vec2BertAttn
     convolution_class = Wav2Vec2BertConvolution
 
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.self_attn_dropout = nn.Dropout(config.attention_dropout)
 
-    def _dropout_attention(self, attn):
+    def _dropout_attn(self, attn):
         return self.self_attn_dropout(attn)
 
 
@@ -97,7 +97,7 @@ class Wav2Vec2BertEncoder(TypedModelBase):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": Wav2Vec2BertEncoderLayer,
-        "attentions": OutputRecorder(Wav2Vec2BertAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(Wav2Vec2BertAttn, index=1, layer_name="self_attn"),
     }
 
     def __init__(self, config):

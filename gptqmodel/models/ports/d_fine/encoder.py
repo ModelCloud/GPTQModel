@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..pp_ocrv5_mobile_rec.modeling import ConvNorm
@@ -111,7 +111,7 @@ class DFineDownsample(nn.Module):
         return self.conv2(self.conv1(state))
 
 
-class DFineSelfAttention(nn.Module):
+class DFineSelfAttn(nn.Module):
     def __init__(self, config, width, heads, dropout):
         super().__init__()
         self.config = config
@@ -132,7 +132,7 @@ class DFineSelfAttention(nn.Module):
         def split(value):
             return value.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
         context, _ = attend(
             self, split(self.q(queries)), split(self.k(keys)), split(self.v(values)),
             attention_mask=None, scaling=self.head_dim ** -0.5 if scaling is None else scaling,
@@ -151,7 +151,7 @@ class DFineEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
         width = config.encoder_hidden_dim
-        self.self_attn = DFineSelfAttention(config, width, config.encoder_attention_heads, config.dropout)
+        self.self_attn = DFineSelfAttn(config, width, config.encoder_attention_heads, config.dropout)
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = DFineFeedForward(width, config.encoder_ffn_dim, config.encoder_activation_function)

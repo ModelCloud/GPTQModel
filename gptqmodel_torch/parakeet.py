@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
-from .attention import _AttentionProjections, normalize_empty_attention_queries, split_heads
+from .attention import _AttnProjections, normalize_empty_attn_queries, split_heads
 from .dimensions import model_dimensions
 from .llama import _positive_int
 from .llava import _Projector
@@ -67,7 +67,7 @@ class _FeedForward(_Projector):
         )
 
 
-class _RelativeAttention(_AttentionProjections):
+class _RelativeAttn(_AttnProjections):
     output_projection_name = "out"
 
     def __init__(self, config):
@@ -91,7 +91,7 @@ class _RelativeAttention(_AttentionProjections):
         if valid is not None:
             bias = bias.masked_fill(~valid[:, None, None, :], torch.finfo(bias.dtype).min)
             # A terminal projection can consume a padded query at an exact subsampling boundary.
-            q, bias = normalize_empty_attention_queries(q, bias, empty=~valid[:, None, :, None])
+            q, bias = normalize_empty_attn_queries(q, bias, empty=~valid[:, None, :, None])
         context = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         return self.out(context.transpose(1, 2).reshape_as(hidden))
 
@@ -120,7 +120,7 @@ class _ConformerBlock(nn.Module):
         super().__init__()
         width = config["hidden_size"]
         self.feed_forward1 = _FeedForward(config)
-        self.self_attn = _RelativeAttention(config)
+        self.self_attn = _RelativeAttn(config)
         self.conv = _Convolution(config)
         self.feed_forward2 = _FeedForward(config)
         self.norm_feed_forward1 = nn.LayerNorm(width)

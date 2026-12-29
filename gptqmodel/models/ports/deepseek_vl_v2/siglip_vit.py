@@ -111,11 +111,11 @@ def init_weights_vit_timm(module: nn.Module, name: str = "") -> None:
         module.init_weights()
 
 
-class LocalAttentionPoolLatent(AttentionPoolLatent):
+class LocalAttnPoolLatent(AttentionPoolLatent):
     init_weights = init_weights
 
 
-class Attention(nn.Module):
+class Attn(nn.Module):
     fused_attn: Final[bool]
 
     def __init__(
@@ -195,7 +195,7 @@ class Block(nn.Module):
     ) -> None:
         super().__init__()
         self.input_layernorm = norm_layer(dim)
-        self.self_attn = Attention(
+        self.self_attn = Attn(
             dim,
             num_heads=num_heads,
             qkv_bias=qkv_bias,
@@ -377,7 +377,7 @@ class VisionTransformer(nn.Module):
 
         # Classifier Head
         if global_pool == "map":
-            self.attn_pool = LocalAttentionPoolLatent(
+            self.attn_pool = LocalAttnPoolLatent(
                 self.embed_dim,
                 num_heads=num_heads,
                 mlp_ratio=mlp_ratio,

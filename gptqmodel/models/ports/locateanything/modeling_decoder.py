@@ -115,7 +115,7 @@ class LocateAnythingQwen2Model(Qwen2Model):
             raise NotImplementedError("LocateAnything does not support mixed full and sliding attention layers")
         return self.config.sliding_window
 
-    def build_attention_mask(
+    def build_attn_mask(
         self,
         input_ids: torch.Tensor | None,
         attention_mask: torch.Tensor | None,
@@ -180,7 +180,7 @@ class LocateAnythingQwen2Model(Qwen2Model):
             position_ids = torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + past_len
             position_ids = position_ids.unsqueeze(0)
 
-        mask = self.build_attention_mask(
+        mask = self.build_attn_mask(
             input_ids, attention_mask, position_ids, inputs_embeds, past_len, bool(use_cache)
         )
         hidden_states = inputs_embeds

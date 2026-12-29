@@ -50,7 +50,7 @@ class _SpatialConv(nn.Module):
         return self.out_proj(gate * torch.cat(convolved))
 
 
-class _SpatialAttention(nn.Module):
+class _SpatialAttn(nn.Module):
     def __init__(self, width, heads, kv_heads, eps):
         super().__init__()
         self.head_dim = width // heads
@@ -83,7 +83,7 @@ class _VisionLayer(nn.Module):
         super().__init__()
         width, eps = config["hidden_size"], config.get("norm_eps", 1e-5)
         self.operator = "conv" if kind == "conv" else "self_attn"
-        op = _SpatialConv(width, kernel, merge) if kind == "conv" else _SpatialAttention(
+        op = _SpatialConv(width, kernel, merge) if kind == "conv" else _SpatialAttn(
             width, config["attention_heads"], config["key_value_heads"], eps,
         )
         self.add_module(self.operator, op)

@@ -5,7 +5,7 @@
 from torch import nn
 
 from gptqmodel_torch.attention import expand_single_head_kv as repeat_kv  # noqa: F401 - model module export
-from gptqmodel_torch.attention import qwen_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import qwen_eager_attn as eager_attn_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -23,7 +23,7 @@ from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
-from ..dense_attention import DenseGqaAttention
+from ..dense_attention import DenseGqaAttn
 from ..dense_mlp import DenseDecoderMLP
 from ..qwen2.modeling_qwen2 import Qwen2Model
 from .configuration_qwen3 import Qwen3Config
@@ -33,7 +33,7 @@ class Qwen3RotaryEmbedding(DecoderRotaryEmbedding):
     pass
 
 
-class Qwen3Attention(DenseGqaAttention):
+class Qwen3Attn(DenseGqaAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.layer_type = config.layer_types[layer_idx]
@@ -55,8 +55,8 @@ class Qwen3Attention(DenseGqaAttention):
                 return self.out(context.reshape(batch, length, -1)), None
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(self, q, k, v, attention_mask, scaling=self.scaling,
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights
@@ -74,7 +74,7 @@ class Qwen3DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Qwen3Attention(config, layer_idx)
+        self.self_attn = Qwen3Attn(config, layer_idx)
         self.mlp = Qwen3MLP(config)
         self.input_layernorm = Qwen3RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Qwen3RMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -87,7 +87,7 @@ class Qwen3ModelBase(NativeModelBase):
     _no_split_modules = ["Qwen3DecoderLayer"]
     _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
     _can_compile_fullgraph = _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": Qwen3DecoderLayer, "attentions": Qwen3Attention}
+    _can_record_outputs = {"hidden_states": Qwen3DecoderLayer, "attentions": Qwen3Attn}
 
 
 class Qwen3Model(Qwen3ModelBase):

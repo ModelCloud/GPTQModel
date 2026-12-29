@@ -15,7 +15,7 @@ from ...runtime import (
     create_causal_mask,
     merge_with_config_defaults,
 )
-from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
+from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attn_forward
 from ..mixtral.modeling_mixtral import (
     MixtralDecoderLayer,
     MixtralExperts,
@@ -58,7 +58,7 @@ class MiniMaxM2SparseMoeBlock(nn.Module):
         return self.experts(flat, experts, weights).view_as(hidden_states)
 
 
-class MiniMaxM2Attention(nn.Module):
+class MiniMaxM2Attn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -89,7 +89,7 @@ class MiniMaxM2Attention(nn.Module):
         k = torch.cat((kr, k[..., width:]), -1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attend(
             self,
             q,
@@ -104,7 +104,7 @@ class MiniMaxM2Attention(nn.Module):
 
 
 class MiniMaxM2DecoderLayer(MixtralDecoderLayer):
-    attention_class = MiniMaxM2Attention
+    attn_class = MiniMaxM2Attn
     mlp_class = MiniMaxM2SparseMoeBlock
 
 
@@ -113,7 +113,7 @@ class MiniMaxM2ModelBase(MixtralModelBase):
     _no_split_modules = ["MiniMaxM2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MiniMaxM2DecoderLayer,
-        "attentions": MiniMaxM2Attention,
+        "attentions": MiniMaxM2Attn,
         "router_logits": OutputRecorder(MiniMaxM2TopKRouter, index=0),
     }
 

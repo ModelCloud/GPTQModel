@@ -19,7 +19,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
-from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_emb_vision
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
@@ -106,7 +106,7 @@ class Lfm3VlVisionRotaryEmbedding(nn.Module):
         return torch.cat([freq_hw, freq_hw], dim=-1)
 
 
-class Lfm3VlVisionAttention(nn.Module):
+class Lfm3VlVisionAttn(nn.Module):
     """Bidirectional grouped-query attention over the patches of one frame, with RMSNorm on the query and key heads."""
 
     def __init__(self, config: Lfm3VlVisionConfig):
@@ -149,13 +149,13 @@ class Lfm3VlVisionAttention(nn.Module):
         key_states = key_states.transpose(0, 1).unsqueeze(0)
         value_states = value_states.transpose(0, 1).unsqueeze(0)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
 
         if is_flash_attention_requested(self.config):
             max_seqlen = get_max_seqlen(cu_seqlens, self.config, kwargs={"max_seqlen": max_seqlen})
-            attn_output, attn_weights = attention_interface(
+            attn_output, attn_weights = attn_interface(
                 self,
                 query_states,
                 key_states,
@@ -182,7 +182,7 @@ class Lfm3VlVisionAttention(nn.Module):
                     tensor.reshape(-1, len(lengths), lengths[0], self.head_dim).transpose(0, 1)
                     for tensor in (query_states, key_states, value_states)
                 )
-                attn_output, attn_weights = attention_interface(
+                attn_output, attn_weights = attn_interface(
                     self,
                     query_states,
                     key_states,
@@ -197,7 +197,7 @@ class Lfm3VlVisionAttention(nn.Module):
                 splits = [torch.split(tensor, lengths, dim=2) for tensor in (query_states, key_states, value_states)]
                 attn_outputs, attn_weights = [], []
                 for q, k, v in zip(*splits):
-                    output, weights = attention_interface(
+                    output, weights = attn_interface(
                         self,
                         q,
                         k,
@@ -270,7 +270,7 @@ class Lfm3VlVisionLayer(GradientCheckpointingLayer):
         super().__init__()
         self.is_attention_layer = config.layer_types[layer_idx] == "full_attention"
         if self.is_attention_layer:
-            self.self_attn = Lfm3VlVisionAttention(config)
+            self.self_attn = Lfm3VlVisionAttn(config)
         else:
             self.conv = Lfm3VlVisionConv2d(config)
         self.mlp = Lfm3VlMLP(config)
@@ -345,7 +345,7 @@ class Lfm3VlVisionModel(Lfm3VlModelBase):
     _input_embed_layer = "patchifier"
     _can_record_outputs = {
         "hidden_states": Lfm3VlVisionLayer,
-        "attentions": OutputRecorder(Lfm3VlVisionAttention, index=1),
+        "attentions": OutputRecorder(Lfm3VlVisionAttn, index=1),
     }
 
     def __init__(self, config: Lfm3VlVisionConfig):

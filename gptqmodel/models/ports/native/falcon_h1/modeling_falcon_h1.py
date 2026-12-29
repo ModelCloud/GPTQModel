@@ -27,11 +27,11 @@ from ..auto import NativeModelBase
 from ..falcon_mamba.modeling_falcon_mamba import causal_conv1d_forward
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
 from ..llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaMLP,
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from .configuration_falcon_h1 import FalconH1Config
 
@@ -53,7 +53,7 @@ class FalconH1RMSNorm(LlamaRMSNorm):
     pass
 
 
-class FalconH1Attention(LlamaAttention):
+class FalconH1Attn(LlamaAttn):
     def forward(self, hidden_states, position_embeddings, attention_mask, cache=None, **kwargs):
         def heads(proj):
             return proj(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
@@ -64,7 +64,7 @@ class FalconH1Attention(LlamaAttention):
         v = heads(self.v)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, probs = backend(
             self,
             q,
@@ -226,7 +226,7 @@ class FalconH1DecoderLayer(GradientCheckpointingLayer):
         self.config = config
         self.mlp = FalconH1MLP(config)
         self.mamba = FalconH1Mixer(config, index)
-        self.self_attn = FalconH1Attention(config, index)
+        self.self_attn = FalconH1Attn(config, index)
         self.input_layernorm = FalconH1RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.pre_ff_layernorm = FalconH1RMSNorm(config.hidden_size, config.rms_norm_eps)
 
@@ -258,7 +258,7 @@ class FalconH1ModelBase(NativeModelBase):
     _keep_in_fp32_modules_strict = ["A_log"]
     _supports_sdpa = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": FalconH1DecoderLayer, "attentions": FalconH1Attention}
+    _can_record_outputs = {"hidden_states": FalconH1DecoderLayer, "attentions": FalconH1Attn}
 
     def _init_weights(self, module):
         super()._init_weights(module)

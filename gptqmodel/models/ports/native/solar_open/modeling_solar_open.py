@@ -5,9 +5,9 @@
 from ...runtime import OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as moe
 from ..llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
     repeat_kv,
     rotate_half,
 )
@@ -33,7 +33,7 @@ class SolarOpenMoE(moe.DeepseekV3MoE):
     mlp_class = SolarOpenMLP
 
 
-class SolarOpenAttention(LlamaAttention):
+class SolarOpenAttn(LlamaAttn):
     pass
 
 
@@ -48,7 +48,7 @@ class SolarOpenRotaryEmbedding(moe.DeepseekV3RotaryEmbedding):
 
 
 class SolarOpenDecoderLayer(MistralDecoderLayer):
-    attention_class = SolarOpenAttention
+    attn_class = SolarOpenAttn
     mlp_class = SolarOpenMoE
     norm_class = SolarOpenRMSNorm
 
@@ -60,7 +60,7 @@ class SolarOpenModelBase(moe.DeepseekV3ModelBase):
     _no_split_modules = ["SolarOpenDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": SolarOpenDecoderLayer,
-        "attentions": SolarOpenAttention,
+        "attentions": SolarOpenAttn,
         "router_logits": OutputRecorder(SolarOpenTopkRouter, index=0),
     }
 

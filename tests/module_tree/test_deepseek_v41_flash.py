@@ -15,7 +15,7 @@ from tokenizers.models import WordLevel
 
 from gptqmodel import DtypeConfig, GPTQModel, HubConfig, RemoteCodeConfig, ShardConfig
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
-from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
+from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttnState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
@@ -402,7 +402,7 @@ def test_v41_sparse_attention_uses_only_the_window_and_selected_values(model):
     query = torch.arange(2 * 2 * 32).reshape(1, 2, 2, 32).float() / 100
     window = torch.arange(5 * 32).reshape(1, 5, 32).float() / 100
     compressed = -window[:, :3].clone()
-    state = V41AttentionState(kv=compressed, selected=torch.tensor([[[1, -1], [0, 2]]]))
+    state = V41AttnState(kv=compressed, selected=torch.tensor([[[1, -1], [0, 2]]]))
     actual = attention._attend(query, window, 3, state)
 
     expected = []

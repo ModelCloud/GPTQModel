@@ -14,7 +14,7 @@ from .diffusion_dispatch import DiffusionDispatch, _GemmaPagedHistory, gemma_enc
 from .diffusion_gemma_config import self_conditioning_width
 from .dispatch import ContinuousBatcher
 from .gemma import GemmaScaledRMSNorm, _GemmaEmbedding, _GemmaMLP
-from .gemma4 import Gemma4FeedForwardLayer, _Attention, gemma4_rotary_embeddings, normalize_gemma4_expert_index
+from .gemma4 import Gemma4FeedForwardLayer, _Attn, gemma4_rotary_embeddings, normalize_gemma4_expert_index
 from .gemma4_composite import StandaloneGemma4, _VisionTower
 from .gemma4_media import Gemma4UnifiedMultimodalEmbedder
 from .gemma_config import gemma4_decoder_config, gemma4_layer_configs, validate_gemma4_experts
@@ -42,7 +42,7 @@ class _Layer(Gemma4FeedForwardLayer):
     def __init__(self, config, dimensions, index, kind, group):
         super().__init__(config, dimensions["intermediate_size"], group, routed=config["experts"] is not None)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
-        self.self_attn = _Attention(config, dimensions, index, kind, False, False, group)
+        self.self_attn = _Attn(config, dimensions, index, kind, False, False, group)
         self.input_layernorm = GemmaScaledRMSNorm(width, eps)
         self.post_attn_layernorm = GemmaScaledRMSNorm(width, eps)
         self.register_buffer("layer_scalar", torch.ones(1))

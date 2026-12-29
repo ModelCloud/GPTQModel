@@ -23,7 +23,7 @@ class SpeechFeedForward(nn.Module):
         return self.dropout(self.down(self.dropout(F.silu(self.up(self.norm(hidden))))))
 
 
-class BlockAttention(nn.Module):
+class BlockAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         dim = config.hidden_dim
@@ -94,7 +94,7 @@ class ConformerLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.mlp_before = SpeechFeedForward(config)
-        self.self_attn = BlockAttention(config)
+        self.self_attn = BlockAttn(config)
         self.conv = SpeechConvolution(config)
         self.mlp = SpeechFeedForward(config)
         self.post_norm = nn.LayerNorm(config.hidden_dim)
@@ -133,7 +133,7 @@ class GraniteSpeechEncoder(nn.Module):
         return hidden
 
 
-class ProjectorAttention(nn.Module):
+class ProjectorAttn(nn.Module):
     def __init__(self, config, source_width):
         super().__init__()
         width = config.hidden_size
@@ -175,9 +175,9 @@ class ProjectorFeedForward(nn.Module):
 class ProjectorLayer(nn.Module):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = ProjectorAttention(config, config.hidden_size)
+        self.self_attn = ProjectorAttn(config, config.hidden_size)
         self.cross_attn = (
-            ProjectorAttention(config, config.encoder_hidden_size)
+            ProjectorAttn(config, config.encoder_hidden_size)
             if index % config.cross_attention_frequency == 0 else None
         )
         self.mlp = ProjectorFeedForward(config)

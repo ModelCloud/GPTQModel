@@ -9,7 +9,7 @@ from ...runtime import use_experts_implementation
 
 from ...runtime import MoeCausalLMOutputWithPast, MoeModelOutputWithPast, OutputRecorder
 from ..lfm2.modeling_lfm2 import (
-    Lfm2Attention,
+    Lfm2Attn,
     Lfm2DecoderLayer,
     Lfm2ForCausalLM,
     Lfm2MLP,
@@ -92,7 +92,7 @@ class Lfm2MoeModelBase(Lfm2ModelBase):
     config_class = Lfm2MoeConfig
     _can_record_outputs = {
         "hidden_states": Lfm2MoeDecoderLayer,
-        "attentions": Lfm2Attention,
+        "attentions": Lfm2Attn,
         "router_logits": OutputRecorder(Lfm2MoeTopKRouter, index=0),
     }
 

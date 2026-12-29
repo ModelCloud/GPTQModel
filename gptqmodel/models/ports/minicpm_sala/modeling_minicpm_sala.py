@@ -133,7 +133,7 @@ def _sparse_block_output(q, k, v, compressed_k1, compressed_k2, visible_lengths,
     return context.flatten(0, 1).to(q.dtype)
 
 
-class MiniCPMSALAAttention(nn.Module):
+class MiniCPMSALAAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -169,7 +169,7 @@ class MiniCPMSALAAttention(nn.Module):
         causal = key_positions[None, :] <= query_positions[:, None]
         return attention_mask[:, None, None, :] & causal[None, None, :, :]
 
-    def _dense_attention(self, q, k, v, mask, output_attentions):
+    def _dense_attn(self, q, k, v, mask, output_attentions):
         possible = mask if mask.dtype == torch.bool else mask.isfinite()
         has_keys = possible.any(dim=-1, keepdim=True)
         dropout = self.config.attention_dropout if self.training else 0.0
@@ -192,7 +192,7 @@ class MiniCPMSALAAttention(nn.Module):
             context = torch.matmul(weights, v)
         return context, weights, ~has_keys.any(dim=1).squeeze(-1)
 
-    def _sparse_attention(self, q, k, v, attention_mask, past_len, positions, cache_layer):
+    def _sparse_attn(self, q, k, v, attention_mask, past_len, positions, cache_layer):
         sparse = self.config.sparse_config
         threshold = max(sparse["dense_len"], sparse["kernel_size"])
         batch, _, length, _ = q.shape
@@ -208,7 +208,7 @@ class MiniCPMSALAAttention(nn.Module):
                 stop = min(start + 128, sparse_start)
                 end = past_len + stop
                 mask = self._dense_mask(attention_mask[row:row + 1, :end], None, past_len + start, stop - start)
-                dense, _, masked = self._dense_attention(
+                dense, _, masked = self._dense_attn(
                     q[row:row + 1, :, start:stop], k[row:row + 1, :, :end], v[row:row + 1, :, :end],
                     mask, output_attentions=False,
                 )
@@ -301,12 +301,12 @@ class MiniCPMSALAAttention(nn.Module):
         weights = None
 
         if sparse_mode and not (self.training and self.config.attention_dropout > 0):
-            context, zero_output = self._sparse_attention(q, k, v, attention_mask, past_len, positions, cache_layer)
+            context, zero_output = self._sparse_attn(q, k, v, attention_mask, past_len, positions, cache_layer)
         else:
             if attention_mask is None and custom_attention_mask is None:
                 attention_mask = q.new_ones((batch, k.shape[-2]), dtype=torch.bool)
             mask = self._dense_mask(attention_mask, custom_attention_mask, past_len, length)
-            context, weights, zero_output = self._dense_attention(q, k, v, mask, output_attentions)
+            context, weights, zero_output = self._dense_attn(q, k, v, mask, output_attentions)
 
         # Flatten heads in contiguous KV-group order.
         flat = context.transpose(1, 2).reshape(batch, length, self.q_dim)
@@ -317,7 +317,7 @@ class MiniCPMSALAAttention(nn.Module):
         return output, weights
 
 
-class MiniCPMSALALightningAttention(nn.Module):
+class MiniCPMSALALightningAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -459,9 +459,9 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
             config.hidden_size, config.rms_norm_eps
         )
         if self.layer_type == "full_attention":
-            self.self_attn = MiniCPMSALAAttention(config, layer_idx)
+            self.self_attn = MiniCPMSALAAttn(config, layer_idx)
         else:
-            self.self_attn = MiniCPMSALALightningAttention(config, layer_idx)
+            self.self_attn = MiniCPMSALALightningAttn(config, layer_idx)
         self.mlp = MiniCPMSALAMLP(config)
 
     def forward(
@@ -505,7 +505,7 @@ class MiniCPMSALAModelBase(TypedModelBase):
     _skip_keys_device_placement = ["cache"]
     _can_record_outputs = {
         "hidden_states": MiniCPMSALADecoderLayer,
-        "attentions": [MiniCPMSALAAttention, MiniCPMSALALightningAttention],
+        "attentions": [MiniCPMSALAAttn, MiniCPMSALALightningAttn],
     }
 
 

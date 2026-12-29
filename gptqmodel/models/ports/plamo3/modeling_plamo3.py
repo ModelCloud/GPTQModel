@@ -41,7 +41,7 @@ from .checkpoint import LOAD_CONVERSION_MAPPING
 from .configuration_plamo3 import Plamo3Config
 
 
-def eager_attention_forward(
+def eager_attn_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -172,7 +172,7 @@ class Plamo3MLP(nn.Module):
         return self.down(F.silu(gate) * up)
 
 
-class Plamo3Attention(nn.Module):
+class Plamo3Attn(nn.Module):
     def __init__(self, config: Plamo3Config, layer_idx: int):
         super().__init__()
         self.config = config
@@ -279,10 +279,10 @@ class Plamo3Attention(nn.Module):
             # A decode tile must fit the sparse mask's 128-token blocks.
             kwargs.setdefault("kernel_options", {"BLOCK_M": 128, "BLOCK_N": 128})
 
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        context, weights = attention(
+        context, weights = attn(
             self,
             query,
             key,
@@ -300,7 +300,7 @@ class Plamo3Attention(nn.Module):
 class Plamo3DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: Plamo3Config, layer_idx: int):
         super().__init__()
-        self.self_attn = Plamo3Attention(config, layer_idx)
+        self.self_attn = Plamo3Attn(config, layer_idx)
         self.input_layernorm = Plamo3RMSNorm(
             config.hidden_size, config.rms_norm_eps, 1.0
         )
@@ -357,7 +357,7 @@ class Plamo3ModelBase(TypedModelBase):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": Plamo3DecoderLayer,
-        "attentions": Plamo3Attention,
+        "attentions": Plamo3Attn,
     }
     _checkpoint_conversion_mapping = LOAD_CONVERSION_MAPPING
 
@@ -618,7 +618,7 @@ class Plamo3ForCausalLM(Plamo3ModelBase, GenerationMixin):
 
 
 __all__ = [
-    "Plamo3Attention",
+    "Plamo3Attn",
     "Plamo3DecoderLayer",
     "Plamo3ForCausalLM",
     "Plamo3MLP",

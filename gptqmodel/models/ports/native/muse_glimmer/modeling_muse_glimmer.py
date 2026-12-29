@@ -23,7 +23,7 @@ from ...runtime import (
 from ...runtime import initialization as init
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma3.modeling_gemma3 import Gemma3RMSNorm, apply_rotary_pos_emb
-from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding, eager_attention_forward
+from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding, eager_attn_forward
 from ..lfm3_vl.modeling_lfm3_vl import (
     AxialRotaryEmbedding,
     Lfm3VlCausalLMOutputWithPast,
@@ -56,7 +56,7 @@ class MuseGlimmerTextNormedEmbedding(nn.Embedding):
         return self.embed_norm(super().forward(input_ids))
 
 
-class MuseGlimmerTextAttention(nn.Module):
+class MuseGlimmerTextAttn(nn.Module):
     def __init__(self, c, i):
         super().__init__()
         self.config = c
@@ -95,7 +95,7 @@ class MuseGlimmerTextAttention(nn.Module):
         v = heads(self.v)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, attn = fn(
             self,
             q,
@@ -118,7 +118,7 @@ class MuseGlimmerTextMLP(ActivatedGatedMLP):
 class MuseGlimmerTextDecoderLayer(nn.Module):
     def __init__(self, c, i):
         super().__init__()
-        self.self_attn = MuseGlimmerTextAttention(c, i)
+        self.self_attn = MuseGlimmerTextAttn(c, i)
         self.mlp = MuseGlimmerTextMLP(c)
         self.input_layernorm = Gemma3RMSNorm(c.hidden_size, c.rms_norm_eps)
         self.post_attn_layernorm = Gemma3RMSNorm(c.hidden_size, c.post_norm_eps)
@@ -163,7 +163,7 @@ class MuseGlimmerModelBase(Lfm3VlModelBase):
 class MuseGlimmerTextModel(MuseGlimmerModelBase):
     config_class = MuseGlimmerTextConfig
     input_modalities = ("text",)
-    _can_record_outputs = {"hidden_states": MuseGlimmerTextDecoderLayer, "attentions": MuseGlimmerTextAttention}
+    _can_record_outputs = {"hidden_states": MuseGlimmerTextDecoderLayer, "attentions": MuseGlimmerTextAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -246,7 +246,7 @@ class MuseGlimmerVisionPatchEmbedder(nn.Module):
         return x + torch.cat(features)
 
 
-class MuseGlimmerVisionAttention(nn.Module):
+class MuseGlimmerVisionAttn(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.config = c
@@ -263,7 +263,7 @@ class MuseGlimmerVisionAttention(nn.Module):
             return layer(x).reshape(len(x), -1, self.head_dim)
 
         q, k = apply_rotary_pos_emb(heads(self.q), heads(self.k), *positions, unsqueeze_dim=1)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         groups = [a.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for a in (q, k, heads(self.v))]
         outputs = [
             fn(self, a, b, c, None, scaling=self.head_dim**-0.5, is_causal=False, **kwargs)[0]
@@ -293,7 +293,7 @@ class MuseGlimmerVisionEncoderLayer(nn.Module):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
-        self.self_attn = MuseGlimmerVisionAttention(c)
+        self.self_attn = MuseGlimmerVisionAttn(c)
         self.mlp = MuseGlimmerVisionMLP(c.hidden_size, c.intermediate_size, c.hidden_size, c.hidden_act, True)
 
     def forward(self, x, sizes, positions, **kwargs):
@@ -303,7 +303,7 @@ class MuseGlimmerVisionEncoderLayer(nn.Module):
 
 class MuseGlimmerVisionModel(MuseGlimmerModelBase):
     config_class = MuseGlimmerVisionConfig
-    _can_record_outputs = {"hidden_states": MuseGlimmerVisionEncoderLayer, "attentions": MuseGlimmerVisionAttention}
+    _can_record_outputs = {"hidden_states": MuseGlimmerVisionEncoderLayer, "attentions": MuseGlimmerVisionAttn}
 
     def __init__(self, config):
         super().__init__(config)

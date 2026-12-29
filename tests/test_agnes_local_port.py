@@ -323,7 +323,7 @@ def test_shared_blocks_are_native_qwen3_5_with_safe_init():
     torch.manual_seed(3)
     model = AgnesForConditionalGeneration(tiny_config())
     delta, glob = model.model.language_model.layers
-    assert type(glob.global_attn) is native.Qwen3_5Attention
+    assert type(glob.global_attn) is native.Qwen3_5Attn
     assert type(delta.input_layernorm) is native.Qwen3_5RMSNorm
     assert type(delta.delta_attn.norm) is native.Qwen3_5RMSNormGated
     assert type(model.model.language_model.rotary_emb) is native.Qwen3_5TextRotaryEmbedding

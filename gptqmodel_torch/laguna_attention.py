@@ -4,8 +4,8 @@
 
 from torch.nn import functional as F
 
-from .attention import BoundedMathAttention
-from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttention
+from .attention import BoundedMathAttn
+from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttn
 from .llama import _RMSNorm
 from .nn import FixedRowLinear as LagunaLinear
 
@@ -28,7 +28,7 @@ class LagunaRotary(LayerRotaryEmbedding):
         super().__init__(config, dict.fromkeys(config["layer_types"], head_dim), raw)
 
 
-class LagunaAttention(BoundedMathAttention, _PartialRotaryAttention):
+class LagunaAttn(BoundedMathAttn, _PartialRotaryAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         schedule = config.get("attention_heads_per_layer")
         heads = heads if schedule is None else schedule[index]
@@ -54,8 +54,8 @@ class LagunaAttention(BoundedMathAttention, _PartialRotaryAttention):
     def position_qk(self, q, k, rotations):
         return super().position_qk(q, k, rotations[self.kind])
 
-    def attention_context(self, x, q, k, v, mask):
-        context = super().attention_context(x, q, k, v, mask)
+    def attn_context(self, x, q, k, v, mask):
+        context = super().attn_context(x, q, k, v, mask)
         if self.g_proj is not None:
             gate = F.softplus(self.g_proj(x).float()).to(context.dtype)
             gate = gate.reshape(*x.shape[:2], -1, self.head_dim if self.element_gate else 1)

@@ -47,7 +47,7 @@ from .configuration_step3p7 import (
 )
 
 
-def eager_attention_forward(
+def eager_attn_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -272,7 +272,7 @@ class Step3p7MoE(nn.Module):
         return routed + self.shared_experts(hidden_states)
 
 
-class Step3p7Attention(nn.Module):
+class Step3p7Attn(nn.Module):
     def __init__(self, config: Step3p7TextConfig, layer_idx: int):
         super().__init__()
         self.config = config
@@ -353,7 +353,7 @@ class Step3p7Attention(nn.Module):
             key, value = cache.update(key, value, self.layer_idx)
 
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+            self.config._attn_implementation, eager_attn_forward
         )
         context, weights = attend(
             self,
@@ -376,7 +376,7 @@ class Step3p7DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: Step3p7TextConfig, layer_idx: int):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Step3p7Attention(config, layer_idx)
+        self.self_attn = Step3p7Attn(config, layer_idx)
         self.input_layernorm = Step3p7RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Step3p7RMSNorm(
             config.hidden_size, config.rms_norm_eps
@@ -435,7 +435,7 @@ class Step3p7TextModelBase(TypedModelBase):
     _keep_in_fp32_modules_strict = ["router_bias"]
     _can_record_outputs = {
         "hidden_states": Step3p7DecoderLayer,
-        "attentions": Step3p7Attention,
+        "attentions": Step3p7Attn,
         "router_logits": OutputRecorder(Step3p7Router, index=0),
     }
 
@@ -613,7 +613,7 @@ def _vision_axial_rope(
     return rotated.to(tensor.dtype)
 
 
-class Step3p7VisionAttention(nn.Module):
+class Step3p7VisionAttn(nn.Module):
     def __init__(self, config: Step3p7VisionConfig):
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -673,7 +673,7 @@ class Step3p7VisionBlock(GradientCheckpointingLayer):
         self.input_layernorm = nn.LayerNorm(
             config.hidden_size, eps=config.layer_norm_eps
         )
-        self.self_attn = Step3p7VisionAttention(config)
+        self.self_attn = Step3p7VisionAttn(config)
         self.layer_scale_1 = Step3p7LayerScale(
             config.hidden_size, config.layer_scale_init_value
         )
@@ -692,10 +692,10 @@ class Step3p7VisionBlock(GradientCheckpointingLayer):
         grid_w: int,
         theta: float,
     ) -> torch.Tensor:
-        attention = self.self_attn(
+        attn = self.self_attn(
             self.input_layernorm(hidden_states), grid_h, grid_w, theta
         )
-        hidden_states = hidden_states + self.layer_scale_1(attention)
+        hidden_states = hidden_states + self.layer_scale_1(attn)
         return hidden_states + self.layer_scale_2(
             self.mlp(self.post_attn_layernorm(hidden_states))
         )
@@ -1188,7 +1188,7 @@ class Step3p7ForConditionalGeneration(TypedModelBase, GenerationMixin):
 
 
 __all__ = [
-    "Step3p7Attention",
+    "Step3p7Attn",
     "Step3p7Config",
     "Step3p7DecoderLayer",
     "Step3p7Experts",

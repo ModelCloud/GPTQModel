@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional, Seque
 
 import torch
 
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 
 from .._quant_methods import SINQ_EXPORT_QUANT_METHOD
 from ..quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
@@ -3127,7 +3127,7 @@ def convert_compressed_pack_file(
     for prefix, buf in module_buffers.items():
         scheme = module_to_scheme.get(prefix)
         if scheme is None:
-            scheme = module_to_scheme.get(canonicalize_attention_key(prefix))
+            scheme = module_to_scheme.get(canonicalize_attn_key(prefix))
         if scheme is None:
             raise KeyError(
                 f"No quantization scheme registered for compressed module '{prefix}'."
@@ -3257,7 +3257,7 @@ def _reject_overlapping_directories(model_path: Path, output_path: Path) -> None
 
 def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]:
     """Map canonical runtime checkpoint names to published HF spellings for dense export."""
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
     from gptqmodel_torch.llama import decoder_class
 
@@ -3289,7 +3289,7 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
                 hook = getattr(qmodel_cls, "checkpoint_key_for_save")
 
     def _default_key(name: str) -> str:
-        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
     if hook is None:
         base: Callable[[str], str] = _default_key

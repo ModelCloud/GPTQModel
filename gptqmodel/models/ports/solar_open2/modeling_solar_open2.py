@@ -28,7 +28,7 @@ from ..native.solar_open.modeling_solar_open import (
     SolarOpenRMSNorm,
     SolarOpenRotaryEmbedding,
     SolarOpenTopkRouter,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -150,7 +150,7 @@ def torch_recurrent_kda(
     return core_attn_out, state
 
 
-class SolarOpen2LinearAttention(nn.Module):
+class SolarOpen2LinearAttn(nn.Module):
     """Kimi-Delta-Attention (gated delta-net) linear-attention layer."""
 
     def __init__(self, config: SolarOpen2Config, layer_idx: int):
@@ -294,7 +294,7 @@ class SolarOpen2LinearAttention(nn.Module):
         return self.out(core_attn_out), None
 
 
-class SolarOpen2Attention(nn.Module):
+class SolarOpen2Attn(nn.Module):
     """Grouped-query full attention with optional NoPE, qk-norm, and an output gate."""
 
     def __init__(self, config: SolarOpen2Config, layer_idx: int | None = None):
@@ -357,11 +357,11 @@ class SolarOpen2Attention(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
 
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -438,9 +438,9 @@ class SolarOpen2DecoderLayer(GradientCheckpointingLayer):
         self.is_linear_attn = self.layer_type == "linear_attention"
 
         if self.is_linear_attn:
-            self.self_attn = SolarOpen2LinearAttention(config, layer_idx)
+            self.self_attn = SolarOpen2LinearAttn(config, layer_idx)
         else:
-            self.self_attn = SolarOpen2Attention(config, layer_idx)
+            self.self_attn = SolarOpen2Attn(config, layer_idx)
 
         if layer_idx >= config.first_k_dense_replace:
             self.mlp = SolarOpen2MoE(config)
@@ -491,7 +491,7 @@ class SolarOpen2ModelBase(TypedModelBase):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": SolarOpen2DecoderLayer,
-        "attentions": SolarOpen2Attention,
+        "attentions": SolarOpen2Attn,
     }
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
     _keys_to_ignore_on_load_unexpected = None
@@ -503,14 +503,14 @@ class SolarOpen2ModelBase(TypedModelBase):
         if isinstance(module, SolarOpen2TopkRouter):
             init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
             init.zeros_(module.e_score_correction_bias)
-        if isinstance(module, SolarOpen2LinearAttention):
+        if isinstance(module, SolarOpen2LinearAttn):
             init.ones_(module.dt_bias)
             init.copy_(module.A_log, torch.empty_like(module.A_log).uniform_(1, 16).log_())
         elif isinstance(module, SolarOpen2RMSNormGated):
             init.ones_(module.weight)
 
 
-class SolarOpen2LinearAttentionLayer(LinearAttentionLayer):
+class SolarOpen2LinearAttnLayer(LinearAttentionLayer):
     """KDA cache layer that also reports how many tokens its recurrent state has absorbed.
 
     Pure-KDA layouts have no attention layer from which `Cache.get_seq_length` could read a length, so the
@@ -546,11 +546,11 @@ class SolarOpen2DynamicCache(DynamicCache):
     def __init__(self, config, **kwargs):
         super().__init__(config=config, **kwargs)
         self.layers = [
-            SolarOpen2LinearAttentionLayer() if type(layer) is LinearAttentionLayer else layer for layer in self.layers
+            SolarOpen2LinearAttnLayer() if type(layer) is LinearAttentionLayer else layer for layer in self.layers
         ]
 
     def get_seq_length(self, layer_idx: int = 0) -> int:
-        if layer_idx < len(self.layers) and isinstance(self.layers[layer_idx], SolarOpen2LinearAttentionLayer):
+        if layer_idx < len(self.layers) and isinstance(self.layers[layer_idx], SolarOpen2LinearAttnLayer):
             return self.layers[layer_idx].get_seq_length()
         return super().get_seq_length(layer_idx)
 

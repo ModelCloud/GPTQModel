@@ -22,7 +22,7 @@ from ..native._qwen4_components import (
     Qwen4ExpTextTopKRouter,
     Qwen4ExpVisionModel,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
     load_balancing_loss_func,
 )
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForConditionalGeneration, Qwen3_5Model
@@ -110,7 +110,7 @@ class Qwen4Cache(DynamicCache):
         super().activate_past_recording(**kwargs)
 
 
-class Qwen4IndexedAttention(nn.Module):
+class Qwen4IndexedAttn(nn.Module):
     indexer_class = Qwen4Indexer
 
     def __init__(self, config, layer_idx):
@@ -143,8 +143,8 @@ class Qwen4IndexedAttention(nn.Module):
         mask = allowed if backend == "sdpa" else torch.zeros_like(allowed, dtype=query.dtype).masked_fill(
             ~allowed, torch.finfo(query.dtype).min,
         )
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(backend, eager_attention_forward)
-        result, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(backend, eager_attn_forward)
+        result, weights = attn(
             self, query, key, value, mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,
         )
@@ -152,7 +152,7 @@ class Qwen4IndexedAttention(nn.Module):
 
 
 class Qwen4DecoderLayer(GradientCheckpointingLayer):
-    attention_class = Qwen4IndexedAttention
+    attn_class = Qwen4IndexedAttn
 
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -160,7 +160,7 @@ class Qwen4DecoderLayer(GradientCheckpointingLayer):
         self.attn_hyper_connection = Qwen4ExpTextGatedResidual(config)
         self.mlp_hyper_connection = Qwen4ExpTextGatedResidual(config)
         if self.layer_type == "indexed_attention":
-            self.self_attn = self.attention_class(config, layer_idx)
+            self.self_attn = self.attn_class(config, layer_idx)
         else:
             self.linear_attn = Qwen4ExpTextGatedDeltaNet(config, layer_idx)
         if config.experts > 0:
@@ -224,7 +224,7 @@ class Qwen4TextModel(Qwen4ExpModelBase):
         return False
 
     _can_record_outputs = {
-        "attentions": Qwen4IndexedAttention,
+        "attentions": Qwen4IndexedAttn,
         "hidden_states": Qwen4DecoderLayer,
         "router_logits": OutputRecorder(Qwen4ExpTextTopKRouter, index=0),
     }

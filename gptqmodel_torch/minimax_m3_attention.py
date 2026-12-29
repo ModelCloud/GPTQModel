@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from .attention import selected_gqa, split_heads
 from .compressed_cache import update_dense_compressed_states
-from .decoder_variants import _PartialRotaryAttention
+from .decoder_variants import _PartialRotaryAttn
 from .llama import _AppendCache, packed_linear
 from .nn import apply_rotary_prefix
 from .qwen_delta import OffsetRMSNorm
@@ -28,7 +28,7 @@ class MiniMaxM3Cache(_AppendCache):
         return history
 
 
-class _MiniMaxM3Attention(_PartialRotaryAttention):
+class _MiniMaxM3Attn(_PartialRotaryAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         eps = config["rms_norm_eps"]
@@ -67,7 +67,7 @@ def _select_blocks(queries, keys, allowed, positions, block_size, topk, local):
     return selected
 
 
-class MiniMaxM3IndexedAttention(_MiniMaxM3Attention):
+class MiniMaxM3IndexedAttn(_MiniMaxM3Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.indexer = _Indexer(config, group)
@@ -91,10 +91,10 @@ class MiniMaxM3IndexedAttention(_MiniMaxM3Attention):
         if cache is not None:
             counts = (starts + torch.arange(length - total, length + 1, device=x.device)).clamp_min(0)
             index_k = cache.update_compressed_states(index_k, self.index, counts, length)
-        output = self._indexed_attention(q, k, v, index_q, index_k, offsets, positions, mask)
+        output = self._indexed_attn(q, k, v, index_q, index_k, offsets, positions, mask)
         return self.project_output(output.transpose(1, 2).reshape(*x.shape[:2], -1))
 
-    def _indexed_attention(self, q, k, v, index_q, index_k, offsets, positions, mask):
+    def _indexed_attn(self, q, k, v, index_q, index_k, offsets, positions, mask):
         batch, _, length, width = q.shape
         groups, keys = k.shape[1:3]
         if mask is not None and mask.ndim == 4 and mask.size(1) not in (1, groups):

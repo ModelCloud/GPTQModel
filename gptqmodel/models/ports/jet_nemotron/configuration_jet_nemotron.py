@@ -48,7 +48,7 @@ def _decimal_epsilon(value):
     return float(value)
 
 
-def _normalize_efficient_attention(efficient_attention_config, layer_types):
+def _normalize_efficient_attn(efficient_attention_config, layer_types):
     if efficient_attention_config is None:
         efficient_attention_config = {}
     if not isinstance(efficient_attention_config, dict):
@@ -189,7 +189,7 @@ class JetNemotronConfig(ModelingConfig):
         self.layer_types = normalized
         self.layer_type_labels = published
 
-        jet = _normalize_efficient_attention(efficient_attention_config, published)
+        jet = _normalize_efficient_attn(efficient_attention_config, published)
         self.efficient_attention_config = efficient_attention_config
         self.jet_mode = jet["mode"]
         self.jet_conv_size = jet["conv_size"]

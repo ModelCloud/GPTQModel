@@ -4,8 +4,8 @@
 
 from torch import nn
 
-from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
+from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -34,7 +34,7 @@ class Exaone4RotaryEmbedding(RotaryEmbedding):
     pass
 
 
-class Exaone4Attention(nn.Module):
+class Exaone4Attn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -71,7 +71,7 @@ class Exaone4Attention(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window if self.is_sliding else None,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
@@ -86,7 +86,7 @@ class Exaone4DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Exaone4Attention(config, layer_idx)
+        self.self_attn = Exaone4Attn(config, layer_idx)
         self.mlp = Exaone4MLP(config)
         self.post_attn_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -106,7 +106,7 @@ class Exaone4ModelBase(NativeModelBase):
     _no_split_modules = ["Exaone4DecoderLayer"]
     _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
     _supports_attention_backend = _can_compile_fullgraph = True
-    _can_record_outputs = {"hidden_states": Exaone4DecoderLayer, "attentions": Exaone4Attention}
+    _can_record_outputs = {"hidden_states": Exaone4DecoderLayer, "attentions": Exaone4Attn}
 
 
 class Exaone4Model(Exaone4ModelBase):

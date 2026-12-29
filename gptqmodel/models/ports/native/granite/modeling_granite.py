@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
+from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -35,8 +35,8 @@ class GraniteRotaryEmbedding(DecoderRotaryEmbedding):
     pass
 
 
-class GraniteAttention(nn.Module):
-    eager_attention = staticmethod(eager_attention_forward)
+class GraniteAttn(nn.Module):
+    eager_attn = staticmethod(eager_attn_forward)
 
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -66,7 +66,7 @@ class GraniteAttention(nn.Module):
         value = heads(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
         values, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs
@@ -83,7 +83,7 @@ class GraniteMLP(BiasedDecoderMLP):
 
 
 class GraniteDecoderLayer(GradientCheckpointingLayer):
-    attention_class = GraniteAttention
+    attn_class = GraniteAttn
     mlp_class = GraniteMLP
     norm_class = GraniteRMSNorm
 
@@ -91,7 +91,7 @@ class GraniteDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.residual_multiplier = config.residual_multiplier
-        self.self_attn = self.attention_class(config, layer_idx)
+        self.self_attn = self.attn_class(config, layer_idx)
         self.mlp = self.mlp_class(config)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
@@ -117,7 +117,7 @@ class GraniteModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": GraniteDecoderLayer, "attentions": GraniteAttention}
+    _can_record_outputs = {"hidden_states": GraniteDecoderLayer, "attentions": GraniteAttn}
 
 
 class GraniteModel(GraniteModelBase):

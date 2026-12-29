@@ -459,8 +459,8 @@ def test_config_defaults_release_and_validation():
     )
     assert release.layer_types.count("full_attention") == 8
     assert release.attention_type == "LlamaLatentSparseAttention"
-    assert release.is_dsa_attention_layer(3)
-    assert not release.is_dsa_attention_layer(4)
+    assert release.is_dsa_attn_layer(3)
+    assert not release.is_dsa_attn_layer(4)
 
     values = tiny_values(
         rope_scaling={
@@ -491,7 +491,7 @@ def test_config_defaults_release_and_validation():
             index_head_dim=4,
         )
     )
-    assert not dense_exception.is_dsa_attention_layer(1)
+    assert not dense_exception.is_dsa_attn_layer(1)
     assert dense_exception.attention_type == "LlamaLatentSparseAttention"
     assert GigaChat4Config(**tiny_values(qk_nope_head_dim=0)).qk_head_dim == 8
 

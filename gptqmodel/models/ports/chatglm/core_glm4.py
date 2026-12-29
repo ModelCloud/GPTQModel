@@ -38,7 +38,7 @@ def apply_rotary_pos_emb(x: torch.Tensor, rope_cache: torch.Tensor) -> torch.Ten
     return torch.cat((rotated, x_pass), dim=-1)
 
 
-class CoreAttention(core.CoreAttention):
+class CoreAttn(core.CoreAttn):
     def __init__(self, config, layer_number):
         super().__init__(config, layer_number)
         self.config = config
@@ -116,7 +116,7 @@ class CoreAttention(core.CoreAttention):
         return context_layer
 
 
-class SdpaAttention(CoreAttention):
+class SdpaAttn(CoreAttn):
     def forward(self, query_layer, key_layer, value_layer, attention_mask):
         if attention_mask is None and query_layer.shape[2] == key_layer.shape[2]:
             context_layer = torch.nn.functional.scaled_dot_product_attention(query_layer, key_layer, value_layer,
@@ -134,10 +134,10 @@ class SdpaAttention(CoreAttention):
         return context_layer
 
 
-CORE_ATTENTION_CLASSES = {"eager": CoreAttention, "sdpa": SdpaAttention}
+CORE_ATTENTION_CLASSES = {"eager": CoreAttn, "sdpa": SdpaAttn}
 
 
-class SelfAttention(core.SelfAttention):
+class SelfAttn(core.SelfAttn):
     def __init__(self, config, layer_number, device=None):
         super().__init__(config, layer_number, device=device)
         self.core_attention = CORE_ATTENTION_CLASSES[config._attn_implementation](config, self.layer_number)
@@ -226,7 +226,7 @@ class SelfAttention(core.SelfAttention):
 
 
 class GLMBlock(core.GLMBlock):
-    attention_class = SelfAttention
+    attn_class = SelfAttn
 
 
 class GLMTransformer(core.GLMTransformer):

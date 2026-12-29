@@ -19,7 +19,7 @@ def alibi_slopes(heads, device):
     return torch.cat((main, extra))
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
@@ -81,7 +81,7 @@ class _Layer(nn.Module):
         width = config["hidden_size"]
         eps = config.get("layer_norm_epsilon", 1e-5)
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
-        self.self_attn = _Attention(config, index, group)
+        self.self_attn = _Attn(config, index, group)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = _MLP(config, group)
 

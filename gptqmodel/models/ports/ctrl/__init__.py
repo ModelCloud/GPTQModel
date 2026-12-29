@@ -7,7 +7,7 @@ from torch import nn
 from ..absolute_decoder import AbsoluteDecoder
 from ..configuration import ModelingConfig
 from ..native.gpt2.modeling_gpt2 import GPT2LMHeadModel, GPT2ModelBase
-from ..native.llama.modeling_llama import eager_attention_forward
+from ..native.llama.modeling_llama import eager_attn_forward
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
@@ -29,7 +29,7 @@ class CTRLConfig(ModelingConfig):
     use_cache: bool = True
 
 
-class CTRLAttention(nn.Module):
+class CTRLAttn(nn.Module):
     def __init__(self, config, index):
         super().__init__()
         self.config = config
@@ -47,15 +47,15 @@ class CTRLAttention(nn.Module):
         query, key, value = (proj(x).view(shape).transpose(1, 2) for proj in (self.q, self.k, self.v))
         if cache is not None:
             key, value = cache.update(key, value, self.index)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(self, query, key, value, attention_mask, scaling=self.head_dim**-0.5, **kwargs)
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(self, query, key, value, attention_mask, scaling=self.head_dim**-0.5, **kwargs)
         return self.out(context.reshape_as(x)), weights
 
 
 class CTRLDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = CTRLAttention(config, index)
+        self.self_attn = CTRLAttn(config, index)
         self.mlp = nn.Sequential(nn.Linear(config.n_embd, config.dff), nn.ReLU(), nn.Linear(config.dff, config.n_embd))
         self.layernorm1 = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
         self.layernorm2 = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
@@ -70,7 +70,7 @@ class CTRLDecoderLayer(GradientCheckpointingLayer):
 class CTRLModel(AbsoluteDecoder, GPT2ModelBase):
     config_class = CTRLConfig
     _no_split_modules = ["CTRLDecoderLayer"]
-    _can_record_outputs = {"hidden_states": CTRLDecoderLayer, "attentions": CTRLAttention}
+    _can_record_outputs = {"hidden_states": CTRLDecoderLayer, "attentions": CTRLAttn}
 
     def __init__(self, config):
         super().__init__(config)

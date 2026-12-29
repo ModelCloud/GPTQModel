@@ -277,7 +277,7 @@ class DeepseekV4Compressor(_Compression):
         return keys.unsqueeze(1), allowed
 
 
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = repeat_kv(key, module.num_key_value_groups)
     value = repeat_kv(value, module.num_key_value_groups)
     scores = torch.matmul(query, key.transpose(2, 3)) * scaling
@@ -291,7 +291,7 @@ def eager_attention_forward(module, query, key, value, attention_mask, scaling, 
     return torch.matmul(weights, value).transpose(1, 2).contiguous(), weights
 
 
-class V4AttentionForward:
+class V4AttnForward:
     def forward(self, hidden_states, position_embeddings, position_ids, attention_mask, cache=None, **kwargs):
         angles = position_embeddings[self.rope_layer_type]
         q_low = self.q_a_norm(self.q_a_proj(hidden_states))
@@ -306,7 +306,7 @@ class V4AttentionForward:
             kv = torch.cat((kv, extra), dim=-2)
             bias = torch.zeros_like(allowed, dtype=mask.dtype).masked_fill(~allowed, float("-inf"))
             mask = torch.cat((mask, bias[:, None]), dim=-1)
-        attend = self.get_attention()
+        attend = self.get_attn()
         context, weights = attend(
             self,
             query,

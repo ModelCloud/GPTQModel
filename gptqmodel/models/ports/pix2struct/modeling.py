@@ -22,7 +22,7 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from ..runtime.loss import seq2seq_logits_and_loss
-from ..t5.modeling import T5MLP, T5Attention, T5Decoder, T5Layer, T5ModelBase
+from ..t5.modeling import T5MLP, T5Attn, T5Decoder, T5Layer, T5ModelBase
 from .configuration import Pix2StructConfig, Pix2StructTextConfig, Pix2StructVisionConfig
 
 
@@ -42,14 +42,14 @@ class Pix2StructPatchEmbedding(nn.Module):
 
 class Pix2StructVisionLayer(GradientCheckpointingLayer):
     @staticmethod
-    def attention_scaling(config):
+    def attn_scaling(config):
         return 1.0
 
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.self_attn = T5Attention(
-            config, layer_idx, attention_dropout=config.attention_dropout, scaling=self.attention_scaling(config),
+        self.self_attn = T5Attn(
+            config, layer_idx, attention_dropout=config.attention_dropout, scaling=self.attn_scaling(config),
         )
         self.pre_mlp_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = T5MLP(config)
@@ -68,7 +68,7 @@ class Pix2StructVisionEncoder(TypedModelBase):
     layer_class = Pix2StructVisionLayer
     _can_record_outputs = {
         "hidden_states": Pix2StructVisionLayer,
-        "attentions": OutputRecorder(T5Attention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(T5Attn, index=1, layer_name="self_attn"),
     }
 
     def __init__(self, config):

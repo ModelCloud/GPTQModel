@@ -241,7 +241,7 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     checkpoint written by GPT-QModel is the identity.
     """
 
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import (
         canonicalize_checkpoint_leaf,
         canonicalize_container_key,
@@ -298,7 +298,7 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     def canonical(name: str) -> str:
         return canonicalize_moe_router(
             canonicalize_checkpoint_leaf(
-                canonicalize_attention_key(canonicalize_container_key(name, exists=has_module))
+                canonicalize_attn_key(canonicalize_container_key(name, exists=has_module))
             )
         )
 
@@ -327,7 +327,7 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
         # ``canonicalize_moe_router`` turns a dense ``mlp.gate`` into
         # ``mlp.router``. Families that mix dense and routed layers only have
         # the router on some layers, so fall back to the leaf-only rename.
-        leaf_candidate = canonicalize_checkpoint_leaf(canonicalize_attention_key(renamed))
+        leaf_candidate = canonicalize_checkpoint_leaf(canonicalize_attn_key(renamed))
         resolved = resolve_runtime(leaf_candidate)
         if resolved is not None:
             return resolved

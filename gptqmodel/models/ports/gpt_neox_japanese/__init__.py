@@ -9,7 +9,7 @@ from gptqmodel_torch.model_nodes import inherit_module_node
 
 from ..native.gpt_neox.configuration_gpt_neox import GPTNeoXConfig
 from ..native.gpt_neox.modeling_gpt_neox import (
-    GPTNeoXAttention,
+    GPTNeoXAttn,
     GPTNeoXLayer,
     GPTNeoXMLP,
     GPTNeoXModel,
@@ -40,7 +40,7 @@ class GPTNeoXJapaneseConfig(GPTNeoXConfig):
         super().__post_init__(**kwargs)
 
 
-class JapaneseAttention(GPTNeoXAttention):
+class JapaneseAttn(GPTNeoXAttn):
     def __init__(self, config, index):
         super().__init__(config, index)
         self.out_bias = None
@@ -71,7 +71,7 @@ class GPTNeoXJapaneseLayer(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = JapaneseAttention(config, index)
+        self.self_attn = JapaneseAttn(config, index)
         self.mlp = JapaneseMLP(config)
         self.use_parallel_residual = False
         self.post_attn_dropout = nn.Dropout(config.hidden_dropout)
@@ -82,7 +82,7 @@ class GPTNeoXJapaneseModel(GPTNeoXModelBase):
     config_class = GPTNeoXJapaneseConfig
     base_model_prefix = "gpt_neox_japanese"
     _no_split_modules = ["GPTNeoXJapaneseLayer"]
-    _can_record_outputs = {"hidden_states": GPTNeoXJapaneseLayer, "attentions": JapaneseAttention}
+    _can_record_outputs = {"hidden_states": GPTNeoXJapaneseLayer, "attentions": JapaneseAttn}
     forward = GPTNeoXModel.forward
     get_input_embeddings = GPTNeoXModel.get_input_embeddings
     set_input_embeddings = GPTNeoXModel.set_input_embeddings

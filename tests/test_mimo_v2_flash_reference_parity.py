@@ -44,7 +44,7 @@ def _options(attention_bias=False):
 def test_mimo_v2_flash_attention_matches_reference(device, attention_bias, dtype):
     transformers = pytest.importorskip("transformers", minversion="5.26.0")
     from gptqmodel.models.ports.native.mimo_v2_flash.configuration_mimo_v2_flash import MiMoV2FlashConfig
-    from gptqmodel.models.ports.native.mimo_v2_flash.modeling_mimo_v2_flash import MiMoV2FlashAttention
+    from gptqmodel.models.ports.native.mimo_v2_flash.modeling_mimo_v2_flash import MiMoV2FlashAttn
 
     options = _options(attention_bias=attention_bias)
     local_config = MiMoV2FlashConfig(**options)
@@ -53,7 +53,7 @@ def test_mimo_v2_flash_attention_matches_reference(device, attention_bias, dtype
     reference_config._attn_implementation = "eager"
 
     torch.manual_seed(1234)
-    local = MiMoV2FlashAttention(local_config, layer_idx=0).eval()
+    local = MiMoV2FlashAttn(local_config, layer_idx=0).eval()
     reference = transformers.models.mimo_v2_flash.modeling_mimo_v2_flash.MiMoV2FlashAttention(
         reference_config, layer_idx=0
     ).eval()

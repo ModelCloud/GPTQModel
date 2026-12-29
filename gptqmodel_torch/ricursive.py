@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from .dense_decoder_config import ricursive_config
-from .llama import _MLP, _Attention, _Layer, _StandaloneDecoder, packed_linear
+from .llama import _MLP, _Attn, _Layer, _StandaloneDecoder, packed_linear
 from .llama_layers import clamped_glu
 from .nn import apply_rotary
 
@@ -16,7 +16,7 @@ def ripple_value_input(hidden, seed, blend_logit):
     return torch.lerp(seed.to(hidden.dtype), hidden, blend)
 
 
-def ripple_attention_gate(context, gate, full_precision):
+def ripple_attn_gate(context, gate, full_precision):
     gate = gate.float() if full_precision else gate
     return context * gate.sigmoid().to(context.dtype)
 
@@ -25,7 +25,7 @@ def ripple_rotary(x, cos, sin):
     return apply_rotary(x.float(), cos.float(), sin.float()).to(x.dtype)
 
 
-class _RippleAttention(_Attention):
+class _RippleAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.g_proj = None
@@ -51,11 +51,11 @@ class _RippleAttention(_Attention):
             return q, k
         return ripple_rotary(q, *rotations), ripple_rotary(k, *rotations)
 
-    def attention_context(self, x, q, k, v, mask):
-        result = super().attention_context(x, q, k, v, mask)
+    def attn_context(self, x, q, k, v, mask):
+        result = super().attn_context(x, q, k, v, mask)
         if self.g_proj is not None:
             gate = self.g_proj(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-            result = ripple_attention_gate(result, gate, self.gate_full_precision)
+            result = ripple_attn_gate(result, gate, self.gate_full_precision)
         return result
 
 
@@ -71,7 +71,7 @@ class _RippleMLP(_MLP):
 
 
 class _RippleLayer(_Layer):
-    attention_class = _RippleAttention
+    attn_class = _RippleAttn
     mlp_class = _RippleMLP
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):

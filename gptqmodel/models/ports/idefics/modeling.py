@@ -7,13 +7,13 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_attention, image_attention_bias, split_heads
+from gptqmodel_torch.attention import eager_attn, image_attn_bias, split_heads
 from gptqmodel_torch.baichuan_layers import RMSNorm
 
 from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..native.llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaDecoderLayer,
     LlamaMLP,
     LlamaRotaryEmbedding,
@@ -69,7 +69,7 @@ class IdeficsLMHead(nn.Linear):
         return logits
 
 
-class IdeficsCrossAttention(nn.Module):
+class IdeficsCrossAttn(nn.Module):
     is_causal = False
     num_key_value_groups = 1
 
@@ -88,18 +88,18 @@ class IdeficsCrossAttention(nn.Module):
         q = self.q_norm(split_heads(self.q(hidden_states), self.head_dim).transpose(1, 2))
         k = self.k_norm(split_heads(self.k(image_states), self.head_dim).transpose(1, 2))
         v = split_heads(self.v(image_states), self.head_dim).transpose(1, 2)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention)
-        context, _ = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
+        context, _ = attn(
             self, q, k, v, image_attention_mask,
             scaling=self.head_dim ** -0.5, dropout=self.config.dropout if self.training else 0,
         )
         return self.out(context.flatten(-2))
 
 
-class IdeficsGatedCrossAttention(nn.Module):
+class IdeficsGatedCrossAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.cross_attn = IdeficsCrossAttention(config)
+        self.cross_attn = IdeficsCrossAttn(config)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = LlamaMLP(config)
@@ -110,9 +110,9 @@ class IdeficsGatedCrossAttention(nn.Module):
 
     def forward(self, hidden_states, image_states, image_attention_mask, image_query_mask):
         if image_states is not None:
-            attention = self.cross_attn(self.input_layernorm(hidden_states), image_states, image_attention_mask)
-            attention = self.dropout(attention).masked_fill(~image_query_mask, 0)
-            hidden_states = hidden_states + self.attention_gate.tanh() * attention
+            attn = self.cross_attn(self.input_layernorm(hidden_states), image_states, image_attention_mask)
+            attn = self.dropout(attn).masked_fill(~image_query_mask, 0)
+            hidden_states = hidden_states + self.attention_gate.tanh() * attn
         update = self.dropout(self.mlp(self.post_attn_layernorm(hidden_states)))
         return hidden_states + self.mlp_gate.tanh() * update
 
@@ -122,7 +122,7 @@ class IdeficsDecoderLayer(LlamaDecoderLayer):
         super().__init__(config, layer_idx)
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.gated_cross_attn = IdeficsGatedCrossAttention(config) if layer_idx % config.cross_layer_interval == 0 else None
+        self.gated_cross_attn = IdeficsGatedCrossAttn(config) if layer_idx % config.cross_layer_interval == 0 else None
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=None,
@@ -170,7 +170,7 @@ class IdeficsModelBase(TypedModelBase):
         super()._init_weights(module)
         if isinstance(module, IdeficsPerceiverResampler):
             init.normal_(module.latents)
-        if isinstance(module, IdeficsGatedCrossAttention):
+        if isinstance(module, IdeficsGatedCrossAttn):
             for gate in (module.attention_gate, module.mlp_gate):
                 scheme = self.config.alpha_initializer
                 if scheme == "zeros":
@@ -182,7 +182,7 @@ class IdeficsModelBase(TypedModelBase):
 
 
 class IdeficsModel(IdeficsModelBase):
-    _can_record_outputs = {"hidden_states": IdeficsDecoderLayer, "attentions": LlamaAttention}
+    _can_record_outputs = {"hidden_states": IdeficsDecoderLayer, "attentions": LlamaAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -237,7 +237,7 @@ class IdeficsModel(IdeficsModelBase):
             features = self.perceiver_resampler(features)
         tokens = features.size(1)
         image_states = features.reshape(batch, images * tokens, features.size(-1))
-        additive, visible_rows = image_attention_bias(image_attention_mask.to(device=device), tokens, dtype)
+        additive, visible_rows = image_attn_bias(image_attention_mask.to(device=device), tokens, dtype)
         image_query_mask = visible_rows.squeeze(1)
         resampled = features.unflatten(0, (batch, images)) if self.perceiver_resampler is not None else None
         return image_states, additive, image_query_mask, image_outputs, resampled

@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 
-from gptqmodel_torch.mpt_layers import MptAttention, build_mpt_alibi_tensor
+from gptqmodel_torch.mpt_layers import MptAttn, build_mpt_alibi_tensor
 from gptqmodel_torch.mpt_layers import MptBlock as _MptBlock
 from gptqmodel_torch.mpt_layers import MptMLP as MptMLP
 
@@ -51,7 +51,7 @@ class MptModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     _no_split_modules = ["MptBlock"]
     _supports_sdpa = False
-    _can_record_outputs = {"hidden_states": MptBlock, "attentions": MptAttention}
+    _can_record_outputs = {"hidden_states": MptBlock, "attentions": MptAttn}
 
 
 class MptModel(MptModelBase):

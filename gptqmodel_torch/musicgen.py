@@ -14,7 +14,7 @@ from .bart import _SelfCache, _SourceLayer
 from .checkpoint import CheckpointIndexView, rename_checkpoint_prefixes
 from .checkpoint_inspection import checkpoint_config
 from .dimensions import StandaloneConfigBoundary
-from .encoder_decoder import _CrossAttentionCache, _EncoderDecoderCache
+from .encoder_decoder import _CrossAttnCache, _EncoderDecoderCache
 from .llama import _positive_int, packed_group_size, packed_linear
 from .musicgen_dispatch import MusicgenBatcher, MusicgenDispatch
 from .musicgen_inputs import MusicgenInputPreparation, musicgen_positions
@@ -52,7 +52,7 @@ def musicgen_decoder_index(index):
     return rename_checkpoint_prefixes(subset, (("decoder.", ""),), "MusicGen")
 
 
-def _musicgen_attention(query, key, value, *, attn_mask, is_causal=False):
+def _musicgen_attn(query, key, value, *, attn_mask, is_causal=False):
     if attn_mask is not None:
         attn_mask, uniform_rows = attn_mask
         if uniform_rows is not None:
@@ -108,7 +108,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
         decoder.layers = nn.ModuleList(
             _SourceLayer(
                 layer_config, i, group, activation, attention_bias=False, cross_linear=cross_linear,
-                attention=_musicgen_attention,
+                attn=_musicgen_attn,
             )
             for i in range(options.layers_hidden)
         )
@@ -144,7 +144,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
                 setattr(self.generation_config, field, sidecar[field])
 
     @staticmethod
-    def _attention_masks(hidden, past, mask, condition_mask):
+    def _attn_masks(hidden, past, mask, condition_mask):
         end = past + hidden.size(1)
         slots = torch.arange(end, device=hidden.device)
         causal = (slots <= slots[past:, None])[None, None]
@@ -169,7 +169,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
             input_ids, inputs_embeds, attention_mask, encoder_hidden_states, encoder_attention_mask, past,
         )
         if cache is not None and condition is not None and not hasattr(cache, "cross_attention_cache"):
-            cache = _EncoderDecoderCache(cache, _CrossAttentionCache())
+            cache = _EncoderDecoderCache(cache, _CrossAttnCache())
         decoder = self.model.decoder
         for layer in decoder.layers:
             hidden = layer(hidden, None, mask, cache, source=condition, source_mask=cross_mask)
@@ -197,7 +197,7 @@ class StandaloneMusicgen(MusicgenInputPreparation, nn.Module, metaclass=Standalo
                 steps = hidden.new_ones(inputs_embeds.shape[:2]) if attention_mask is None else attention_mask
                 attention_mask = torch.cat((prefix, steps), dim=-1)
             condition = None
-        mask, cross_mask = self._attention_masks(
+        mask, cross_mask = self._attn_masks(
             hidden, past, attention_mask, encoder_attention_mask if condition is not None else None,
         )
         positions = getattr(decoder, "embed_positions", None)

@@ -64,7 +64,7 @@ class DreamRotaryEmbedding(Qwen2RotaryEmbedding):
     """Native Qwen2 RoPE; the name keeps TF5 rotary buffer initialization."""
 
 
-def dream_eager_attention_forward(module, query, key, value, attention_mask, dropout=0.0, **kwargs):
+def dream_eager_attn_forward(module, query, key, value, attention_mask, dropout=0.0, **kwargs):
     """Pinned Dream eager attention: bool masks are keep masks and fully masked rows become zero."""
     key = repeat_kv(key, module.num_key_value_groups)
     value = repeat_kv(value, module.num_key_value_groups)
@@ -82,7 +82,7 @@ def dream_eager_attention_forward(module, query, key, value, attention_mask, dro
     return attn_output, attn_weights
 
 
-class DreamAttention(nn.Module):
+class DreamAttn(nn.Module):
     """Bidirectional (non-causal) multi-headed attention with Qwen2 projections."""
 
     def __init__(self, config: DreamConfig, layer_idx: int):
@@ -128,10 +128,10 @@ class DreamAttention(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, dream_eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, dream_eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -150,7 +150,7 @@ class DreamDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: DreamConfig, layer_idx: int):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = DreamAttention(config, layer_idx)
+        self.self_attn = DreamAttn(config, layer_idx)
         self.mlp = DreamMLP(config)
         self.input_layernorm = DreamRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attn_layernorm = DreamRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -193,7 +193,7 @@ class DreamModelBase(TypedModelBase):
     _skip_keys_device_placement = ["cache"]
     generation_config_class = DreamGenerationConfig
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": DreamDecoderLayer, "attentions": DreamAttention}
+    _can_record_outputs = {"hidden_states": DreamDecoderLayer, "attentions": DreamAttn}
     # Weight and RoPE buffer init is the native ModelBase._init_weights.
 
 

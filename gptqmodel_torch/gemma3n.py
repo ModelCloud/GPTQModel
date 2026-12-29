@@ -11,7 +11,7 @@ from torch import nn
 from .activations import ACT2FN
 from .checkpoint import CheckpointIndexView
 from .gemma3n_layers import Gemma3nTextAltUp, Gemma3nTextLaurelBlock, Gemma3nTextMLP, decoder_step, match_magnitude
-from .gemma4 import StandaloneGemma4Text, _Attention, _Norm
+from .gemma4 import StandaloneGemma4Text, _Attn, _Norm
 from .gemma_config import gemma3n_text_config
 from .llama import packed_linear
 
@@ -20,7 +20,7 @@ class _Layer(nn.Module):
     def __init__(self, cfg, layer, index, kind, shared, source, group, ple_width):
         super().__init__()
         self.config = SimpleNamespace(**cfg)
-        self.self_attn = _Attention(cfg, layer, index, kind, shared, source, group)
+        self.self_attn = _Attn(cfg, layer, index, kind, shared, source, group)
         linear = partial(packed_linear, cfg, group_size=group)
         self.mlp = Gemma3nTextMLP(self.config, index, linear=linear)
         width, eps = cfg["hidden_size"], cfg["rms_norm_eps"]

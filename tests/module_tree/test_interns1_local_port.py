@@ -21,7 +21,7 @@ from gptqmodel.models.definitions.interns1 import InternS1QModel
 from gptqmodel.models.ports.interns1.configuration_interns1 import InternS1Config
 from gptqmodel.models.ports.interns1.modeling_interns1 import InternS1ForConditionalGeneration
 from gptqmodel.quantization.config import AWQConfig
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_leaf,
     canonicalize_container_key,
@@ -333,7 +333,7 @@ def _runtime_checkpoint_key(name, runtime_names):
         return any(runtime.startswith(prefix) for runtime in runtime_names)
 
     leaf = canonicalize_checkpoint_leaf(
-        canonicalize_attention_key(canonicalize_container_key(name, exists=has_module))
+        canonicalize_attn_key(canonicalize_container_key(name, exists=has_module))
     )
     routed = canonicalize_moe_router(leaf)
     # Dense layers keep ``mlp.gate``; only a live router validates the rename.

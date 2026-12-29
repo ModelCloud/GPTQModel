@@ -104,7 +104,7 @@ class _AudioMLP(nn.Module):
         return self.net[2](value * self.net[1](gate))
 
 
-class _AudioAttention(nn.Module):
+class _AudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config["hidden_size"]
@@ -157,7 +157,7 @@ class _ConformerBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.feed_forward_in = _AudioMLP(config)
-        self.self_attn = _AudioAttention(config)
+        self.self_attn = _AudioAttn(config)
         self.conv = _AudioConv(config)
         self.feed_forward_out = _AudioMLP(config)
         self.layer_norm_att = nn.LayerNorm(config["hidden_size"])
@@ -186,7 +186,7 @@ class _CascadesEncoder(nn.Module):
             self.max_distance * (1 if self.symmetric else 2), config["attention_heads"],
         )
 
-    def attention_inputs(self, hidden, valid):
+    def attn_inputs(self, hidden, valid):
         positions = torch.arange(hidden.size(1), device=hidden.device)
         distances = positions[None, :] - positions[:, None]
         table = self.relative_attention_bias_layer.bias_values
@@ -219,7 +219,7 @@ class _CascadesEncoder(nn.Module):
             pad = (-length) % _ENCODER_BLOCK
             hidden = F.pad(hidden, (0, 0, 0, pad)).reshape(-1, _ENCODER_BLOCK, width)
             valid = F.pad(valid, (0, pad), value=mask is None).reshape(-1, _ENCODER_BLOCK)
-        bias, allowed = self.attention_inputs(hidden, valid)
+        bias, allowed = self.attn_inputs(hidden, valid)
         for block in self.encoders:
             hidden = block(hidden, bias, allowed)
         return hidden.reshape(batch, -1, width)[:, :length], lengths

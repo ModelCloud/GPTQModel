@@ -17,10 +17,10 @@ class PreNormLayer(RobertaLayer):
         }[config.model_type]
         attentions = (self.attention, self.cross_attn) if config.add_cross_attention else (self.attention,)
         self.attn_norms = {}
-        for name, attention in zip(("self", "cross"), attentions):
-            self.attn_norms[name] = attention.output.LayerNorm
-            setattr(attention, self.attn_norm, attention.output.LayerNorm)
-            attention.output.LayerNorm = nn.Identity()
+        for name, attn in zip(("self", "cross"), attentions):
+            self.attn_norms[name] = attn.output.LayerNorm
+            setattr(attn, self.attn_norm, attn.output.LayerNorm)
+            attn.output.LayerNorm = nn.Identity()
         self.ff_norm = {
             "megatron-bert": "ln",
             "roberta-prelayernorm": "intermediate.LayerNorm",
@@ -29,10 +29,10 @@ class PreNormLayer(RobertaLayer):
         self.set_submodule(self.ff_norm, self.output.LayerNorm)
         self.output.LayerNorm = nn.Identity()
 
-    def _attend(self, attention, norm, hidden, mask, cache, **kwargs):
+    def _attend(self, attn, norm, hidden, mask, cache, **kwargs):
         normalized = norm(hidden)
-        attended, _ = attention.self(normalized, attention_mask=mask, cache=cache, **kwargs)
-        return attention.output(attended, hidden)
+        attended, _ = attn.self(normalized, attention_mask=mask, cache=cache, **kwargs)
+        return attn.output(attended, hidden)
 
     def forward(
         self,

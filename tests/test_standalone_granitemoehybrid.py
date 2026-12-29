@@ -126,7 +126,7 @@ def test_granite_hybrid_rotary_emb_not_shadowed():
 
 
 def test_published_granite_h_tiny_headers():
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
     from gptqmodel_torch.granitemoehybrid import StandaloneGraniteMoeHybrid
@@ -138,7 +138,7 @@ def test_published_granite_h_tiny_headers():
     shapes, _ = _source_shapes(model)
     assert model.lm_head.weight is model.model.token_embedding.weight
     shapes = {
-        default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        default_checkpoint_leaf(default_checkpoint_attn_key(name))
         .replace(".mlp.", ".block_sparse_moe.")
         .replace(".shared_experts.", ".shared_mlp."): shape
         for name, shape in shapes.items()

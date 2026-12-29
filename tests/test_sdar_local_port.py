@@ -19,7 +19,7 @@ from gptqmodel.models.definitions.sdar import SDARQModel
 from gptqmodel.models.ports.qwen.tokenization_qwen2 import Qwen2Tokenizer
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from gptqmodel.models.ports.sdar import SDARConfig, SDARForCausalLM, filter_scores
-from gptqmodel.models.ports.sdar.modeling_sdar import _grouped_attention
+from gptqmodel.models.ports.sdar.modeling_sdar import _grouped_attn
 from gptqmodel.weight_loader import safe_open
 
 
@@ -430,7 +430,7 @@ def test_head_specific_visibility_matches_dense_attention(device):
     weights = scores.masked_fill(~visible, float("-inf")).softmax(dim=-1).nan_to_num()
     expected = (weights @ values).to(query.dtype)
 
-    torch.testing.assert_close(_grouped_attention(query, key, value, visible), expected)
+    torch.testing.assert_close(_grouped_attn(query, key, value, visible), expected)
 
 
 @pytest.mark.parametrize("device", ATTENTION_DEVICES)

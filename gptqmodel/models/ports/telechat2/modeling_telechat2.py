@@ -50,7 +50,7 @@ class RotaryEmbedding(nn.Module):
         )
 
 
-class TelechatAttention(nn.Module):
+class TelechatAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -109,7 +109,7 @@ class TelechatBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.self_attn = TelechatAttention(config, layer_idx)
+        self.self_attn = TelechatAttn(config, layer_idx)
         self.post_attn_layernorm = MixedFusedRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = TelechatMLP(config)
         self.apply_residual_connection_post_layernorm = config.apply_residual_connection_post_layernorm
@@ -130,7 +130,7 @@ class TelechatModelBase(TypedModelBase):
     _no_split_modules = ["TelechatBlock"]
     _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": TelechatBlock, "attentions": TelechatAttention}
+    _can_record_outputs = {"hidden_states": TelechatBlock, "attentions": TelechatAttn}
 
     def _init_weights(self, module):
         if isinstance(module, (nn.Linear, nn.Embedding)):
