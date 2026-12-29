@@ -102,8 +102,8 @@ def _processor(*, exclude_sinks: bool) -> EoraProcessor:
     processor.calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=exclude_sinks)])
     processor.tokenizer = SimpleNamespace(bos_token_id=BOS)
     input_ids, attention_mask = _batch()
-    processor.attention_sink_positions = (
-        processor._compute_attention_sink_positions(
+    processor.attn_sink_positions = (
+        processor._compute_attn_sink_positions(
             [{"input_ids": input_ids, "attention_mask": attention_mask}], BOS
         )[0]
         if exclude_sinks

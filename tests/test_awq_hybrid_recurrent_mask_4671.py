@@ -25,7 +25,7 @@ from eager_ssm_kernels import eager_torch_ssm_kernels
 from gptqmodel import CalibrationConfig
 from gptqmodel.looper.awq_processor import (
     AWQProcessor,
-    _is_recurrent_attention_layer_type,
+    _is_recurrent_attn_layer_type,
 )
 
 
@@ -40,14 +40,14 @@ def _bare_processor(*, masks, position_ids=None) -> AWQProcessor:
 
 @pytest.mark.parametrize("layer_type", ["linear_attention", "conv"])
 def test_recurrent_layer_types_are_recognised(layer_type):
-    assert _is_recurrent_attention_layer_type(layer_type)
+    assert _is_recurrent_attn_layer_type(layer_type)
 
 
 @pytest.mark.parametrize(
     "layer_type", ["full_attention", "sliding_attention", "chunked_attention", None, ""]
 )
 def test_attention_layer_types_are_not_recurrent(layer_type):
-    assert not _is_recurrent_attention_layer_type(layer_type)
+    assert not _is_recurrent_attn_layer_type(layer_type)
 
 
 def test_recurrent_replay_uses_a_planar_keep_mask():

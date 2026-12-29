@@ -31,7 +31,7 @@ class KronQProcessor(GPTQProcessor):
     linear_cls = KronQLinear
     method = METHOD.KRONQ
     format = FORMAT.KRONQ
-    supports_attention_sink_weight = False
+    supports_attn_sink_weight = False
 
     calibration_dataset_owner = "KronQProcessor"
 

@@ -22,7 +22,7 @@ from ..utils.safe import safetensors_save_file as save_safetensors_file
 from ..weight_loader import safe_open  # targeted mmaps, never a whole shard
 
 
-class CapturedAttentionMasks(Sequence):
+class CapturedAttnMasks(Sequence):
     """Decoder masks with compact per-batch keep masks from the same capture."""
 
     def __init__(self):
@@ -41,7 +41,7 @@ class CapturedAttentionMasks(Sequence):
 
     @staticmethod
     def keep_for_batch(masks, batch_index):
-        if isinstance(masks, CapturedAttentionMasks):
+        if isinstance(masks, CapturedAttnMasks):
             return masks._entries[batch_index][1]
         return None
 
@@ -81,10 +81,10 @@ class InputCache:
     def reuse_captured_keep_masks(self, fresh: "InputCache") -> None:
         """Attach compact masks from the fresh capture to matching restored masks."""
         captured = fresh.attention_masks
-        if isinstance(captured, CapturedAttentionMasks) and len(captured) == len(self.attention_masks):
-            restored = CapturedAttentionMasks()
+        if isinstance(captured, CapturedAttnMasks) and len(captured) == len(self.attention_masks):
+            restored = CapturedAttnMasks()
             for index, mask in enumerate(self.attention_masks):
-                keep = CapturedAttentionMasks.keep_for_batch(captured, index)
+                keep = CapturedAttnMasks.keep_for_batch(captured, index)
                 fresh_mask = captured[index]
                 if (
                     keep is not None and torch.is_tensor(mask) and torch.is_tensor(fresh_mask)

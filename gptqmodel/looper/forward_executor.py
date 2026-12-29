@@ -28,7 +28,7 @@ from ..utils.looper_helpers import (
 )
 from ..utils.model import move_to, nested_move_to
 from ..utils.torch import torch_sync
-from .input_cache import CapturedAttentionMasks, DiskBackedLayerOutputWriter, spill_writer
+from .input_cache import CapturedAttnMasks, DiskBackedLayerOutputWriter, spill_writer
 
 
 if TYPE_CHECKING:  # pragma: no cover - imports for typing only
@@ -504,7 +504,7 @@ class ForwardExecutor:
                     attn_tensor = raw_mask if raw_mask is None else move_nested_to_device(raw_mask, device=exec_device)
 
                     keep_mask = replay_keep_mask(
-                        CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
+                        CapturedAttnMasks.keep_for_batch(attention_masks, batch_idx),
                         attn_tensor,
                         layer_input,
                         exec_device,
@@ -895,7 +895,7 @@ class ForwardExecutor:
                         reuse_kv=reuse_kv,
                         prev_kv=prev_kv,
                         write_shared_kv_cache=write_shared_kv_cache,
-                        captured_keep_mask=CapturedAttentionMasks.keep_for_batch(attention_masks, batch_idx),
+                        captured_keep_mask=CapturedAttnMasks.keep_for_batch(attention_masks, batch_idx),
                     )
                     pending_futures[future] = device
                     add_callback = getattr(future, "add_done_callback", None)

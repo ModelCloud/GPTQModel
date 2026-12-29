@@ -23,7 +23,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ..looper.input_cache import CapturedAttentionMasks
+from ..looper.input_cache import CapturedAttnMasks
 from ..looper.loop_processor import (
     CalibrationTypes,
     CheckpointSupport,
@@ -195,7 +195,7 @@ class TesseraQProcessor(GPTQProcessor):
 
     heavy_finalize = True
     offloads_finalized_modules = False
-    supports_attention_sink_weight = False
+    supports_attn_sink_weight = False
     checkpoint_subset_boundaries = False
     preprocess_receives_loop_fallback = True
 
@@ -407,7 +407,7 @@ class TesseraQProcessor(GPTQProcessor):
                 for index, batch in enumerate(batches):
                     if not batch:
                         continue
-                    current_keep = CapturedAttentionMasks.keep_for_batch(attention_masks, index)
+                    current_keep = CapturedAttnMasks.keep_for_batch(attention_masks, index)
                     values = [_fresh_value(item, device, torch.float32) for item in batch]
                     kwargs = self._replay_kwargs(
                         block=block,
@@ -521,7 +521,7 @@ class TesseraQProcessor(GPTQProcessor):
         target_raw = _first_tensor(targets[batch_index])
         if target_raw is None:
             return True
-        keep_mask = CapturedAttentionMasks.keep_for_batch(masks, batch_index)
+        keep_mask = CapturedAttnMasks.keep_for_batch(masks, batch_index)
         if (
             torch.is_tensor(keep_mask)
             and keep_mask.dtype == torch.bool
@@ -559,7 +559,7 @@ class TesseraQProcessor(GPTQProcessor):
         if target_raw is None:
             raise RuntimeError("TesseraQ pristine replay produced no target tensor.")
         target = _fresh_value(target_raw, device, torch.float32)
-        keep_mask = CapturedAttentionMasks.keep_for_batch(masks, batch_index)
+        keep_mask = CapturedAttnMasks.keep_for_batch(masks, batch_index)
         return self._token_squared_errors(produced, target, keep_mask)
 
     @torch.no_grad()

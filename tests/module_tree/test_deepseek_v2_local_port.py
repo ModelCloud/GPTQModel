@@ -87,7 +87,7 @@ def test_real_checkpoint_owners_and_module_plan(q_rank, device, implementation):
     assert hooks.get_shared_experts_module(block, wrapper) is block.shared_experts
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = SimpleNamespace(module_plan=lambda: plan)
-    assert looper._is_attention_module_name("self_attn.kv_b_proj")
+    assert looper._is_attn_module_name("self_attn.kv_b_proj")
     assert looper._extract_moe_group_key("mlp.experts.3.up") == "mlp.experts.3"
 
 

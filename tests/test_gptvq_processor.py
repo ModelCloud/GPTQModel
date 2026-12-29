@@ -56,7 +56,7 @@ def test_processor_registration_and_lifecycle():
     assert lifecycle.checkpointing is CheckpointSupport.UNSUPPORTED
     assert GPTVQProcessor.checkpoint_subset_boundaries is False
     assert GPTVQProcessor.calibration_dataset_owner == "GPTVQProcessor"
-    assert GPTVQProcessor.supports_attention_sink_weight is True
+    assert GPTVQProcessor.supports_attn_sink_weight is True
 
 
 def test_processor_construction_and_task_helpers():

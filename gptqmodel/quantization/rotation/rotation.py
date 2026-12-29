@@ -322,7 +322,7 @@ def rotate_embeddings(model, Q, device, embedding_name: str = None) -> None:
         W.weight.data = torch.matmul(W_, Q).to(device="cpu", dtype=dtype)
 
 
-def rotate_attention_inputs(layer, Q, device, plan: ModulePlan = None, attn_parent: str = None) -> None:
+def rotate_attn_inputs(layer, Q, device, plan: ModulePlan = None, attn_parent: str = None) -> None:
     # Rotate the WQ, WK and WV matrices of the self-attention layer.
     if plan is None or attn_parent is None:
         raise ValueError("Rotation requires an explicit attention parent from module_tree")
@@ -333,7 +333,7 @@ def rotate_attention_inputs(layer, Q, device, plan: ModulePlan = None, attn_pare
         W.weight.data = torch.matmul(W_, Q).to(device="cpu", dtype=dtype)
 
 
-def rotate_attention_output(layer, Q, device, plan: ModulePlan = None, attn_parent: str = None) -> None:
+def rotate_attn_output(layer, Q, device, plan: ModulePlan = None, attn_parent: str = None) -> None:
     # Rotate output matrix of the self-attention layer.
     if plan is None or attn_parent is None:
         raise ValueError("Rotation requires an explicit attention parent from module_tree")
@@ -427,8 +427,8 @@ def rotate_model(model: torch.nn.Module, rotate_mode: str, device: torch.device,
     plan = plan or _default_rotation_plan()
     attn_parent, mlp_parent = _rotation_parents(plan)
     for idx, layer in enumerate(log.pb(layers).title("Rotating")):
-        rotate_attention_inputs(layer, Q, device, plan=plan, attn_parent=attn_parent)
-        rotate_attention_output(layer, Q, device, plan=plan, attn_parent=attn_parent)
+        rotate_attn_inputs(layer, Q, device, plan=plan, attn_parent=attn_parent)
+        rotate_attn_output(layer, Q, device, plan=plan, attn_parent=attn_parent)
         rotate_mlp_input(layer, Q, device, plan=plan, mlp_parent=mlp_parent)
         rotate_mlp_output(layer, Q, device, plan=plan, mlp_parent=mlp_parent)
         rotate_ov_proj(layer, num_heads, head_dim, plan=plan, attn_parent=attn_parent)

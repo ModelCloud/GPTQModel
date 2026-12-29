@@ -68,7 +68,7 @@ def _kept_grid_truth(processor, provenance, batch_indices):
         batch_index = batch_indices[source_index]
         keep = normalize_seq_mask(cache.attention_masks[batch_index]["sliding_attention"].cpu())
         if exclude_sinks:
-            sinks = processor.attention_sink_positions_for_batch(batch_index)
+            sinks = processor.attn_sink_positions_for_batch(batch_index)
             if torch.is_tensor(sinks) and tuple(sinks.shape) == tuple(keep.shape):
                 keep = keep & ~sinks.to(dtype=torch.bool)
         grid = torch.nonzero(keep.reshape(-1), as_tuple=False).reshape(-1)

@@ -144,12 +144,12 @@ def test_store_load_accepts_a_legacy_manifest_through_the_compat_hook(tmp_path):
 
 
 def test_captured_token_mask_does_not_change_checkpoint_identity(tmp_path):
-    from gptqmodel.looper.input_cache import CapturedAttentionMasks
+    from gptqmodel.looper.input_cache import CapturedAttnMasks
 
     hidden = torch.arange(12, dtype=torch.float32).reshape(1, 3, 4)
     full_mask = torch.ones((1, 1, 3, 3), dtype=torch.bool).tril()
     compact = torch.ones((1, 3), dtype=torch.bool)
-    masks = CapturedAttentionMasks()
+    masks = CapturedAttnMasks()
     masks.capture(full_mask, compact)
     original = InputCache([[hidden]], [{}], [None], [full_mask])
     cached = InputCache([[hidden]], [{}], [None], masks)

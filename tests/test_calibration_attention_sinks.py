@@ -67,7 +67,7 @@ from gptqmodel.quantization.macaq import Macaq
 from gptqmodel.quantization.qqq import QQQ
 from gptqmodel.quantization.tetra import Tetra
 from gptqmodel.quantization.vptq import VPTQ
-from gptqmodel.utils.attn_mask import bos_token_positions, exclude_attention_sinks
+from gptqmodel.utils.attn_mask import bos_token_positions, exclude_attn_sinks
 
 
 BOS = 7
@@ -120,8 +120,8 @@ def _flagged_processor(cls, *, exclude: bool = True, **attrs):
     processor.calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=exclude)])
     processor.tokenizer = SimpleNamespace(bos_token_id=BOS)
     input_ids, attention_mask = _batch()
-    processor.attention_sink_positions = (
-        processor._compute_attention_sink_positions(
+    processor.attn_sink_positions = (
+        processor._compute_attn_sink_positions(
             [{"input_ids": input_ids, "attention_mask": attention_mask}], BOS
         )[0]
         if exclude
@@ -211,25 +211,25 @@ def test_exclude_attention_sinks_clears_only_bos_positions():
     padding = attention_mask.bool()
     positions = bos_token_positions(input_ids, attention_mask, BOS)
 
-    keep = exclude_attention_sinks(padding, positions)
+    keep = exclude_attn_sinks(padding, positions)
     assert torch.equal(keep, _expected_keep(attention_mask))
     # The padding mask itself is never mutated.
     assert torch.equal(padding, attention_mask.bool())
 
     # Without BOS positions nothing is dropped: the same mask object comes back.
-    assert exclude_attention_sinks(padding, None) is padding
-    assert exclude_attention_sinks(padding, torch.zeros_like(padding)) is padding
-    assert exclude_attention_sinks(None, None, batch=2, seq_len=3) is None
+    assert exclude_attn_sinks(padding, None) is padding
+    assert exclude_attn_sinks(padding, torch.zeros_like(padding)) is padding
+    assert exclude_attn_sinks(None, None, batch=2, seq_len=3) is None
     # Without a captured attention mask every position is attended.
     lead = torch.tensor([[True, False, False], [False, True, False]])
-    assert exclude_attention_sinks(None, lead, batch=2, seq_len=3).tolist() == [
+    assert exclude_attn_sinks(None, lead, batch=2, seq_len=3).tolist() == [
         [False, True, True],
         [True, False, True],
     ]
     # BOS positions that do not fit the replayed sequence (a VLM whose forward
     # expands image placeholders) cannot be placed and are ignored.
-    assert exclude_attention_sinks(padding, positions[:, :4]) is padding
-    assert exclude_attention_sinks(None, lead, batch=2, seq_len=4) is None
+    assert exclude_attn_sinks(padding, positions[:, :4]) is padding
+    assert exclude_attn_sinks(None, lead, batch=2, seq_len=4) is None
 
 
 # --------------------------------------------------------------------------
@@ -258,11 +258,11 @@ def test_calibration_token_total_matches_retained_rows():
 
     # 4 + 3 + 5 attended tokens in batch 0, 4 in batch 1, 3 in batch 2.
     assert off.total_calibration_tokens == 19
-    assert off.attention_sink_positions is None
+    assert off.attn_sink_positions is None
     # Three BOS in batch 0 and one in batch 1 go; the fallback threshold and
     # averages use the 15 retained rows. Batch 2 holds no BOS.
     assert on.total_calibration_tokens == 15
-    positions = on.attention_sink_positions
+    positions = on.attn_sink_positions
     assert [torch.nonzero(p).tolist() for p in positions[:2]] == [
         [[0, 0], [1, 2], [2, 2]],
         [[0, 0]],
@@ -276,7 +276,7 @@ def test_tokenizer_without_bos_changes_nothing():
     # No BOS token, no sink: a BOS-less tokenizer (Qwen2/2.5/3) keeps its
     # first real text token (issue #4459).
     assert on.total_calibration_tokens == off.total_calibration_tokens == 19
-    assert on.attention_sink_positions is None
+    assert on.attn_sink_positions is None
     padding = _batch()[1].bool()
     assert on.calibration_keep_mask(padding, batch_index=0, layer_input=[_inputs()]) is padding
     assert on.calibration_keep_mask(None, batch_index=1, layer_input=[_inputs()]) is None
@@ -385,7 +385,7 @@ def test_gptaq_foem_hessian_and_dxxt_use_the_retained_rows(kind):
 
     native = NativeProcessor(tokenizer=SimpleNamespace(bos_token_id=BOS), qcfg=qcfg,
                              calibration=CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=True)]))
-    native.attention_sink_positions = native._compute_attention_sink_positions(
+    native.attn_sink_positions = native._compute_attn_sink_positions(
         [{"input_ids": _batch()[0], "attention_mask": _batch()[1]}], BOS
     )[0]
     native._batch_tls = SimpleNamespace(index=0)
@@ -656,7 +656,7 @@ def test_awq_features_and_token_row_structure_drop_the_sink():
     torch.testing.assert_close(feature, _retained_rows(x))
 
     # The replay structure maps the retained rows back to their true cells.
-    sinks = processor.attention_sink_positions_for_batch(0)
+    sinks = processor.attn_sink_positions_for_batch(0)
     documents, positions, allowed, form = AWQProcessor._token_row_source_structure(
         padding.to(torch.long), feature.shape[0], sinks, exclude_sinks=True
     )
@@ -853,3 +853,13 @@ def test_provenance_meta_round_trips():
     # The default policy writes nothing.
     default_payload = GPTQConfig(bits=4, group_size=128).to_dict()
     assert META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS not in default_payload.get("meta", {})
+
+
+def test_continuation_preserves_serialized_sink_names():
+    original = _loop_processor(exclude=True)
+    state = original.continuation_state_dict()
+    assert state["attention_sink_positions"] is original.attn_sink_positions
+    assert "attention_sink_weight_specs" in state
+    restored = _loop_processor(exclude=False)
+    restored.load_continuation_state_dict(state)
+    torch.testing.assert_close(restored.attn_sink_positions_for_batch(0), original.attn_sink_positions_for_batch(0))

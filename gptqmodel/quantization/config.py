@@ -2717,7 +2717,7 @@ W4A_NVFP4_RECIPES: Tuple[str, ...] = (
 
 
 @dataclass
-class ActivationAttentionConfig:
+class ActivationAttnConfig:
     """Activation policy for the attention projection group.
 
     Attention defaults to the narrow-range FP8 operand. Every measured
@@ -2737,19 +2737,19 @@ class ActivationAttentionConfig:
     def __post_init__(self):
         if self.mode not in W4A_ACTIVATION_MODES:
             raise ValueError(
-                f"ActivationAttentionConfig: `mode` must be one of {list(W4A_ACTIVATION_MODES)}."
+                f"ActivationAttnConfig: `mode` must be one of {list(W4A_ACTIVATION_MODES)}."
             )
         if self.mode == "w4afp8":
             if self.recipe is not None:
                 raise ValueError(
-                    "ActivationAttentionConfig: FP8 attention does not use an NVFP4 scale recipe."
+                    "ActivationAttnConfig: FP8 attention does not use an NVFP4 scale recipe."
                 )
             return
         from .activation_floatx import normalize_nvfp4_recipe
 
         if self.recipe is None:
             raise ValueError(
-                "ActivationAttentionConfig: NVFP4 attention requires a resolved `recipe`."
+                "ActivationAttnConfig: NVFP4 attention requires a resolved `recipe`."
             )
         self.recipe = normalize_nvfp4_recipe(self.recipe)
 
@@ -2831,7 +2831,7 @@ class ActivationConfig:
         recipe: NVFP4 block-scale recipe. Only valid when `mode="w4a_nvfp4"`.
             Defaults to `least_squares`.
         attention: Optional per-group override for attention. See
-            `ActivationAttentionConfig`.
+            `ActivationAttnConfig`.
         mlp: Optional per-layer override for the MLP. See `ActivationMlpConfig`.
         global_scales: Optional producer-to-scale map of calibrated FP32 global
             scales. Requires NVFP4.
@@ -2839,7 +2839,7 @@ class ActivationConfig:
 
     mode: str = "w4afp8"
     recipe: Optional[str] = None
-    attention: Optional[ActivationAttentionConfig] = None
+    attention: Optional[ActivationAttnConfig] = None
     mlp: Optional[ActivationMlpConfig] = None
     global_scales: Optional[Dict[str, float]] = None
 
@@ -2923,23 +2923,23 @@ class ActivationConfig:
         if mode == "w4a_nvfp4" and resolved_recipe is None:
             resolved_recipe = "least_squares"
 
-        attention = payload.get("attention")
-        if attention is not None:
-            if not isinstance(attention, dict):
+        attn = payload.get("attention")
+        if attn is not None:
+            if not isinstance(attn, dict):
                 raise ValueError("ActivationConfig: `attention` must be a dict containing `mode`.")
-            unknown_attention = sorted(set(attention) - {"mode", "recipe"})
-            if unknown_attention:
+            unknown_attn = sorted(set(attn) - {"mode", "recipe"})
+            if unknown_attn:
                 raise ValueError(
                     "ActivationConfig: `attention` only supports `mode` and `recipe`."
                 )
-            if "mode" not in attention:
+            if "mode" not in attn:
                 raise ValueError("ActivationConfig: `attention` must contain `mode`.")
             # An NVFP4 attention group inherits the stream recipe when it does
             # not name one, so the two groups cannot silently disagree.
-            attention_payload = dict(attention)
-            if attention_payload["mode"] == "w4a_nvfp4" and "recipe" not in attention_payload:
-                attention_payload["recipe"] = resolved_recipe
-            attention = ActivationAttentionConfig(**attention_payload)
+            attn_payload = dict(attn)
+            if attn_payload["mode"] == "w4a_nvfp4" and "recipe" not in attn_payload:
+                attn_payload["recipe"] = resolved_recipe
+            attn = ActivationAttnConfig(**attn_payload)
 
         mlp = payload.get("mlp")
         if mlp is not None:
@@ -2955,7 +2955,7 @@ class ActivationConfig:
         return cls(
             mode=mode,
             recipe=recipe,
-            attention=attention,
+            attention=attn,
             mlp=mlp,
             global_scales=payload.get("global_scales"),
         )
@@ -9698,17 +9698,17 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
     def activation_attention_mode(self) -> Optional[str]:
         if not self.activation:
             return None
-        attention = self.activation.get("attention")
-        return attention["mode"] if attention else None
+        attn = self.activation.get("attention")
+        return attn["mode"] if attn else None
 
     @property
     def activation_attention_recipe(self) -> Optional[str]:
         if not self.activation:
             return None
-        attention = self.activation.get("attention")
-        if not attention or attention["mode"] != "w4a_nvfp4":
+        attn = self.activation.get("attention")
+        if not attn or attn["mode"] != "w4a_nvfp4":
             return None
-        return attention.get("recipe")
+        return attn.get("recipe")
 
     @property
     def activation_mlp_fp8_layers(self) -> Optional[Tuple[int, ...]]:

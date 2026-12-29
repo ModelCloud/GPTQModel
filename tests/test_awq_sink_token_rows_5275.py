@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Sink exclusion must drop the BOS rows, not the whole batch.
 
-``attention_sink_positions_for_batch`` returns a ``[B, S]`` boolean mask of BOS
+``attn_sink_positions_for_batch`` returns a ``[B, S]`` boolean mask of BOS
 positions. ``_extract_cache_batch_lengths`` subtracted ``numel()`` from the
 batch's token count, which removed every token of the batch and zeroed every
 planned length whenever ``SinkTokenPolicy(exclude=True)`` (#5275). A zero budget
@@ -50,7 +50,7 @@ def _processor(*, exclude_sinks: bool, sinks=None) -> AWQProcessor:
     processor.inputs_cache = cache
     processor.calibration = CalibrationConfig(attention_sink=[SinkTokenPolicy(exclude=exclude_sinks)])
     if sinks is not None:
-        processor.attention_sink_positions = sinks
+        processor.attn_sink_positions = sinks
     processor.gptq_model = SimpleNamespace()
     return processor
 

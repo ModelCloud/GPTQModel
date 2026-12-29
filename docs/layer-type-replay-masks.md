@@ -88,7 +88,7 @@ causal convolution/scan. A Mamba/conv layer multiplies its input by the mask as
 `block_type` and its mixer sibling's `layer_type`/`layer_idx` (GraniteMoE-Hybrid
 exposes the mixer as `mamba`, not `self_attn`), and the AWQ token-row replay
 uses that type to switch to a planar `[1, retained]` keep mask
-(`_is_recurrent_attention_layer_type`, issue #4671). GPTQ layer replay keeps the
+(`_is_recurrent_attn_layer_type`, issue #4671). GPTQ layer replay keeps the
 captured `None` mask, which is exactly what the model passed.
 
 ## Definition overrides must call the base hook first

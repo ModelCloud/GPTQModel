@@ -508,9 +508,9 @@ def test_inkling2_loop_looper_and_moe_hooks_use_the_plan(inkling2_case):
     plan = inkling2_case.plan
     looper = _looper(inkling2_case.wrapper)
 
-    assert looper._is_attention_module_name("self_attn.q.linear")
-    assert looper._is_attention_module_name("self_attn.v.linear")
-    assert not looper._is_attention_module_name("self_attn.out.linear")
+    assert looper._is_attn_module_name("self_attn.q.linear")
+    assert looper._is_attn_module_name("self_attn.v.linear")
+    assert not looper._is_attn_module_name("self_attn.out.linear")
     assert looper._extract_moe_group_key("mlp.experts.1.gate") == "mlp.experts.1"
     assert looper._extract_moe_group_key("mlp.gate") is None
 

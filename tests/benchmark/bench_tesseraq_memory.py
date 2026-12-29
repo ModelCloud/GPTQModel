@@ -21,7 +21,7 @@ import weakref
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from gptqmodel.looper.input_cache import CapturedAttentionMasks, InputCache
+from gptqmodel.looper.input_cache import CapturedAttnMasks, InputCache
 from gptqmodel.looper.named_module import NamedModule
 from gptqmodel.looper.tesseraq_processor import TesseraQProcessor
 from gptqmodel.quantization.config import TesseraQConfig
@@ -306,7 +306,7 @@ def _run_processor_fixture(device):
         for parameter in block.parameters():
             parameter.add_(torch.randn_like(parameter) * 0.2)
     inputs = [torch.randn(1, 3, 24, device=device) for _ in range(4)]
-    masks = CapturedAttentionMasks()
+    masks = CapturedAttnMasks()
     for index in range(4):
         keep = torch.tensor([[True, index % 2 == 0, False]], device=device)
         masks.capture(None, keep)

@@ -72,7 +72,7 @@ def alternating_projection(weights, grids, names, losses, config):
     return accepted, initial, best
 
 
-def attention_scores(
+def attn_scores(
     query, key, cosine, sine, head_dim, scaling, q_norm=None, k_norm=None, *,
     norm_layout="tokens_heads", interleaved=False, scale_queries=None, positions=None,
 ):
@@ -103,14 +103,14 @@ def attention_scores(
     return (query @ key.transpose(-2, -1)) * scaling
 
 
-def attention_probabilities(scores, allowed, bias):
+def attn_probabilities(scores, allowed, bias):
     logits = (scores + bias).masked_fill(~allowed, -torch.inf)
     # Left padding can leave an entire query row masked.
     probabilities = torch.where(allowed.any(dim=-1, keepdim=True), logits, 0.0).softmax(-1)
     return probabilities.masked_fill(~allowed, 0.0)
 
 
-def attention_context(probabilities, value, head_dim):
+def attn_context(probabilities, value, head_dim):
     """Apply fixed attention probabilities to the current V projection."""
     value = value.reshape(value.shape[0], -1, head_dim).transpose(0, 1)
     value = value.repeat_interleave(probabilities.shape[0] // value.shape[0], dim=0)

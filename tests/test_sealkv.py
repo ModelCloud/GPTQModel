@@ -327,7 +327,7 @@ def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
     layer.lazy_initialization(sink["k"], sink["v"])
     records = [layer._seal({n: t[..., i : i + 16, :] for n, t in source.items()}) for i in (0, 16)]
     arena = {name: torch.stack([records[i % 2][name] for i in range(blocks)]) for name in records[0]}
-    out = sealkv_cuda._packed_attention(
+    out = sealkv_cuda._packed_attn(
         q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, key_bits, value_bits, None, dim**-0.5,
     )
     # Decode every preset back to dense rows and score with PyTorch so a wrong
@@ -369,7 +369,7 @@ def test_packed_attention_short_strip_matches_long_strip(key_bits, value_bits):
     arena = {name: torch.stack([records[i % 2][name] for i in range(blocks)]) for name in records[0]}
 
     def run(strip):
-        return sealkv_cuda._packed_attention(
+        return sealkv_cuda._packed_attn(
             q, sink, tail, arena, blocks, layer.book_lookup, layer.signs,
             key_bits, value_bits, None, dim**-0.5, strip=strip,
         )
@@ -407,7 +407,7 @@ def test_packed_attention_matches_materialized_across_head_dims(dim, key_bits, v
     layer.lazy_initialization(sink["k"], sink["v"])
     records = [layer._seal({n: t[..., i : i + 16, :] for n, t in source.items()}) for i in (0, 16)]
     arena = {name: torch.stack([records[i % 2][name] for i in range(blocks)]) for name in records[0]}
-    out = sealkv_cuda._packed_attention(
+    out = sealkv_cuda._packed_attn(
         q, sink, tail, arena, blocks, layer.book_lookup, layer.signs,
         key_bits, value_bits, None, dim**-0.5,
     )
@@ -452,9 +452,9 @@ def test_packed_attention_mask_free_kernel_matches_all_true_mask(key_bits, value
     records = [layer._seal({n: t[..., i : i + 16, :] for n, t in source.items()}) for i in (0, 16)]
     arena = {name: torch.stack([records[i % 2][name] for i in range(blocks)]) for name in records[0]}
     kwargs = (q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, key_bits, value_bits)
-    unmasked = sealkv_cuda._packed_attention(*kwargs, None, dim**-0.5)
+    unmasked = sealkv_cuda._packed_attn(*kwargs, None, dim**-0.5)
     mask = torch.ones(1, 1, 1, 128 + blocks * 16 + 32, device=q.device, dtype=torch.bool)
-    masked = sealkv_cuda._packed_attention(*kwargs, mask, dim**-0.5)
+    masked = sealkv_cuda._packed_attn(*kwargs, mask, dim**-0.5)
     torch.testing.assert_close(unmasked.float(), masked.float(), rtol=1e-2, atol=1e-3)
 
 
@@ -486,10 +486,10 @@ def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
         arena[name + "_mean"] = torch.randint(256, (*shape, 1, dim // 2), **byte_opts)
         arena[name + "_step"] = torch.full((*shape, 1, 1), 0.125, **opts)
         arena[name + "_scale"] = torch.full((*shape, 16, 1), 0.5, **opts)
-    exact = sealkv_cuda._packed_attention(
+    exact = sealkv_cuda._packed_attn(
         q, sink, tail, arena, blocks, layer.book, layer.signs, bits, bits, None, dim**-0.5,
     )
-    lookup = sealkv_cuda._packed_attention(
+    lookup = sealkv_cuda._packed_attn(
         q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, bits, bits, None, dim**-0.5,
     )
     torch.testing.assert_close(lookup, exact, rtol=0, atol=0)
@@ -527,7 +527,7 @@ def test_packed_attention_internal_aligned_matches_checked_path():
     def run(internal_aligned):
         next_tail = {n: torch.zeros(batch, heads, 33, dim, **opts) for n in ("k", "v")}
         append = _decode_append(key, value, next_tail, False, 0, 33 * dim)
-        out = sealkv_cuda._packed_attention(
+        out = sealkv_cuda._packed_attn(
             q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
             append=append, internal_aligned=internal_aligned,
         )
@@ -584,7 +584,7 @@ def test_in_place_decode_append_matches_full_append():
             if compact_append
             else (key, value, tail["k"], tail["v"], True, 0, out_stride)
         )
-        out = sealkv_cuda._packed_attention(
+        out = sealkv_cuda._packed_attn(
             q, sink, None, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
             append=append, internal_aligned=True, tail_storage=tail, tail_length=tail_rows,
         )
@@ -638,7 +638,7 @@ def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
     ]
 
     def run(blocks, tail_len, scale, mask):
-        return sealkv_cuda._packed_attention(
+        return sealkv_cuda._packed_attn(
             q,
             sink,
             {n: tail[n][..., :tail_len, :] for n in ("k", "v")},
@@ -698,7 +698,7 @@ def test_packed_attention_reuses_launch_across_block_boundaries(monkeypatch):
         arena[name + "_scale"] = torch.full((*shape, 16, 1), 0.5, **opts)
 
     def run(blocks):
-        return sealkv_cuda._packed_attention(
+        return sealkv_cuda._packed_attn(
             q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5
         )
 
@@ -746,7 +746,7 @@ def test_packed_attention_direct_launch_matches_runner_and_respects_hooks(monkey
         arena[name + "_scale"] = torch.full((*shape, 16, 1), 0.5, **opts)
 
     def run():
-        return sealkv_cuda._packed_attention(
+        return sealkv_cuda._packed_attn(
             q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
         )
 
@@ -820,7 +820,7 @@ def test_packed_attention_reuses_workspace_across_batches():
 
     def run(batch, workspace):
         q, sink, tail, arena = inputs(batch)
-        return sealkv_cuda._packed_attention(
+        return sealkv_cuda._packed_attn(
             q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
             workspace=workspace,
         )
@@ -875,7 +875,7 @@ def test_packed_attention_reuses_rotation_scratch():
 
     def run(inputs, workspace):
         q, sink, tail, arena = inputs
-        return sealkv_cuda._packed_attention(
+        return sealkv_cuda._packed_attn(
             q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, 2, 2, None, dim**-0.5,
             workspace=workspace,
         )
@@ -941,10 +941,10 @@ def test_packed_attention_reuses_rotation_scratch():
     ],
 )
 def test_packed_attention_strip_schedule(batch, context, output_only, key_bits, value_bits, expected):
-    from gptqmodel.utils.sealkv_cuda import _attention_strip
+    from gptqmodel.utils.sealkv_cuda import _attn_strip
 
     blocks = (context - 384) // 16
-    assert _attention_strip(
+    assert _attn_strip(
         batch, 32, 128, context, blocks, torch.bfloat16, output_only, key_bits, value_bits,
     ) == expected
 
@@ -1607,24 +1607,24 @@ def test_decode_appends_strided_tail_in_attention(monkeypatch):
     layer = make_kv_quant_cache(cfg, SealKVConfig(bits=KVBitsConfig(4, 2))).layers[0]
     states = torch.randn(1, 4, 400, 128, **options)
     layer.update(states, -states)
-    layer._decode_attention(q, states[..., :1, :], -states[..., :1, :], None, 128**-0.5)
+    layer._decode_attn(q, states[..., :1, :], -states[..., :1, :], None, 128**-0.5)
     chunks = layer._chunks
     old_tail = chunks[-1]
     key, value = (torch.randn(1, 4, 1, 256, **options)[..., ::2] for _ in range(2))
-    packed_attention = sealkv_cuda._packed_attention
+    packed_attn = sealkv_cuda._packed_attn
 
     def fail_after_dispatch(*args, **kwargs):
-        packed_attention(*args, **kwargs)
+        packed_attn(*args, **kwargs)
         raise RuntimeError("attention failed after dispatch")
 
     with monkeypatch.context() as patch:
-        patch.setattr(sealkv_cuda, "_packed_attention", fail_after_dispatch)
+        patch.setattr(sealkv_cuda, "_packed_attn", fail_after_dispatch)
         with pytest.raises(RuntimeError, match="attention failed after dispatch"):
-            layer._decode_attention(q, key, value, None, 128**-0.5)
+            layer._decode_attn(q, key, value, None, 128**-0.5)
         assert layer.get_seq_length() == 401
         assert layer._chunks[-1] is old_tail
 
-    out = layer._decode_attention(q, key, value, None, 128**-0.5)
+    out = layer._decode_attn(q, key, value, None, 128**-0.5)
     assert layer._chunks is chunks
     assert layer.get_seq_length() == 402
     for name, token in (("k", key), ("v", value)):
@@ -1728,17 +1728,17 @@ def test_first_decode_reuses_complete_prefill_allocation():
     layer.update(keys, values)
     packed = layer._chunks[1].group
     query = torch.randn(1, 16, 1, 64, device=keys.device, dtype=keys.dtype)
-    layer._decode_attention(query, keys[..., :1, :], values[..., :1, :], None, 64**-0.5)
+    layer._decode_attn(query, keys[..., :1, :], values[..., :1, :], None, 64**-0.5)
     # At 512 tokens the tail is full. First decode seals another block.
     assert layer._arena is not packed
 
     layer.reset()
     layer.update(keys[..., :-1, :], values[..., :-1, :])
     packed = layer._chunks[1].group
-    layer._decode_attention(query, keys[..., -1:, :], values[..., -1:, :], None, 64**-0.5)
+    layer._decode_attn(query, keys[..., -1:, :], values[..., -1:, :], None, 64**-0.5)
     assert layer._arena is packed
     expected = layer.materialize()
-    layer._decode_attention(query, keys[..., :1, :], values[..., :1, :], None, 64**-0.5)
+    layer._decode_attn(query, keys[..., :1, :], values[..., :1, :], None, 64**-0.5)
     assert layer._arena is not packed
     for actual, previous in zip(layer.materialize(), expected):
         torch.testing.assert_close(actual[..., :256, :], previous[..., :256, :], rtol=0, atol=0)
@@ -1773,7 +1773,7 @@ def test_fused_attention_with_rotated_query(batch, heads, blocks, atol, rtol):
     records = [layer._seal({n: t[..., i : i + 16, :] for n, t in sink.items()}) for i in (0, 16)]
     arena = {n: torch.stack([records[i % 2][n] for i in range(blocks)]) for n in records[0]}
     mask = torch.rand(1, 1, 1, 384 + 16 * blocks, device=q.device) > 0.3
-    out = sealkv_cuda._packed_attention(q, sink, tail, arena, blocks, layer.book, layer.signs, 3, 2, mask, dim**-0.5)
+    out = sealkv_cuda._packed_attn(q, sink, tail, arena, blocks, layer.book, layer.signs, 3, 2, mask, dim**-0.5)
     assert out.dtype == q.dtype
     # Decode the two distinct packed records with an explicit FP64 Walsh
     # matrix. Score one batch item at a time to bound reference scratch.
@@ -1899,8 +1899,8 @@ def test_native_qwen3_fused_decode_uses_packed_cache(monkeypatch, seed):
     expected = model(ids[:, -1:], cache=reference, use_cache=True).logits
     assert fused.get_seq_length() == 401
     assert all(layer._arena_used == 2 for layer in fused.layers)
-    assert fused.layers[0]._attention_workspace is fused.layers[1]._attention_workspace
-    assert fused.layers[0]._attention_workspace
+    assert fused.layers[0]._attn_workspace is fused.layers[1]._attn_workspace
+    assert fused.layers[0]._attn_workspace
     assert checked_layers == {0, 1}
     assert torch.isfinite(actual).all()
     assert torch.equal(actual.argmax(dim=-1), expected.argmax(dim=-1))
@@ -1925,11 +1925,11 @@ def test_batched_decode_appends_without_copying_the_protected_tail(monkeypatch):
     initial = torch.randn(2, 4, 408, 128, **options) * 0.125
     layer.update(initial, -initial)
     key, value = ((torch.randn(2, 4, 1, 256, **options) * 0.125)[..., ::2] for _ in range(2))
-    layer._decode_attention(query, key, value, None, 128**-0.5)
+    layer._decode_attn(query, key, value, None, 128**-0.5)
     old_tail = layer._chunks[-1]
     length = old_tail["k"].shape[-2]
 
-    original_attention = sealkv_cuda._packed_attention
+    original_attention = sealkv_cuda._packed_attn
     seq_len = layer.get_seq_length()
 
     def fail_after_dispatch(*args, **kwargs):
@@ -1937,14 +1937,14 @@ def test_batched_decode_appends_without_copying_the_protected_tail(monkeypatch):
         raise RuntimeError("attention failed after append")
 
     with monkeypatch.context() as patch:
-        patch.setattr(sealkv_cuda, "_packed_attention", fail_after_dispatch)
+        patch.setattr(sealkv_cuda, "_packed_attn", fail_after_dispatch)
         with pytest.raises(RuntimeError, match="attention failed after append"):
-            layer._decode_attention(query, key + 0.25, value, None, 128**-0.5)
+            layer._decode_attn(query, key + 0.25, value, None, 128**-0.5)
         assert layer.get_seq_length() == seq_len
         assert layer._chunks[-1] is old_tail
 
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
-        result = layer._decode_attention(query, key, value, None, 128**-0.5)
+        result = layer._decode_attn(query, key, value, None, 128**-0.5)
     assert not any(event.key in {"aten::cat", "aten::copy_"} for event in profile.key_averages())
     for name, token in (("k", key), ("v", value)):
         tail = layer._chunks[-1][name]
@@ -1974,7 +1974,7 @@ def test_decode_attention_runs_without_grad_when_grad_is_enabled(monkeypatch):
         layer.update(initial, -initial)
 
     with torch.no_grad():
-        expected = layers[0]._decode_attention(query, key, value, None, 128**-0.5)
+        expected = layers[0]._decode_attn(query, key, value, None, 128**-0.5)
 
     seen = []
     original = layers[1]._validate_update
@@ -1985,7 +1985,7 @@ def test_decode_attention_runs_without_grad_when_grad_is_enabled(monkeypatch):
 
     monkeypatch.setattr(layers[1], "_validate_update", record)
     with torch.enable_grad():
-        actual = layers[1]._decode_attention(query, key, value, None, 128**-0.5)
+        actual = layers[1]._decode_attn(query, key, value, None, 128**-0.5)
     assert seen == [False]
     assert not actual.requires_grad
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -2019,7 +2019,7 @@ def test_full_tail_seals_straight_into_the_arena(monkeypatch):
     monkeypatch.setattr(layer, "_seal_arena_prefix", counting)
     result = None
     for token in tokens:
-        result = layer._decode_attention(query, token, -token, None, 128**-0.5)
+        result = layer._decode_attn(query, token, -token, None, 128**-0.5)
     assert direct, "a full tail should seal straight into the arena"
     keys, values = layer.materialize()
     expected = torch.nn.functional.scaled_dot_product_attention(
@@ -2048,7 +2048,7 @@ def test_batched_decode_keeps_reserved_tail_after_a_seal():
     # Fill the reserved tail, then seal one block and shift the rest into a
     # fresh reserved allocation on the next step.
     for _ in range(17):
-        layer._decode_attention(query, key, value, None, 128**-0.5)
+        layer._decode_attn(query, key, value, None, 128**-0.5)
     tail = layer._chunks[-1]
     assert isinstance(tail, _DenseTail)
     assert tail.storage is not None
@@ -2056,7 +2056,7 @@ def test_batched_decode_keeps_reserved_tail_after_a_seal():
 
     # The next append writes into that storage instead of copying the tail.
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
-        result = layer._decode_attention(query, key, value, None, 128**-0.5)
+        result = layer._decode_attn(query, key, value, None, 128**-0.5)
     assert not any(event.key in {"aten::cat", "aten::copy_"} for event in profile.key_averages())
     assert layer._chunks[-1].storage is tail.storage
     assert layer._chunks[-1]["k"].shape[-2] == 242
@@ -2086,8 +2086,8 @@ def test_single_batch_decode_reserves_and_reuses_its_tail():
     key, value = (torch.randn(1, 4, 1, 128, **options) * 0.125 for _ in range(2))
 
     # Prime the arena, then reserve tail storage on the next decode.
-    layer._decode_attention(query, key, value, None, 128**-0.5)
-    layer._decode_attention(query, key, value, None, 128**-0.5)
+    layer._decode_attn(query, key, value, None, 128**-0.5)
+    layer._decode_attn(query, key, value, None, 128**-0.5)
     tail = layer._chunks[-1]
     assert isinstance(tail, _DenseTail)
     assert tail.storage is not None
@@ -2097,7 +2097,7 @@ def test_single_batch_decode_reserves_and_reuses_its_tail():
     # Later appends write the new token into the reserved allocation instead
     # of allocating and copying a fresh tail every step.
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
-        result = layer._decode_attention(query, key, value, None, 128**-0.5)
+        result = layer._decode_attn(query, key, value, None, 128**-0.5)
     assert not any(event.key in {"aten::cat", "aten::copy_", "aten::new_empty"} for event in profile.key_averages())
     tail = layer._chunks[-1]
     assert tail.storage is storage
@@ -2130,18 +2130,18 @@ def test_decode_pointer_cache_matches_uncached_launches():
     key, value = (torch.randn(1, 4, 1, 128, **options) * 0.125 for _ in range(2))
 
     for step in range(40):
-        expected = cached._decode_attention(query, key, value, None, 128**-0.5)
-        assert cached._attention_ptrs[0] is not None
+        expected = cached._decode_attn(query, key, value, None, 128**-0.5)
+        assert cached._attn_ptrs[0] is not None
         # Drop the cached pointers to force a rebuild every step.
-        uncached._attention_ptrs = [None, None, None]
-        actual = uncached._decode_attention(query, key, value, None, 128**-0.5)
+        uncached._attn_ptrs = [None, None, None]
+        actual = uncached._decode_attn(query, key, value, None, 128**-0.5)
         assert torch.equal(expected, actual)
         if step == 20:
             # Packed batch transforms replace the arena and must invalidate
             # cached device pointers.
             cached.reorder_cache(torch.tensor([0], device="cuda"))
             uncached.reorder_cache(torch.tensor([0], device="cuda"))
-            assert cached._attention_ptrs == [None, None, None]
+            assert cached._attn_ptrs == [None, None, None]
 
 
 @pytest.mark.cuda
@@ -2177,13 +2177,13 @@ def test_encode_pointer_cache_matches_uncached_seals(key_bits, value_bits, codeb
     values = [torch.randn(1, 4, 1, 128, **options) * 0.125 for _ in range(56)]
 
     for step in range(56):
-        expected = cached._decode_attention(query, keys[step], values[step], None, 128**-0.5)
+        expected = cached._decode_attn(query, keys[step], values[step], None, 128**-0.5)
         if step == 16:
             # The first full-tail seal populates the encode pointer cache.
             assert any(entry is not None for entry in cached._encode_ptrs)
         # Drop the cached pointers to force a rebuild for every seal.
         uncached._encode_ptrs = [None, None, None, None, None]
-        actual = uncached._decode_attention(query, keys[step], values[step], None, 128**-0.5)
+        actual = uncached._decode_attn(query, keys[step], values[step], None, 128**-0.5)
         assert torch.equal(expected, actual)
         if step == 20:
             # Packed batch transforms replace the arena and must invalidate
@@ -2231,7 +2231,7 @@ def test_sealkv_decode_reuses_attention_plan_across_steps():
 
     for _ in range(2):
         assert cache.sealkv_decode(module, query, key, value, None, {}) is not None
-    plan = layer._attention_plan
+    plan = layer._attn_plan
     assert plan is not None
     blocks = len(layer._chunks) - 2
     assert plan[0][4] == blocks
@@ -2239,15 +2239,15 @@ def test_sealkv_decode_reuses_attention_plan_across_steps():
     # Appends that do not seal a block reuse the same launch geometry.
     result = cache.sealkv_decode(module, query, key, value, None, {})
     assert result is not None
-    assert layer._attention_plan is plan
-    assert layer._attention_plan[0][4] == blocks
+    assert layer._attn_plan is plan
+    assert layer._attn_plan[0][4] == blocks
 
     # Sealing a new block invalidates the plan so splits and strip match it.
     for _ in range(16):
         cache.sealkv_decode(module, query, key, value, None, {})
     assert len(layer._chunks) - 2 == blocks + 1
-    assert layer._attention_plan is not plan
-    assert layer._attention_plan[0][4] == blocks + 1
+    assert layer._attn_plan is not plan
+    assert layer._attn_plan[0][4] == blocks + 1
 
 
 @pytest.mark.cuda
@@ -2269,14 +2269,14 @@ def test_full_tail_seal_does_not_materialize_a_shifted_tail(batch):
 
     # Prime the arena and fill the tail without sealing the next block yet.
     for _ in range(16):
-        layer._decode_attention(query, key, value, None, 128**-0.5)
+        layer._decode_attn(query, key, value, None, 128**-0.5)
     assert layer._arena is not None
     assert layer._chunks[-1]["k"].shape[-2] == layer.window
 
     # A full tail seals its first block and writes the shifted remainder while
     # attending instead of running separate cat/copy kernels.
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
-        result = layer._decode_attention(query, key, value, None, 128**-0.5)
+        result = layer._decode_attn(query, key, value, None, 128**-0.5)
     assert not any(event.key in {"aten::cat", "aten::copy_"} for event in profile.key_averages())
     assert layer._chunks[-1]["k"].shape[-2] == layer.window - layer.block_size + 1
 

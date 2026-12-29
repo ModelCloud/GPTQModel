@@ -558,7 +558,7 @@ def test_flash_looper_consumers_use_the_module_plan(flash_case):
     looper.gptq_model = SimpleNamespace(module_plan=lambda: flash_case.plan)
 
     for path, roles in case.roles:
-        assert looper._is_attention_module_name(path) == bool({"q", "k", "v"} & set(roles)), path
+        assert looper._is_attn_module_name(path) == bool({"q", "k", "v"} & set(roles)), path
 
     if case.moe:
         assert looper._extract_moe_group_key("mlp.experts.17.gate") == "mlp.experts.17"
@@ -620,9 +620,9 @@ def test_ricursive_ripple_package_model_matches_declared_tree(tmp_path):
 
     looper = ModuleLooper.__new__(ModuleLooper)
     looper.gptq_model = SimpleNamespace(module_plan=lambda: plan)
-    assert looper._is_attention_module_name("self_attn.q")
-    assert looper._is_attention_module_name("self_attn.k")
-    assert looper._is_attention_module_name("self_attn.v")
-    assert not looper._is_attention_module_name("self_attn.g_proj")
-    assert not looper._is_attention_module_name("self_attn.out")
+    assert looper._is_attn_module_name("self_attn.q")
+    assert looper._is_attn_module_name("self_attn.k")
+    assert looper._is_attn_module_name("self_attn.v")
+    assert not looper._is_attn_module_name("self_attn.g_proj")
+    assert not looper._is_attn_module_name("self_attn.out")
     assert looper._extract_moe_group_key("mlp.down") is None

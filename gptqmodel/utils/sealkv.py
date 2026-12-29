@@ -339,7 +339,7 @@ class _SealKVState(_TurboQuantState):
         super().__init__(config)
         self._tables: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
         self._lookups: dict[tuple[int, torch.device], torch.Tensor] = {}
-        self.attention_workspace = []
+        self.attn_workspace = []
 
     def codec_tables(self, width: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
         key = (width, device)
@@ -373,13 +373,13 @@ class SealKVLayer(TurboQuantLayer):
         super().__init__(state)
         self._arena = None
         self._arena_used = 0
-        self._attention_workspace = state.attention_workspace
-        self._attention_ptrs = [None, None, None]
+        self._attn_workspace = state.attn_workspace
+        self._attn_ptrs = [None, None, None]
         self._encode_ptrs = [None, None, None, None, None]
         self._grouped_query_key = None
         self._grouped_query = False
-        self._attention_plan_key = None
-        self._attention_plan = None
+        self._attn_plan_key = None
+        self._attn_plan = None
         self.mlx_backend = None
 
     def _prepare(self):
@@ -387,7 +387,7 @@ class SealKVLayer(TurboQuantLayer):
         self.book_lookup = self.state.codec_lookup(self.head_dim, self.device)
         self._key_bits = self.state.config.bits.key
         self._value_bits = self.state.config.bits.value
-        self._attention_codec = (self.book_lookup, self.signs, self._key_bits, self._value_bits)
+        self._attn_codec = (self.book_lookup, self.signs, self._key_bits, self._value_bits)
         self.cuda_backend = None
         self.mlx_backend = None
         if self.device.type == "cuda":
@@ -840,7 +840,7 @@ class SealKVLayer(TurboQuantLayer):
                 ):
                     # The entire prefill group already has the arena layout.
                     chunks[1:-1] = [_ArenaBlock(packed, index) for index in range(count)]
-                    self._attention_ptrs = [None, None, None]
+                    self._attn_ptrs = [None, None, None]
                     self._encode_ptrs = [None, None, None, None, None]
                     return packed
             grown = {n: t.new_empty((capacity, *t.shape)) for n, t in chunks[1].items()}
@@ -848,7 +848,7 @@ class SealKVLayer(TurboQuantLayer):
                 for n, t in grown.items():
                     t[:used].copy_(arena[n][:used])
             arena = grown
-            self._attention_ptrs = [None, None, None]
+            self._attn_ptrs = [None, None, None]
             self._encode_ptrs = [None, None, None, None, None]
             start = 0
         else:
@@ -884,8 +884,8 @@ class SealKVLayer(TurboQuantLayer):
     def reset(self):
         self._arena = None
         self._arena_used = 0
-        self._attention_workspace.clear()
-        self._attention_ptrs = [None, None, None]
+        self._attn_workspace.clear()
+        self._attn_ptrs = [None, None, None]
         self._encode_ptrs = [None, None, None, None, None]
         super().reset()
 
@@ -933,7 +933,7 @@ class SealKVLayer(TurboQuantLayer):
         if self._mu_k is not None:
             self._mu_k = transform(self._mu_k, 0)
         self._arena = arena
-        self._attention_ptrs = [None, None, None]
+        self._attn_ptrs = [None, None, None]
         self._encode_ptrs = [None, None, None, None, None]
         self._chunks = chunks
         self.batch_size = batch_size
@@ -978,13 +978,13 @@ class SealKVLayer(TurboQuantLayer):
             self._grouped_query = self.cuda_backend.uses_grouped_tiles(query, self.num_heads)
         return self._grouped_query
 
-    def _decode_attention(self, query, key, value, mask, scale):
+    def _decode_attn(self, query, key, value, mask, scale):
         if torch.is_grad_enabled():
             with torch.no_grad():
-                return self._decode_attention_impl(query, key, value, mask, scale)
-        return self._decode_attention_impl(query, key, value, mask, scale)
+                return self._decode_attn_impl(query, key, value, mask, scale)
+        return self._decode_attn_impl(query, key, value, mask, scale)
 
-    def _decode_attention_impl(self, query, key, value, mask, scale):
+    def _decode_attn_impl(self, query, key, value, mask, scale):
         chunks = self._chunks
         tail = chunks[-1]
         chunk_count = len(chunks)
@@ -1071,18 +1071,18 @@ class SealKVLayer(TurboQuantLayer):
             tail = chunks[-1]
             tail_storage = tail.storage if isinstance(tail, _DenseTail) else None
             tail_rows = tail.length if tail_storage is not None else tail["k"].shape[-2]
-        book_lookup, signs, key_bits, value_bits = self._attention_codec
+        book_lookup, signs, key_bits, value_bits = self._attn_codec
         blocks = chunk_count - 2
         plan = None
         if mask is None:
             plan_key = (blocks, query_shape[0], query_shape[1], query_shape[-1], query.dtype, self.num_heads)
-            if self._attention_plan_key == plan_key:
-                plan = self._attention_plan
+            if self._attn_plan_key == plan_key:
+                plan = self._attn_plan
             else:
-                plan = self.cuda_backend._attention_plan(query, chunks[0], blocks, key_bits, value_bits)
-                self._attention_plan_key = plan_key
-                self._attention_plan = plan
-        output = self.cuda_backend._packed_attention(
+                plan = self.cuda_backend._attn_plan(query, chunks[0], blocks, key_bits, value_bits)
+                self._attn_plan_key = plan_key
+                self._attn_plan = plan
+        output = self.cuda_backend._packed_attn(
             query,
             chunks[0],
             tail,
@@ -1094,13 +1094,13 @@ class SealKVLayer(TurboQuantLayer):
             value_bits,
             mask,
             scale,
-            workspace=self._attention_workspace,
+            workspace=self._attn_workspace,
             append=append,
             internal_aligned=True,
             tail_storage=tail_storage,
             tail_length=tail_rows,
             plan=plan,
-            pointer_cache=self._attention_ptrs,
+            pointer_cache=self._attn_ptrs,
         )
         if append:
             # Publish only after attention has successfully dispatched.
@@ -1159,4 +1159,4 @@ class SealKVDynamicCache(TurboQuantDynamicCache):
         ):
             return None
         # Gradients are disabled above, so skip the wrapper's second check.
-        return layer._decode_attention_impl(query, key, value, mask, module.scaling)
+        return layer._decode_attn_impl(query, key, value, mask, module.scaling)

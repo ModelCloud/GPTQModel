@@ -468,7 +468,7 @@ def bos_token_positions(
     return sink_token_positions(input_ids, attention_mask, (bos_token_id,))
 
 
-def exclude_attention_sinks(
+def exclude_attn_sinks(
     keep_mask: torch.Tensor | None,
     bos_positions: torch.Tensor | None = None,
     *,

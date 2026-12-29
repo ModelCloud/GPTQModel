@@ -773,7 +773,7 @@ These are declared dataclass fields, extracted from the audited source. Concrete
 | `GSQConfig` | `enabled`, `steps`, `candidates`, `seed`, `learning_rate`, `temperature_start`, `temperature_end`, `max_candidate_bytes`, `learn_scales`, `modules` |
 | `GSQTrainingConfig` | `enabled`, `initializer`, `optimizer`, `seed`, `epochs`, `batch_size`, `microbatch_size`, `qk_steps`, `damp_percent`, `assignment_lr`, `scale_lr`, `weight_decay`, `betas`, `temperature`, `multiplier`, `warmup_steps`, `min_lr`, `decay`, `restore_best` |
 | `ActivationConfig` | `mode`, `recipe`, `attention`, `mlp`, `global_scales` |
-| `ActivationAttentionConfig` | `mode`, `recipe` |
+| `ActivationAttnConfig` | `mode`, `recipe` |
 | `ActivationMlpConfig` | `mode`, `layers` |
 | `Fallback` | `strategy`, `threshold`, `smooth` |
 | `WeightOnlyConfig` | `method`, `smooth` |

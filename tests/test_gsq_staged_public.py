@@ -248,7 +248,7 @@ def test_cached_llama_stage_preserves_loss_and_gradients(mode, tmp_path, in_memo
 
     from gptqmodel.quantization.gsq_batching import CachedLlamaStageBatches
     from gptqmodel.quantization.gsq_training import (
-        LlamaGSQAttentionStage,
+        LlamaGSQAttnStage,
         cache_llama_stage_targets,
         reconstruction_cached_llama_mlp_loss,
         reconstruction_stage_loss,
@@ -277,7 +277,7 @@ def test_cached_llama_stage_preserves_loss_and_gradients(mode, tmp_path, in_memo
         short_kwargs = {**kwargs, "position_ids": positions[:1],
                         "position_embeddings": tuple(value[:1] for value in kwargs["position_embeddings"])}
         original[0].append(((hidden[:1], short_kwargs, None), hidden[:1].numel()))
-    stage = LlamaGSQAttentionStage(fitted) if mode == "attention" else fitted
+    stage = LlamaGSQAttnStage(fitted) if mode == "attention" else fitted
     selected = names[2:] if mode == "attention" else ("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
 
     def weights():

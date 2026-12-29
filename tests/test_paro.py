@@ -5627,13 +5627,13 @@ def test_paro_processor_force_layer_eager_attention_restores_shared_config():
     shared_config = _Config()
     layer = _ToyLayer(shared_config)
 
-    overrides = processor._force_layer_eager_attention(layer)
+    overrides = processor._force_layer_eager_attn(layer)
 
     assert shared_config._attn_implementation == "eager"
     assert shared_config.attn_implementation == "eager"
     assert len(overrides) == 2
 
-    processor._restore_layer_attention_impl(overrides)
+    processor._restore_layer_attn_impl(overrides)
 
     assert shared_config._attn_implementation == "flash_attention_2"
     assert shared_config.attn_implementation == "flash_attention_2"

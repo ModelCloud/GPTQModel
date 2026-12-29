@@ -1042,7 +1042,7 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
             return None
         return plan.expert_root(module_name)
 
-    def _is_attention_module_name(self, module_name: str) -> bool:
+    def _is_attn_module_name(self, module_name: str) -> bool:
         """Return whether the declared tree marks this path as attention."""
 
         plan = _model_module_plan(self.gptq_model)

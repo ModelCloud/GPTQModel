@@ -440,14 +440,14 @@ class _LayerBuilder:
 
     def build(self, index: int, module: nn.Module) -> OstLayer:
         path = f"{self.layer_path}.{index}"
-        attention = getattr(module, "self_attn", None)
+        attn = getattr(module, "self_attn", None)
         mlp = getattr(module, "mlp", None)
-        if attention is None or mlp is None:
+        if attn is None or mlp is None:
             raise ValueError(f"OSTQuant: `{path}` has no `self_attn`/`mlp`.")
         projections = {}
         for role in ("q", "k", "v", "out"):
-            name = resolve_projection_name(attention, role) or PROJECTION_ROLE_NAMES[role][-1]
-            projections[role] = _linear(attention, name, f"{path}.self_attn")
+            name = resolve_projection_name(attn, role) or PROJECTION_ROLE_NAMES[role][-1]
+            projections[role] = _linear(attn, name, f"{path}.self_attn")
         for role in ("gate", "up", "down"):
             name = resolve_projection_name(mlp, role) or PROJECTION_ROLE_NAMES[role][-1]
             projections[role] = _linear(mlp, name, f"{path}.mlp")

@@ -326,7 +326,7 @@ def _coerce_token_batch(value: Any) -> tuple[list[list[int]], bool]:
     return rows, single_prompt
 
 
-def _apply_attention_mask(token_batch: list[list[int]], attention_mask: Any) -> list[list[int]]:
+def _apply_attn_mask(token_batch: list[list[int]], attention_mask: Any) -> list[list[int]]:
     if attention_mask is None:
         return token_batch
     if torch.is_tensor(attention_mask):
@@ -383,7 +383,7 @@ def _normalize_sglang_inputs(prompts: Any, input_ids: Any, attention_mask: Any):
         return list(value), None
 
     token_batch, single_prompt = _coerce_token_batch(value)
-    token_batch = _apply_attention_mask(token_batch, attention_mask)
+    token_batch = _apply_attn_mask(token_batch, attention_mask)
     return None, token_batch[0] if single_prompt else token_batch
 
 

@@ -108,7 +108,7 @@ class _PlanLooper:
         )
 
     @staticmethod
-    def _is_attention_module_name(name: str) -> bool:
+    def _is_attn_module_name(name: str) -> bool:
         return name.startswith("self_attn.")
 
     @staticmethod

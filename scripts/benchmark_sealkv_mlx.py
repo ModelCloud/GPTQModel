@@ -99,7 +99,7 @@ def benchmark(args, rows):
                 return (mx.fast.scaled_dot_product_attention(query, keys, values, scale=WIDTH**-0.5),)
 
             timings(rows, "decode_step", length, key_bits, caches, decode, args.decode_repeats, restore)
-            if args.packed_attention:
+            if args.packed_attn:
                 def decode_packed(cache):
                     return (cache.attend_packed(query, token["k"], token["v"], WIDTH**-0.5),)
 

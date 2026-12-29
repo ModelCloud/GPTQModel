@@ -39,7 +39,7 @@ from gptqmodel.models.ports.runtime import DynamicCache, DynamicLayer
 from gptqmodel.utils.leapquant import (
     LeapQuantConfig,
     LeapQuantDynamicCache,
-    LeapQuantLinearAttentionLayer,
+    LeapQuantLinearAttnLayer,
     _thin_singular_pairs,
     make_leapquant_cache,
 )
@@ -337,7 +337,7 @@ def test_unsupported_cache_operation_preserves_attention_prefix(operation):
 
 
 def test_live_packed_state_rejects_shape_change():
-    layer = LeapQuantLinearAttentionLayer(
+    layer = LeapQuantLinearAttnLayer(
         number_of_states=1,
         state_quant=LeapQuantConfig(bits=8, window=4, rank=2),
     )
@@ -357,7 +357,7 @@ def test_live_packed_state_rejects_shape_change():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="accelerator required for cache device move")
 def test_packed_state_follows_device_change():
-    layer = LeapQuantLinearAttentionLayer(
+    layer = LeapQuantLinearAttnLayer(
         number_of_states=1,
         state_quant=LeapQuantConfig(bits=8, window=4, rank=2),
     )
@@ -708,7 +708,7 @@ def test_glm_text_model_quantized_cache_matches_fp32(device):
 def test_make_leapquant_cache_replaces_only_linear_layers():
     config = _qwen_config()
     cache = make_leapquant_cache(config, LeapQuantConfig())
-    assert isinstance(cache.layers[0], LeapQuantLinearAttentionLayer)
+    assert isinstance(cache.layers[0], LeapQuantLinearAttnLayer)
     assert isinstance(cache.layers[1], DynamicLayer)
     assert cache.layers[0].state_quant is not None
     assert not cache.layers[0].is_croppable

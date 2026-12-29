@@ -1602,7 +1602,7 @@ def test_run_layer_stage_invokes_subset_stage(monkeypatch):
         def _check_loop_stop(self):
             return False
 
-        def _is_attention_module_name(self, _name):
+        def _is_attn_module_name(self, _name):
             return False
 
         def _extract_moe_group_key(self, _name):
@@ -1831,7 +1831,7 @@ def test_run_layer_stage_stops_after_last_quantized_layer(monkeypatch):
         def _check_loop_stop(self):
             return False
 
-        def _is_attention_module_name(self, _name):
+        def _is_attn_module_name(self, _name):
             return False
 
         def _extract_moe_group_key(self, _name):
@@ -2130,7 +2130,7 @@ def test_run_layer_stage_publishes_exactly_the_planned_steps(monkeypatch):
         def _check_loop_stop(self):
             return False
 
-        def _is_attention_module_name(self, _name):
+        def _is_attn_module_name(self, _name):
             return False
 
         def _extract_moe_group_key(self, _name):
@@ -3150,7 +3150,7 @@ def test_run_layer_stage_replays_untouched_layer_outputs_when_all_modules_skippe
         def _check_loop_stop(self):
             return False
 
-        def _is_attention_module_name(self, name):
+        def _is_attn_module_name(self, name):
             return name.startswith("self_attn.")
 
         def _extract_moe_group_key(self, _name):
@@ -3663,7 +3663,7 @@ def test_run_layer_stage_commits_extension_boundaries_after_finalizers(
         def _check_loop_stop(self):
             return False
 
-        def _is_attention_module_name(self, _name):
+        def _is_attn_module_name(self, _name):
             return False
 
         def _extract_moe_group_key(self, _name):

@@ -38,7 +38,7 @@ from ..models.writer import (
 from ..quantization.config import CalibrationConfig, QuantizeConfig, resolve_quant_format
 from ..utils.attn_mask import (
     align_single_head_capture,
-    exclude_attention_sinks,
+    exclude_attn_sinks,
     resolve_sink_token_id,
     sink_token_positions,
 )
@@ -634,7 +634,7 @@ class LoopProcessor:
     # Only processors that pass ``calibration_row_weights`` to their statistic
     # accept a weighted ``SinkTokenPolicy``; the others refuse it at
     # construction instead of ignoring it.
-    supports_attention_sink_weight: bool = False
+    supports_attn_sink_weight: bool = False
 
     @property
     def forward(self) -> ForwardConfig:
@@ -654,7 +654,7 @@ class LoopProcessor:
             calibration = CalibrationConfig()
         elif not isinstance(calibration, CalibrationConfig):
             raise TypeError("calibration must be a CalibrationConfig")
-        if calibration.has_attention_sink_weight and not self.supports_attention_sink_weight:
+        if calibration.has_attention_sink_weight and not self.supports_attn_sink_weight:
             raise ValueError(
                 f"{type(self).__name__} does not support weighted SinkTokenPolicy; "
                 "it applies to the plain GPTQ Hessian only."
@@ -833,11 +833,11 @@ class LoopProcessor:
         # batch without any), and per-policy weighted positions for the plain
         # GPTQ Hessian. Both are derived from
         # ``CalibrationConfig.attention_sink``.
-        self.attention_sink_positions: Optional[List[Optional[torch.Tensor]]] = None
-        self.attention_sink_weight_specs: Optional[
+        self.attn_sink_positions: Optional[List[Optional[torch.Tensor]]] = None
+        self.attn_sink_weight_specs: Optional[
             List[Tuple[List[Optional[torch.Tensor]], float]]
         ] = None
-        resolved = self._resolved_attention_sink_policies()
+        resolved = self._resolved_attn_sink_policies()
         exclusion_ids = [token_id for token_id, exclude, _weight in resolved if exclude]
         weight_ids = [(token_id, weight) for token_id, _exclude, weight in resolved if weight is not None]
         if (exclusion_ids or weight_ids) and self.calibration_dataset:
@@ -845,7 +845,7 @@ class LoopProcessor:
 
             def positions_for(token_id: int) -> List[Optional[torch.Tensor]]:
                 if token_id not in cache:
-                    cache[token_id] = self._compute_attention_sink_positions(
+                    cache[token_id] = self._compute_attn_sink_positions(
                         self.calibration_dataset, token_id
                     )[0]
                 return cache[token_id]
@@ -862,7 +862,7 @@ class LoopProcessor:
                         dropped += int(mask.sum().item())
                         current = excluded_positions[index]
                         excluded_positions[index] = mask if current is None else (current | mask)
-                self.attention_sink_positions = excluded_positions
+                self.attn_sink_positions = excluded_positions
                 # Averaging and the Hessian fallback threshold must describe
                 # the same rows the hooks retain.
                 self.total_calibration_tokens = max(self.total_calibration_tokens - dropped, 0)
@@ -879,7 +879,7 @@ class LoopProcessor:
                     masks = positions_for(token_id)
                     specs.append((masks, float(weight)))
                     total_weighted += sum(int(mask.sum().item()) for mask in masks if mask is not None)
-                self.attention_sink_weight_specs = specs
+                self.attn_sink_weight_specs = specs
                 log.info(
                     "Calibration: attention-sink policies weight %s sink tokens "
                     "in %s calibration batches.",
@@ -892,7 +892,7 @@ class LoopProcessor:
         # GPTQ's Hessian updates) even when forwards run on multiple threads.
         self._batch_tls = threading.local()
 
-    def _resolved_attention_sink_policies(self) -> List[Tuple[int, bool, Optional[float]]]:
+    def _resolved_attn_sink_policies(self) -> List[Tuple[int, bool, Optional[float]]]:
         """Resolve ``CalibrationConfig.attention_sink`` to ``(token_id, exclude, weight)``.
 
         A ``token_id=None`` policy uses the tokenizer BOS token. Policies whose
@@ -922,7 +922,7 @@ class LoopProcessor:
             resolved.append((token_id, bool(policy.exclude), policy.weight))
         return resolved
 
-    def _compute_attention_sink_positions(
+    def _compute_attn_sink_positions(
         self, calibration_dataset, token_ids
     ) -> Tuple[List[Optional[torch.Tensor]], int]:
         """Locate the attended attention-sink positions of every prepared batch.
@@ -947,10 +947,10 @@ class LoopProcessor:
                 matched += int(sinks.sum().item())
         return positions, matched
 
-    def attention_sink_positions_for_batch(self, batch_index: Optional[int]) -> Optional[torch.Tensor]:
+    def attn_sink_positions_for_batch(self, batch_index: Optional[int]) -> Optional[torch.Tensor]:
         """Return the ``[B, S]`` excluded attention-sink positions of one calibration batch."""
 
-        positions = getattr(self, "attention_sink_positions", None)
+        positions = getattr(self, "attn_sink_positions", None)
         if not positions or batch_index is None:
             return None
         batch_index = int(batch_index)
@@ -967,7 +967,7 @@ class LoopProcessor:
         exact unweighted statistics.
         """
 
-        specs = getattr(self, "attention_sink_weight_specs", None)
+        specs = getattr(self, "attn_sink_weight_specs", None)
         if not specs or batch_index is None:
             return None
         batch_index = int(batch_index)
@@ -1000,7 +1000,7 @@ class LoopProcessor:
 
         This is the single place ``SinkTokenPolicy.exclude`` is applied: the
         padding keep-mask derived from ``attention_mask`` loses every attended
-        token selected by an excluding policy (``exclude_attention_sinks`` in
+        token selected by an excluding policy (``exclude_attn_sinks`` in
         ``utils.attn_mask``). With no excluding policy, for a batch without a
         selected token, and for a tokenizer without a BOS token when the
         default policy selects BOS, ``keep_mask`` is returned unchanged (same
@@ -1015,8 +1015,8 @@ class LoopProcessor:
         calibration = getattr(self, "calibration", None)
         if calibration is None:
             return keep_mask
-        exclusion_positions = getattr(self, "attention_sink_positions", None)
-        weight_specs = getattr(self, "attention_sink_weight_specs", None) or []
+        exclusion_positions = getattr(self, "attn_sink_positions", None)
+        weight_specs = getattr(self, "attn_sink_weight_specs", None) or []
         batch_index_int = None if batch_index is None else int(batch_index)
         excluded = None
         if exclusion_positions and batch_index_int is not None:
@@ -1036,7 +1036,7 @@ class LoopProcessor:
             batch, seq_len = int(hidden.shape[0]), int(hidden.shape[1])
             device = hidden.device
         if has_exclusion:
-            return exclude_attention_sinks(
+            return exclude_attn_sinks(
                 keep_mask, excluded, batch=batch, seq_len=seq_len, device=device,
             )
         if batch_index_int is None:
@@ -1783,8 +1783,8 @@ class LoopProcessor:
                 "log": self.log,
                 "num_batches": self.num_batches,
                 "total_calibration_tokens": self.total_calibration_tokens,
-                "attention_sink_positions": getattr(self, "attention_sink_positions", None),
-                "attention_sink_weight_specs": getattr(self, "attention_sink_weight_specs", None),
+                "attention_sink_positions": getattr(self, "attn_sink_positions", None),
+                "attention_sink_weight_specs": getattr(self, "attn_sink_weight_specs", None),
                 "results": self.results(),
                 "statistics": {
                     key: getattr(self, key)
@@ -1803,9 +1803,9 @@ class LoopProcessor:
             self.num_batches = state["num_batches"]
             self.total_calibration_tokens = state["total_calibration_tokens"]
             if "attention_sink_positions" in state:
-                self.attention_sink_positions = state["attention_sink_positions"]
+                self.attn_sink_positions = state["attention_sink_positions"]
             if "attention_sink_weight_specs" in state:
-                self.attention_sink_weight_specs = state["attention_sink_weight_specs"]
+                self.attn_sink_weight_specs = state["attention_sink_weight_specs"]
             with self._results_lock:
                 self._results = dict(state["results"])
             for key in ("durations", "module_names", "gpu_memorys", "cpu_memorys", "log_call_count", "avg_losses"):

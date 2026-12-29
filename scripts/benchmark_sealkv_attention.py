@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from gptqmodel import KVBitsConfig, SealKVConfig
 from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
-from gptqmodel.utils.sealkv_cuda import _packed_attention
+from gptqmodel.utils.sealkv_cuda import _packed_attn
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
@@ -82,7 +82,7 @@ def run(batch, length, policy, repeats, strips, cuda_graph, decode_step=False):
             chunks[-1] = old_tail
             layer._chunks = chunks
             layer._seq_len = length - 1
-            return layer._decode_attention(q, key, value, None, dim**-0.5)
+            return layer._decode_attn(q, key, value, None, dim**-0.5)
 
         torch.testing.assert_close(steady_decode().float(), expected, rtol=0.02, atol=0.003)
         print(f"{batch},{length},{kb},{vb},{median_ms(steady_decode, repeats):.4f}", flush=True)
@@ -91,9 +91,9 @@ def run(batch, length, policy, repeats, strips, cuda_graph, decode_step=False):
     dense_ms = median_ms(dense_decode, repeats, cuda_graph=cuda_graph)
     for strip in strips:
         def packed_decode():
-            return _packed_attention(
+            return _packed_attn(
                 q, sink, tail, arena, blocks, layer.book_lookup, layer.signs, kb, vb, None, dim**-0.5,
-                workspace=layer._attention_workspace, strip=strip,
+                workspace=layer._attn_workspace, strip=strip,
             )
 
         torch.testing.assert_close(packed_decode().float(), expected, rtol=0.02, atol=0.003)
@@ -162,7 +162,7 @@ def cache_size(batch, length, policy):
     keys, values = (torch.randn(batch, heads, length, dim, device="cuda", dtype=torch.bfloat16) for _ in range(2))
     layer.update(keys[..., :-1, :], values[..., :-1, :])
     q = torch.randn(batch, 32, 1, dim, device=keys.device, dtype=keys.dtype)
-    layer._decode_attention(q, keys[..., -1:, :], values[..., -1:, :], None, dim**-0.5)
+    layer._decode_attn(q, keys[..., -1:, :], values[..., -1:, :], None, dim**-0.5)
     dense_bytes = sum(t.numel() * t.element_size() for t in (keys, values))
     packed_bytes = layer.storage_bytes() + sum(
         t.numel() * t.element_size() for t in (layer.signs, layer.book, layer.book_lookup)

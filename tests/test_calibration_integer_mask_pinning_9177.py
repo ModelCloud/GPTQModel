@@ -16,13 +16,13 @@ def test_integer_masks_avoid_the_collection_wide_float_convention_scan(tmp_path,
     masks[::2, :2] = 0
 
     classifier_calls = []
-    classify = calibration._columnar_attention_mask_is_binary
+    classify = calibration._columnar_attn_mask_is_binary
 
     def record_classification(column):
         classifier_calls.append(len(column))
         return classify(column)
 
-    monkeypatch.setattr(calibration, "_columnar_attention_mask_is_binary", record_classification)
+    monkeypatch.setattr(calibration, "_columnar_attn_mask_is_binary", record_classification)
 
     def quantize(dtype):
         cfg = QuantizeConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False)

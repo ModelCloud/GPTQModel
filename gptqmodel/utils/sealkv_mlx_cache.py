@@ -18,7 +18,7 @@ import mlx.core as mx
 from .mlx_runtime import model_dtype as _model_dtype
 from .sealkv import KVBitsConfig, SealKVConfig, _codec_tables
 from .sealkv_mlx import _REPLAY_SPANS, center, encode, replay, replay_cache, unrotate
-from .sealkv_mlx_attention import packed_attention
+from .sealkv_mlx_attention import packed_attn
 from .sealkv_mlx_fit import adjusted_scale, fit_value_scales, top_two, unpack_rate2
 
 
@@ -267,7 +267,7 @@ class SealKVMlxCache:
         ):
             raise ValueError("Unsupported geometry or cache state for packed Metal attention")
         chunks = self._stage_update(key, value)
-        output = packed_attention(query, chunks, self.book, self.signs, self.config.bits.key, scale)
+        output = packed_attn(query, chunks, self.book, self.signs, self.config.bits.key, scale)
         # MLX is lazy. Materialize before publishing the appended token so a
         # compilation, allocation, or launch failure leaves the cache unchanged.
         mx.eval(output)

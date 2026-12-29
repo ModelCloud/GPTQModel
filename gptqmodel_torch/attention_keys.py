@@ -25,6 +25,12 @@ _PROJECTION_ROLE_BY_LEAF = {
 EMBEDDING_NAMES = ("token_embedding", "embed_tokens")
 
 
+def resolve_post_attn_layernorm(layer):
+    """Resolve native and external Llama owners without registering a second module."""
+    norm = getattr(layer, "post_attn_layernorm", None)
+    return norm if norm is not None else getattr(layer, "post_attention_layernorm")
+
+
 def resolve_projection_name(module, role):
     """Return the child name ``module`` registers for a projection ``role``.
 

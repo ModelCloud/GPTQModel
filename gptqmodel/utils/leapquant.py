@@ -988,7 +988,7 @@ class LeapQuantState:
         self.__dict__.update(tensors)
 
 
-class LeapQuantLinearAttentionLayer(LinearAttentionLayer):
+class LeapQuantLinearAttnLayer(LinearAttentionLayer):
     """Transformers linear-attention cache layer with a packed LeapQuant state."""
 
     @property
@@ -1102,7 +1102,7 @@ class LeapQuantCacheMixin:
         if self.state_quant is None:
             return
         for layer in self.layers:
-            if isinstance(layer, LeapQuantLinearAttentionLayer) and layer._leapquant is not None:
+            if isinstance(layer, LeapQuantLinearAttnLayer) and layer._leapquant is not None:
                 layer._leapquant._check_reorder_shape(beam_idx)
 
     def batch_repeat_interleave(self, repeats: int) -> None:
@@ -1128,7 +1128,7 @@ class LeapQuantDynamicCache(LeapQuantCacheMixin, DynamicCache):
             return
         for index, layer in enumerate(self.layers):
             if type(layer) is LinearAttentionLayer:
-                self.layers[index] = LeapQuantLinearAttentionLayer(
+                self.layers[index] = LeapQuantLinearAttnLayer(
                     number_of_states=layer.number_of_states,
                     state_quant=state_quant,
                 )

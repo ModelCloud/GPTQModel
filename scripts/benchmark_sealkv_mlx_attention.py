@@ -12,7 +12,7 @@ import mlx.core as mx
 import numpy as np
 
 from gptqmodel.utils.sealkv import KVBitsConfig, SealKVConfig
-from gptqmodel.utils.sealkv_mlx_attention import packed_attention
+from gptqmodel.utils.sealkv_mlx_attention import packed_attn
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache
 
 
@@ -22,7 +22,7 @@ def load_baseline(path):
         raise ValueError(f"Cannot load attention baseline from {path}")
     baseline = module_from_spec(spec)
     spec.loader.exec_module(baseline)
-    return baseline.packed_attention
+    return baseline.packed_attn
 
 
 def dense_pair(shape, dtype):
@@ -44,10 +44,10 @@ def measure(baseline, dtype, context, warmups, repeats):
     arguments = (query, [sink, packed, tail], cache.book, cache.signs, 3, 128**-0.5)
 
     reference = baseline(*arguments).astype(mx.float32)
-    candidate = packed_attention(*arguments).astype(mx.float32)
+    candidate = packed_attn(*arguments).astype(mx.float32)
     np.testing.assert_allclose(np.array(candidate), np.array(reference), atol=0.002, rtol=0.002)
 
-    calls = (baseline, packed_attention)
+    calls = (baseline, packed_attn)
     for _ in range(warmups):
         for attention in calls:
             mx.eval(attention(*arguments))

@@ -17,7 +17,7 @@ flowchart TD
     B -- Yes --> C{"mask supplied?"}
     C -- Yes --> R1["ValueError: mask needs input_ids"]
     C -- No --> OK1["Pass text through"]
-    B -- No --> D["_apply_attention_mask"]
+    B -- No --> D["_apply_attn_mask"]
     D --> E{"values boolean or 0/1?"}
     E -- No --> R2["TypeError"]
     E -- Yes --> F{"kept positions contiguous?"}

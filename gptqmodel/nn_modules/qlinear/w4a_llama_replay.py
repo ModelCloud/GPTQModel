@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import torch
 
-from gptqmodel_torch.attention_keys import resolve_embedding_name, resolve_projection_name
+from gptqmodel_torch.attention_keys import resolve_embedding_name, resolve_post_attn_layernorm, resolve_projection_name
 
 from ...quantization.activation_floatx import (
     fp8_token_qdq,
@@ -236,7 +236,7 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
         )
         x = residual + x
         residual = x
-        x = self.post_attn_layernorm(x)
+        x = resolve_post_attn_layernorm(self)(x)
         x = self.mlp(x)
         return residual + x
 
@@ -282,7 +282,7 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
             self._w4a_replay_global_scales.get("post_attention_residual"),
         )
     x = _replay_norm(
-        self.post_attn_layernorm, summed, rounded, mlp_mode, mlp_recipe,
+        resolve_post_attn_layernorm(self), summed, rounded, mlp_mode, mlp_recipe,
         preserve_codes=mlp_preserve_codes,
         consumers=mlp_consumers,
     )
@@ -412,7 +412,7 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
         layer._w4a_mlp_preserve_norm_codes = (
             fused_norms and layer_mlp_mode == "w4a_nvfp4"
             and not nvfp4_uses_headroom(layer_mlp_recipe)
-            and norm_codes_fused(layer.post_attn_layernorm)
+            and norm_codes_fused(resolve_post_attn_layernorm(layer))
         )
         layer._w4a_replay_global_scales = {
             boundary: global_scales[f"model.layers.{index}.{boundary}"]
