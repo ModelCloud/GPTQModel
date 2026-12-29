@@ -222,6 +222,16 @@ flowchart LR
     A -->|Now| C[FP16 weight and FP32 bias retained]
 ```
 
+Mixed-dtype loading adapts standard Linear and LayerNorm modules in place.
+References to a shared layer continue to point to the same object, and
+existing forward hooks remain removable through their original handles.
+
+```mermaid
+flowchart LR
+    A[Shared layer with hooks] -->|Before| B[Replace one reference and lose hooks]
+    A -->|Now| C[Adapt the original layer for all references]
+```
+
 ### Selecting attention
 
 Previously, `GPTQModel.load(src, attn_implementation="sdpa")` passed a string

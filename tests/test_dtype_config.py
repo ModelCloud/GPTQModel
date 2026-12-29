@@ -231,3 +231,29 @@ def test_dynamic_conversion_overrides_checkpoint_bias():
     config = DtypeConfig(dynamic={"0": torch.bfloat16})
     plan = DtypePlan.resolve(model, config, torch.float32, model.state_dict())
     assert plan.for_tensor("0.weight") == plan.for_tensor("0.bias") == torch.bfloat16
+
+
+@pytest.mark.parametrize("kind", [torch.nn.Linear, torch.nn.LayerNorm])
+def test_dtype_install_preserves_shared_module_and_hooks(kind):
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    layer = kind(4, 4) if kind is torch.nn.Linear else kind(4)
+    model = torch.nn.Module()
+    model.first = model.second = layer
+    calls = []
+
+    def record(module, inputs, output):
+        calls.append(module)
+
+    handle = layer.register_forward_hook(record)
+    plan = DtypePlan.resolve(model, DtypeConfig(dynamic={"first": torch.float16}), torch.float32)
+    model.half()
+    plan.install(model)
+
+    x = torch.randn(2, 4)
+    expected = model.first(x)
+    assert calls == [layer]
+    assert model.first is model.second is layer
+    handle.remove()
+    torch.testing.assert_close(model.second(x), expected)
+    assert calls == [layer]
