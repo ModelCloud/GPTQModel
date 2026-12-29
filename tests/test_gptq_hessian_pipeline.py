@@ -273,17 +273,19 @@ def test_cuda_workspace_reuse_across_streams():
     task.module.to(device)
     stream_a = torch.cuda.Stream(device=device)
     stream_b = torch.cuda.Stream(device=device)
-    samples = [torch.randn(7, 8, device=device, dtype=torch.float16) for _ in range(2)]
-
-    with torch.cuda.stream(stream_a):
-        _, first, _ = task.process_batch(samples[0])
-    with torch.cuda.stream(stream_b):
-        _, second, _ = task.process_batch(samples[1])
+    # Produce each input on its consumer stream. The two forwards still
+    # overlap and exercise workspace reuse without racing input generation.
+    captures = []
+    for stream in (stream_a, stream_b):
+        with torch.cuda.stream(stream):
+            sample = torch.randn(7, 8, device=device, dtype=torch.float16)
+            _, hessian, _ = task.process_batch(sample)
+            captures.append((hessian, sample))
     stream_a.synchronize()
     stream_b.synchronize()
 
-    assert first is not None and second is not None
-    for actual, sample in zip((first, second), samples):
+    for actual, sample in captures:
+        assert actual is not None
         oracle_input = sample.reshape(-1, 8).to(torch.float32)
         oracle = oracle_input.T @ oracle_input
         torch.testing.assert_close(actual, oracle, rtol=1e-5, atol=1e-5)

@@ -85,6 +85,11 @@ _RDNA4_EXTENDED_GEMM_SHAPES = frozenset({(4096, 11008), (5120, 12288), (11008, 4
 
 _UNSET = object()
 
+# Scratch budget for one row chunk of the non-contiguous 2/4/8-bit decode.
+# The decoded weight is the unavoidable output allocation; this bounds the
+# unpack, affine-gather and promotion planes alive beside it.
+_DECODE_GATHER_SCRATCH_BYTES = 32 * 1024 * 1024
+
 
 class _CompiledDequantizeWeight:
     """Run the compiled 2/4/8-bit decoder without pinning the module's operands.
@@ -269,6 +274,109 @@ def _decode_248_work_dtype(scale_dtype: torch.dtype, decode_dtype: torch.dtype) 
     return decode_dtype
 
 
+def _decode_248_gather_chunks(
+    qweight: torch.Tensor,
+    zeros: torch.Tensor,
+    g_idx_long: torch.Tensor,
+    scales: torch.Tensor,
+    *,
+    pack_factor: int,
+    wf_unsqueeze_neg_one: torch.Tensor,
+    dequant_dtype: torch.dtype,
+    maxq: int,
+    in_features: int,
+    decode_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Decode a non-contiguous ``g_idx`` in bounded input-row chunks.
+
+    The gather path used to materialize full ``[in_features, out_features]``
+    code, zero-point and scale planes next to the decoded weight. Each chunk
+    now unpacks and applies its affine metadata into either the visible output
+    or one bounded chunk, so transient storage grows with the chunk budget
+    instead of the whole layer. The arithmetic and output dtype are unchanged.
+    """
+
+    out_features = int(qweight.shape[1])
+    if in_features == 0 or out_features == 0:
+        return qweight.new_empty((in_features, out_features), dtype=decode_dtype)
+
+    wide = decode_dtype != scales.dtype
+    work_dtype = _decode_248_work_dtype(scales.dtype, decode_dtype)
+    zeros_work = zeros.to(work_dtype) if wide else zeros
+    scales_work = scales.to(work_dtype)
+
+    dequant_itemsize = torch.iinfo(dequant_dtype).bits // 8
+    work_itemsize = torch.finfo(work_dtype).bits // 8
+    # A chunk holds the unpacked codes plus one work-dtype accumulator and one
+    # gathered affine plane. The unpack's temporary integer plane is no wider
+    # than that accumulator for the supported 2/4/8-bit layouts.
+    scratch_per_element = dequant_itemsize + 2 * work_itemsize
+    rows = max(
+        1,
+        _DECODE_GATHER_SCRATCH_BYTES
+        // max(1, out_features * scratch_per_element),
+    )
+    rows = max(pack_factor, (rows // pack_factor) * pack_factor)
+
+    # In-place accumulation is safe when no input participates in autograd; a
+    # differentiable decode keeps out-of-place chunk products for ``cat``.
+    requires_grad = (
+        scales.requires_grad or zeros.requires_grad or qweight.requires_grad
+    )
+    out = None
+    pieces = None
+    if requires_grad:
+        pieces = []
+    else:
+        out = torch.empty(
+            (in_features, out_features), dtype=decode_dtype, device=qweight.device
+        )
+
+    for start in range(0, in_features, rows):
+        end = min(start + rows, in_features)
+        first_word = start // pack_factor
+        last_word = (end + pack_factor - 1) // pack_factor
+        codes = torch.bitwise_and(
+            _right_shift_unpack(
+                qweight[first_word:last_word].unsqueeze(1).expand(
+                    -1, pack_factor, -1
+                ),
+                wf_unsqueeze_neg_one,
+                dequant_dtype,
+            ),
+            maxq,
+        ).reshape(-1, out_features)[: end - start]
+        group = g_idx_long[start:end]
+
+        if wide:
+            value = codes.to(work_dtype)
+            if requires_grad:
+                value = value - zeros_work.index_select(0, group)
+                value = value * scales_work.index_select(0, group)
+                pieces.append(value.to(decode_dtype))
+            else:
+                value.sub_(zeros_work.index_select(0, group))
+                value.mul_(scales_work.index_select(0, group))
+                out[start:end].copy_(value)
+            del value
+        else:
+            diff = codes - zeros_work.index_select(0, group)
+            if requires_grad:
+                pieces.append(scales_work.index_select(0, group) * diff)
+            else:
+                torch.mul(
+                    scales_work.index_select(0, group),
+                    diff,
+                    out=out[start:end],
+                )
+            del diff
+        del codes
+
+    if requires_grad:
+        return torch.cat(pieces, dim=0)
+    return out
+
+
 def _decode_248_weight(
     qweight: torch.Tensor,
     zeros: torch.Tensor,
@@ -305,25 +413,25 @@ def _decode_248_weight(
     arbitrary permutations keep the gather path.
     """
 
-    wide = decode_dtype != scales.dtype
-    work_dtype = _decode_248_work_dtype(scales.dtype, decode_dtype)
-    if wide:
-        zeros = zeros.to(work_dtype)
-
-    weight = torch.bitwise_and(
-        _right_shift_unpack(
-            qweight.unsqueeze(1).expand(-1, pack_factor, -1),
-            wf_unsqueeze_neg_one,
-            dequant_dtype,
-        ),
-        maxq,
-    )
-    weight = weight.reshape(weight.shape[0] * weight.shape[1], weight.shape[2])
-
     if num_itr == 1:
         if contiguous_group_size is not None and contiguous_group_size > 0:
             num_groups = (in_features + contiguous_group_size - 1) // contiguous_group_size
             if scales.shape[0] >= num_groups and zeros.shape[0] >= num_groups:
+                wide = decode_dtype != scales.dtype
+                work_dtype = _decode_248_work_dtype(scales.dtype, decode_dtype)
+                if wide:
+                    zeros = zeros.to(work_dtype)
+                weight = torch.bitwise_and(
+                    _right_shift_unpack(
+                        qweight.unsqueeze(1).expand(-1, pack_factor, -1),
+                        wf_unsqueeze_neg_one,
+                        dequant_dtype,
+                    ),
+                    maxq,
+                )
+                weight = weight.reshape(
+                    weight.shape[0] * weight.shape[1], weight.shape[2]
+                )
                 return _decode_248_contiguous_weight(
                     weight,
                     zeros,
@@ -334,16 +442,32 @@ def _decode_248_weight(
                     work_dtype=work_dtype,
                     decode_dtype=decode_dtype,
                 )
-        if wide:
-            # ``code - zero`` is an exact small integer. Subtract in the
-            # narrow dequant dtype and widen only the difference instead of
-            # materializing two full FP32 operands for the subtraction. The
-            # product is unchanged, so the result stays bitwise identical.
-            diff = weight[:in_features] - zeros[g_idx_long]
-            return (
-                scales.to(work_dtype)[g_idx_long] * diff.to(work_dtype)
-            ).to(decode_dtype)
-        return scales[g_idx_long] * (weight[:in_features] - zeros[g_idx_long])
+        return _decode_248_gather_chunks(
+            qweight,
+            zeros,
+            g_idx_long,
+            scales,
+            pack_factor=pack_factor,
+            wf_unsqueeze_neg_one=wf_unsqueeze_neg_one,
+            dequant_dtype=dequant_dtype,
+            maxq=maxq,
+            in_features=in_features,
+            decode_dtype=decode_dtype,
+        )
+
+    wide = decode_dtype != scales.dtype
+    work_dtype = _decode_248_work_dtype(scales.dtype, decode_dtype)
+    if wide:
+        zeros = zeros.to(work_dtype)
+    weight = torch.bitwise_and(
+        _right_shift_unpack(
+            qweight.unsqueeze(1).expand(-1, pack_factor, -1),
+            wf_unsqueeze_neg_one,
+            dequant_dtype,
+        ),
+        maxq,
+    )
+    weight = weight.reshape(weight.shape[0] * weight.shape[1], weight.shape[2])
 
     num_dim = g_idx_long.shape[0] // num_itr
     out_dim = weight.shape[1] // num_itr

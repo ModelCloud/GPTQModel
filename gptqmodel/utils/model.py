@@ -1719,6 +1719,8 @@ def pack_module(
     assert get_device(zeros) == CPU
     if g_idx is not None:
         assert get_device(g_idx) == CPU
+    if codes is not None:
+        assert get_device(codes) == CPU, "pack_module: explicit codes must be on CPU"
 
     pack_impl = "original"
     target_device = None
@@ -1729,7 +1731,63 @@ def pack_module(
     packer_label = None
 
     module_cls = type(module)
-    if module_cls.PACK_ARGS:
+
+    def _mark_gptq_qzero_format():
+        target_format = (
+            resolve_quant_format(quant.format, quant.method)
+            if quant is not None
+            else None
+        )
+        if (
+            quant is not None
+            and quant.export_quant_method() == METHOD.GPTQ
+            and target_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
+        ):
+            with log_time_block(
+                "mark_checkpoint_qzero_format",
+                logger=log,
+                module_name=name,
+            ):
+                # Packing writes logical (v2) zero points, which is also what a
+                # ``REQUIRES_FORMAT_V2`` kernel decodes. Convert only for
+                # serialization: leaving the live buffer in the v1 ``zero - 1``
+                # layout made every in-process forward read each zero point one
+                # step low (issue #4063). ``checkpoint_layout_qzeros`` and the
+                # writer emit the converted copy from this marker.
+                module.qzero_format(format=2)
+                if getattr(module_cls, "REQUIRES_FORMAT_V2", False):
+                    module._checkpoint_format_on_disk = target_format
+
+    # A specialized packer that already declares ``codes`` in ``PACK_ARGS``
+    # (for example SINQ) owns its explicit-code path. Other kernels must opt
+    # into the GPTQ-style explicit-code contract through ``pack_with_codes``.
+    specialized_codes = bool(module_cls.PACK_ARGS and "codes" in module_cls.PACK_ARGS)
+    pack_with_codes = (
+        getattr(module, "pack_with_codes", None)
+        if codes is not None and not specialized_codes
+        else None
+    )
+    if callable(pack_with_codes):
+        with log_time_block(
+            "module.pack_with_codes",
+            logger=log,
+            module_name=name,
+        ):
+            pack_with_codes(
+                linear=layer,
+                scales=scales,
+                zeros=zeros,
+                g_idx=g_idx,
+                codes=codes,
+            )
+        packer_label = "module.pack_with_codes"
+        _mark_gptq_qzero_format()
+    elif codes is not None and not specialized_codes:
+        raise NotImplementedError(
+            f"pack_module: {type(module).__name__} does not implement "
+            "`pack_with_codes` for explicit codes."
+        )
+    elif module_cls.PACK_ARGS:
         s_extra = extra_scales.to(CPU) if extra_scales is not None else None
         tensors = {"scales": scales, "zeros": zeros, "g_idx": g_idx, "s_extra": s_extra, "codes": codes}
         pack_args = {arg: tensors[arg] for arg in module_cls.PACK_ARGS}
@@ -1900,30 +1958,7 @@ def pack_module(
                     linear=layer, scales=scales, zeros=zeros, g_idx=g_idx
                 )
 
-        target_format = (
-            resolve_quant_format(quant.format, quant.method)
-            if quant is not None
-            else None
-        )
-        if (
-            quant is not None
-            and quant.export_quant_method() == METHOD.GPTQ
-            and target_format in (FORMAT.GPTQ, FORMAT.GPTQ_V2)
-        ):
-            with log_time_block(
-                "mark_checkpoint_qzero_format",
-                logger=log,
-                module_name=name,
-            ):
-                # Packing writes logical (v2) zero points, which is also what a
-                # ``REQUIRES_FORMAT_V2`` kernel decodes. Convert only for
-                # serialization: leaving the live buffer in the v1 ``zero - 1``
-                # layout made every in-process forward read each zero point one
-                # step low (issue #4063). ``checkpoint_layout_qzeros`` and the
-                # writer emit the converted copy from this marker.
-                module.qzero_format(format=2)
-                if getattr(module_cls, "REQUIRES_FORMAT_V2", False):
-                    module._checkpoint_format_on_disk = target_format
+        _mark_gptq_qzero_format()
 
     return packer_label
 
@@ -4080,6 +4115,7 @@ def check_requires_version(requires_version, current_version):
 
 class MODALITY(str, Enum):
     TEXT = "text"
+    IMAGE_TO_DEPTH = "image_to_depth"
     IMAGE_TO_TEXT = "image_to_text"
     VIDEO_TO_TEXT = "video_to_text"
     # TEXT_TO_IMAGE = "text_to_image"

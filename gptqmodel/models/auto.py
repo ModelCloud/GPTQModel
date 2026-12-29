@@ -229,6 +229,7 @@ from .definitions.llava_next import LlavaNextQModel  # noqa: E402
 from .definitions.llava_next_video import LlavaNextVideoQModel  # noqa: E402
 from .definitions.video_llava import VideoLlavaQModel  # noqa: E402
 from .definitions.video_llama_3 import VideoLlama3QModel  # noqa: E402
+from .definitions.hyperclovax_vision_v2 import HyperCLOVAXVisionV2QModel  # noqa: E402
 from .definitions.vipllava import VipLlavaQModel  # noqa: E402
 from .definitions.llama4 import Llama4QModel, Llama4TextQModel  # noqa: E402
 from .definitions.llava_qwen2 import LlavaQwen2QModel  # noqa: E402
@@ -270,6 +271,7 @@ from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
 from .definitions.pix2struct import Pix2StructQModel  # noqa: E402
 from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
 from .definitions.donut import DonutQModel  # noqa: E402
+from .definitions.grounding_dino import GroundingDinoQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
 from .definitions.kyutai_speech_to_text import KyutaiSpeechToTextQModel  # noqa: E402
@@ -338,7 +340,11 @@ from .definitions.t5 import MT5QModel, T5QModel, UMT5QModel  # noqa: E402
 from .definitions.udop import UdopQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
 from .definitions.unlimited_ocr import UnlimitedOCRQModel  # noqa: E402
+from .definitions.vits import VitsQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
+from .definitions.vibevoice_asr import VibeVoiceAsrQModel  # noqa: E402
+from .definitions.audioflamingo3 import AudioFlamingo3QModel  # noqa: E402
+from .definitions.musicflamingo import MusicFlamingoQModel  # noqa: E402
 from .definitions.voxtral_realtime import VoxtralRealtimeQModel  # noqa: E402
 from .definitions.xing4_0 import Xing4_0QModel  # noqa: E402
 from .definitions.xverse import XverseQModel  # noqa: E402
@@ -402,6 +408,7 @@ from .definitions.florence2 import Florence2QModel  # noqa: E402
 from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
+from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
 from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
 from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
@@ -451,6 +458,8 @@ from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
+from .definitions.rt_detr_v2 import RTDetrV2QModel  # noqa: E402
+from .definitions.d_fine import DFineQModel  # noqa: E402
 from .definitions.fsmt import FSMTQModel
 from .definitions.marian import marian_definition
 from .definitions.mbart import mbart_definition
@@ -541,6 +550,7 @@ MODEL_MAP = {
     "pp_chart2table": PPChart2TableQModel,
     "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
+    "depth_anything": DepthAnythingQModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
     "pp_ocrv5_server_rec": PPOCRV5ServerRecQModel,
     "pp_ocrv6_small_rec": PPOCRV6SmallRecQModel,
@@ -562,6 +572,8 @@ MODEL_MAP = {
     "kolibri1": Kolibri1QModel,
     "mamba": MambaQModel,
     "mamba2": Mamba2QModel,
+    "rt_detr_v2": RTDetrV2QModel,
+    "d_fine": DFineQModel,
     "fsmt": FSMTQModel,
     "marian": MarianQModel,
     "mbart": MBartQModel,
@@ -881,6 +893,7 @@ MODEL_MAP = {
     "llava_next_video": LlavaNextVideoQModel,
     "video_llava": VideoLlavaQModel,
     "video_llama_3": VideoLlama3QModel,
+    "hyperclovax_vision_v2": HyperCLOVAXVisionV2QModel,
     "vipllava": VipLlavaQModel,
     "llava_onevision": LlavaOnevisionQModel,
     "llava_qwen2": LlavaQwen2QModel,
@@ -891,6 +904,7 @@ MODEL_MAP = {
     "paligemma": PaliGemmaQModel,
     "pix2struct": Pix2StructQModel,
     "donut": DonutQModel,
+    "grounding-dino": GroundingDinoQModel,
     "parakeet_ctc": ParakeetCTCQModel,
     "parakeet_rnnt": ParakeetRNNTQModel,
     "parakeet_tdt": ParakeetTDTQModel,
@@ -916,7 +930,11 @@ MODEL_MAP = {
     # hyphenated key so older local configs keep resolving.
     "unlimited_ocr": UnlimitedOCRQModel,
     "unlimited-ocr": UnlimitedOCRQModel,
+    "vits": VitsQModel,
     "voxtral": VoxtralGPTQ,
+    "vibevoice_asr": VibeVoiceAsrQModel,
+    "audioflamingo3": AudioFlamingo3QModel,
+    "musicflamingo": MusicFlamingoQModel,
     "voxtral_realtime": VoxtralRealtimeQModel,
     "jet_nemotron": JetNemotronQModel,
 }
@@ -958,7 +976,9 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.SIGNROUND,
     METHOD.VQROUND,
     METHOD.OSTQUANT,
+    METHOD.QESC,
     METHOD.TSGO,
+    METHOD.TESSERAQ,
     METHOD.GGUF,
     METHOD.FP8,
     METHOD.BITSANDBYTES,

@@ -1159,7 +1159,7 @@ def test_module_result_misses_when_hessian_changes(tmp_path, monkeypatch):
         native,
         calibration,
         "qwen3_moe",
-        "tampered",
+        "tampered-output",
         replace(config, path=tmp_path / "tampered"),
     )
     assert len(processed) == 8

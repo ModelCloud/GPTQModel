@@ -321,9 +321,10 @@ def dynamic_rope_update(rope_forward):
     """Refresh dynamic/long RoPE frequencies before the forward phase."""
 
     @wraps(rope_forward)
-    def wrapper(self, x, position_ids, layer_type=None):
+    def wrapper(self, x, position_ids, layer_type=None, **kwargs):
         rope_type = self.rope_type if layer_type is None else self.rope_type[layer_type]
-        kwargs = {"layer_type": layer_type} if layer_type is not None else {}
+        if layer_type is not None:
+            kwargs["layer_type"] = layer_type
         if "dynamic" in rope_type:
             _dynamic_frequency_update(self, position_ids, x.device, layer_type)
         elif rope_type == "longrope":

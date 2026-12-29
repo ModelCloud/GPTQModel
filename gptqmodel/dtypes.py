@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from types import MappingProxyType
 from typing import Mapping
 
 import torch
@@ -12,6 +13,33 @@ from torch.nn import functional as F
 
 
 _DENSE = (torch.float16, torch.bfloat16, torch.float32)
+
+
+def _parameter_ties(model):
+    """Map each alias to one representative across declared and object-identity ties."""
+    parents = {}
+
+    def root(key):
+        while key in parents:
+            parent = parents[key]
+            parents[key] = parents.get(parent, parent)
+            key = parents[key]
+        return key
+
+    def link(left, right):
+        left, right = root(left), root(right)
+        if left != right:
+            parents[left] = right
+
+    for dst, src in (getattr(model, "all_tied_weights_keys", None) or {}).items():
+        link(dst, src)
+    # Unrelated meta parameters have no storage, so compare object identity.
+    owners = {}
+    for key, parameter in model.named_parameters(remove_duplicate=False):
+        owner = owners.setdefault(id(parameter), key)
+        if key != owner:
+            link(key, owner)
+    return {key: root(key) for key in parents}
 
 
 def _shared_dtype(names, values, default=None):
@@ -27,6 +55,49 @@ def _checkpoint_dtype(value):
     return getattr(value, "dtype", None)
 
 
+class _DtypeMap(Mapping[str, torch.dtype]):
+    """Read-only dtype snapshot supporting copies and serialization."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self, entries):
+        self._data = MappingProxyType(dict(entries))
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self):
+        return len(self._data)
+
+    def __hash__(self):
+        return hash(frozenset(self.items()))
+
+    def __reduce__(self):
+        return type(self), (dict(self),)
+
+    def __repr__(self):
+        return repr(dict(self))
+
+
+class _DtypeRules(_DtypeMap):
+    """Rule order matters because the first match wins."""
+
+    __slots__ = ()
+
+    def __eq__(self, other):
+        if isinstance(other, _DtypeRules):
+            return tuple(self.items()) == tuple(other.items())
+        if isinstance(other, _DtypeMap):
+            return False
+        return super().__eq__(other)
+
+    def __hash__(self):
+        return hash(tuple(self.items()))
+
+
 @dataclass(frozen=True, kw_only=True)
 class DtypeConfig:
     """Select compute and dense storage independently. Dynamic globs match module paths."""
@@ -38,6 +109,8 @@ class DtypeConfig:
     def __post_init__(self):
         if self.dynamic is not None and not isinstance(self.dynamic, Mapping):
             raise TypeError("DtypeConfig.dynamic must map module paths to torch dtypes")
+        if self.dynamic is not None:
+            object.__setattr__(self, "dynamic", _DtypeRules(self.dynamic))
         for key, value in (self.dynamic or {}).items():
             if not isinstance(key, str) or not key.strip():
                 raise ValueError("DtypeConfig.dynamic needs nonempty module paths")
@@ -45,8 +118,6 @@ class DtypeConfig:
         for key in ("weights", "compute"):
             if (value := getattr(self, key)) is not None:
                 self._validate(key, value)
-        if self.dynamic is not None:
-            object.__setattr__(self, "dynamic", dict(self.dynamic))
 
     @staticmethod
     def _validate(key, value):
@@ -82,6 +153,11 @@ class DtypePlan:
     parameters: Mapping[str, torch.dtype]
     buffers: Mapping[str, torch.dtype] | None = None
 
+    def __post_init__(self):
+        object.__setattr__(self, "parameters", _DtypeMap(self.parameters))
+        if self.buffers is not None:
+            object.__setattr__(self, "buffers", _DtypeMap(self.buffers))
+
     def for_tensor(self, name: str) -> torch.dtype:
         """Return the storage dtype of a parameter or buffer, defaulting to compute."""
         return self.parameters.get(name, (self.buffers or {}).get(name, self.compute))
@@ -107,15 +183,7 @@ class DtypePlan:
         rules = config.dynamic or {}
         unused = set(rules)
         targets = {}
-        ties = dict(getattr(model, "all_tied_weights_keys", None) or {})
-        # Distinct modules can share a Parameter without declaring a tie.
-        # Compare object identity, since unrelated meta tensors have no storage.
-        owners = {}
-        for key, parameter in model.named_parameters(remove_duplicate=False):
-            source = owners.setdefault(id(parameter), ties.get(key, key))
-            if key != source:
-                ties.setdefault(key, source)
-
+        ties = _parameter_ties(model)
         stored = {}
         if state_dict is not None:
             for dst, src in ties.items():

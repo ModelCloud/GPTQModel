@@ -21,9 +21,9 @@ pytest.importorskip("peft")
 
 from logbar import LogBar  # noqa: E402
 from models.model_test import ModelTest  # noqa: E402
+from peft import PeftModel  # noqa: E402
 from peft.tuners.lora.gptq import GPTQLoraLinear  # noqa: E402
 from safetensors.torch import load_file  # noqa: E402
-from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: E402
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig  # noqa: E402
 from gptqmodel.adapter.adapter import HF_ADAPTER_FILE_NAME, HF_ADAPTER_WEIGHT_KEY_PREFIX, Lora  # noqa: E402
@@ -35,8 +35,18 @@ from tests.eval import evaluate, format_eval_result_table  # noqa: E402
 
 log = LogBar.shared()
 
+BASE_RANK = 128
+GATE_RANK = 256
 
-class TestTransformers(ModelTest):
+
+class TestQuantAndEoraPeft(ModelTest):
+    """Quantize with EoRA, then attach the exported adapter with PEFT.
+
+    GPT-QModel checkpoints and their EoRA adapters use canonical run-time module
+    names (``self_attn.v``, ``mlp.gate``), so ``dynamic`` rules name run-time
+    modules and the adapter attaches to the model ``GPTQModel.load`` returns.
+    """
+
     # NATIVE_MODEL_ID = "/monster/data/model/Qwen2.5-0.5B-Instruct/"
     # NATIVE_MODEL_ID = "/monster/data/model/tinyllama-15M-stories"
     NATIVE_MODEL_ID = "/monster/data/model/Llama-3.2-1B"
@@ -58,7 +68,7 @@ class TestTransformers(ModelTest):
         bits = 4
         group_size = 128
         desc_act = True
-        rank = 128
+        rank = BASE_RANK
         batch_size = 1
         calibration_dataset_rows = self._mode_specific_test_setting("DATASET_SIZE")
         calibration_dataset_concat_size = None  # disable
@@ -98,10 +108,11 @@ class TestTransformers(ModelTest):
                 group_size=group_size,
                 desc_act=desc_act,  # bitblas only supports DESC_ACT=False
                 adapter=eora,
+                # Rules match run-time module names; `.*\.gate_proj.*` would match nothing.
                 dynamic={
-                    ".*\\.gate_proj.*": {
+                    r".*\.mlp\.gate$": {
                         "adapter": {
-                            "rank": 256,
+                            "rank": GATE_RANK,
                         }
                     }
                 },
@@ -145,58 +156,44 @@ class TestTransformers(ModelTest):
 
     def bench(self, path: str, backend: BACKEND, adapter: Optional[Lora]):
         # test post-quant inference
+        model = GPTQModel.load(src=path, backend=backend)
+
         if adapter:
             adapter_weights = load_file(os.path.join(adapter.path, HF_ADAPTER_FILE_NAME))
-            origin_lora_a_weight = adapter_weights[
-                f"{HF_ADAPTER_WEIGHT_KEY_PREFIX}model.layers.5.self_attn.v_proj.lora_A.weight"
-            ]
-            origin_lora_b_weight = adapter_weights[
-                f"{HF_ADAPTER_WEIGHT_KEY_PREFIX}model.layers.5.self_attn.v_proj.lora_B.weight"
-            ]
 
-            model = AutoModelForCausalLM.from_pretrained(path).to("cuda")
-            log.info("PEFT: converting model to lora model")
-            model.load_adapter(adapter.path)
+            log.info("PEFT: attaching the EoRA adapter to the GPTQModel.load model")
+            peft_model = PeftModel.from_pretrained(model.model, adapter.path)
+            # PEFT injects in place, so generation and eval below run the adapter.
+            assert peft_model.base_model.model is model.model
 
-            self.assert_adapter_load(model, origin_lora_a_weight, origin_lora_b_weight)
-            del model
+            layer = model.model.model.layers[5]
+            self.assert_adapter_load(layer, "self_attn.v", BASE_RANK, adapter_weights)
+            self.assert_adapter_load(layer, "mlp.gate", GATE_RANK, adapter_weights)
+            del adapter_weights
 
-            model = AutoModelForCausalLM.from_pretrained(adapter.path).to("cuda")
-            log.info("PEFT: load model by adapter.path")
+        print("model", model.model)
 
-            self.assert_adapter_load(model, origin_lora_a_weight, origin_lora_b_weight)
-            print("peft model", model)
-
-            # assert dynamic rank
-            v_proj_module = model.model.layers[5].self_attn.v_proj
-            assert v_proj_module.lora_A["default"].weight.data.shape[0] == 128
-            assert v_proj_module.lora_B["default"].weight.data.shape[1] == 128
-            gate_proj_module = model.model.layers[5].mlp.gate_proj
-            assert gate_proj_module.lora_A["default"].weight.data.shape[0] == 256
-            assert gate_proj_module.lora_B["default"].weight.data.shape[1] == 256
-
-            del origin_lora_a_weight, origin_lora_b_weight, adapter_weights
-        else:
-            model = AutoModelForCausalLM.from_pretrained(path).to("cuda")
-            print("model", model)
-
-        tokenizer = AutoTokenizer.from_pretrained(path)
-        inp = tokenizer("Capital of France is", return_tensors="pt").to(model.device)
-        tokens = model.generate(**inp)[0]
-        result = tokenizer.decode(tokens)
+        tokens = model.generate("Capital of France is")[0]
+        result = model.tokenizer.decode(tokens)
         print(f"BACKEND: {backend}, Result: {result}")
         # assert "paris" in result.lower(), f"`paris` not found in `{result}`"
 
         eval_tasks = ["arc_challenge"] if self._is_fast_model_test_mode() else ["arc_challenge", "mmlu_stem"]
-        bench_result = evaluate(model_or_id_or_path=model, tokenizer=tokenizer, tasks=eval_tasks)
+        bench_result = evaluate(model_or_id_or_path=model, tasks=eval_tasks)
 
         del model
         torch_empty_cache()
 
         return bench_result
 
-    def assert_adapter_load(self, model, origin_lora_a_weight, origin_lora_b_weight):
-        module = model.model.layers[5].self_attn.v_proj
-        assert isinstance(module, GPTQLoraLinear)
-        assert torch.equal(origin_lora_a_weight.to(model.device), module.lora_A["default"].weight.data)
-        assert torch.equal(origin_lora_b_weight.to(model.device), module.lora_B["default"].weight.data)
+    def assert_adapter_load(self, layer, module_name: str, rank: int, adapter_weights):
+        module = layer.get_submodule(module_name)
+        assert isinstance(module, GPTQLoraLinear), f"{module_name} was not wrapped by PEFT"
+        lora_a = module.lora_A["default"].weight.data
+        lora_b = module.lora_B["default"].weight.data
+        assert lora_a.shape[0] == rank
+        assert lora_b.shape[1] == rank
+
+        key = f"{HF_ADAPTER_WEIGHT_KEY_PREFIX}model.layers.5.{module_name}"
+        assert torch.equal(adapter_weights[f"{key}.lora_A.weight"].to(lora_a), lora_a)
+        assert torch.equal(adapter_weights[f"{key}.lora_B.weight"].to(lora_b), lora_b)

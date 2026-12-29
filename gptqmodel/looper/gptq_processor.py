@@ -51,6 +51,7 @@ from ..quantization.config import (
     HessianConfig,
     QuantizeConfig,
     ResolvedModuleConfig,
+    _normalize_drq,
     _normalize_foem,
     _normalize_g2ptq,
     _normalize_gptaq,
@@ -179,17 +180,35 @@ def clone_gptq_config_for_module(
         qcfg_clone.qronos = _normalize_qronos(
             resolved_cfg.get("qronos", qcfg_clone.qronos)
         )
+        qcfg_clone.drq = _normalize_drq(resolved_cfg.get("drq", qcfg_clone.drq))
 
         qcfg_clone.validate_g2ptq()
         qcfg_clone.validate_gsq()
         qcfg_clone.validate_jointq()
         qcfg_clone.validate_magr()
         qcfg_clone.validate_qronos()
+        qcfg_clone.validate_drq()
         qcfg_clone.validate_rescomp()
         if qcfg_clone.qep is not None or qcfg_clone.lpcd is not None:
             qcfg_clone.validate_propagation()
 
     return qcfg_clone
+
+
+def _drq_requested(config: Any) -> bool:
+    """Whether the run-level config or any active dynamic rule enables DRQ."""
+
+    if getattr(config, "drq", None) is not None:
+        return True
+    dynamic = getattr(config, "dynamic", None)
+    if not isinstance(dynamic, dict):
+        return False
+    for pattern, values in dynamic.items():
+        if str(pattern).startswith("-:") or not isinstance(values, dict):
+            continue
+        if values.get("drq") not in (None, False):
+            return True
+    return False
 
 def _capture_payload(value: Any) -> Any:
     """Detach one captured tensor for a quantizer; pass ``None`` through.
@@ -607,6 +626,10 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         the activations before both ``H`` and ``dXXT`` (#5855).
         """
 
+        if getattr(task.qcfg, "drq", None) is not None:
+            # DRQ keeps its own bounded calibration-row reservoir, so a shared
+            # Hessian capture would leave the follower without rows.
+            return None
         if type(task) is SignRound:
             # SignRound keeps its own calibration row reservoir, so siblings
             # with the same input still capture their own rows.
@@ -631,6 +654,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
         return None
 
     def _shared_input_task_enabled(self, task: Any) -> bool:
+        if getattr(task.qcfg, "drq", None) is not None:
+            return False
         return bool(task.qcfg.hessian.dedup_shared_inputs)
 
     def _shared_input_begin_cohort(self, tasks: Dict[str, Any], subset_names: List[str]) -> None:
@@ -1086,6 +1111,12 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             module.state["tsgo_diagnostics"] = entry
             with self.lock:
                 self.tsgo_diagnostics[module.full_name] = entry
+        drq_diagnostics = getattr(g, "drq_diagnostics", None)
+        if drq_diagnostics is not None:
+            entry = dict(drq_diagnostics)
+            entry["module"] = module.full_name
+            entry["layer_index"] = module.layer_index
+            module.state["drq_diagnostics"] = entry
 
         if PAIR_CAPTURE_STATE_KEY in module.state:
             module.state["lpcd_pair_bits"] = int(g.qcfg.bits)
@@ -1222,6 +1253,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             self.qcfg.method == METHOD.GPTQ
             and self.qcfg.activation_mode is None
             and getattr(self.qcfg, "gsq", None) is None
+            and not _drq_requested(self.qcfg)
             and not self.calculate_w_wq_diff
         )
 
@@ -1392,6 +1424,7 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             METHOD.SIGNROUND,
             METHOD.VQROUND,
             METHOD.OSTQUANT,
+            METHOD.QESC,
             METHOD.TSGO,
             METHOD.TWLA,
         ):

@@ -131,6 +131,9 @@ _DECODERS = {
 
 CONFIG = vendored.CONFIG | _entries({
     "kyutai_speech_to_text": "kyutai_speech_to_text.configuration.KyutaiSpeechToTextConfig",
+    "audioflamingo3": "audioflamingo3.configuration.AudioFlamingo3Config",
+    "musicflamingo": "musicflamingo.configuration.MusicFlamingoConfig",
+    "audioflamingo3_encoder": "audioflamingo3.configuration.AudioFlamingo3EncoderConfig",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig",
     "nemotron_asr_streaming_encoder": "native.nemotron_asr_streaming.configuration.NemotronAsrStreamingEncoderConfig",
     "minicpm_ocr": "minicpm_ocr.configuration.MiniCPMOcrConfig",
@@ -160,6 +163,7 @@ CONFIG = vendored.CONFIG | _entries({
     "hubert": "hubert.configuration.HubertConfig",
     "unispeech": "unispeech.configuration.UniSpeechConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
+    "vibevoice_asr": "vibevoice_asr.configuration.VibeVoiceAsrConfig",
     "voxtral_realtime": "voxtral_realtime.configuration.VoxtralRealtimeConfig",
     "voxtral_realtime_encoder": "voxtral_realtime.configuration.VoxtralRealtimeEncoderConfig",
     "voxtral_realtime_text": "voxtral_realtime.configuration.VoxtralRealtimeTextConfig",
@@ -180,15 +184,20 @@ CONFIG = vendored.CONFIG | _entries({
     "udop": "udop.configuration.UdopConfig",
     "pix2struct": "pix2struct.configuration.Pix2StructConfig",
     "donut": "donut.configuration.DonutConfig",
+    "grounding-dino": "grounding_dino.configuration.GroundingDinoConfig",
     "mt5": "t5.configuration.MT5Config",
     "umt5": "t5.configuration.UMT5Config",
     "longt5": "longt5.configuration.LongT5Config",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
+    "rt_detr_v2": "rt_detr_v2.configuration.RTDetrV2Config",
+    "d_fine": "d_fine.configuration.DFineConfig",
     "fsmt": "fsmt.configuration.FSMTConfig",
+    "vits": "vits.configuration.VitsConfig",
     "m2m_100": "m2m100.configuration.M2M100Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "video_llama_3": "video_llama_3.configuration.VideoLlama3Config",
+    "hyperclovax_vision_v2": "hyperclovax_vision_v2.configuration.HyperCLOVAXVisionV2Config",
     "video_llama_3_vision": "video_llama_3.configuration.VideoLlama3VisionConfig",
     "vipllava": "vipllava.configuration.VipLlavaConfig",
     "lighton_ocr": "lighton_ocr.configuration.LightOnOcrConfig",
@@ -247,6 +256,7 @@ CONFIG = vendored.CONFIG | _entries({
     "camembert": "bert_decoders.modeling.CamembertConfig",
     "bert-generation": "bert_decoders.modeling.BertGenerationConfig",
     "bert": "bert_decoders.modeling.BertConfig",
+    "depth_anything": "depth_anything.configuration.DepthAnythingConfig",
     "pp_ocrv5_server_rec": "pp_ocrv5_server_rec.configuration.PPOCRV5ServerRecConfig",
     "hgnet_v2": "pp_ocrv5_server_rec.configuration.HGNetV2Config",
     **{key: path + "Config" for key, path in _FAMILIES.items()},
@@ -266,6 +276,9 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "audioflamingo3": "audioflamingo3.modeling.AudioFlamingo3Model",
+    "musicflamingo": "musicflamingo.modeling.MusicFlamingoModel",
+    "audioflamingo3_encoder": "audioflamingo3.modeling.AudioFlamingo3Encoder",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.modeling.NemotronAsrStreamingForRNNT",
     "nemotron_asr_streaming_encoder": "native.nemotron_asr_streaming.modeling.NemotronAsrStreamingEncoder",
     "minicpm_ocr": "minicpm_ocr.modeling.MiniCPMOcrModel",
@@ -284,6 +297,7 @@ MODEL = vendored.MODEL | _entries({
     "idefics3_vision": "idefics3.modeling.Idefics3VisionTransformer",
     "video_llava": "video_llava.modeling.VideoLlavaModel",
     "video_llama_3": "video_llama_3.modeling.VideoLlama3Model",
+    "hyperclovax_vision_v2": "hyperclovax_vision_v2.modeling.HyperCLOVAXVisionV2Model",
     "video_llama_3_vision": "video_llama_3.vision.VideoLlama3VisionModel",
     "vipllava": "vipllava.modeling.VipLlavaModel",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrModel",
@@ -402,6 +416,7 @@ _CONDITIONAL = _entries({
     "idefics3": "idefics3.modeling.Idefics3ForConditionalGeneration",
     "video_llava": "video_llava.modeling.VideoLlavaForConditionalGeneration",
     "video_llama_3": "video_llama_3.modeling.VideoLlama3ForConditionalGeneration",
+    "hyperclovax_vision_v2": "hyperclovax_vision_v2.modeling.HyperCLOVAXVisionV2ForConditionalGeneration",
     "vipllava": "vipllava.modeling.VipLlavaForConditionalGeneration",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrForConditionalGeneration",
     "qianfan_ocr": "qianfan_ocr.modeling.QianfanOCRForConditionalGeneration",
@@ -418,8 +433,11 @@ _CONDITIONAL = _entries({
 IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({
     "kyutai_speech_to_text": "kyutai_speech_to_text.modeling.KyutaiSpeechToTextForConditionalGeneration",
+    "audioflamingo3": "audioflamingo3.modeling.AudioFlamingo3ForConditionalGeneration",
+    "musicflamingo": "musicflamingo.modeling.MusicFlamingoForConditionalGeneration",
     "canary": "canary.modeling.CanaryForConditionalGeneration",
     "omniasr": "omniasr.OmniASRForConditionalGeneration",
+    "vibevoice_asr": "vibevoice_asr.modeling.VibeVoiceAsrForConditionalGeneration",
     "voxtral_realtime": "voxtral_realtime.modeling.VoxtralRealtimeForConditionalGeneration",
     "fun_asr_nano": "fun_asr_nano.modeling.FunAsrNanoForConditionalGeneration",
     "speech_to_text": "speech_to_text.modeling.Speech2TextForConditionalGeneration",
@@ -450,6 +468,9 @@ CTC = _entries({
     "wavlm": "wavlm.modeling.WavLMForCTC",
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
+DEPTH_ESTIMATION = _entries({
+    "depth_anything": "depth_anything.modeling.DepthAnythingForDepthEstimation",
+})
 TEXT_RECOGNITION = _entries({
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.modeling.PPOCRV5MobileRecForTextRecognition",
     "pp_ocrv5_server_rec": "pp_ocrv5_server_rec.modeling.PPOCRV5ServerRecForTextRecognition",
@@ -459,10 +480,15 @@ TEXT_RECOGNITION = _entries({
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "rt_detr_v2": "rt_detr_v2.processing.RTDetrV2Processor",
+    "d_fine": "d_fine.processing.DFineProcessor",
     "kyutai_speech_to_text": "kyutai_speech_to_text.processing.KyutaiSpeechToTextProcessor",
+    "audioflamingo3": "audioflamingo3.processing.AudioFlamingo3Processor",
+    "musicflamingo": "musicflamingo.processing.MusicFlamingoProcessor",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrProcessor",
     "minicpmv4_7": "minicpmv4_7.processing.MiniCPMV4_7Processor",
+    "vibevoice_asr": "vibevoice_asr.processing.VibeVoiceAsrProcessor",
     "voxtral_realtime": "voxtral_realtime.processing.VoxtralRealtimeProcessor",
     "granite4_vision": "granite4_vision.processing.Granite4VisionProcessor",
     "canary": "canary.processing.CanaryProcessor",
@@ -477,6 +503,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "fast_vlm": "native.llava.processing_llava.LlavaProcessor",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
+    "depth_anything": "depth_anything.processing.DepthAnythingProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecProcessor",
     "pp_ocrv5_server_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecProcessor",
     "pp_ocrv6_small_rec": "pp_ocrv6_rec.processing.PPOCRV6SmallRecProcessor",
@@ -503,11 +530,13 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "wav2vec2-conformer": "wav2vec2_conformer.processing.Wav2Vec2ConformerProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructProcessor",
     "donut": "donut.processing.DonutProcessor",
+    "grounding-dino": "grounding_dino.processing.GroundingDinoProcessor",
     "sew": "sew.processing.SEWProcessor",
     "sew-d": "sew_d.processing.SEWDProcessor",
     "wavlm": "wavlm.processing.WavLMProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
     "video_llama_3": "video_llama_3.processing.VideoLlama3Processor",
+    "hyperclovax_vision_v2": "hyperclovax_vision_v2.processing.HyperCLOVAXVisionV2Processor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
     "lighton_ocr": "lighton_ocr.processing.LightOnOcrProcessor",
     "qianfan_ocr": "qianfan_ocr.processing.QianfanOCRProcessor",
@@ -535,13 +564,18 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
-    "apertus1p5", "canary", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
-    "granite4_vision", "kyutai_speech_to_text",
+    "rt_detr_v2",
+    "apertus1p5", "canary", "d_fine", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
+    "granite4_vision", "grounding-dino", "kyutai_speech_to_text",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
+    "depth_anything",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "pp_ocrv5_server_rec",
     "pp_ocrv6_small_rec", "pp_ocrv6_tiny_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "speecht5",
     "qianfan_ocr", "trocr_vision", "udop", "video_llava", "video_llama_3",
+    "vibevoice_asr",
+    "audioflamingo3",
+    "musicflamingo",
     "voxtral_realtime",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
@@ -551,6 +585,7 @@ VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "instructblipvideo": "instructblip.processing.InstructBlipVideoVideoProcessor",
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",
     "video_llama_3": "video_llama_3.processing.VideoLlama3VideoProcessor",
+    "hyperclovax_vision_v2": "native.qwen2_vl.video_processing_qwen2_vl.Qwen2VLVideoProcessor",
     "hy_v4_vl": "hy_v4_vl.processing.HYV4VLVideoProcessor",
     "ovis2_5": "ovis2_5.native_processor.Ovis2_5VideoProcessor",
     "molmo2": "molmo2.processing.Molmo2VideoProcessor",
@@ -571,6 +606,7 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "janus": "janus.processing.JanusImageProcessor",
     "video_llama_3": "video_llama_3.processing.VideoLlama3ImageProcessor",
+    "hyperclovax_vision_v2": "native.qwen2_vl.image_processing_qwen2_vl.Qwen2VLImageProcessor",
     "video_llama_3_vision": "video_llama_3.processing.VideoLlama3ImageProcessor",
     "minicpm_ocr": "minicpm_ocr.processing.MiniCPMOcrImageProcessor",
     "minicpmv4_7": "native.minicpmv4_6.image_processing_minicpmv4_6.MiniCPMV4_6ImageProcessor",
@@ -584,6 +620,9 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "fast_vlm": "native.clip.image_processing_clip.CLIPImageProcessor",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridImageProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
+    "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
+    "rt_detr_v2": "rt_detr_v2.processing.RTDetrV2ImageProcessor",
+    "d_fine": "d_fine.processing.DFineImageProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "pp_ocrv5_server_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "pp_ocrv6_small_rec": "pp_ocrv6_rec.processing.PPOCRV6SmallRecImageProcessor",
@@ -593,6 +632,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "instructblipvideo": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
     "donut": "donut.processing.DonutImageProcessor",
+    "grounding-dino": "grounding_dino.processing.GroundingDinoImageProcessor",
     "idefics": "idefics.processing.IdeficsImageProcessor",
     "idefics3": "idefics3.processing.Idefics3ImageProcessor",
     "aria": "aria.processing.AriaImageProcessor",
@@ -609,6 +649,8 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
 }) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"], "qianfan_ocr": vendored.IMAGE_PROCESSOR["got_ocr2"]}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
+    "audioflamingo3": "native.whisper.feature_extraction_whisper.WhisperFeatureExtractor",
+    "musicflamingo": "native.whisper.feature_extraction_whisper.WhisperFeatureExtractor",
     "nemotron_asr_streaming": "native.nemotron_asr_streaming.processing.NemotronAsrStreamingFeatureExtractor",
     "canary": "native.parakeet.feature_extraction_parakeet.ParakeetFeatureExtractor",
     "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",
@@ -635,4 +677,8 @@ FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "apertus1p5": "apertus.feature_extraction_wavtokenizer.WavTokenizerFeatureExtractor",
     "wavtokenizer": "apertus.feature_extraction_wavtokenizer.WavTokenizerFeatureExtractor",
     "wavtokenizer_encoder": "apertus.feature_extraction_wavtokenizer.WavTokenizerFeatureExtractor",
+})
+
+TEXT_TO_WAVEFORM = vendored.TEXT_TO_WAVEFORM | _entries({
+    "vits": "vits.modeling.VitsModel",
 })

@@ -4,6 +4,100 @@
 
 Release highlights from 7.8.0 onward.
 
+## 8.0 development
+
+These changes are on `main`. For a working 7.15 installation, start with the
+[upgrade checklist](../upgrading-to-8.md) before changing dependencies.
+
+### Loading and saving
+
+- The main package runs on PyTorch without a runtime Transformers dependency.
+  Native model definitions handle loading and generation. Tokenicer handles
+  tokenization and chat templates. See [runtime coverage](../standalone-transformers-coverage.md).
+- Load with `src=` and save with `dst=`. Pass `quant=` to prepare dense
+  weights. Packed checkpoints carry their own recipe. See the
+  [migration table](../loader-quantized-redirect.md) for placement, attention,
+  compute dtypes, authentication and sharding.
+- The [weight loader](../weight-loader.md) maps published names to runtime
+  paths and preserves shared weights. Dtype adaptation preserves hooks and
+  resolves rules across aliases of the same module. [Dense export](../native-checkpoint-export.md)
+  restores published names and layouts. Pin Hub adapters by commit and digest.
+
+### Choosing and running a recipe
+
+- [Quantize](../quantize-api.md) accepts recipe strings, method configs and
+  mixed recipes. Preview target rules with `.explain()`, run with `.Run()`
+  and inspect per-module results in `run.log`. The explicit load and quantize
+  workflow remains available for processor-dependent calibration.
+- For GPTQ checkpoint consumers, compare [SignRound](../signround.md),
+  [VQRound](../vqround.md), [TesseraQ](../tesseraq.md), [Qronos](../qronos.md), [QuantEase](../quantease.md)
+  and [TSGO](../tsgo.md). [CDQuant](../cdquant.md), [KronQ](../kronq.md),
+  [ReCast](../recast.md) and calibration-free [MDBF](../onecompression-ptq.md)
+  have distinct storage requirements. Check the target runtime before quantizing.
+- [DRQ](../drq.md) refines integer codes after calibrated GPTQ or AWQ
+  while keeping the original scales, zero points and packing format.
+  The [CPU replay fix](https://github.com/ModelCloud/GPTQModel/pull/11213)
+  combines repeated rows before the small singular-value calculation.
+- [MagR](../magr.md), [ResComp](../rescomp.md) and [QEP and LPCD](../onecompression-ptq.md)
+  add preprocessing or error correction to compatible recipes. See
+  [EXL3 solver settings](../exl3-solver-settings.md) for tuning the search.
+
+### Calibration and numerical behavior
+
+- [QESC](../qesc.md) calibrates supported MoE routers after attention
+  quantization and before GPTQ quantizes the experts. Set `qesc_top_k`
+  explicitly to choose how many expert scores to keep per calibration token.
+  Saved checkpoints retain dense routers and standard GPTQ packing. Layer
+  checkpoint resume is unavailable. [PR #11186](https://github.com/ModelCloud/GPTQModel/pull/11186)
+- [Dataset mask classification](../attention-mask-keep-classification.md)
+  distinguishes all-padding rows from additive masks. Gemma 4 and Gemma 4
+  Unified share visibility logic between native execution and layer replay,
+  including image groups and sliding windows. [Mask handling](https://github.com/ModelCloud/GPTQModel/pull/10772)
+  · [Gemma replay](https://github.com/ModelCloud/GPTQModel/pull/10765)
+- Sensitive calibration and solver operations disable ambient autocast.
+  Per-device partials are combined in device order, including QEP residuals.
+  These changes reduce sensitivity to the caller's precision context and
+  worker completion order. [Autocast](https://github.com/ModelCloud/GPTQModel/pull/10769)
+  · [Reduction order](https://github.com/ModelCloud/GPTQModel/pull/10761)
+- On Apple MPS, [MACaQ](https://github.com/ModelCloud/GPTQModel/pull/10803)
+  computes the Hessian-weighted error on CPU and
+  [Paro](https://github.com/ModelCloud/GPTQModel/pull/10804) accumulates epoch
+  loss there. Both retain float64 precision. CPU and CUDA keep local arithmetic.
+- Plain GPTQ can retry CUDA Hessian allocation with smaller chunks or fall
+  back to CPU. See [memory pressure and shared Hessians](../multi_gpu_quantization.md#shared-gptq-hessians-under-cuda-memory-pressure).
+
+### Models and inference
+
+- [Falcon eager attention](https://github.com/ModelCloud/GPTQModel/pull/11206)
+  uses the configured scaling factor. [Training dropout](https://github.com/ModelCloud/GPTQModel/pull/11208)
+  applies with or without ALiBi and remains disabled in evaluation mode.
+- [Audio Flamingo 3](../supported-models.md#audio-flamingo-3) accepts 16 kHz
+  audio for text generation. GPTQ and plain AWQ pack its Qwen2 decoder
+  while the Whisper encoder and audio projector stay dense.
+- [Depth Anything V2 Small](../supported-models.md#depth-anything-v2-small)
+  estimates relative monocular depth with native image preprocessing and
+  supports 4-bit GPTQ and plain AWQ in its DINOv2 backbone.
+- [D-FINE Nano](../supported-models.md#d-fine-nano) detects objects in RGB
+  images. GPTQ and plain AWQ pack six hybrid encoder projections and leave
+  the backbone and box refinement decoder dense.
+- [MMS VITS English](../supported-models.md#mms-vits-speech-synthesis)
+  synthesizes speech from text. GPTQ and plain AWQ pack 24 text attention
+  projections. The duration model and waveform decoder stay dense.
+- [Model coverage](../supported-models.md) now includes encoder-decoder
+  translation and summarization (Marian, NLLB, LED), document recognition
+  (PaddleOCR-VL, TrOCR), image and video understanding (Molmo2, VideoLLaMA3)
+  and speech recognition (Kyutai, Parakeet, VibeVoice ASR, Whisper).
+  The [speech guide](../speech-calibration.md) compares sample rates, packed
+  components and transcript decoding. Check each entry for
+  the components that can be quantized.
+- [AllSpark](../allspark-checkpoint-layout.md) uses cuBLAS for eligible large
+  prefills. Fused GPTQ supports larger RDNA4 batches. The
+  [KV cache tool](../../scripts/calibrate_kv_cache.py) compares retained storage
+  for dense, TurboQuant and SealKV caches. [Evaluation](../measurement.md)
+  releases logits between batches and improves KL divergence and RMSE calculations.
+
+[Compare all changes since 7.15](https://github.com/ModelCloud/GPTQModel/compare/v7.15.0...main)
+
 ## 7.15.0
 
   * **NF28 and NF57** extend NF12-style packing to FP32 and FP64, with nominal rates of 28 and 57 bits per weight before escapes and metadata. Each format reconstructs the original weight bits, including escaped groups. The standalone linear layers support CPU, CUDA, ROCm and MLX/Metal. Arithmetic mode and reduction order determine output rounding. [Format and kernels](../../gptqmodel_ext/nfx/README.md)
@@ -31,6 +125,33 @@ Release highlights from 7.8.0 onward.
   * **Checkpoint validation** rejects invalid codes, scales, and packed buffers across several quantizers. FITQ and Tetra now honor the configured fallback threshold for low-coverage modules.
   * **Fusion** fails closed when a parent forward is decorated or otherwise unrecognized, and `remove()` restores the native forward and source operands without raising, so a model is never left with a half-installed fused forward. [Fusion planner](../fusion-planner.md)
   * **Correctness** restores Transformers-compatible initialization for Nemotron-H (Mamba `A_log`/`D`/`dt_bias` and construction RNG), keeps the Cohere2 checkpoint attention parameter layout, declares the fused `phi4_multimodal` gate/up projection, restores Qwen3.5 placement and gated-norm rounding parity, preserves Whisper encoder positional embeddings across reload, exposes `dtype` on online BitNet ternary projections, keeps Tetra width probes boolean, and repairs the `xing4_0`/HY-V4 port imports.
+
+## 7.14.0
+
+Added SINQ, TWLA, Tetra and NVFP4, runtime TurboQuant KV compression and
+single-file packaging. Calibration can spill activations to disk and resume
+at subset boundaries. The native weight loader replaced Accelerate for
+placement. The CLI gained `gptqmodel doctor`.
+[Release notes](https://github.com/ModelCloud/GPTQModel/releases/tag/v7.14.0)
+
+## 7.12.2
+
+Improved input-weighted scale fitting and AWQ padding handling, reduced GPTQ
+and QQQ temporary memory, and expanded EXL3 fractional rates and asymmetric
+GPTQ inference with Marlin.
+[Release notes](https://github.com/ModelCloud/GPTQModel/releases/tag/v7.12.2-v2)
+
+## 7.11.4
+
+Updated SmoothMSE weighting, bounded retained activations for AWQ and Paro,
+and improved tiled TorchLinear inference and LoRA prefill.
+[Release notes](https://github.com/ModelCloud/GPTQModel/releases/tag/v7.11.4)
+
+## 7.11.2
+
+Added SenseNova-Loop and Decision Transformer quantization, NF12 and MACaQ
+resume support, and fixes for padded and multimodal calibration positions.
+[Release notes](https://github.com/ModelCloud/GPTQModel/releases/tag/v7.11.2)
 
 ## 7.11.0
 

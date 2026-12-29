@@ -49,6 +49,12 @@ def _config_classes():
     return sorted(classes, key=lambda param: param.id)
 
 
+def _config_kwargs(config_cls, **kwargs):
+    if config_cls is config_module.QescConfig:
+        kwargs.setdefault("qesc_top_k", 4)
+    return kwargs
+
+
 def _numeric_fields(config_cls):
     try:
         hints = get_type_hints(config_cls)
@@ -71,7 +77,7 @@ def test_every_numeric_option_rejects_non_finite_values(config_cls):
     for name in _numeric_fields(config_cls):
         for bad in NON_FINITE:
             with pytest.raises(REJECTED):
-                config_cls(offload_to_disk=False, **{name: bad})
+                config_cls(**_config_kwargs(config_cls, offload_to_disk=False, **{name: bad}))
             checked += 1
     assert checked, f"{config_cls.__name__} has no numeric field to validate"
 
@@ -140,7 +146,11 @@ def test_every_numeric_option_rejects_non_finite_values_through_dynamic(config_c
     for name in sorted(config_module._numeric_annotated_fields(config_cls)):
         for bad in NON_FINITE:
             with pytest.raises(REJECTED):
-                config_cls(offload_to_disk=False, dynamic={"+:.*": {name: bad}})
+                config_cls(**_config_kwargs(
+                    config_cls,
+                    offload_to_disk=False,
+                    dynamic={"+:.*": {name: bad}},
+                ))
             checked += 1
     assert checked, f"{config_cls.__name__} has no numeric field to validate"
 

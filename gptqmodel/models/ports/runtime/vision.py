@@ -354,7 +354,39 @@ def get_vision_merged_shape(
     return int(target_sizes[0, 0].item()) // window_h, int(target_sizes[0, 1].item()) // window_w
 
 
+def deformable_bilinear_sample(memory, spatial_shapes, sampling_locations, weights, sample_counts):
+    """Aggregate per-head image samples from normalized xy coordinates.
+
+    Memory is [batch, flattened spatial positions, heads, head width].
+    Sampling locations and weights concatenate all feature levels on the
+    point axis, with shapes [batch, queries, heads, total points, 2] and
+    [batch, queries, heads, total points]. Each level may use a different
+    number of points. The output is [batch, queries, heads * head width].
+    """
+    batch, tokens, heads, head_width = memory.shape
+    lengths = [height * width for height, width in spatial_shapes]
+    if sum(lengths) != tokens:
+        raise ValueError("Feature shapes do not cover the deformable attention memory")
+    per_level = memory.permute(0, 2, 3, 1).flatten(0, 1).split(lengths, dim=-1)
+    locations = sampling_locations.permute(0, 2, 1, 3, 4).flatten(0, 1)
+    sampled = []
+    for flat, xy, (height, width) in zip(
+        per_level, locations.split(sample_counts, dim=-2), spatial_shapes, strict=True,
+    ):
+        feature = flat.reshape(batch * heads, head_width, height, width)
+        grid = 2 * xy - 1
+        if feature.device.type == "cpu" and feature.dtype in {torch.float16, torch.bfloat16}:
+            feature, grid = feature.float(), grid.float()
+        else:
+            grid = grid.to(feature.dtype)
+        sampled.append(F.grid_sample(feature, grid, align_corners=False).to(memory.dtype))
+    weighted = torch.cat(sampled, dim=-1) * weights.transpose(1, 2).flatten(0, 1).unsqueeze(1)
+    return weighted.sum(-1).reshape(batch, heads * head_width, -1).transpose(1, 2).contiguous()
+
+
+
 __all__ = [
+    "deformable_bilinear_sample",
     "get_max_seqlen",
     "get_vision_attention_seqlens",
     "get_vision_cu_seqlens",

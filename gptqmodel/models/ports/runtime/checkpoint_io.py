@@ -17,7 +17,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Mapping
 
 import pcre
 import torch
@@ -87,7 +87,14 @@ class LoadStateDictConfig:
     disable_mmap: bool | None = None
     checkpoint_sidecar: CheckpointSidecar | None = None
     dense_dtypes: DtypeConfig | None = None
-    storage_dtypes: dict = field(default_factory=dict)
+    storage_dtypes: Mapping[str, torch.dtype] = field(default_factory=dict)
+
+    def resolve_storage_dtypes(self, model, tensors):
+        """Plan dense storage using the loader's canonical tensor names."""
+        from ....dtypes import DtypePlan
+
+        model.dtypes = DtypePlan.resolve(model, self.dense_dtypes, self.dtype, tensors)
+        return model.dtypes.parameters
 
     @property
     def is_quantized(self) -> bool:
@@ -805,11 +812,6 @@ def load_checkpoint_weights(model, state_dict, checkpoint_files, load_config):
     if from_files:
         _fill_checkpoint_sidecar(model, state_dict, load_config)
 
-    if getattr(load_config, "dense_dtypes", None) is not None:
-        from ....dtypes import DtypePlan
-
-        model.dtypes = DtypePlan.resolve(model, load_config.dense_dtypes, load_config.dtype, state_dict)
-        load_config = replace(load_config, storage_dtypes=model.dtypes.parameters)
     loading_info, _ = convert_and_load_state_dict_in_model(
         model=model,
         state_dict=state_dict,

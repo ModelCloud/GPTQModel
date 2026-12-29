@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Quantization guide and end-to-end recipes
 
-This guide follows the current GPT-QModel API. Start with the
+This guide uses the 8.0 development API. [Upgrading from 7.15](upgrading-to-8.md) covers installation and checkpoint compatibility. Start with the
 [installation instructions](../README.md#install-), then choose a recipe below.
 The examples use a supported causal language model on one CUDA GPU. Model
 downloads require network access; gated models also require Hugging Face access.
@@ -12,7 +12,9 @@ Use an unquantized model ID or local checkpoint as the source.
 ## Choose weight and activation precision
 
 `W4A16` means 4-bit weights and 16-bit activations. `bits` controls weight
-quantization; `dtype=torch.float16` or `torch.bfloat16` controls the model dtype.
+quantization. Use `dtypes=DtypeConfig(compute=torch.float16)` to select compute
+precision. Set `weights=` inside `DtypeConfig` to control dense weight storage.
+See [storage and compute](loader-quantized-redirect.md#weight-storage-and-compute).
 Neither `desc_act` (activation ordering) nor AWQ's activation-aware calibration
 means that activations are stored in INT4. Scales, zero points, codebooks, and
 unquantized modules add storage beyond the nominal weight bit width.
@@ -21,8 +23,11 @@ unquantized modules add storage beyond the nominal weight bit width.
 | --- | --- | --- | --- |
 | GPTQ | Integer 2, 3, 4, 5, 6, 7, or 8 bits | Normally FP16/BF16; kernel support varies by bit width | Required |
 | [OSTQuant](ostquant.md) | Integer weights in the GPTQ layout; start with 4 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes transform optimization |
+| [QuantEase](quantease.md) | GPTQ, 2–8 bits | GPTQ kernels for the selected layout | Required. Revisits columns with cyclic coordinate descent. |
+| [SignRound](signround.md) | GPTQ, 2–8 bits | GPTQ kernels for the selected layout | Required. Learns rounding offsets and group clipping for each linear layer. |
 | [VQRound](vqround.md) | Integer weights in the GPTQ layout; 2–8 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes Hessian-aware residual initialization and vector-quantized rounding |
 | [TSGO](tsgo.md) | Integer weights in the GPTQ layout; 2–8 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; includes grid optimization and optional drift refinement |
+| [TesseraQ](tesseraq.md) | Integer weights in the GPTQ layout; 2, 3, or 4 bits | Normally FP16/BF16; uses the GPTQ kernels | Required; block-level reconstruction with progressive adaptive rounding and scale tuning |
 | AWQ | Integer weights; start with 4 bits | Normally FP16/BF16; optimized kernels commonly require 4-bit weights | Required |
 | RTN | Rounded integer weights exported in GPTQ or AWQ layout | Normally FP16/BF16, according to the destination kernel | Not required |
 | SINQ | Sinkhorn-normalized uniform affine or NF4/NF3 codebook weights | FP16/BF16 with column scaling in the FP32 reconstruction | Not required |
@@ -30,7 +35,7 @@ unquantized modules add storage beyond the nominal weight bit width.
 | Paro | INT4 with learned rotations | FP16/BF16 | Required; includes optimization |
 | QQQ | Symmetric INT4, group size 128 or -1 | Dynamic INT8 activation quantization inside the linear operation; FP16/BF16 inputs and outputs | Required |
 | GGUF | Format-specific blocks, e.g. Q4_0 or Q4_K_M | Native kernels consume floating-point activations | Not required |
-| FP8 | E4M3 or E5M2 weights with scales | The native Torch path consumes floating-point activations; this config alone does not select W8A8 | Not required |
+| [FP8 input](#fp8-weights-load-only) | Existing E4M3 or E5M2 weights with scales | Torch uses floating-point activations by default | Loading only. Requantization follows the destination recipe. |
 | BitsAndBytes 4-bit | NF4 or FP4 | Floating-point activations | Not required |
 | BitsAndBytes 8-bit | INT8 | Native INT8 matmul quantizes activations dynamically; fallback arithmetic can differ | Not required |
 | EXL3 | Variable-rate codebooks; `bits` is a target average bits per weight | Floating-point model activations | Required |
@@ -43,8 +48,9 @@ device combination works. Check the [method/format/backend matrix](support-matri
 and [hardware table](support-matrix.md#hardware-and-operating-systems). `BACKEND.AUTO`
 selects a compatible installed kernel; it cannot make an unsupported combination
 valid. The portable Torch kernels are useful for establishing a working baseline.
-An FP8 **source checkpoint** decoded for requantization is also distinct from
-choosing an FP8 **output recipe**.
+You can decode a supported FP8 source for conversion to another format.
+GPT-QModel cannot produce an FP8 weight checkpoint. FP8 activation options
+for GPTQ affect computation while the stored weights remain INT4.
 
 ### Requantizing a native floatx checkpoint
 
@@ -303,6 +309,20 @@ hipcc cannot build it (#5109) - and serve as the in-session kernel, so
 interleaved checkpoint. On CUDA an AUTO load still selects the native kernel;
 on CPU and ROCm the same AUTO load resolves the portable reader, because these
 two layouts have no Triton kernel.
+
+### Refine GPTQ or AWQ codes with DRQ
+
+To compare refinement with a 4-bit baseline, run the same calibration twice
+from the dense checkpoint. For the second run, set `drq=True` on
+`GPTQConfig(bits=4, group_size=128, desc_act=False)` or
+`AWQConfig(bits=4, group_size=128, sym=False)`. Keep the same examples,
+order and evaluation settings. Save each run in a separate directory.
+
+DRQ changes integer codes on the fitted grid. It keeps the format and
+inference kernels, so measure held-out quality and extra calibration time.
+A module can retain its original codes. Check [compatible formats and
+settings](drq.md#supported-scope) before adding other options. DRQ requires
+calibration and cannot be combined with GSQ or activation ordering.
 
 ### RTN W4A16 without calibration
 

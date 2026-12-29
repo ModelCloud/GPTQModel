@@ -99,10 +99,18 @@ _STEP5_VL_OVERRIDES = {
     "projector_bias": False, "vision_select_layer": -1,
 }
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
+    "rt_detr_v2": {"default": _released("rt_detr_v2/r18vd.json")},
+    "d_fine": {"default": _released("d_fine/config.json")},
+    "vits": {"default": _released("vits/mms_tts_eng.json")},
     "fsmt": {"default": _released("fsmt/config.json")},
     "switch_transformers": {"default": _released("switch_transformers/config.json")},
+    "vibevoice_asr": {"default": _released("vibevoice_asr/config.json")},
+    "audioflamingo3": {"default": _released("audioflamingo3/config.json")},
+    "musicflamingo": {"default": _released("musicflamingo/config.json")},
     "granite4_vision": {"default": _released("granite4_vision/config.json")},
+    "grounding-dino": {"default": _released("grounding_dino/config.json")},
     "kyutai_speech_to_text": {"default": _released("kyutai_speech_to_text/config.json")},
+    "depth_anything": {"default": _released("depth_anything/config.json")},
     "pp_ocrv5_server_rec": {"default": _released("pp_ocrv5_server_rec/config.json")},
     "qianfan_ocr": {"default": _released("qianfan_ocr/config.json")},
     "blip-2": {"flan-t5-xl": _released("blip2/flan_t5_xl_config.json")},
@@ -123,6 +131,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "led": {"default": _released("led/base_16384_ms2_config.json")},
     "pegasus_x": {"default": _released("pegasus_x/base_config.json")},
     "video_llama_3": {"default": _released("video_llama_3/config.json")},
+    "hyperclovax_vision_v2": {"default": _released("hyperclovax_vision_v2/config.json")},
     "deepseek_vl_hybrid": {"default": _released("deepseek_vl_hybrid/config.json")},
     "janus": {"default": _released("janus/config.json")},
     "longt5": {

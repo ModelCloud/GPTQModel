@@ -255,6 +255,7 @@ PROCESSOR_METADATA_FILES = (
 # faster hipBLASLt kernels. AWQ and weight-only (RTN) keep hipBLASLt.
 _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.GPTQ,
+    ProcessorStep.QESC,
     ProcessorStep.TWLA,
     ProcessorStep.G2PTQ,
     ProcessorStep.QQQ,
@@ -265,6 +266,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.CDQUANT,
     ProcessorStep.KRONQ,
     ProcessorStep.RECAST,
+    ProcessorStep.TESSERAQ,
     ProcessorStep.MACAQ,
     ProcessorStep.NVFP4,
     ProcessorStep.PARO,
@@ -1178,7 +1180,7 @@ log = setup_logger()
 # #6170). GPTQ's TRITON packer is CUDA-only; its portable counterpart is
 # ``TorchLinear``, which reads the same packed layout.
 _IN_SESSION_KERNEL_METHODS = frozenset(
-    {METHOD.AWQ, METHOD.GPTQ, METHOD.QQQ, METHOD.TWLA, METHOD.GGUF}
+    {METHOD.AWQ, METHOD.GPTQ, METHOD.QESC, METHOD.QQQ, METHOD.TWLA, METHOD.GGUF}
 )
 
 
@@ -3594,6 +3596,27 @@ class BaseQModel(nn.Module):
         _reset_peak_vram_stats(vram_devices)
 
         embed_quant_config = self._normalize_embed_quant_config(embed)
+        if self.quantize_config.method == METHOD.QESC:
+            if not self.quantize_config.true_sequential:
+                raise ValueError(
+                    "QESC requires `true_sequential=True` so the attention path is "
+                    "quantized before router calibration."
+                )
+            if embed_quant_config is not None:
+                raise NotImplementedError(
+                    "QESC does not support `embed` quantization; calibrate the "
+                    "decoder routers on an unquantized embedding endpoint."
+                )
+            if calibration.has_attention_sink_exclusion:
+                raise ValueError(
+                    "QESC does not support attention-sink token exclusion; "
+                    "remove the excluding `SinkTokenPolicy` for this run."
+                )
+        if self.quantize_config.method == METHOD.TESSERAQ:
+            if embed_quant_config is not None:
+                raise NotImplementedError("TesseraQ does not support `embed` quantization.")
+            if adapter is not None or self.quantize_config.adapter is not None:
+                raise NotImplementedError("TesseraQ does not support EoRA adapter generation.")
         if embed_quant_config is not None and not self.quantized:
             embed_mode = embed_quant_config.embed_quant_mode
             if (
@@ -4063,7 +4086,14 @@ class BaseQModel(nn.Module):
             deterministic=_needs_deterministic_hessian(run_plan)
             or (run_plan.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset())
         )
-        with blas_context:
+        precision_context = nullcontext()
+        if self.quantize_config.method == METHOD.QESC:
+            from ..quantization.gptq import native_correction_precision
+
+            precision_context = native_correction_precision(
+                as_torch_device(self.quantize_config.device or CPU)
+            )
+        with blas_context, precision_context:
             if is_ostquant:
                 from ..quantization.ost import apply_ostquant
 
@@ -4259,6 +4289,11 @@ class BaseQModel(nn.Module):
         # without ``__init__`` and have no quantize config, so read it
         # defensively, as the embedding path below already does.
         quantize_config = getattr(self, "quantize_config", None)
+        if getattr(quantize_config, "method", None) == METHOD.QESC:
+            raise NotImplementedError(
+                "QESC does not support `requantize()`; reload the saved QESC "
+                "checkpoint and quantize a fresh model instead."
+            )
         moequant = getattr(quantize_config, "moequant", None)
         if moequant is not None and moequant.ebss is not None:
             raise ValueError(
@@ -4897,9 +4932,20 @@ class BaseQModel(nn.Module):
         # source copy. Other quantizers compute their diff in the source dtype,
         # so they keep the existing release-on-restore behavior.
         self._needs_w_wq_diff = self._has_eora and bool(
-            {ProcessorStep.GPTQ, ProcessorStep.G2PTQ} & set(run_plan.processors)
+            {ProcessorStep.GPTQ, ProcessorStep.G2PTQ, ProcessorStep.QESC}
+            & set(run_plan.processors)
         )
 
+        qesc_teacher_cache = None
+        if self.quantize_config.method == METHOD.QESC:
+            from ..quantization.qesc import collect_qesc_teacher_cache
+
+            qesc_teacher_cache = collect_qesc_teacher_cache(
+                self.model,
+                prepared_dataset,
+                top_k=int(self.quantize_config.qesc_top_k),
+                variant=str(self.quantize_config.qesc_variant),
+            )
         processors = []
         try:
             for step in run_plan.processors:
@@ -4944,6 +4990,8 @@ class BaseQModel(nn.Module):
                     processors.append(factory(**args, backend=run_plan.pack_backend))
                 elif step is ProcessorStep.KRONQ:
                     processors.append(factory(**args, kronq_gradients=kronq_gradients))
+                elif step is ProcessorStep.QESC:
+                    processors.append(factory(**args, teacher_cache=qesc_teacher_cache))
                 elif step in (ProcessorStep.AWQ, ProcessorStep.PARO, ProcessorStep.G2PTQ):
                     processors.append(factory(
                         **args, gptq_model=self, model=self.model,
@@ -5000,6 +5048,10 @@ class BaseQModel(nn.Module):
             release_failed_run_processors(processors)
             raise
         finally:
+            if qesc_teacher_cache is not None:
+                from ..quantization.qesc import clear_qesc_teacher_cache
+
+                clear_qesc_teacher_cache(qesc_teacher_cache)
             # OSTQuant may have replaced the fused model with a meta shell
             # backed by a temporary checkpoint. The loop's exit recovery has
             # materialized every module by now, so the temporary payload is no
@@ -10202,7 +10254,9 @@ class BaseQModel(nn.Module):
             METHOD.SIGNROUND,
             METHOD.VQROUND,
             METHOD.OSTQUANT,
+            METHOD.QESC,
             METHOD.TSGO,
+            METHOD.TESSERAQ,
             METHOD.GGUF,
             METHOD.FP8,
             METHOD.BITSANDBYTES,
@@ -10224,7 +10278,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/TSGO/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

@@ -141,7 +141,7 @@ the fused kernel has a measured model-level decode win.
 
 ```mermaid
 flowchart TD
-    A["x in activation dtype"] --> B["Cast to FP32 and rotate: Q x"]
+    A["x in activation dtype"] --> B["FP32 sign multiply and rotate: Q x"]
     B --> C{"codes present?"}
     C -- no --> E["Zero block contribution"]
     C -- yes --> D{"CPU with more than 8 threads?"}
@@ -151,12 +151,12 @@ flowchart TD
     H --> I["F.linear over tile"]
     I --> J{"more rows?"}
     J -- yes --> H
-    J -- no --> K["Concatenate tile outputs"]
+    J -- no --> K["Concatenate tile outputs and release tiles"]
     E --> L["Add rotated tail columns"]
     G --> L
     K --> L
-    L --> M["Add bias once in FP32"]
-    M --> N["Cast to the input dtype"]
+    L --> M["Add bias once in FP32 in place"]
+    M --> N["Release rotated activation and cast to input dtype"]
 ```
 
 `forward` decodes bounded row tiles on CPU and on accelerators rather than
@@ -171,7 +171,13 @@ points once and fuses the gain and row scale into one multiply; accelerator
 tiles use the vectorized `tetra_decode_words` gather, which matches the
 full-layer decode and avoids the blockwise decoder's per-block launch
 overhead. Each tile is released after its `F.linear`, so no dense weight
-outlives the operation.
+outlives the operation. `rotation_signs` is FP32, so its elementwise multiply
+promotes FP16/BF16 activations without a separate full-width FP32 cast; dtypes
+wider than FP32 still narrow to FP32. The concatenated tile list is released
+before the tail and bias epilogue, which updates the FP32 output in place, and
+the rotated activation is released before the final dtype cast. The transient
+scratch measurements and before/after diagrams are in
+[Tetra and LLVQ portable forward scratch](kernel-scratch-lifecycle.md#tetra-and-llvq-portable-forward-scratch).
 
 | Aspect (4,096 x 4,096 layer) | Before | After |
 | --- | ---: | ---: |

@@ -324,3 +324,108 @@ def test_independent_meta_parameters_do_not_imply_a_tie():
     plan = DtypePlan.resolve(model, config, torch.float32)
     assert plan.for_module("0") == torch.float16
     assert plan.for_module("1") == torch.float32
+
+
+@pytest.mark.parametrize("stored", [0, 1, 2])
+@pytest.mark.parametrize("kind", ["chain", "cycle", "mixed"])
+def test_transitive_ties_resolve_from_any_saved_copy(stored, kind):
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(*(torch.nn.Linear(4, 4, bias=False) for _ in range(3)))
+    ties = {"2.weight": "1.weight"}
+    if kind == "mixed":
+        model[1].weight = model[0].weight
+        ties = {"1.weight": "2.weight"}
+    else:
+        ties["1.weight"] = "0.weight"
+        if kind == "cycle":
+            ties["0.weight"] = "2.weight"
+    model.all_tied_weights_keys = ties
+    state = {f"{stored}.weight": model[stored].weight.half()}
+    plan = DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+    assert all(plan.for_module(str(i)) == torch.float16 for i in range(3))
+
+    state[f"{(stored + 1) % 3}.weight"] = model[0].weight
+    with pytest.raises(ValueError, match="tied"):
+        DtypePlan.resolve(model, DtypeConfig(), torch.float32, state)
+
+
+def test_dynamic_rules_are_immutable_and_reusable():
+    from copy import deepcopy
+    from dataclasses import asdict, replace
+
+    from gptqmodel import DtypeConfig
+
+    rules = {"head": torch.float16, "*": torch.bfloat16}
+    config = DtypeConfig(dynamic=rules)
+    rules["head"] = torch.float32
+    assert config.dynamic["head"] == torch.float16
+    with pytest.raises(TypeError):
+        config.dynamic["head"] = torch.int64
+    assert deepcopy(config) == config
+    assert DtypeConfig(**asdict(config)) == config
+    assert replace(config, compute=torch.float32).dynamic == config.dynamic
+
+
+def test_dynamic_rule_order_affects_config_equality():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    specific = DtypeConfig(dynamic={"0": torch.float16, "*": torch.bfloat16})
+    general = DtypeConfig(dynamic={"*": torch.bfloat16, "0": torch.float16})
+    assert DtypePlan.resolve(model, specific, torch.float32).for_module("0") == torch.float16
+    assert DtypePlan.resolve(model, general, torch.float32).for_module("0") == torch.bfloat16
+    assert specific != general
+    assert len({specific, general, DtypeConfig(dynamic=specific.dynamic)}) == 2
+
+
+@pytest.mark.parametrize("field", ["parameters", "buffers"])
+def test_dtype_plan_snapshots_storage(field):
+    from copy import deepcopy
+
+    from gptqmodel import DtypePlan
+
+    entries = {"a": torch.float16, "b": torch.int64}
+    plan = DtypePlan(torch.float32, **{"parameters": {}, field: entries})
+    entries.clear()
+    assert plan.for_tensor("a") == torch.float16
+    assert plan.for_tensor("b") == torch.int64
+    with pytest.raises(TypeError):
+        getattr(plan, field)["a"] = torch.float32
+    reverse = {"b": torch.int64, "a": torch.float16}
+    reordered = DtypePlan(torch.float32, **{"parameters": {}, field: reverse})
+    assert plan == reordered == deepcopy(plan)
+    assert hash(plan) == hash(reordered)
+
+
+def test_installed_dtype_metadata_is_read_only():
+    from gptqmodel import DtypeConfig, DtypePlan
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4))
+    plan = DtypePlan.resolve(model, DtypeConfig(weights=torch.float16), torch.float32)
+    model.half()
+    plan.install(model)
+    with pytest.raises(TypeError):
+        model.dtypes.parameters["0.weight"] = torch.float32
+    with pytest.raises(TypeError):
+        plan.parameters["0.weight"] = torch.float32
+    assert model._planned_storage_dtypes["0.weight"] == model[0].weight.dtype
+
+
+def test_renamed_checkpoint_preserves_weight_and_bias_storage(tmp_path):
+    from safetensors.torch import load_file, save_file
+    from test_resave_preserves_checkpoint_dtypes_4379 import _tiny_source
+
+    from gptqmodel import DtypeConfig
+
+    source = _tiny_source(tmp_path / "renamed")
+    path = source / "model.safetensors"
+    state = load_file(path)
+    prefix = "model.layers.0.self_attn.q_proj"
+    state[f"{prefix}.bias"] = torch.randn_like(state[f"{prefix}.bias"], dtype=torch.float16)
+    save_file(state, path, metadata={"format": "pt"})
+    wrapped = GPTQModel.load(source, device="cpu", dtypes=DtypeConfig(compute=torch.float32))
+    projection = wrapped.model.model.layers[0].self_attn.q
+    torch.testing.assert_close(projection.weight, state[f"{prefix}.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(projection.bias, state[f"{prefix}.bias"], rtol=0, atol=0)
+    assert wrapped.model(torch.tensor([[1, 2, 3]])).logits.dtype == torch.float32

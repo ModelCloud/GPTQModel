@@ -31,10 +31,13 @@
 * FOEM: Zheng, Xingyu and Qin, Haotong and Li, Yuye and Chu, Haoran and Wang, Jiakai and Guo, Jinyang and Magno, Michele and Liu, Xianglong [Paper](https://ojs.aaai.org/index.php/AAAI/article/view/40123)
 * **JointQ** by Keiji Kimura and Yuma Ichikawa (Fujitsu Limited) introduced the coupled group-scale and integer refinement used by GPT-QModel's `gptqmodel/quantization/jointq.py`. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed OneComp library. [Paper](https://arxiv.org/abs/2611.20384) · [Reference implementation](https://github.com/FujitsuResearch/OneCompression) · [JointQ guide](jointq.md)
 * **Qronos** by Shihao Zhang, Haoyu Zhang, Ian Colbert, and Rayan Saab introduced the first-code and damped-tail rounding solver used by GPT-QModel's `gptqmodel/quantization/qronos.py`. The implementation is clean-room from the paper; no code was copied from the authors' BSD-3-Clause Brevitas implementation. [Paper](https://arxiv.org/abs/2505.11695v3) · [Reference implementation](https://github.com/i-colbert/brevitas/blob/8efc4b1305c5fdc1c1d0fee88b90e95e88b8f925/src/brevitas/graph/qronos.py) · [Qronos guide](qronos.md)
+* **QESC / EAC-MoE** by Yuanteng Chen, Yuantian Shao, Peisong Wang, and Jian Cheng introduced Quantization with Expert-Selection Calibration for MoE models. GPT-QModel independently implements the Top-K MSE objective in `gptqmodel/quantization/qesc.py` with a frozen teacher and uses standard GPTQ packing for experts. [Paper](https://arxiv.org/abs/2508.01625v1) · [ACL 2025](https://aclanthology.org/2025.acl-long.633/) · [QESC guide](qesc.md)
+* **DRQ** by Yanlong Zhao, Xiaoyuan Cheng, Huihang Liu, Baihua He, Xinyu Zhang, Harrison Bo Hua Zhu, Wenlong Chen, Li Zeng, and Zhuo Sun introduced distributionally robust integer-code refinement for low-bit LLM quantization. GPT-QModel implements the method from the paper in `gptqmodel/quantization/drq.py`; no author reference code was located, so the reference revision, license, and byte parity are UNKNOWN. [Paper](https://arxiv.org/abs/2610.11226v1) · [DRQ guide](drq.md)
 * **SignRound** by Wenhua Cheng, Weiwei Zhang, Haihao Shen, Yiyang Cai, Xin He, Kaokao Lv, and Yi Liu introduced sign-based rounding and clipping optimization. GPT-QModel independently implements the solver in `gptqmodel/quantization/signround.py` for individual linear layers and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.05516v5) · [Reference implementation](https://github.com/intel/auto-round) · [SignRound guide](signround.md)
 * **QuantEase** by Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder introduced cyclic coordinate descent for layer-wise weight quantization. GPT-QModel independently implements the plain solver in `gptqmodel/quantization/quantease.py` and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.01885v2) · [Reference implementation](https://github.com/linkedin/QuantEase) · [QuantEase guide](quantease.md)
 * **TSGO** by Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, and Yongkweon Jeon introduced the two-stage grid optimization used by GPT-QModel's `gptqmodel/quantization/tsgo.py`. The implementation is clean-room from the paper; no official or third-party code was copied. [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) · [TSGO guide](tsgo.md)
 * **MagR** by Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin introduced the calibration-Hessian weight-magnitude preprocessing used by GPT-QModel's `gptqmodel/quantization/magr.py` before GPTQ or RTN grid fitting. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed repository. [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Reference implementation](https://github.com/AozhongZhang/MagR) · [MagR guide](magr.md)
+* **TesseraQ** by Yuhang Li and Priyadarshini Panda introduced block-level reconstruction with progressive adaptive rounding and learned dequantization scales. GPT-QModel implements the method clean-room from the paper and records the reference behaviour differences in its guide; no reference code was copied. [Paper](https://arxiv.org/abs/2410.19103v1) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/TesseraQ) · [TesseraQ guide](tesseraq.md)
 * **VQRound** by Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, and Yawei Li introduced vectorized reparameterization of adaptive rounding for LLM quantization. GPT-QModel independently implements the paper's initialization and hardening stages in `gptqmodel/quantization/vqround.py` and exports standard GPTQ checkpoints. [Paper](https://arxiv.org/abs/2602.02151v1) · [Reference implementation](https://github.com/zhoustan/VQRound) · [VQRound guide](vqround.md)
 * **QEP** by Yamato Arai and Yuma Ichikawa (NeurIPS 2025) introduced layer-wise quantization error propagation. [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/qep/)
 * **LPCD** by Yuma Ichikawa, Yudai Fujimoto, and Akira Sakai introduced relaxed submodule optimization followed by layer-wise quantization. [Paper](https://arxiv.org/abs/2512.01546) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/lpcd/)
@@ -305,6 +308,27 @@
   url={https://arxiv.org/abs/2505.11695v3}
 }
 
+# QESC / EAC-MoE
+@inproceedings{chen-etal-2025-eac,
+  title={{EAC-MoE}: Expert-Selection Aware Compressor for Mixture-of-Experts Large Language Models},
+  author={Chen, Yuanteng and Shao, Yuantian and Wang, Peisong and Cheng, Jian},
+  booktitle={Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers)},
+  year={2025},
+  pages={12942--12963},
+  doi={10.18653/v1/2025.acl-long.633},
+  url={https://aclanthology.org/2025.acl-long.633/}
+}
+
+# DRQ
+@misc{zhao2026drq,
+  title={{When Lower Reconstruction Loss Hurts}: Distributionally Robust Refinement for Low-Bit {LLM} Quantization},
+  author={Zhao, Yanlong and Cheng, Xiaoyuan and Liu, Huihang and He, Baihua and Zhang, Xinyu and Zhu, Harrison Bo Hua and Chen, Wenlong and Zeng, Li and Sun, Zhuo},
+  year={2026},
+  eprint={2610.11226},
+  archivePrefix={arXiv},
+  url={https://arxiv.org/abs/2610.11226v1}
+}
+
 # TSGO
 @inproceedings{kim2026tsgo,
   title={Two-Stage Grid Optimization for Group-wise Quantization of {LLMs}},
@@ -343,6 +367,17 @@
   series    = {Proceedings of Machine Learning Research},
   publisher = {PMLR},
   url       = {https://proceedings.mlr.press/v267/chen25aa.html}
+}
+
+# TesseraQ
+@misc{li2024tesseraq,
+  title={TesseraQ: Ultra Low-Bit {LLM} Post-Training Quantization with Block Reconstruction},
+  author={Li, Yuhang and Panda, Priyadarshini},
+  year={2024},
+  eprint={2410.19103},
+  archivePrefix={arXiv},
+  primaryClass={cs.LG},
+  url={https://arxiv.org/abs/2410.19103v1}
 }
 
 # VQRound

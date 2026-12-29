@@ -11,13 +11,17 @@ pages below document specific features, compatibility boundaries, and implementa
 | --- | --- |
 | Install and run a model | [Installation and quickstart](https://github.com/ModelCloud/GPTQModel/wiki/Installation-and-Quickstart) · [Loading and inference](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference) |
 | Quantize a model | [The `Quantize` API](quantize-api.md) |
+| Calibrate speech recognition models | [Sample rates, packing targets and decoding](speech-calibration.md) |
+| Check a mixed-precision rule | [Module names, matching and an offline test](module-targets.md) |
 | Choose a quantization recipe | [End-to-end quantization](quantization-guide.md) · [Configuration reference](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference) |
 | Check compatibility | [Hardware, formats, and backends](support-matrix.md) · [Supported models](supported-models.md) |
+| Schedule generation requests | [Continuous decoding and prefix reuse](continuous-decoding.md) · [Standalone conversion](../README.md#standalone-4-bit-conversion-and-inference) |
 | Run at scale | [Multi-GPU quantization](multi_gpu_quantization.md) · [Checkpoint and resume](../checkpoint.md) |
 | Recover quality and fine-tune | [EoRA](eora/README.md) · [PEFT](peft.md) · [GSQ](https://github.com/ModelCloud/GPTQModel/wiki/GSQ) |
 | Evaluate and deploy | [Evaluation](https://github.com/ModelCloud/GPTQModel/wiki/Evaluation) · [Serving](https://github.com/ModelCloud/GPTQModel/wiki/Serving) |
 | Develop model support | [Module plans](module-plan-guide.md) · [Developer guide](https://github.com/ModelCloud/GPTQModel/wiki/Developer-Guide) |
-| Read release history | [7.8–7.11](changelog/recent.md) · [Older releases](changelog/archive.md) |
+| Upgrade a 7.15 workflow | [8.0 migration and validation](upgrading-to-8.md) · [Loader keywords](loader-quantized-redirect.md) |
+| Read release history | [8.0 development and 7.8–7.15](changelog/recent.md) · [Older releases](changelog/archive.md) |
 | Credit the research | [Attributions and citations](citations.md) |
 
 ## Implementation reference
@@ -28,6 +32,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [SignRound weight quantization](signround.md)
 - [QuantEase weight quantization](quantease.md)
 - [VQRound weight quantization](vqround.md)
+- [TesseraQ block-reconstruction quantization](tesseraq.md)
 - [OSTQuant weight quantization](ostquant.md)
 - [Two-stage grid optimization (TSGO)](tsgo.md)
 - [TWLA ternary weights with low-bit activations](twla.md)
@@ -85,6 +90,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [JointQ joint scale-and-integer refinement](jointq.md)
 - [MagR weight-magnitude preprocessing](magr.md)
 - [Qronos first-code and damped-tail rounding](qronos.md)
+- [DRQ distributionally robust integer-code refinement](drq.md)
 - [Layer-type replay masks](layer-type-replay-masks.md)
 - [Quantized-checkpoint redirect](loader-quantized-redirect.md)
 - [MACaQ (MXFP4 W4A4)](macaq.md)
@@ -115,6 +121,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [FITQ trellis quantization](fitq.md)
 - [CDQuant affine group-grid quantization](cdquant.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
+- [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)

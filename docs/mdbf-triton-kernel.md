@@ -17,7 +17,7 @@ without a validated native kernel; `MDBFNativeLinear` is preferred on RTX 4090
 | Numerics | FP32 activations, BF16 activations, and factors outside the FP16 range use a Triton FP32 decode and Torch FP32 matmuls. Decoded factors agree with `decode_factor` within `1e-6`. FP16 activations whose decoded envelopes are guaranteed to fit FP16 use high/low FP16 factors: `X @ (V_hi + V_lo)` with FP32 accumulation, then `(Z_hi + Z_lo) @ (U_hi + U_lo)^T` with the `low × low` term omitted. The omitted term is below `2^-22` relative. All outputs are checked against independent dense oracles at `rtol=2e-3`, `atol=2e-3`. |
 | Determinism | The decoder has no atomics or cross-program reductions. Matmul reduction order is fixed for a shape. Repeated forwards are bitwise identical in the contract test. |
 | Architecture coverage | Executed on NVIDIA `sm_89` (RTX 4090), NVIDIA `sm_120` (RTX 5090), and AMD `gfx1201` (Radeon AI PRO R9700). No other architecture is claimed as tested. |
-| Resources | The decoder uses a 1-D `BLOCK=1024` launch with four warps, no opt-in shared-memory carveout, and no persistent workspace. Per path, transient decode and intermediate storage is released before the next path. For an `N x K` projection with inner rank `r` and `M` tokens, the peak transient factor/intermediate allocation is `max(4Kr + 4Mr, 8Mr, 4Nr + 4Mr)` bytes, excluding the required `4MN`-byte FP32 output accumulator. On `4096 x 4096`, `r = 3016`, `M = 2048`, that peak is about 74 MiB. |
+| Resources | The decoder uses a 1-D `BLOCK=1024` launch with four warps, no opt-in shared-memory carveout, and no persistent workspace. Per path, transient decode and intermediate storage is released before the next path. The FP16 high/low reconstruction uses `torch.addmm(..., out=..., out_dtype=torch.float32)` so the projections accumulate into the existing projected and output buffers instead of allocating another full FP32 product. For an `N x K` projection with inner rank `r` and `M` tokens, the peak transient factor/intermediate allocation is `max(4Kr + 4Mr, 8Mr, 4Nr + 4Mr)` bytes, in addition to the required `4MN`-byte FP32 output accumulator. On `4096 x 4096`, `r = 3016`, `M = 2048`, that transient tensor peak is about 74 MiB. |
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE = False` and `SUPPORTS_COMPILE_LEVEL = EAGER`. Launches enter `torch.cuda.device(x.device)` for multi-GPU correctness. If autograd is active and an activation or bias requires gradients, forward falls back to the differentiable reference path. |
 | Selectability | Force the reference with `backend=BACKEND.MDBF_TORCH`; force the native kernel with `backend=BACKEND.MDBF_NATIVE`; force the Triton fallback with `backend=BACKEND.MDBF_TRITON`. The legacy `BACKEND.TRITON` alias resolves to `MDBF_TRITON` for MDBF checkpoints. |
 
@@ -35,6 +35,8 @@ without a validated native kernel; `MDBFNativeLinear` is preferred on RTX 4090
 - Repeated-forward determinism, the forward dtype lock, differentiable
   fallback, range fallback for factors beyond FP16, backend selection, and
   absence of a retained decoded factor.
+- Bounded live-storage peaks for the FP16 prefill path in
+  `tests/kernels/test_mdbf_forward_scratch.py`.
 
 On the synthetic `4096 x 4096` benchmark, the maximum observed error divided
 by the `atol + rtol * |reference|` limit was `0.39` or less for FP16, and the
