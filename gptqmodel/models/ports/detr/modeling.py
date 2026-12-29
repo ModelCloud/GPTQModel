@@ -46,9 +46,14 @@ class DetrBackbone(nn.Module):
             self.add_module(f"layer{i + 1}", nn.Sequential(*blocks))
         self.output_channels = width
 
-    def forward(self, pixels):
+    def feature_maps(self, pixels):
         stem = F.max_pool2d(self.bn1(self.conv1(pixels)).relu(), 3, 2, 1)
-        return self.layer4(self.layer3(self.layer2(self.layer1(stem))))
+        first = self.layer2(self.layer1(stem))
+        second = self.layer3(first)
+        return first, second, self.layer4(second)
+
+    def forward(self, pixels):
+        return self.feature_maps(pixels)[-1]
 
 
 class DetrAttn(DFineSelfAttn):
@@ -129,12 +134,12 @@ class DetrStack(nn.Module):
         return self.layernorm(state)
 
 
-def spatial_positions(mask, width, temperature=10000):
+def spatial_positions(mask, width, temperature=10000, *, offset=0.0):
     freq = temperature ** (torch.arange(width // 4, device=mask.device, dtype=torch.float32) / (width // 4))
     axes = []
     for axis in (1, 2):
         distance = mask.cumsum(axis, dtype=torch.float32)
-        phase = distance / (distance.narrow(axis, -1, 1) + 1e-6) * math.tau
+        phase = (distance + offset) / (distance.narrow(axis, -1, 1) + 1e-6) * math.tau
         angles = phase.unsqueeze(-1) / freq
         axes.append(torch.stack((angles.sin(), angles.cos()), dim=-1).flatten(-2))
     return torch.cat(axes, -1).flatten(1, 2)

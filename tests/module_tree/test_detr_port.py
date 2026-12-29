@@ -12,6 +12,7 @@ import torch
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, GPTQConfig, GPTQModel, HubConfig, SDPAttn
 from gptqmodel.models.definitions.conditional_detr import ConditionalDetrQModel
 from gptqmodel.models.definitions.dab_detr import DabDetrQModel
+from gptqmodel.models.definitions.deformable_detr import DeformableDetrQModel
 from gptqmodel.models.definitions.detr import DetrQModel, TableTransformerQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.conditional_detr.checkpoint import checkpoint_key as conditional_key
@@ -20,6 +21,9 @@ from gptqmodel.models.ports.conditional_detr.modeling import ConditionalDetrForO
 from gptqmodel.models.ports.conditional_detr.processing import ConditionalDetrProcessor
 from gptqmodel.models.ports.dab_detr.checkpoint import checkpoint_key as dab_key
 from gptqmodel.models.ports.dab_detr.modeling import DabDetrForObjectDetection
+from gptqmodel.models.ports.deformable_detr.checkpoint import checkpoint_key as deformable_key
+from gptqmodel.models.ports.deformable_detr.configuration import DeformableDetrConfig
+from gptqmodel.models.ports.deformable_detr.modeling import DeformableDetrForObjectDetection
 from gptqmodel.models.ports.detr.checkpoint import checkpoint_key
 from gptqmodel.models.ports.detr.configuration import DetrConfig
 from gptqmodel.models.ports.detr.modeling import DetrForObjectDetection, TableTransformerForObjectDetection
@@ -90,6 +94,51 @@ def test_conditional_detection_inventory():
         assert ConditionalDetrQModel.awq_fold_declarations(None, layer) == []
 
 
+_DEFORMABLE_TARGETS = {"self_attn.v", "self_attn.out", "mlp.up", "mlp.down"}
+
+
+def test_deformable_detection_inventory():
+    config = DeformableDetrConfig.load(_RELEASE.with_name("deformable_detr"))
+    with torch.device("meta"):
+        native = DeformableDetrForObjectDetection(config)
+    shapes = {k: list(t.shape) for k, t in native.state_dict().items()}
+    assert len(shapes) == 549
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
+        "2400b4a6e846db30854b5df00f8677e5eb9cbb873c3d2160854b3845ea7187c8"
+    )
+    plan = ModulePlan.from_tree(DeformableDetrQModel.module_tree)
+    for layer in native.model.encoder.layers:
+        owners = {key.rsplit(".", 1)[0] for key in layer.state_dict()}
+        assert {key for key in owners if plan.find(key).quantize} == _DEFORMABLE_TARGETS
+        assert DeformableDetrQModel.awq_fold_declarations(None, layer) == []
+    for flag in ("two_stage", "with_box_refine"):
+        with pytest.raises(ValueError, match="single-stage"):
+            DeformableDetrConfig(**{flag: True})
+
+
+@torch.inference_mode()
+def test_deformable_pixel_centers_and_padding():
+    model = _model(DeformableDetrForObjectDetection)
+    captured = {}
+
+    def capture(module, args, kwargs):
+        captured.update(kwargs)
+
+    hook = model.model.encoder.layers[0].register_forward_pre_hook(capture, with_kwargs=True)
+    pixels = torch.randn(2, 3, 96, 128)
+    mask = torch.ones(2, 96, 128)
+    mask[1, :, 64:] = 0
+    result = model(pixels, pixel_mask=mask)
+    hook.remove()
+    assert result.logits.shape == (2, 5, 3)
+    assert captured["shapes"] == [(12, 16), (6, 8), (3, 4), (2, 2)]
+    assert not captured["visible"][1, 8]
+    torch.testing.assert_close(captured["anchors"][0, 0, 0], torch.tensor([0.5 / 16, 0.5 / 12]))
+    phase = torch.tensor(torch.pi / 12)
+    torch.testing.assert_close(captured["position_embeddings"][0, 0, :2], torch.stack([phase.sin(), phase.cos()]))
+    assert torch.isfinite(result.pred_boxes).all()
+
+
 def _model(detector=DetrForObjectDetection):
     return detector(
         detector.config_class(
@@ -130,6 +179,7 @@ def test_padding_mask_excludes_spatial_tokens_from_queries():
         (_TABLE, TableTransformerForObjectDetection),
         (_RELEASE.with_name("dab_detr"), DabDetrForObjectDetection),
         (_RELEASE.with_name("conditional_detr"), ConditionalDetrForObjectDetection),
+        (_RELEASE.with_name("deformable_detr"), DeformableDetrForObjectDetection),
     ],
 )
 def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
@@ -138,12 +188,19 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
     shutil.copy(release / "preprocessor_config.json", root)
     dense = _model(detector)
     state = dense.state_dict()
+    deformable = detector is DeformableDetrForObjectDetection
+    targets = _DEFORMABLE_TARGETS if deformable else _TARGETS
+    key_fn = deformable_key if deformable else checkpoint_key
     for key in (
         "model.backbone.conv_encoder.model.conv1.weight",
-        "model.encoder.layers.0.self_attn.q_proj.weight",
+        "model.encoder.layers.0.self_attn.value_proj.weight" if deformable else "model.encoder.layers.0.self_attn.q_proj.weight",
         "model.decoder.layers.0.encoder_attn.out_proj.bias",
     ):
-        state[key] = state.pop(checkpoint_key(key))
+        state[key] = state.pop(key_fn(key))
+    if deformable:
+        for key in ("class_embed.0.weight", "bbox_embed.0.layers.2.bias", "model.level_embed",
+                    "model.encoder.layers.0.self_attn.sampling_offsets.weight"):
+            state[key] = state.pop(key_fn(key))
     if detector is ConditionalDetrForObjectDetection:
         for key in ("model.decoder.layers.0.ca_qpos_proj.weight", "model.decoder.layers.1.ca_qpos_sine_proj.bias"):
             state[key] = state.pop(conditional_key(key))
@@ -169,7 +226,7 @@ def test_encoder_quantization_and_reload(tmp_path, method, release, detector):
     model.save(dst)
     with safe_open(dst / "model.safetensors", framework="pt") as f:
         assert {key for key in f.keys() if key.endswith(".qweight")} == {
-            "model.encoder.layers.0." + leaf + ".qweight" for leaf in _TARGETS
+            "model.encoder.layers.0." + leaf + ".qweight" for leaf in targets
         }
         for key in ("model.backbone.conv1.weight", "model.decoder.layers.0.cross_attn.out.bias"):
             torch.testing.assert_close(f.get_tensor(key), dense.state_dict()[key].bfloat16())

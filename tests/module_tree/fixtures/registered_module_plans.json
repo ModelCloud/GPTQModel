@@ -109,6 +109,7 @@
     "longt5": "LongT5QModel",
     "led": "LEDQModel",
     "table-transformer": "TableTransformerQModel",
+    "deformable_detr": "DeformableDetrQModel",
     "conditional_detr": "ConditionalDetrQModel",
     "dab-detr": "DabDetrQModel",
     "detr": "DetrQModel",
@@ -1227,6 +1228,17 @@
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k"],
         ["self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "DeformableDetrQModel/gptq": {
+      "layers": ["model.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.v", "self_attn.offset_projection:!", "self_attn.weight_projection:!"],
         ["self_attn.out"],
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],

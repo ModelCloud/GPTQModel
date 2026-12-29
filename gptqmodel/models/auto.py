@@ -491,6 +491,7 @@ from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
+from .definitions.deformable_detr import DeformableDetrQModel  # noqa: E402
 from .definitions.conditional_detr import ConditionalDetrQModel  # noqa: E402
 from .definitions.dab_detr import DabDetrQModel  # noqa: E402
 from .definitions.detr import DetrQModel, TableTransformerQModel  # noqa: E402
@@ -649,6 +650,7 @@ MODEL_MAP = {
     "mamba": MambaQModel,
     "mamba2": Mamba2QModel,
     "table-transformer": TableTransformerQModel,
+    "deformable_detr": DeformableDetrQModel,
     "conditional_detr": ConditionalDetrQModel,
     "dab-detr": DabDetrQModel,
     "detr": DetrQModel,

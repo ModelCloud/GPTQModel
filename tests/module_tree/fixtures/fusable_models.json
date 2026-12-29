@@ -3677,6 +3677,10 @@
       "definition": "TableTransformerQModel",
       "reason": "Table Transformer adds spatial positions to encoder query and key inputs and has no fusion qualification."
     },
+    "deformable_detr": {
+      "definition": "DeformableDetrQModel",
+      "reason": "Deformable DETR samples multiscale features and has no fusion qualification."
+    },
     "conditional_detr": {
       "definition": "ConditionalDetrQModel",
       "reason": "Conditional DETR adds spatial positions to encoder query and key inputs and has no fusion qualification."

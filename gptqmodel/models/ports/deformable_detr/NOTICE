@@ -1,0 +1,3 @@
+Independent implementation of Deformable DETR (Zhu et al., arXiv:2010.04159)
+for SenseTime/deformable-detr, revision 83ecd26945199939cb82806f988debdb71e6f43e.
+Outputs compared with Transformers 5.26 DeformableDetrForObjectDetection.
