@@ -858,14 +858,14 @@ def convert_and_load_state_dict_in_model(
 
     ordered_source_patterns = {pattern for converter in ordered_converters for pattern in converter.source_patterns}
     plan_dtypes = getattr(load_config, "dense_dtypes", None) is not None
-    direct = not (weight_mapping or has_disk) and hf_quantizer is None
+    direct = not (converters or has_disk) and hf_quantizer is None and (plan_dtypes or not weight_mapping)
     if base_model_prefix and (direct or plan_dtypes) and not (renamings or converters):
         # Resolve names before reading lazy tensors or choosing direct assignment.
         prefix = base_model_prefix + "."
         keys = list(_direct_checkpoint_keys(state_dict))
         targets = [_resolve_base_prefix(key, prefix, meta_model_state_dict) for key in keys]
         replay = keys != targets
-        if direct and replay:
+        if direct and replay and not plan_dtypes:
             # A prefixed and an unprefixed name can refer to the same weight.
             direct = len(set(targets)) == len(targets)
         load_entries = (
@@ -884,7 +884,12 @@ def convert_and_load_state_dict_in_model(
         if replay:
             # Stateful transforms must run once. Replay the resolved entries.
             entries = deque(load_entries)
-            storage_dtypes = load_config.resolve_storage_dtypes(model, _storage_dtype_inputs(state_dict, entries))
+            dtype_inputs = _storage_dtype_inputs(state_dict, entries)
+            if direct:
+                # Without converters, duplicate destinations collapse in the planner's mapping.
+                direct = len(dtype_inputs) == len(entries)
+            storage_dtypes = load_config.resolve_storage_dtypes(model, dtype_inputs)
+            del dtype_inputs
             load_entries = _drain_checkpoint_entries(entries)
             del entries
         else:

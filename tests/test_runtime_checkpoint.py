@@ -1089,6 +1089,35 @@ def test_dense_replay_releases_consumed_lazy_tensors(monkeypatch):
     assert seen == ["x", "y"]
 
 
+@pytest.mark.parametrize("collision", [False, True])
+def test_dense_rename_replay_groups_only_colliding_targets(monkeypatch, collision):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    model = _engine_model()
+    state = {"old.first": torch.ones(2, 2), "old.second": torch.zeros(2, 2)}
+    if collision:
+        state["first"] = torch.full((2, 2), 3.0)
+    config = _engine_load_config([checkpoint.WeightRenaming(r"^old\.", "")])
+    config.dense_dtypes = object()
+    planned = []
+
+    def plan(model, tensors):
+        planned.append(set(tensors))
+        return {}
+
+    config.resolve_storage_dtypes = plan
+    if not collision:
+        def unexpected(*args, **kwargs):
+            pytest.fail("Unique planned targets need no rename mapping")
+
+        monkeypatch.setattr(engine, "WeightRenaming", unexpected)
+    info, _ = checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    assert planned == [{"first", "second"}]
+    assert not info.missing_keys and not info.unexpected_keys
+    torch.testing.assert_close(model.first, state["first" if collision else "old.first"])
+    torch.testing.assert_close(model.second, state["old.second"])
+
+
 def test_dense_planning_reuses_canonical_checkpoint_mapping():
     model = _engine_model()
     state = {"first": torch.ones(2, 2), "second": torch.zeros(2, 2)}
