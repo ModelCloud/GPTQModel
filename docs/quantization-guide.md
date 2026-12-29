@@ -310,6 +310,20 @@ interleaved checkpoint. On CUDA an AUTO load still selects the native kernel;
 on CPU and ROCm the same AUTO load resolves the portable reader, because these
 two layouts have no Triton kernel.
 
+### Refine GPTQ or AWQ codes with DRQ
+
+To compare refinement with a 4-bit baseline, run the same calibration twice
+from the dense checkpoint. For the second run, set `drq=True` on
+`GPTQConfig(bits=4, group_size=128, desc_act=False)` or
+`AWQConfig(bits=4, group_size=128, sym=False)`. Keep the same examples,
+order and evaluation settings. Save each run in a separate directory.
+
+DRQ changes integer codes on the fitted grid. It keeps the format and
+inference kernels, so measure held-out quality and extra calibration time.
+A module can retain its original codes. Check [compatible formats and
+settings](drq.md#supported-scope) before adding other options. DRQ requires
+calibration and cannot be combined with GSQ or activation ordering.
+
 ### RTN W4A16 without calibration
 
 ```python

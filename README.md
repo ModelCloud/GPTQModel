@@ -770,8 +770,62 @@ The [end-to-end guide](https://github.com/ModelCloud/GPTQModel/blob/main/docs/qu
 calibration, saving, reloading, and validation.
 For Apple silicon, use the [native MLX workflow](https://github.com/ModelCloud/GPTQModel/blob/main/docs/mlx-runtime.md).
 
+### Continuous decoding with a native KV cache
+
+For a supported text decoder on one CPU or GPU, submit requests to a
+background worker. Keep the model in evaluation mode with unquantized KV
+and no CPU offload hooks. On a multi-GPU host, load on one device such as
+`device="cuda:0"`. The futures return only the newly generated token IDs.
+
+```python
+with model.continuous_batcher(max_batch_size=8, page_size=16, max_prefix_pages=256) as batcher:
+    first = batcher.submit([1, 42, 73], max_new_tokens=32, eos_token_ids=[2])
+    second = batcher.submit([1, 42, 91], max_new_tokens=16, eos_token_ids=[2])
+    first_tokens = first.result()
+    second_tokens = second.result()
+```
+
+Replace the example IDs with IDs from your tokenizer. These short prompts
+illustrate concurrent submission. For a worked example that reuses two
+complete pages, see [prefix reuse and manual scheduling](docs/continuous-decoding.md).
+The guide also covers multimodal requests and model-specific outputs.
+
+### Standalone 4-bit conversion and inference
+
+Use the standalone PyTorch API to convert a local dense Llama checkpoint and run it on one CPU or CUDA device. Choose a new destination path for each conversion. The standalone wheel installs PyTorch and DataShoal, with no Transformers requirement. Call `gptqmodel_torch.supported_model_types()` for the current registry and see the standalone coverage report for model variants and verification. [Standalone coverage](docs/standalone-transformers-coverage.md)
+
+```python
+from gptqmodel_torch import load_checkpoint
+from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+quantize_checkpoint(src="dense-model", dst="model-int4", group_size=128)
+model = load_checkpoint(src="model-int4", device="cpu")
+with model.continuous_batcher(page_size=16) as batcher:
+    first = batcher.submit([1, 42, 17], max_new_tokens=12)
+    second = batcher.submit([1, 42, 31], max_new_tokens=8)
+    print(first.result(), second.result())
+```
+
+Without calibration data, conversion uses asymmetric groupwise round-to-nearest. The default `"gemm"` selects the AWQ storage layout. For calibrated GPTQ, supply `calibration_data` and select `"gptq"` or `"gptq_v2"`. For compatible existing checkpoints, `load_checkpoint()` reads the packed weights directly. The standalone API takes token IDs and, for supported vision models, preprocessed pixel tensors. The checkpoint's tokenizer and processor can run separately.
+
+For the next example, set `representative_token_sequences` to unpadded token ID sequences from the source tokenizer. Supported calibration families include Llama, Mistral, Ministral 3, Qwen2, Qwen3, Gemma 2, and OLMo 3. Calibration runs on CPU, collects each projection group's activations, and replays the quantized groups in order. It accepts an iterable of token sequences or rectangular batches of token IDs.
+
+```python
+quantize_checkpoint(
+    src="dense-llama",
+    dst="llama-gptq",
+    checkpoint_format="gptq_v2",
+    calibration_data=representative_token_sequences,
+    group_size=128,
+    desc_act=True,
+)
+```
+
 ### What to tune next 🔧
 
+- **Refine GPTQ or AWQ codes.** Set `drq=True` on a compatible calibrated
+  config to try [DRQ](docs/drq.md). Compare against the base recipe on
+  held-out data. The saved layout and inference kernels stay the same.
 - **Quality versus size:** Start from a supported recipe, then compare bit widths
   and group sizes. Use mixed precision or exclusions for sensitive layers rather
   than assuming one configuration suits the whole model.
@@ -945,64 +999,3 @@ details are available in the [citation reference](docs/citations.md).
 | [Marlin](https://github.com/ModelCloud/GPTQModel/wiki/Kernel-Backends-Reference#marlin-and-caller-owned-scratch) | Elias Frantar et al. | [Paper](https://arxiv.org/abs/2408.11743) |
 | [Machete](https://github.com/ModelCloud/GPTQModel/wiki/Kernel-Backends-Reference#machete) | vLLM contributors | [Code](https://github.com/vllm-project/vllm/tree/main/csrc/quantization/machete) |
 | [Swordfish](https://github.com/ModelCloud/GPTQModel/wiki/Kernel-Backends-Reference#swordfish) | AlpinDale | [Article](https://blog.alpindale.net/posts/swordfish/) |
-
-### Continuous decoding with a native KV cache
-
-A loaded generation model can admit requests between decode steps. Use the batcher as a context manager to release its worker and cached pages.
-
-```python
-with model.continuous_batcher(max_batch_size=8, page_size=16, max_prefix_pages=256) as batcher:
-    first = batcher.submit([1, 42, 73], max_new_tokens=32, eos_token_ids=[2])
-    second = batcher.submit([1, 42, 91], max_new_tokens=16, eos_token_ids=[2])
-    first_tokens = first.result()
-    second_tokens = second.result()
-```
-
-For a decoder-only multimodal model, pass the processor output along with its text token IDs. For an encoder-decoder model, pass the decoder start token as the prompt and the encoder inputs in `processor_inputs`.
-
-```python
-inputs = processor(text=prompt, images=image, return_tensors="pt")
-with model.continuous_batcher() as batcher:
-    tokens = batcher.submit(
-        inputs["input_ids"][0], processor_inputs=inputs, max_new_tokens=32
-    ).result()
-```
-
-Text generation futures return new token IDs. For manual scheduling use `model.continuous_dispatch()`, submit a request ID, and call `step()` for token events. Eligible text decoders share completed KV pages by token prefix. Multimodal requests retain private pages, positional state, and encoder outputs. Models whose prompt must be processed as a unit also retain private state. `max_prefix_pages` bounds reusable pages in addition to active KV storage.
-
-Autoregressive decoding currently requires a resident single-device CPU or GPU model with unquantized KV. The attention backend can gather pages into temporary tensors. State-space and hybrid models preserve their recurrent state across steps. Diffusion models emit committed tokens using their native refinement rules. BLT recomputes its prefix because new bytes can change earlier patch boundaries. Parakeet returns transcription tokens and durations. MusicGen returns aligned codebook frames. LocateAnything dispatch uses its greedy language head. Use the model’s native generation method for its multi-token localization algorithm.
-
-Load the model with a concrete device ordinal for this path, for example `device="cuda:0"`. A bare `device="cuda"` selects every visible GPU and shards the model, which continuous dispatch rejects.
-
-Enable the same worker for OpenAI-compatible chat requests with `model.serve(continuous_batching=True)`. This serving mode accepts single-choice greedy text requests with an EOS token or token limit.
-
-### Standalone 4-bit conversion and inference
-
-The standalone PyTorch API converts and runs local safetensors checkpoints on one CPU or CUDA device. The standalone wheel installs PyTorch and DataShoal, with no Transformers requirement. Call `gptqmodel_torch.supported_model_types()` for the current registry and see the standalone coverage report for model variants and verification. [Standalone coverage](docs/standalone-transformers-coverage.md)
-
-```python
-from gptqmodel_torch import load_checkpoint
-from gptqmodel_torch.checkpoint import quantize_checkpoint
-
-quantize_checkpoint(src="dense-model", dst="model-int4", group_size=128)
-model = load_checkpoint(src="model-int4", device="cpu")
-with model.continuous_batcher(page_size=16) as batcher:
-    first = batcher.submit([1, 42, 17], max_new_tokens=12)
-    second = batcher.submit([1, 42, 31], max_new_tokens=8)
-    print(first.result(), second.result())
-```
-
-By default, the converter applies asymmetric groupwise round-to-nearest to supported projections. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. For compatible existing checkpoints, `load_checkpoint()` reads the packed weights directly. The standalone API takes token IDs and, for supported vision models, preprocessed pixel tensors. The checkpoint's tokenizer and processor can run separately.
-
-For calibrated 4-bit GPTQ on a supported dense checkpoint, pass representative unpadded token ID sequences. Supported calibration families include Llama, Mistral, Ministral 3, Qwen2, Qwen3, Gemma 2, and OLMo 3. Calibration runs on CPU, collects each projection group's activations, and replays the quantized groups in order. It accepts an iterable of token sequences or rectangular batches of token IDs.
-
-```python
-quantize_checkpoint(
-    src="dense-llama",
-    dst="llama-gptq",
-    checkpoint_format="gptq_v2",
-    calibration_data=representative_token_sequences,
-    group_size=128,
-    desc_act=True,
-)
-```
