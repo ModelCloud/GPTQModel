@@ -36,6 +36,30 @@ from ._decode_dtype import decode_dtype_for_scales
 #: common NEON/VSX width, and ``4``/``8`` the scalar and 256-bit-float widths.
 _CANDIDATE_BLOCK_SIZES = (64, 32, 16, 8, 4)
 
+#: Row-tile budget for the dense runtime decode. One tile of decode-dtype
+#: scratch stays live beside the output weight, so the full-weight decode no
+#: longer keeps several ``[in, out]`` planes alive at once.
+_DENSE_DECODE_TILE_BYTES = 8 * 1024 * 1024
+
+
+def _element_size(dtype: torch.dtype) -> int:
+    if dtype in (torch.float16, torch.bfloat16):
+        return 2
+    if dtype == torch.float32:
+        return 4
+    if dtype == torch.float64:
+        return 8
+    return torch.empty((), dtype=dtype).element_size()
+
+
+def dense_decode_rows_per_tile(out_features: int, dtype: torch.dtype) -> int:
+    """Rows per row tile for a bounded dense runtime decode."""
+
+    return max(
+        1,
+        _DENSE_DECODE_TILE_BYTES // max(1, out_features * _element_size(dtype)),
+    )
+
 
 def _int4pack_op():
     return getattr(torch.ops.aten, "_convert_weight_to_int4pack_for_cpu", None)
@@ -247,18 +271,57 @@ def runtime_int4pack_dense_weight(
         )
 
     group_size = in_features // groups
-    # The op dequantizes with one scale/offset per input group; expand them to
-    # the runtime input order without touching the module's buffers.
-    scale = scales.repeat_interleave(group_size, dim=0).to(decode_dtype)
-    codes = codes.t().to(decode_dtype)
+    # The op dequantizes with one scale/offset per input group. Decode one
+    # bounded row tile at a time and broadcast that group's row instead of
+    # expanding every group to a full ``[in_features, out_features]`` plane.
+    weight = torch.empty(
+        (in_features, out_features), dtype=decode_dtype, device=codes.device
+    )
+    rows_per_tile = dense_decode_rows_per_tile(out_features, decode_dtype)
+    center = 1 << (bits - 1)
     if zero_codes is not None:
         # Match the checkpoint dequantizer's arithmetic so a scale gradient
         # does not pick up affine-offset rounding error.
-        zero = zero_codes.repeat_interleave(group_size, dim=0).to(decode_dtype)
-        return (codes - zero) * scale
-    zero = zeros.repeat_interleave(group_size, dim=0).to(decode_dtype)
-    center = 1 << (bits - 1)
-    return scale * (codes - center) + zero
+        grad_operands = (scales,)
+    else:
+        grad_operands = (scales, zeros)
+    track_grad = torch.is_grad_enabled() and any(
+        isinstance(tensor, torch.Tensor) and tensor.requires_grad
+        for tensor in grad_operands
+    )
+
+    for group in range(groups):
+        group_start = group * group_size
+        scale_row = scales[group].to(decode_dtype)
+        if zero_codes is not None:
+            zero_row = zero_codes[group].to(decode_dtype)
+        else:
+            zero_row = zeros[group].to(decode_dtype)
+        for offset in range(0, group_size, rows_per_tile):
+            start = group_start + offset
+            stop = group_start + min(offset + rows_per_tile, group_size)
+            tile = torch.empty(
+                (stop - start, out_features),
+                dtype=decode_dtype,
+                device=codes.device,
+            )
+            tile.copy_(codes[:, start:stop].t())
+            if zero_codes is not None:
+                if track_grad:
+                    weight[start:stop] = (tile - zero_row) * scale_row
+                else:
+                    tile.sub_(zero_row)
+                    tile.mul_(scale_row)
+                    weight[start:stop].copy_(tile)
+            else:
+                if track_grad:
+                    weight[start:stop] = scale_row * (tile - center) + zero_row
+                else:
+                    tile.sub_(center)
+                    tile.mul_(scale_row)
+                    tile.add_(zero_row)
+                    weight[start:stop].copy_(tile)
+    return weight
 
 
 def rebuild_gptq_qweight(module) -> torch.Tensor:
@@ -474,6 +537,7 @@ def rebuild_awq_qweight(module) -> torch.Tensor:
 
 
 __all__ = [
+    "dense_decode_rows_per_tile",
     "int4pack_block_size",
     "int4pack_to_codes",
     "rebuild_avx512_awq_qweight",

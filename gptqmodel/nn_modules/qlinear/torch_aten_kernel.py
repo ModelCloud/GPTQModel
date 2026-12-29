@@ -35,7 +35,6 @@ from ._fused_train_state import (
 )
 from ._numerics import (
     cpu_matmul_preserve_dtype,
-    fp32_bias_operand,
     linear_wide_bias,
     matmul_fp32_reduce,
     needs_wide_bias_epilogue,
@@ -43,6 +42,7 @@ from ._numerics import (
 from ._runtime_cache import build_group_ret_idx, tensor_cache_key
 from .torch_fused import (
     _cpu_int4pack_mm,
+    _fused_bias_epilogue,
     _validate_cpu_int4pack_group_size,
     _validate_cpu_int4pack_out_features,
     pack_scales_and_zeros,
@@ -691,9 +691,7 @@ class TorchAtenLinear(PackableQuantLinear):
         elif linear_mode == "inference":
             out = self._fused_op_forward(x)
             if self.bias is not None and not self._fused_op_handles_bias:
-                out = (
-                    out.float() + fp32_bias_operand(self.bias, out.device)
-                ).to(x.dtype)
+                out = _fused_bias_epilogue(out, self.bias, x.dtype)
             out = out.reshape(out_shape)
         else:
             if dense_weight is None:
