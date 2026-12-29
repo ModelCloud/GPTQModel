@@ -10,16 +10,16 @@ class PreNormLayer(RobertaLayer):
 
     def __init__(self, config, index):
         super().__init__(config, index)
-        self.attention_norm = {
+        self.attn_norm = {
             "megatron-bert": "ln",
             "roberta-prelayernorm": "LayerNorm",
             "xlm-roberta-xl": "self_attn_layer_norm",
         }[config.model_type]
         attentions = (self.attention, self.crossattention) if config.add_cross_attention else (self.attention,)
-        self.attention_norms = {}
+        self.attn_norms = {}
         for name, attention in zip(("self", "cross"), attentions):
-            self.attention_norms[name] = attention.output.LayerNorm
-            setattr(attention, self.attention_norm, attention.output.LayerNorm)
+            self.attn_norms[name] = attention.output.LayerNorm
+            setattr(attention, self.attn_norm, attention.output.LayerNorm)
             attention.output.LayerNorm = nn.Identity()
         self.ff_norm = {
             "megatron-bert": "ln",
@@ -44,12 +44,12 @@ class PreNormLayer(RobertaLayer):
         **kwargs,
     ):
         hidden_states = self._attend(
-            self.attention, self.attention_norms["self"], hidden_states, attention_mask, cache, **kwargs
+            self.attention, self.attn_norms["self"], hidden_states, attention_mask, cache, **kwargs
         )
         if encoder_hidden_states is not None:
             hidden_states = self._attend(
                 self.crossattention,
-                self.attention_norms["cross"],
+                self.attn_norms["cross"],
                 hidden_states,
                 encoder_attention_mask,
                 cache,

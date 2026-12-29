@@ -168,7 +168,7 @@ class InternLM2DecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.self_attn = InternLM2Attention(config, layer_idx)
         self.mlp = InternLM2MLP(config)
-        self.attention_norm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.input_layernorm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.ffn_norm = InternLM2RMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(
@@ -176,7 +176,7 @@ class InternLM2DecoderLayer(GradientCheckpointingLayer):
         position_embeddings=None, **kwargs,
     ):
         attention_output, _ = self.self_attn(
-            self.attention_norm(hidden_states), position_embeddings=position_embeddings,
+            self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
             attention_mask=attention_mask, cache=cache, **kwargs,
         )
         hidden_states = hidden_states + attention_output

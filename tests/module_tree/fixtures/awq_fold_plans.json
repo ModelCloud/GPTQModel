@@ -32,7 +32,7 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "attention_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "feedforward_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "feedforward_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
         ]
       }
     }
@@ -41,7 +41,7 @@
     "default": {
       "layers": {
         "model.language_model.layers": [
-        {"layers": "0-31", "groups": [{"source": "attention_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "feedforward_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "feedforward_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
         ]
       }
     }
@@ -50,7 +50,7 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "attention_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "feedforward_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "feedforward_layernorm", "targets": ["mlp.up"], "boundary": "mlp", "feature": "mlp.up", "status": "ok"}]}
         ]
       }
     }
@@ -2093,7 +2093,7 @@
     "default": {
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": [{"source": "attention_norm", "targets": ["self_attn.fused_qkv"], "boundary": "self_attn", "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
+        {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["self_attn.fused_qkv"], "boundary": "self_attn", "feature": "self_attn.fused_qkv", "status": "ok"}, {"source": "ffn_norm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
         ]
       }
     }

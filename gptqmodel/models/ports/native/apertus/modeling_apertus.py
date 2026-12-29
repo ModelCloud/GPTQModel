@@ -61,12 +61,12 @@ class ApertusDecoderLayer(GradientCheckpointingLayer):
         self.hidden_size = config.hidden_size
         self.self_attn = ApertusAttention(config, layer_idx)
         self.mlp = ApertusMLP(config)
-        self.attention_layernorm = ApertusRMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.input_layernorm = ApertusRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.feedforward_layernorm = ApertusRMSNorm(config.hidden_size, config.rms_norm_eps)
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
                 position_embeddings=None, **kwargs):
-        attended, _ = self.self_attn(self.attention_layernorm(hidden_states), position_embeddings=position_embeddings,
+        attended, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
                                      attention_mask=attention_mask, cache=cache, position_ids=position_ids, **kwargs)
         residual = hidden_states + attended
         return residual + self.mlp(self.feedforward_layernorm(residual))

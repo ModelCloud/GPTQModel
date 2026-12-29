@@ -18,9 +18,9 @@ from tests.test_apertus_local_port import KINDS, tiny_model
 
 LINEARS = {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
            "mlp.up", "mlp.down"}
-DENSE = {"attention_layernorm", "feedforward_layernorm", "self_attn.q_norm", "self_attn.k_norm", "mlp.act_fn"}
+DENSE = {"input_layernorm", "feedforward_layernorm", "self_attn.q_norm", "self_attn.k_norm", "mlp.act_fn"}
 BLOCKS = [
-    ["attention_layernorm:!"],
+    ["input_layernorm:!"],
     ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
     ["self_attn.out"], ["feedforward_layernorm:!"], ["mlp.up", "mlp.act_fn:!"], ["mlp.down"],
 ]
@@ -110,7 +110,7 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(kind, hidden_act, a
     # Q/K head norms act after the projections, so they do not see the input
     # scale; xIELU keeps `up_proj` from being a source for `down_proj`.
     expected = [
-        ("attention_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], []),
+        ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], []),
         ("feedforward_layernorm", ["mlp.up"], []),
     ]
     for layer in model.get_submodule(prefix):

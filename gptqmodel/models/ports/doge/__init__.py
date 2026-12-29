@@ -98,7 +98,7 @@ class DogeDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, idx):
         super().__init__()
         self.input_residual = nn.Parameter(torch.ones(config.hidden_size))
-        self.post_attention_residual = nn.Parameter(torch.ones(config.hidden_size))
+        self.post_attn_residual = nn.Parameter(torch.ones(config.hidden_size))
         self.self_attn = DogeAttention(config, idx)
         self.mlp = DogeCDMoE(config) if config.is_moe else LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -111,7 +111,7 @@ class DogeDecoderLayer(GradientCheckpointingLayer):
         branch = self.mlp(self.post_attn_layernorm(residual))
         if isinstance(branch, tuple):
             branch = branch[0]
-        return residual * self.post_attention_residual + self.dropout(branch)
+        return residual * self.post_attn_residual + self.dropout(branch)
 
 
 class DogeModel(Qwen3MoeModelBase):

@@ -32,7 +32,10 @@ def tiny():
 def test_backbone_inventory():
     with torch.device("meta"):
         model = Zonos3Mini(Zonos3MiniConfig(**source()))
-    inventory = {k: list(v.shape) for k, v in model.state_dict().items()}
+    inventory = {
+        k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): list(v.shape)
+        for k, v in model.state_dict().items()
+    }
     assert len(inventory) == 195
     assert hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest() == (
         "28872088af91bf594bd16543f389200d6d453c3e22de0f97ddc6a830b850d1ce"
@@ -44,7 +47,7 @@ def test_checkpoint_cache_and_streams(tmp_path):
     cfg = tiny()
     model = Zonos3Mini(Zonos3MiniConfig(**cfg)).eval()
     state = model.state_dict()
-    for key in ("model.layers.1.self_attn.q_proj.weight", "model.layers.1.mlp.gate.balancing_biases",
+    for key in ("model.layers.1.post_attention_layernorm.weight", "model.layers.1.self_attn.q_proj.weight", "model.layers.1.mlp.gate.balancing_biases",
                 "model.embed_audio_tokens.embed_audio_tokens.weight", "model.layers.1.mlp.experts.gate_up_proj"):
         state[key] = state.pop(model.checkpoint_key(key))
     (tmp_path / "config.json").write_text(json.dumps(cfg))

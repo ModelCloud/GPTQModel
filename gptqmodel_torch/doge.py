@@ -28,11 +28,11 @@ class _DogeLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.input_residual = nn.Parameter(torch.ones(config["hidden_size"]))
-        self.post_attention_residual = nn.Parameter(torch.ones(config["hidden_size"]))
+        self.post_attn_residual = nn.Parameter(torch.ones(config["hidden_size"]))
 
     def forward(self, x, rotations, mask, cache):
         x = x * self.input_residual + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
-        return x * self.post_attention_residual + self.mlp(self.post_attn_layernorm(x))
+        return x * self.post_attn_residual + self.mlp(self.post_attn_layernorm(x))
 
 
 class StandaloneDoge(_StandaloneDecoder):

@@ -348,7 +348,8 @@ forward path use the canonical leaf.
 | Relative position gate | `relative_position_gate` inside `self_attn` | WavLM applies a content-dependent sigmoid gate per head and frame to a shared relative position table. The gate owns its `projection` and per-head `scale`. |
 | Dynamic convolution generator | `dynamic_conv1d.kernel_generator.input`, `dynamic_conv1d.kernel_generator.output` | Two-stage low-rank projection producing per-channel convolution taps. `input` reduces the hidden width to the generator rank; `output` expands the rank to channel-major, oldest-first taps. The generator is owned by the mixer's convolution, not the attention projections. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
-| Block norms | `input_layernorm`, `pre_attn_layernorm`, `post_attn_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
+| Block norms | `input_layernorm`, `pre_attn_layernorm`, `post_attn_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | Use `input_layernorm` for the block input, including Apertus, InternLM2, Pixtral and Zonos 3 audio. The position determines the name for both LayerNorm and RMSNorm. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
+| Residual parameters | `post_attn_residual`, `post_attn_residual_scale` | Doge multiplies the residual by a learned vector. Zaya combines the attention branch and residual through a module with separate scale and bias parameters. |
 | Post-attention operations | `post_attn_dropout`, `post_attn_convolution` | Dropout or short convolution applied after attention. Translate released spellings at the checkpoint boundary.
 | Vision transformer residual gains | `attention_scale`, `mlp_scale` | DINOv2 multiplies each branch by a learned channel gain before adding the branch to its residual stream. |
 | Causal waveform mixer gain | `mixer_scale`, `mlp_scale` | Learned per-channel gains applied to the depthwise convolution and feed-forward residuals. The pre-MLP norm is `pre_feedforward_layernorm`. |
@@ -455,7 +456,9 @@ canonical term.
 | `self_attn.gate.weight` | `self_attn.gate_proj.weight` and `self_attn.g_proj.weight` when the projection gates the attention output |
 | `fused_gate_up.weight` | `gate_up.weight`, `gate_up_proj.weight`, and equivalent fused gate/up paths with a declared layout |
 | `token_embedding.weight` | `embed_tokens.weight`, `word_embeddings.weight`, `wte.weight`, `tok_embeddings.weight`, and `embedding.weight` when they identify the token table |
-| `input_layernorm.weight` | `ln_1.weight`, `norm1.weight`, and `layer_norm1.weight` when they normalize block input |
+| `post_attn_residual` | Doge’s bare `post_attention_residual` parameter. Preserve Ergo’s distinct `post_attention_residual.scale` mapping. |
+| `post_attn_residual_scale` | Zaya’s `post_attention_residual_scale` module. Keep its parameter suffixes. |
+| `input_layernorm.weight` | `attention_norm.weight`, `attention_layernorm.weight`, `ln_1.weight`, `norm1.weight`, and `layer_norm1.weight` when they normalize block input |
 | `pre_attn_layernorm.weight` | `pre_attention_layernorm.weight` |
 | `post_attn_layernorm.weight` | `post_attention_layernorm.weight`, `post_layernorm.weight`, `norm2.weight`, and `layer_norm2.weight` when they normalize the attention/MLP boundary |
 | `final_layernorm.weight` | `ln_f.weight`, `norm_f.weight`, and `final_layer_norm.weight` |

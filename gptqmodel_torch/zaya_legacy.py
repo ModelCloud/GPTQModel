@@ -105,7 +105,7 @@ def _legacy_key(name, depth):
     if leaf.startswith("res_scale."):
         field = leaf.removeprefix("res_scale.")
         if expert_layer:
-            return prefix + "post_attention_residual_scale." + field
+            return prefix + "post_attn_residual_scale." + field
         if index:
             return f"model.layers.{index - 1}.post_mlp_residual_scale.{field}"
         return "model.input_" + field

@@ -122,6 +122,7 @@ def test_released_safetensors_key_and_shape_inventory(family, count, sha):
     else:
         text_names = {
             "token_embedding": "embed_tokens", "q": "q_proj", "k": "k_proj", "v": "v_proj",
+            "input_layernorm": "attention_layernorm",
             "out": "o_proj", "up": "up_proj", "down": "down_proj",
         }
     vision_names = {"input_layernorm": "norm1", "post_attn_layernorm": "norm2"}

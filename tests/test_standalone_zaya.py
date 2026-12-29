@@ -88,6 +88,11 @@ def test_zaya_released_projection_inventory(width, heads, experts, depth, expect
         model = StandaloneZaya(config)
     shapes, packed = _source_shapes(model)
     del shapes["lm_head.weight"]
+    shapes = {
+        key.replace(".post_attn_residual_scale.", ".post_attention_residual_scale.")
+        .replace(".post_attn_layernorm.", ".post_attention_layernorm."): shape
+        for key, shape in shapes.items()
+    }
     assert len(packed) == expected_count
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest
 
@@ -123,7 +128,7 @@ def test_zaya_legacy_lists_override_nominal_depth_and_move_residuals(tmp_path):
     refs = model.normalize_checkpoint_index(_checkpoint_index(tmp_path)).refs
     keys = (
         "model.input_hidden_states_scale",
-        "model.layers.0.post_attention_residual_scale.hidden_states_scale",
+        "model.layers.0.post_attn_residual_scale.hidden_states_scale",
         "model.layers.0.post_mlp_residual_scale.hidden_states_scale",
         "model.layers.1.post_mlp_residual_scale.hidden_states_scale",
     )

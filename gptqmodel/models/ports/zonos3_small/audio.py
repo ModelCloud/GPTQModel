@@ -43,7 +43,7 @@ class ContextLayer(nn.Module):
         self.heads = cfg["num_attention_heads"]
         self.dim = width // self.heads
         self.eps = cfg["qk_norm_eps"]
-        self.attention_norm = nn.RMSNorm(width, eps=cfg["rms_norm_eps"])
+        self.input_layernorm = nn.RMSNorm(width, eps=cfg["rms_norm_eps"])
         self.ffn_norm = nn.RMSNorm(width, eps=cfg["rms_norm_eps"])
         self.temperature = nn.Parameter(torch.ones(1, self.heads, 1))
         self.fused_qkv = nn.Linear(width, width * 3, bias=False)
@@ -52,7 +52,7 @@ class ContextLayer(nn.Module):
         self.down = nn.Linear(cfg["intermediate_size"], width, bias=False)
 
     def forward(self, x):
-        q, k, v = self.fused_qkv(self.attention_norm(x)).unflatten(-1, (3, self.heads, self.dim)).unbind(2)
+        q, k, v = self.fused_qkv(self.input_layernorm(x)).unflatten(-1, (3, self.heads, self.dim)).unbind(2)
         steps = torch.arange(x.size(1), device=x.device)
         freq = 1.0 / 10000 ** (torch.arange(0, self.dim, 2, device=x.device).float() / self.dim)
         angle = torch.outer(steps.float(), freq).repeat(1, 2)

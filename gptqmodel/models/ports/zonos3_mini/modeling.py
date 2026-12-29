@@ -185,6 +185,7 @@ class Zonos3Mini(nn.Module):
 
     @staticmethod
     def checkpoint_key(key):
+        key = key.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
         if not key.startswith("model."):
             return key
         key = key.removeprefix("model.")

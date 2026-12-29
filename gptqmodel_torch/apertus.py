@@ -17,12 +17,12 @@ class _ApertusLayer(nn.Module):
         super().__init__()
         self.self_attn = _Attention(config, index, heads, kv, dim, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
-        self.attention_layernorm = _RMSNorm(width, eps)
+        self.input_layernorm = _RMSNorm(width, eps)
         self.feedforward_layernorm = _RMSNorm(width, eps)
         self.mlp = ApertusMLP(SimpleNamespace(**config), linear=partial(packed_linear, config, group_size=group))
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.self_attn(self.attention_layernorm(x), rotations, mask, cache)
+        x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
         return x + self.mlp(self.feedforward_layernorm(x))
 
 
