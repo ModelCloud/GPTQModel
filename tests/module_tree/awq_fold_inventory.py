@@ -117,6 +117,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "swin": {"default": _released("swin/config.json")},
     "deit": {"default": _released("deit/config.json")},
     "videomae": {"default": _released("videomae/config.json")},
+    "vit_mae": {"default": _released("vit_mae/config.json")},
     "vit": {"default": _released("vit/config.json")},
     "segformer": {"default": _released("segformer/config.json")},
     "depth_anything": {"default": _released("depth_anything/config.json")},

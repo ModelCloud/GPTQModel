@@ -193,6 +193,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [ViT-MSN Small](#vit-msn-small) | `vit_msn` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification) | `videomae` |
+| [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
@@ -1117,6 +1118,24 @@ and packed 24 projections. Set
 `dynamic={r"-:^videomae[.]encoder[.]layers[.][0-7][.]": {}}` in
 `AWQConfig` to use that scope. Measure accuracy on representative clips
 before choosing a configuration.
+
+### ViT-MAE Base
+
+[ViT-MAE Base](https://huggingface.co/facebook/vit-mae-base/tree/25b184bea5538bf5c4c852c79d221195fdd2778d)
+reconstructs masked patches of 224 × 224 images. Pass one noise value per
+patch to repeat a particular mask. Omitting `noise` draws a new mask each time.
+
+Load the checkpoint with `GPTQModel.load("facebook/vit-mae-base", device="cpu")`
+and use `model.processor(image, return_tensors="pt")` on an RGB image. Call
+`output = model(**inputs, noise=noise)` with a tensor shaped `[batch_size, 196]`.
+Use `model.model.unpatchify(output.logits)` to arrange the predicted patches
+in channel-first image order.
+
+The mask marks reconstructed positions with ones. The loss averages patch
+prediction errors over those positions. Use dictionaries containing
+`pixel_values` and optional `noise` for calibration. GPTQ and AWQ pack the
+72 attention and MLP projections in the 12 encoder blocks. The patch
+embedding, normalization layers and complete reconstruction decoder stay dense.
 
 ### ViT image classification
 

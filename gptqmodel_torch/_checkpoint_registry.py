@@ -786,6 +786,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.swin.configuration.SwinConfig": ["swin"],
     "gptqmodel.models.ports.deit.configuration.DeiTConfig": ["deit"],
     "gptqmodel.models.ports.videomae.configuration.VideoMAEConfig": ["videomae"],
+    "gptqmodel.models.ports.vit_mae.configuration.ViTMAEConfig": ["vit_mae"],
     "gptqmodel.models.ports.vit.configuration.ViTConfig": ["vit"],
     "gptqmodel.models.ports.segformer.configuration.SegformerConfig": ["segformer"],
     "gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig": ["depth_anything"],

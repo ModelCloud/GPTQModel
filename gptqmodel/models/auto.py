@@ -409,6 +409,7 @@ from .definitions.swinv2 import Swinv2QModel  # noqa: E402
 from .definitions.swin import SwinQModel  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel  # noqa: E402
+from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
 from .definitions.segformer import SegformerQModel  # noqa: E402
@@ -561,6 +562,7 @@ MODEL_MAP = {
     "swin": SwinQModel,
     "deit": DeiTQModel,
     "videomae": VideoMAEQModel,
+    "vit_mae": ViTMAEQModel,
     "vit": ViTQModel,
     "vit_msn": ViTMSNQModel,
     "segformer": SegformerQModel,
