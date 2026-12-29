@@ -38,10 +38,6 @@ if not os.environ.get("CUDA_DEVICE_ORDER", None):
     os.environ["CUDA_DEVICE_ORDER"] = 'PCI_BUS_ID'
     log.info("ENV: Auto setting CUDA_DEVICE_ORDER=PCI_BUS_ID for correctness.")
 
-# FIX ROCm env conflict with CUDA_VISIBLE_DEVICES if both exits
-if 'CUDA_VISIBLE_DEVICES' in os.environ and 'ROCR_VISIBLE_DEVICES' in os.environ:
-    del os.environ['ROCR_VISIBLE_DEVICES']
-
 # if not os.environ.get("NCCL_SHM_DISABLE", None):
 #     os.environ["NCCL_SHM_DISABLE"] = '1'
 #     log.info("ENV: Auto setting NCCL_SHM_DISABLE=1 for multi-gpu memory safety.")
@@ -271,6 +267,7 @@ from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
 from .definitions.pix2struct import Pix2StructQModel  # noqa: E402
 from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
 from .definitions.donut import DonutQModel  # noqa: E402
+from .definitions.grounding_dino import GroundingDinoQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
 from .definitions.kyutai_speech_to_text import KyutaiSpeechToTextQModel  # noqa: E402
@@ -343,6 +340,7 @@ from .definitions.vits import VitsQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
 from .definitions.vibevoice_asr import VibeVoiceAsrQModel  # noqa: E402
 from .definitions.audioflamingo3 import AudioFlamingo3QModel  # noqa: E402
+from .definitions.musicflamingo import MusicFlamingoQModel  # noqa: E402
 from .definitions.voxtral_realtime import VoxtralRealtimeQModel  # noqa: E402
 from .definitions.xing4_0 import Xing4_0QModel  # noqa: E402
 from .definitions.xverse import XverseQModel  # noqa: E402
@@ -406,7 +404,11 @@ from .definitions.florence2 import Florence2QModel  # noqa: E402
 from .definitions.fastvlm import FastVlmQModel  # noqa: E402
 from .definitions.pp_chart2table import PPChart2TableQModel  # noqa: E402
 from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
+from .definitions.ast import ASTQModel  # noqa: E402
+from .definitions.swin import SwinQModel  # noqa: E402
+from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
+from .definitions.dinov2 import Dinov2QModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
 from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
 from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
@@ -456,6 +458,8 @@ from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
+from .definitions.rt_detr_v2 import RTDetrQModel, RTDetrV2QModel  # noqa: E402
+from .definitions.yolos import YolosQModel  # noqa: E402
 from .definitions.d_fine import DFineQModel  # noqa: E402
 from .definitions.fsmt import FSMTQModel
 from .definitions.marian import marian_definition
@@ -547,7 +551,11 @@ MODEL_MAP = {
     "pp_chart2table": PPChart2TableQModel,
     "fast_vlm": FastVlmQModel,
     "pp_formulanet": PPFormulaNetQModel,
+    "audio-spectrogram-transformer": ASTQModel,
+    "swin": SwinQModel,
+    "vit": ViTQModel,
     "depth_anything": DepthAnythingQModel,
+    "dinov2": Dinov2QModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
     "pp_ocrv5_server_rec": PPOCRV5ServerRecQModel,
     "pp_ocrv6_small_rec": PPOCRV6SmallRecQModel,
@@ -569,6 +577,9 @@ MODEL_MAP = {
     "kolibri1": Kolibri1QModel,
     "mamba": MambaQModel,
     "mamba2": Mamba2QModel,
+    "rt_detr": RTDetrQModel,
+    "rt_detr_v2": RTDetrV2QModel,
+    "yolos": YolosQModel,
     "d_fine": DFineQModel,
     "fsmt": FSMTQModel,
     "marian": MarianQModel,
@@ -900,6 +911,7 @@ MODEL_MAP = {
     "paligemma": PaliGemmaQModel,
     "pix2struct": Pix2StructQModel,
     "donut": DonutQModel,
+    "grounding-dino": GroundingDinoQModel,
     "parakeet_ctc": ParakeetCTCQModel,
     "parakeet_rnnt": ParakeetRNNTQModel,
     "parakeet_tdt": ParakeetTDTQModel,
@@ -929,6 +941,7 @@ MODEL_MAP = {
     "voxtral": VoxtralGPTQ,
     "vibevoice_asr": VibeVoiceAsrQModel,
     "audioflamingo3": AudioFlamingo3QModel,
+    "musicflamingo": MusicFlamingoQModel,
     "voxtral_realtime": VoxtralRealtimeQModel,
     "jet_nemotron": JetNemotronQModel,
 }
@@ -970,6 +983,7 @@ _LOADABLE_QUANT_METHODS = frozenset({
     METHOD.SIGNROUND,
     METHOD.VQROUND,
     METHOD.OSTQUANT,
+    METHOD.OMNIQUANT,
     METHOD.QESC,
     METHOD.TSGO,
     METHOD.TESSERAQ,
@@ -1690,8 +1704,19 @@ class GPTQModel:
                 **kwargs,
             )
 
+        model = getattr(m, "model", None)
+        if isinstance(model, torch.nn.Module):
+            # Attention forwards use this load's settings even after another
+            # load replaces the shared kernel policy.
+            sdpa_force_gqa = kernel.sdpa_force_gqa if kernel is not None else False
+            flash_attention_deterministic = kernel.flash_attention_deterministic if kernel is not None else False
+            for module in model.modules():
+                if hasattr(module, "num_key_value_groups"):
+                    module._sdpa_force_gqa = sdpa_force_gqa
+                if hasattr(module, "config"):
+                    module._flash_attention_deterministic = flash_attention_deterministic
+
         if dtypes is not None and not hasattr(m, "dtypes"):
-            model = getattr(m, "model", None)
             compute = getattr(getattr(model, "config", None), "dtype", None) or dtypes.compute
             if not isinstance(compute, torch.dtype):
                 compute = getattr(model, "dtype", None)

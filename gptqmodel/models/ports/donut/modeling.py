@@ -129,9 +129,9 @@ class DonutVisionLayer(GradientCheckpointingLayer):
         self.mlp = DonutVisionMLP(config, width)
         self.drop_path = DropPath(drop_path)
 
-    def forward(self, hidden, height, width):
+    def forward(self, hidden, height, width, *, always_partition=False, **kwargs):
         size = self.window_size
-        shift = self.shift if min(height, width) > size else 0
+        shift = self.shift if always_partition or min(height, width) > size else 0
         grid = self.input_layernorm(hidden).unflatten(1, (height, width))
         grid = F.pad(grid, (0, 0, 0, -width % size, 0, -height % size))
         padded_h, padded_w = grid.shape[1:3]
@@ -173,9 +173,13 @@ class DonutVisionStage(GradientCheckpointingLayer):
         )
         self.downsample = DonutPatchMerge(width) if downsample else None
 
-    def forward(self, hidden, height, width):
+    def encode(self, hidden, height, width, *, always_partition=False):
         for layer in self.layers:
-            hidden, weights = layer(hidden, height, width)
+            hidden, weights = layer(hidden, height=height, width=width, always_partition=always_partition)
+        return hidden, weights
+
+    def forward(self, hidden, height, width):
+        hidden, weights = self.encode(hidden, height, width)
         if self.downsample is not None:
             hidden, height, width = self.downsample(hidden, height, width)
         return hidden, height, width, weights

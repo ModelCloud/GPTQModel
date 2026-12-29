@@ -1,0 +1,7 @@
+ViT native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+References for checkpoint geometry and validation:
+
+- google/vit-base-patch16-224 at 3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3
+- An Image is Worth 16x16 Words, arXiv:2010.11929
+- Transformers 5.26.0 ViT model for external numerical validation

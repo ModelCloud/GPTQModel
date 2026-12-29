@@ -149,7 +149,9 @@ def paro_dequantize_kernel(
     zeros_ptr,
     group_size,
     result_ptr,
-    num_cols,
+    num_words,
+    word_start,
+    tile_words,
     num_rows,
     BLOCK_SIZE_X: tl.constexpr,
     BLOCK_SIZE_Y: tl.constexpr,
@@ -158,19 +160,19 @@ def paro_dequantize_kernel(
     pid_y = tl.program_id(axis=1)
 
     offsets_y = pid_y * BLOCK_SIZE_Y + tl.arange(0, BLOCK_SIZE_Y)
-    offsets_x = pid_x * BLOCK_SIZE_X + tl.arange(0, BLOCK_SIZE_X)
-    offsets = num_cols * offsets_y[:, None] + offsets_x[None, :]
+    word_x = word_start + pid_x * BLOCK_SIZE_X + tl.arange(0, BLOCK_SIZE_X)
+    offsets = num_words * offsets_y[:, None] + word_x[None, :]
 
     masks_y = offsets_y < num_rows
-    masks_x = offsets_x < num_cols
+    masks_x = word_x < num_words
     masks = masks_y[:, None] & masks_x[None, :]
 
-    result_offsets_y = pid_y * BLOCK_SIZE_Y + tl.arange(0, BLOCK_SIZE_Y)
+    result_offsets_y = offsets_y
     result_offsets_x = pid_x * BLOCK_SIZE_X * 8 + tl.arange(0, BLOCK_SIZE_X * 8)
-    result_offsets = 8 * num_cols * result_offsets_y[:, None] + result_offsets_x[None, :]
+    result_offsets = 8 * tile_words * result_offsets_y[:, None] + result_offsets_x[None, :]
 
     result_masks_y = result_offsets_y < num_rows
-    result_masks_x = result_offsets_x < num_cols * 8
+    result_masks_x = result_offsets_x < tile_words * 8
     result_masks = result_masks_y[:, None] & result_masks_x[None, :]
 
     iweights = tl.load(qweight_ptr + offsets, masks)
@@ -185,12 +187,10 @@ def paro_dequantize_kernel(
     iweights = (iweights >> shifts) & 0xF
 
     zero_offsets_y = pid_y * BLOCK_SIZE_Y // group_size + tl.arange(0, 1)
-    zero_offsets_x = pid_x * BLOCK_SIZE_X + tl.arange(0, BLOCK_SIZE_X)
-    zero_offsets = num_cols * zero_offsets_y[:, None] + zero_offsets_x[None, :]
+    zero_offsets = num_words * zero_offsets_y[:, None] + word_x[None, :]
 
     zero_masks_y = zero_offsets_y < num_rows // group_size
-    zero_masks_x = zero_offsets_x < num_cols
-    zero_masks = zero_masks_y[:, None] & zero_masks_x[None, :]
+    zero_masks = zero_masks_y[:, None] & masks_x[None, :]
 
     zeros = tl.load(zeros_ptr + zero_offsets, zero_masks)
     zeros = tl.interleave(zeros, zeros)
@@ -200,10 +200,14 @@ def paro_dequantize_kernel(
     zeros = (zeros >> shifts) & 0xF
 
     scale_offsets_y = pid_y * BLOCK_SIZE_Y // group_size + tl.arange(0, 1)
-    scale_offsets_x = pid_x * BLOCK_SIZE_X * 8 + tl.arange(0, BLOCK_SIZE_X * 8)
-    scale_offsets = num_cols * 8 * scale_offsets_y[:, None] + scale_offsets_x[None, :]
+    scale_offsets_x = (
+        word_start * 8
+        + pid_x * BLOCK_SIZE_X * 8
+        + tl.arange(0, BLOCK_SIZE_X * 8)
+    )
+    scale_offsets = num_words * 8 * scale_offsets_y[:, None] + scale_offsets_x[None, :]
     scale_masks_y = scale_offsets_y < num_rows // group_size
-    scale_masks_x = scale_offsets_x < num_cols * 8
+    scale_masks_x = scale_offsets_x < num_words * 8
     scale_masks = scale_masks_y[:, None] & scale_masks_x[None, :]
 
     scales = tl.load(scales_ptr + scale_offsets, scale_masks)
@@ -342,34 +346,45 @@ def paro_dequantize_triton(
     block_size_x: int = 32,
     block_size_y: int = 32,
     dtype: torch.dtype | None = None,
+    col_start: int = 0,
+    col_stop: int | None = None,
 ) -> torch.Tensor:
-    """Reconstruct the dense AWQ weight, optionally in ``dtype``.
+    """Reconstruct the dense AWQ weight, optionally in ``dtype`` and a column range.
 
     The kernel accumulates the affine decode in registers and casts once at
     the store.  When the caller needs a narrower activation dtype than the
     stored scales (for example FP32 scales with an FP16 activation), writing
     the narrower dtype directly avoids materializing a full-width weight copy
-    before the cast.
+    before the cast.  ``col_start`` and ``col_stop`` select an output-column
+    range (both multiples of eight) that is decoded directly from the full
+    packed operands without first copying the selected packed columns.
     """
 
     K = qweight.shape[0]
     N = scales.shape[1]
     group_size = qweight.shape[0] // qzeros.shape[0]
+    if col_stop is None:
+        col_stop = N
 
     assert K > 0 and N > 0
     assert scales.shape[0] == K // group_size and scales.shape[1] == N
+    assert qweight.shape[1] == N // 8
     assert qzeros.shape[0] == K // group_size and qzeros.shape[1] == N // 8
     assert group_size <= K
     assert group_size in PARO_TRITON_SUPPORTED_GROUP_SIZES or group_size == K
+    assert 0 <= col_start <= col_stop <= N
+    assert col_start % 8 == 0 and col_stop % 8 == 0
 
     # The dequant kernel uses dense offsets for all packed operands.
     qweight = qweight.contiguous()
     scales = scales.contiguous()
     qzeros = qzeros.contiguous()
 
+    word_start = col_start // 8
+    tile_words = (col_stop - col_start) // 8
     result = torch.empty(
         qweight.shape[0],
-        qweight.shape[1] * 8,
+        tile_words * 8,
         device=qweight.device,
         dtype=scales.dtype if dtype is None else dtype,
     )
@@ -379,7 +394,7 @@ def paro_dequantize_triton(
 
     def grid(meta):
         return (
-            triton.cdiv(x, meta["BLOCK_SIZE_X"]),
+            triton.cdiv(tile_words, meta["BLOCK_SIZE_X"]),
             triton.cdiv(y, meta["BLOCK_SIZE_Y"]),
         )
 
@@ -391,6 +406,8 @@ def paro_dequantize_triton(
             group_size,
             result,
             x,
+            word_start,
+            tile_words,
             y,
             BLOCK_SIZE_X=block_size_x,
             BLOCK_SIZE_Y=block_size_y,

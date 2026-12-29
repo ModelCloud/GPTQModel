@@ -51,6 +51,8 @@
 * **G²PTQ** by Ruikang Liu, Haoli Bai, Yuxuan Sun, Qian Zhang, Wenzheng Cai, Yanqi Hao, Feiyu Wang, Weidong Zhong, Zhuang Wang, Tong Yang, and Xiangsheng Zhou introduced the block-refresh first-order gradient compensation with a per-row trust region used by GPT-QModel's `gptqmodel/quantization/g2ptq.py`. The implementation is clean-room from the paper. [Paper](https://arxiv.org/abs/2609.31009) · [G²PTQ guide](g2ptq.md)
 * **TWLA** by Zhixiong Zhao, Zukang Xu, Zhixuan Chen, Xing Hu, Zhe Jiang, and Dawei Yang introduced E2M-ATQ, KOTMS, and ILA-AMP, implemented clean-room in `gptqmodel/quantization/twla.py`, `gptqmodel/nn_modules/qlinear/twla.py`, and `gptqmodel/looper/twla_processor.py`. No code was copied from the authors' reference repository. [Paper](https://arxiv.org/abs/2606.13054) · [Reference implementation](https://github.com/Kishon-zzx/TWLA) · [TWLA guide](twla.md)
 * **ResComp** by Shuaiting Li, Juncan Deng, Kedong Xu, Rongtao Deng, Hong Gu, Minghan Jiang, Haibin Shen, and Kejie Huang introduced the compensation-aware error objective used by GPT-QModel's `gptqmodel/quantization/rescomp.py`. The implementation is clean-room from the paper; no code was copied from the authors' reference repository. [Paper](https://arxiv.org/abs/2604.07955) · [Reference implementation](https://github.com/list0830/ResComp) · [ResComp guide](rescomp.md)
+* **OmniQuant** by Wenqi Shao, Mengzhao Chen, Zhaoyang Zhang, Peng Xu, Lirui Zhao, Zhiqian Li, Kaipeng Zhang, Peng Gao, Yu Qiao, and Ping Luo introduced learnable weight clipping and equivalent linear transformations for block-wise calibration. GPT-QModel implements the method clean-room from the paper; no reference code was copied. [Paper](https://arxiv.org/abs/2308.13137v3) · [Reference implementation](https://github.com/OpenGVLab/OmniQuant) · [OmniQuant guide](omniquant.md)
+* **FEED** by Houji Wen, Jiangyong Yu, Yuan Cheng, Zukang Xu, Zhixuan Chen, Xing Hu, Jian Yang, Jun Li, and Dawei Yang introduced router-derived synthetic calibration for MoE quantization. GPT-QModel independently implements the paper’s vector construction, RMSNorm transform, router verification, and thresholded calibration augmentation in `gptqmodel/quantization/feed.py` and `gptqmodel/looper/feed_runtime.py`. [Paper](https://arxiv.org/abs/2612.29854v1) · [FEED guide](feed.md)
 
 ## Citations
 
@@ -355,6 +357,15 @@
   url={https://doi.org/10.1109/ICASSP55912.2026.11464464}
 }
 
+# OmniQuant
+@inproceedings{shao2024omniquant,
+  title={{OmniQuant}: Omnidirectionally Calibrated Quantization for Large Language Models},
+  author={Shao, Wenqi and Chen, Mengzhao and Zhang, Zhaoyang and Xu, Peng and Zhao, Lirui and Li, Zhiqian and Zhang, Kaipeng and Gao, Peng and Qiao, Yu and Luo, Ping},
+  booktitle={The Twelfth International Conference on Learning Representations},
+  year={2024},
+  url={https://arxiv.org/abs/2308.13137v3}
+}
+
 # MagR
 @inproceedings{zhang2024magr,
   title={{MagR}: Weight Magnitude Reduction for Enhancing Post-Training Quantization},
@@ -538,6 +549,17 @@
   booktitle={The Fourteenth International Conference on Learning Representations},
   year={2026},
   url={https://arxiv.org/abs/2604.07955}
+}
+
+# FEED
+@misc{wen2026feed,
+  title={{No Expert Left Behind}: Calibrating {MoE} Quantization from the Router Itself},
+  author={Wen, Houji and Yu, Jiangyong and Cheng, Yuan and Xu, Zukang and Chen, Zhixuan and Hu, Xing and Yang, Jian and Li, Jun and Yang, Dawei},
+  year={2026},
+  eprint={2612.29854},
+  archivePrefix={arXiv},
+  primaryClass={cs.AI},
+  url={https://arxiv.org/abs/2612.29854v1}
 }
 
 ```

@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 import transformers.conversion_mapping as framework_conversion
 import transformers.core_model_loading as framework_core
@@ -934,12 +935,18 @@ def test_ordered_converter_preserves_entries_with_colliding_renames():
     ]
 
 
-def test_ordered_converter_skips_sort_for_uniform_added_path(monkeypatch):
+@pytest.mark.parametrize("old,new", [
+    ("", "model.layers.2."),
+    ("model.layers.2.", ""),
+    ("model.", "decoder.core."),
+    ("model.", "other."),
+])
+def test_ordered_converter_skips_sort_for_uniform_prefix(monkeypatch, old, new):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 
     class Prefix:
         def rename_source_key(self, key):
-            return "model.layers.2." + key, None
+            return new + key.removeprefix(old), None
 
     class Converter:
         def rename_source_key(self, key):
@@ -954,16 +961,20 @@ def test_ordered_converter_skips_sort_for_uniform_added_path(monkeypatch):
 
     monkeypatch.setattr(engine, "dot_natural_key", track)
     state = {"expert.10": 10, "expert.2": 2, "expert.3": 3}
+    state = {old + key: value for key, value in state.items()}
     entries = engine._checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
     assert [row[-1] for row in entries] == [2, 3, 10]
     assert len(calls) == len(state)
 
 
-def test_ordered_converter_sorts_different_added_paths():
+@pytest.mark.parametrize("remove", [False, True], ids=["add", "remove"])
+def test_ordered_converter_sorts_different_prefixes(remove):
     from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
 
     class Prefix:
         def rename_source_key(self, key):
+            if remove:
+                return key.partition(".")[2], None
             return ("z." if key == "expert.2" else "a.") + key, None
 
     class Converter:
@@ -971,5 +982,81 @@ def test_ordered_converter_sorts_different_added_paths():
             return "packed", "expert"
 
     state = {"expert.10": 10, "expert.2": 2, "expert.3": 3}
+    if remove:
+        state = {"a.expert.10": 10, "z.expert.2": 2, "z.expert.3": 3}
     entries = _checkpoint_load_entries(state, [Prefix()], [Converter()], None, {}, {"expert"})
-    assert [row[-1] for row in entries] == [3, 10, 2]
+    expected = [2, 3, 10] if remove else [3, 10, 2]
+    assert [row[-1] for row in entries] == expected
+
+
+def test_common_prefix_replacement_rejects_changed_expert_rows():
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    class Rename:
+        def rename_source_key(self, key):
+            return key.replace("model.", "decoder.").replace(".10.", ".1."), None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    state = {f"model.expert.{i}.weight": i for i in (2, 3, 10)}
+    entries = _checkpoint_load_entries(state, [Rename()], [Converter()], None, {}, {"expert"})
+    assert [row[-1] for row in entries] == [10, 2, 3]
+
+
+def test_uniform_prefix_releases_renamed_keys_before_collection_ends():
+    import weakref
+
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    class Name(str):
+        pass
+
+    class Rename:
+        def rename_source_key(self, key):
+            name = Name("decoder." + key)
+            refs.append(weakref.ref(name))
+            return name, None
+
+    class Converter:
+        def rename_source_key(self, key):
+            return ("packed", "expert") if "expert" in key else (key, None)
+
+    refs = []
+    state = {f"expert.{i}": i for i in range(20)}
+    state["other"] = 20
+    entries = _checkpoint_load_entries(state, [Rename()], [Converter()], None, {}, {"expert"})
+    assert next(entries)[-1] == 20
+    assert all(ref() is None for ref in refs[:-1])
+    assert [row[-1] for row in entries] == list(range(20))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("prefix,source,target,expected", [
+    ("model", "model.weight", "weight", "weight"),
+    ("model", "weight", "model.weight", "model.weight"),
+    ("model", "modelXweight", "weight", "modelXweight"),
+    ("", "xweight", "weight", "xweight"),
+    ("", "weight", ".weight", "weight"),
+    ("encoder.0", "encoder.0.weight", "weight", "weight"),
+    ("model+", "model+.weight", "weight", "weight"),
+    ("model", "model.weight", "other.weight", "model.weight"),
+])
+def test_base_model_prefix_matches_literal_path(prefix, source, target, expected, reverse):
+    from gptqmodel_torch.runtime.checkpoint_engine import rename_source_key
+
+    assert rename_source_key(source, [], [], prefix, {target: object()}, reverse) == (expected, None)
+
+
+@pytest.mark.parametrize("prefix", [None, ""])
+def test_direct_checkpoint_keys_skip_transform_dispatch(monkeypatch, prefix):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args):
+        pytest.fail("No checkpoint transformation was requested")
+
+    monkeypatch.setattr(engine, "rename_source_key", unexpected)
+    state = {"layer.10": 10, "layer.2": 2}
+    entries = engine._checkpoint_load_entries(state, (), (), prefix, state, set())
+    assert list(entries) == [("layer.2", "layer.2", None, 2), ("layer.10", "layer.10", None, 10)]

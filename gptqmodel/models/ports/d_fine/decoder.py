@@ -23,7 +23,7 @@ class RegressionHead(nn.Module):
 
 
 class DFineCrossAttention(nn.Module):
-    def __init__(self, config):
+    def __init__(self, config, *, fixed_points=None):
         super().__init__()
         self.heads = config.decoder_attention_heads
         self.sample_counts = config.decoder_points
@@ -31,16 +31,21 @@ class DFineCrossAttention(nn.Module):
         total_points = self.heads * sum(self.sample_counts)
         self.sampling_offsets = nn.Linear(config.hidden_size, 2 * total_points)
         self.sampling_weights = nn.Linear(config.hidden_size, total_points)
-        self.num_points_scale = nn.Buffer(torch.tensor(
-            [1.0 / count for count in self.sample_counts for _ in range(count)], dtype=torch.float32,
-        ))
+        self.fixed_points = fixed_points
+        if fixed_points is None:
+            self.num_points_scale = nn.Buffer(torch.tensor(
+                [1.0 / count for count in self.sample_counts for _ in range(count)], dtype=torch.float32,
+            ))
 
     def forward(self, state, memory, boxes, spatial_shapes):
         offsets = self.sampling_offsets(state).unflatten(-1, (self.heads, -1, 2))
         weights = self.sampling_weights(state).unflatten(-1, (self.heads, -1)).softmax(-1)
-        scale = self.num_points_scale.to(state)[None, None, None, :, None]
+        if self.fixed_points is None:
+            offsets = offsets * self.num_points_scale.to(state)[None, None, None, :, None]
+        else:
+            offsets = offsets / self.fixed_points
         region = boxes[..., None, None, 2:] * self.offset_scale
-        positions = boxes[..., None, None, :2] + offsets * scale * region
+        positions = boxes[..., None, None, :2] + offsets * region
         return deformable_bilinear_sample(
             memory.unflatten(-1, (self.heads, -1)), spatial_shapes, positions, weights, self.sample_counts,
         )

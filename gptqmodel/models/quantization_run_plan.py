@@ -41,6 +41,7 @@ class ProcessorStep(str, Enum):
     NVFP4 = "nvfp4"
     AWQ = "awq"
     PARO = "paro"
+    OMNIQUANT = "omniquant"
     EXL3 = "exl3"
     WEIGHT_ONLY = "weight_only"
     EORA = "eora"
@@ -76,6 +77,7 @@ _CALIBRATED_PRIMARY = {
     METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
     METHOD.PARO: ProcessorStep.PARO,
+    METHOD.OMNIQUANT: ProcessorStep.OMNIQUANT,
     METHOD.EXL3: ProcessorStep.EXL3,
 }
 # Declared checkpoint role per processor step. The values mirror each processor
@@ -122,6 +124,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),
     ProcessorStep.PARO: ("paro_processor", "ParoProcessor"),
+    ProcessorStep.OMNIQUANT: ("omniquant_processor", "OmniQuantProcessor"),
     ProcessorStep.EXL3: ("exllamav3_processor", "EXL3Processor"),
     ProcessorStep.WEIGHT_ONLY: ("weight_only_processor", "WeightOnlyProcessor"),
     ProcessorStep.EORA: ("eora_processor", "EoraProcessor"),

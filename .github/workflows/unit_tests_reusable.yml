@@ -30,6 +30,14 @@ on:
         description: "Serialized unit test matrix for this reusable job"
         required: true
         type: string
+      matrix_defaults:
+        description: >-
+          JSON object of matrix fields shared by every entry (test_group,
+          alloc_gpu_count, require_single_gpu, include_model_test_mode). An
+          entry's own field wins; entries that carry every field need none.
+        required: false
+        default: "{}"
+        type: string
       model_test_mode:
         description: "Model compat test mode"
         required: false
@@ -86,6 +94,13 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.matrix_json || '[]') }}
     if: ${{ !cancelled() && inputs.matrix_json != '[]' }}
+    # The planner sends compact entries (`test_script` plus overrides) and the
+    # group's shared fields once in `matrix_defaults`.
+    env:
+      MATRIX_TEST_GROUP: ${{ matrix.test_group || fromJSON(inputs.matrix_defaults || '{}').test_group }}
+      MATRIX_ALLOC_GPU_COUNT: ${{ matrix.alloc_gpu_count || fromJSON(inputs.matrix_defaults || '{}').alloc_gpu_count }}
+      MATRIX_REQUIRE_SINGLE_GPU: ${{ matrix.require_single_gpu || fromJSON(inputs.matrix_defaults || '{}').require_single_gpu }}
+      MATRIX_INCLUDE_MODEL_TEST_MODE: ${{ matrix.include_model_test_mode || fromJSON(inputs.matrix_defaults || '{}').include_model_test_mode }}
     steps:
       - name: Install CI tools
         run: |
@@ -114,7 +129,7 @@ jobs:
             "${{ matrix.test_script }}" \
             "${{ github.run_id }}" \
             "${{ github.run_attempt }}" \
-            "${{ matrix.test_group }}"
+            "${{ env.MATRIX_TEST_GROUP }}"
 
       - name: Install package from source
         env:
@@ -165,8 +180,8 @@ jobs:
         if: ${{ !cancelled() && env.SKIP_GPU_ALLOCATION != 'true' }}
         run: |
           alloc_gpu_count="$GPU_COUNT"
-          if [[ "${{ matrix.alloc_gpu_count }}" != "resolved" ]]; then
-            alloc_gpu_count="${{ matrix.alloc_gpu_count }}"
+          if [[ "${{ env.MATRIX_ALLOC_GPU_COUNT }}" != "resolved" ]]; then
+            alloc_gpu_count="${{ env.MATRIX_ALLOC_GPU_COUNT }}"
           fi
           alloc_args=(
             --base-url "${GPU_ALLOCATOR_URL}"
@@ -176,7 +191,7 @@ jobs:
             --count "$alloc_gpu_count"
             --sm "${SM}"
           )
-          if [[ "${{ matrix.require_single_gpu }}" == "true" ]]; then
+          if [[ "${{ env.MATRIX_REQUIRE_SINGLE_GPU }}" == "true" ]]; then
             alloc_args+=(--require-single)
           fi
           python .github/scripts/ci_gpu.py allocate \
@@ -194,7 +209,7 @@ jobs:
           if [[ "${XPU_MODE}" == "true" ]]; then
             extra_args+=(--xpu-mode)
           fi
-          if [[ "${{ matrix.include_model_test_mode }}" == "true" ]]; then
+          if [[ "${{ env.MATRIX_INCLUDE_MODEL_TEST_MODE }}" == "true" ]]; then
             extra_args+=(--model-test-mode "${MODEL_TEST_MODE}")
           fi
           python .github/scripts/ci_tests.py run \

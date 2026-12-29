@@ -44,7 +44,9 @@ class AudioFlamingo3Processor(ProcessorMixin):
         batch = super().__call__(text=text, audio=audio, return_tensors="pt", **kwargs)
         if output_labels:
             labels = batch.input_ids.clone()
-            labels.masked_fill_(~batch.attention_mask.bool() | labels.eq(self.audio_token_id), -100)
+            labels.masked_fill_(~batch.attention_mask.bool(), -100)
+            for token_id in self.audio_token_ids:
+                labels.masked_fill_(labels.eq(token_id), -100)
             batch["labels"] = labels
         return batch
 
@@ -81,7 +83,10 @@ class AudioFlamingo3Processor(ProcessorMixin):
         if min(per_clip) < 1:
             raise ValueError("The recording is too short to produce an Audio Flamingo 3 token")
         batch["input_features_mask"] = mask
-        return batch, [self.audio_token * length for length in per_clip]
+        return batch, [self._expand_audio_placeholder(length) for length in per_clip]
+
+    def _expand_audio_placeholder(self, length):
+        return self.audio_token * length
 
     def apply_chat_template(
         self, conversation, chat_template=None, *, tokenize=False, return_dict=False,

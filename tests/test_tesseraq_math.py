@@ -65,13 +65,18 @@ def _oracle_grid(weight, bits, group_size, scale_floor=1e-5):
         positive = constant & (lo > 0)
         negative = constant & (lo < 0)
 
-        s64 = torch.clamp(span, min=scale_floor) / maxq
+        zeros = torch.zeros_like(lo)
+        lo_eff = torch.minimum(lo, zeros)
+        hi_eff = torch.maximum(hi, zeros)
+        span_eff = hi_eff - lo_eff
+
+        s64 = torch.clamp(span_eff, min=scale_floor) / maxq
         s64 = torch.where(positive, lo / maxq, s64)
         s64 = torch.where(negative, (-lo) / maxq, s64)
         s64 = torch.where(all_zero, torch.ones_like(s64), s64)
         s32 = s64.to(torch.float32)
 
-        z = torch.round(-lo / s32.to(torch.float64))
+        z = torch.round(-lo_eff / s32.to(torch.float64))
         z = torch.clamp(z, min=0.0, max=float(maxq))
         z = torch.where(all_zero, torch.zeros_like(z), z)
         z = torch.where(positive, torch.zeros_like(z), z)
@@ -222,8 +227,8 @@ def test_build_grid_mixed_tail_and_g_idx():
     torch.testing.assert_close(grid.zero, exp_zero, rtol=0, atol=0)
     assert torch.equal(grid.g_idx, exp_g_idx)
     assert grid.g_idx.tolist() == [0, 0, 0, 1, 1, 1, 2, 2]
-    # Tail group uses only the real two elements [10, 20], not padded zeros.
-    assert grid.scale[0, 2].item() == pytest.approx(10.0 / 3.0)
+    # Tail group uses only the real two elements [10, 20], anchored at 0.
+    assert grid.scale[0, 2].item() == pytest.approx(20.0 / 3.0)
     assert grid.zero[0, 2].item() == 0.0
     assert grid.scale[1, 2].item() == pytest.approx(0.25 / 3.0)
     assert grid.zero[1, 2].item() == 0.0
@@ -256,6 +261,42 @@ def test_build_grid_constant_groups_reconstruct():
     state = initialize_state(weight, grid)
     result = finalize(weight, grid, state, scale_dtype=torch.float32)
     assert torch.equal(result.dequantized, weight)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_build_grid_one_sided_repro_does_not_collapse(sign):
+    w = torch.tensor([[10.0, 20.0]], dtype=torch.float32) * sign
+    grid = build_grid(w, bits=2, group_size=2)
+    assert grid.scale.item() == pytest.approx(20.0 / 3.0)
+    assert grid.zero.item() == (0.0 if sign > 0 else 3.0)
+
+    state = initialize_state(w, grid)
+    result = finalize(w, grid, state, use_scale_factor=False, scale_dtype=torch.float32)
+    assert result.codes[0, 0].item() != result.codes[0, 1].item()
+    mse = (result.dequantized - w).pow(2).mean().item()
+    assert mse < 6.0
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+@pytest.mark.parametrize("bits", [2, 3, 4, 8])
+@pytest.mark.parametrize("group_size", [2, 3, 4])
+def test_build_grid_one_sided_non_constant_groups(sign, bits, group_size):
+    w = torch.tensor([[10.0, 13.0, 17.0, 20.0, 25.0]], dtype=torch.float32) * sign
+    grid = build_grid(w, bits=bits, group_size=group_size)
+    exp_scale, exp_zero, _, _ = _oracle_grid(w, bits, group_size)
+    torch.testing.assert_close(grid.scale, exp_scale, rtol=0, atol=0)
+    torch.testing.assert_close(grid.zero, exp_zero, rtol=0, atol=0)
+
+    scale_exp, zero_exp = _oracle_expand(grid, dtype=torch.float64)
+    lo_rep = -zero_exp * scale_exp
+    hi_rep = (float(grid.maxq) - zero_exp) * scale_exp
+    w64 = w.to(torch.float64)
+    assert bool(((w64 >= lo_rep - 1e-4) & (w64 <= hi_rep + 1e-4)).all())
+
+    state = initialize_state(w, grid)
+    result = finalize(w, grid, state, use_scale_factor=False, scale_dtype=torch.float32)
+    max_err = (result.dequantized.to(torch.float64) - w64).abs()
+    assert bool((max_err <= 0.5 * scale_exp + 1e-4).all())
 
 
 def test_build_grid_rejects_invalid_arguments():

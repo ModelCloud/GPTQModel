@@ -636,15 +636,13 @@ def rename_source_key(
         renamed_key, converter_source_pattern = apply_converters(source_key, weight_converters)
         renamed_key = apply_renamings(renamed_key, weight_renamings)
 
-    if base_model_prefix is not None and meta_state_dict is not None:
-        pattern = rf"^{base_model_prefix}."
-        if (
-            renamed_key.startswith(base_model_prefix)
-            and meta_state_dict.get(pcre.sub(pattern, "", renamed_key, count=1)) is not None
-        ):
-            renamed_key = pcre.sub(pattern, "", renamed_key, count=1)
-        elif meta_state_dict.get(f"{base_model_prefix}.{renamed_key}") is not None:
-            renamed_key = f"{base_model_prefix}.{renamed_key}"
+    if base_model_prefix and meta_state_dict is not None:
+        prefix = base_model_prefix + "."
+        stripped = renamed_key.removeprefix(prefix)
+        if stripped != renamed_key and meta_state_dict.get(stripped) is not None:
+            renamed_key = stripped
+        elif meta_state_dict.get(prefixed := prefix + renamed_key) is not None:
+            renamed_key = prefixed
 
     return renamed_key, converter_source_pattern
 
@@ -663,21 +661,30 @@ def _add_unmatched_checkpoint_key(key: str, model, loading_info) -> None:
         loading_info.unexpected_keys.add(key)
 
 
-def _adds_common_path(renamed_sources):
-    """A uniform prefix of complete dotted components preserves natural order."""
-    original, renamed = next(iter(renamed_sources.items()))
-    prefix = renamed.removesuffix(original)
-    return prefix.endswith(".") and all(
-        prefix + key == source for key, source in renamed_sources.items()
-    )
+def _source_prefixes(original, renamed):
+    """Infer a substitution at complete dotted component boundaries."""
+    old, new = original.split("."), renamed.split(".")
+    if old[-1] != new[-1]:
+        return "", ""
+    while old and new and old[-1] == new[-1]:
+        old.pop()
+        new.pop()
+    return (".".join(old) + "." if old else "", ".".join(new) + "." if new else "")
 
 
 def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
 ):
+    keys = sorted(state_dict, key=partial(dot_natural_key, cache={}))
+    if not (renamings or converters or base_model_prefix):
+        for key in keys:
+            yield key, key, None, state_dict[key]
+        return
+
     ordered_entries = []
-    renamed_sources = {}
-    for original_key in sorted(state_dict, key=partial(dot_natural_key, cache={})):
+    before = after = ""
+    exceptions = {}
+    for original_key in keys:
         # Stateful renamings still see the checkpoint's original key order.
         source_key = apply_renamings(original_key, renamings)
         target_key, source_pattern = rename_source_key(
@@ -690,21 +697,33 @@ def _checkpoint_load_entries(
 
         entry = original_key, target_key, source_pattern, state_dict[original_key]
         if source_pattern in ordered_source_patterns:
-            if source_key != original_key:
-                renamed_sources[original_key] = source_key
+            if not ordered_entries and source_key != original_key:
+                before, after = _source_prefixes(original_key, source_key)
+            # Retain only paths that cannot be reconstructed from the first pair.
+            if before or after:
+                if not original_key.startswith(before) or after + original_key[len(before):] != source_key:
+                    exceptions[original_key] = source_key
+            elif source_key != original_key:
+                exceptions[original_key] = source_key
             ordered_entries.append(entry)
         else:
             yield entry
 
+    del keys
     # The collection order determines both the stacked row and its shard.
-    # Unchanged source names already form a sorted subsequence.
-    if renamed_sources and (
-        len(renamed_sources) != len(ordered_entries) or not _adds_common_path(renamed_sources)
-    ):
+    if exceptions:
         cache = {}
-        ordered_entries.sort(key=lambda entry: dot_natural_key(renamed_sources.get(entry[0], entry[0]), cache=cache))
-        del cache
-    renamed_sources.clear()
+
+        def sort_key(entry):
+            original = entry[0]
+            source = exceptions.get(original)
+            if source is None:
+                source = after + original[len(before):]
+            return dot_natural_key(source, cache=cache)
+
+        ordered_entries.sort(key=sort_key)
+        exceptions.clear()
+        cache.clear()
     yield from ordered_entries
 
 

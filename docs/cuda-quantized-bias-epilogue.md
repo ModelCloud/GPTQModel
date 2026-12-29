@@ -470,11 +470,26 @@ scratch.
 ## GGUF Triton bias and empty input
 
 `GGUFTritonKernel.forward` accepts FP16 and BF16 activations for Q1_0,
-Q4_K, Q5_K, and Q6_K. With bias present, it now requests an FP32 output
-buffer from `_forward_triton`, adds bias to that buffer, and rounds once to
-the activation dtype. The packed GGUF blocks and their compact decoded
-metadata remain the only retained weight tensors. An empty batch returns
-through `empty_linear_output` before Triton chooses a launch grid.
+Q4_K, Q5_K, and Q6_K, and FP32 activations are also supported. The biased
+path dispatches by qtype, activation dtype and row count:
+
+- Q5_K and Q4_K BF16/FP32 fold bias into the matmul store and write the
+  public dtype directly. The repair kernel then scans that output and
+  recomputes only non-finite entries in FP64. Q4_K FP16 keeps the two-stage
+  path because its fused store regressed mid-size rows on SM120.
+- Q1_0 BF16 prefill (`rows >= 128`) uses the same fused store. Q1_0 BF16
+  decode rows keep the two-stage FP32 epilogue because the wider fused
+  kernel regressed there.
+- Q6_K, Q4_K FP16 and the remaining Q1_0 regimes keep the two-stage FP32
+  epilogue. For FP32 activations, the epilogue adds bias into the existing
+  FP32 output tensor instead of allocating a second plane.
+- Two-stage BF16 rows retain the original FP32 activation widening because
+  it measured faster than converting inside each matmul output tile. Fused
+  BF16 paths avoid that activation copy and force the FP32 dot in-register.
+
+The packed GGUF blocks and their compact decoded metadata remain the only
+retained weight tensors. An empty batch returns through
+`empty_linear_output` before Triton chooses a launch grid.
 
 ```mermaid
 flowchart TD
@@ -482,39 +497,43 @@ flowchart TD
     V -- "No" --> X["Raise RuntimeError"]
     V -- "Yes" --> B{"input_rows is zero?"}
     B -- "Yes" --> C["empty_linear_output preserves shape and adapter"]
-    B -- "No" --> D["Convert activation to FP16 for Triton"]
-    D --> E{"Bias present?"}
-    E -- "Yes" --> F["_forward_triton allocates FP32 output"]
-    E -- "No" --> G["_forward_triton allocates FP16 output"]
-    F --> H["Fused GGUF kernel stores FP32 accumulator"]
-    G --> H
-    H --> I{"Bias present?"}
-    I -- "Yes" --> J["Add bias in FP32"]
-    I -- "No" --> K["Keep unbiased output"]
-    J --> L["Round once to activation dtype"]
-    K --> L
-    L --> M["Apply adapter and reshape"]
+    B -- "No" --> E{"Bias present?"}
+    E -- "No" --> U["Matmul writes activation dtype"]
+    E -- "Yes" --> M["_gguf_triton_bias_mode"]
+    M --> F["fused: matmul store adds bias in public dtype"]
+    M --> I["in_place: add FP32 bias into matmul output"]
+    M --> T["two_stage: FP32 activation and output, then epilogue"]
+    F --> R["Repair non-finite entries in FP64"]
+    I --> R
+    T --> R
+    R --> L["Apply adapter and reshape"]
+    U --> L
     classDef failure fill:#fce8e6,stroke:#a33,color:#111
     class X failure
 ```
 
 | Path | Previous mechanism | Current mechanism |
 | --- | --- | --- |
-| Biased fused GGUF | `gguf_triton.py:409-901` cast every accumulator to FP16 in the kernel; `:1973-1997` added bias after that conversion | The store uses the output pointer dtype; biased calls allocate FP32 and add bias before one output cast |
+| Biased Q5_K and Q4_K BF16/FP32 | Widened BF16 activations to FP32, allocated an FP32 matmul output, then a second public-dtype epilogue output | Fused bias in the matmul store; one public-dtype output plane |
+| Biased Q1_0 BF16 prefill | Same two-stage widening and two output planes | Fused for rows >= 128; decode rows keep the measured-faster two-stage path |
+| Biased Q6_K/Q1_0 FP32 | Matmul output plus a second FP32 epilogue output | Bias adds in place into the existing FP32 output |
+| Biased Q4_K FP16, Q6_K/Q1_0 FP16 and Q6_K BF16 | Two-stage FP32 epilogue | Retained because fusing bias into those wider matmuls regressed decode/prefill |
 | Empty activation | `gguf_triton.py:1973` passed zero rows into Triton's launch grid and raised `ValueError` | `GGUFTritonKernel.forward` returns `empty_linear_output` before launch |
 
-The line references describe the code before this correction. The GPU
-regression test decodes packed bytes with NumPy independently of the fused
-kernel and compares its FP64 biased dot product with Triton across four
-formats and two activation dtypes. The fixed-launch entry point is exercised
-on a CUDA GPU with an explicit launch config; architecture-specific launch
-selection remains covered by its own selector tests.
+The line references in the empty-activation row describe the code before that
+correction. The GPU regression tests decode packed bytes with NumPy
+independently of the fused kernel and compare the FP64 biased dot product
+with Triton across four formats and two activation dtypes. The fixed-launch
+entry point is exercised on a CUDA GPU with an explicit launch config;
+architecture-specific launch selection remains covered by its own selector
+tests. Current scratch lifetimes and measurements are in
+[kernel scratch lifecycle](kernel-scratch-lifecycle.md#gguf-triton-biased-forward-scratch).
 
-On an NVIDIA GB10 (SM 12.1) with PyTorch 2.15.0+cu132 and Triton 3.9.0,
+Historically, on an NVIDIA GB10 (SM 12.1) with PyTorch 2.15.0+cu132 and Triton 3.9.0,
 the packed-unit-weight Q4_K case at K=N=1024 produced `inf` before the
 epilogue change and a finite `60480` afterward. With resident FP16 inputs,
 five warmups, and the median of seven sets of 20 CUDA-event timed calls, the
-direct old and new biased paths measured:
+two-stage old and corrected paths measured:
 
 | Rows | Old latency | New latency | Old peak allocator delta | New peak allocator delta |
 | --- | ---: | ---: | ---: | ---: |

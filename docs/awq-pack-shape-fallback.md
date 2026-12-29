@@ -60,3 +60,9 @@ for example `RecipeMix("awq:int4").override(T.attn().proj("k", "v"), KEEP)`.
 kernel always supports the requested format, an unrepresentable module is
 rejected before a capture task exists, and representable modules keep the
 native kernel.
+
+`AWQProcessor` reads GPT-2 `Conv1D` dimensions from its `[in, out]` weight
+at both shape preflight and packing. For example, a per-channel `128 -> 64`
+projection uses `AwqTorchLinear` because native GEMM requires the output
+width to be a multiple of the effective group size, which is 128 here. Both
+kernels use the GEMM checkpoint layout.

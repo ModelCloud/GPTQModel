@@ -182,6 +182,29 @@ flowchart TD
 
 #### Checkpoint names
 
+Without renaming rules, converters, or a base prefix, the loader uses
+each naturally sorted checkpoint name directly as the target name.
+
+```mermaid
+flowchart LR
+    A[Sorted names] -->|Before| B[Run empty transforms]
+    A -->|Now| C{Any transforms or prefix?}
+    C -->|Yes| D[Resolve target names]
+    C -->|No| E[Reuse source names]
+```
+
+The loader adds or removes a nonempty base model prefix only when the
+resulting name exists in the model. The separator is a literal dot.
+For example, `model.weight` can map to `weight`, while `modelXweight`
+keeps its name. An empty prefix disables this step.
+
+```mermaid
+flowchart LR
+    A[Base model prefix] -->|Before| B[Pattern with wildcard separator]
+    A -->|Now| C[Match literal dotted path]
+    C --> D[Check candidate against model keys]
+```
+
 The loader resolves direct renames before planning dense storage. For
 example, a checkpoint’s `q_proj` weight and bias keep their individual
 dtypes when loaded as `q`. Use the model path ending in `q` for dynamic
@@ -212,18 +235,21 @@ flowchart LR
     D --> E[Load tensors]
 ```
 
-Ordered converters preserve the natural order of source names. They reuse
-the initial order when names stay unchanged or every ordered input gains
-the same complete path prefix, such as `model.`. For other renames, the
-loader sorts the group in place before
-assigning stacked rows and shards. The loader records only changed source
-names and releases them after sorting. Equal names retain their input order.
+Ordered converters keep the initial order when names stay unchanged or
+when every input adds, removes, or replaces the same complete path prefix.
+For example, replacing `model.` with `decoder.core.` preserves the order
+of expert rows if the remaining paths match exactly. Otherwise the loader
+sorts in place before assigning rows and shards. Equal names retain their
+input order. The loader stores the prefix change once and
+keeps only names that diverge from it. If sorting is needed, it reconstructs
+the other names without running the renaming rules again.
 
 ```mermaid
 flowchart LR
-    A[Renamed inputs] -->|Before| B[Always sort again]
-    A -->|Now| C{Same complete prefix added to all?}
-    C -->|No| D[Sort in place and release changed names]
+    A[Prefix replaced] -->|Before| B[Retain every renamed path]
+    A -->|Now| F[Keep prefix change and exceptions]
+    F --> C{Uniform replacement and unchanged suffixes?}
+    C -->|No| D[Sort in place]
     C -->|Yes| E[Keep initial order]
 ```
 

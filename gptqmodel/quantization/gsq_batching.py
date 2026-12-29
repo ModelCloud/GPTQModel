@@ -169,6 +169,38 @@ def collate_llama_documents(documents, *, device=None, implicit_causal=False):
                               'position_embeddings': rotary, 'use_cache': False}, output_mask
 
 
+class _LazyLlamaMicrobatch:
+    """Materialize one collated microbatch only while a caller consumes it.
+
+    The optimizer loop consumes one ``(hidden, kwargs, mask)`` triple at a
+    time and releases it after its backward pass. Holding a materialized list
+    for the whole optimizer batch kept every microbatch's padded hidden state
+    and attention mask resident at once; this proxy allocates on unpacking and
+    retains no tensor references of its own.
+    """
+
+    __slots__ = ('_documents', '_device', '_implicit_causal')
+
+    def __init__(self, documents, device, implicit_causal):
+        self._documents = tuple(documents)
+        self._device = device
+        self._implicit_causal = implicit_causal
+
+    def materialize(self):
+        return collate_llama_documents(
+            self._documents, device=self._device, implicit_causal=self._implicit_causal,
+        )
+
+    def __iter__(self):
+        return iter(self.materialize())
+
+    def __getitem__(self, index):
+        return self.materialize()[index]
+
+    def __len__(self):
+        return 3
+
+
 class LazyLlamaStageBatches:
     """Materialize one optimizer batch on its destination device at a time."""
 
@@ -190,13 +222,11 @@ class LazyLlamaStageBatches:
         microbatches = []
         for offset in range(0, len(selected), self.microbatch_size):
             chunk = selected[offset:offset+self.microbatch_size]
-            hidden, kwargs, mask = collate_llama_documents(
-                chunk,
-                device=self.device,
-                implicit_causal=self.implicit_causal,
-            )
             count = sum(value.numel() for value, _ in chunk)
-            microbatches.append(((hidden, kwargs, mask), count))
+            microbatches.append((
+                _LazyLlamaMicrobatch(chunk, self.device, self.implicit_causal),
+                count,
+            ))
             del chunk
         del selected
         return microbatches

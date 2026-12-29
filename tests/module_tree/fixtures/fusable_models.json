@@ -128,9 +128,25 @@
       "definition": "PPFormulaNetQModel",
       "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."
     },
+    "audio-spectrogram-transformer": {
+      "definition": "ASTQModel",
+      "reason": "AST uses bidirectional audio attention. Projection fusion remains unqualified."
+    },
+    "swin": {
+      "definition": "SwinQModel",
+      "reason": "Shifted-window classification attention has no qualified fusion profile."
+    },
+    "vit": {
+      "definition": "ViTQModel",
+      "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."
+    },
     "depth_anything": {
       "definition": "DepthAnythingQModel",
       "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."
+    },
+    "dinov2": {
+      "definition": "Dinov2QModel",
+      "reason": "DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified."
     },
     "pp_ocrv5_mobile_rec": {
       "definition": "PPOCRV5MobileRecQModel",
@@ -1907,6 +1923,10 @@
       "definition": "GrinMoeQModel",
       "reason": "Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified."
     },
+    "grounding-dino": {
+      "definition": "GroundingDinoQModel",
+      "reason": "The phrase-conditioned detector uses separate BERT attention and feed-forward projections. Projection fusion awaits qualification."
+    },
     "helium": {
       "definition": "LlamaQModel",
       "profiles": {
@@ -3512,6 +3532,18 @@
     "unispeech-sat": {
       "definition": "UniSpeechSatCTCQModel",
       "reason": "UniSpeech-SAT CTC keeps split projections in its acoustic encoder."
+    },
+    "rt_detr": {
+      "definition": "RTDetrQModel",
+      "reason": "RT-DETR adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
+    "rt_detr_v2": {
+      "definition": "RTDetrV2QModel",
+      "reason": "RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
+    "yolos": {
+      "definition": "YolosQModel",
+      "reason": "YOLOS encoder projection fusion awaits qualification."
     },
     "d_fine": {
       "definition": "DFineQModel",
@@ -5869,6 +5901,10 @@
     "moss_transcribe_diarize": {
       "definition": "MossTranscribeDiarizeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "musicflamingo": {
+      "definition": "MusicFlamingoQModel",
+      "reason": "Whisper-conditioned Qwen2 text decoder with audio rotary time embeddings. Fusion has not been qualified."
     },
     "musicgen": {
       "definition": "MusicgenCompositeQModel",

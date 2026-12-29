@@ -63,12 +63,16 @@ def rms_norm_with_float32_gain(x, weight, eps):
     return (rms_norm(x.float(), eps) * weight).to(x.dtype)
 
 
-def rotary_cos_sin(position_ids, inv_freq, dtype, scaling=1.0, *, interleaved=False, position_scale=None):
+def rotary_cos_sin(
+    position_ids, inv_freq, dtype, scaling=1.0, *, interleaved=False, position_scale=None, phase_scale=None,
+):
     """Build rotary tables for split-half or adjacent-pair channels."""
     positions = position_ids.float().unsqueeze(-1)
     if position_scale is not None:
         positions = positions * position_scale
     phase = positions * inv_freq.float()
+    if phase_scale is not None:
+        phase = phase * phase_scale
     angles = phase.repeat_interleave(2, dim=-1) if interleaved else torch.cat((phase, phase), dim=-1)
     cos, sin = angles.cos(), angles.sin()
     if not isinstance(scaling, (int, float)) or scaling != 1.0:

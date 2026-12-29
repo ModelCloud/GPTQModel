@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional
 
 import torch
@@ -35,7 +35,10 @@ _BOOL_FIELDS = (
     "torch_lookahead",
     "marlin_fp32",
     "fp32_accum",
+    "sdpa_force_gqa",
+    "flash_attention_deterministic",
     "awq_fused_splitk_reduce",
+    "qqq_chunked_fallback",
     "swordfish_deterministic",
     "blockfloat_cublas",
     "cpu_bf16x3_matmul",
@@ -150,9 +153,8 @@ _ROCM_QUANT_BLAS_CHOICES = frozenset({"rocblas", "hipblaslt", "cublaslt", "", "0
 class KernelConfig:
     """Kernel, numerical-path and thread-count selection.
 
-    Every field replaces one former ``GPTQMODEL_*`` / ``GPTQ_TORCH_*``
-    environment variable.  Defaults are the values those variables defaulted
-    to, so omitting the config preserves the previous default behaviour.
+    Many fields replace former ``GPTQMODEL_*`` / ``GPTQ_TORCH_*`` environment
+    variables. Omitting the config preserves the default execution paths.
 
     Quantization-time fields (GPTQ block update, NPU Cholesky, GSQ relaxation,
     packer/worker counts, FloatX decode) are read while a run executes.
@@ -192,6 +194,15 @@ class KernelConfig:
 
     # Triton GEMM accumulation. Replaces ``GPTQMODEL_FP32_ACCUM``.
     fp32_accum: bool = True
+
+    # Attention backend numerical/dispatch policy. Replaces
+    # ``TRANSFORMERS_SDPA_FORCE_GQA`` and ``FLASH_ATTENTION_DETERMINISTIC``.
+    # ``sdpa_force_gqa`` enables native grouped-query attention in SDPA even
+    # when the package heuristic would repeat K/V; the default keeps the
+    # heuristic. ``flash_attention_deterministic`` passes the deterministic
+    # flag to FlashAttention kernels that accept it.
+    sdpa_force_gqa: bool = field(default=False, kw_only=True)
+    flash_attention_deterministic: bool = field(default=False, kw_only=True)
 
     # FP8 W8A8 ``torch._scaled_mm`` row-scale contract. Replaces
     # ``GPTQMODEL_FP8_SCALED_MM``: ``None`` measures the kernel contract once
@@ -370,6 +381,9 @@ class KernelConfig:
     kernel_rebuild: bool = False
     nvcc_compile_level: Optional[str] = None
     torch_ops_lock_timeout: Optional[float] = None
+
+    # Trade portable QQQ fallback latency for bounded weight scratch.
+    qqq_chunked_fallback: bool = False
 
     def __post_init__(self) -> None:
         for name in _BOOL_FIELDS:

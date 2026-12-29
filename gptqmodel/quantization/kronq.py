@@ -248,13 +248,20 @@ def biip_preprocess(
         w[:, dead] = 0
         c[:, dead] = 0
     if rotation == "none":
+        g_out = None
+        if return_gradient_cov:
+            if g is None:
+                raise KronQConfigError(
+                    "KronQ returning the gradient covariance requires a gradient covariance matrix."
+                )
+            g_out = g.clone()
         ones_in = torch.ones(columns, dtype=work_dtype, device=weight.device)
         ones_out = torch.ones(rows, dtype=work_dtype, device=weight.device)
         return BiIPResult(
             weight=w,
             hessian=h,
             drift=c,
-            gradient_cov=None,
+            gradient_cov=g_out,
             scale_in=ones_in,
             scale_out=ones_out,
             sign_in=ones_in,
@@ -331,10 +338,8 @@ def biip_preprocess(
     c_rot = _rht_square(c, sign_in)
     g_rot = None
     if return_gradient_cov:
-        g = g.clone()
-        g.diagonal().copy_(grad_diag)
-        g = (g / g_max) / scale_g[None, :] / scale_g[:, None]
-        g_rot = _rht_square(g, sign_out)
+        g_scaled = (g / g_max) / scale_g[None, :] / scale_g[:, None]
+        g_rot = _rht_square(g_scaled, sign_out)
         g_rot = (g_rot + g_rot.T) / 2
 
     input_mul = sign_in / scale_h
