@@ -3811,7 +3811,7 @@ class GPTQ:
         from .mlx_gptq_block import gptq_block_update_mlx
 
         scale, zero = [], []
-        loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+        loss_total = self._loss_accumulator(W.device)
         group_size = self.qcfg.group_size
         current_group = None
         maxq = self.quantizer._maxq_value
@@ -3895,7 +3895,7 @@ class GPTQ:
                 position = stop
 
             Q[:, i1:i2] = quantized
-            loss_total.add_(losses.sum())
+            loss_total.add_(losses.sum(dtype=loss_total.dtype))
             if correction is None:
                 _propagate_block_error(W[:, i2:], scaled, Hinv[i1:i2, i2:])
             elif i2 < self.columns:
@@ -3914,6 +3914,13 @@ class GPTQ:
                 W[:, i2:] -= delta
 
         return scale, zero, loss_total
+
+    @staticmethod
+    def _loss_accumulator(device: torch.device) -> torch.Tensor:
+        # The block sum can exceed FP32 before token normalization. Keep the
+        # scratch buffer in FP32 and widen only reductions on CPU and CUDA/ROCm.
+        dtype = torch.float64 if device.type in ("cpu", "cuda") else torch.float32
+        return torch.zeros((), dtype=dtype, device=device)
 
     def _normalize_avg_loss(self, loss_sum: float) -> float:
         """Convert the block loss sum to GPTQ's token-normalized average."""
@@ -4316,7 +4323,7 @@ class GPTQ:
                         dtype=torch.float32,
                         device=W.device,
                     )
-                    loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+                    loss_total = self._loss_accumulator(W.device)
                 Q = torch.zeros_like(W)
 
                 fused_block_update = None
@@ -4612,7 +4619,7 @@ class GPTQ:
 
                         if Hinv is not None:
                             Losses1.div_(2)
-                            loss_total.add_(Losses1.sum())
+                            loss_total.add_(Losses1.sum(dtype=loss_total.dtype))
                             _propagate_block_error(W[:, i2:], Err1, Hinv[i1:i2, i2:])
 
                         del W1, Q1, Err1, Losses1
@@ -4637,17 +4644,17 @@ class GPTQ:
             if self.nsamples != 0:
                 avg_loss = self._normalize_avg_loss(loss_total.item())
 
-                if math.isnan(avg_loss):
+                if not math.isfinite(avg_loss):
                     print("Losses sum item:", loss_total.item())
                     if fallback_configured:
-                        log.info(f"Quantization: Failed due to `NaN` loss for `{self.name}`, use mock quantization retry for `{self.name}`")
+                        log.info(f"Quantization: Failed due to non-finite loss for `{self.name}`, use mock quantization retry for `{self.name}`")
                         del loss_total, loss_scratch, Q, W
                         if retry_hessian_diag is not None:
                             self.H = torch.diag(retry_hessian_diag)
                         self.qcfg.mock_quantization = True
                         return self.quantize(blocksize=blocksize)
                     else:
-                        raise ValueError(f"Quantization: Failed due to `NaN` loss for `{self.name}`, please try increasing calibration data samples or enable fallback=True")
+                        raise ValueError(f"Quantization: Failed due to non-finite loss for `{self.name}`, please try increasing calibration data samples or enable fallback=True")
             else:
                 if fallback_configured:
                     log.warn(f"Quantization: Module `{self.name}` -> using fail safe mode. Please check if calibration data is sufficient.")
