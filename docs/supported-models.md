@@ -210,6 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
+| [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](#cvt-13) | `cvt` |
@@ -1485,6 +1486,22 @@ to restore a depth map to the original image size.
 Pass processor outputs as calibration batches. GPTQ and plain AWQ pack the
 18 attention and MLP projections in the final encoder stage. Earlier stages,
 depthwise convolutions, normalization, feature fusion and the depth head stay dense.
+
+### ViTMatte Small
+
+[ViTMatte Small Composition-1k](https://huggingface.co/hustvl/vitmatte-small-composition-1k/tree/6a58ad7646403c1df626fbd746900aec7361ea1d)
+estimates foreground opacity from an RGB image and a matching single-channel trimap.
+Load with `model = GPTQModel.load("hustvl/vitmatte-small-composition-1k")`.
+Pass PIL images to `model.processor(image, trimaps=trimap)`, using 0 for background,
+128 for unknown and 255 for foreground. The processor adds bottom and right padding
+to multiples of 32. Crop `model(**inputs).alphas[..., :image.height, :image.width]`
+to recover the original dimensions after moving inputs to the model device and dtype.
+
+For calibration, supply one `pixel_values` tensor per row, shaped `[1, 4, H, W]`.
+Use representative trimaps and a consistent padded size. GPTQ and plain AWQ pack
+the fused QKV, output and two MLP projections in all 12 ViTDet blocks.
+The spatial residual convolutions and matte decoder stay dense. Evaluate edge
+quality after packing, particularly around fine foreground detail.
 
 ### DPT Large
 

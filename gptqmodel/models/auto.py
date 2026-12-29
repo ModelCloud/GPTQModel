@@ -409,6 +409,7 @@ from .definitions.swinv2 import Swinv2QModel  # noqa: E402
 from .definitions.focalnet import FocalNetQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel  # noqa: E402
+from .definitions.vitmatte import VitMatteQModel  # noqa: E402
 from .definitions.mobilevit import MobileViTQModel  # noqa: E402
 from .definitions.levit import LevitQModel  # noqa: E402
 from .definitions.cvt import CvtQModel  # noqa: E402
@@ -580,6 +581,7 @@ MODEL_MAP = {
     "convnext": ConvNextQModel,
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
+    "vitmatte": VitMatteQModel,
     "mobilevit": MobileViTQModel,
     "levit": LevitQModel,
     "cvt": CvtQModel,
