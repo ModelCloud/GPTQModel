@@ -418,6 +418,7 @@ from .definitions.mobilevit import MobileViTQModel, mobilevit_definition  # noqa
 from .definitions.levit import LevitQModel  # noqa: E402
 from .definitions.cvt import CvtQModel  # noqa: E402
 from .definitions.maskformer import MaskFormerQModel  # noqa: E402
+from .definitions.mask2former import Mask2FormerQModel  # noqa: E402
 from .definitions.swin import SwinQModel  # noqa: E402
 from .definitions.beit import BeitQModel, beit_definition  # noqa: E402
 from .definitions.data2vec_vision import Data2VecVisionQModel  # noqa: E402
@@ -601,6 +602,7 @@ MODEL_MAP = {
     "levit": LevitQModel,
     "cvt": CvtQModel,
     "maskformer": MaskFormerQModel,
+    "mask2former": Mask2FormerQModel,
     "swin": SwinQModel,
     "beit": BeitQModel,
     "data2vec-vision": Data2VecVisionQModel,

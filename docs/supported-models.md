@@ -213,6 +213,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SegFormer B0](#segformer-b0) | `segformer` |
 | [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
 | [MaskFormer Swin Tiny](#maskformer-swin-tiny) | `maskformer` |
+| [Mask2Former Swin Tiny](#mask2former-swin-tiny) | `mask2former` |
 | [UperNet ConvNeXt Tiny](#upernet-convnext-tiny) | `upernet` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
@@ -1519,6 +1520,16 @@ For calibration, use batches from `model.processor(image)`. GPTQ and plain AWQ
 pack the 12 attention and MLP projections in the last two blocks. The first
 three stages, convolutions, normalization and classifier stay dense. The
 supported checkpoint uses spatial reduction attention and biased QKV projections.
+
+### Mask2Former Swin Tiny
+
+[Mask2Former Swin Tiny ADE20K](https://huggingface.co/facebook/mask2former-swin-tiny-ade-semantic/tree/c8cf1b5e823aee214d937d0d001c1850ba44ef6a)
+supports semantic segmentation. Use the loaded processor for RGB calibration images and inference,
+then call `model.processor.image_processor.post_process_semantic_segmentation(outputs)`.
+GPTQ and plain AWQ pack 12 projections in the final Swin stage. The deformable pixel decoder,
+masked query decoder and prediction heads stay dense. Start with FP16 compute and 4-bit groups
+of 16. Verify pixel labels on representative images
+after packing because the masks influence subsequent attention decisions.
 
 ### MaskFormer Swin Tiny
 

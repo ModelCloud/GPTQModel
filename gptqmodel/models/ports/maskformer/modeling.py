@@ -34,8 +34,8 @@ class Lateral(nn.Module):
         self.proj = _conv(source, width, 1)
         self.block = _conv(width, width, 3)
 
-    def forward(self, x, skip):
-        return F.relu(self.block(self.proj(skip) + F.interpolate(x, size=skip.shape[-2:], mode="nearest")))
+    def forward(self, x, skip, *, mode="nearest"):
+        return F.relu(self.block(self.proj(skip) + F.interpolate(x, size=skip.shape[-2:], mode=mode)))
 
 
 class FeaturePyramid(nn.Module):
@@ -51,27 +51,19 @@ class FeaturePyramid(nn.Module):
         return x
 
 
-class MaskFormerForInstanceSegmentation(TypedModelBase):
-    config_class = MaskFormerConfig
+class SwinMaskBackbone(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _supports_sdpa = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
-    def __init__(self, config):
+    def __init__(self, config, width):
         super().__init__(config)
         c = config.backbone_config
         self.encoder = SwinEncoder(c)
         channels = [c.embed_dim << i for i in range(4)]
         self.hidden_states_norms = nn.ModuleList(nn.LayerNorm(w) for w in channels)
-        # The release retains the classification backbone norm alongside the four FPN norms.
-        self.final_layernorm = nn.LayerNorm(channels[-1])
-        self.fpn = FeaturePyramid(channels, config.fpn_feature_size)
-        self.mask_projection = nn.Conv2d(config.fpn_feature_size, config.mask_feature_size, 3, padding=1)
-        width = config.decoder_config.hidden_size
-        self.input_projection = nn.Conv2d(channels[-1], width, 1)
         self.queries_embedder = nn.Embedding(config.num_queries, width)
-        self.decoder = DetrStack(config.decoder_config, decoder=True)
         self.class_predictor = nn.Linear(width, config.num_labels + 1)
         self.mask_embedder = nn.Sequential(
             *[nn.Sequential(nn.Linear(width, width), nn.ReLU()) for _ in range(2)],
@@ -80,13 +72,11 @@ class MaskFormerForInstanceSegmentation(TypedModelBase):
         # Preserve the released training buffer through quantized checkpoint round trips.
         self.criterion = nn.Module()
         self.criterion.register_buffer("empty_weight", torch.ones(config.num_labels + 1))
-        self.post_init()
 
     def get_input_embeddings(self):
         return self.encoder.patch_embedding.proj
 
-    @can_return_tuple
-    def forward(self, pixel_values, pixel_mask=None, **kwargs):
+    def encode_pixels(self, pixel_values):
         x, h, w = self.encoder.patch_embedding(pixel_values.to(self.get_input_embeddings().weight.dtype))
         features = []
         for stage, norm in zip(self.encoder.stages, self.hidden_states_norms, strict=True):
@@ -94,6 +84,29 @@ class MaskFormerForInstanceSegmentation(TypedModelBase):
             features.append(norm(x).transpose(1, 2).reshape(x.shape[0], -1, h, w))
             if stage.downsample is not None:
                 x, h, w = stage.downsample(x, h, w)
+        return features
+
+
+class MaskFormerForInstanceSegmentation(SwinMaskBackbone):
+    config_class = MaskFormerConfig
+
+    def __init__(self, config):
+        super().__init__(config, config.decoder_config.hidden_size)
+        channels = [config.backbone_config.embed_dim << i for i in range(4)]
+        # The release retains the classification backbone norm alongside the four FPN norms.
+        self.final_layernorm = nn.LayerNorm(channels[-1])
+        self.fpn = FeaturePyramid(channels, config.fpn_feature_size)
+        self.mask_projection = nn.Conv2d(config.fpn_feature_size, config.mask_feature_size, 3, padding=1)
+        width = config.decoder_config.hidden_size
+        self.input_projection = nn.Conv2d(channels[-1], width, 1)
+        self.decoder = DetrStack(config.decoder_config, decoder=True)
+        self.post_init()
+
+    @can_return_tuple
+    def forward(self, pixel_values, pixel_mask=None, **kwargs):
+        features = self.encode_pixels(pixel_values)
+        x = features[-1]
+        h, w = x.shape[-2:]
         pixels = self.mask_projection(self.fpn(features))
         memory = self.input_projection(features[-1]).flatten(2).transpose(1, 2)
         valid = torch.ones((x.shape[0], h, w), device=x.device, dtype=torch.bool)
