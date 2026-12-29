@@ -299,3 +299,44 @@ def test_biip_working_stats_ignore_gradient_after_transform():
     )
     assert torch.equal(r1.codes, r1_again.codes)
     assert r1.codes.shape == r2.codes.shape
+
+
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_solve_kronq_weight_ignores_ambient_autocast(device):
+    w, h, c, g = (
+        tensor.to(device) for tensor in _fixture(m=4, n=12, seed=17)
+    )
+    kwargs = {
+        "bits": 4,
+        "group_size": 4,
+        "block_size": 8,
+        "desc_act": True,
+        "rotation": "hadamard",
+        "seed": 3,
+        "module_name": "model.layers.0.self_attn.q_proj",
+    }
+    device_type = torch.device(device).type
+
+    reference = _solve(w, h, c, g, **kwargs)
+    with torch.autocast(device_type=device_type, dtype=torch.bfloat16):
+        assert torch.is_autocast_enabled(device_type)
+        actual = _solve(w, h, c, g, **kwargs)
+
+    for name in (
+        "codes",
+        "scale",
+        "zero",
+        "gid",
+        "input_mul",
+        "output_mul",
+        "quantized_weight",
+    ):
+        expected = getattr(reference, name)
+        observed = getattr(actual, name)
+        if expected is None:
+            assert observed is None
+        else:
+            torch.testing.assert_close(observed, expected, rtol=0, atol=0)

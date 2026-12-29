@@ -12,7 +12,7 @@ from gptqmodel.looper.gptq_checkpoint import validate_checkpoint_support
 from gptqmodel.looper.input_cache import InputCache
 from gptqmodel.looper.module_looper import _restrict_quant_devices_for_method
 from gptqmodel.looper.named_module import NamedModule
-from gptqmodel.looper.tesseraq_processor import TesseraQProcessor
+from gptqmodel.looper.tesseraq_processor import TesseraQProcessor, _TesseraQLinear
 from gptqmodel.quantization.config import (
     FORMAT,
     METHOD,
@@ -356,3 +356,97 @@ def test_tesseraq_train_skips_optimizer_step_for_unrouted_batch():
     result = processor._layer_results[module.full_name]
     assert result.loss_after > 0
     assert result.codes.shape == block.proj.weight.shape
+
+
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_tesseraq_linear_forward_ignores_ambient_autocast(device):
+    torch.manual_seed(11)
+    linear = torch.nn.Linear(8, 4, device=device, dtype=torch.float32)
+    x = torch.randn(2, 8, device=device, dtype=torch.float32)
+    grid = build_grid(linear.weight.detach(), bits=4, group_size=8)
+    state = initialize_state(linear.weight.detach(), grid)
+    layer = _TesseraQLinear(
+        linear, grid, state, activation="rectified", use_scale_factor=True
+    )
+    device_type = torch.device(device).type
+
+    with torch.no_grad():
+        reference = layer(x)
+        with torch.autocast(device_type=device_type, dtype=torch.bfloat16):
+            assert torch.is_autocast_enabled(device_type)
+            actual = layer(x)
+
+    assert reference.dtype == torch.float32
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_tesseraq_block_training_ignores_ambient_autocast(device):
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(4, 1, bias=False, device=device)
+            with torch.no_grad():
+                self.proj.weight.copy_(torch.tensor([[-1.0, 0.2, 0.7, 0.9]], device=device))
+            self.register_buffer(
+                "mix",
+                torch.tensor([[0.5], [-0.25], [0.75], [0.125]], device=device),
+            )
+
+        def forward(self, x):
+            # The block's own matmul is outside _TesseraQLinear, so guarding
+            # only the fake-quant linear would leave it running under autocast.
+            return self.proj(x) + torch.matmul(x, self.mix)
+
+    x = torch.tensor([[[1.0, 2.0, -1.0, 0.5]]], device=device)
+
+    def run_train(autocast: bool):
+        block = Block()
+        module = NamedModule(block.proj, "proj", "layers.0.proj", 0)
+        processor = TesseraQProcessor(
+            tokenizer=None,
+            qcfg=TesseraQConfig(
+                rounds=1,
+                thresholds=(0.8,),
+                iterations=2,
+                batch_size=1,
+                seed=42,
+            ),
+            calibration=None,
+        )
+        processor.preprocess(module)
+        layer_inputs = [[x], [x]]
+        with torch.inference_mode():
+            targets = [[block(x)], [block(x)]]
+        processor.receive_pristine_layer_module(layer_index=0, layer_module=block)
+        device_type = torch.device(device).type
+        if autocast:
+            with torch.autocast(device_type=device_type, dtype=torch.bfloat16):
+                assert torch.is_autocast_enabled(device_type)
+                processor.receive_layer_forward_context(
+                    layer_index=0,
+                    layer_inputs=layer_inputs,
+                    layer_input_kwargs=[{}, {}],
+                    layer_outputs=targets,
+                )
+        else:
+            processor.receive_layer_forward_context(
+                layer_index=0,
+                layer_inputs=layer_inputs,
+                layer_input_kwargs=[{}, {}],
+                layer_outputs=targets,
+            )
+        return processor._layer_results[module.full_name]
+
+    reference = run_train(autocast=False)
+    actual = run_train(autocast=True)
+
+    for name in ("codes", "scales", "zeros", "g_idx", "dequantized"):
+        torch.testing.assert_close(
+            getattr(actual, name), getattr(reference, name), rtol=0, atol=0
+        )
+    assert actual.loss_after == reference.loss_after

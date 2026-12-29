@@ -38,6 +38,7 @@ from ..quantization.config import (
     QuantizeConfig,
     quant_bits_width,
 )
+from ..quantization.gptq import native_correction_precision
 from ..quantization.tesseraq import (
     TesseraQGrid,
     TesseraQResult,
@@ -151,15 +152,16 @@ class _TesseraQLinear(nn.Module):
         self.use_scale_factor = use_scale_factor
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        work = x.to(dtype=torch.float32)
-        weight = soft_dequant(
-            self.source_weight,
-            self.grid,
-            self.state,
-            activation=self.activation,
-            use_scale_factor=self.use_scale_factor,
-        )
-        return F.linear(work, weight, self.bias)
+        with native_correction_precision(self.source_weight.device):
+            work = x.to(dtype=torch.float32)
+            weight = soft_dequant(
+                self.source_weight,
+                self.grid,
+                self.state,
+                activation=self.activation,
+                use_scale_factor=self.use_scale_factor,
+            )
+            return F.linear(work, weight, self.bias)
 
 
 class _TesseraQTask:
@@ -462,6 +464,14 @@ class TesseraQProcessor(GPTQProcessor):
         return residual.square().sum(dim=-1).mean()
 
     def _optimize_layer(
+        self,
+        **kwargs,
+    ) -> None:
+        device = _module_device(kwargs["pristine"])
+        with native_correction_precision(device):
+            self._optimize_layer_impl(**kwargs)
+
+    def _optimize_layer_impl(
         self,
         *,
         layer_index: int,

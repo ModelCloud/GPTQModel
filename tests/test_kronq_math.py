@@ -868,3 +868,71 @@ def test_working_solver_preserves_finite_loss_across_columns(device):
     fp32_max = torch.finfo(weight.dtype).max
     assert squared_error.max().item() < fp32_max < squared_error.sum().item()
     assert result.loss_sum == pytest.approx(squared_error.sum().item() / 2, rel=1e-6)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_biip_preprocess_ignores_ambient_autocast(device):
+    torch.manual_seed(7)
+    w = torch.randn(16, 52, device=device, dtype=torch.float32)
+    h = torch.eye(52, device=device, dtype=torch.float32)
+    g = torch.eye(16, device=device, dtype=torch.float32)
+    s_in = torch.ones(52, device=device, dtype=torch.float32)
+    s_out = torch.ones(16, device=device, dtype=torch.float32)
+    device_type = torch.device(device).type
+
+    reference = biip_preprocess(
+        w, h, None, g, rotation="hadamard", sign_in=s_in, sign_out=s_out
+    )
+    with torch.autocast(device_type=device_type, dtype=torch.bfloat16):
+        assert torch.is_autocast_enabled(device_type)
+        actual = biip_preprocess(
+            w, h, None, g, rotation="hadamard", sign_in=s_in, sign_out=s_out
+        )
+
+    for name in (
+        "weight",
+        "hessian",
+        "drift",
+        "scale_in",
+        "scale_out",
+        "sign_in",
+        "sign_out",
+        "input_mul",
+        "output_mul",
+    ):
+        expected = getattr(reference, name)
+        observed = getattr(actual, name)
+        assert observed.dtype == torch.float32
+        torch.testing.assert_close(observed, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_kronq_working_solver_ignores_ambient_autocast(device):
+    torch.manual_seed(13)
+    w = torch.randn(4, 8, device=device, dtype=torch.float32) * 0.4
+    h = torch.eye(8, device=device, dtype=torch.float32) * 3.0 + 0.1
+    c = torch.randn(8, 8, device=device, dtype=torch.float32) * 0.05
+    kwargs = {
+        "bits": 4,
+        "group_size": 4,
+        "damp_percent": 0.01,
+        "damp_auto_increment": 0.0,
+        "alpha": 0.25,
+        "block_size": 4,
+        "desc_act": False,
+    }
+    device_type = torch.device(device).type
+
+    reference = kronq_quantize_working(w, h, c, **kwargs)
+    with torch.autocast(device_type=device_type, dtype=torch.bfloat16):
+        assert torch.is_autocast_enabled(device_type)
+        actual = kronq_quantize_working(w, h, c, **kwargs)
+
+    for name in ("codes", "scale", "zero", "gid"):
+        expected = getattr(reference, name)
+        observed = getattr(actual, name)
+        if expected is None:
+            assert observed is None
+        else:
+            torch.testing.assert_close(observed, expected, rtol=0, atol=0)
+    assert actual.loss_sum == reference.loss_sum
