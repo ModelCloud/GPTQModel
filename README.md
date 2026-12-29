@@ -54,7 +54,7 @@
   | Image and video | BLIP, BLIP-2 (OPT and FLAN-T5), DeepSeek-VL Hybrid 7B, InstructBLIP, InstructBLIPVideo, FastVLM, Florence-2, Granite 4.0 3B Vision, HyperCLOVAX Vision V2, IDEFICS 1–3, [Janus-Pro-1B](docs/supported-models.md#janus-pro-1b), Kimi-VL A3B-Instruct, Kosmos-2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, MiniCPM-V 4.7 1B, Molmo2, PaliGemma 1 and 2, Phi-3 Vision, Step3-VL-10B, Step-5 VL, VideoLLaMA3, Video-LLaVA, ViP-LLaVA |
   | Masked image reconstruction | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) |
   | Image features | [DINOv2 Small with and without registers](docs/supported-models.md#dinov2-small), [ViT-MSN Small](docs/supported-models.md#vit-msn-small) |
-  | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification) |
+  | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification), [ViViT B/16x2](docs/supported-models.md#vivit-video-classification) |
   | Image classification | [BEiT Base](docs/supported-models.md#beit-base), [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [PVTv2 B0](docs/supported-models.md#pvtv2-b0), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
   | Semantic segmentation | [SegFormer B0](docs/supported-models.md#segformer-b0) |
   | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small), [DPT Large](docs/supported-models.md#dpt-large) |
@@ -607,6 +607,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [BEiT Base](docs/supported-models.md#beit-base) | `beit` |
 | [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](docs/supported-models.md#videomae-video-classification) | `videomae` |
+| [ViViT B/16x2](docs/supported-models.md#vivit-video-classification) | `vivit` |
 | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) | `vit_mae` |
 | [ViT Base](docs/supported-models.md#vit-image-classification) | `vit` |
 | [PVTv2 B0](docs/supported-models.md#pvtv2-b0) | `pvt_v2` |

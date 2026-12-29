@@ -1,0 +1,5 @@
+Native ViViT classification copyright 2026 ModelCloud.ai, Apache-2.0.
+References for geometry and public tensor names:
+- ViViT (arXiv:2103.15691)
+- google/vivit-b-16x2-kinetics400 at 8a7171a57f79b9aaa58bc8d977c002a0ea0f0d42
+- Transformers 5.26.0 for isolated numerical validation

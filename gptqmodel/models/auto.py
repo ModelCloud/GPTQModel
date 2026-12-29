@@ -411,6 +411,7 @@ from .definitions.swin import SwinQModel  # noqa: E402
 from .definitions.beit import BeitQModel  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
 from .definitions.videomae import VideoMAEQModel  # noqa: E402
+from .definitions.vivit import VivitQModel  # noqa: E402
 from .definitions.vit_mae import ViTMAEQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
@@ -568,6 +569,7 @@ MODEL_MAP = {
     "beit": BeitQModel,
     "deit": DeiTQModel,
     "videomae": VideoMAEQModel,
+    "vivit": VivitQModel,
     "vit_mae": ViTMAEQModel,
     "vit": ViTQModel,
     "vit_msn": ViTMSNQModel,

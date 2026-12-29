@@ -119,6 +119,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "beit": {"default": _released("beit/config.json")},
     "deit": {"default": _released("deit/config.json")},
     "videomae": {"default": _released("videomae/config.json")},
+    "vivit": {"default": _released("vivit/config.json")},
     "vit_mae": {"default": _released("vit_mae/config.json")},
     "vit": {"default": _released("vit/config.json")},
     "pvt_v2": {"default": _released("pvt_v2/config.json")},
