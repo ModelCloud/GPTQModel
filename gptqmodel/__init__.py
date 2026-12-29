@@ -40,7 +40,7 @@ _installed_rocm_blas_env = apply_default_rocm_blas_env()
 
 from ._banner import get_startup_banner  # noqa: E402
 from .utils.logger import setup_logger  # noqa: E402
-from .utils.rocm import warn_unsupported_rocm  # noqa: E402
+from .utils.rocm import IS_ROCM as _IS_ROCM, warn_unsupported_rocm  # noqa: E402
 
 # isort: on
 
@@ -191,6 +191,12 @@ if _installed_rocm_blas_env is not None:
     log.info(
         "ENV: Auto setting ROCBLAS_USE_HIPBLASLT='%s' for reproducible quantization.",
         _installed_rocm_blas_env,
+    )
+
+if _IS_ROCM and "ROCR_VISIBLE_DEVICES" in os.environ and "CUDA_VISIBLE_DEVICES" in os.environ:
+    log.warn(
+        "ROCm may filter devices twice when both ROCR_VISIBLE_DEVICES and CUDA_VISIBLE_DEVICES are set. "
+        "This can hide all GPUs. On Linux, use only ROCR_VISIBLE_DEVICES unless you intend to combine filters."
     )
 
 # Fail loudly (once) on ROCm releases older than the supported floor.

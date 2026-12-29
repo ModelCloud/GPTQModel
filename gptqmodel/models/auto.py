@@ -38,10 +38,6 @@ if not os.environ.get("CUDA_DEVICE_ORDER", None):
     os.environ["CUDA_DEVICE_ORDER"] = 'PCI_BUS_ID'
     log.info("ENV: Auto setting CUDA_DEVICE_ORDER=PCI_BUS_ID for correctness.")
 
-# FIX ROCm env conflict with CUDA_VISIBLE_DEVICES if both exits
-if 'CUDA_VISIBLE_DEVICES' in os.environ and 'ROCR_VISIBLE_DEVICES' in os.environ:
-    del os.environ['ROCR_VISIBLE_DEVICES']
-
 # if not os.environ.get("NCCL_SHM_DISABLE", None):
 #     os.environ["NCCL_SHM_DISABLE"] = '1'
 #     log.info("ENV: Auto setting NCCL_SHM_DISABLE=1 for multi-gpu memory safety.")
