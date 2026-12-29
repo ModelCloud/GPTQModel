@@ -937,6 +937,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.video_llama_3.configuration.VideoLlama3Config": [
         "video_llama_3"
     ],
+    "gptqmodel.models.ports.hyperclovax_vision_v2.configuration.HyperCLOVAXVisionV2Config": [
+        "hyperclovax_vision_v2"
+    ],
     "gptqmodel.models.ports.video_llava.configuration.VideoLlavaConfig": [
         "video_llava"
     ],

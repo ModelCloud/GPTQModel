@@ -229,6 +229,7 @@ from .definitions.llava_next import LlavaNextQModel  # noqa: E402
 from .definitions.llava_next_video import LlavaNextVideoQModel  # noqa: E402
 from .definitions.video_llava import VideoLlavaQModel  # noqa: E402
 from .definitions.video_llama_3 import VideoLlama3QModel  # noqa: E402
+from .definitions.hyperclovax_vision_v2 import HyperCLOVAXVisionV2QModel  # noqa: E402
 from .definitions.vipllava import VipLlavaQModel  # noqa: E402
 from .definitions.llama4 import Llama4QModel, Llama4TextQModel  # noqa: E402
 from .definitions.llava_qwen2 import LlavaQwen2QModel  # noqa: E402
@@ -888,6 +889,7 @@ MODEL_MAP = {
     "llava_next_video": LlavaNextVideoQModel,
     "video_llava": VideoLlavaQModel,
     "video_llama_3": VideoLlama3QModel,
+    "hyperclovax_vision_v2": HyperCLOVAXVisionV2QModel,
     "vipllava": VipLlavaQModel,
     "llava_onevision": LlavaOnevisionQModel,
     "llava_qwen2": LlavaQwen2QModel,

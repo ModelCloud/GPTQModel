@@ -90,6 +90,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | HY-V4 / HY-V4-VL | `hy_v4_vl`, `hy_v4` |
 | Hymba | `hymba` |
 | HyperCLOVA X | `hyperclovax` |
+| [HyperCLOVAX Vision V2](#hyperclovax-vision-v2) | `hyperclovax_vision_v2` |
 | Inkling | `inkling_mm_model`, `inkling_text` |
 | Inkling 2 Mini | `inkling2_loop`, `inkling2_loop_text` |
 | Inkling 2 Small | `inkling2`, `inkling2_text` |
@@ -1679,6 +1680,30 @@ sequences from the released template and task prompt.
 GPTQ and plain AWQ pack the seven decoder projections per layer. The vision
 tower, visual pooling and projection, token embeddings, and output head remain
 dense. Plain AWQ uses an empty scale-fold plan.
+
+### HyperCLOVAX Vision V2
+
+GPT-QModel supports text, image and video generation for HyperCLOVAX-SEED-Think-32B.
+The native processor converts images and videos into spatiotemporal patches,
+adds the matching prompt placeholders and fills video durations from the clip
+metadata. Tokenicer renders the published chat template and tokenizes text.
+[Released checkpoint](https://huggingface.co/naver-hyperclovax/HyperCLOVAX-SEED-Think-32B/tree/3c2b6338613c4e5ede30788d868363125a262934)
+
+GPTQ and plain AWQ pack the seven attention and MLP projections in each of the
+72 language layers. The Qwen2.5-VL vision tower, bridge projection, token
+embeddings and output head remain dense. Pass image or video processor batches
+as calibration rows. The separately released Vision Instruct 3B checkpoint
+uses the distinct `hyperclovax_vlm` architecture.
+
+```mermaid
+flowchart LR
+    A["HyperCLOVAXVisionV2Processor"] --> B["Prompt with image and video placeholders"]
+    A --> C["Packed patches and grid sizes"]
+    C --> D["Qwen2.5-VL vision tower and linear projector"]
+    B --> E["HyperCLOVAXVisionV2Model"]
+    D --> E
+    E --> F["HyperCLOVAX decoder and KV cache"]
+```
 
 ### VideoLLaMA3
 

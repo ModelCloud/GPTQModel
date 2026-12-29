@@ -1,0 +1,4 @@
+HyperCLOVAX Vision V2 is an independent ModelCloud implementation validated
+against the published NAVER Cloud HyperCLOVAX-SEED-Think-32B checkpoint and
+the Transformers 5.26.0 numerical reference. It composes the existing native
+HyperCLOVAX text decoder and Qwen2.5-VL visual encoder.
