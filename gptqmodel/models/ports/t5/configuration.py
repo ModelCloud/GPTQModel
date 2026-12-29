@@ -29,6 +29,7 @@ class T5StackConfig(ModelingConfig):
 class T5Config(ModelingConfig):
     model_type = "t5"
     _relative_attention_per_layer = False
+    _stack_config_class = T5StackConfig
     attribute_map = {
         "hidden_size": "d_model", "intermediate_size": "d_ff", "head_dim": "d_kv",
         "num_attention_heads": "num_heads", "num_hidden_layers": "num_layers",
@@ -89,10 +90,10 @@ class T5Config(ModelingConfig):
             "gated_mlp": gated, "pad_token_id": self.pad_token_id, "use_cache": self.use_cache,
         }
         self.encoder = self._build_encoder_config(common)
-        self.decoder = T5StackConfig(**common, num_hidden_layers=self.decoder_layers, is_causal=True)
+        self.decoder = self._stack_config_class(**common, num_hidden_layers=self.decoder_layers, is_causal=True)
 
     def _build_encoder_config(self, fields):
-        return T5StackConfig(**fields, num_hidden_layers=self.layers_hidden)
+        return self._stack_config_class(**fields, num_hidden_layers=self.layers_hidden)
 
     def to_dict(self):
         serialized = super().to_dict()

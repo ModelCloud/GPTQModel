@@ -4202,6 +4202,16 @@
       }
     }
   },
+  "switch_transformers": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/switch_transformers/config.json"},
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "t5": {
     "default": {
       "layers": {

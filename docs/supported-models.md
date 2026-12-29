@@ -242,6 +242,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
+| [Switch Transformers](#switch-transformers) | `switch_transformers` |
 | LongT5 Local and Transient-Global | `longt5` |
 | [LED long-document summarization](#led-long-document-summarization) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
@@ -2173,6 +2174,35 @@ layouts outside the current converter's row-major support.
 
 For `csebuetnlp/mT5_multilingual_XLSum`, pass `convert_bin=True`
 on the first load to convert and cache its original weights.
+
+### Switch Transformers
+
+Load the published Switch-base-8 checkpoint with `convert_bin=True` for the
+first load. DataShoal converts its PyTorch ZIP weights to safetensors for
+reuse. Tokenicer prepares text inputs and decodes the output tokens.
+[Switch-base-8 checkpoint](https://huggingface.co/google/switch-base-8/tree/92fe2d22b024d9937146fe097ba3d3a7ba146e1b)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/switch-base-8", convert_bin=True)
+inputs = model.tokenizer("The train arrives at <extra_id_0> in the morning.", return_tensors="pt")
+tokens = model.generate(**inputs.to(model.model.device), max_new_tokens=16)
+print(model.tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+Use paired source and target tensors (`input_ids`, `attention_mask`, and
+`labels`) for calibration. Include a range of target tokens to cover the
+routed feed-forward experts. GPTQ and plain AWQ pack decoder self-attention,
+cross-attention, and selected feed-forward linears. The encoder, router,
+relative-position bias, and tied token embedding and output head remain
+dense.
+
+The router selects one expert per token. Within each sequence, it accepts
+assignments up to each expert's capacity in token order. An overflow token
+receives a zero feed-forward update and retains its residual. A cached
+continuation counts assignments among its new decoder positions. A full
+prefix replay counts all positions supplied in that call.
 
 ### UMT5
 
