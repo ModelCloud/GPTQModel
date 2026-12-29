@@ -84,6 +84,10 @@ class _MiMoV2TextDecoder(_GroupedExpertDecoder):
     def project_logits(self, hidden):
         return fixed_row_projection(hidden, self.lm_head, CUDA_PROJECTION_TILE_ROWS)
 
+    @staticmethod
+    def checkpoint_export_key(name):
+        return name.replace(".self_attn.attn_sink_bias", ".self_attn.attention_sink_bias")
+
     def normalize_checkpoint_index(self, index):
         if any(name.startswith("model.mtp.") for name in index.refs):
             index = CheckpointIndexView({name: ref for name, ref in index.refs.items() if not name.startswith("model.mtp.")})

@@ -218,6 +218,10 @@ class StandaloneKimiK3(nn.Module, metaclass=StandaloneConfigBoundary):
     def processor_options(self):
         return frozenset({"pixel_values", "grid_thws"}) if self.media else frozenset()
 
+    @staticmethod
+    def checkpoint_export_key(name):
+        return name.replace(".self_attn_res_", ".self_attention_res_")
+
     def normalize_checkpoint_index(self, index):
         config = self.language_model.config
         return normalize_k3_index(index, self.has_native_packed_weights, config["linear_attn_config"].attention_heads,

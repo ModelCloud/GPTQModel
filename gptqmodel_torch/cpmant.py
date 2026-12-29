@@ -111,7 +111,9 @@ class StandaloneCpmAnt(_StandaloneDecoder):
     def checkpoint_export_key(name):
         """Emit the released ``self_att``/``ffn`` containers."""
         return (
-            name.replace(".self_attn.attn.q.", ".self_att.self_attention.project_q.")
+            name.replace(".position_bias.relative_attn_bias", ".position_bias.relative_attention_bias")
+            .replace(".layernorm_before_attn.", ".layernorm_before_attention.")
+            .replace(".self_attn.attn.q.", ".self_att.self_attention.project_q.")
             .replace(".self_attn.attn.k.", ".self_att.self_attention.project_k.")
             .replace(".self_attn.attn.v.", ".self_att.self_attention.project_v.")
             .replace(".self_attn.attn.out.", ".self_att.self_attention.attention_out.")

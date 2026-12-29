@@ -67,6 +67,14 @@ def _long_attention_symbols(tree, *, bert_container=False):
                 continue
             if "attention" in node.name.lower():
                 yield node
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            # Catch new nn.Module and nn.Parameter fields without banning config attributes.
+            factory = node.value.func
+            if isinstance(factory, ast.Attribute) and isinstance(factory.value, ast.Name) and factory.value.id == "nn":
+                for target in node.targets:
+                    if (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+                            and target.value.id == "self" and "attention" in target.attr and target.attr != "attention"):
+                        yield target
         elif isinstance(node, (ast.Name, ast.arg, ast.Attribute)):
             if isinstance(node, ast.Attribute):
                 if node.attr == "attention" and not bert_container and (
@@ -112,5 +120,7 @@ class SampleAttention:
         attention = self.self_attn
         self.attention_class = type(self.self_attn)
         self.attention = self.self_attn.attention
+        self.spatial_attention_pool = nn.Linear(2, 2)
+        self.attention_dropout = config.attention_dropout
 """)
-    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5, 6, 6]
+    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5, 6, 6, 7]

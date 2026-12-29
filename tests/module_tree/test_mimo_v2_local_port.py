@@ -202,11 +202,13 @@ def test_pinned_complete_checkpoint_key_inventory(tmp_path, variant):
     # The fixture records the released checkpoint spelling for omitted owners.
     omitted = {_canonicalize_live_key(name, state) for name in fixture["model_only_keys"]}
     checkpoint = sorted(set(state) - omitted)
-    released = sorted(
-        name.replace(".self_attn.", ".attn.") if name.startswith("visual.")
-        else name.replace(".attn_sink_bias", ".attention_sink_bias")
-        for name in checkpoint
-    )
+    released = []
+    for name in checkpoint:
+        if name.startswith("visual."):
+            name = name.replace(".self_attn.", ".attn.")
+        name = name.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
+        released.append(name.replace(".attn_sink_bias", ".attention_sink_bias"))
+    released.sort()
     assert len(checkpoint) == fixture["live_key_count"]
     assert hashlib.sha256("\n".join(released).encode()).hexdigest() == fixture["live_keys_sha256"]
     # Run the actual omission policy against an index without the omitted owners.
