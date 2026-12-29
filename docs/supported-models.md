@@ -220,6 +220,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [SwinV2 Tiny](#swinv2-tiny) | `swinv2` |
 | [YOLOS Tiny](#yolos-tiny) | `yolos` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
+| [DETR ResNet-50](#detr-resnet-50) | `detr` |
 | [RT-DETR R18](#rt-detr-r18) | `rt_detr` |
 | [RT-DETRv2 R18](#rt-detrv2-r18) | `rt_detr_v2` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
@@ -1602,6 +1603,30 @@ in the hybrid encoder. The HGNetV2 backbone, feature pyramid, class heads
 and iterative box-refinement decoder stay dense. Pass each processor output
 as a calibration row with `batch_size=1`. The port supports inference and
 image calibration for the released Nano layout.
+
+### DETR ResNet-50
+
+Use the [RT-DETRv2 example](#rt-detrv2-r18) with
+[`facebook/detr-resnet-50`](https://huggingface.co/facebook/detr-resnet-50/tree/1d5f47bd3bdd2c4bbfa585418ffe6da5028b4c0b).
+The image processor preserves aspect ratio and pads batches. Keep the
+`pixel_mask` with each calibration sample so the encoder and decoder can
+exclude padded tokens. The processor discards the background class when
+scoring detections.
+
+GPTQ and plain AWQ quantize the six linear projections in each of six
+encoder layers. The backbone, decoder and output heads stay dense. Query
+and key projections receive spatial positions while values receive the
+original features, so the plan disables joint AWQ folding.
+
+```mermaid
+flowchart LR
+    A[RGB images] --> B[ResNet-50 features]
+    B --> C[Six encoder layers]
+    D[Padding mask] --> C
+    D --> E[Object query decoder]
+    C --> E
+    E --> F[Class scores and normalized boxes]
+```
 
 ### RT-DETR R18
 

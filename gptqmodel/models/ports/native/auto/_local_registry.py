@@ -190,6 +190,7 @@ CONFIG = vendored.CONFIG | _entries({
     "longt5": "longt5.configuration.LongT5Config",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
+    "detr": "detr.configuration.DetrConfig",
     "rt_detr": "rt_detr_v2.configuration.RTDetrConfig",
     "rt_detr_v2": "rt_detr_v2.configuration.RTDetrV2Config",
     "yolos": "yolos.configuration.YolosConfig",
@@ -524,6 +525,7 @@ TEXT_RECOGNITION = _entries({
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "detr": "detr.processing.DetrProcessor",
     "rt_detr": "rt_detr_v2.processing.RTDetrV2Processor",
     "rt_detr_v2": "rt_detr_v2.processing.RTDetrV2Processor",
     "yolos": "yolos.processing.YolosProcessor",
@@ -640,6 +642,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
+    "detr",
     "rt_detr",
     "rt_detr_v2",
     "yolos",
@@ -752,6 +755,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "segformer": "segformer.processing.SegformerImageProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
     "dpt": "depth_anything.processing.DepthAnythingImageProcessor",
+    "detr": "detr.processing.DetrImageProcessor",
     "rt_detr": "rt_detr_v2.processing.RTDetrV2ImageProcessor",
     "vit_msn": "vit.processing.ViTImageProcessor",
     "dinov2": "dinov2.processing.Dinov2ImageProcessor",
