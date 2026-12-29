@@ -176,6 +176,8 @@ def test_molmo2_visual_residual_and_cached_logits_match_oracle(tiny_release):
     for batch in _inputs(processor):
         expected = oracle(**batch, use_cache=True, logits_to_keep=1)
         result = model(**batch, use_cache=True, logits_to_keep=1)
+        if result.image_outputs is not None:
+            assert result.image_outputs.hidden_states is None
         torch.testing.assert_close(result.logits, expected.logits, atol=3e-6, rtol=2e-5)
         token = expected.logits.argmax(dim=-1)
         arguments = {"input_ids": token, "attention_mask": torch.nn.functional.pad(batch.attention_mask, (0, 1), value=1)}
@@ -183,3 +185,8 @@ def test_molmo2_visual_residual_and_cached_logits_match_oracle(tiny_release):
         expected_step = oracle(**arguments, cache=expected.cache)
         torch.testing.assert_close(step.logits, expected_step.logits, atol=3e-6, rtol=2e-5)
         assert step.cache.get_seq_length() == batch.input_ids.shape[-1] + 1
+        greedy = {"max_new_tokens": 2, "do_sample": False, "eos_token_id": None, "pad_token_id": 0}
+        torch.testing.assert_close(
+            model.generate(**batch, **greedy),
+            model.generate(**batch, **greedy, cache_implementation="static", disable_compile=True),
+        )

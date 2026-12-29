@@ -11,10 +11,11 @@ from ..runtime import ProcessorMixin
 class Molmo2ImageProcessor(SharedMolmoImageProcessor):
     model_input_names = [name for name in SharedMolmoImageProcessor.model_input_names if name != "image_position_ids"]
 
-    def _preprocess(self, *args, **kwargs):
+    def _preprocess(self, *args, return_tensors=None, **kwargs):
         batch = super()._preprocess(*args, **kwargs)
         batch.pop("image_position_ids")
-        return batch
+        batch["image_token_pooling"] = batch["image_token_pooling"].to(torch.int32)
+        return batch.convert_to_tensors(return_tensors)
 
 
 class Molmo2VideoProcessor(Molmo3VideoProcessor):

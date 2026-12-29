@@ -10,15 +10,23 @@ from ..model_entry import TypedModelBase
 from ..molmo3.modeling_molmo3 import Molmo3TextModel, Molmo3VisionModel, VisionAttention, VisionProjection
 from ..runtime import (
     BaseModelOutputWithPast,
+    BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
     GenerationMixin,
     can_return_tuple,
     create_bidirectional_mask,
+    create_causal_mask,
+    resolve_hidden_states_indices,
+    selected_hidden_states,
     slice_logits_to_keep,
     torch_compilable_check,
 )
 from .checkpoint import checkpoint_mapping
 from .configuration import Molmo2Config, Molmo2TextConfig, Molmo2VisionConfig
+
+
+def _visual_blocks(modalities, device):
+    return torch.where(modalities.to(device) == 1, 0, -1)
 
 
 class Molmo2TextModel(Molmo3TextModel):
@@ -52,12 +60,12 @@ class Molmo2Adapter(nn.Module):
 
 @dataclass
 class Molmo2ModelOutput(BaseModelOutputWithPast):
-    image_outputs: object | None = None
+    image_outputs: BaseModelOutputWithPooling | None = None
 
 
 @dataclass
 class Molmo2GenerationOutput(CausalLMOutputWithPast):
-    image_outputs: object | None = None
+    image_outputs: BaseModelOutputWithPooling | None = None
 
 
 class Molmo2ModelBase(TypedModelBase):
@@ -90,13 +98,13 @@ class Molmo2Model(Molmo2ModelBase):
 
     @can_return_tuple
     def get_image_features(self, pixel_values, image_token_pooling, image_grids, image_num_crops=None, **kwargs):
-        kwargs["output_hidden_states"] = True
+        request = kwargs.pop("output_hidden_states", self.config.output_hidden_states)
+        needed = [layer + 1 if layer >= 0 else layer for layer in self.config.adapter_config.vision_feature_layer]
+        selected = selected_hidden_states(request)
+        capture = True if request is True else [*needed, *(selected or ())]
         pixels = pixel_values.reshape(-1, *pixel_values.shape[-2:])
-        encoded = self.vision_tower(pixels, **kwargs)
-        patches = torch.cat([
-            encoded.hidden_states[layer + 1 if layer >= 0 else layer]
-            for layer in self.config.adapter_config.vision_feature_layer
-        ], dim=-1)
+        encoded = self.vision_tower(pixels, output_hidden_states=capture, **kwargs)
+        patches = torch.cat([encoded.hidden_states[layer] for layer in needed], dim=-1)
         counts = image_grids[:, :2].prod(dim=-1) + image_grids[:, 2:].prod(dim=-1)
         groups = image_token_pooling
         if counts.numel() > 1:
@@ -106,8 +114,14 @@ class Molmo2Model(Molmo2ModelBase):
             offsets = patch_starts.repeat_interleave(counts, output_size=groups.shape[0])
             groups = torch.where(groups >= 0, groups + offsets[:, None], groups)
         features = self.multi_modal_projector(patches, groups)
-        encoded.pooler_output = features.split(counts.tolist())
-        return encoded
+        states = encoded.hidden_states if request else None
+        if selected is not None:
+            keep = resolve_hidden_states_indices(self.vision_tower, selected, len(encoded.hidden_states))
+            states = tuple(state if i in keep else None for i, state in enumerate(encoded.hidden_states))
+        return BaseModelOutputWithPooling(
+            last_hidden_state=encoded.last_hidden_state, pooler_output=features.split(counts.tolist()),
+            hidden_states=states, attentions=encoded.attentions,
+        )
 
     @can_return_tuple
     def get_video_features(self, pixel_values_videos, video_token_pooling, video_grids, **kwargs):
@@ -150,7 +164,7 @@ class Molmo2Model(Molmo2ModelBase):
 
         block_ids = None
         if mm_token_type_ids is not None and (vision is not None or cache is None or not cache.get_seq_length()):
-            block_ids = torch.where(mm_token_type_ids == 1, 0, -1)
+            block_ids = _visual_blocks(mm_token_type_ids, inputs_embeds.device)
         result = self.language_model(
             inputs_embeds=inputs_embeds, attention_mask=attention_mask, position_ids=position_ids,
             cache=cache, use_cache=use_cache, block_sequence_ids=block_ids, **kwargs,
@@ -197,6 +211,18 @@ class Molmo2ForConditionalGeneration(Molmo2ModelBase, GenerationMixin):
         return Molmo2GenerationOutput(
             loss=loss, logits=logits, cache=result.cache, hidden_states=result.hidden_states,
             attentions=result.attentions, image_outputs=result.image_outputs,
+        )
+
+    @staticmethod
+    def create_masks_for_generate(
+        config, inputs_embeds, attention_mask, cache, position_ids=None, mm_token_type_ids=None, **kwargs,
+    ):
+        blocks = None
+        if mm_token_type_ids is not None and inputs_embeds.shape[1] > 1:
+            blocks = _visual_blocks(mm_token_type_ids, inputs_embeds.device)
+        return create_causal_mask(
+            config.get_text_config(), inputs_embeds, attention_mask, cache, position_ids=position_ids,
+            block_sequence_ids=blocks,
         )
 
     def prepare_inputs_for_generation(self, input_ids, cache=None, is_first_iteration=False, **kwargs):
