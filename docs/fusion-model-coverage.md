@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **469 registered model types**: **75 qualified** and **394 not
+accounts for all **470 registered model types**: **75 qualified** and **395 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -531,6 +531,7 @@ layout alone does not authorize it.
 | `swinv2` | `Swinv2QModel` | Shifted-window classification attention has no qualified fusion profile. |
 | `switch_transformers` | `SwitchTransformersQModel` | Switch Transformers uses T5 relative-bias cross-attention and capacity-limited expert routing without a qualified fusion profile. |
 | `t5` | `T5QModel` | T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory. |
+| `table-transformer` | `TableTransformerQModel` | Table Transformer adds spatial positions to encoder query and key inputs and has no fusion qualification. |
 | `telechat` | `TeleChat2QModel` | Package-owned TeleChat/TeleChat2 interleaved-KV dense decoder with source-rounded dynamic NTK RoPE; fusion executor has not been qualified. |
 | `timesformer` | `TimesformerQModel` | TimeSformer uses bidirectional attention. Projection fusion remains unqualified. |
 | `trocr` | `TrOCRQModel` | Definition does not opt this model type into projection fusion. |

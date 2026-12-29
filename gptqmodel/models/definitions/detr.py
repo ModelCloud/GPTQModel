@@ -16,3 +16,12 @@ class DetrQModel(DFineQModel):
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
     calibration_device_modules = ("model.backbone", "model.input_projection")
     lm_head = "class_labels_classifier"
+
+
+class TableTransformerQModel(DetrQModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.detr.configuration.TableTransformerConfig",
+        model_class="gptqmodel.models.ports.detr.modeling.TableTransformerForObjectDetection",
+        processor_class="gptqmodel.models.ports.detr.processing.DetrProcessor",
+        checkpoint_key_for_load=checkpoint_key,
+    )

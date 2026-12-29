@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""ResNet-50 DETR with mask-aware spatial positions and learned object queries."""
+"""ResNet DETR with mask-aware spatial positions and learned object queries."""
 
 import math
 from dataclasses import dataclass
@@ -16,28 +16,34 @@ from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn, FrozenBatchNorm
 from ..d_fine.modeling import DFineDetectionOutput
 from ..model_entry import TypedModelBase
 from ..runtime import ALL_ATTENTION_FUNCTIONS, can_return_tuple
-from .configuration import DetrConfig
+from .configuration import DetrConfig, TableTransformerConfig
 
 
 class DetrBackbone(nn.Module):
-    def __init__(self):
+    def __init__(self, backbone):
         super().__init__()
-        from torchvision.models.resnet import Bottleneck
+        from torchvision.models.resnet import BasicBlock, Bottleneck
+
+        block, depths = (BasicBlock, (2, 2, 2, 2)) if backbone == "resnet18" else (Bottleneck, (3, 4, 6, 3))
 
         self.conv1 = nn.Conv2d(3, 64, 7, stride=2, padding=3, bias=False)
         self.bn1 = FrozenBatchNorm(64)
         width = 64
-        for i, count in enumerate((3, 4, 6, 3)):
+        for i, count in enumerate(depths):
             inner = 64 << i
             stride = 2 if i else 1
-            shortcut = nn.Sequential(
-                nn.Conv2d(width, 4 * inner, 1, stride=stride, bias=False), FrozenBatchNorm(4 * inner)
-            )
-            shortcut[1].register_buffer("num_batches_tracked", torch.tensor(0))
-            blocks = [Bottleneck(width, inner, stride, shortcut, norm_layer=FrozenBatchNorm)]
-            width = 4 * inner
-            blocks.extend(Bottleneck(width, inner, norm_layer=FrozenBatchNorm) for _ in range(count - 1))
+            output = block.expansion * inner
+            shortcut = None
+            if width != output:
+                shortcut = nn.Sequential(
+                    nn.Conv2d(width, output, 1, stride=stride, bias=False), FrozenBatchNorm(output)
+                )
+                shortcut[1].register_buffer("num_batches_tracked", torch.tensor(0))
+            blocks = [block(width, inner, stride, shortcut, norm_layer=FrozenBatchNorm)]
+            width = output
+            blocks.extend(block(width, inner, norm_layer=FrozenBatchNorm) for _ in range(count - 1))
             self.add_module(f"layer{i + 1}", nn.Sequential(*blocks))
+        self.output_channels = width
 
     def forward(self, pixels):
         stem = F.max_pool2d(self.bn1(self.conv1(pixels)).relu(), 3, 2, 1)
@@ -87,12 +93,29 @@ class DetrLayer(nn.Module):
         return self.pre_mlp_layernorm(state + self.mlp(state))
 
 
+class TableTransformerLayer(DetrLayer):
+    """Normalize each residual branch input before applying spatial or query positions."""
+
+    def forward(self, hidden_states, *, position_embeddings, attention_mask=None, memory=None, spatial=None, **kwargs):
+        normalized = self.input_layernorm(hidden_states)
+        shifted = normalized + position_embeddings
+        state = hidden_states + self.self_attn(
+            shifted, shifted, normalized, attention_mask if memory is None else None
+        )
+        if memory is not None:
+            query = self.cross_attn_layer_norm(state) + position_embeddings
+            state = state + self.cross_attn(query, memory + spatial, memory, attention_mask)
+        return state + self.mlp(self.pre_mlp_layernorm(state))
+
+
 class DetrStack(nn.Module):
     def __init__(self, config, decoder=False):
         super().__init__()
         count = config.decoder_layers if decoder else config.layers_hidden
-        self.layers = nn.ModuleList(DetrLayer(config, decoder) for _ in range(count))
-        self.layernorm = nn.LayerNorm(config.hidden_size) if decoder else nn.Identity()
+        pre_norm = isinstance(config, TableTransformerConfig)
+        layer = TableTransformerLayer if pre_norm else DetrLayer
+        self.layers = nn.ModuleList(layer(config, decoder) for _ in range(count))
+        self.layernorm = nn.LayerNorm(config.hidden_size) if decoder or pre_norm else nn.Identity()
 
     def forward(self, state, **kwargs):
         for layer in self.layers:
@@ -114,8 +137,8 @@ def spatial_positions(mask, width):
 class DetrModel(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.backbone = DetrBackbone()
-        self.input_projection = nn.Conv2d(2048, config.hidden_size, 1)
+        self.backbone = DetrBackbone(config.backbone)
+        self.input_projection = nn.Conv2d(self.backbone.output_channels, config.hidden_size, 1)
         self.query_position_embeddings = nn.Embedding(config.num_queries, config.hidden_size)
         self.encoder = DetrStack(config)
         self.decoder = DetrStack(config, decoder=True)
@@ -176,3 +199,7 @@ class DetrForObjectDetection(TypedModelBase):
             last_hidden_state=state,
             encoder_last_hidden_state=memory,
         )
+
+
+class TableTransformerForObjectDetection(DetrForObjectDetection):
+    config_class = TableTransformerConfig

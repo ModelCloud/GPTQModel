@@ -5,6 +5,7 @@ from ..configuration import ModelingConfig
 
 class DetrConfig(ModelingConfig):
     model_type = "detr"
+    supported_backbone = "resnet50"
     attribute_map = {
         "d_model": "hidden_size",
         "encoder_layers": "num_hidden_layers",
@@ -27,8 +28,8 @@ class DetrConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self.backbone != "resnet50" or self.dilation or self.position_embedding_type != "sine":
-            raise ValueError("DETR requires a non-dilated ResNet-50 and sine positions")
+        if self.backbone != self.supported_backbone or self.dilation or self.position_embedding_type != "sine":
+            raise ValueError(f"{self.model_type} requires a non-dilated {self.supported_backbone} and sine positions")
         if min(
             self.layers_hidden,
             self.decoder_layers,
@@ -38,3 +39,10 @@ class DetrConfig(ModelingConfig):
             self.hidden_size,
         ) < 1 or any(self.hidden_size % n for n in (4, self.attention_heads, self.decoder_attention_heads)):
             raise ValueError("Invalid DETR dimensions")
+
+
+class TableTransformerConfig(DetrConfig):
+    model_type = "table-transformer"
+    supported_backbone = "resnet18"
+    backbone: str = "resnet18"
+    num_queries: int = 15

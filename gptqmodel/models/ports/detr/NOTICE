@@ -2,3 +2,8 @@ Independent DETR implementation for facebook/detr-resnet-50 revision
 1d5f47bd3bdd2c4bbfa585418ffe6da5028b4c0b. Architecture follows Carion
 et al., End-to-End Object Detection with Transformers, arXiv:2005.12872.
 Behavior compared against Transformers 5.26.0 models/detr.
+
+Table Transformer implements the pre-normalization detector in Smock et al.,
+PubTables-1M, arXiv:2110.00061. Verified against Transformers 5.26.0
+models/table_transformer and microsoft/table-transformer-detection revision
+2357cbe2b5a5d1c03e54f32764f06058933b65ab.

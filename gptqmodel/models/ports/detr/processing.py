@@ -12,6 +12,12 @@ class DetrImageProcessor(DFineImageProcessor):
     model_input_names = ["pixel_values", "pixel_mask"]
     post_process_object_detection = YolosImageProcessor.post_process_object_detection
 
+    def __init__(self, **kwargs):
+        # The published table detector stores its two edge limits as separate scalars.
+        if isinstance(kwargs.get("size"), int) and kwargs.get("max_size") is not None:
+            kwargs["size"] = {"shortest_edge": kwargs["size"], "longest_edge": kwargs.pop("max_size")}
+        super().__init__(**kwargs)
+
     def _preprocess(self, images, *, do_pad, pad_size=None, return_tensors=None, **kwargs):
         batch = super()._preprocess(images, do_pad=False, pad_size=None, return_tensors=None, **kwargs)
         if do_pad:
