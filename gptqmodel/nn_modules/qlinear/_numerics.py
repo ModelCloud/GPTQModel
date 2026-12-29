@@ -369,7 +369,11 @@ def _reshape_reduced_owned(
 
 
 def matmul_fp32_reduce(
-    x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None = None,
+    *,
+    out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Keep the CUDA reduction and optional bias wide until output rounding.
 
@@ -378,7 +382,12 @@ def matmul_fp32_reduce(
     here: on HIP and CPU the low-precision reduction alone can overflow (or
     round away) the partial sum before such a bias cancels it, so those calls
     use the same FP32 epilogue as :func:`linear_fp32_reduce`.
+
+    ``out_dtype`` leaves the result wider for a caller that has another
+    cancelling term to add before rounding (the LoRA adapter epilogue).
     """
+    if out_dtype is not None and out_dtype != x.dtype:
+        return linear_wide_bias(x, weight.t(), bias, out_dtype=out_dtype)
     wide_bias = linear_needs_wide_bias(x, bias) or (
         bias is not None
         and _FLOAT_WIDTH.get(bias.dtype, 3) > _FLOAT_WIDTH.get(x.dtype, 3)
@@ -467,7 +476,11 @@ def matmul_fp32_reduce(
 
 
 def linear_wide_bias(
-    x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None = None,
+    *,
+    out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Multiply, add the stored bias in the widest operand dtype, and round once.
 
@@ -483,7 +496,11 @@ def linear_wide_bias(
 
     The weight is already at its reconstructed precision when this runs, and
     the wider operands exist only for this call; nothing is cached.
+
+    ``out_dtype`` lets a caller keep the reduced result wide for another
+    cancelling term (the LoRA adapter epilogue) instead of rounding here.
     """
+    round_dtype = x.dtype if out_dtype is None else out_dtype
 
     shape = x.shape[:-1] + (weight.shape[0],)
     flat_x = x.reshape(-1, x.shape[-1])
@@ -497,6 +514,7 @@ def linear_wide_bias(
     )
     if bias_addend is not None:
         compute_dtype = torch.promote_types(compute_dtype, bias_addend.dtype)
+    compute_dtype = torch.promote_types(compute_dtype, round_dtype)
     # A bias that does not broadcast against the flattened 2-D product (for
     # example a per-token bias over a 3-D input) must be added after reshaping,
     # where the original broadcast shape applies.
@@ -531,7 +549,7 @@ def linear_wide_bias(
         # ``autograd.Function`` (the Triton decoder and the GGUF fallback both
         # call ``matmul_fp32_reduce``), where a returned reshape view cannot be
         # modified in place afterwards (#4974).
-        return _reshape_reduced_owned(output.to(x.dtype), x, bias, shape)
+        return _reshape_reduced_owned(output.to(round_dtype), x, bias, shape)
 
     if not autocast_active(x.device.type):
         return reduce()
