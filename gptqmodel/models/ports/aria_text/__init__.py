@@ -7,6 +7,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 
+from ..native.dense_mlp import ActivatedGatedMLP
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
     LlamaAttention,
@@ -17,7 +18,6 @@ from ..native.llama.modeling_llama import (
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
-from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP
 from ..runtime import GradientCheckpointingLayer, use_experts_implementation
 from ..runtime import initialization as init
 
@@ -36,7 +36,8 @@ class AriaExperts(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.num_experts = config.moe_num_experts
-        self.act_fn = ACT2FN[config.hidden_act]
+        # Routed Aria experts are always SiLU-gated; only shared experts follow hidden_act.
+        self.act_fn = ACT2FN["silu"]
         self.fused_gate_up = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, 2 * config.intermediate_size))
         self.down = nn.Parameter(torch.empty(self.num_experts, config.intermediate_size, config.hidden_size))
 
@@ -60,12 +61,23 @@ class AriaExperts(nn.Module):
         return result
 
 
+class AriaSharedExpertsMLP(ActivatedGatedMLP):
+    def __init__(self, config):
+        super().__init__(
+            config.hidden_size,
+            config.intermediate_size * config.moe_num_shared_experts,
+            config.hidden_act,
+            bias=config.mlp_bias,
+        )
+        self.config = config
+
+
 class AriaTextMoE(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.top_k = config.moe_topk
         self.router = nn.Linear(config.hidden_size, config.moe_num_experts, bias=False)
-        self.shared_experts = Qwen3MoeMLP(config, config.intermediate_size * config.moe_num_shared_experts)
+        self.shared_experts = AriaSharedExpertsMLP(config)
         self.experts = AriaExperts(config)
 
     def forward(self, x):
