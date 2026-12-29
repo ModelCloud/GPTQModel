@@ -97,6 +97,8 @@ def test_owned_conversion_mapping_matches_framework_table():
         targets = list(transform.target_patterns)
         if oracle and targets == [".attention_residual_gate.weight"]:
             targets = [".attn_residual_gate.weight"]
+        elif oracle and targets == [r"layers.\1.attention_input.query"]:
+            targets = [r"layers.\1.attn_input.query"]
         elif oracle:
             # The native module names abbreviate attention in these targets.
             targets = [
@@ -125,6 +127,8 @@ def test_owned_conversion_mapping_matches_framework_table():
 def test_native_conversion_targets_use_runtime_module_names():
     table = conversion_mapping._build_checkpoint_conversion_mapping()
     cases = [
+        ("inkling2_text", "attn_res.attn_queries.0", "layers.1.attn_input.query"),
+        ("inkling2_loop_text", "attn_res.attn_queries.12", "layers.13.attn_input.query"),
         ("ergo", "layers.0.post_attention_residual.scale", "model.layers.0.attn_residual_gate.weight"),
         ("iquest_q1", "model.layers.1.self_attn.q_proj.weight", "model.layers.1.self_attn.q.weight"),
         ("step3p5", "model.layers.44.mlp.down_proj.weight", "model.layers.44.mlp.down.weight"),

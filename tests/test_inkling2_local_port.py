@@ -46,6 +46,19 @@ def tiny_config():
     }
 
 
+def test_release_attn_queries_start_at_the_second_decoder_layer():
+    from gptqmodel_torch.inkling2_checkpoint_names import release_key
+
+    with torch.device("meta"):
+        model = Inkling2QModel.loader.build(Inkling2Config(**tiny_config()), attn_implementation="eager")
+    layers = model.model.language_model.layers
+    assert layers[0].attn_input is None
+    for index in (0, 1):
+        target = release_key(f"model.llm.attn_res.attn_queries.{index}", composite=True)
+        assert target == f"model.language_model.layers.{index + 1}.attn_input.query"
+        assert model.get_parameter(target) is layers[index + 1].attn_input.query
+
+
 @pytest.mark.parametrize("with_image", [False, True])
 def test_small_matches_checkpoint_shape_logits_cache_and_reload(tmp_path, with_image):
     with torch.random.fork_rng():
