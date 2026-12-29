@@ -672,15 +672,27 @@ def _source_prefixes(original, renamed):
     return (".".join(old) + "." if old else "", ".".join(new) + "." if new else "")
 
 
+def _direct_checkpoint_keys(state_dict):
+    """Avoid retaining all natural keys when the mapping is already ordered."""
+    cache = {}
+    previous = []
+    for name in state_dict:
+        current = dot_natural_key(name, cache=cache)
+        if current < previous:
+            return sorted(state_dict, key=partial(dot_natural_key, cache=cache))
+        previous = current
+    return state_dict
+
+
 def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
 ):
-    keys = sorted(state_dict, key=partial(dot_natural_key, cache={}))
     if not (renamings or converters or base_model_prefix):
-        for key in keys:
+        for key in _direct_checkpoint_keys(state_dict):
             yield key, key, None, state_dict[key]
         return
 
+    keys = sorted(state_dict, key=partial(dot_natural_key, cache={}))
     ordered_entries = []
     before = after = ""
     exceptions = {}
