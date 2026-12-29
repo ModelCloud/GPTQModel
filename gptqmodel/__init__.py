@@ -515,6 +515,7 @@ from .quantization import (
     SinkTokenPolicy,
     SINQConfig,
     TelemetryConfig,
+    TesseraQConfig,
     TetraConfig,
     TSGOConfig,
     TTBlockfloatConfig,

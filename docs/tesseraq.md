@@ -1,0 +1,170 @@
+# TesseraQ weight quantization
+
+[Documentation index](README.md) · [Quantization guide](quantization-guide.md)
+
+TesseraQ (arXiv:2410.19103v1) reconstructs each decoder block directly against
+its floating-point output. It jointly learns per-weight rounding offsets and
+per-group dequantization scales over an asymmetric affine grid, then exports
+ordinary GPTQ-packed tensors.
+
+## Configuration
+
+```python
+from gptqmodel import GPTQModel
+from gptqmodel.quantization.config import TesseraQConfig
+
+qcfg = TesseraQConfig(
+    bits=4,
+    group_size=128,
+    rounds=20,
+    iterations=250,
+    batch_size=4,
+    learning_rate=1e-3,
+    scale_learning_rate=1e-3,
+    scale_weight_decay=1e-4,
+    quant_out=True,
+)
+model = GPTQModel.load("path/to/model", quant=qcfg)
+```
+
+The exported checkpoint publishes `quant_method: gptq` with `method:
+tesseraq`, so existing GPTQ inference kernels and runtimes load it. The solver
+settings are stored under `meta`.
+
+## Algorithm
+
+For each linear layer the weight `w` is split into contiguous groups of
+`group_size` input columns. A group uses an asymmetric affine grid:
+
+- `s = max(hi - lo, scale_floor) / (2**bits - 1)` (constant groups use an
+  exact grid: all-zero `s=1, z=0`, positive constant `s=c/Q, z=0`, negative
+  constant `s=|c|/Q, z=Q`)
+- `z = clamp(round(-lo / s), 0, Q)`
+- soft code `q = clamp(floor(w/s) + alpha + z, 0, Q)`
+- soft decode `w_hat = s * f(v) * (q - z)`
+
+`alpha = h(nu)` is the rectified sigmoid `clip(1.2 * sigmoid(nu) - 0.1, 0, 1)`
+by default; `rounding_activation="sigmoid"` selects the paper's plain sigmoid.
+`f(v) = 2 * h(v)` starts at `1` with `v = 0` and is optimized when
+`optimize_scale=True`.
+
+Training reconstructs the decoder block output on an FP32 copy. At each round
+of the `rounds` schedule, a fraction of the rounding variables is frozen to
+their current binary code using the scores `|h(nu) - 0.5|`, then a fresh Adam
+optimizer updates the remaining rounding variables and scale factors for
+`iterations` steps on random batches of `batch_size` calibration samples.
+
+With `quant_out=True`, later blocks train against the quantized prefix output
+while their target comes from the floating-point prefix; set it to `False` to
+train both streams from the same floating-point input.
+
+After the final round, the remaining variables harden and the learned scale
+factor is folded into one FP16 scale per group:
+
+`S = fold_fp16(s * f(v))`
+
+The exported code is computed directly from the final hard rounding decision
+and is never re-derived from the folded scale. Non-finite, overflowing, or
+underflow-to-zero folded scales are rejected. Bias values are preserved and
+added once by the GPTQ inference kernel.
+
+## Defaults and differences from the reference
+
+The default follows the released reference configuration where the paper and
+the reference disagree:
+
+- rectified sigmoid instead of the paper's plain sigmoid;
+- high-score-first hardening (`harden_direction="high_score"`) instead of the
+  paper's low-score wording;
+- 20 rounds with the reference threshold schedule and 250 steps per round;
+- FP16 scale storage and explicit integer codes.
+
+The following are deliberate clean-room choices or limitations:
+
+- Initialization is per-group min/max affine only. AWQ transformation loading,
+  auto-clipping, and OmniQuant initialization are not implemented.
+- Codes are exported from the final hard state and packed through an explicit
+  `pack_with_codes` path; the reference's post-merge re-encoding is not used.
+- Tail groups compute min/max over real elements only and receive no padded
+  elements in the grid. `g_idx = arange(in_features) // group_size`.
+- The FP32 training copy is always used; live module dtype is untouched.
+
+## Supported scope
+
+| Item | Support |
+| --- | --- |
+| Bit widths | 2, 3, 4 |
+| Formats | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` |
+| Group sizes | Positive integer; `-1` per row |
+| Devices | CPU, NVIDIA CUDA, AMD ROCm; one quantization device per run |
+| Calibration | Required |
+| Checkpoint resume | Not supported |
+| Activation quantization | Not supported |
+| `desc_act`, `sym=True`, `static_groups`, `mock_quantization` | Rejected |
+| Fallback, preprocessors/smoothers, disk offload, rotation, EoRA adapters, lm_head, MSE, GPTAQ/FOEM/G2PTQ/JointQ/MoEQuant/GSQ | Rejected |
+
+The 3-bit GPTQ packer requires both `in_features` and `out_features` to be
+divisible by 32. 2-bit and 4-bit packing supports partial trailing groups and
+non-aligned feature dimensions.
+
+## Quality and storage
+
+The checkpoint uses the ordinary GPTQ payload: packed codes, packed zero
+points, FP16 per-group scales, and `g_idx`. There is no persistent dense or
+dequantized weight cache on the loaded module. The stored bytes include the
+per-group scale and zero-point overhead, so reported BPW exceeds the nominal
+bit width. For example, at 4 bits with group size 128, the payload adds about
+0.156 BPW for scales and zero points at large feature dimensions.
+
+## Validation
+
+The repository tests cover:
+
+- independent FP64 math oracles for grid construction, activation/inverse,
+  hardening direction and ties, fold-scale overflow/underflow, and final codes;
+- explicit-code packing byte oracles and GPTQ state-dict round trips;
+- config dispatch, serialization, validation, and dynamic `bits` overrides;
+- tiny-Llama quantize, save, reload, and forward on CPU and available
+  accelerators.
+
+## End-to-end scores
+
+Measured on `Qwen2.5-0.5B-Instruct` with the quality-gate script and the
+Evalution harness. All quantized checkpoints use 4-bit, group size 128,
+asymmetric GPTQ storage (`4.2875` BPW for both GPTQ and TesseraQ), the same
+WikiText-2 slices, and the same evaluation windows.
+
+The TesseraQ run uses a deliberately shortened schedule: 5 rounds with
+thresholds `(0.8, 0.5, 0.2, 0.05, 0.005)` and 25 optimizer iterations per
+round (125 steps total, batch size 4), not the default 20 rounds x 250
+iterations. The GPTQ baseline is the default GPTQ configuration with the same
+calibration data.
+
+Calibration used 2,048 WikiText-2 train tokens (512-token sequences, four
+samples). Perplexity and logit metrics used 4,096 WikiText-2 test tokens with
+512-token windows, stride 256, eight batches, and 64 sampled positions per
+window. Greedy generation used 32 new tokens for three fixed prompts.
+
+| Checkpoint | PPL | KLD | TOP-1 | RMSE | Greedy exact |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dense FP16 | 15.7700 | 0.0000 | 1.0000 | 0.0000 | 3/3 |
+| GPTQ 4-bit g128 | 17.7630 | 0.2442 | 0.7949 | 0.9063 | 1/3 |
+| TesseraQ 4-bit g128 (125 steps) | 17.3754 | 0.1291 | 0.8105 | 0.7253 | 1/3 |
+
+Relative to the matched GPTQ baseline, TesseraQ reduced PPL by about 2.2%,
+KLD by about 47%, and logit RMSE by about 20%, while top-1 agreement rose
+from 0.7949 to 0.8105. It remains above the dense reference, which is
+expected for a shortened schedule; the default 20x250 schedule was not run
+on this checkpoint.
+
+Downstream multiple-choice accuracy on the first 400 test rows of each ARC
+split (no chat template, log-likelihood scoring):
+
+| Checkpoint | ARC-Easy exam acc | ARC-Challenge acc | ARC-Challenge acc_norm |
+| --- | ---: | ---: | ---: |
+| Dense FP16 | 0.6288 | 0.2975 | 0.3500 |
+| GPTQ 4-bit g128 | 0.5838 | 0.2675 | 0.3000 |
+| TesseraQ 4-bit g128 (125 steps) | 0.6100 | 0.3025 | 0.3275 |
+
+The ARC subset is small and should be treated as directional evidence rather
+than a full benchmark result.

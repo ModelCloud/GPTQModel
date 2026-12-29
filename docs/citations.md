@@ -35,6 +35,7 @@
 * **QuantEase** by Kayhan Behdin, Ayan Acharya, Aman Gupta, Qingquan Song, Siyu Zhu, Sathiya Keerthi, and Rahul Mazumder introduced cyclic coordinate descent for layer-wise weight quantization. GPT-QModel independently implements the plain solver in `gptqmodel/quantization/quantease.py` and uses GPTQ checkpoint packing. [Paper](https://arxiv.org/abs/2309.01885v2) · [Reference implementation](https://github.com/linkedin/QuantEase) · [QuantEase guide](quantease.md)
 * **TSGO** by Junhan Kim, Gukryeol Lee, Seungwoo Son, Jeewook Kim, and Yongkweon Jeon introduced the two-stage grid optimization used by GPT-QModel's `gptqmodel/quantization/tsgo.py`. The implementation is clean-room from the paper; no official or third-party code was copied. [Paper](https://arxiv.org/abs/2602.02126) · [ICASSP 2026](https://doi.org/10.1109/ICASSP55912.2026.11464464) · [TSGO guide](tsgo.md)
 * **MagR** by Aozhong Zhang, Naigang Wang, Yanxia Deng, Xin Li, Zi Yang, and Penghang Yin introduced the calibration-Hessian weight-magnitude preprocessing used by GPT-QModel's `gptqmodel/quantization/magr.py` before GPTQ or RTN grid fitting. The implementation is clean-room from the paper; no code was copied from the authors' MIT-licensed repository. [Paper](https://arxiv.org/abs/2406.00800v2) · [NeurIPS 2024](https://doi.org/10.52202/079017-2702) · [Reference implementation](https://github.com/AozhongZhang/MagR) · [MagR guide](magr.md)
+* **TesseraQ** by Yuhang Li and Priyadarshini Panda introduced block-level reconstruction with progressive adaptive rounding and learned dequantization scales. GPT-QModel implements the method clean-room from the paper and records the reference behaviour differences in its guide; no reference code was copied. [Paper](https://arxiv.org/abs/2410.19103v1) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Yale/TesseraQ) · [TesseraQ guide](tesseraq.md)
 * **VQRound** by Yuli Zhou, Qingxuan Chen, Luca Benini, Guolei Sun, and Yawei Li introduced vectorized reparameterization of adaptive rounding for LLM quantization. GPT-QModel independently implements the paper's initialization and hardening stages in `gptqmodel/quantization/vqround.py` and exports standard GPTQ checkpoints. [Paper](https://arxiv.org/abs/2602.02151v1) · [Reference implementation](https://github.com/zhoustan/VQRound) · [VQRound guide](vqround.md)
 * **QEP** by Yamato Arai and Yuma Ichikawa (NeurIPS 2025) introduced layer-wise quantization error propagation. [Paper](https://arxiv.org/abs/2504.09629) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/qep/)
 * **LPCD** by Yuma Ichikawa, Yudai Fujimoto, and Akira Sakai introduced relaxed submodule optimization followed by layer-wise quantization. [Paper](https://arxiv.org/abs/2512.01546) · [OneCompression documentation](https://fujitsuresearch.github.io/OneCompression/algorithms/lpcd/)
@@ -346,6 +347,17 @@
 }
 
 # VQRound
+
+# TesseraQ
+@misc{li2024tesseraq,
+  title={TesseraQ: Ultra Low-Bit {LLM} Post-Training Quantization with Block Reconstruction},
+  author={Li, Yuhang and Panda, Priyadarshini},
+  year={2024},
+  eprint={2410.19103},
+  archivePrefix={arXiv},
+  primaryClass={cs.LG},
+  url={https://arxiv.org/abs/2410.19103v1}
+}
 @misc{zhou2026vqround,
   title={Revisiting Adaptive Rounding with Vectorized Reparameterization for {LLM} Quantization},
   author={Zhou, Yuli and Chen, Qingxuan and Benini, Luca and Sun, Guolei and Li, Yawei},

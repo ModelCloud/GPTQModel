@@ -3173,6 +3173,186 @@ class PackableQuantLinear(GPTQQuantLinear):
         """Register the group map as the first buffer written by a packer."""
         self.register_buffer("g_idx", g_idx)
 
+    def _validate_explicit_codes_inputs(
+        self,
+        linear: nn.Module,
+        *,
+        scales: t.Tensor,
+        zeros: t.Tensor,
+        g_idx: t.Tensor,
+        codes: t.Tensor,
+    ):
+        """Validate explicit GPTQ codes and logical affine metadata.
+
+        The source weight is consulted only for its dtype so the FP16 scale
+        storage path matches the normal GPTQ packers. Its values never derive
+        or alter the supplied codes.
+        """
+
+        if isinstance(linear, nn.Embedding):
+            raise ValueError("explicit-codes packing does not support embedding layers")
+        weight = getattr(linear, "weight", None)
+        if not isinstance(weight, t.Tensor):
+            raise ValueError(
+                "explicit-codes packing requires a linear layer with a tensor weight "
+                "for storage dtype bounds"
+            )
+        weight_dtype = weight.dtype
+
+        if not isinstance(codes, t.Tensor):
+            raise TypeError("codes must be a torch.Tensor")
+        if codes.dtype not in (t.int32, t.int64):
+            raise ValueError(f"codes must have dtype int32 or int64, got {codes.dtype}")
+        expected_codes = (int(self.out_features), int(self.in_features))
+        if codes.ndim != 2 or tuple(codes.shape) != expected_codes:
+            raise ValueError(
+                f"codes must have shape {expected_codes} in [out, in] order, "
+                f"got {tuple(codes.shape)}"
+            )
+        codes_cpu = to_cpu(codes.detach())
+        maxq = int(self.maxq)
+        if codes_cpu.numel() and (
+            bool((codes_cpu < 0).any()) or bool((codes_cpu > maxq).any())
+        ):
+            raise ValueError(f"codes must be integers in [0, {maxq}]")
+
+        if not isinstance(scales, t.Tensor) or not isinstance(zeros, t.Tensor):
+            raise TypeError("scales and zeros must be torch.Tensor instances")
+        group_size = int(getattr(self, "group_size", self.in_features) or self.in_features)
+        if group_size <= 0:
+            group_size = int(self.in_features)
+        groups = (int(self.in_features) + group_size - 1) // group_size
+        expected_table = (int(self.out_features), groups)
+        if scales.ndim != 2 or tuple(scales.shape) != expected_table:
+            raise ValueError(
+                f"scales must have shape {expected_table} in [out, groups] order, "
+                f"got {tuple(scales.shape)}"
+            )
+        if scales.dtype not in (t.float32, t.float16):
+            raise ValueError(
+                f"scales must have dtype float32 or float16, got {scales.dtype}"
+            )
+        if zeros.ndim != 2 or tuple(zeros.shape) != expected_table:
+            raise ValueError(
+                f"zeros must have shape {expected_table} in [out, groups] order, "
+                f"got {tuple(zeros.shape)}"
+            )
+        zero_dtype = zeros.dtype
+        integer_zero_dtypes = (
+            t.int8, t.int16, t.int32, t.int64,
+            t.uint8, t.uint16, t.uint32, t.uint64,
+        )
+        if (
+            zero_dtype == t.bool
+            or zero_dtype.is_complex
+            or not (zero_dtype.is_floating_point or zero_dtype in integer_zero_dtypes)
+        ):
+            raise ValueError(
+                f"zeros must have an integer or real floating dtype, got {zero_dtype}"
+            )
+
+        if not isinstance(g_idx, t.Tensor):
+            raise TypeError("g_idx must be a torch.Tensor")
+        if g_idx.ndim != 1 or g_idx.numel() != int(self.in_features):
+            raise ValueError(
+                f"g_idx must be one-dimensional with length {int(self.in_features)}, "
+                f"got shape {tuple(g_idx.shape)}"
+            )
+        g_dtype = g_idx.dtype
+        integer_g_dtypes = (
+            t.int8, t.int16, t.int32, t.int64,
+            t.uint8, t.uint16, t.uint32, t.uint64,
+        )
+        if g_dtype == t.bool or g_dtype.is_complex or g_dtype not in integer_g_dtypes:
+            raise ValueError(f"g_idx must have an integer dtype, got {g_dtype}")
+
+        g_idx_cpu = to_cpu(g_idx.detach())
+        if g_idx_cpu.numel():
+            g_long = g_idx_cpu.to(dtype=t.int64)
+            if bool((g_long < -groups).any()) or bool((g_long >= groups).any()):
+                raise ValueError(
+                    f"g_idx values must be in [{-groups}, {groups - 1}], got "
+                    f"min={int(g_long.min())}, max={int(g_long.max())}"
+                )
+
+        scales_storage = to_cpu(scales.detach()).T.contiguous()
+        scales_g = to_cpu(scales.detach(), dtype=t.float32).T.contiguous()
+        zeros_g = to_cpu(zeros.detach(), dtype=t.float32).T.contiguous()
+        _validate_pack_affine(scales_g, zeros_g, maxq=maxq)
+
+        if self.pack_dtype not in (t.int8, t.int16, t.int32):
+            raise NotImplementedError(
+                f"explicit-codes packing supports int8/int16/int32 words, got {self.pack_dtype}"
+            )
+        if self.bits not in (2, 3, 4, 8) and not (
+            self.planar and self.bits in (5, 6, 7)
+        ):
+            raise NotImplementedError(f"explicit-codes packing does not support bits={self.bits}")
+        if (self.planar or self.bits == 3) and self.pack_dtype != t.int32:
+            raise NotImplementedError(
+                f"{'planar ' if self.planar else ''}{self.bits}-bit packing requires "
+                "torch.int32 packed words"
+            )
+        if self.planar or self.bits == 3:
+            for dim_name, dim in (
+                ("in_features", self.in_features),
+                ("out_features", self.out_features),
+            ):
+                if dim % 32 != 0:
+                    raise ValueError(
+                        f"{'planar' if self.planar else '3-bit'} packing requires "
+                        f"{dim_name} divisible by 32, got {dim_name}={dim}"
+                    )
+
+        return scales_storage, zeros_g, g_idx_cpu, codes_cpu, weight_dtype
+
+    @t.no_grad()
+    @t.inference_mode(False)
+    def pack_with_codes(
+        self,
+        linear: nn.Module,
+        *,
+        scales: t.Tensor,
+        zeros: t.Tensor,
+        g_idx: t.Tensor,
+        codes: t.Tensor,
+    ) -> None:
+        """Pack explicit integer codes without re-encoding the source weight.
+
+        ``codes`` are in logical ``[out_features, in_features]`` order. The
+        supplied scales, zero points, and group map are stored exactly as the
+        normal GPTQ packers store them, including logical (v2) ``qzeros``.
+        """
+
+        if isinstance(linear, nn.Embedding):
+            raise ValueError("pack_with_codes does not support embedding layers")
+        module_format = getattr(self, "format", None)
+        if module_format not in (None, FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+            raise NotImplementedError(
+                f"{type(self).__name__} explicit-codes packing requires a GPTQ layout, "
+                f"got format={module_format!r}"
+            )
+        if (
+            self.pack_dtype_bits == 32
+            and self.in_features % 32 == 0
+            and self.out_features % 32 == 0
+        ):
+            self.pack_block(
+                linear,
+                scales,
+                zeros,
+                g_idx,
+                codes=codes,
+            )
+        else:
+            self.pack_original(
+                linear,
+                scales,
+                zeros,
+                g_idx,
+                codes=codes,
+            )
+
     # FIXME, optimum needs call pack(), we need to remove it
     def pack(
             self,
@@ -3195,6 +3375,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             g_idx: t.Tensor,
             block_in: int = 8192,
             workers: int = 1,
+            codes: Optional[t.Tensor] = None,
     ):
         """
         Parallel qweight pack on CPU (threaded over input blocks).
@@ -3227,32 +3408,53 @@ class PackableQuantLinear(GPTQQuantLinear):
                 f"got {word_bits}-bit words. Use pack_original for narrower words."
             )
 
-        # Validate the FP32 operands and FP16 storage before publishing either.
-        scales = scales.T.to(t.float32).contiguous()  # [G, out]
-        zeros = zeros.T.to(t.float32).contiguous()  # [G, out]
-        _validate_pack_affine(scales, zeros, maxq=self.maxq)
-        # Recover codes from the supplied grid. Only the stored scale is repaired.
-        stored_scales = self._affine_scales_for_storage(scales, zeros, weight_dtype=linear.weight.dtype)
-        scale_zeros = zeros * scales
-        num_groups = scales.shape[0]
+        codes_cpu = None
+        if codes is not None:
+            scales, zeros, g_idx, codes_cpu, weight_dtype = (
+                self._validate_explicit_codes_inputs(
+                    linear,
+                    scales=scales,
+                    zeros=zeros,
+                    g_idx=g_idx,
+                    codes=codes,
+                )
+            )
+            stored_scales = self._affine_scales_for_storage(
+                scales, zeros, weight_dtype=weight_dtype
+            )
+            scale_zeros = None
+            out_features = int(self.out_features)
+            in_features = int(self.in_features)
+        else:
+            # Validate the FP32 operands and FP16 storage before publishing either.
+            scales = scales.T.to(t.float32).contiguous()  # [G, out]
+            zeros = zeros.T.to(t.float32).contiguous()  # [G, out]
+            _validate_pack_affine(scales, zeros, maxq=self.maxq)
+            # Recover codes from the supplied grid. Only the stored scale is repaired.
+            stored_scales = self._affine_scales_for_storage(
+                scales, zeros, weight_dtype=linear.weight.dtype
+            )
+            scale_zeros = zeros * scales
 
-        # ---------- normalize weight to [out, in] (same as your code) ----------
-        W = linear.weight.detach()
-        if isinstance(linear, _ConvNd):
-            W = W.flatten(1)
-        if is_transformers_conv1d(linear):
-            W = W.T
-        W = to_cpu(W)
-        try:
-            # A loader can hand us a weight whose storage was created under
-            # ``inference_mode()`` (so it has no version counter) while the
-            # tensor itself is not flagged as an inference tensor. Slicing such
-            # a tensor raises "Inference tensors do not track version counter"
-            # on recent Torch, so materialize one that follows the active mode.
-            W._version
-        except RuntimeError:
-            W = W.clone()
-        out_features, in_features = W.shape
+            # ---------- normalize weight to [out, in] (same as your code) ----------
+            W = linear.weight.detach()
+            if isinstance(linear, _ConvNd):
+                W = W.flatten(1)
+            if is_transformers_conv1d(linear):
+                W = W.T
+            W = to_cpu(W)
+            try:
+                # A loader can hand us a weight whose storage was created under
+                # ``inference_mode()`` (so it has no version counter) while the
+                # tensor itself is not flagged as an inference tensor. Slicing such
+                # a tensor raises "Inference tensors do not track version counter"
+                # on recent Torch, so materialize one that follows the active mode.
+                W._version
+            except RuntimeError:
+                W = W.clone()
+            out_features, in_features = W.shape
+
+        num_groups = scales.shape[0]
 
         # ---------- g_idx buffer ----------
         if g_idx.numel() != in_features:
@@ -3334,6 +3536,12 @@ class PackableQuantLinear(GPTQQuantLinear):
         @t.inference_mode()
         def _process_block(i0: int, i1: int):
             blk = i1 - i0
+            if codes_cpu is not None:
+                int_block = codes_cpu[:, i0:i1].T.to(dtype=t.int32).contiguous()
+                _pack_block_code_rows(i0, int_block)
+                del int_block
+                return
+
             # select group rows for these inputs from [G, out] -> [blk, out]
             gsel = g_idx[i0:i1].to(dtype=t.int64, copy=False)  # [blk]
             if gsel.numel() == 0:
@@ -3653,6 +3861,7 @@ class PackableQuantLinear(GPTQQuantLinear):
             is_embedding: bool,
             scale_zeros: t.Tensor,
             scales: t.Tensor,
+            codes: Optional[t.Tensor] = None,
     ) -> t.Tensor:
         """Quantize and pack ``qweight`` in input-axis blocks (#5728).
 
@@ -3669,8 +3878,19 @@ class PackableQuantLinear(GPTQQuantLinear):
         word_bits = int(self.pack_dtype_bits)
         planar = bool(self.planar)
         g_idx = self.g_idx
-        in_features = W.shape[0] if is_embedding else W.shape[1]
-        out_features = W.shape[1] if is_embedding else W.shape[0]
+        if codes is None:
+            in_features = W.shape[0] if is_embedding else W.shape[1]
+            out_features = W.shape[1] if is_embedding else W.shape[0]
+            codes_cpu = None
+        else:
+            if is_embedding:
+                raise ValueError("explicit-codes packing does not support embedding layers")
+            if codes.ndim != 2:
+                raise ValueError(
+                    f"explicit codes must be two-dimensional, got shape {tuple(codes.shape)}"
+                )
+            out_features, in_features = codes.shape
+            codes_cpu = to_cpu(codes.detach(), dtype=t.int32)
         if g_idx.numel() != in_features:
             raise ValueError(
                 f"g_idx length {g_idx.numel()} != in_features {in_features}"
@@ -3694,6 +3914,8 @@ class PackableQuantLinear(GPTQQuantLinear):
 
         def _codes(i0: int, i1: int) -> t.Tensor:
             """Codes for inputs ``[i0, i1)`` in the packer's ``[blk, out]`` layout."""
+            if codes_cpu is not None:
+                return codes_cpu[:, i0:i1].T.contiguous()
             gsel = g_idx[i0:i1].to(dtype=t.int64)
             neg = gsel < 0
             if bool(neg.any()):
@@ -3757,30 +3979,58 @@ class PackableQuantLinear(GPTQQuantLinear):
 
     @t.no_grad()
     @t.inference_mode(False)
-    def pack_original(self, linear: nn.Module, scales: t.Tensor, zeros: t.Tensor, g_idx: t.Tensor=None):
+    def pack_original(
+        self,
+        linear: nn.Module,
+        scales: t.Tensor,
+        zeros: t.Tensor,
+        g_idx: t.Tensor = None,
+        codes: Optional[t.Tensor] = None,
+    ):
         with threadpool_limits(limits=1):
-            # Widen the affine operands before checking them and multiplying.
-            scales = scales.T.to(t.float32).contiguous()
-            zeros = zeros.T.to(t.float32).contiguous()
-            _validate_pack_affine(scales, zeros, maxq=self.maxq)
-            # Recover codes from the supplied grid. Only the stored scale is repaired.
-            stored_scales = self._affine_scales_for_storage(scales, zeros, weight_dtype=linear.weight.dtype)
-            scale_zeros = zeros * scales
+            pack_codes = None
+            if codes is not None:
+                scales, zeros, g_idx, pack_codes, weight_dtype = (
+                    self._validate_explicit_codes_inputs(
+                        linear,
+                        scales=scales,
+                        zeros=zeros,
+                        g_idx=g_idx,
+                        codes=codes,
+                    )
+                )
+                stored_scales = self._affine_scales_for_storage(
+                    scales, zeros, weight_dtype=weight_dtype
+                )
+                scale_zeros = None
+                W = None
+                is_embedding = False
+            else:
+                # Widen the affine operands before checking them and multiplying.
+                scales = scales.T.to(t.float32).contiguous()
+                zeros = zeros.T.to(t.float32).contiguous()
+                _validate_pack_affine(scales, zeros, maxq=self.maxq)
+                # Recover codes from the supplied grid. Only the stored scale is repaired.
+                stored_scales = self._affine_scales_for_storage(
+                    scales, zeros, weight_dtype=linear.weight.dtype
+                )
+                scale_zeros = zeros * scales
 
-            # TODO why did we need to clone? at packing, the original weight is no longer used by other processors?
-            # W = linear.weight.data.clone()
-            W = linear.weight.data
-            is_embedding = isinstance(linear, nn.Embedding)
-            if isinstance(linear, _ConvNd):
-                W = W.flatten(1)
-            if is_transformers_conv1d(linear):
-                W = W.T
+                # TODO why did we need to clone? at packing, the original weight is no longer used by other processors?
+                # W = linear.weight.data.clone()
+                W = linear.weight.data
+                is_embedding = isinstance(linear, nn.Embedding)
+                if isinstance(linear, _ConvNd):
+                    W = W.flatten(1)
+                if is_transformers_conv1d(linear):
+                    W = W.T
 
             self._register_pack_g_idx(g_idx if g_idx is not None else self.g_idx)
 
             # The caller may have staged the affine tables on CPU while the
             # source layer is still on its quantization device.
-            W = W.to(device=scales.device)
+            if codes is None:
+                W = W.to(device=scales.device)
 
             self.register_buffer("scales", stored_scales)
 
@@ -3802,6 +4052,7 @@ class PackableQuantLinear(GPTQQuantLinear):
                 is_embedding=is_embedding,
                 scale_zeros=scale_zeros,
                 scales=scales,
+                codes=pack_codes,
             )
 
             self.register_buffer("qweight", qweight.to(dtype=self.pack_dtype))

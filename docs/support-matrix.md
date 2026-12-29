@@ -14,6 +14,7 @@ reference inventories, not a promise that every combination works on every devic
 | [SignRound](signround.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [QuantEase](quantease.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [VQRound](vqround.md)      | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [TesseraQ](tesseraq.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [TSGO](tsgo.md)            | ✅          | ✅ | ✅ | ✅ | ✅             |
 | AWQ                       | ✅          | ✅ | ✅ | ✅ | ✅             |
@@ -75,6 +76,12 @@ VQRound exports an ordinary GPTQ checkpoint with `quant_method: gptq` and
 `method: vqround`. Its solver settings are stored under `meta`. External runtimes
 consume it as GPTQ. See [VQRound weight quantization](vqround.md) for the
 supported 2–8 bit settings.
+
+TesseraQ also exports an ordinary GPTQ checkpoint with `quant_method: gptq`
+and `method: tesseraq`. Its progressive-rounding and scale-tuning settings are
+stored under `meta`. It supports 2, 3, and 4 bits, single-device calibration,
+and does not support checkpoint resume, activation quantization, or lm_head
+quantization. See [TesseraQ weight quantization](tesseraq.md).
 
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves
