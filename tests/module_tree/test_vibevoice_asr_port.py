@@ -11,7 +11,7 @@ from tokenizers import AddedToken, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, DtypeConfig, EagerAttn, GPTQConfig, GPTQModel, HubConfig
 from gptqmodel.models.definitions.vibevoice_asr import VibeVoiceAsrQModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.auto import NativeForSpeechSeq2Seq, NativeProcessor
@@ -197,7 +197,10 @@ def test_public_processor_cache_and_structured_decode(nested_checkpoint, monkeyp
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_packed_decoder_reload_preserves_dense_audio(nested_checkpoint, tmp_path, method):
     root, folder = nested_checkpoint
-    options = {"dtype": torch.bfloat16, "attn": EagerAttn(), "backend": BACKEND.TORCH}
+    options = {
+        "dtypes": DtypeConfig(compute=torch.bfloat16, weights=torch.bfloat16),
+        "attn": EagerAttn(), "backend": BACKEND.TORCH,
+    }
     quant = method(
         bits=4, group_size=16, sym=method is GPTQConfig, fallback=None, device="cpu",
         offload_to_disk=method is GPTQConfig,
