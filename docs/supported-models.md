@@ -210,6 +210,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
+| [LightGlue SuperPoint](#lightglue-superpoint) | `lightglue` |
 | [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
@@ -1488,6 +1489,23 @@ mask, = segmenter.processor.post_process_semantic_segmentation(
 Use image processor batches for calibration. GPTQ and plain AWQ pack the
 12 attention and MLP projections in the final stage. The first three stages,
 patch embeddings, depthwise convolutions, norms and segmentation head stay dense.
+
+### LightGlue SuperPoint
+
+[LightGlue SuperPoint](https://huggingface.co/ETH-CVG/lightglue_superpoint/tree/5f5f626efee99f37dbc9eafea879d24d297aeab8)
+matches pairs of images with a dense SuperPoint detector and nine adaptive
+matching layers. Load with `model = GPTQModel.load("ETH-CVG/lightglue_superpoint", device="cpu")`.
+For two PIL images call `output = model.model(**model.processor([left, right]))`.
+Filter padded points with `output.mask` and unmatched points with
+`output.matches >= 0`. Match indices refer to the original point order
+even when intermediate layers prune candidates.
+
+Use one image pair with visible corners per calibration row. Plain AWQ and
+GPTQ at 4 bits and group size 32 pack the self-attention, cross-attention
+and MLP projections in all nine layers. Calibration replays the captured
+features through the full stack. Inference uses confidence-based stopping
+and point pruning. The position projector, confidence heads and assignment
+heads stay dense. No AWQ scales are folded across views.
 
 ### SuperGlue Outdoor
 

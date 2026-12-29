@@ -12,6 +12,7 @@
     "focalnet": "FocalNetQModel",
     "convnext": "ConvNextQModel",
     "superglue": "SuperGlueQModel",
+    "lightglue": "LightGlueQModel",
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
     "vitmatte": "VitMatteQModel",
@@ -1669,6 +1670,21 @@
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "LightGlueQModel/gptq": {
+      "layers": ["encoder.layers"],
+      "blocks": [
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["cross_attn.q", "cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["cross_mlp.layernorm:!"],
+        ["cross_mlp.up"],
+        ["cross_mlp.down"]
       ]
     },
     "SuperGlueQModel/gptq": {
