@@ -107,13 +107,27 @@ class DtypePlan:
         rules = config.dynamic or {}
         unused = set(rules)
         targets = {}
-        ties = getattr(model, "all_tied_weights_keys", None) or {}
-        # Checkpoints may serialize only one name for a shared parameter.
+        ties = dict(getattr(model, "all_tied_weights_keys", None) or {})
+        # Distinct modules can share a Parameter without declaring a tie.
+        # Compare object identity, since unrelated meta tensors have no storage.
+        owners = {}
+        for key, parameter in model.named_parameters(remove_duplicate=False):
+            source = owners.setdefault(id(parameter), ties.get(key, key))
+            if key != source:
+                ties.setdefault(key, source)
+
         stored = {}
         if state_dict is not None:
             for dst, src in ties.items():
                 if dst in state_dict:
                     stored.setdefault(src, dst)
+
+        def checkpoint_dtype(key):
+            if key not in state_dict:
+                source = ties.get(key, key)
+                key = source if source in state_dict else stored.get(source, key)
+            return _checkpoint_dtype(state_dict.get(key))
+
         paths = {}
         for name, module in model.named_modules(remove_duplicate=False):
             paths.setdefault(id(module), (module, []))[1].append(name)
@@ -142,14 +156,7 @@ class DtypePlan:
             target = _shared_dtype(names, requests, None if norm else config.weights)
             infer = target is None and state_dict is not None
             if infer:
-                values = []
-                for key in keys:
-                    lookup = key
-                    if key not in state_dict:
-                        source = ties.get(key, key)
-                        lookup = source if source in state_dict else stored.get(source, key)
-                    values.append(_checkpoint_dtype(state_dict.get(lookup)))
-                target = _shared_dtype(names, values)
+                target = _shared_dtype(names, map(checkpoint_dtype, keys))
             custom_layer_norm = isinstance(module, nn.LayerNorm) and type(module) is not nn.LayerNorm
             if custom_layer_norm and target not in (None, compute, torch.float32):
                 raise ValueError(f"{names[0]} requires the compute dtype or FP32 for layer normalization")
@@ -163,7 +170,7 @@ class DtypePlan:
                 continue
             bias_target = target
             if infer and type(module) in (nn.Linear, nn.LayerNorm):
-                bias_target = _shared_dtype(names, (_checkpoint_dtype(state_dict.get(k)) for k in bias_keys), target)
+                bias_target = _shared_dtype(names, map(checkpoint_dtype, bias_keys), target)
             if bias_target in _DENSE and bias_target != compute:
                 targets.update(dict.fromkeys(bias_keys, bias_target))
         if unused:
