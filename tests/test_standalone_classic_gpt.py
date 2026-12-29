@@ -253,3 +253,130 @@ def test_standalone_gpt_neo_attention_matches_reference(dtype, mask_kind):
         expected, _ = reference(hidden, attention_mask=reference_mask, output_attentions=True)
         actual = local(hidden, local_mask, None)
     torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)
+
+
+def _classic_attention_pair(family, *, attn_pdrop=0.0, resid_pdrop=0.0):
+    from transformers import CodeGenConfig, GPTBigCodeConfig
+    from transformers.models.codegen.modeling_codegen import CodeGenAttention, CodeGenRotaryEmbedding
+    from transformers.models.gpt_bigcode.modeling_gpt_bigcode import GPTBigCodeAttention
+
+    from gptqmodel_torch.classic_gpt import _BigCodeAttn, _CodeGenAttn
+
+    torch.manual_seed(17)
+    width, heads, batch, length = 32, 4, 2, 7
+    mask = torch.zeros(batch, 1, length, length, dtype=torch.float32)
+    mask = mask.masked_fill(torch.ones(length, length, dtype=torch.bool).triu(1), torch.finfo(torch.float32).min)
+    hidden = torch.randn(batch, length, width)
+    if family == "codegen":
+        rotary_dim = 8
+        config = CodeGenConfig(
+            n_embd=width,
+            n_head=heads,
+            n_layer=1,
+            rotary_dim=rotary_dim,
+            n_positions=32,
+            n_inner=64,
+            vocab_size=41,
+            attn_pdrop=attn_pdrop,
+            resid_pdrop=resid_pdrop,
+            embd_pdrop=0.0,
+            attn_implementation="eager",
+        )
+        reference = CodeGenAttention(config, 0)
+        local = _CodeGenAttn(
+            {
+                "hidden_size": width,
+                "attention_heads": heads,
+                "partitions": 4,
+                "rotary_dim": rotary_dim,
+                "attn_pdrop": attn_pdrop,
+                "attn_implementation": "eager",
+            },
+            0,
+            None,
+        )
+        with torch.no_grad():
+            local.fused_qkv.weight.copy_(reference.qkv_proj.weight)
+            local.out.weight.copy_(reference.out_proj.weight)
+        rotary = CodeGenRotaryEmbedding(config)
+        positions = torch.arange(length).unsqueeze(0).expand(batch, -1)
+        sin, cos = rotary(hidden, positions)
+        sin_full = torch.cat((sin, sin), dim=-1).unsqueeze(1)
+        cos_full = torch.cat((cos, cos), dim=-1).unsqueeze(1)
+        return reference, local, hidden, mask, (sin, cos), (cos_full, sin_full)
+
+    kv_width = width // heads
+    config = GPTBigCodeConfig(
+        hidden_size=width,
+        num_attention_heads=heads,
+        num_hidden_layers=1,
+        vocab_size=41,
+        attn_pdrop=attn_pdrop,
+        resid_pdrop=resid_pdrop,
+        embd_pdrop=0.0,
+        multi_query=True,
+        attention_softmax_in_fp32=True,
+        scale_attention_softmax_in_fp32=True,
+        attn_implementation="eager",
+    )
+    reference = GPTBigCodeAttention(config, layer_idx=0)
+    local = _BigCodeAttn(
+        {
+            "hidden_size": width,
+            "attention_heads": heads,
+            "multi_query": True,
+            "scale_attn_weights": True,
+            "attn_pdrop": attn_pdrop,
+            "attn_implementation": "eager",
+        },
+        0,
+        None,
+    )
+    with torch.no_grad():
+        weight = reference.c_attn.weight
+        local.fused_qkv.weight.copy_(torch.cat((weight[:width], weight[width : width + kv_width], weight[width + kv_width :]), dim=0))
+        local.fused_qkv.bias.copy_(reference.c_attn.bias)
+        local.out.weight.copy_(reference.c_proj.weight)
+        local.out.bias.copy_(reference.c_proj.bias)
+    return reference, local, hidden, mask, None, None
+
+
+@pytest.mark.parametrize("family", ["codegen", "gpt_bigcode"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_standalone_classic_eager_attention_matches_reference(family, dtype):
+    reference, local, hidden, mask, reference_rotary, local_rotary = _classic_attention_pair(family)
+    reference = reference.to(dtype).eval()
+    local = local.to(dtype).eval()
+    hidden = hidden.to(dtype)
+    mask = mask.to(dtype)
+    with torch.inference_mode():
+        if family == "codegen":
+            expected, _ = reference(hidden, reference_rotary, attention_mask=mask)
+            actual = local(hidden, local_rotary, mask, None)
+        else:
+            expected, _ = reference(hidden, attention_mask=mask, use_cache=False, output_attentions=True)
+            actual = local(hidden, mask, None)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("family", ["codegen", "gpt_bigcode"])
+def test_standalone_classic_attention_dropout_matches_reference(family):
+    reference, local, hidden, mask, reference_rotary, local_rotary = _classic_attention_pair(
+        family, attn_pdrop=0.5
+    )
+    reference = reference.half().train()
+    local = local.half().train()
+    hidden = hidden.half()
+    mask = mask.half()
+    torch.manual_seed(99)
+    if family == "codegen":
+        expected, weights = reference(hidden, reference_rotary, attention_mask=mask)
+    else:
+        expected, weights = reference(hidden, attention_mask=mask, use_cache=False, output_attentions=True)
+    torch.manual_seed(99)
+    if family == "codegen":
+        actual = local(hidden, local_rotary, mask, None)
+    else:
+        actual = local(hidden, mask, None)
+    assert (weights == 0).sum().item() == 285
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
