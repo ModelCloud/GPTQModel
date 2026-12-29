@@ -7,6 +7,7 @@
     "pp_chart2table": "PPChart2TableQModel",
     "fast_vlm": "FastVlmQModel",
     "pp_formulanet": "PPFormulaNetQModel",
+    "depth_anything": "DepthAnythingQModel",
     "pp_ocrv5_mobile_rec": "PPOCRV5MobileRecQModel",
     "pp_ocrv5_server_rec": "PPOCRV5ServerRecQModel",
     "pp_ocrv6_small_rec": "PPOCRV6SmallRecQModel",
@@ -1258,6 +1259,19 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "DepthAnythingQModel/gptq": {
+      "layers": ["backbone.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["attention_scale:!"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["mlp_scale:!"]
       ]
     },
     "PPOCRV5MobileRecQModel/gptq": {

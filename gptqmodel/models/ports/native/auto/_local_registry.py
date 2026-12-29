@@ -251,6 +251,7 @@ CONFIG = vendored.CONFIG | _entries({
     "camembert": "bert_decoders.modeling.CamembertConfig",
     "bert-generation": "bert_decoders.modeling.BertGenerationConfig",
     "bert": "bert_decoders.modeling.BertConfig",
+    "depth_anything": "depth_anything.configuration.DepthAnythingConfig",
     "pp_ocrv5_server_rec": "pp_ocrv5_server_rec.configuration.PPOCRV5ServerRecConfig",
     "hgnet_v2": "pp_ocrv5_server_rec.configuration.HGNetV2Config",
     **{key: path + "Config" for key, path in _FAMILIES.items()},
@@ -458,6 +459,9 @@ CTC = _entries({
     "wavlm": "wavlm.modeling.WavLMForCTC",
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
+DEPTH_ESTIMATION = _entries({
+    "depth_anything": "depth_anything.modeling.DepthAnythingForDepthEstimation",
+})
 TEXT_RECOGNITION = _entries({
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.modeling.PPOCRV5MobileRecForTextRecognition",
     "pp_ocrv5_server_rec": "pp_ocrv5_server_rec.modeling.PPOCRV5ServerRecForTextRecognition",
@@ -487,6 +491,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "fast_vlm": "native.llava.processing_llava.LlavaProcessor",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetProcessor",
+    "depth_anything": "depth_anything.processing.DepthAnythingProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecProcessor",
     "pp_ocrv5_server_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecProcessor",
     "pp_ocrv6_small_rec": "pp_ocrv6_rec.processing.PPOCRV6SmallRecProcessor",
@@ -549,6 +554,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "granite4_vision", "kyutai_speech_to_text",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
+    "depth_anything",
     "kosmos-2", "kosmos-2.5", "lasr_ctc", "pp_ocrv5_mobile_rec", "pp_ocrv5_server_rec",
     "pp_ocrv6_small_rec", "pp_ocrv6_tiny_rec", "seamless_m4t", "seamless_m4t_v2", "speech_to_text", "speecht5",
     "qianfan_ocr", "trocr_vision", "udop", "video_llava", "video_llama_3",
@@ -596,6 +602,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "fast_vlm": "native.clip.image_processing_clip.CLIPImageProcessor",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.processing.DeepseekVLHybridImageProcessor",
     "pp_formulanet": "pp_formulanet.processing.PPFormulaNetImageProcessor",
+    "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
     "pp_ocrv5_mobile_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "pp_ocrv5_server_rec": "pp_ocrv5_mobile_rec.processing.PPOCRV5MobileRecImageProcessor",
     "pp_ocrv6_small_rec": "pp_ocrv6_rec.processing.PPOCRV6SmallRecImageProcessor",

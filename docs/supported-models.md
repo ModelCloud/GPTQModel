@@ -187,6 +187,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | PaddleOCR-VL | `paddleocr_vl` |
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
+| [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [PP-OCRv5 mobile recognition](#pp-ocrv5-mobile-recognition) | `pp_ocrv5_mobile_rec` |
 | [PP-OCRv5 server recognition](#pp-ocrv5-server-recognition) | `pp_ocrv5_server_rec` |
 | [PP-OCRv6 small and tiny recognition](#pp-ocrv6-small-and-tiny-recognition) | `pp_ocrv6_small_rec`, `pp_ocrv6_tiny_rec` |
@@ -980,6 +981,33 @@ spacing. Build calibration rows from processor `pixel_values` and Tokenicer
 `labels` or `decoder_input_ids`. GPTQ and plain AWQ pack ten attention and
 feed-forward projections per decoder layer. The image encoder, token
 embedding and language-model head use dense weights.
+
+### Depth Anything V2 Small
+
+[Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf/tree/5426e4f0f36572d16453bbda7a8389317b1bef99)
+estimates relative depth from a single RGB image. GPTQ and plain AWQ pack the
+DINOv2 attention and MLP projections. The patch embedding, normalization,
+residual gains, spatial fusion and depth head retain their dense weights.
+Plain AWQ uses no cross-layer scale folds. The released checkpoint was verified
+with group-size-128 4-bit packing and BF16 CPU inference on the Torch backends.
+Calibrate with rows from `model.processor(image)` as tensor-keyword inputs.
+
+```python
+from PIL import Image
+import torch
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("depth-anything/Depth-Anything-V2-Small-hf", device="cpu")
+image = Image.open("scene.jpg").convert("RGB")
+with torch.inference_mode():
+    outputs = model(**model.processor(image))
+    depth = model.processor.post_process_depth_estimation(
+        outputs, target_sizes=[(image.height, image.width)],
+    )[0]["predicted_depth"]
+```
+
+The depth values express relative distance within the image. The V2 Small
+release has the DINOv2 GELU backbone and a relative-depth head.
 
 ### PP-OCRv5 mobile recognition
 
