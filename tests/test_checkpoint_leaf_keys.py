@@ -303,3 +303,62 @@ def test_attention_aliases_resolve_across_loaders(released, runtime):
 def test_doge_residual_alias_preserves_ergo_scale():
     key = "model.layers.0.post_attention_residual.scale"
     assert canonicalize_checkpoint_key(key) == key
+
+
+@pytest.mark.parametrize("parameter", ["weight", "bias"])
+def test_aliased_parent_with_nested_dense_child_round_trips(parameter):
+    from gptqmodel_torch.checkpoint import CheckpointIndexView, _model_index, runtime_checkpoint_key_map
+    from gptqmodel_torch.checkpoint_keys import checkpoint_leaf_candidates, native_checkpoint_key_mapping
+
+    published = f"model.dit.layers.0.post_attention_layernorm.dense.{parameter}"
+    runtime = f"model.dit.layers.0.post_attn_layernorm.dense.{parameter}"
+    assert canonicalize_checkpoint_leaf(published) == runtime
+    assert canonicalize_checkpoint_key(published) == runtime
+    assert canonicalize_checkpoint_key(runtime) == runtime
+    assert default_checkpoint_leaf(runtime) == published
+    assert published in checkpoint_leaf_candidates(runtime)
+
+    model = _model_with_parameters([runtime])
+    assert default_checkpoint_leaf(runtime, model) == published
+    assert published in checkpoint_leaf_candidates(runtime, model)
+    assert native_checkpoint_key_mapping(model.state_dict(), [published]) == {published: runtime}
+    assert runtime_checkpoint_key_map(model, [published]) == {published: runtime}
+    tensor = torch.tensor([1.5])
+    index = _model_index(CheckpointIndexView({published: tensor}), model)
+    assert index.refs[runtime] is tensor
+
+    attn_norm_pub = "model.dit.layers.0.attention_norm.dense.weight"
+    attn_norm_rt = "model.dit.layers.0.input_layernorm.dense.weight"
+    assert canonicalize_checkpoint_key(attn_norm_pub) == attn_norm_rt
+    assert canonicalize_checkpoint_key(attn_norm_rt) == attn_norm_rt
+    assert attn_norm_pub in checkpoint_leaf_candidates(attn_norm_rt)
+
+
+def test_ffn_dense_leaves_remain_canonicalized():
+    from gptqmodel_torch.checkpoint_keys import checkpoint_leaf_candidates
+
+    assert (
+        canonicalize_checkpoint_leaf("model.layers.0.intermediate.dense.weight")
+        == "model.layers.0.intermediate.up.weight"
+    )
+    assert (
+        canonicalize_checkpoint_leaf("model.layers.0.mlp.dense.dense.weight")
+        == "model.layers.0.mlp.dense.up.weight"
+    )
+    assert (
+        canonicalize_checkpoint_leaf("model.layers.0.feed_forward.dense.dense.weight")
+        == "model.layers.0.feed_forward.dense.up.weight"
+    )
+    assert (
+        canonicalize_checkpoint_leaf("model.layers.0.output.dense.weight")
+        == "model.layers.0.output.down.weight"
+    )
+    assert (
+        canonicalize_checkpoint_leaf("encoder.layer.0.attention.output.dense.weight")
+        == "encoder.layer.0.attention.output.dense.weight"
+    )
+    assert (
+        default_checkpoint_leaf("model.layers.0.intermediate.dense.weight")
+        == "model.layers.0.intermediate.dense.weight"
+    )
+    assert checkpoint_leaf_candidates("model.layers.0.intermediate.dense.weight") == ()

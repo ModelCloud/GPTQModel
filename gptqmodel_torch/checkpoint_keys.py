@@ -197,10 +197,28 @@ _FFN_CONTAINERS = {
 _FFN_PROJECTIONS = frozenset({"gate", "up", "down", "gate_up"})
 
 
+def _dense_leaf_target(parts, leaf_index):
+    parent = parts[leaf_index - 1] if leaf_index else ""
+    if parent == "intermediate":
+        return "up"
+    # Container canonicalization may already have renamed ``feed_forward``
+    # to ``mlp``; keep recognizing the nested Reformer FFN layout either way.
+    if parent == "dense" and any(part in {"feed_forward", "mlp"} for part in parts[:leaf_index]):
+        return "up"
+    if parent == "output" and "attention" not in parts[:leaf_index]:
+        return "down"
+    return None
+
+
 def _leaf_location(name):
     parts = name.split(".")
     for index in range(len(parts) - 1, -1, -1):
-        if parts[index] == "dense" or parts[index] in _ALIAS_TO_CANONICAL or parts[index] in DEFAULT_CHECKPOINT_LEAVES:
+        part = parts[index]
+        if part == "dense":
+            if _dense_leaf_target(parts, index) is not None:
+                return parts, index
+            continue
+        if part in _ALIAS_TO_CANONICAL or part in DEFAULT_CHECKPOINT_LEAVES:
             return parts, index
     return None
 
@@ -223,16 +241,8 @@ def canonicalize_checkpoint_leaf(name):
     parts, leaf_index = located
     leaf = parts[leaf_index]
     if leaf == "dense":
-        parent = parts[leaf_index - 1] if leaf_index else ""
-        if parent == "intermediate":
-            return _replace_leaf(parts, leaf_index, "up")
-        # Container canonicalization may already have renamed ``feed_forward``
-        # to ``mlp``; keep recognizing the nested Reformer FFN layout either way.
-        if parent == "dense" and any(part in {"feed_forward", "mlp"} for part in parts[:leaf_index]):
-            return _replace_leaf(parts, leaf_index, "up")
-        if parent == "output" and "attention" not in parts[:leaf_index]:
-            return _replace_leaf(parts, leaf_index, "down")
-        return name
+        target = _dense_leaf_target(parts, leaf_index)
+        return _replace_leaf(parts, leaf_index, target) if target is not None else name
     # Doge stores a bare parameter. Ergo owns a distinct residual.scale path.
     if leaf == "post_attention_residual" and leaf_index != len(parts) - 1:
         return name
