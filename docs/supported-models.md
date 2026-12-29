@@ -136,6 +136,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LongLLaMA | `longllama` |
 | Mage-VL | `mage_vl` |
 | Mamba / Mamba 2 | `mamba`, `mamba2` |
+| FSMT translation | `fsmt` |
 | Marian OPUS-MT and standalone decoder | `marian` |
 | Marin | `marin` |
 | Mellum | `mellum` |
@@ -2206,7 +2207,35 @@ their safetensors. For `google/long-t5-tglobal-base`, set
 `convert_bin=True` on the first load to convert and cache its legacy
 ZIP weights.
 
-### Marian OPUS-MT
+### FSMT translation
+
+Use the native FSMT port with the published
+[WMT19 English-to-German checkpoint](https://huggingface.co/facebook/wmt19-en-de).
+Install `gptqmodel[moses]` to enable Tokenicer's FSMT provider, which reads
+the two vocabulary files and the shared BPE merges.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/wmt19-en-de")
+batch = model.tokenizer("The train leaves at nine.", return_tensors="pt").to(model.model.device)
+translation = model.tokenizer.decode(model.generate(**batch)[0], skip_special_tokens=True)
+```
+
+Use paired source and target texts for calibration and include
+`decoder_input_ids` when supplying already tokenized tensors. GPTQ and plain
+AWQ pack ten decoder projections per layer. The post-norm encoder, position
+tables and tied embedding and output weights stay dense.
+
+```mermaid
+flowchart LR
+    A["Tokenicer FSMT source encoding"] --> B["FSMTEncoder"]
+    B --> C["FSMTDecoder cross-attention"]
+    C --> D["Tied LM head and beam search"]
+    D --> E["Tokenicer FSMT target decoding"]
+```
+
+## Marian OPUS-MT
 
 Load the published safetensors for `Helsinki-NLP/opus-mt-fr-en` or
 `Helsinki-NLP/opus-mt-tc-big-en-fr` with `GPTQModel.load`. Pass source

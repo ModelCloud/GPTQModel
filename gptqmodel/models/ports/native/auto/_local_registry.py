@@ -183,6 +183,7 @@ CONFIG = vendored.CONFIG | _entries({
     "longt5": "longt5.configuration.LongT5Config",
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
+    "fsmt": "fsmt.configuration.FSMTConfig",
     "m2m_100": "m2m100.configuration.M2M100Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "video_llama_3": "video_llama_3.configuration.VideoLlama3Config",
@@ -426,7 +427,9 @@ SPEECH_SEQ2SEQ = _entries({
 MULTIMODAL_LM = vendored.MULTIMODAL_LM | _CONDITIONAL | SPEECH_SEQ2SEQ | {
     "moss_transcribe_diarize": CAUSAL_LM["moss_transcribe_diarize"],
 }
-PRETRAINING = vendored.PRETRAINING | {k: _CONDITIONAL[k] for k in ("inkling2", "inkling2_loop")} | SPEECH_SEQ2SEQ
+PRETRAINING = vendored.PRETRAINING | {k: _CONDITIONAL[k] for k in ("inkling2", "inkling2_loop")} | SPEECH_SEQ2SEQ | _entries({
+    "fsmt": "fsmt.modeling.FSMTForConditionalGeneration",
+})
 AUDIO_TOKENIZATION = {"wavtokenizer": MODEL["wavtokenizer"]}
 CTC = _entries({
     "omniasr_ctc": "omniasr.OmniASRForCTC",
@@ -556,7 +559,10 @@ TOKENIZER = DEFAULT_TOKENIZERS | _entries({
     "phi3small": "phi3small.Phi3SmallTokenizer",
     "plamo3": "plamo3.Plamo3Tokenizer",
     "sdar": "qwen.tokenization_qwen2.Qwen2Tokenizer",
-}) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
+}) | {
+    "Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer"),
+    "fsmt": ("gptqmodel_torch.tokenization.legacy_fsmt", "FSMTTokenizer"),
+}
 
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "janus": "janus.processing.JanusImageProcessor",

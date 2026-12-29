@@ -434,6 +434,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.longt5.configuration.LongT5Config": [
         "longt5"
     ],
+    "gptqmodel.models.ports.fsmt.configuration.FSMTConfig": [
+        "fsmt"
+    ],
     "gptqmodel.models.ports.m2m100.configuration.M2M100Config": [
         "m2m_100"
     ],

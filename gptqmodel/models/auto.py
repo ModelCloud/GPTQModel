@@ -449,6 +449,7 @@ from .definitions.prophetnet import ProphetNetQModel  # noqa: E402
 from .definitions.recurrent_gemma import RecurrentGemmaQModel  # noqa: E402
 from .definitions.reformer import ReformerQModel  # noqa: E402
 from .definitions.rwkv import RwkvQModel  # noqa: E402
+from .definitions.fsmt import FSMTQModel
 from .definitions.marian import marian_definition
 from .definitions.mbart import mbart_definition
 from .definitions.seq_decoders import (  # noqa: E402
@@ -559,6 +560,7 @@ MODEL_MAP = {
     "kolibri1": Kolibri1QModel,
     "mamba": MambaQModel,
     "mamba2": Mamba2QModel,
+    "fsmt": FSMTQModel,
     "marian": MarianQModel,
     "mbart": MBartQModel,
     "megatron-bert": MegatronBertDecoderQModel,
