@@ -426,6 +426,44 @@ def test_owned_conversion_engine_matches_framework_renaming_and_chunking():
         assert torch.equal(getattr(packed_model, name), getattr(packed_reference, name))
 
 
+def test_resident_load_skips_offload_inventory_and_output_lookup(monkeypatch):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    model = _engine_model()
+    config = _engine_load_config([])
+    config.device_map = {"": "cpu", "first": "cpu"}
+    calls = []
+    resolve = engine._get_device
+
+    def record(devices, name, valid_torch_device=False):
+        calls.append((name, valid_torch_device))
+        return resolve(devices, name, valid_torch_device)
+
+    monkeypatch.setattr(engine, "_get_device", record)
+    monkeypatch.setattr(model, "named_buffers", lambda: pytest.fail("No disk targets"))
+    state = {"first": torch.ones(2, 2)}
+    checkpoint.convert_and_load_state_dict_in_model(model, state, config)
+    assert calls == [("first", True)]
+    torch.testing.assert_close(model.first, state["first"])
+
+
+@pytest.mark.parametrize("offload_buffers", [False, True])
+def test_disk_buffer_placement_follows_offload_policy(monkeypatch, offload_buffers):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    model = _engine_model()
+    model.register_buffer("stats", torch.zeros(2))
+    config = _engine_load_config([])
+    config.device_map = {"": "cpu", "stats": "disk"}
+    config.offload_buffers = offload_buffers
+    saved = []
+    monkeypatch.setattr(engine, "offload_and_maybe_resave_param", lambda name, *args: saved.append(name))
+    checkpoint.convert_and_load_state_dict_in_model(model, {"stats": torch.ones(2)}, config)
+    assert saved == (["stats"] if offload_buffers else [])
+    if not offload_buffers:
+        torch.testing.assert_close(model.stats, torch.ones(2))
+
+
 def test_unsharded_converter_skips_shard_index(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 
