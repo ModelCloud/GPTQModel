@@ -12,12 +12,12 @@ from __future__ import annotations
 import importlib
 import inspect
 import logging
-import os
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
+from ....utils.kernel import get_kernel_config
 from .import_utils import is_flash_attn_2_available
 
 
@@ -133,11 +133,9 @@ def _kernel_kwargs(
     if "window_size" in parameters and sliding_window is not None and key_length > sliding_window:
         kwargs["window_size"] = (sliding_window - 1, sliding_window - 1)
     if "deterministic" in parameters:
-        kwargs["deterministic"] = (
-            deterministic
-            if deterministic is not None
-            else os.getenv("FLASH_ATTENTION_DETERMINISTIC", "0") == "1"
-        )
+        if deterministic is None:
+            deterministic = get_kernel_config().flash_attention_deterministic
+        kwargs["deterministic"] = deterministic
     if softcap is not None:
         if "softcap" not in parameters:
             raise ValueError(

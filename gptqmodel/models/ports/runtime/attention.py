@@ -9,13 +9,13 @@ is package-owned and the optional flash kernels are loaded on demand.
 """
 
 import logging
-import os
 
 import torch
 from torch import nn
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 
+from ....utils.kernel import get_kernel_config
 from .flash_attention import flash_attention_forward
 from .flex_attention import flex_attention_forward
 
@@ -56,9 +56,11 @@ def pack_gqa(hidden_states, n_rep):
     return hidden_states.reshape(batch, heads // n_rep, n_rep, dim)
 
 
-def use_gqa_in_sdpa(attention_mask, key, value):
+def use_gqa_in_sdpa(attention_mask, key, value, *, force_gqa=None):
     """Whether the SDPA kernel accepts grouped-query heads natively."""
-    if os.environ.get("TRANSFORMERS_SDPA_FORCE_GQA", "0") == "1":
+    if force_gqa is None:
+        force_gqa = get_kernel_config().sdpa_force_gqa
+    if force_gqa:
         return True
     if _XPU_AVAILABLE:
         return _TORCH_GE_2_8

@@ -35,6 +35,8 @@ _BOOL_FIELDS = (
     "torch_lookahead",
     "marlin_fp32",
     "fp32_accum",
+    "sdpa_force_gqa",
+    "flash_attention_deterministic",
     "awq_fused_splitk_reduce",
     "swordfish_deterministic",
     "blockfloat_cublas",
@@ -192,6 +194,15 @@ class KernelConfig:
 
     # Triton GEMM accumulation. Replaces ``GPTQMODEL_FP32_ACCUM``.
     fp32_accum: bool = True
+
+    # Attention backend numerical/dispatch policy. Replaces
+    # ``TRANSFORMERS_SDPA_FORCE_GQA`` and ``FLASH_ATTENTION_DETERMINISTIC``.
+    # ``sdpa_force_gqa`` enables native grouped-query attention in SDPA even
+    # when the package heuristic would repeat K/V; the default keeps the
+    # heuristic. ``flash_attention_deterministic`` passes the deterministic
+    # flag to FlashAttention kernels that accept it.
+    sdpa_force_gqa: bool = False
+    flash_attention_deterministic: bool = False
 
     # FP8 W8A8 ``torch._scaled_mm`` row-scale contract. Replaces
     # ``GPTQMODEL_FP8_SCALED_MM``: ``None`` measures the kernel contract once

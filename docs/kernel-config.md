@@ -122,6 +122,16 @@ flowchart LR
 | `GPTQMODEL_AWQ_DISABLE_FUSED_SPLITK_REDUCE` | `gptqmodel_ext/awq/quantization/gemm_cuda_gen.cu:160` | `fused_splitk_reduce` argument on `gemm_forward` and `gemm_forward_fp32_reduce` |
 | `GPTQMODEL_BLOCKFLOAT_NO_CUBLAS` | `gptqmodel_ext/tt_blockfloat_cuda/tt_blockfloat_cuda.cu:723` | `allow_cublas` argument on `blockfloat_linear` |
 | `APHRODITE_SWORDFISH_DENSE_M`, `APHRODITE_SWORDFISH_DETERMINISTIC` | `gptqmodel_ext/swordfish/.../swordfish_mm.cu:84,106` | `dense_m_override`, `deterministic` arguments on `swordfish_mm` |
+| `TRANSFORMERS_SDPA_FORCE_GQA` | `models/ports/runtime/attention.py:61` | `KernelConfig.sdpa_force_gqa` |
+| `FLASH_ATTENTION_DETERMINISTIC` | `models/ports/runtime/flash_attention.py:139` | `KernelConfig.flash_attention_deterministic` |
+
+The runtime ports also no longer mutate process environment variables as a
+side effect of constructing a configuration or selecting auto-compile:
+
+| Removed side effect | Location (before) | Current behavior |
+| --- | --- | --- |
+| Setting `TOKENIZERS_PARALLELISM=0` during compile eligibility | `models/ports/runtime/generation_mixin.py:2303` | Tokenizer parallelism is left to the caller and tokenizer runtime |
+| Setting `NCCL_GRAPH_MIXING_SUPPORT=0` from `ContinuousBatchingConfig` | `models/ports/runtime/generation_config.py:1720-1726` | Launch environment owns NCCL graph mixing; `disable_nccl_graph_mixing` only controls the existing diagnostic warning |
 
 The retired variables are never read. GPT-QModel warns once for each one that
 is set: at import, and again at `GPTQModel.load` for a variable exported after the import.
@@ -194,6 +204,16 @@ representation, not another machine's kernel tuning.
 | `blockfloat_cublas` | `True` | Tenstorrent block-float CUDA linear: use the cuBLAS prefill. `False` forces the fused dequant+MMA fallback. |
 | `swordfish_deterministic` | `False` | Swordfish Blackwell decode: force the run-stable smem-reduction epilogue. |
 | `swordfish_dense_m` | `0` | Swordfish dense-tier crossover row count. `0` keeps the measured per-SM heuristic. |
+
+### Attention backends
+
+These settings are read from the process-wide policy installed by
+`GPTQModel.load` or a quantization run.
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `sdpa_force_gqa` | `False` | Force native grouped-query attention in the package SDPA backend. `False` keeps the device/dtype heuristic that may repeat K/V. |
+| `flash_attention_deterministic` | `False` | Pass the deterministic flag to FlashAttention kernels that accept it. An explicit per-call `deterministic` argument still wins. |
 
 ### FloatX CPU decode
 
