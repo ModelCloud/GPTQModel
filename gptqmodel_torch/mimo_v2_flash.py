@@ -23,7 +23,7 @@ class _MiMoV2Attn(_PartialRotaryAttn):
         super().__init__(config, index, projection.attention_heads, projection.key_value_heads, projection.head_dim,
                          group, value_head_dim=projection.value_dim)
         sink = config["add_swa_attention_sink_bias" if sliding else "add_full_attention_sink_bias"]
-        self.attention_sink_bias = nn.Parameter(torch.zeros(projection.attention_heads)) if sink else None
+        self.attn_sink_bias = nn.Parameter(torch.zeros(projection.attention_heads)) if sink else None
         self.value_scale = config["attention_value_scale"]
         self.scale = projection.head_dim**-0.5
 
@@ -35,8 +35,8 @@ class _MiMoV2Attn(_PartialRotaryAttn):
         return super().position_qk(q, k, rotations[self.kind])
 
     def attend(self, q, k, v, mask):
-        if self.attention_sink_bias is not None or q.dtype in (torch.float16, torch.bfloat16):
-            return bounded_math_attn(q, k, v, mask, self.scale, sinks=self.attention_sink_bias)
+        if self.attn_sink_bias is not None or q.dtype in (torch.float16, torch.bfloat16):
+            return bounded_math_attn(q, k, v, mask, self.scale, sinks=self.attn_sink_bias)
         return super().attend(q, k, v, mask)
 
 
@@ -84,11 +84,17 @@ class _MiMoV2TextDecoder(_GroupedExpertDecoder):
     def project_logits(self, hidden):
         return fixed_row_projection(hidden, self.lm_head, CUDA_PROJECTION_TILE_ROWS)
 
+    @staticmethod
+    def checkpoint_export_key(name):
+        return name.replace(".self_attn.attn_sink_bias", ".self_attn.attention_sink_bias")
+
     def normalize_checkpoint_index(self, index):
         if any(name.startswith("model.mtp.") for name in index.refs):
             index = CheckpointIndexView({name: ref for name, ref in index.refs.items() if not name.startswith("model.mtp.")})
         index = rename_checkpoint_keys(
-            index, lambda name: name.removesuffix("sinks") + "attention_sink_bias" if name.endswith(".self_attn.sinks") else name,
+            index,
+            lambda name: name.rpartition(".")[0] + ".attn_sink_bias"
+            if name.endswith((".self_attn.sinks", ".self_attn.attention_sink_bias")) else name,
             self.family,
         )
         return super().normalize_checkpoint_index(index)

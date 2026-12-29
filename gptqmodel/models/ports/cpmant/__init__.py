@@ -22,8 +22,9 @@ from ..runtime import (
 
 
 _CHECKPOINT_CONVERSION_MAPPING = [
+    CheckpointRename(source_patterns=r"\.position_bias\.relative_attention_bias", target_patterns=".position_bias.relative_attn_bias"),
     CheckpointRename(source_patterns=r"\.self_att\.self_attention\.", target_patterns=r".self_attn.attn."),
-    CheckpointRename(source_patterns=r"\.self_att\.layernorm_before_attention\.", target_patterns=r".self_attn.layernorm_before_attention."),
+    CheckpointRename(source_patterns=r"\.self_att\.layernorm_before_attention\.", target_patterns=r".self_attn.layernorm_before_attn."),
     CheckpointRename(source_patterns=r"\.self_attn\.attn\.project_q\.", target_patterns=r".self_attn.attn.q."),
     CheckpointRename(source_patterns=r"\.self_attn\.attn\.project_k\.", target_patterns=r".self_attn.attn.k."),
     CheckpointRename(source_patterns=r"\.self_attn\.attn\.project_v\.", target_patterns=r".self_attn.attn.v."),

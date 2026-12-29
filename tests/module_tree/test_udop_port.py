@@ -32,7 +32,8 @@ def test_published_owners_and_decoder_plans(image_size):
     with torch.device("meta"):
         model = UdopForConditionalGeneration(config)
     assert model.encoder.patches_per_side == image_size // 16
-    shapes = {name: list(value.shape) for name, value in model.state_dict().items()
+    # The inventory predates the relative bias rename.
+    shapes = {name.replace("relative_attn_bias", "relative_attention_bias"): list(value.shape) for name, value in model.state_dict().items()
               if name not in model.all_tied_weights_keys}
     assert len(shapes) == 517
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -96,7 +97,7 @@ def checkpoint(tmp_path):
         "encoder.patch_embedding.bias": "patch_embed.proj.bias",
         "encoder.layout_bias.horizontal.weight": "encoder.relative_bias.biases.1.relative_attention_bias.weight",
         "decoder.layout_bias.vertical.weight": "decoder.relative_bias.biases.2.relative_attention_bias.weight",
-        "encoder.layers.0.self_attn.relative_attention_bias.weight": (
+        "encoder.layers.0.self_attn.relative_attn_bias.weight": (
             "encoder.block.0.layer.0.SelfAttention.relative_attention_bias.weight"
         ),
     }

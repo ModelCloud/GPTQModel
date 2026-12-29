@@ -12,6 +12,11 @@ def test_attention_module_vocabulary():
     definitions = models / "definitions"
     legacy_names = (
         "crossattention",
+        "layernorm_before_attention",
+        "attention_sink_bias",
+        "relative_attention_bias",
+        "global_relative_attention_bias",
+        "relative_attention_bias_layer",
         "attention_residual_gate",
         "self_attention_res_norm",
         "self_attention_res_proj",
@@ -62,6 +67,19 @@ def _long_attention_symbols(tree, *, bert_container=False):
                 continue
             if "attention" in node.name.lower():
                 yield node
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Attribute):
+            if node.value.attr in {"attn", "self_attn", "cross_attn"}:
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and "attention" in target.id and target.id != "attention":
+                        yield target
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            # Catch new nn.Module and nn.Parameter fields without banning config attributes.
+            factory = node.value.func
+            if isinstance(factory, ast.Attribute) and isinstance(factory.value, ast.Name) and factory.value.id == "nn":
+                for target in node.targets:
+                    if (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+                            and target.value.id == "self" and "attention" in target.attr and target.attr != "attention"):
+                        yield target
         elif isinstance(node, (ast.Name, ast.arg, ast.Attribute)):
             if isinstance(node, ast.Attribute):
                 if node.attr == "attention" and not bert_container and (
@@ -107,5 +125,8 @@ class SampleAttention:
         attention = self.self_attn
         self.attention_class = type(self.self_attn)
         self.attention = self.self_attn.attention
+        self.spatial_attention_pool = nn.Linear(2, 2)
+        self.attention_dropout = config.attention_dropout
+        first_attention = self.layers[0].self_attn
 """)
-    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5, 6, 6]
+    assert sorted(node.lineno for node in _long_attention_symbols(tree)) == [2, 3, 4, 5, 6, 6, 7, 9]

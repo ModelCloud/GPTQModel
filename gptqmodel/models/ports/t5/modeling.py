@@ -105,7 +105,7 @@ class T5Attn(nn.Module):
         self.k = nn.Linear(config.hidden_size, inner, bias=False)
         self.v = nn.Linear(config.hidden_size, inner, bias=False)
         self.out = nn.Linear(inner, config.hidden_size, bias=False)
-        self.relative_attention_bias = T5RelativeAttnBias(config) if relative else None
+        self.relative_attn_bias = T5RelativeAttnBias(config) if relative else None
 
     def forward(self, hidden_states, attention_mask=None, relative_bias=None, memory=None, cache=None, *,
                 relative_buckets=None, **kwargs):
@@ -129,7 +129,7 @@ class T5Attn(nn.Module):
                     cache.is_updated[self.layer_idx] = True
 
         if relative_buckets is not None:
-            table = self.relative_attention_bias
+            table = self.relative_attn_bias
             relative_bias = table.sequence_bias(
                 relative_buckets.to(table.weight.device), query.size(-2), key.size(-2),
             )
@@ -247,7 +247,7 @@ class T5Stack(T5ModelBase):
         length = hidden.shape[1]
         seen = 0 if self_cache is None else self_cache.get_seq_length()
         key_length, key_start = (length, 0) if self_cache is None else self_cache.get_mask_sizes(length, 0)
-        table = self.layers[0].self_attn.relative_attention_bias
+        table = self.layers[0].self_attn.relative_attn_bias
         per_layer = self.config.relative_attention_per_layer
         device = hidden.device if per_layer else table.weight.device
         query_indices = torch.arange(length, device=device) + seen
@@ -310,7 +310,7 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
     _decoder_class = T5Decoder
     # Original T5 archives include a cross-attention table the released text-to-text head never reads.
     _keys_to_ignore_on_load_unexpected = [
-        r"^decoder\.(?:block\.0\.layer\.1\.EncDecAttention|layers\.0\.cross_attn)\.relative_attention_bias\.weight$",
+        r"^decoder\.(?:block\.0\.layer\.1\.EncDecAttention|layers\.0\.cross_attn)\.relative_(?:attention|attn)_bias\.weight$",
     ]
 
     def __init__(self, config):

@@ -30,7 +30,8 @@ def test_longt5_released_inventory_and_quantization_plan(mode, geometry, head_pr
     )
     with torch.device("meta"):
         model = LongT5ForConditionalGeneration(config)
-    shapes = {name: list(value.shape) for name, value in model.state_dict().items()}
+    # The inventory predates the relative bias rename.
+    shapes = {name.replace("relative_attn_bias", "relative_attention_bias"): list(value.shape) for name, value in model.state_dict().items()}
     if not head_present:
         assert shapes.pop("lm_head.weight") == shapes["encoder.token_embedding.weight"]
     assert len(shapes) == count
@@ -126,10 +127,10 @@ def checkpoint(path, mode, *, shared_head=False):
     attention = "LocalSelfAttention" if mode == "local" else "TransientGlobalSelfAttention"
     head = f"encoder.block.0.layer.0.{attention}"
     for key in ("q.weight", "relative_attention_bias.weight"):
-        state[f"{head}.{key}"] = state.pop(f"encoder.layers.0.self_attn.{key}")
+        state[f"{head}.{key}"] = state.pop(f"encoder.layers.0.self_attn.{key}".replace("relative_attention_bias", "relative_attn_bias"))
     if mode == "transient-global":
         state[f"{head}.global_input_layer_norm.weight"] = state.pop("encoder.layers.0.self_attn.global_input_layernorm.weight")
-        state[f"{head}.global_relative_attention_bias.weight"] = state.pop("encoder.layers.0.self_attn.global_relative_attention_bias.weight")
+        state[f"{head}.global_relative_attention_bias.weight"] = state.pop("encoder.layers.0.self_attn.global_relative_attn_bias.weight")
     model.save(path, state_dict=state)
     return model
 

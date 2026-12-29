@@ -14,7 +14,7 @@ _SEQUENCE_BIAS_ALIASES = tuple(
 _LAZY_FALLBACKS = (*_PATCH_OWNERS[1:], *_SEQUENCE_BIAS_ALIASES)
 _LAYOUT = {
     **dict.fromkeys(_PATCH_OWNERS, "encoder.patch_embedding"),
-    **dict.fromkeys(_SEQUENCE_BIAS_ALIASES, "encoder.layers.0.self_attn.relative_attention_bias"),
+    **dict.fromkeys(_SEQUENCE_BIAS_ALIASES, "encoder.layers.0.self_attn.relative_attn_bias"),
     "encoder.cell_2d_embedding.x_position_embeddings": "encoder.x_position_embedding",
     "encoder.cell_2d_embedding.y_position_embeddings": "encoder.y_position_embedding",
     **{

@@ -20,7 +20,8 @@ def test_released_base_ctc_checkpoint_inventory():
     config = WavLMConfig(vocab_size=31, pad_token_id=28)
     with torch.device("meta"):
         model = WavLMForCTC(config)
-    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    # The inventory predates the relative bias rename.
+    shapes = {name.replace("relative_attn_bias", "relative_attention_bias"): list(weight.shape) for name, weight in model.state_dict().items()}
     assert len(shapes) == 250
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == (
         "e828d5a7b740d1043e9999687ead7ecf660be87adbc702b80dd50b9d3fcd0800"
@@ -94,7 +95,7 @@ def checkpoint(tmp_path):
         for index, layer in enumerate(model.wavlm.encoder.layers, 1):
             layer.self_attn.relative_position_gate.scale.data.mul_(index + 0.5)
     weights = model.state_dict()
-    relative = weights.pop("wavlm.encoder.position_embedding.relative_attention_bias.weight")
+    relative = weights.pop("wavlm.encoder.position_embedding.relative_attn_bias.weight")
     weights["wavlm.encoder.layers.0.attention.rel_attn_embed.weight"] = relative
     for index in range(model.config.layers_hidden):
         prefix = f"wavlm.encoder.layers.{index}."
@@ -124,7 +125,7 @@ def test_ctc_round_trip(tmp_path, checkpoint, method):
     assert all(sum(hasattr(module, "qweight") for module in block.modules()) == 6 for block in encoder.layers)
     dense = checkpoint.wavlm.encoder.state_dict()
     for name, parameter in encoder.state_dict().items():
-        if "relative_position_gate." in name or "relative_attention_bias." in name:
+        if "relative_position_gate." in name or "relative_attn_bias." in name:
             torch.testing.assert_close(parameter, dense[name].to(parameter))
     batch = packed.processor(waveforms(), sampling_rate=16000)
     output = packed.generate(**batch, return_dict_in_generate=True)

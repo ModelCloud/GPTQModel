@@ -228,8 +228,8 @@ class StandaloneMiMoV2Media(_MiMoV2FusedDecoder):
         index = super().normalize_checkpoint_index(index)
         return rename_checkpoint_keys(
             index,
-            lambda name: name.removesuffix("attention_sink_bias") + "sinks"
-            if name.startswith("visual.") and name.endswith(".self_attn.attention_sink_bias") else name,
+            lambda name: name.removesuffix("attn_sink_bias") + "sinks"
+            if name.startswith("visual.") and name.endswith(".self_attn.attn_sink_bias") else name,
             self.family,
         )
 

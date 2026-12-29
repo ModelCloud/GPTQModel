@@ -188,5 +188,9 @@ class StandaloneErgo(_StandaloneDecoder):
     def project_logits(self, hidden):
         return ergo_fp32_linear(hidden.to(self.dtype), self.lm_head.weight)
 
+    @staticmethod
+    def checkpoint_export_key(name):
+        return name.replace(".attn_residual_gate.", ".attention_residual_gate.")
+
     def normalize_checkpoint_index(self, index):
         return normalize_ergo_index(index, self.config, native=self.has_native_packed_weights)

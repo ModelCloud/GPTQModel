@@ -17,7 +17,7 @@ class CpmAntQModel(BaseQModel):
     pre_lm_head_norm_module = "cpmant.encoder.output_layernorm"
     module_tree = ["cpmant", "encoder", "layers", "#", {
         "self_attn": {
-            "layernorm_before_attention": ("layernorm_before_attention:!:norm",),
+            "layernorm_before_attn": ("layernorm_before_attn:!:norm",),
             "attn": ("q:0", "k:0", "v:0", "out:1"),
         },
         "mlp": {
@@ -29,8 +29,10 @@ class CpmAntQModel(BaseQModel):
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
         return (
-            name.replace(".self_att.self_attention.", ".self_attn.attn.")
+            name.replace(".position_bias.relative_attention_bias", ".position_bias.relative_attn_bias")
+            .replace(".self_att.self_attention.", ".self_attn.attn.")
             .replace(".self_att.", ".self_attn.")
+            .replace(".layernorm_before_attention.", ".layernorm_before_attn.")
             .replace(".self_attn.attn.project_q.", ".self_attn.attn.q.")
             .replace(".self_attn.attn.project_k.", ".self_attn.attn.k.")
             .replace(".self_attn.attn.project_v.", ".self_attn.attn.v.")
@@ -42,12 +44,14 @@ class CpmAntQModel(BaseQModel):
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
         return (
-            name.replace(".self_attn.attn.q.", ".self_att.self_attention.project_q.")
+            name.replace(".position_bias.relative_attn_bias", ".position_bias.relative_attention_bias")
+            .replace(".self_attn.attn.q.", ".self_att.self_attention.project_q.")
             .replace(".self_attn.attn.k.", ".self_att.self_attention.project_k.")
             .replace(".self_attn.attn.v.", ".self_att.self_attention.project_v.")
             .replace(".self_attn.attn.out.", ".self_att.self_attention.attention_out.")
             .replace(".self_attn.attn.", ".self_att.self_attention.")
             .replace(".self_attn.", ".self_att.")
+            .replace(".layernorm_before_attn.", ".layernorm_before_attention.")
             .replace(".mlp.layernorm_before_ffn.", ".ffn.layernorm_before_ffn.")
             .replace(".mlp.ffn.", ".ffn.ffn.")
         )

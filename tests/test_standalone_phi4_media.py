@@ -33,6 +33,7 @@ def _reference(legacy):
 
 
 def _expected_name(name, legacy):
+    name = name.replace(".relative_attn_bias_layer.", ".relative_attention_bias_layer.")
     if "model.embed_tokens_extend.image_embed." in name:
         name = (
             name.replace(".head.self_attn.", ".head.attention.")

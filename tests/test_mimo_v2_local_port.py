@@ -43,7 +43,7 @@ def make_model(dtype=torch.float32, implementation="eager", **overrides):
         for name, parameter in model.named_parameters():
             if name.endswith("e_score_correction_bias"):
                 parameter.copy_(torch.linspace(-0.13, 0.19, parameter.numel()))
-            elif name.endswith("attention_sink_bias"):
+            elif name.endswith("attn_sink_bias"):
                 parameter.copy_(torch.linspace(-0.6, 0.8, parameter.numel()))
     return model
 
@@ -363,7 +363,7 @@ def independent_logits(model, ids, positions, mask):
                 allowed &= index[:, None] - index[None, :] < c.sliding_window
             allowed = allowed[None] & mask[:, None].bool()
             scores = scores.masked_fill(~allowed, torch.finfo(torch.float32).min)
-            sink = w.get(p + ".self_attn.attention_sink_bias")
+            sink = w.get(p + ".self_attn.attn_sink_bias")
             if sink is not None:
                 scores = torch.cat([scores, sink[head].expand(*scores.shape[:-1], 1)], -1)
             probs = scores.softmax(-1)

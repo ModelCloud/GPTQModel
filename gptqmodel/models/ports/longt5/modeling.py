@@ -58,7 +58,7 @@ class LongT5EncoderAttn(T5Attn):
         self.transient_global = config.encoder_attention_type == "transient-global"
         if self.transient_global:
             self.global_input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
-            self.global_relative_attention_bias = T5RelativeAttnBias(config) if relative else None
+            self.global_relative_attn_bias = T5RelativeAttnBias(config) if relative else None
 
     def prepare_layout(self, token_mask, *, sdpa_dtype=None):
         block = self.block_size
@@ -70,13 +70,13 @@ class LongT5EncoderAttn(T5Attn):
         within_radius = (query_positions[:, None] - key_positions).abs() < block
         visible = query_mask.unsqueeze(-1) & key_mask.unsqueeze(-2) & within_radius
         fully_masked = ~visible.any(dim=-1)
-        local_bias = self.relative_attention_bias(query_positions, key_positions, consecutive=True)
+        local_bias = self.relative_attn_bias(query_positions, key_positions, consecutive=True)
         bias = local_bias.unsqueeze(1) + (~visible.unsqueeze(2)) * _MASK_PENALTY
         last_slot = None
         if self.transient_global:
             token_slots, global_slots, last_slot = _global_geometry(token_mask, self.global_block_size)
             distances = token_slots.unsqueeze(-1) - global_slots
-            global_bias = self.global_relative_attention_bias.embed_distances(distances).permute(0, 3, 1, 2)
+            global_bias = self.global_relative_attn_bias.embed_distances(distances).permute(0, 3, 1, 2)
             global_visible = token_mask.unsqueeze(-1) == (global_slots <= last_slot[:, None]).unsqueeze(1)
             global_bias = global_bias + (~global_visible.unsqueeze(1)) * _MASK_PENALTY
             global_bias = F.pad(global_bias, (0, 0, 0, padding)).unflatten(2, (-1, block)).transpose(1, 2)
@@ -146,8 +146,8 @@ class LongT5Encoder(T5Encoder):
     def _prepare_attn_mask(self, hidden, attention_mask):
         if hidden.size(1) == 0:
             raise ValueError("LongT5 requires at least one encoder token")
-        first_attention = self.layers[0].self_attn
-        device = first_attention.relative_attention_bias.weight.device
+        first_attn = self.layers[0].self_attn
+        device = first_attn.relative_attn_bias.weight.device
         token_mask = (
             torch.ones(hidden.shape[:2], dtype=torch.bool, device=device)
             if attention_mask is None else attention_mask.to(device=device, dtype=torch.bool)

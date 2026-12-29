@@ -96,6 +96,11 @@ NORM_PROJECTION_ALIASES = {
 }
 
 DEFAULT_CHECKPOINT_LEAVES = {
+    "relative_attn_bias": "relative_attention_bias",
+    "global_relative_attn_bias": "global_relative_attention_bias",
+    "relative_attn_bias_layer": "relative_attention_bias_layer",
+    "attn_sink_bias": "attention_sink_bias",
+    "layernorm_before_attn": "layernorm_before_attention",
     "attn_residual_gate": "attention_residual_gate",
     "post_attn_residual": "post_attention_residual",
     "post_attn_residual_scale": "post_attention_residual_scale",
@@ -135,6 +140,11 @@ class DenseExportFusion:
 
 
 _ALIAS_TO_CANONICAL = {
+    "relative_attention_bias": "relative_attn_bias",
+    "global_relative_attention_bias": "global_relative_attn_bias",
+    "relative_attention_bias_layer": "relative_attn_bias_layer",
+    "attention_sink_bias": "attn_sink_bias",
+    "layernorm_before_attention": "layernorm_before_attn",
     "attention_residual_gate": "attn_residual_gate",
     "post_attention_residual": "post_attn_residual",
     "post_attention_residual_scale": "post_attn_residual_scale",

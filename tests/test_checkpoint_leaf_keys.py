@@ -329,3 +329,19 @@ def test_ergo_attn_residual_gate_native_alias():
     runtime = "model.layers.1.attn_residual_gate.weight"
     assert canonicalize_checkpoint_leaf(old) == runtime
     assert default_checkpoint_leaf(runtime) == old
+
+
+@pytest.mark.parametrize("released,runtime", [
+    ("self_attn.relative_attention_bias.weight", "self_attn.relative_attn_bias.weight"),
+    ("self_attn.global_relative_attention_bias.weight", "self_attn.global_relative_attn_bias.weight"),
+    ("audio.relative_attention_bias_layer.bias_values.weight", "audio.relative_attn_bias_layer.bias_values.weight"),
+    ("self_attn.attention_sink_bias", "self_attn.attn_sink_bias"),
+    ("self_attn.layernorm_before_attention.weight", "self_attn.layernorm_before_attn.weight"),
+])
+def test_attn_bias_and_norm_aliases(released, runtime):
+    from gptqmodel_torch.checkpoint_keys import checkpoint_leaf_candidates
+
+    assert canonicalize_checkpoint_leaf(released) == runtime
+    assert canonicalize_checkpoint_leaf(runtime) == runtime
+    assert default_checkpoint_leaf(runtime) == released
+    assert released in checkpoint_leaf_candidates(runtime)

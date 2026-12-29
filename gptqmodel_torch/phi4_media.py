@@ -161,6 +161,7 @@ _NATIVE_AUDIO_FFN = {
 
 
 def _media_checkpoint_name(name, *, legacy=False):
+    name = name.replace(".relative_attention_bias_layer.", ".relative_attn_bias_layer.")
     root = "model.embed_tokens_extend."
     if not name.startswith(root):
         return name
@@ -286,10 +287,15 @@ class StandalonePhi4Media(_Phi3Backbone):
         self.model.embed_tokens_extend.audio_embed = Phi4AudioEmbedding(audio_config(config, self.legacy), text["hidden_size"])
         self.eval()
 
+    @staticmethod
+    def checkpoint_export_key(name):
+        name = name.replace(".relative_attn_bias_layer.", ".relative_attention_bias_layer.")
+        return name.replace(".mlp.fused_gate_up.", ".mlp.gate_up_proj.")
+
     def layer_class(self, config, index, heads, kv_heads, head_dim, group):
         layer = super().layer_class(config, index, heads, kv_heads, head_dim, group)
         if self.legacy:
-            for module, names in ((layer.self_attn, ("fused_qkv", "out")), (layer.mlp, ("gate_up_proj", "down"))):
+            for module, names in ((layer.self_attn, ("fused_qkv", "out")), (layer.mlp, ("fused_gate_up", "down"))):
                 for name in names:
                     setattr(module, name, _ModalityLinear(getattr(module, name), self.adapters))
         return layer
