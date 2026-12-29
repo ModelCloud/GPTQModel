@@ -1,0 +1,4 @@
+SuperGlue native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+Independent implementation based on SuperPoint (arXiv:1712.07629),
+SuperGlue (arXiv:1911.11763), and magic-leap-community/superglue_outdoor
+checkpoint metadata. Transformers 5.26 served as an external numerical oracle.

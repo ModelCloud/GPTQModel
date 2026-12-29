@@ -407,6 +407,7 @@ from .definitions.pp_formulanet import PPFormulaNetQModel  # noqa: E402
 from .definitions.ast import ASTQModel  # noqa: E402
 from .definitions.swinv2 import Swinv2QModel  # noqa: E402
 from .definitions.focalnet import FocalNetQModel  # noqa: E402
+from .definitions.superglue import SuperGlueQModel  # noqa: E402
 from .definitions.convnext import ConvNextQModel, ConvNextV2QModel  # noqa: E402
 from .definitions.hiera import HieraQModel  # noqa: E402
 from .definitions.vitmatte import VitMatteQModel  # noqa: E402
@@ -430,6 +431,7 @@ from .definitions.glpn import GLPNQModel  # noqa: E402
 from .definitions.segformer import SegformerQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
 from .definitions.dpt import DPTQModel  # noqa: E402
+from .definitions.zoedepth import ZoeDepthQModel  # noqa: E402
 from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel  # noqa: E402
 from .definitions.dinov3_vit import DINOv3ViTQModel  # noqa: E402
 from .definitions.dinov3_convnext import DINOv3ConvNextQModel  # noqa: E402
@@ -580,6 +582,7 @@ MODEL_MAP = {
     "swinv2": Swinv2QModel,
     "focalnet": FocalNetQModel,
     "convnext": ConvNextQModel,
+    "superglue": SuperGlueQModel,
     "convnextv2": ConvNextV2QModel,
     "hiera": HieraQModel,
     "vitmatte": VitMatteQModel,
@@ -603,6 +606,7 @@ MODEL_MAP = {
     "segformer": SegformerQModel,
     "depth_anything": DepthAnythingQModel,
     "dpt": DPTQModel,
+    "zoedepth": ZoeDepthQModel,
     "dinov2": Dinov2QModel,
     "dinov2_with_registers": Dinov2WithRegistersQModel,
     "dinov3_vit": DINOv3ViTQModel,

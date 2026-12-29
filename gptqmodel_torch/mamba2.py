@@ -85,8 +85,8 @@ class _Mixer(nn.Module):
         )
         if cache is not None:
             cache.update_recurrent_state(state, self.index)
-        y = y.flatten(-2).to(hidden.dtype)
-        return self.out_proj(self.gate_output(y, gate))
+        y = y.flatten(-2)
+        return self.out_proj(self.gate_output(y, gate).to(hidden.dtype))
 
 
 class StandaloneMamba2(StandaloneMamba):

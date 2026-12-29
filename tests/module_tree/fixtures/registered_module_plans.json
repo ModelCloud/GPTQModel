@@ -11,6 +11,7 @@
     "swinv2": "Swinv2QModel",
     "focalnet": "FocalNetQModel",
     "convnext": "ConvNextQModel",
+    "superglue": "SuperGlueQModel",
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
     "vitmatte": "VitMatteQModel",
@@ -27,6 +28,7 @@
     "vit_mae": "ViTMAEQModel",
     "vit": "ViTQModel",
     "dpt": "DPTQModel",
+    "zoedepth": "ZoeDepthQModel",
     "vit_msn": "ViTMSNQModel",
     "vjepa2": "VJEPA2QModel",
     "pvt": "PvtQModel",
@@ -1644,6 +1646,16 @@
         ["mlp.down"]
       ]
     },
+    "SuperGlueQModel/gptq": {
+      "layers": ["gnn.layers"],
+      "blocks": [
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.batch_norm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "ViTQModel/gptq": {
       "layers": ["vit.encoder.layers"],
       "blocks": [
@@ -1657,6 +1669,17 @@
     },
     "DPTQModel/gptq": {
       "layers": ["vit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ZoeDepthQModel/gptq": {
+      "layers": ["backbone.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

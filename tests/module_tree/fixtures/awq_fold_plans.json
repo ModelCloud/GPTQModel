@@ -768,6 +768,16 @@
       }
     }
   },
+  "superglue": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/superglue/config.json"},
+      "layers": {
+        "gnn.layers": [
+        {"layers": "0-17", "groups": []}
+        ]
+      }
+    }
+  },
   "convnextv2": {
     "default": {
       "spec": {"fixture": "fixtures/ports/convnextv2/config.json"},
@@ -923,6 +933,16 @@
       "spec": {"fixture": "fixtures/ports/dpt/config.json"},
       "layers": {
         "vit.encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "zoedepth": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/zoedepth/config.json"},
+      "layers": {
+        "backbone.encoder.layers": [
         {"layers": "0-23", "groups": []}
         ]
       }

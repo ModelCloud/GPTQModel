@@ -209,9 +209,11 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
+| [SuperGlue Outdoor](#superglue-outdoor) | `superglue` |
 | [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [ViTMatte Small](#vitmatte-small) | `vitmatte` |
 | [DPT Large](#dpt-large) | `dpt` |
+| [ZoeDepth NYU](#zoedepth-nyu) | `zoedepth` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](#cvt-13) | `cvt` |
 | [LeViT-128S](#levit-128s) | `levit` |
@@ -1472,6 +1474,23 @@ Use image processor batches for calibration. GPTQ and plain AWQ pack the
 12 attention and MLP projections in the final stage. The first three stages,
 patch embeddings, depthwise convolutions, norms and segmentation head stay dense.
 
+### SuperGlue Outdoor
+
+[SuperGlue Outdoor](https://huggingface.co/magic-leap-community/superglue_outdoor/tree/f4041f88aa6789c46558efaafc98316c6b58a382)
+matches keypoints across pairs of images. Load with
+`model = GPTQModel.load("magic-leap-community/superglue_outdoor", device="cpu")`.
+Pass a pair of PIL images to `inputs = model.processor([left, right])` and call
+`output = model.model(**inputs)`. Coordinates are normalized by width and height.
+Use `output.mask` to exclude padding and `output.matches >= 0` to select mutual
+matches. The standard SuperPoint detector processes grayscale views at 480 × 640.
+Detector precision can change the number of points.
+
+For 4-bit GPTQ or plain AWQ use group size 32 and one pair per calibration
+row with visible corners in both views. All 18 graph layers pack query, key,
+value, output and both MLP projections. Cross-view attention swaps the source
+of keys and values. No AWQ scales are folded. The detector, coordinate encoder,
+batch norms, final projection and optimal transport remain dense.
+
 ### GLPN KITTI
 
 [GLPN KITTI](https://huggingface.co/vinvino02/glpn-kitti/tree/e9e84852cb27aa6347db0f98bf86e296505ac014)
@@ -1503,6 +1522,21 @@ Use representative trimaps and a consistent padded size. GPTQ and plain AWQ pack
 the fused QKV, output and two MLP projections in all 12 ViTDet blocks.
 The spatial residual convolutions and matte decoder stay dense. Evaluate edge
 quality after packing, particularly around fine foreground detail.
+
+### ZoeDepth NYU
+
+[Intel ZoeDepth NYU](https://huggingface.co/Intel/zoedepth-nyu/tree/52ae69caf7896c927909b3ceab4249c235e16dc1)
+estimates indoor metric depth from RGB images. Load the single-domain
+softplus checkpoint with `model = GPTQModel.load("Intel/zoedepth-nyu")`.
+For a PIL image, use `output = model(**model.processor(image))` and
+`model.processor.post_process_depth_estimation(output, source_sizes=[(image.height, image.width)])[0]["predicted_depth"]`
+to remove reflection padding and recover the source resolution.
+
+For GPTQ or plain AWQ, supply one `dict(model.processor(image))` per
+calibration image with batch size one. Each of the 24 BEiT blocks packs
+four attention and two MLP projections. The relative position biases, scales,
+feature pyramid, relative-depth head and metric bin refinement stay dense.
+The multi-domain routing variant is unsupported.
 
 ### DPT Large
 
