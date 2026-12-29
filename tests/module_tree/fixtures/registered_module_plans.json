@@ -308,6 +308,7 @@
     "paligemma": "PaliGemmaQModel",
     "pix2struct": "Pix2StructQModel",
     "donut": "DonutQModel",
+    "grounding-dino": "GroundingDinoQModel",
     "nemotron_asr_streaming": "NemotronAsrStreamingQModel",
     "parakeet_ctc": "ParakeetCTCQModel",
     "parakeet_rnnt": "ParakeetRNNTQModel",
@@ -1353,6 +1354,17 @@
         ["pre_mlp_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "GroundingDinoQModel/gptq": {
+      "layers": ["model.text_backbone.encoder.layer"],
+      "blocks": [
+        ["attention.self.q", "attention.self.k", "attention.self.v"],
+        ["attention.output.LayerNorm:!"],
+        ["attention.output.out"],
+        ["intermediate.up"],
+        ["output.LayerNorm:!"],
+        ["output.down"]
       ]
     },
     "MBartQModel/gptq": {

@@ -271,6 +271,7 @@ from .definitions.paligemma import PaliGemmaQModel  # noqa: E402
 from .definitions.pix2struct import Pix2StructQModel  # noqa: E402
 from .definitions.trocr_vision import TrOCRVisionQModel  # noqa: E402
 from .definitions.donut import DonutQModel  # noqa: E402
+from .definitions.grounding_dino import GroundingDinoQModel  # noqa: E402
 from .definitions.parakeet import ParakeetCTCQModel, ParakeetRNNTQModel, ParakeetTDTQModel  # noqa: E402
 from .definitions.qwen3_asr import Qwen3ASRQModel  # noqa: E402
 from .definitions.kyutai_speech_to_text import KyutaiSpeechToTextQModel  # noqa: E402
@@ -900,6 +901,7 @@ MODEL_MAP = {
     "paligemma": PaliGemmaQModel,
     "pix2struct": Pix2StructQModel,
     "donut": DonutQModel,
+    "grounding-dino": GroundingDinoQModel,
     "parakeet_ctc": ParakeetCTCQModel,
     "parakeet_rnnt": ParakeetRNNTQModel,
     "parakeet_tdt": ParakeetTDTQModel,

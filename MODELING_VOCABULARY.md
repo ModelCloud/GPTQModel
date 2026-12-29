@@ -423,6 +423,14 @@ block before self-attention and `mlp` for the half-step block after convolution.
 The audio projector uses `self_attn` for its learned queries and `cross_attn`
 when those queries attend to acoustic frames.
 
+Grounding DINO's bidirectional fusion uses `q_vision` and `k_text` to score
+vision tokens against text tokens. The same scores pool `v_text` into the
+vision stream and `v_vision` into the text stream. Its `vision_scale` and
+`text_scale` are learned channelwise gains on the corresponding residual
+updates. The detector's `query_embedding` stores one content vector per
+object query. The separate `query_position_mlp` projects the sinusoidal
+encoding of the query's current box into the detector width.
+
 ### Tensor ingress mappings
 
 These are common compatibility spellings. Apply them only when the external

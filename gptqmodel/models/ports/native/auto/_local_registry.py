@@ -183,6 +183,7 @@ CONFIG = vendored.CONFIG | _entries({
     "udop": "udop.configuration.UdopConfig",
     "pix2struct": "pix2struct.configuration.Pix2StructConfig",
     "donut": "donut.configuration.DonutConfig",
+    "grounding-dino": "grounding_dino.configuration.GroundingDinoConfig",
     "mt5": "t5.configuration.MT5Config",
     "umt5": "t5.configuration.UMT5Config",
     "longt5": "longt5.configuration.LongT5Config",
@@ -523,6 +524,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "wav2vec2-conformer": "wav2vec2_conformer.processing.Wav2Vec2ConformerProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructProcessor",
     "donut": "donut.processing.DonutProcessor",
+    "grounding-dino": "grounding_dino.processing.GroundingDinoProcessor",
     "sew": "sew.processing.SEWProcessor",
     "sew-d": "sew_d.processing.SEWDProcessor",
     "wavlm": "wavlm.processing.WavLMProcessor",
@@ -557,7 +559,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "canary", "d_fine", "donut", "florence2", "fun_asr_nano", "granite_docling", "hy_v4_vl", "instructblip", "instructblipvideo",
-    "granite4_vision", "kyutai_speech_to_text",
+    "granite4_vision", "grounding-dino", "kyutai_speech_to_text",
     "inkling2", "inkling2_loop", "jev",
     "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "pix2struct", "pp_chart2table", "pp_formulanet",
     "depth_anything",
@@ -621,6 +623,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "instructblipvideo": "blip2.processing.Blip2ImageProcessor",
     "pix2struct": "pix2struct.processing.Pix2StructImageProcessor",
     "donut": "donut.processing.DonutImageProcessor",
+    "grounding-dino": "grounding_dino.processing.GroundingDinoImageProcessor",
     "idefics": "idefics.processing.IdeficsImageProcessor",
     "idefics3": "idefics3.processing.Idefics3ImageProcessor",
     "aria": "aria.processing.AriaImageProcessor",

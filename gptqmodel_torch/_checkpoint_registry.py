@@ -264,6 +264,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.grinmoe.configuration_grinmoe.GRINMoEConfig": [
         "grinmoe"
     ],
+    "gptqmodel.models.ports.grounding_dino.configuration.GroundingDinoConfig": [
+        "grounding-dino"
+    ],
     "gptqmodel.models.ports.hubert.configuration.HubertConfig": [
         "hubert"
     ],

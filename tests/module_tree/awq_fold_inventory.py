@@ -106,6 +106,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "vibevoice_asr": {"default": _released("vibevoice_asr/config.json")},
     "audioflamingo3": {"default": _released("audioflamingo3/config.json")},
     "granite4_vision": {"default": _released("granite4_vision/config.json")},
+    "grounding-dino": {"default": _released("grounding_dino/config.json")},
     "kyutai_speech_to_text": {"default": _released("kyutai_speech_to_text/config.json")},
     "depth_anything": {"default": _released("depth_anything/config.json")},
     "pp_ocrv5_server_rec": {"default": _released("pp_ocrv5_server_rec/config.json")},
