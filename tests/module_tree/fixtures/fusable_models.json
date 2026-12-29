@@ -148,6 +148,10 @@
       "definition": "DINOv3ConvNextQModel",
       "reason": "DINOv3 ConvNeXt has no attention projections."
     },
+    "superglue": {
+      "definition": "SuperGlueQModel",
+      "reason": "Cross-image attention exchanges key and value inputs between views."
+    },
     "convnextv2": {
       "definition": "ConvNextV2QModel",
       "reason": "ConvNeXt V2 has no attention projections."

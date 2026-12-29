@@ -11,6 +11,7 @@
     "swinv2": "Swinv2QModel",
     "focalnet": "FocalNetQModel",
     "convnext": "ConvNextQModel",
+    "superglue": "SuperGlueQModel",
     "convnextv2": "ConvNextV2QModel",
     "hiera": "HieraQModel",
     "vitmatte": "VitMatteQModel",
@@ -1640,6 +1641,16 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attn_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "SuperGlueQModel/gptq": {
+      "layers": ["gnn.layers"],
+      "blocks": [
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.batch_norm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
