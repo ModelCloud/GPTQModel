@@ -128,6 +128,10 @@
       "definition": "PPFormulaNetQModel",
       "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."
     },
+    "audio-spectrogram-transformer": {
+      "definition": "ASTQModel",
+      "reason": "AST uses bidirectional audio attention. Projection fusion remains unqualified."
+    },
     "depth_anything": {
       "definition": "DepthAnythingQModel",
       "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."

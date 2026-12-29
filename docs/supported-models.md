@@ -212,6 +212,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
 | Qwen 2.5 / 3 Omni | `qwen2_5_omni`, `qwen3_omni_moe` |
 | Qwen-Drive 1.0 | `qwen_drive` |
+| [Audio Spectrogram Transformer](#audio-spectrogram-transformer) | `audio-spectrogram-transformer` |
 | [Audio Flamingo 3](#audio-flamingo-3) | `audioflamingo3` |
 | [Music Flamingo](#music-flamingo) | `musicflamingo` |
 | Qwen2-Audio | `qwen2_audio` |
@@ -2643,6 +2644,26 @@ The processor exposes the chunk sizes in both frames and samples. Use a
 centered first chunk and overlap subsequent raw audio windows by
 `n_fft - hop_length` samples. Generation processes each chunk as the iterator
 supplies it. The acoustic K/V and convolution states retain bounded context.
+
+### Audio Spectrogram Transformer
+
+The [MIT AudioSet checkpoint](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593/tree/f826b80d28226b62986cc218e5cec390b1096902)
+classifies 16 kHz mono audio across 527 sound categories. Supply at least
+400 samples per waveform. The processor pads or truncates log mel features
+to 1,024 frames and normalizes them with the released AudioSet statistics.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("MIT/ast-finetuned-audioset-10-10-0.4593", device="cpu")
+inputs = model.processor(audio=waveform, sampling_rate=16000)
+scores = model(**inputs).logits.sigmoid()
+```
+
+For calibration, pass a list of processor output dictionaries with batch
+size one. GPTQ and plain AWQ pack six projections in each of 12 encoder
+blocks. The patch convolution, learned embeddings, layer norms and
+classification head keep their dense weights.
 
 ### Audio Flamingo 3
 
