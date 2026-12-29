@@ -11,14 +11,14 @@ from torch.nn import functional as F
 
 from ....utils.hub import cached_file
 from ..native.auto import NativeTokenizer
-from ..runtime import BatchFeature
+from ..runtime import BatchFeature, ProcessorMixin, safe_load_json_file
 
 
-class KyutaiSpeechToTextProcessor:
+class KyutaiSpeechToTextProcessor(ProcessorMixin):
     model_input_names = ["input_values", "padding_mask"]
 
     def __init__(self, tokenizer, settings):
-        self.tokenizer = tokenizer
+        super().__init__(tokenizer=tokenizer)
         self.settings = dict(settings)
         self.sampling_rate = settings.get("sampling_rate", 24000)
         self.prefix_samples = int(settings.get("audio_silence_prefix_seconds", 1.0) * self.sampling_rate)
@@ -32,7 +32,7 @@ class KyutaiSpeechToTextProcessor:
         if auth is not None:
             options["token"] = auth
         path = cached_file(src, "preprocessor_config.json", subfolder=subfolder, **options)
-        settings = json.loads(Path(path).read_text(encoding="utf-8"))
+        settings = safe_load_json_file(path)
         if tokenizer is None:
             tokenizer = NativeTokenizer.load(src, subfolder=subfolder, auth=auth, **kwargs)
         return cls(tokenizer, settings)

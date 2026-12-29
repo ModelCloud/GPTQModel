@@ -133,6 +133,9 @@ def test_packed_checkpoint_keeps_mimi_and_transcribes(checkpoint, tmp_path, meth
     packed_dir = tmp_path / method.__name__
     model.save(packed_dir)
     packed = GPTQModel.load(packed_dir, hub=HubConfig(offline=True), device="cpu", **options)
+    assert (packed_dir / "preprocessor_config.json").is_file()
+    reprocessed = packed.processor(torch.sin(torch.arange(100) / 3.1))
+    torch.testing.assert_close(dict(reprocessed), dict(rows[0]), atol=0, rtol=0)
     paths = {name for name, child in packed.model.named_modules() if isinstance(child, BaseQuantLinear)}
     assert paths == {f"model.layers.{index}.{leaf}" for index in range(2) for leaf in PROJECTIONS}
     for name, weight in dense.audio_codec.state_dict().items():
@@ -140,6 +143,6 @@ def test_packed_checkpoint_keeps_mimi_and_transcribes(checkpoint, tmp_path, meth
         assert actual.dtype == weight.dtype
         torch.testing.assert_close(actual, weight, atol=0, rtol=0)
     assert packed.model.lm_head.weight is not packed.model.get_input_embeddings().weight
-    result = packed.generate(**rows[0], max_new_tokens=3, return_dict_in_generate=True, output_scores=True)
+    result = packed.generate(**reprocessed, max_new_tokens=3, return_dict_in_generate=True, output_scores=True)
     assert result.sequences.shape == (1, 4)
     assert all(torch.isfinite(score).all() for score in result.scores)
