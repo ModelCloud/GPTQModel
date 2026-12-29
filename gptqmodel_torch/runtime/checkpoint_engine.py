@@ -730,11 +730,11 @@ def _direct_checkpoint_keys(state_dict):
     cache = _ComponentCache()
     previous = []
     for index, name in enumerate(state_dict):
-        current = dot_natural_key(name, cache=cache)
+        current = cache.natural_key(name)
         if current < previous:
             # Sorting retains a key per name. Tuples avoid spare list capacity.
             def key(path):
-                return tuple(dot_natural_key(path, cache=cache))
+                return tuple(cache.natural_key(path))
 
             # Bound list shifts and insert equal keys after earlier entries.
             if len(state_dict) - index <= 32 and index >= 64:

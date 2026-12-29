@@ -471,10 +471,12 @@ mapping. Dense plans with renames or custom converters replay resolved entries o
 
 ```mermaid
 flowchart LR
-    A[Unordered names] -->|Before| B[Retain list keys]
-    A -->|Now| C[Retain tuple keys]
-    B --> D[Stable natural sort]
-    C --> D
+    A[Scan each name] -->|Before| B[Check cache type]
+    B --> C[Look up components]
+    A -->|Now| C
+    C --> D[Compare adjacent keys]
+    D -->|Ordered| E[Keep input order]
+    D -->|Inversion| F[Sort or insert using tuple keys]
 ```
 
 The loader adds or removes a nonempty base model prefix only when the
