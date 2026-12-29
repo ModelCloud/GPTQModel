@@ -40,7 +40,7 @@ class CohereLayerNorm(nn.Module):
         x = hidden_states.float()
         centered = x - x.mean(dim=-1, keepdim=True)
         normalized = centered * torch.rsqrt(centered.square().mean(dim=-1, keepdim=True) + self.variance_epsilon)
-        result = normalized.to(hidden_states.dtype) * self.weight
+        result = (normalized * self.weight.float()).to(hidden_states.dtype)
         return result if self.bias is None else result + self.bias
 
 
