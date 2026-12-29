@@ -13,12 +13,15 @@ CHATGLM_FUSED_GATE_UP_ALIASES = (".mlp.dense_h_to_4h.", ".mlp.up.")
 
 
 def chatglm_checkpoint_key_for_load(name):
+    name = name.replace("transformer.embedding.word_embeddings.", "transformer.embedding.token_embedding.")
+    name = name.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
     for source in CHATGLM_FUSED_GATE_UP_ALIASES:
         name = name.replace(source, CHATGLM_FUSED_GATE_UP)
     return name
 
 
 def chatglm_checkpoint_key_for_save(name):
+    name = name.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
     return name.replace(
         "transformer.embedding.token_embedding.", "transformer.embedding.word_embeddings."
     ).replace(CHATGLM_FUSED_GATE_UP, CHATGLM_FUSED_GATE_UP_ALIASES[0])
@@ -96,6 +99,7 @@ NORM_PROJECTION_ALIASES = {
 }
 
 DEFAULT_CHECKPOINT_LEAVES = {
+    "attn_input": "attention_input",
     "relative_attn_bias": "relative_attention_bias",
     "global_relative_attn_bias": "global_relative_attention_bias",
     "relative_attn_bias_layer": "relative_attention_bias_layer",
@@ -140,6 +144,7 @@ class DenseExportFusion:
 
 
 _ALIAS_TO_CANONICAL = {
+    "attention_input": "attn_input",
     "relative_attention_bias": "relative_attn_bias",
     "global_relative_attention_bias": "global_relative_attn_bias",
     "relative_attention_bias_layer": "relative_attn_bias_layer",
@@ -540,12 +545,12 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys, base_model_pre
             rewritten[index] = replacement
             rewritten_key = ".".join(rewritten)
             rewritten_container = canonicalize_container_key(rewritten_key, exists=has_module)
-            rewritten_attention = canonicalize_attn_key(rewritten_container)
+            rewritten_attn = canonicalize_attn_key(rewritten_container)
             for candidate in (
-                canonicalize_moe_router(canonicalize_checkpoint_leaf(rewritten_attention)),
-                canonicalize_checkpoint_leaf(rewritten_attention),
-                canonicalize_moe_router(rewritten_attention),
-                rewritten_attention,
+                canonicalize_moe_router(canonicalize_checkpoint_leaf(rewritten_attn)),
+                canonicalize_checkpoint_leaf(rewritten_attn),
+                canonicalize_moe_router(rewritten_attn),
+                rewritten_attn,
                 canonicalize_moe_router(rewritten_container),
                 rewritten_container,
             ):

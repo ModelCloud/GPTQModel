@@ -20,7 +20,7 @@ _BLOCK_OWNERS = {
     "attention.o_proj": "self_attn.out",
     "norm1": "input_layernorm",
     "norm2": "post_attn_layernorm",
-    "layer_scale1": "attention_scale",
+    "layer_scale1": "attn_scale",
     "layer_scale2": "mlp_scale",
     "mlp.fc1": "mlp.up",
     "mlp.fc2": "mlp.down",
@@ -28,6 +28,7 @@ _BLOCK_OWNERS = {
 
 
 def checkpoint_key(name):
+    name = name.replace(".attention_scale.", ".attn_scale.")
     if name.startswith("backbone.embeddings."):
         raw = name.removeprefix("backbone.embeddings.")
         return f"backbone.embedder.{_EMBEDDINGS.get(raw, raw)}"

@@ -6,7 +6,7 @@ from ..vit.checkpoint import checkpoint_key as vit_key
 
 _LAYER_FIELDS = {
     "relative_position_bias.relative_position_bias_table": "self_attn.relative_position_bias",
-    "lambda_1": "attention_scale.weight",
+    "lambda_1": "attn_scale.weight",
     "lambda_2": "mlp_scale.weight",
     "attention.attention.relative_position_bias.relative_position_bias_table": "self_attn.relative_position_bias",
     "attention.attention.relative_position_bias.relative_position_index": "self_attn.relative_position_index",
@@ -14,6 +14,7 @@ _LAYER_FIELDS = {
 
 
 def checkpoint_key(name):
+    name = name.replace(".attention_scale.", ".attn_scale.")
     if name.startswith("beit.layers."):
         name = "beit.encoder.layer." + name.removeprefix("beit.layers.")
     if name.startswith("beit.encoder.layer."):

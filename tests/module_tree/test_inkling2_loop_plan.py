@@ -172,7 +172,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     checkpoint = {key: tensor.clone().contiguous() for key, tensor in source.state_dict().items()}
     for runtime, released in (
         ("model.language_model.token_embedding.weight", "model.llm.embed.weight"),
-        ("model.language_model.layers.1.attention_input.query", "model.llm.attn_res.attn_queries.0"),
+        ("model.language_model.layers.1.attn_input.query", "model.llm.attn_res.attn_queries.0"),
     ):
         checkpoint[released] = checkpoint.pop(runtime)
     save_file(checkpoint, tmp_path / "model.safetensors", metadata={"format": "pt"})
@@ -182,7 +182,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     wrapper = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, remote=RemoteCodeConfig(model=True, tokenizer=True))
     assert isinstance(wrapper.model, modeling.Inkling2LoopForConditionalGeneration)
     assert repr(get_checkpoint_conversion_mapping("inkling2_loop")) == upstream_mapping
-    for name in ("model.language_model.token_embedding.weight", "model.language_model.layers.1.attention_input.query"):
+    for name in ("model.language_model.token_embedding.weight", "model.language_model.layers.1.attn_input.query"):
         torch.testing.assert_close(wrapper.model.state_dict()[name], source.state_dict()[name], rtol=0, atol=0)
     assert type(wrapper).awq_fold_declarations is not BaseQModel.awq_fold_declarations
     image_inputs = wrapper.processor.image_processor(Image.new("RGB", (7, 3)), return_tensors="pt")
@@ -495,7 +495,7 @@ def test_inkling2_loop_checkpoint_owners_carry_plan_tags(inkling2_case):
     for owner in (
         "self_attn.relative_position_bias",
         "self_attn.q.norm",
-        "attention_input",
+        "attn_input",
         "mlp.router",
         "input_layernorm",
     ):
@@ -1538,3 +1538,15 @@ def test_inkling2_loop_lm_head_objective_falls_back_to_block_mse(
     """G2PTQ must not score ``norm -> lm_head`` for this model."""
 
     assert inkling2_lm_head_case.wrapper.last_block_objective_modules() is None
+
+
+def test_attn_input_checkpoint_owners():
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, checkpoint_leaf_candidates
+    from gptqmodel_torch.inkling2_checkpoint_names import release_key
+
+    runtime = "model.language_model.layers.1.attn_input.query"
+    previous = "model.language_model.layers.1.attention_input.query"
+    assert release_key("model.llm.attn_res.attn_queries.0", composite=True) == runtime
+    assert release_key(previous, composite=True) == runtime
+    assert canonicalize_checkpoint_leaf(previous) == runtime
+    assert previous in checkpoint_leaf_candidates(runtime)

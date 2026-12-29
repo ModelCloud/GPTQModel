@@ -305,7 +305,7 @@ def _model_index(index, model, *, fp8_block=None):
         normalize = getattr(model, "normalize_checkpoint_index", None)
         if normalize is not None:
             index = normalize(index)
-    aliases = getattr(model, "checkpoint_attention_aliases", None)
+    aliases = getattr(model, "checkpoint_attn_aliases", None)
     if aliases:
         from .attention_keys import rename_attn_projection
 

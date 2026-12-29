@@ -1207,7 +1207,7 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
         index_state = {} if index_state is None else index_state.copy()
         residual = hidden_states
         normalized = self.input_layernorm(hidden_states)
-        attention_output, _ = self.self_attn(
+        attn_output, _ = self.self_attn(
             normalized,
             position_ids,
             cos_half,
@@ -1217,7 +1217,7 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
             kv_state,
             index_state,
         )
-        hidden_states = residual + attention_output
+        hidden_states = residual + attn_output
         residual = hidden_states
         normalized = self.post_attn_layernorm(hidden_states)
         hidden_states = residual + self.mlp(normalized)
@@ -1548,14 +1548,14 @@ class MistralLarge4VisionLayer(GradientCheckpointingLayer):
     ):
         residual = hidden_states
         normalized = self.input_layernorm(hidden_states)
-        attention_output, weights = self.self_attn(
+        attn_output, weights = self.self_attn(
             normalized,
             attention_mask,
             cos,
             sin,
             output_attentions,
         )
-        hidden_states = residual + attention_output
+        hidden_states = residual + attn_output
         residual = hidden_states
         normalized = self.post_attn_layernorm(hidden_states)
         hidden_states = residual + self.mlp(normalized)

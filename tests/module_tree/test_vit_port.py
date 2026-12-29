@@ -184,7 +184,7 @@ def test_vit_nested_checkpoint_and_packed_reload(tmp_path, recipe, config_cls, m
         state["deit.embeddings.distillation_token"] = state.pop("deit.embedder.distillation_embedding")
     if prefix in {"beit.", "data2vec_vision."}:
         for old, new in (
-            ("lambda_1", "attention_scale.weight"),
+            ("lambda_1", "attn_scale.weight"),
             ("lambda_2", "mlp_scale.weight"),
             ("attention.attention.relative_position_bias.relative_position_bias_table", "self_attn.relative_position_bias"),
             ("attention.attention.relative_position_bias.relative_position_index", "self_attn.relative_position_index"),

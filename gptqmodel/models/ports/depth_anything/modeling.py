@@ -75,14 +75,14 @@ class DinoV2Layer(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.self_attn = self.attn_class(config, qkv_bias=config.qkv_bias)
-        self.attention_scale = DinoV2LayerScale(config)
+        self.attn_scale = DinoV2LayerScale(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = CLIPMLP(config)
         self.mlp_scale = DinoV2LayerScale(config)
 
     def forward(self, hidden_states, attention_mask=None, use_cache=False):
         attn, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask)
-        hidden_states = hidden_states + self.attention_scale(attn)
+        hidden_states = hidden_states + self.attn_scale(attn)
         return hidden_states + self.mlp_scale(self.mlp(self.post_attn_layernorm(hidden_states)))
 
 

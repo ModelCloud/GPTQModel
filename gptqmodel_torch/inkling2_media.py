@@ -92,6 +92,10 @@ class StandaloneInkling2(_ImageTokenDecoder):
         rotary = self.model.vision_tower.rotary
         rotary.inv_freq = rotary._compute_inv_freq(device)
 
+    @staticmethod
+    def checkpoint_export_key(name):
+        return name.replace(".attn_input.", ".attention_input.")
+
     def normalize_checkpoint_index(self, index):
         return self.calibration_decoder.normalize_text_index(index, layers="model.language_model.layers")
 

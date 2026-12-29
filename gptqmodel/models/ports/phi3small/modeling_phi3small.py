@@ -521,7 +521,7 @@ class Phi3SmallDecoderLayer(GradientCheckpointingLayer):
                 allow_is_causal_skip=False,
             )
         normalized = self.input_layernorm(hidden_states)
-        attention_output, _ = self.self_attn(
+        attn_output, _ = self.self_attn(
             normalized,
             attention_mask=attention_mask,
             position_embeddings=position_embeddings,
@@ -529,7 +529,7 @@ class Phi3SmallDecoderLayer(GradientCheckpointingLayer):
             sdpa_mask=sdpa_mask,
             **kwargs,
         )
-        hidden_states = residual + attention_output
+        hidden_states = residual + attn_output
         normalized = self.post_attn_layernorm(hidden_states)
         hidden_states = hidden_states + self.mlp(normalized, **kwargs)
         return hidden_states

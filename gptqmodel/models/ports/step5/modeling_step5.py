@@ -495,7 +495,7 @@ def _sparse_attn_row(
     indexer_w = indexer_w.reshape(query_length, groups, indexer_heads)
     group_index = torch.arange(groups, device=q.device)[:, None, None]
     contexts = []
-    attention_weights = []
+    attn_weights = []
     # Limit the size of the gathered KV tiles and the query-by-region ranking.
     for start in range(0, query_length, 8):
         chunk = slice(start, start + 8)
@@ -536,10 +536,10 @@ def _sparse_attn_row(
         if output_attentions:
             indices = token_ids.unsqueeze(-2).expand_as(weights)
             dense = weights.new_zeros((*weights.shape[:-1], key_length))
-            attention_weights.append(dense.scatter_add_(-1, indices, weights).transpose(1, 2))
+            attn_weights.append(dense.scatter_add_(-1, indices, weights).transpose(1, 2))
 
     context = torch.cat(contexts, dim=-2)
-    return context, torch.cat(attention_weights, dim=-2) if output_attentions else None
+    return context, torch.cat(attn_weights, dim=-2) if output_attentions else None
 
 
 def _rope_inv_freq(width: int, params: dict, device):
@@ -662,7 +662,7 @@ class Step5Attn(nn.Module):
         self, q, k, v, query_positions, query_valid, key_positions, key_valid, output_attentions,
     ):
         contexts = []
-        attention_weights = []
+        attn_weights = []
         window = self.config.sliding_window if self.layer_type == "sliding_attention" else None
         key_length = k.shape[-2]
         key_indices = torch.arange(key_length, device=q.device)
@@ -696,8 +696,8 @@ class Step5Attn(nn.Module):
                 if window is not None:
                     dense = weights.new_zeros((*weights.shape[:-1], key_length))
                     weights = dense.index_copy_(-1, indices, weights)
-                attention_weights.append(weights)
-        return torch.cat(contexts, dim=-2), torch.cat(attention_weights, dim=-2) if output_attentions else None
+                attn_weights.append(weights)
+        return torch.cat(contexts, dim=-2), torch.cat(attn_weights, dim=-2) if output_attentions else None
 
     def forward(
         self,

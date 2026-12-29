@@ -442,7 +442,7 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     dense_projections = False
     accepts_input_ids = True
     layers_per_block = 1
-    checkpoint_attention_aliases = None
+    checkpoint_attn_aliases = None
     tied_embedding_key: str | None = None
     tied_head_key: str | None = None
 
@@ -740,7 +740,7 @@ class StandaloneLlama(_LlamaBackbone):
     """Llama causal decoder with canonical attention projection modules."""
 
     layer_class = _LlamaLayer
-    checkpoint_attention_aliases = SPLIT_PROJECTION_ALIASES
+    checkpoint_attn_aliases = SPLIT_PROJECTION_ALIASES
 
     def __init__(self, config):
         super().__init__(config)

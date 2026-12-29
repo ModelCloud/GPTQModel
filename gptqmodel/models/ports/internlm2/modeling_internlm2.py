@@ -175,11 +175,11 @@ class InternLM2DecoderLayer(GradientCheckpointingLayer):
         self, hidden_states, attention_mask=None, position_ids=None, cache=None, use_cache=False,
         position_embeddings=None, **kwargs,
     ):
-        attention_output, _ = self.self_attn(
+        attn_output, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
             attention_mask=attention_mask, cache=cache, **kwargs,
         )
-        hidden_states = hidden_states + attention_output
+        hidden_states = hidden_states + attn_output
         return hidden_states + self.mlp(self.ffn_norm(hidden_states))
 
 

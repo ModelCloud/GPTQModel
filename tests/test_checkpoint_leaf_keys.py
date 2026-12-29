@@ -345,3 +345,15 @@ def test_attn_bias_and_norm_aliases(released, runtime):
     assert canonicalize_checkpoint_leaf(runtime) == runtime
     assert default_checkpoint_leaf(runtime) == released
     assert released in checkpoint_leaf_candidates(runtime)
+
+
+@pytest.mark.parametrize("runtime,released", [
+    ("transformer.embedding.token_embedding.weight", "transformer.embedding.word_embeddings.weight"),
+    ("transformer.encoder.layers.0.post_attn_layernorm.weight", "transformer.encoder.layers.0.post_attention_layernorm.weight"),
+])
+def test_chatglm_checkpoint_aliases_round_trip(runtime, released):
+    from gptqmodel_torch.checkpoint_keys import chatglm_checkpoint_key_for_load, chatglm_checkpoint_key_for_save
+
+    assert chatglm_checkpoint_key_for_load(runtime) == runtime
+    assert chatglm_checkpoint_key_for_load(released) == runtime
+    assert chatglm_checkpoint_key_for_save(runtime) == released

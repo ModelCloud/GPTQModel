@@ -55,7 +55,11 @@ def test_released_inventory_and_beit_plan():
     config = ZoeDepthConfig.load(_FIXTURE)
     with torch.device("meta"):
         model = ZoeDepthForDepthEstimation(config)
-    inventory = sorted((key, list(tensor.shape)) for key, tensor in model.state_dict().items())
+    # The pinned inventory uses the original LayerScale owner.
+    inventory = sorted(
+        (key.replace(".attn_scale.", ".attention_scale."), list(tensor.shape))
+        for key, tensor in model.state_dict().items()
+    )
     # Hash the owner names and shapes from the released safetensors header after checkpoint-key translation.
     assert len(inventory) == 553
     assert hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest() == (
@@ -66,7 +70,7 @@ def test_released_inventory_and_beit_plan():
     assert len(model.backbone.encoder.layers) == 24
     for layer in model.backbone.encoder.layers:
         owners = {key.removesuffix(".weight") for key in layer.state_dict() if key.endswith(".weight")}
-        assert {owner for owner in owners if plan.find(owner) is None} == {"attention_scale", "mlp_scale"}
+        assert {owner for owner in owners if plan.find(owner) is None} == {"attn_scale", "mlp_scale"}
         assert {owner for owner in owners if plan.find(owner) and plan.find(owner).quantize} == _PROJECTIONS
         assert wrapper.awq_fold_declarations(layer) == []
 

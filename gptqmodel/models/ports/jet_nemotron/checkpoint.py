@@ -9,7 +9,7 @@ def release_names(config):
     names = {
         "model.token_embedding.weight": "model.embed_tokens.weight",
     }
-    attention_proj = {
+    attn_proj = {
         "q": "q_proj",
         "k": "k_proj",
         "v": "v_proj",
@@ -43,7 +43,7 @@ def release_names(config):
                 layer + "self_attn.dynamic_conv1d.kernel_generator.w2.bias"
             )
         else:
-            for projection, source in attention_proj.items():
+            for projection, source in attn_proj.items():
                 for suffix in (".weight", ".bias"):
                     if projection == "out" and suffix == ".bias":
                         continue

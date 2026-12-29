@@ -90,7 +90,7 @@ class FunAsrNanoBlock(nn.Module):
         self.self_attn = FunAsrNanoAttn(config, input_size, memory_kernel)
         self.mlp = FunAsrNanoMLP(config)
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps) if normalize_output else nn.Identity()
-        self.attention_residual = input_size == width
+        self.attn_residual = input_size == width
         self.dropout = config.hidden_dropout
 
     def forward(self, states, attention_mask=None, input_features_mask=None):
@@ -98,7 +98,7 @@ class FunAsrNanoBlock(nn.Module):
             self.input_layernorm(states), attention_mask, input_features_mask
         )
         attended = F.dropout(attended, self.dropout, self.training)
-        hidden = states + attended if self.attention_residual else attended
+        hidden = states + attended if self.attn_residual else attended
         return self.final_layernorm(hidden + self.mlp(self.post_attn_layernorm(hidden)))
 
 

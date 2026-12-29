@@ -746,14 +746,14 @@ class CloverDecoderLayer(GradientCheckpointingLayer):
         residual = hidden_states
         normalized = self.input_layernorm(hidden_states)
         if self.block_type == "linear_attention":
-            attention_output, state = self.self_attn(
+            attn_output, state = self.self_attn(
                 normalized,
                 attention_mask,
                 cache_layer=cache_layer,
                 preview=preview,
             )
         else:
-            attention_output, state = self.self_attn(
+            attn_output, state = self.self_attn(
                 normalized,
                 position_embeddings,
                 attention_mask,
@@ -761,7 +761,7 @@ class CloverDecoderLayer(GradientCheckpointingLayer):
                 prefix_mask=prefix_mask,
                 preview=preview,
             )
-        hidden_states = residual + attention_output
+        hidden_states = residual + attn_output
         residual = hidden_states
         normalized = self.post_attn_layernorm(hidden_states)
         hidden_states = residual + self.mlp(

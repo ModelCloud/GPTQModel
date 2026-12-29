@@ -75,7 +75,7 @@ class _Phi3Backbone(_StandaloneDecoder):
 
 class StandalonePhi3(_Phi3Backbone):
     attn_class = _CanonicalPhi3Attn
-    checkpoint_attention_aliases = FUSED_PROJECTION_ALIASES
+    checkpoint_attn_aliases = FUSED_PROJECTION_ALIASES
 
     @staticmethod
     def checkpoint_export_key(name):

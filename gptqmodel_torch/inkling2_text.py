@@ -30,7 +30,7 @@ from .model_config import _positive_float, _positive_int
 
 _PACKED_ATTENTION = ("q.linear", "k.linear", "v.linear", "out.linear", "out.gate")
 _FLOAT32_PARTS = (
-    ".conv1d.", ".attention_input.", ".mlp_input.", ".final_input.", ".message_input.",
+    ".conv1d.", ".attn_input.", ".mlp_input.", ".final_input.", ".message_input.",
     ".forget_gate_proj.", ".message_gate_proj.", ".mlp.router.",
 )
 
@@ -217,6 +217,10 @@ class StandaloneInkling2Text(InklingDecoder):
         return cls(config)
 
     from_packed_index = from_dense_index
+
+    @staticmethod
+    def checkpoint_export_key(name):
+        return name.replace(".attn_input.", ".attention_input.")
 
     def normalize_checkpoint_index(self, index):
         return self.normalize_text_index(index, layers="model.layers")
