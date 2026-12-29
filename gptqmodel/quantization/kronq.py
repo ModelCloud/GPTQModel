@@ -572,12 +572,12 @@ def kronq_quantize_working(
         group_scales.append(scale)
         group_zeros.append(zero)
 
-    if not grouped:
-        fit_group(0)
-
     for i1, i2 in _dynamic_group_processing_blocks(
         columns, block_size, group_width if grouped else -1
     ):
+        # The preceding block has already propagated its feedback into w.
+        if i1 % group_width == 0:
+            fit_group(i1)
         count = i2 - i1
         w1 = w[:, i1:i2].clone()
         err1 = torch.zeros_like(w1)
@@ -585,8 +585,6 @@ def kronq_quantize_working(
         p1 = p[i1:i2, i1:i2] if p is not None else None
         for i in range(count):
             col = i1 + i
-            if grouped and col % group_width == 0:
-                fit_group(col)
             w_orig = w1[:, i].clone()
             scale = current_scale
             zero = current_zero
