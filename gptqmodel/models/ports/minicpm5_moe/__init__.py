@@ -4,6 +4,7 @@
 
 from dataclasses import field
 
+import torch
 from torch import nn
 
 from ..configuration import ModelingConfig
@@ -106,11 +107,22 @@ class MiniCPM5Attention(nn.Module):
         return self.out((result * gate.sigmoid()).reshape(batch, length, -1)), weights
 
 
+class MiniCPM5MoeTopkRouter(Glm4MoeTopkRouter):
+    def forward(self, hidden_states):
+        device_type = hidden_states.device.type if isinstance(hidden_states.device.type, str) else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            return super().forward(hidden_states)
+
+
+class MiniCPM5MoeMoE(Glm4MoeMoE):
+    router_class = MiniCPM5MoeTopkRouter
+
+
 class MiniCPM5DecoderLayer(Glm4MoeDecoderLayer):
     def __init__(self, config, layer_idx):
         GradientCheckpointingLayer.__init__(self)
         self.self_attn = MiniCPM5Attention(config, layer_idx)
-        self.mlp = Glm4MoeMoE(config) if config.mlp_layer_types[layer_idx] == "sparse" else Glm4MoeMLP(config)
+        self.mlp = MiniCPM5MoeMoE(config) if config.mlp_layer_types[layer_idx] == "sparse" else Glm4MoeMLP(config)
         self.input_layernorm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attn_layernorm = Glm4MoeRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
@@ -122,7 +134,7 @@ class MiniCPM5MoeModel(Glm4MoeModel):
     _can_record_outputs = {
         "hidden_states": MiniCPM5DecoderLayer,
         "attentions": MiniCPM5Attention,
-        "router_logits": OutputRecorder(Glm4MoeTopkRouter, index=0),
+        "router_logits": OutputRecorder(MiniCPM5MoeTopkRouter, index=0),
     }
 
     def __init__(self, config):
