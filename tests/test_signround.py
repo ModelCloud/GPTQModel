@@ -331,6 +331,41 @@ def test_signround_best_snapshot_full_reservoir_guard_applies_to_final_update():
     torch.testing.assert_close(selected.quantized_weight, initial, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")),
+])
+def test_signround_rejected_final_update_preserves_earlier_best_snapshot(device):
+    generator = torch.Generator().manual_seed(24)
+    weight = torch.randn(16, 16, generator=generator).to(device)
+    activations = torch.randn(24, 16, generator=generator).to(device)
+    kwargs = {"bits": 4, "group_size": 8, "batch_size": 8, "learning_rate": 0.005, "seed": 24}
+    initial = signround_qdq(
+        weight, torch.zeros_like(weight), weight.new_zeros((16, 2)), weight.new_zeros((16, 2)),
+        bits=4, group_size=8,
+    )[0]
+    earlier = signround_train(weight, activations, iters=1, use_best_mse=False, **kwargs)
+    final = signround_train(weight, activations, iters=2, use_best_mse=False, **kwargs)
+    selected = signround_train(weight, activations, iters=2, use_best_mse=True, **kwargs)
+
+    generator.manual_seed(24)
+    indices = torch.randperm(len(activations), generator=generator)[:8]
+    rows = activations.cpu().double()
+
+    def loss(candidate, score_rows):
+        error = candidate.cpu().double() - weight.cpu().double()
+        return (score_rows @ error.T).square().mean().item()
+
+    assert loss(final.quantized_weight, rows[indices]) < loss(earlier.quantized_weight, rows[indices])
+    assert loss(earlier.quantized_weight, rows[indices]) < loss(initial, rows[indices])
+    assert loss(earlier.quantized_weight, rows) < loss(initial, rows) < loss(final.quantized_weight, rows)
+    assert selected.steps == 2
+    assert selected.best_step == 1
+    assert selected.best_loss == pytest.approx(loss(earlier.quantized_weight, rows), rel=1e-6)
+    torch.testing.assert_close(selected.quantized_weight, earlier.quantized_weight, rtol=0, atol=0)
+    assert torch.equal(selected.codes, earlier.codes)
+
+
 def test_signround_packs_as_gptq_v2_and_decodes():
     weight = torch.randn(32, 32)
     result = signround_train(

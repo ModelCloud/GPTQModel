@@ -256,8 +256,8 @@ def signround_train(
     quantized linear outputs, and applies a linear-decayed SignSGD step.
     Best-snapshot selection scores the initial grid, every pre-update state,
     and the final post-update state on fixed rows (up to ``iters + 1``
-    candidates), then checks the selected weights against the initial grid on
-    all captured rows.
+    candidates). The final state must also pass the full-reservoir guard before
+    replacing the best pre-update snapshot.
     """
 
     if weight.dim() != 2 or activations.dim() != 2:
@@ -355,26 +355,34 @@ def signround_train(
             completed_steps += 1
 
         with torch.no_grad():
+            selected = None
             if use_best_mse and completed_steps > 0:
-                final_error = decode(parameters)[0] - w
-                score = float((score_rows @ final_error.T).square().mean().item())
+                candidate = decode(parameters)
+                error = candidate[0] - w
+                score = float((score_rows @ error.T).square().mean().item())
                 if score < best_score:
-                    best_score = score
+                    final_loss = score if score_rows is x else float((x @ error.T).square().mean().item())
+                    # A final update that fails the guard must leave the earlier winner eligible.
+                    if final_loss <= initial_loss:
+                        selected = candidate
+                        best = tuple(parameter.detach() for parameter in parameters)
+                        best_step = completed_steps
+                        best_loss = final_loss
+                del candidate, error
+            if selected is None:
+                if not use_best_mse:
                     best_step = completed_steps
-                    for saved, parameter in zip(best, parameters):
-                        saved.copy_(parameter)
-            if not use_best_mse:
-                best_step = completed_steps
-            qdq, scale, zero, codes = decode(best)
-            best_loss = float((x @ (qdq - w).T).square().mean().item())
-            if use_best_mse and (not math.isfinite(best_loss) or best_loss > initial_loss):
-                best = tuple(torch.zeros_like(parameter) for parameter in parameters)
-                best_step = 0
-                qdq, scale, zero, codes = decode(best)
-                best_loss = initial_loss
+                selected = decode(best)
+                best_loss = float((x @ (selected[0] - w).T).square().mean().item())
+                if use_best_mse and (not math.isfinite(best_loss) or best_loss > initial_loss):
+                    best = tuple(torch.zeros_like(parameter) for parameter in parameters)
+                    best_step = 0
+                    selected = decode(best)
+                    best_loss = initial_loss
             if not math.isfinite(best_loss):
                 raise ValueError("SignRound final calibration loss is non-finite.")
 
+    qdq, scale, zero, codes = selected
     g_idx = torch.arange(columns, dtype=torch.int32, device=device) // effective_group
     return SignRoundResult(
         quantized_weight=qdq,
