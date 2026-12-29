@@ -227,6 +227,16 @@ The loader sorts checkpoint names in natural order before fetching values.
 This avoids allocating a temporary pair for every name and tensor handle.
 During the sort, up to 4,096 distinct path components share parsed sort keys.
 The cache is released when sorting finishes, before tensor loading begins.
+Each lookup returns the parsed key directly. A missing component invokes
+the parser and enters the cache if capacity remains.
+
+```mermaid
+flowchart LR
+    A[Path component] -->|Before| B[Check cache and branch for each part]
+    A -->|Now| C[Look up parsed component]
+    C -->|Miss| D[Parse and cache if space remains]
+    C -->|Hit| E[Reuse tuple]
+```
 If no direct rename changes a lookup key, the dtype planner reads the
 original checkpoint mapping. It still records the load order so stateful
 renames run once.

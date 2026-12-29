@@ -1133,3 +1133,14 @@ def test_long_local_checkpoint_tail_skips_verified_prefix(monkeypatch):
     state["layer.0999"] = -1
     assert list(engine._direct_checkpoint_keys(state)) == sorted(state, key=natural_key)
     assert calls.count("layer.0") == 1
+
+
+def test_checkpoint_component_cache_parses_only_misses():
+    from gptqmodel_torch.runtime.conversion_utils import _ComponentCache
+
+    cache = _ComponentCache()
+    assert cache["expert10"] == (1, "expert", 10)
+    assert cache["02"] == (0, 2)
+    for i in range(5000):
+        assert cache[str(i)] == (0, i)
+    assert len(cache) == 4096

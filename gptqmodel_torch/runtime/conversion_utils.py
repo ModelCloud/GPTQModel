@@ -48,25 +48,38 @@ def build_glob_alternation(globs: list) -> tuple[pcre.Pattern, dict[str, str], d
     return pcre.compile("|".join(branches)), src_group_to_glob, tgt_group_to_glob
 
 
+def _parse_component(part):
+    if part.isdigit():
+        return (0, int(part))
+    text = part.rstrip("0123456789")
+    digits = part[len(text):]
+    return (1, text, int(digits)) if digits else (1, text)
+
+
+class _ComponentCache(dict):
+    """Parse only cache misses, bounding retained names per sort."""
+
+    def __missing__(self, part):
+        parsed = _parse_component(part)
+        if len(self) < 4096:
+            self[part] = parsed
+        return parsed
+
+
 def dot_natural_key(name: str, *, cache: dict | None = None) -> list:
     """Sort state-dict names by dot-separated parts and numeric suffixes."""
+    if isinstance(cache, _ComponentCache):
+        return [cache[part] for part in name.split(".")]
+    if cache is None:
+        return [_parse_component(part) for part in name.split(".")]
     parts = []
     for part in name.split("."):
-        if cache is not None and (parsed := cache.get(part)) is not None:
-            parts.append(parsed)
-            continue
-        if part.isdigit():
-            parts.append((0, int(part)))
-        else:
-            text_part = part.rstrip("0123456789")
-            trailing_digits = part[len(text_part) :]
-            if trailing_digits:
-                parts.append((1, text_part, int(trailing_digits)))
-            else:
-                parts.append((1, text_part))
-        # Bound retained strings for checkpoints with mostly unique names.
-        if cache is not None and len(cache) < 4096:
-            cache[part] = parts[-1]
+        parsed = cache.get(part)
+        if parsed is None:
+            parsed = _parse_component(part)
+            if len(cache) < 4096:
+                cache[part] = parsed
+        parts.append(parsed)
     return parts
 
 
