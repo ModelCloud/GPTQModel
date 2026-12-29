@@ -859,20 +859,14 @@ def convert_and_load_state_dict_in_model(
     ordered_source_patterns = {pattern for converter in ordered_converters for pattern in converter.source_patterns}
     plan_dtypes = getattr(load_config, "dense_dtypes", None) is not None
     direct = not (converters or has_disk) and hf_quantizer is None
-    stream_renames = direct and not plan_dtypes and bool(renamings)
-    if base_model_prefix and (direct or plan_dtypes) and not (renamings or converters):
-        # Resolve names before reading lazy tensors or choosing direct assignment.
+    stream_renames = direct and not plan_dtypes and bool(renamings or base_model_prefix)
+    if plan_dtypes and base_model_prefix and not (renamings or converters):
+        # Resolve names before the dtype planner reads lazy tensors.
         prefix = base_model_prefix + "."
         keys = list(_direct_checkpoint_keys(state_dict))
         targets = [_resolve_base_prefix(key, prefix, meta_model_state_dict) for key in keys]
         replay = keys != targets
-        if direct and replay and not plan_dtypes:
-            # A prefixed and an unprefixed name can refer to the same weight.
-            direct = len(set(targets)) == len(targets)
-        load_entries = (
-            (key, target, None, state_dict[key] if plan_dtypes or target in meta_model_state_dict else None)
-            for key, target in zip(keys, targets)
-        )
+        load_entries = ((key, target, None, state_dict[key]) for key, target in zip(keys, targets))
         del keys, targets
     else:
         load_entries = _checkpoint_load_entries(
