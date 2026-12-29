@@ -5526,6 +5526,10 @@
       "definition": "VoxtralGPTQ",
       "reason": "Installed native layout does not resolve the definition decoder prefix; needs separate layout validation."
     },
+    "vibevoice_asr": {
+      "definition": "VibeVoiceAsrQModel",
+      "reason": "Audio-conditioned decoder with two dense speech encoders. Fused projections have not been qualified."
+    },
     "voxtral_realtime": {
       "definition": "VoxtralRealtimeQModel",
       "reason": "Audio-conditioned language decoder with delay-gated normalization. Fused projections have not been qualified."

@@ -2306,6 +2306,16 @@
       }
     }
   },
+  "vibevoice_asr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vibevoice_asr/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "video_llama_3": {
     "default": {
       "spec": {"fixture": "fixtures/ports/video_llama_3/config.json"},

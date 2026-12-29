@@ -230,6 +230,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [TrOCR line OCR](#trocr-line-ocr) and standalone decoder | `trocr_vision`, `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
+| [VibeVoice ASR](#vibevoice-asr) | `vibevoice_asr` |
 | [Voxtral Realtime](#voxtral-realtime) | `voxtral_realtime` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
@@ -2493,3 +2494,46 @@ samples. Each follow-up chunk takes `processor.num_samples_per_audio_chunk`
 the delayed transcript can finish. The iterator yields one greedy token per
 audio step and stops at EOS or when chunks run out. Decode accumulated token
 IDs through the processor.
+
+### VibeVoice ASR
+
+`vibevoice_asr` supports Microsoft's published VibeVoice ASR checkpoint for
+speaker-attributed transcription with segment timestamps. Pass mono 24 kHz
+waveforms to the processor. A batch can contain different clip lengths. The
+processor applies the released waveform normalization and uses the Tokenicer
+chat template to create the corresponding audio slots. An optional `prompt`
+adds transcription context such as names or vocabulary.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("microsoft/VibeVoice-ASR-HF", device="cuda:0")
+batch = model.processor.apply_transcription_request(waveform, sampling_rate=24000)
+ids = model.generate(**batch, sample=False, max_new_tokens=256)
+segments = model.processor.decode(ids[:, batch.input_ids.shape[-1]:], return_format="parsed")
+```
+
+The acoustic and semantic encoders retain their causal convolution history
+between waveform chunks. Both encoders, their projectors, the embedding table
+and the separate transcript head use dense weights. GPTQ and plain AWQ pack
+the 196 attention and MLP projections of the Qwen2 decoder. Supply
+processor-prepared tensors as calibration rows. The `sample=False` option
+makes the acoustic latent deterministic.
+
+```mermaid
+flowchart LR
+    A[Mono waveform] --> B["VibeVoiceAsrProcessor"]
+    B --> C["Normalized samples and padding mask"]
+    B --> D["Tokenicer prompt with audio slots"]
+    C --> E["Causal acoustic and semantic encoders"]
+    E --> F["Sum the projected audio frames"]
+    F --> G["Fill audio slots"]
+    D --> G
+    G --> H["Qwen2 decoder with KV cache"]
+    H --> I["Tokenicer transcript and speaker segments"]
+    G -->|Counts differ by row| J[ValueError]
+    classDef error fill:#fce8e6,stroke:#b42318,color:#7a271a
+    class J error
+```
+
+[Published VibeVoice ASR checkpoint](https://huggingface.co/microsoft/VibeVoice-ASR-HF/tree/f22241c2062b3b25272bf117397e03d73381037a)
