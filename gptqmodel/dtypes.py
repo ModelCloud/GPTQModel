@@ -165,23 +165,18 @@ class DtypePlan:
             actual = getattr(module, slot).dtype
             if actual != dtype:
                 raise ValueError(f"{name} was loaded as {actual}, expected {dtype}")
-        for path, module in paths.items():
-            dtype = module.weight.dtype
+        for module in paths.values():
+            # These subclasses only override forward. Keep the original object
+            # so shared references and registered hook handles remain valid.
             if type(module) is nn.Linear:
-                replacement = _ComputeLinear(module.in_features, module.out_features, module.bias is not None,
-                                             device="meta", dtype=dtype)
+                module.__class__ = _ComputeLinear
             elif type(module) is nn.LayerNorm and (
-                dtype != torch.float32 or (module.bias is not None and module.bias.dtype != dtype)
+                module.weight.dtype != torch.float32
+                or (module.bias is not None and module.bias.dtype != module.weight.dtype)
             ):
-                replacement = _ComputeLayerNorm(module.normalized_shape, eps=module.eps, bias=module.bias is not None,
-                                                device="meta", dtype=dtype)
+                module.__class__ = _ComputeLayerNorm
             else:
                 module._output_dtype = self.compute
                 module.register_forward_hook(_cast_output)
-                continue
-            replacement.weight = module.weight
-            replacement.bias = module.bias
-            replacement.train(module.training)
-            model.set_submodule(path, replacement)
         model._planned_storage_dtypes = self.parameters
         model.dtypes = self.from_model(model, self.compute)
