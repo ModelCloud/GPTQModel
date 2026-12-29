@@ -4360,6 +4360,16 @@
       }
     }
   },
+  "vits": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vits/mms_tts_eng.json"},
+      "layers": {
+        "text_encoder.encoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "voxtral": {
     "default": {
       "layers": {

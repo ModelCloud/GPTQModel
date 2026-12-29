@@ -189,6 +189,7 @@ CONFIG = vendored.CONFIG | _entries({
     "deepseek_vl_hybrid": "deepseek_vl_hybrid.configuration.DeepseekVLHybridConfig",
     "led": "led.configuration.LEDConfig",
     "fsmt": "fsmt.configuration.FSMTConfig",
+    "vits": "vits.configuration.VitsConfig",
     "m2m_100": "m2m100.configuration.M2M100Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "video_llama_3": "video_llama_3.configuration.VideoLlama3Config",
@@ -647,4 +648,8 @@ FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "apertus1p5": "apertus.feature_extraction_wavtokenizer.WavTokenizerFeatureExtractor",
     "wavtokenizer": "apertus.feature_extraction_wavtokenizer.WavTokenizerFeatureExtractor",
     "wavtokenizer_encoder": "apertus.feature_extraction_wavtokenizer.WavTokenizerFeatureExtractor",
+})
+
+TEXT_TO_WAVEFORM = vendored.TEXT_TO_WAVEFORM | _entries({
+    "vits": "vits.modeling.VitsModel",
 })

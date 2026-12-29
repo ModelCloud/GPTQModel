@@ -1,0 +1,3 @@
+This independent GPT-QModel port was verified against the VITS equations and
+Transformers 5.26.0 models/vits using facebook/mms-tts-eng revision
+c71de0fe7204c83f1c10820a7d696d0b450048ba. Tokenization belongs to Tokenicer.
