@@ -274,6 +274,35 @@ def test_empty_input_rows_return_empty_output():
     assert out.dtype == torch.float32
 
 
+
+def test_loaded_payload_is_validated_once_across_decode_tiles(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import squeezellm as kernel
+    from gptqmodel.quantization import squeezellm_codec as codec
+
+    packed, result, codes, source = _packed_module(
+        3, 33, 5, sparse_rows=(0, 4), bias=True, seed=43,
+    )
+    module = SqueezeLLMLinear(bits=3, in_features=33, out_features=5, bias=True)
+    module.load_state_dict(packed.state_dict())
+    monkeypatch.setattr(module, "DECODE_TILE_VALUES", 66)
+
+    validate = codec.validate_squeezellm_tensors
+    calls = []
+
+    def record_validation(*args):
+        validate(*args)
+        calls.append(args[2].numel())
+
+    monkeypatch.setattr(codec, "validate_squeezellm_tensors", record_validation)
+    monkeypatch.setattr(kernel, "validate_squeezellm_tensors", record_validation)
+    x = torch.arange(33, dtype=torch.float32).reshape(1, -1) / 33
+    expected = _expected_linear_fp64(x, _expected_weight_fp64(result, codes), source.bias)
+    for _ in range(2):
+        torch.testing.assert_close(module(x).double(), expected, rtol=1e-5, atol=1e-5)
+
+    assert calls == [6]
+
+
 def test_repeated_forward_keeps_no_dense_weight_cache():
     torch.manual_seed(43)
     module, result, codes, linear = _packed_module(

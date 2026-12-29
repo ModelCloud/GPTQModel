@@ -74,7 +74,8 @@ def collect_squeezellm_fishers(
     cross-entropy backward pass. For every projection, the sequence's full
     weight gradient ``g^T x`` is formed from its captured input and output
     gradient, squared in FP32, and accumulated on CPU. Each projection is then
-    divided by its own observed sequence count.
+    divided by the number of sequences that contributed a loss. An unrouted
+    projection contributes a zero gradient for that sequence.
     """
 
     if not projections:
@@ -112,7 +113,7 @@ def collect_squeezellm_fishers(
         )
         for name in names
     }
-    counts = dict.fromkeys(names, 0)
+    observed = set()
     captures = {name: [] for name in names}
     sequences = 0
 
@@ -156,6 +157,7 @@ def collect_squeezellm_fishers(
         with (
             torch.inference_mode(False),
             torch.enable_grad(),
+            torch.autocast(device_type=device.type, enabled=False),
             tf32_high_precision_guard(),
         ):
             for batch in batches:
@@ -272,7 +274,7 @@ def collect_squeezellm_fishers(
                             )
 
                         accumulators[name].add_(squared.to(device="cpu", dtype=torch.float32))
-                        counts[name] += 1
+                        observed.add(name)
 
                     for capture in captures.values():
                         capture.clear()
@@ -285,10 +287,9 @@ def collect_squeezellm_fishers(
 
         fishers = {}
         for name in names:
-            count = counts[name]
-            if count <= 0:
+            if name not in observed:
                 raise SqueezeLLMGradientError(f"SqueezeLLM Fisher for `{name}` was never observed during calibration.")
-            fisher = accumulators[name].div_(count)
+            fisher = accumulators[name].div_(sequences)
             if not bool(torch.isfinite(fisher).all()):
                 raise SqueezeLLMGradientError(f"SqueezeLLM Fisher for `{name}` is non-finite.")
             if bool((fisher < 0).any()):

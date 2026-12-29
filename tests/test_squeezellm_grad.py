@@ -187,6 +187,57 @@ def test_collect_fisher_matches_independent_autograd_on_padded_sequences():
     assert all(module.training == was_training for module, was_training in training_before)
 
 
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.skipif(
+            not torch.cuda.is_available(), reason="accelerator unavailable",
+        )),
+    ],
+)
+def test_collect_fisher_ignores_ambient_autocast(device):
+    model = LinearToyLM()
+    _init_weights(model, seed=17)
+    tokens = [1, 4, 3, 6]
+    expected = _oracle_linear_gradient(model, tokens)
+    model.to(device)
+
+    with torch.autocast(device_type=device, dtype=torch.bfloat16):
+        actual = collect_squeezellm_fishers(
+            model, {"proj": model.proj}, [_batch(tokens)], device=device,
+        )
+        assert torch.is_autocast_enabled(device)
+
+    torch.testing.assert_close(actual["proj"], expected, rtol=1e-5, atol=1e-8)
+
+
+def test_collect_fisher_counts_unrouted_sequences_as_zero():
+    class RoutedToyLM(LinearToyLM):
+        def forward(self, input_ids, use_cache=False, **kwargs):
+            if input_ids[0, 0] == 1:
+                return super().forward(input_ids, use_cache=use_cache, **kwargs)
+            hidden = self.emb(input_ids)[..., :self.proj.out_features]
+            return SimpleNamespace(logits=self.head(hidden))
+
+    model = RoutedToyLM()
+    _init_weights(model, seed=19)
+    routed = [1, 4, 3, 6]
+    bypassed = [2, 4, 3, 6]
+    expected = _oracle_linear_gradient(model, routed)
+    assert bool(expected.any())
+    control = collect_squeezellm_fishers(
+        model, {"proj": model.proj}, [_batch(routed)], device="cpu",
+    )
+    actual = collect_squeezellm_fishers(
+        model, {"proj": model.proj}, [_batch([routed, bypassed])], device="cpu",
+    )
+
+    torch.testing.assert_close(control["proj"], expected, rtol=1e-5, atol=1e-8)
+    torch.testing.assert_close(actual["proj"], expected / 2, rtol=1e-5, atol=1e-8)
+
+
 def test_collect_fisher_supports_conv1d():
     model = Conv1DToyLM()
     _init_weights(model, seed=2)

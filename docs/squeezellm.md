@@ -13,10 +13,10 @@ implementation is in `gptqmodel/quantization/squeezellm.py`,
 
 | Stage | Existing quantizer paths | SqueezeLLM path |
 | --- | --- | --- |
-| Calibration | The run plan selects the processor for the configured method. | Before the module loop, per-sample squared weight gradients are collected in FP32 for every quantizable projection and averaged over samples. |
+| Calibration | The run plan selects the processor for the configured method. | Before the module loop, squared weight gradients are collected in FP32 and averaged across sequences with a loss. Unrouted projections contribute zero for those sequences. |
 | Quantize | The solver consumes calibration statistics. | `SqueezeLLM` removes Fisher-sensitive positions and magnitude outliers, fits a Fisher-weighted k-means codebook per output row, and stores sparse FP32 residuals relative to the nearest-to-zero center. |
 | Save and load | Each kernel declares its checkpoint tensors. | `SqueezeLLMLinear` validates and stores the `squeezellm-v1` payload. `GPTQModel.load` resolves it through the method/format registry. |
-| Inference | The selected kernel owns decode and the linear epilogue. | `SqueezeLLMLinear` decodes bounded output-row tiles in FP32, applies sparse residuals, runs the reduction in FP32, adds the canonical bias once, and casts to the activation dtype. |
+| Inference | The selected kernel owns decode and the linear epilogue. | `SqueezeLLMLinear` validates the packed payload at pack, load or first use. It then decodes bounded output-row tiles in FP32, applies residuals, runs the FP32 reduction with bias, and casts to the activation dtype. |
 
 ```mermaid
 flowchart TD
@@ -28,7 +28,9 @@ flowchart TD
     F --> G["SqueezeLLMLinear.pack"]
     G --> H["GPTQModel.save"]
     H --> I["GPTQModel.load"]
-    I --> J["SqueezeLLMLinear.forward"]
+    I --> V["SqueezeLLMLinear.validate_decode_range"]
+    V -->|Valid| J["SqueezeLLMLinear.forward"]
+    V -->|Invalid| X["Reject payload"]
 ```
 
 ## Method
@@ -38,6 +40,9 @@ The objective is the diagonal-Fisher-weighted reconstruction error
 of `2**bits` scalar centers in its output row. Each calibration sample
 contributes the squared per-weight gradient of a shifted causal-LM
 cross-entropy loss; samples are averaged, not squared after averaging.
+Ambient autocast is disabled during gradient capture and accumulation. A
+sequence that bypasses a routed projection contributes a zero gradient to its
+Fisher average. Calibration must exercise each projection at least once.
 Natural zero weights participate when their Fisher value is positive.
 
 Sensitive positions are the top `sensitivity_percent` fraction by Fisher
@@ -58,7 +63,7 @@ values are all zero, uniform weights over retained positions are used.
 The persisted layout is `squeezellm-v1`:
 
 * `squeezellm_qweight`: `int32`, shape `[packed_words, out_features]`, where
-  `packed_words = bits * ceil(in_features / 32) / 32`. Codes are low-bit first
+  `packed_words = bits * ceil(in_features / 32)`. Codes are low-bit first
   across 32-code blocks; 3-bit codes may cross word boundaries. Inputs shorter
   than a multiple of 32 are padded with zero codes.
 * `squeezellm_codebook`: `float32`, shape `[out_features, 2**bits]`, sorted by
@@ -70,13 +75,21 @@ The persisted layout is `squeezellm-v1`:
 * `bias`: `float32`, shape `[out_features]` when the source linear has a bias.
 
 For `K = in_features`, `N = out_features`, and `b` bits, the physical payload
-is `4 * N * (b * ceil(K / 32) / 32) + 4 * N * 2**b + 4 * (N + 1) + 8 * nnz`
+is `4 * N * b * ceil(K / 32) + 4 * N * 2**b + 4 * (N + 1) + 8 * nnz`
 bytes, plus `4 * N` bytes when bias is present. Stored BPW is
 `8 * payload_bytes / (K * N)` and includes padded code positions and CSR
-metadata. The [paper](https://arxiv.org/abs/2306.07629v4) stores FP16 codebook
-and residual values; GPT-QModel stores both in FP32 by default and records its
-own layout identifier. Published reference checkpoints require their own
-loader.
+metadata and excludes file headers and JSON sidecars.
+
+The [paper](https://arxiv.org/abs/2306.07629v4) describes retaining sensitive
+weights in FP16. The [released reference](https://github.com/SqueezeAILab/SqueezeLLM/tree/a5fd71f353bf569feb7b55737c1c1493e78e8f31)
+stores FP32 lookup tables and CSR values and can include extra row offsets for
+its balanced sparse kernel. GPT-QModel also uses FP32 lookup tables and CSR
+values. Its safetensors layout has its own tensor keys, pads partial 32-code
+blocks, and omits the balanced-kernel metadata. Published reference
+checkpoints require their own loader. The reference uses seeded scikit-learn
+k-means and masks zero weights during fitting. GPT-QModel uses deterministic
+quantile initialization and lets natural zeros with positive Fisher values
+participate.
 
 The module retains only the packed payload, codebook, CSR arrays, and canonical
 bias. During inference, bounded output-row tiles are decoded in FP32, the

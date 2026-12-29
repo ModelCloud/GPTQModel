@@ -21,7 +21,8 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization.squeezellm_codec import (
     SQUEEZELLM_BITS,
-    decode_rows,
+    _decode_rows_validated,
+    decode_weight,
     packed_words,
     validate_bits,
     validate_squeezellm_tensors,
@@ -444,7 +445,7 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
 
     # ------------------------------------------------------------------ decode
     def _decoded_rows(self, start: int, stop: int) -> torch.Tensor:
-        return decode_rows(
+        return _decode_rows_validated(
             self.squeezellm_qweight,
             self.squeezellm_codebook,
             self.squeezellm_rows,
@@ -460,7 +461,16 @@ class SqueezeLLMLinear(WeightOnlyQuantLinear):
         """Decode the ``[out_features, in_features]`` dense weight."""
 
         dtype = torch.float32 if dtype is None else dtype
-        return self._decoded_rows(0, self.out_features).to(dtype)
+        return decode_weight(
+            self.squeezellm_qweight,
+            self.squeezellm_codebook,
+            self.squeezellm_rows,
+            self.squeezellm_cols,
+            self.squeezellm_vals,
+            self.out_features,
+            self.in_features,
+            self.bits,
+        ).to(dtype)
 
     def effective_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
         return self.dequantize_weight(dtype=dtype)

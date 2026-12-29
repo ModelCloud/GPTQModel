@@ -5077,6 +5077,7 @@ class BaseQModel(nn.Module):
                     processors.append(
                         factory(**args, squeezellm_fishers=squeezellm_fishers)
                     )
+                    squeezellm_fishers = None
                 elif step is ProcessorStep.QESC:
                     processors.append(factory(**args, teacher_cache=qesc_teacher_cache))
                 elif step in (
