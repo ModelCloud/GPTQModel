@@ -88,6 +88,9 @@ flowchart LR
 
 - `BestOf` adds one solve per candidate and keeps a second Hessian for each module
   being captured. The model still runs once.
+- Held-out scoring keeps FP64 Hessian and weight-difference tiles at most 64 MiB
+  each on large layers instead of full-size FP64 copies; see
+  [EXL3 held-out scoring scratch](kernel-scratch-lifecycle.md#exl3-held-out-scoring-scratch).
 - It needs at least as many batches as the split requires; too few raise an error.
 - A module whose data falls entirely on one side of the split uses the first
   candidate, with a warning. This can happen to rarely used experts.
@@ -122,3 +125,5 @@ unchanged.
 `tests/test_exl3_solver_settings.py` covers the settings, saving and loading, the
 split, scoring and selection on CPU with a stand-in for the trellis solve. The real
 solve is covered by the GPU runs above, not by an automated test.
+`tests/test_exl3_solver_memory.py` bounds the scoring scratch on CPU and CUDA and
+checks tiled results against the full-plane FP64 reference.
