@@ -41,6 +41,10 @@ log = setup_logger()
 _PROBE_TOLERANCE = 0.05
 # A repeated optimizer step may overlap the retained target with Adam scratch.
 _TEACHER_TARGET_MAX_BYTES = 16 * 1024**2
+# Total FP32 scratch allowed per token chunk in the KL loss and its backward.
+# Each chunk holds at most two full-vocabulary planes; the row count adapts to
+# the vocabulary width so larger vocabularies use fewer rows.
+_NORM_SCRATCH_BYTES = 16 * 1024**2
 
 
 @dataclass(frozen=True)
@@ -72,24 +76,130 @@ def _logits(model: nn.Module, input_ids: torch.Tensor, attention_mask: torch.Ten
     return model(input_ids=input_ids, attention_mask=attention_mask, use_cache=False).logits
 
 
+def _row_chunk_size(vocab: int, element_size: int) -> int:
+    """Rows per bounded chunk for two FP32-equivalent planes of ``vocab``."""
+    row_bytes = max(1, int(vocab)) * max(4, int(element_size)) * 2
+    return max(1, _NORM_SCRATCH_BYTES // row_bytes)
+
+
+def _flat_rows(tensor: torch.Tensor) -> Optional[torch.Tensor]:
+    """Zero-copy flattened rows when contiguous, otherwise ``None``."""
+    if tensor.is_contiguous():
+        return tensor.view(-1, tensor.shape[-1])
+    return None
+
+
+def _flat_leading(tensor: torch.Tensor) -> Optional[torch.Tensor]:
+    """Zero-copy flattened leading dimensions when contiguous, else ``None``."""
+    if tensor.is_contiguous():
+        return tensor.view(-1)
+    return None
+
+
+def _chunk(
+    tensor: torch.Tensor,
+    flat: Optional[torch.Tensor],
+    lead_shape: tuple[int, ...],
+    start: int,
+    stop: int,
+    total_rows: int,
+) -> torch.Tensor:
+    """Rows ``[start, stop)`` of a leading-dimension tensor, without a full copy."""
+    if start == 0 and stop == total_rows:
+        return tensor
+    if flat is not None:
+        return flat[start:stop]
+    indices = torch.unravel_index(torch.arange(start, stop, device=tensor.device), lead_shape)
+    return tensor[indices]
+
+
+def _log_softmax_fp32(logits: torch.Tensor, device: Optional[torch.device] = None) -> torch.Tensor:
+    """Bitwise-identical FP32 log-softmax with bounded transient planes.
+
+    Matches ``logits.float().log_softmax(-1)`` and moves the result to
+    ``device`` (default: the source device). The direct path already has only
+    the required output plane; casts and cross-device copies are chunked so
+    their transient planes stay bounded by ``_NORM_SCRATCH_BYTES``.
+    """
+    target_device = logits.device if device is None else device
+    if logits.dtype == torch.float32 and target_device == logits.device:
+        return F.log_softmax(logits, dim=-1)
+
+    vocab = logits.shape[-1]
+    lead_shape = tuple(logits.shape[:-1])
+    n_rows = logits.numel() // vocab if vocab else 0
+    result = torch.empty(logits.shape, dtype=torch.float32, device=target_device)
+    if n_rows == 0:
+        return result
+
+    rows = _row_chunk_size(vocab, 4)
+    source_flat = _flat_rows(logits)
+    result_flat = result.view(-1, vocab)
+    for start in range(0, n_rows, rows):
+        stop = min(start + rows, n_rows)
+        chunk = _chunk(logits, source_flat, lead_shape, start, stop, n_rows)
+        result_flat[start:stop].copy_(F.log_softmax(chunk.float(), dim=-1).reshape(stop - start, vocab))
+    return result
+
+
 class _TokenKLDivergence(torch.autograd.Function):
     @staticmethod
     def forward(ctx, student_logits, teacher_log_probs, valid):
-        student_log_probs = F.log_softmax(student_logits.float(), dim=-1)
-        teacher_probs = teacher_log_probs.exp()
-        ctx.save_for_backward(student_log_probs, teacher_probs, valid)
+        vocab = student_logits.shape[-1]
+        lead_shape = tuple(student_logits.shape[:-1])
+        teacher_log_probs = teacher_log_probs.expand(student_logits.shape)
+        valid = valid.expand(lead_shape)
+        n_rows = student_logits.numel() // vocab if vocab else 0
+        rows = _row_chunk_size(vocab, teacher_log_probs.element_size())
+        student_flat = _flat_rows(student_logits)
+        teacher_flat = _flat_rows(teacher_log_probs)
+        valid_flat = _flat_leading(valid)
+        divergence = torch.empty(lead_shape, dtype=torch.float32, device=student_logits.device)
+        divergence_flat = divergence.view(-1)
+        for start in range(0, n_rows, rows):
+            stop = min(start + rows, n_rows)
+            student = _chunk(student_logits, student_flat, lead_shape, start, stop, n_rows)
+            teacher = _chunk(teacher_log_probs, teacher_flat, lead_shape, start, stop, n_rows)
+            mask = _chunk(valid, valid_flat, lead_shape, start, stop, n_rows)
+            student_log_probs = F.log_softmax(student.float(), dim=-1)
+            term = teacher - student_log_probs
+            del student_log_probs
+            term.mul_(teacher.exp())
+            chunk_divergence = term.sum(-1)
+            chunk_divergence.masked_fill_(~mask, 0)
+            divergence_flat[start:stop] = chunk_divergence.reshape(-1)
+        ctx.save_for_backward(student_logits, teacher_log_probs, valid)
         ctx.logit_dtype = student_logits.dtype
-        divergence = (teacher_log_probs - student_log_probs).mul_(teacher_probs).sum(-1)
-        return divergence.masked_fill_(~valid, 0)
+        return divergence
 
     @staticmethod
     def backward(ctx, grad_tokens):
-        student_log_probs, teacher_probs, valid = ctx.saved_tensors
+        student_logits, teacher_log_probs, valid = ctx.saved_tensors
+        vocab = student_logits.shape[-1]
+        lead_shape = tuple(student_logits.shape[:-1])
+        teacher_log_probs = teacher_log_probs.expand(student_logits.shape)
+        valid = valid.expand(lead_shape)
+        n_rows = student_logits.numel() // vocab if vocab else 0
+        rows = _row_chunk_size(vocab, teacher_log_probs.element_size())
+        student_flat = _flat_rows(student_logits)
+        teacher_flat = _flat_rows(teacher_log_probs)
+        valid_flat = _flat_leading(valid)
+        token_flat = _flat_leading(grad_tokens)
+        grad_logits = torch.empty(student_logits.shape, dtype=ctx.logit_dtype, device=student_logits.device)
+        grad_flat = grad_logits.view(-1, vocab) if n_rows else None
         # Differentiate the two normalized distributions directly. Subtracting
         # their probabilities gives an exact zero for equal logits.
-        grad_logits = student_log_probs.exp().sub_(teacher_probs)
-        grad_logits.mul_(grad_tokens.unsqueeze(-1)).masked_fill_(~valid.unsqueeze(-1), 0)
-        return grad_logits.to(ctx.logit_dtype), None, None
+        for start in range(0, n_rows, rows):
+            stop = min(start + rows, n_rows)
+            student = _chunk(student_logits, student_flat, lead_shape, start, stop, n_rows)
+            teacher = _chunk(teacher_log_probs, teacher_flat, lead_shape, start, stop, n_rows)
+            mask = _chunk(valid, valid_flat, lead_shape, start, stop, n_rows)
+            token_grad = _chunk(grad_tokens, token_flat, lead_shape, start, stop, n_rows)
+            grad = F.log_softmax(student.float(), dim=-1).exp_()
+            grad.sub_(teacher.exp())
+            grad.mul_(token_grad.unsqueeze(-1)).masked_fill_(~mask.unsqueeze(-1), 0)
+            grad_flat[start:stop].copy_(grad.reshape(stop - start, vocab))
+        return grad_logits, None, None
 
 
 def norm_type_of(module: nn.Module) -> Optional[NormType]:
@@ -173,8 +283,13 @@ def _probe_gain_offset(module: nn.Module, name: str) -> float:
 
     # Copy all scalar measurements together before deciding on the host.
     (
-        finite_unit, finite_low, finite_high,
-        plain_low, plain_high, shifted_low, shifted_high,
+        finite_unit,
+        finite_low,
+        finite_high,
+        plain_low,
+        plain_high,
+        shifted_low,
+        shifted_high,
     ) = torch.stack([*finite_checks, *offset_errors[0.0], *offset_errors[1.0]]).tolist()
     if not (finite_unit and finite_low and finite_high):
         raise ValueError(f"Norm tuning: `{name}` ({cls.__name__}) produced non-finite gain probe values.")
@@ -259,9 +374,7 @@ def resolve_norm_params(
         if isinstance(bias, nn.Parameter):
             # A zero-initialized bias has no scale of its own; share the gain's
             # scale so the pull toward the checkpoint value stays meaningful.
-            resolved.append(
-                NormParam(module=name, kind="bias", param=bias, offset=0.0, scale=gain_scale)
-            )
+            resolved.append(NormParam(module=name, kind="bias", param=bias, offset=0.0, scale=gain_scale))
         resolved_names.add(name)
     if not resolved:
         raise ValueError(
@@ -365,9 +478,15 @@ def tune_norm_params(
         with torch.inference_mode(False), torch.enable_grad(), ExitStack() as autocast_context:
             # The probe and live forwards use their established model dtypes.
             # Autocasting either side would change the distillation target.
-            device_types = {tensor.device.type for tensor in chain(
-                trainable, model.buffers(), teacher.parameters(), teacher.buffers(),
-            )}
+            device_types = {
+                tensor.device.type
+                for tensor in chain(
+                    trainable,
+                    model.buffers(),
+                    teacher.parameters(),
+                    teacher.buffers(),
+                )
+            }
             for device_type in device_types:
                 if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(device_type):
                     autocast_context.enter_context(torch.autocast(device_type, enabled=False))
@@ -443,10 +562,10 @@ def tune_norm_params(
                         if share_inputs:
                             input_ids = input_ids.to(student_device)
                             attention_mask = attention_mask.to(student_device)
-                        target = F.log_softmax(
-                            _logits(teacher, input_ids.to(teacher_device), attention_mask.to(teacher_device)).float(),
-                            dim=-1,
-                        ).to(student_device)
+                        target = _log_softmax_fp32(
+                            _logits(teacher, input_ids.to(teacher_device), attention_mask.to(teacher_device)),
+                            device=student_device,
+                        )
                     if reuse_target and target.nbytes <= _TEACHER_TARGET_MAX_BYTES:
                         while targets and target_bytes + target.nbytes > _TEACHER_TARGET_MAX_BYTES:
                             _, evicted = targets.popitem(last=False)
@@ -471,8 +590,7 @@ def tune_norm_params(
                 if regularized or report_step:
                     with torch.set_grad_enabled(regularized):
                         penalty = sum(
-                            (((m - b) / s).square().mean()).to(kl.device)
-                            for m, b, s in zip(master, base, scales)
+                            (((m - b) / s).square().mean()).to(kl.device) for m, b, s in zip(master, base, scales)
                         )
                     if regularized:
                         (config.reg * penalty).backward()

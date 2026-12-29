@@ -7227,6 +7227,116 @@ Scratch contract:
 - Validation order, error messages, public API, dtype handling and deterministic
   ordering are unchanged; CPU and CUDA results are bitwise identical to the
   previous full-plane implementation.
+## Norm-tuning distillation scratch
+
+`tune_norm_params` in [norm_tuning.py](../gptqmodel/quantization/norm_tuning.py)
+distills teacher log-probabilities into a student by training only the selected
+normalization parameters. The teacher target and the per-token KL loss both
+scale with `tokens * vocabulary`, so their FP32 scratch dominates a large
+vocabulary tuning run.
+
+The previous path materialized the whole teacher target through a full
+`logits.float()` plane beside the full `log_softmax` result. `_TokenKLDivergence`
+then kept `student_log_probs`, `teacher_probs` and the subtraction temporary
+live during the forward, saved two full FP32 planes for backward, and allocated
+a third full FP32 gradient plane before casting to the logit dtype.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: full-plane target and KL"]
+        T0["teacher logits"] --> T1["float full FP32 plane"]
+        T1 --> T2["log_softmax full target"]
+        S0["student logits"] --> S1["float and log_softmax full plane"]
+        T2 --> D0["teacher minus student full plane"]
+        S1 --> D0
+        D0 --> P0["multiply by exp of teacher full plane"]
+        P0 --> K0["sum over vocabulary"]
+        S1 -. "saved for backward" .-> B0["student_log_probs full plane"]
+        T2 -. "exp saved" .-> B1["teacher_probs full plane"]
+        B0 --> B2["backward exp, sub, mul, cast"]
+        B1 --> B2
+        K0 --> B2
+    end
+```
+
+`_TokenKLDivergence` now flattens the leading token dimensions through a
+zero-copy view when contiguous, or gathers bounded rows with
+`torch.unravel_index` when strided. Forward and backward walk the rows in
+chunks whose two FP32 planes stay within `_NORM_SCRATCH_BYTES` (16 MiB total).
+Forward fills the small token-KL vector and saves the original student logits
+and teacher target instead of derived full planes. Backward recomputes the
+log-probabilities and probability difference per chunk and writes each cast
+chunk into the single required gradient plane. `_log_softmax_fp32` uses the
+direct operator when the source is already FP32 on the target device, and
+otherwise chunks the cast, log-softmax and cross-device copy of the teacher
+target.
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded row chunks"]
+        T0["teacher logits"] --> T1["_log_softmax_fp32"]
+        T1 --> T2["FP32 target plane"]
+        S0["student logits"] --> K1["_TokenKLDivergence forward"]
+        T2 --> K1
+        K1 --> C1["row chunk: log_softmax, subtract, multiply, sum"]
+        C1 --> K2["token KL vector"]
+        C1 --> C2["at most 16 MiB of FP32 chunk planes"]
+        K1 -. "save logits and target" .-> B0["backward recomputes chunks"]
+        T2 -. "target reused per chunk" .-> B0
+        B0 --> B1["write one cast gradient plane"]
+    end
+```
+
+### Measurement and contract
+
+Measured on 2026-12-29 on a shared host (`/proc/loadavg` 90.99, 640 logical
+CPUs). CPU peaks are `torch.profiler` `self_cpu_memory_usage` live-sum peaks
+with `torch.set_num_threads(8)`; CUDA peaks are the delta of
+`torch.cuda.max_memory_allocated()` on GPU 0 (`CUDA_VISIBLE_DEVICES=0`, NVIDIA
+GeForce RTX 4090, 49.1 GiB, driver 615.71.10; GPU 0 held 512 MiB and 0%
+utilization before and after, while GPU 2 gained about 508 MiB during the
+run). Latency is the median of seven timed calls after two warmups, or five
+after one warmup for `tune_norm_params`. Environment: AMD Eng Sample
+100-000001458-01, Python 3.14.4, torch 2.15.0+cu132, Triton 3.9.0.
+
+| Case | CPU peak before -> after | CPU median before -> after | CUDA peak before -> after | CUDA median before -> after |
+| --- | ---: | ---: | ---: | ---: |
+| `_TokenKLDivergence` forward + backward, 1x256x65536, CPU FP32 / CUDA BF16 | 128.00 -> 64.00 MiB | 56.36 -> 59.95 ms | 224.00 -> 56.00 MiB | 1.45 -> 1.05 ms |
+| Teacher target log-softmax, 1x256x65536 BF16 logits | 128.00 -> 80.00 MiB | 21.74 -> 35.59 ms | 128.00 -> 80.00 MiB | 0.26 -> 0.26 ms |
+| `tune_norm_params`, 1 step, tiny Llama vocab 65536, 256 tokens | 256.02 -> 192.02 MiB | 136.88 -> 118.45 ms | 320.03 -> 208.03 MiB | 4.36 -> 4.23 ms |
+
+The teacher-target row shows the CPU cost of the extra chunked copy and
+chunked log-softmax; the integrated tuning run still completes faster on the
+shared host, and CUDA latency is unchanged.
+
+Scratch contract:
+
+- `_TokenKLDivergence` holds at most two bounded FP32 chunk planes in forward
+  and two in backward beside the required logit-gradient output plane; no full
+  log-probability, probability or difference plane is saved or allocated.
+- `_log_softmax_fp32` keeps the direct FP32 same-device path and bounds the
+  cast, log-softmax and cross-device copy planes for every other input dtype
+  or device pair.
+- Chunk width is `_NORM_SCRATCH_BYTES / (2 * 4 * vocabulary)` rows, at least
+  one row, so the two-plane budget is 16 MiB for vocabularies wide enough to
+  need chunking and a single row is the floor for extremely wide vocabularies.
+- Contiguous inputs use zero-copy flattened views; strided inputs gather
+  bounded rows with `torch.unravel_index`; no full contiguous copy is added.
+- Forward values and gradients are bitwise identical to the full-plane path
+  across contiguous and strided inputs, FP16/BF16/FP32 logits, and masked
+  non-finite teacher padding. Multi-step tuning histories and final norm
+  weights match the base tree bitwise on CPU and CUDA.
+- No persistent scratch, cache or state is added; the teacher-target cache and
+  its 16 MiB bound are unchanged.
+
+The regression lives in
+[tests/test_norm_tuning_memory.py](../tests/test_norm_tuning_memory.py). On the
+unmodified base commit `3b36139b2`, its six peak-bound cases fail at KL scratch
+192.0 MiB (CPU) and 224.0 MiB (CUDA) against 96/64 MiB bounds, teacher target
+128.0 MiB (CPU and CUDA) against 88 MiB, and full tuning 328.0 MiB (CPU) and
+320.0 MiB (CUDA) against 256/240 MiB; the 26 parity cases pass. With the change
+all 32 pass. The regression's CPU peak uses a `TorchDispatchMode` live-storage
+probe, so its absolute values differ from the `torch.profiler` table above.
 
 ## JointQ solver scratch
 
@@ -7803,3 +7913,8 @@ Scratch contract:
   clone, Hessian cast, lower-triangle copy or full-size boolean mask is
   allocated, and CPU/CUDA results remain bitwise identical to the previous
   full-plane path.
+- Norm-tuning distillation keeps the teacher target and token-KL transient
+  FP32 planes in bounded row chunks (a 16 MiB two-plane budget); no full
+  log-probability, probability or difference plane is saved for backward, and
+  forward values, gradients and multi-step tuning results remain bitwise
+  identical to the full-plane path.
