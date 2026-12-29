@@ -154,9 +154,22 @@ def nested_checkpoint(tmp_path):
 
 
 @torch.inference_mode()
-def test_public_processor_cache_and_structured_decode(nested_checkpoint):
+def test_public_processor_cache_and_structured_decode(nested_checkpoint, monkeypatch):
+    from gptqmodel.models.ports.vibevoice_asr import processing
+
     root, folder = nested_checkpoint
-    processor = NativeProcessor.load(root, subfolder=folder, local_files_only=True)
+    file_options = []
+    resolve_file = processing.cached_file
+
+    def record_file_options(src, filename, **kwargs):
+        file_options.append((filename, kwargs))
+        return resolve_file(src, filename, **kwargs)
+
+    monkeypatch.setattr(processing, "cached_file", record_file_options)
+    processor = NativeProcessor.load(root, subfolder=folder, local_files_only=True, auth="local-fixture")
+    assert file_options == [
+        ("processor_config.json", {"subfolder": folder, "local_files_only": True, "token": "local-fixture"}),
+    ]
     model, info = NativeForSpeechSeq2Seq.load(
         root, subfolder=folder, local_files_only=True, dtype=torch.float32, output_loading_info=True,
     )
