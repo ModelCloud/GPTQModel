@@ -267,3 +267,39 @@ def test_attention_norm_checkpoint_round_trip(position, parameter):
     assert canonicalize_checkpoint_key(published) == runtime
     assert canonicalize_checkpoint_key(runtime) == runtime
     assert default_checkpoint_leaf(runtime) == published
+
+
+@pytest.mark.parametrize(
+    ("released", "runtime"),
+    [
+        ("attention_norm.weight", "input_layernorm.weight"),
+        ("attention_layernorm.weight", "input_layernorm.weight"),
+        ("post_attention_residual", "post_attn_residual"),
+        ("post_attention_residual_scale.hidden_states_scale", "post_attn_residual_scale.hidden_states_scale"),
+        ("post_attention_residual_scale.residual_bias", "post_attn_residual_scale.residual_bias"),
+    ],
+)
+def test_attention_aliases_resolve_across_loaders(released, runtime):
+    from gptqmodel.models.loader import _checkpoint_key_converter
+    from gptqmodel_torch.checkpoint import CheckpointIndexView, _model_index
+    from gptqmodel_torch.checkpoint_keys import checkpoint_leaf_candidates, native_checkpoint_key_mapping
+
+    released = f"model.layers.0.{released}"
+    runtime = f"model.layers.0.{runtime}"
+    model = _model_with_parameters([runtime])
+    convert = _checkpoint_key_converter(_Definition, model, to_runtime=True)
+    assert convert(released) == convert(runtime) == runtime
+    assert native_checkpoint_key_mapping(model.state_dict(), [released]) == {released: runtime}
+    assert released in checkpoint_leaf_candidates(runtime, model)
+    tensor = torch.tensor([3.5])
+    index = _model_index(CheckpointIndexView({released: tensor}), model)
+    assert index.refs[runtime] is tensor
+    model.load_state_dict(index.refs, strict=True)
+    torch.testing.assert_close(model.state_dict()[runtime], tensor)
+    with pytest.raises(ValueError, match="Conflicting"):
+        _model_index(CheckpointIndexView({released: tensor, runtime: tensor}), model)
+
+
+def test_doge_residual_alias_preserves_ergo_scale():
+    key = "model.layers.0.post_attention_residual.scale"
+    assert canonicalize_checkpoint_key(key) == key

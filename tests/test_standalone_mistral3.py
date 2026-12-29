@@ -131,12 +131,13 @@ def test_mistral_small_31_release_schema():
         key = key.replace(".mlp.gate.", ".mlp.gate_proj.").replace(".mlp.up.", ".mlp.up_proj.")
         key = key.replace(".mlp.down.", ".mlp.down_proj.")
         if key.startswith("vision_tower.transformer.layers."):
+            key = key.replace(".input_layernorm.", ".attention_norm.")
             key = key.replace(".self_attn.", ".attention.")
             key = key.replace(".mlp.", ".feed_forward.")
             key = key.replace(".feed_forward.gate.", ".feed_forward.gate_proj.")
             key = key.replace(".feed_forward.up.", ".feed_forward.up_proj.")
             key = key.replace(".feed_forward.down.", ".feed_forward.down_proj.")
-        release[key] = shape
+        release[key.replace(".post_attn_layernorm.", ".post_attention_layernorm.")] = shape
     assert _model_index(CheckpointIndexView(release), model).refs == shapes
     assert release["multi_modal_projector.patch_merger.merging_layer.weight"] == (1024, 4096)
     # mistralai/Mistral-Small-3.1-24B-Instruct-2503, revision 6422280d08bb8453a133c022ef110d6fdef41559.

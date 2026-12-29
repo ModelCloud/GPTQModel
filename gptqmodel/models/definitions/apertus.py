@@ -38,7 +38,7 @@ class ApertusQModel(BaseQModel):
         "layers",
         "#",
         {
-            "attention_layernorm": ("attention_layernorm:!",),
+            "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "q:0:in=x", "k:0:in=x", "v:0:in=x",
                 "q_norm:!", "k_norm:!", "out:1",
@@ -127,7 +127,7 @@ class Apertus1p5QModel(BaseQModel):
         "layers",
         "#",
         {
-            "attention_layernorm": ("attention_layernorm:!",),
+            "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "q:0:in=x",
                 "k:0:in=x",

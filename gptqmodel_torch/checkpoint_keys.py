@@ -73,6 +73,8 @@ FFN_PROJECTION_ALIASES = {
 }
 
 NORM_PROJECTION_ALIASES = {
+    "attention_norm": "input_layernorm",
+    "attention_layernorm": "input_layernorm",
     "post_attention_layernorm": "post_attn_layernorm",
     "pre_attention_layernorm": "pre_attn_layernorm",
     "post_attention_layernorm_2": "post_attn_layernorm_2",
@@ -94,6 +96,8 @@ NORM_PROJECTION_ALIASES = {
 }
 
 DEFAULT_CHECKPOINT_LEAVES = {
+    "post_attn_residual": "post_attention_residual",
+    "post_attn_residual_scale": "post_attention_residual_scale",
     "token_embedding": "embed_tokens",
     "gate": "gate_proj",
     "up": "up_proj",
@@ -130,6 +134,8 @@ class DenseExportFusion:
 
 
 _ALIAS_TO_CANONICAL = {
+    "post_attention_residual": "post_attn_residual",
+    "post_attention_residual_scale": "post_attn_residual_scale",
     **dict.fromkeys(TOKEN_EMBEDDING_ALIASES, "token_embedding"),
     **FFN_PROJECTION_ALIASES,
     **NORM_PROJECTION_ALIASES,
@@ -226,6 +232,9 @@ def canonicalize_checkpoint_leaf(name):
             return _replace_leaf(parts, leaf_index, "up")
         if parent == "output" and "attention" not in parts[:leaf_index]:
             return _replace_leaf(parts, leaf_index, "down")
+        return name
+    # Doge stores a bare parameter. Ergo owns a distinct residual.scale path.
+    if leaf == "post_attention_residual" and leaf_index != len(parts) - 1:
         return name
     canonical = _ALIAS_TO_CANONICAL.get(leaf)
     if canonical is None:

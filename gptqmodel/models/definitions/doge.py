@@ -16,7 +16,7 @@ class DogeQModel(BaseQModel):
     module_tree = [
         "model", "layers", "#", {
             "input_residual": ("input_residual:!",),
-            "post_attention_residual": ("post_attention_residual:!",),
+            "post_attn_residual": ("post_attn_residual:!",),
             "input_layernorm": ("input_layernorm:!",),
             "self_attn:!": ("q:0", "k:0", "v:0", "out:1", "q_norm:!", "k_norm:!", "dt_proj:!"),
             "post_attn_layernorm": ("post_attn_layernorm:!",),

@@ -98,6 +98,8 @@ class Zonos3Small(nn.Module):
 
     @staticmethod
     def checkpoint_key(key):
+        if key.startswith("audio.tower.layers."):
+            return key.replace(".attention_norm.", ".input_layernorm.")
         if key.startswith("model.wave_encoder."):
             return "audio.wave_encoder." + ZacComponent.checkpoint_key(
                 key.replace("model.wave_encoder.", "encoder.acoustic_encoder.")
@@ -108,7 +110,14 @@ class Zonos3Small(nn.Module):
             suffix = key.removeprefix("model.refcomp_transformer.")
             if suffix.startswith(("proj1.", "proj2.")):
                 return "audio." + suffix
-            names = {"w13": "gate_up", "w2": "down", "wo": "out", "wqkv": "fused_qkv", "temp": "temperature"}
+            names = {
+                "attention_norm": "input_layernorm",
+                "w13": "gate_up",
+                "w2": "down",
+                "wo": "out",
+                "wqkv": "fused_qkv",
+                "temp": "temperature",
+            }
             return "audio.tower." + ".".join(names.get(part, part) for part in suffix.split("."))
         if key == "lm_head.weight":
             return "audio_lm_head.weight"

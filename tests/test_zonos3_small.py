@@ -38,7 +38,13 @@ def tiny():
 def test_release_inventory():
     with torch.device("meta"):
         model = Zonos3Small(Zonos3SmallConfig(**source()))
-    inventory = {k: list(v.shape) for k, v in model.state_dict().items()}
+    inventory = {}
+    for name, tensor in model.state_dict().items():
+        published = name.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
+        if name.startswith("audio.tower.layers."):
+            published = published.replace(".input_layernorm.", ".attention_norm.")
+            assert model.checkpoint_key(published) == name
+        inventory[published] = list(tensor.shape)
     assert len(inventory) == 1105
     assert hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest() == (
         "eaca62bc76703b3da94eda507801d38abea7589dd74984ed6936dd72d4e2645e"
@@ -50,6 +56,7 @@ def test_shards_and_cached_generation(tmp_path):
     cfg = tiny()
     model = Zonos3Small(Zonos3SmallConfig(**cfg)).eval()
     state = model.state_dict()
+    state["model.refcomp_transformer.layers.0.attention_norm.weight"] = state.pop("audio.tower.layers.0.input_layernorm.weight")
     state["text_lm_head.weight"] = state.pop("lm_head.weight")
     state["lm_head.weight"] = state.pop("audio_lm_head.weight")
     state["model.embeddings.embed_tokens.weight"] = state.pop("token_embedding.weight")

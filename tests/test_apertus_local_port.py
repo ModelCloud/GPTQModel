@@ -479,7 +479,7 @@ def test_awq_scale_search_covers_every_decoder_projection_and_retry(
     assert len(features) == len(linears) == 6
     groups = wrapper.awq_get_modules_for_scaling(layer, features, {})
     assert [(n["prev_op"], n["layers"]) for n in groups] == [
-        (layer.attention_layernorm, [layer.self_attn.q, layer.self_attn.k, layer.self_attn.v]),
+        (layer.input_layernorm, [layer.self_attn.q, layer.self_attn.k, layer.self_attn.v]),
         (layer.feedforward_layernorm, [layer.mlp.up]),
     ]
     processor = AWQProcessor(tokenizer=None, qcfg=AWQConfig(device="cpu", group_size=8),
@@ -509,7 +509,7 @@ def test_awq_scale_search_covers_every_decoder_projection_and_retry(
         assert {"q_scales", "q_zeros", "wq"} <= module.state.keys()
         assert torch.isfinite(module.state["q_scales"]).all()
         assert not torch.equal(before[f"{module.name}.weight"], module.weight)
-    folded = {"attention_layernorm.weight", "feedforward_layernorm.weight"}
+    folded = {"input_layernorm.weight", "feedforward_layernorm.weight"}
     # The searched input scales are folded into both decoder norms (#4620).
     assert any(not torch.equal(after[name], before[name]) for name in folded)
     for name, value in before.items():

@@ -18,7 +18,7 @@ from gptqmodel.quantization.config import AWQConfig
 
 
 LINEARS = {"self_attn.fused_qkv", "self_attn.out", "mlp.gate", "mlp.up", "mlp.down"}
-NORMS = {"attention_norm", "ffn_norm"}
+NORMS = {"input_layernorm", "ffn_norm"}
 
 
 def build(heads, bias, device="cpu"):
@@ -122,7 +122,17 @@ def test_awq_scale_folds_preserve_real_layer_output(heads, bias):
     for layer in model.model.layers:
         checked = assert_awq_folds_neutral(InternLM2QModel, model, layer, forward)
         assert {source: targets for source, targets, _ in checked} == {
-            "attention_norm": ["self_attn.fused_qkv"],
+            "input_layernorm": ["self_attn.fused_qkv"],
             "ffn_norm": ["mlp.gate", "mlp.up"],
             "mlp.up": ["mlp.down"],
         }
+
+
+def test_published_input_norm_round_trip():
+    from gptqmodel_torch.internlm2 import StandaloneInternLM2
+
+    runtime = "model.layers.1.input_layernorm.weight"
+    released = "model.layers.1.attention_norm.weight"
+    assert InternLM2QModel.checkpoint_key_for_load(released) == runtime
+    assert InternLM2QModel.checkpoint_key_for_save(runtime) == released
+    assert StandaloneInternLM2.checkpoint_export_key(runtime) == released

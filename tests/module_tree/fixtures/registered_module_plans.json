@@ -820,7 +820,7 @@
       "layers": ["model.layers"],
       "blocks": [
         ["input_residual:!"],
-        ["post_attention_residual:!"],
+        ["post_attn_residual:!"],
         ["input_layernorm:!"],
         ["self_attn:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.dt_proj:!"],
@@ -2467,7 +2467,7 @@
         ["input_layernorm:!"],
         ["self_attn.fused_qkv.q", "self_attn.fused_qkv.k", "self_attn.fused_qkv.v_proj_current", "self_attn.fused_qkv.v_proj_delayed", "self_attn.fused_qkv.conv_qk_depthwise:!", "self_attn.fused_qkv.conv_qk_grouped:!", "self_attn.qk_norm:!"],
         ["self_attn.out"],
-        ["post_attention_residual_scale:!"],
+        ["post_attn_residual_scale:!"],
         ["post_attn_layernorm:!"],
         ["mlp.router:!"],
         ["mlp.router.down:!", "mlp.router.router_mlp.norm:!", "mlp.router.router_mlp.fc1:!", "mlp.router.router_mlp.fc2:!", "mlp.router.router_mlp.out_proj:!"],
@@ -2513,7 +2513,7 @@
     "ApertusQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
-        ["attention_layernorm:!"],
+        ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
         ["feedforward_layernorm:!"],
@@ -2524,7 +2524,7 @@
     "Apertus1p5QModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
-        ["attention_layernorm:!"],
+        ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
         ["feedforward_layernorm:!"],
@@ -2535,7 +2535,7 @@
     "Apertus1p5TextQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
-        ["attention_layernorm:!"],
+        ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.q_norm:!", "self_attn.k_norm:!"],
         ["self_attn.out"],
         ["feedforward_layernorm:!"],
@@ -3545,7 +3545,7 @@
     "InternLM2QModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
-        ["attention_norm:!"],
+        ["input_layernorm:!"],
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
         ["ffn_norm:!"],

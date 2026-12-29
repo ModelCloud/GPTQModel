@@ -26,6 +26,12 @@ def test_apertus15_release_inventory():
     shapes, projections = _source_shapes(model)
     assert len(shapes) == 764 and len(projections) == 192
     assert projections == calibration_plan("apertus1p5").projection_keys(model)
+    # Compare with the pinned inventory from before runtime norm normalization.
+    shapes = {
+        (key.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
+         if key.startswith("model.vision_tokenizer.") else key.replace(".input_layernorm.", ".attention_layernorm.")): shape
+        for key, shape in shapes.items()
+    }
     digest = hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     assert digest == "84056502d3d4f64db5610ac6bace5fd79684fa5d186fed2f64331eabd2d09de5"
 

@@ -111,7 +111,7 @@ def reference_logits(model, ids, mask=None, positions=None):
 
     for i in range(c.num_hidden_layers):
         prefix = f"model.layers.{i}."
-        h = norm(x, prefix + "attention_norm.weight")
+        h = norm(x, prefix + "input_layernorm.weight")
         packed = linear(h, prefix + "self_attn.fused_qkv", c.pretraining_tp > 1)
         # Independently index each KV group rather than reusing the port's reshape/split.
         groups, keys, values = [], [], []

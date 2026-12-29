@@ -158,11 +158,11 @@ class _InternLayer(nn.Module):
         self.self_attn = _InternAttention(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _MLP(config, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
-        self.attention_norm = _RMSNorm(width, eps)
+        self.input_layernorm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
 
     def forward(self, x, rotations, mask, cache):
-        x = x + self.self_attn(self.attention_norm(x), rotations, mask, cache)
+        x = x + self.self_attn(self.input_layernorm(x), rotations, mask, cache)
         return x + self.mlp(self.ffn_norm(x))
 
 
@@ -179,6 +179,7 @@ class StandaloneInternLM2(_ScaledRotaryDecoder):
         """Emit the published ``wqkv``/``wo``/``w1``/``w3``/``w2`` leaves."""
         return (
             name.replace(".token_embedding.", ".tok_embeddings.")
+            .replace(".input_layernorm.", ".attention_norm.")
             .replace(".attention.qkv.", ".attention.wqkv.")
             .replace(".attention.out.", ".attention.wo.")
             .replace(".feed_forward.gate.", ".feed_forward.w1.")

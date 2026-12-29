@@ -21,7 +21,7 @@ class _PixtralBlock(nn.Module):
         super().__init__()
         width = config.hidden_size
         self.head_dim = config.head_dim
-        self.attention_norm = LlamaRMSNorm(width, 1e-5)
+        self.input_layernorm = LlamaRMSNorm(width, 1e-5)
         self.ffn_norm = LlamaRMSNorm(width, 1e-5)
         self.self_attn = nn.ModuleDict(
             {name: nn.Linear(width, width, bias=False) for name in ("q", "k", "v", "out")}
@@ -29,7 +29,7 @@ class _PixtralBlock(nn.Module):
         self.mlp = PixtralMLP(config)
 
     def forward(self, x, rotation):
-        norm = self.attention_norm(x)
+        norm = self.input_layernorm(x)
         cos, sin = rotation
 
         def project(name):
