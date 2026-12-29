@@ -19,6 +19,7 @@ import torch
 
 
 SUPPORTED_CODEBOOK_BITS: Tuple[int, ...] = (8, 12, 16)
+_DECODE_TILE_VALUES = 1 << 20
 
 
 @dataclass
@@ -78,7 +79,10 @@ def pack_codebook_indices(indices: torch.Tensor, bits: int) -> torch.Tensor:
     if indices.numel() == 0:
         return torch.empty(indices.shape, dtype=code_container_dtype(bits), device=indices.device)
 
-    values = indices.to(torch.int64)
+    # Sign-extend in a private int64 copy.  This performs the two's-complement
+    # conversion in place instead of materializing a mask, a subtraction plane
+    # and a ``where`` result beside the original indices.
+    values = indices.to(dtype=torch.int64, copy=True)
     size = 1 << bits
     if int(values.min()) < 0 or int(values.max()) >= size:
         raise ValueError(
@@ -86,8 +90,8 @@ def pack_codebook_indices(indices: torch.Tensor, bits: int) -> torch.Tensor:
             f"got [{int(values.min())}, {int(values.max())}]."
         )
     half = size >> 1
-    signed = torch.where(values >= half, values - size, values)
-    return signed.to(dtype=code_container_dtype(bits))
+    values.bitwise_xor_(half).sub_(half)
+    return values.to(dtype=code_container_dtype(bits))
 
 
 def unpack_codebook_indices(codes: torch.Tensor, bits: int) -> torch.Tensor:
@@ -101,7 +105,9 @@ def unpack_codebook_indices(codes: torch.Tensor, bits: int) -> torch.Tensor:
     if codes.numel() == 0:
         return torch.empty(codes.shape, dtype=torch.int64, device=codes.device)
     mask = (1 << bits) - 1
-    return codes.to(torch.int64) & mask
+    unsigned = codes.to(torch.int64)
+    unsigned.bitwise_and_(mask)
+    return unsigned
 
 
 def validate_aqlm_shapes(
@@ -178,8 +184,8 @@ def decode_aqlm_weight(
     """Decode an explicit dense ``[O, I]`` weight from AQLM payload tensors.
 
     This helper is for export and for bounded forward tiles.  It never caches
-    the result.  ``tile_rows`` only bounds the temporary allocation; the
-    returned tensor is the complete decoded matrix.
+    the result.  ``tile_rows`` and the internal 1M-value cap only bound the
+    temporary allocation; the returned tensor is the complete decoded matrix.
     """
     (
         num_codebooks,
@@ -197,7 +203,6 @@ def decode_aqlm_weight(
     work_dtype = torch.float64 if target_dtype == torch.float64 else torch.float32
     cb = codebooks.to(device=target_device, dtype=work_dtype)
     sc = scales.to(device=target_device, dtype=work_dtype)
-    unsigned = unpack_codebook_indices(codes.to(device=target_device), bits)
 
     in_features = num_groups * in_group_size
     if out_dim == 0:
@@ -207,24 +212,44 @@ def decode_aqlm_weight(
         tile_rows = out_dim
     if isinstance(tile_rows, bool) or not isinstance(tile_rows, int) or tile_rows < 1:
         raise ValueError(f"tile_rows must be a positive integer, got {tile_rows!r}.")
+    # Never let an explicit or default tile size hold a whole-layer decoded
+    # work plane: keep the temporary index/decoded planes bounded to about
+    # 1M values (4 MiB at FP32) even when ``tile_rows`` is omitted or large.
+    tile_rows = min(tile_rows, max(1, _DECODE_TILE_VALUES // in_features))
 
-    rows = []
-    for start in range(0, out_dim, tile_rows):
-        stop = min(start + tile_rows, out_dim)
-        indices = unsigned[start:stop]  # [r, J, M]
-        decoded = torch.zeros(
-            (stop - start, num_groups, in_group_size),
-            dtype=work_dtype,
-            device=target_device,
-        )
+    output = torch.empty((out_dim, in_features), dtype=target_dtype, device=target_device)
+
+    def fill_rows(start: int, stop: int) -> None:
+        rows = stop - start
+        # Move and unpack only the rows consumed by this tile.  The previous
+        # path materialized an int64 index plane for the whole layer before
+        # looping over row tiles.
+        indices = unpack_codebook_indices(codes[start:stop].to(device=target_device), bits)
+        direct = target_dtype == work_dtype
+        if direct:
+            # Write FP32/FP64 target tiles straight into the output, avoiding a
+            # second tile plane and a copy for the common solver/export dtype.
+            decoded = output[start:stop].view(rows, num_groups, in_group_size)
+            decoded.zero_()
+        else:
+            decoded = torch.zeros(
+                (rows, num_groups, in_group_size),
+                dtype=work_dtype,
+                device=target_device,
+            )
         for codebook_index in range(num_codebooks):
             selected = cb[codebook_index].reshape(codebook_size, in_group_size)[indices[:, :, codebook_index]]
             decoded.add_(selected)
         decoded.mul_(sc[start:stop].reshape(-1, 1, 1))
-        rows.append(decoded.reshape(stop - start, in_features).to(dtype=target_dtype))
-    if len(rows) == 1:
-        return rows[0]
-    return torch.cat(rows, dim=0)
+        if not direct:
+            # ``copy_`` casts into the destination without a separate
+            # output-sized cast plane.
+            output[start:stop].copy_(decoded.reshape(rows, in_features))
+
+    for start in range(0, out_dim, tile_rows):
+        stop = min(start + tile_rows, out_dim)
+        fill_rows(start, stop)
+    return output
 
 
 __all__ = [
