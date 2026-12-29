@@ -601,7 +601,7 @@ class WhisperGenerationMixin(GenerationMixin):
 
         The `monitor_progress` callback can be used to monitor the progress of the transcription:
         ```python
-        >>> from tqdm import tqdm
+        >>> from logbar import tqdm
 
         >>> # prepare inputs like above
 

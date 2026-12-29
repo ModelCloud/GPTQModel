@@ -13,8 +13,7 @@ from dataclasses import dataclass
 from typing import Dict, Type
 
 import torch
-from logbar import LogBar
-from tqdm import tqdm
+from logbar import LogBar, tqdm
 
 from gptqmodel_torch.defusing import DEBUG_ON
 from gptqmodel_torch.defusing.utils.common import (

@@ -26,9 +26,8 @@ from typing import Any
 
 import torch
 import torch.distributed as dist
+from logbar import tqdm
 from torch import nn
-from tqdm import tqdm
-from tqdm.contrib.logging import logging_redirect_tqdm
 
 from ..configuration import ConfigBase
 from ..generation_config import ContinuousBatchingConfig, GenerationConfig
@@ -1446,7 +1445,6 @@ class ContinuousMixin:
             warmup=warmup,
             workload_hints=workload_hints,
         )
-        logging_cm = logging_redirect_tqdm([logging.getLogger("ContinuousBatchingLogger")])
         pbar_cm = tqdm(
             total=num_requests,
             disable=(not progress_bar),
@@ -1458,7 +1456,7 @@ class ContinuousMixin:
         results = {}
         finished_count = 0
         request_ids = []  # if the manager fails before add_requests returns, request_ids should not be unbounded
-        with manager_cm as manager, logging_cm, pbar_cm as pbar:
+        with manager_cm as manager, pbar_cm as pbar:
             try:
                 request_ids = manager.add_requests(
                     inputs=inputs, max_new_tokens=max_new_tokens, record_timestamps=record_timestamps
