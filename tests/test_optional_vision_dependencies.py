@@ -222,3 +222,48 @@ def test_interns1_inference_does_not_require_training_only_timm():
         assert InternS1DropPath(0.5).eval()(hidden) is hidden
         assert 'timm' not in sys.modules
     """)
+
+
+def test_registered_loaders_resolve_without_vision_backends():
+    # `GPTQModel.load` resolves a definition's config and model classes before
+    # any image is seen. Without the `media` extra that must either work or stop
+    # at a documented install hint, never at `None.BICUBIC` or a bare
+    # `No module named 'PIL'` from an eagerly imported processor.
+    _run("""
+        import importlib
+        from gptqmodel.models.auto import MODEL_MAP
+        from gptqmodel.models.local import LocalModelLoader
+
+        resolved, failures = 0, []
+        for model_type, definition in sorted(MODEL_MAP.items()):
+            loader = getattr(definition, 'loader', None)
+            if not isinstance(loader, LocalModelLoader):
+                continue
+            for path in (loader.config_class, loader.model_class):
+                module, _, name = path.rpartition('.')
+                try:
+                    getattr(importlib.import_module(module), name)
+                    resolved += 1
+                except ImportError as exc:
+                    if "gptqmodel[media]" not in str(exc):
+                        failures.append(f"{model_type}: {path}: {type(exc).__name__}: {exc}")
+                except Exception as exc:
+                    failures.append(f"{model_type}: {path}: {type(exc).__name__}: {exc}")
+        assert resolved > 400, resolved
+        assert not failures, chr(10).join(failures)
+    """, blocked="PIL,timm,torchvision")
+
+
+def test_resampling_names_resolve_without_pillow_and_match_pillow():
+    pil_image = pytest.importorskip("PIL.Image")
+    # Class defaults such as `resample = PILImageResampling.BICUBIC` must keep
+    # Pillow's values, so a saved config means the same filter either way.
+    expected = {member.name: int(member) for member in pil_image.Resampling}
+    _run(f"""
+        from gptqmodel.models.ports.runtime.image_utils import PILImageResampling
+        from gptqmodel.models.ports.pi05.processing_pi05 import PI05ImageProcessor
+
+        assert {{m.name: int(m) for m in PILImageResampling}} == {expected!r}
+        assert PI05ImageProcessor.resample == {int(pil_image.Resampling.BICUBIC)}
+        assert 'PIL' not in sys.modules
+    """, blocked="PIL,timm,torchvision")

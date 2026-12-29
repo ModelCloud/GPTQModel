@@ -4,10 +4,9 @@
 """Ovis2.5 SigLIP2 NaViT: merged patch order, 2D RoPE and soft visual tokens."""
 
 import math
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 import numpy as np
-import PIL.Image
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -31,6 +30,11 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from .configuration_ovis2_5 import Siglip2NavitConfig
+
+
+# Pillow is the optional `media` extra; it only types the image arguments.
+if TYPE_CHECKING:
+    import PIL.Image
 
 
 IMAGE_PLACEHOLDER = "<image>"
@@ -528,8 +532,8 @@ def smart_resize(
 
 def preprocess_media(
     image_processor, vision_config,
-    image: Optional[PIL.Image.Image] = None,
-    video: Optional[List[PIL.Image.Image]] = None,
+    image: Optional["PIL.Image.Image"] = None,
+    video: Optional[List["PIL.Image.Image"]] = None,
     min_pixels: Optional[int] = 448 * 448,
     max_pixels: Optional[int] = 1344 * 1792
 ):
