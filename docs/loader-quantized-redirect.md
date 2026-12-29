@@ -494,19 +494,19 @@ dtypes when loaded as `q`. Use the model path ending in `q` for dynamic
 overrides. Converter inputs retain their original keys.
 
 The loader sorts checkpoint names in natural order before fetching values.
-This avoids allocating a temporary pair for every name and tensor handle.
-During the sort, up to 4,096 distinct path components share parsed sort keys.
-The cache is released when sorting finishes, before tensor loading begins.
-On a miss, the loader classifies the component once. It converts numeric
-indices directly and parses trailing digits on text components, so
-`expert2` precedes `expert10`. New entries stop accumulating at capacity.
+During the sort, up to 4,096 distinct path components share parsed keys.
+The loader releases the cache before loading tensors. New entries stop
+accumulating at capacity.
+
+Decimal indices such as `02` and `٢` compare numerically. Other components
+use text order with a numeric suffix for trailing ASCII digits, so
+`expert2` precedes `expert10`. A superscript such as `²` stays literal.
 
 ```mermaid
 flowchart LR
-    A[Miss with full cache] -->|Before| B[Repeat numeric check for text]
-    A -->|Now| C{Numeric component?}
-    C -->|Yes| D[Convert index]
-    C -->|No| E[Parse text and optional suffix]
+    A[Superscript digit in a name] -->|Before| B[Integer conversion fails]
+    A -->|Now| C[Keep as text]
+    D[Decimal index] --> E[Convert to integer]
 ```
 
 If no direct rename changes a lookup key, the dtype planner reads the
