@@ -180,6 +180,20 @@ flowchart TD
     G --> H
 ```
 
+#### Scheduling tensor reads
+
+The loader passes the copy or shard operation and its arguments directly to the
+executor. Synchronous loads bind those arguments with `functools.partial` and
+read the tensor when the converter consumes the job.
+
+```mermaid
+flowchart LR
+    A[Tensor input] -->|Before| B[Allocate wrapper closure]
+    B --> C[Schedule wrapper]
+    A -->|Now| D[Select copy or shard]
+    D --> E[Submit operation or bind arguments]
+```
+
 #### Collecting materialized shards
 
 The loader retrieves each future or deferred copy once, keeping results in input
