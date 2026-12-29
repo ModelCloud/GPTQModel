@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tencent Hy4 causal text decoder with independent residual streams."""
 
-from types import SimpleNamespace
-
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -11,7 +9,6 @@ from torch.nn import functional as F
 from .attention import eager_gqa
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys
 from .deepseek import _RoutedMLP
-from .deepseek_v4_ops import DeepseekV4HyperHead, DeepseekV4UnweightedRMSNorm
 from .deepseek_v32 import (
     StandaloneDeepseekV32,
     _fp32_indexed_router_keys,
@@ -32,21 +29,50 @@ class _IdentityHyperConnection(nn.Module):
     def __init__(self, config):
         super().__init__()
         count, width = config["hc_mult"], config["hidden_size"]
+        self.streams = count
         self.fn = nn.Parameter(torch.zeros(2 * count, count * width))
         self.base = nn.Parameter(torch.zeros(2 * count))
         self.scale = nn.Parameter(torch.full((2,), 0.01))
-        self.norm = DeepseekV4UnweightedRMSNorm(config["rms_norm_eps"])
+        self.norm_eps = config["rms_norm_eps"]
         self.epsilon = config["hc_eps"]
         self.magnitude = config["hc_magnitude"]
 
     def forward(self, streams):
-        flat = self.norm(streams.flatten(-2).float())
-        mix = F.linear(flat, self.fn).unflatten(-1, (2, -1))
-        gates = (mix * self.scale[:, None] + self.base.unflatten(-1, (2, -1))).sigmoid()
-        read, write = gates.unbind(-2)
-        pooled = ((read + self.epsilon)[..., None] * streams).sum(-2).to(streams.dtype)
-        updates = (write * self.magnitude + self.epsilon).to(streams.dtype)
-        return pooled, updates
+        device_type = streams.device.type if isinstance(streams.device.type, str) else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            flat = streams.flatten(-2).float()
+            inverse_rms = torch.rsqrt(flat.square().mean(-1, keepdim=True) + self.norm_eps)
+            mix = F.linear(flat, self.fn.float()) * inverse_rms
+            pre_b, post_b = self.base.split(self.streams, dim=-1)
+            pre_scale, post_scale = self.scale.unbind(0)
+            pre_logits, post_logits = mix.split(self.streams, dim=-1)
+            read = torch.sigmoid(pre_logits * pre_scale + pre_b) + self.epsilon
+            write = self.magnitude * torch.sigmoid(post_logits * post_scale + post_b) + self.epsilon
+            pooled = torch.sum(read.unsqueeze(-1) * streams, dim=2)
+        return pooled.to(streams.dtype), write
+
+
+class _HyV4HyperHead(nn.Module):
+    """Collapse hyper-connection streams in FP32 before the final RMSNorm."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.streams = config["hc_mult"]
+        self.hc_fn = nn.Parameter(torch.empty(self.streams, self.streams * config["hidden_size"]))
+        self.hc_base = nn.Parameter(torch.zeros(self.streams))
+        self.hc_scale = nn.Parameter(torch.ones(1))
+        self.norm_eps = config["rms_norm_eps"]
+        self.epsilon = config["hc_eps"]
+
+    def forward(self, x):
+        device_type = x.device.type if isinstance(x.device.type, str) else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            flat = x.flatten(-2).float()
+            inverse_rms = torch.rsqrt(flat.square().mean(-1, keepdim=True) + self.norm_eps)
+            mixes = F.linear(flat, self.hc_fn.float()) * inverse_rms
+            read = torch.sigmoid(mixes * self.hc_scale.float() + self.hc_base.float()) + self.epsilon
+            out = (read.unsqueeze(-1) * x).sum(dim=2)
+        return out.to(x.dtype)
 
 
 class _HyV4Indexer(_Indexer):
@@ -170,12 +196,15 @@ class _HyV4Layer(_IndexedLayer):
         self.ffn_hc = _IdentityHyperConnection(config)
 
     def forward(self, x, rotations, mask, cache, *, index_selection):
+        dtype = x.dtype
+        residual = x
         pooled, distribute = self.attn_hc(x)
         branch = self.self_attn(self.input_layernorm(pooled), rotations, mask, cache, index_selection=index_selection)
-        x = x + distribute.unsqueeze(-1) * branch.unsqueeze(-2)
+        x = (distribute.float().unsqueeze(-1) * branch.float().unsqueeze(-2) + residual.float()).to(dtype)
+        residual = x
         pooled, distribute = self.ffn_hc(x)
         branch = self.mlp(self.post_attn_layernorm(pooled))
-        return x + distribute.unsqueeze(-1) * branch.unsqueeze(-2)
+        return (distribute.float().unsqueeze(-1) * branch.float().unsqueeze(-2) + residual.float()).to(dtype)
 
 
 def _checkpoint_name(name):
@@ -230,7 +259,7 @@ class StandaloneHYV4(StandaloneDeepseekV32):
         if type(draft_layers) is not int or draft_layers < 0:
             raise ValueError("HY-V4 num_nextn_predict_layers must be nonnegative")
         super().__init__(settings)
-        self.model.hc_head = DeepseekV4HyperHead(SimpleNamespace(**settings))
+        self.model.hc_head = _HyV4HyperHead(settings)
         fp32 = {"lm_head.weight"} if settings.get("enable_lm_head_fp32", True) else set()
         fp32.update(_fp32_indexed_router_keys(self))
         fp32.update(

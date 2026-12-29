@@ -367,3 +367,111 @@ def test_vision_tower_matches_reference_and_supports_sdpa(attn_implementation):
         expected = reference(pixels, grid)
     torch.testing.assert_close(actual.last_hidden_state, expected.last_hidden_state, atol=1e-5, rtol=0)
     torch.testing.assert_close(actual.pooler_output, expected.pooler_output, atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        torch.float32,
+        pytest.param(torch.float16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+        pytest.param(torch.bfloat16, marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")),
+    ],
+)
+def test_hyper_connection_and_head_match_reference(dtype):
+    from types import SimpleNamespace
+
+    from transformers.models.hy_v4_vl.modeling_hy_v4_vl import HYV4VLHyperConnection, HYV4VLHyperHead
+
+    from gptqmodel.models.ports.hy_v4_vl.modeling import _HyperConnection, _HyperHead
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    config = SimpleNamespace(hc_mult=4, hc_eps=0.001, hc_magnitude=0.01, rms_norm_eps=1e-5, hidden_size=8)
+    torch.manual_seed(31)
+    reference_connection = HYV4VLHyperConnection(config).to(device)
+    local_connection = _HyperConnection(config).to(device)
+    fn = torch.randn(8, 32, device=device) * 0.1
+    base = torch.randn(8, device=device) * 0.1
+    scale = torch.tensor([0.01, 0.01], device=device)
+    for module in (reference_connection, local_connection):
+        module.fn.data.copy_(fn)
+        module.base.data.copy_(base)
+        module.scale.data.copy_(scale)
+
+    streams = (torch.randn(2, 3, 4, 8, device=device) * 2).to(dtype)
+    with torch.no_grad():
+        expected_post, expected_output = reference_connection(streams)
+        actual_post, actual_output = local_connection(streams)
+
+    assert actual_post.dtype == expected_post.dtype == torch.float32
+    torch.testing.assert_close(actual_post, expected_post, atol=0, rtol=0)
+    torch.testing.assert_close(actual_output, expected_output, atol=0, rtol=0)
+
+    reference_head = HYV4VLHyperHead(config).to(device)
+    local_head = _HyperHead(config).to(device)
+    hc_fn = torch.randn(4, 32, device=device) * 0.1
+    hc_base = torch.randn(4, device=device) * 0.1
+    hc_scale = torch.tensor([0.01], device=device)
+    for module in (reference_head, local_head):
+        module.hc_fn.data.copy_(hc_fn)
+        module.hc_base.data.copy_(hc_base)
+        module.hc_scale.data.copy_(hc_scale)
+
+    with torch.no_grad():
+        expected_head = reference_head(streams)
+        actual_head = local_head(streams)
+    torch.testing.assert_close(actual_head, expected_head, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA autocast required")
+def test_hyper_connection_and_head_match_reference_under_autocast():
+    from types import SimpleNamespace
+
+    from transformers.models.hy_v4_vl.modeling_hy_v4_vl import HYV4VLHyperConnection, HYV4VLHyperHead
+
+    from gptqmodel.models.ports.hy_v4_vl.modeling import _HyperConnection, _HyperHead
+
+    config = SimpleNamespace(hc_mult=4, hc_eps=0.001, hc_magnitude=0.01, rms_norm_eps=1e-5, hidden_size=8)
+    torch.manual_seed(32)
+    reference_connection = HYV4VLHyperConnection(config).cuda()
+    local_connection = _HyperConnection(config).cuda()
+    fn = torch.randn(8, 32, device="cuda") * 0.1
+    base = torch.randn(8, device="cuda") * 0.1
+    scale = torch.tensor([0.01, 0.01], device="cuda")
+    for module in (reference_connection, local_connection):
+        module.fn.data.copy_(fn)
+        module.base.data.copy_(base)
+        module.scale.data.copy_(scale)
+
+    streams = torch.randn(2, 3, 4, 8, device="cuda") * 2
+    with torch.autocast("cuda", dtype=torch.bfloat16), torch.no_grad():
+        expected_post, expected_output = reference_connection(streams)
+        actual_post, actual_output = local_connection(streams)
+    assert actual_post.dtype == expected_post.dtype == torch.float32
+    torch.testing.assert_close(actual_post, expected_post, atol=0, rtol=0)
+    torch.testing.assert_close(actual_output, expected_output, atol=0, rtol=0)
+
+    reference_head = HYV4VLHyperHead(config).cuda()
+    local_head = _HyperHead(config).cuda()
+    hc_fn = torch.randn(4, 32, device="cuda") * 0.1
+    hc_base = torch.randn(4, device="cuda") * 0.1
+    hc_scale = torch.tensor([0.01], device="cuda")
+    for module in (reference_head, local_head):
+        module.hc_fn.data.copy_(hc_fn)
+        module.hc_base.data.copy_(hc_base)
+        module.hc_scale.data.copy_(hc_scale)
+    with torch.autocast("cuda", dtype=torch.bfloat16), torch.no_grad():
+        expected_head = reference_head(streams)
+        actual_head = local_head(streams)
+    torch.testing.assert_close(actual_head, expected_head, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_half_precision_logits_match_reference(tmp_path, dtype):
+    with torch.random.fork_rng(), torch.inference_mode():
+        torch.manual_seed(156)
+        ReferenceModel(ReferenceConfig(**tiny_config())).save_pretrained(tmp_path)
+        options = {"dtype": dtype, "attn_implementation": "eager"}
+        model = HYV4VLQModel.loader.load(tmp_path, **options)
+        reference = ReferenceModel.from_pretrained(tmp_path, **options)
+        ids = torch.tensor([[1, 3, 7, 9, 8, 12]])
+        torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=1e-5, rtol=1e-5)

@@ -52,11 +52,18 @@ class _HyperConnection(nn.Module):
         self.scale = nn.Parameter(torch.full((2,), 0.01))
 
     def forward(self, streams):
-        flat = streams.flatten(-2).float()
-        mix = F.linear(F.rms_norm(flat, (flat.shape[-1],), eps=self.norm_eps), self.fn.float())
-        pre, post = (mix * self.scale.repeat_interleave(self.streams) + self.base).chunk(2, -1)
-        x = ((pre.sigmoid() + self.eps).unsqueeze(-1) * streams).sum(-2)
-        return (post.sigmoid() * self.magnitude + self.eps).to(streams.dtype), x.to(streams.dtype)
+        device_type = streams.device.type if isinstance(streams.device.type, str) else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            flat = streams.flatten(-2).float()
+            inverse_rms = torch.rsqrt(flat.square().mean(-1, keepdim=True) + self.norm_eps)
+            mix = F.linear(flat, self.fn.float()) * inverse_rms
+            pre_b, post_b = self.base.split(self.streams, dim=-1)
+            pre_scale, post_scale = self.scale.unbind(0)
+            pre_logits, post_logits = mix.split(self.streams, dim=-1)
+            pre = torch.sigmoid(pre_logits * pre_scale + pre_b) + self.eps
+            post = self.magnitude * torch.sigmoid(post_logits * post_scale + post_b) + self.eps
+            x = torch.sum(pre.unsqueeze(-1) * streams, dim=2)
+        return post, x.to(streams.dtype)
 
 
 class _HyperHead(nn.Module):
@@ -69,10 +76,14 @@ class _HyperHead(nn.Module):
         self.norm_eps = config.rms_norm_eps
 
     def forward(self, streams):
-        flat = streams.flatten(-2).float()
-        logits = F.linear(F.rms_norm(flat, (flat.shape[-1],), eps=self.norm_eps), self.hc_fn.float())
-        gates = (logits * self.hc_scale + self.hc_base).sigmoid() + self.eps
-        return (streams * gates.unsqueeze(-1)).sum(-2).to(streams.dtype)
+        device_type = streams.device.type if isinstance(streams.device.type, str) else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            flat = streams.flatten(-2).float()
+            inverse_rms = torch.rsqrt(flat.square().mean(-1, keepdim=True) + self.norm_eps)
+            mixes = F.linear(flat, self.hc_fn.float()) * inverse_rms
+            pre = torch.sigmoid(mixes * self.hc_scale.float() + self.hc_base.float()) + self.eps
+            out = (pre.unsqueeze(-1) * streams).sum(dim=2)
+        return out.to(streams.dtype)
 
 
 class _RotaryEmbedding(DeepseekV32RotaryEmbedding):
@@ -251,14 +262,17 @@ class _DecoderLayer(nn.Module):
         prev_topk_indices=None,
         **kwargs,
     ):
+        dtype = x.dtype
+        residual = x
         weights, merged = self.attn_hc(x)
         delta, indices = self.self_attn(
             self.input_layernorm(merged), attention_mask, position_embeddings, position_ids, cache, prev_topk_indices
         )
-        x = x + weights[..., None] * delta.unsqueeze(-2)
+        x = (weights.float().unsqueeze(-1) * delta.float().unsqueeze(-2) + residual.float()).to(dtype)
+        residual = x
         weights, merged = self.ffn_hc(x)
         delta = self.mlp(self.post_attn_layernorm(merged))
-        return x + weights[..., None] * delta.unsqueeze(-2), indices
+        return (weights.float().unsqueeze(-1) * delta.float().unsqueeze(-2) + residual.float()).to(dtype), indices
 
 
 class HYV4VLTextModel(DeepseekV32ModelBase):
