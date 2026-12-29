@@ -1943,6 +1943,95 @@ activations, FP16/FP32 scales and FP16/BF16/FP32/FP64 biases.
 [Tests](../tests/kernels/test_tritonv2_dense_peak_memory.py) and
 [AWQ tests](../tests/kernels/test_awq_triton_bias_inplace_memory.py).
 
+## AWQ quantization scale folding and Triton GEMM scratch
+
+AWQ quantization writes its searched channel scale back into the live
+parameter and then clamps each projection group. The Triton GEMM used by
+`AwqGEMMTritonLinear` also runs during validation and benchmarking. Both paths
+used to allocate a full-weight plane beside the tensor they were transforming.
+
+```mermaid
+flowchart TD
+    subgraph OLD["Before: full-size temporaries"]
+        W0["live weight [out, in]"] --> R0["reshape view"]
+        R0 --> C0["torch.clamp result<br/>second full weight plane"]
+        C0 --> A0["assign back to .data"]
+        S0["scales"] --> F0["FP32 copy of every scale"]
+        F0 --> K0["awq_gemm_kernel"]
+        K0 --> O0["FP32/FP64 result [M, N]"]
+        O0 --> D0["cast plane [M, N] to output dtype"]
+        C0 --> G0["shared capture clone before first division"]
+    end
+```
+
+```mermaid
+flowchart TD
+    subgraph NEW["After: in-place and single-plane"]
+        W1["live weight [out, in]"] --> V1["cutlass_awq_clip_kernel<br/>in place on CUDA"]
+        V1 --> C1["torch clamp_ fallback<br/>CPU, small, or strided"]
+        S1["scales as stored"] --> K1["awq_gemm_kernel<br/>wide-scale path chosen in kernel"]
+        K1 --> O1["single result [M, N] in requested output dtype"]
+        W2["shared capture"] --> P1["apply last group scale once<br/>no pristine clone"]
+        P2["finite fold check"] --> T1["4 Mi element row tiles"]
+    end
+```
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| `apply_clip` | `torch.clamp` allocated a second `[out, in]` weight plane, then replaced `.data` storage | `cutlass_awq_clip_kernel` clamps in place on CUDA; torch `clamp_` fallback for CPU, small or strided weights |
+| `apply_scale` shared capture | Cloned the full captured activation before dividing it for a second scale group | Records the last applied group's scale and divides once after all groups |
+| `_require_finite_fold` | `torch.isfinite(parameter).all()` promoted the whole half-precision weight to FP32 plus a bool mask | Scans dim-0 tiles of at most 4 Mi elements on the parameter's device |
+| `awq_gemm_triton` single-split result | Allocated an FP32/FP64 result plane and cast a second full output plane | Kernel writes the requested output dtype directly from its wider accumulator |
+| `awq_gemm_triton` BF16/wide scales | Copied the entire scale table to FP32 before launch | Kernel selects the FP64 wide-scale path from operand dtypes; no host scale copy |
+
+Measured on an RTX 4090 (SM89, `torch 2.15.0+cu132`, Triton 3.9.0) with
+`torch.cuda.max_memory_allocated` deltas, synchronized, median of 15 runs after
+2 warm-ups; GEMM and clip latency use an interleaved same-process A/B. The
+GEMM parity matrix in `tests/kernels/test_awq_triton_gemm_scratch.py` is
+bit-identical to the pre-change host allocation path.
+
+| Case | Before peak | After peak | Before median | After median |
+| --- | ---: | ---: | ---: | ---: |
+| `apply_clip` 11008x4096 FP16 | 86.67 MiB | <0.01 MiB | 0.221 ms | 0.206 ms |
+| `scale_fc_fc` 11008x4096 FP16 each | 215.00 MiB | 20.00 MiB | 1.726 ms | 1.192 ms |
+| AWQ GEMM 2048x4096x4096 FP16 act, FP16 scale, FP16 out | 48.00 MiB | 16.00 MiB | 1.042 ms | 1.037 ms |
+| AWQ GEMM 2048x4096x4096 FP16 act, FP32 scale, FP16 out | 80.00 MiB | 16.00 MiB | 4.359 ms | 4.242 ms |
+| AWQ GEMM 2048x4096x4096 BF16 act, FP16 scale, BF16 out | 80.50 MiB | 16.00 MiB | 4.670 ms | 4.729 ms |
+| AWQ GEMM 2048x4096x4096 FP16 act, FP16 scale, FP32 out | 32.00 MiB | 32.00 MiB | 1.005 ms | 1.012 ms |
+| Finite fold check 11008x4096 FP16 | 215.00 MiB | 20.00 MiB | 0.601 ms | 0.353 ms |
+
+The last row is the control: its accumulator and output dtype already matched,
+so it has no extra cast plane to remove.
+
+### Kernel contract
+
+`cutlass_awq_clip_kernel` (`gptqmodel/quantization/awq/modules/triton/gemm.py`)
+clamps a contiguous FP16/BF16/FP32 AWQ weight in place against
+`[rows, groups, 1]` bounds. It runs one elementwise pass with no allocation,
+preserves NaN and signed-zero behavior with comparisons, and is selected only
+for CUDA weights with at least 1M elements; all other shapes use the Torch
+fallback. Its measured 11008x4096 FP16 peak is below 0.01 MiB (base:
+86.67 MiB) and median 0.206 ms (base: 0.221 ms).
+
+| Field | Value |
+| --- | --- |
+| Operation | 4-bit AWQ dequantize-and-GEMM with FP16/BF16 activations, FP16/BF16/FP32 scales, optional FP64 wide-scale accumulation, and fused bias epilogue |
+| Regimes | Small-M decode (M <= 128) and large-M prefill (M > 128); group sizes 32/64/128 or full K; N multiple of 8; `split_k_iters` in {1,2,4,8,16,32} |
+| Dispatch domain | `AwqGEMMTritonLinear` selects fused vs dense via `select_awq_triton_plan`; `awq_gemm_triton` validates shapes, dtypes, contiguity and tile/split bounds; wide-scale path is chosen inside the kernel from `a_ptr` and `scales_ptr` element types |
+| Layouts | `qweight [K, N/8]` int32, `qzeros [K/G, N/8]` int32, `scales [K/G, N]` FP16/BF16/FP32, contiguous; output `[M, N]` in requested dtype |
+| Numerics | Input FP16/BF16; accumulator FP32 for narrow scales, FP64 for wide scales or BF16 activations; one store cast to the requested output dtype; validated within 4 output ULPs of an independent FP64 Torch oracle |
+| Determinism | Single-split path has no atomics; split-K uses `tl.atomic_add` and is restricted to `split_k_iters == 1` under deterministic algorithms |
+| Arch coverage | NVIDIA SM89 (RTX 4090) run for this change; ROCm not run here (existing portable GEMV tests cover ROCm) |
+| Resources | No persistent scratch; single output plane only for `split_k_iters == 1`; split-K keeps a zeroed accumulation plane |
+| Runtime contract | No host sync or data-dependent branch; `SUPPORTS_GRAPH_CAPTURE` behavior unchanged; wide-scale decision is constexpr on operand dtypes |
+| Selectability | `backend=awq_gemm_triton` selects the Triton class; `scheduler.AwqTritonPlan(path="fused"|"dense")` and `split_k_iters` control the plan |
+
+Regression tests:
+`tests/test_awq_quant_scale_scratch.py` and
+`tests/kernels/test_awq_triton_gemm_scratch.py`. The allocation assertions fail
+on base commit `9b473d5e6` (16 failures, 10 controls pass) and pass after the
+change.
+
 ## Portable AWQ GEMV and GEMV_FAST decode scratch
 
 The portable readers decode packed weights on every call. The old GEMV reader
