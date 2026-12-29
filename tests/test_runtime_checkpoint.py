@@ -1259,6 +1259,26 @@ def test_natural_sort_bounds_unique_parts():
     assert len(cache) <= 4096
 
 
+@pytest.mark.parametrize("late_inversion", [False, True])
+def test_large_converter_load_reuses_natural_source_order(monkeypatch, late_inversion):
+    from gptqmodel_torch.runtime import checkpoint_engine as engine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Ordered keys and short tails should avoid a full sort")
+
+    class Converter:
+        def rename_source_key(self, key):
+            return "packed", "expert"
+
+    names = [f"expert.{i}" for i in range(128)]
+    if late_inversion:
+        names[-2:] = reversed(names[-2:])
+    state = {key: int(key.split(".")[1]) for key in names}
+    monkeypatch.setattr(engine, "sorted", unexpected, raising=False)
+    entries = engine._checkpoint_load_entries(state, [], [Converter()], None, {}, {"expert"})
+    assert [entry[-1] for entry in entries] == list(range(128))
+
+
 def test_ordered_converter_sorts_again_only_after_rename(monkeypatch):
     from gptqmodel_torch.runtime import checkpoint_engine as engine
 
