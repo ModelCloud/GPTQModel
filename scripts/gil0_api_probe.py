@@ -1583,6 +1583,42 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             torch.testing.assert_close(encoded.centers, expected, atol=1e-7, rtol=1e-6)
         return True
 
+    gptvq_thread = threading.local()
+    gptvq_worker_lock = threading.Lock()
+    gptvq_workers = 0
+
+    def gptvq_covariance_inverse() -> None:
+        from gptqmodel.quantization.gptvq import _invert_covariance
+
+        nonlocal gptvq_workers
+        if not hasattr(gptvq_thread, "device"):
+            with gptvq_worker_lock:
+                worker = gptvq_workers
+                gptvq_workers += 1
+            gptvq_thread.device = worker % 2
+            gptvq_thread.scale = float(2 ** worker)
+            gptvq_thread.stream = torch.cuda.Stream(device=gptvq_thread.device)
+
+        device = gptvq_thread.device
+        scale = gptvq_thread.scale
+        torch.cuda.set_device(device)
+        with torch.cuda.stream(gptvq_thread.stream):
+            for dtype in (torch.float32, torch.float64):
+                # The nonsingular inverse is exactly [[1,-1],[-1,2]] / scale.
+                # The singular block has eigenvalues 2 and 0 and uses the first ridge.
+                matrices = torch.tensor(
+                    [[2, 1], [1, 1]], dtype=dtype, device=device,
+                ).repeat(128, 1, 1) * scale
+                matrices[-1] = torch.diag(matrices.new_tensor([2 * scale, 0]))
+                expected = torch.tensor(
+                    [[1, -1], [-1, 2]], dtype=dtype, device=device,
+                ).repeat(128, 1, 1) / scale
+                expected[-1] = torch.diag(expected.new_tensor([1 / (2 + 1e-6), 1e6])) / scale
+                actual = _invert_covariance(matrices)
+                torch.testing.assert_close(actual, expected, rtol=1e-6, atol=0.0)
+        gptvq_thread.stream.synchronize()
+        assert not sys._is_gil_enabled()
+
     vptq_segment_thread = threading.local()
     vptq_segment_lock = threading.Lock()
     vptq_segment_next_device = [0]
@@ -2017,6 +2053,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "GPTQ weight scale floor": gptq_weight_scale_floor,
         "Paro affine fit": paro_affine_fit,
         "VQRound vector codebook": vqround_codebook,
+        "GPTVQ covariance inverse": gptvq_covariance_inverse,
         "VPTQ deterministic segment sum": vptq_segment_sum,
         "gptqmodel_nfx.nf12.prefill_gate": nf12_prefill_gate,
         "torch.cuda.current_stream": lambda: str(torch.cuda.current_stream()),
@@ -2158,6 +2195,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "GPTQ weight scale floor",
                 "Paro affine fit",
                 "VQRound vector codebook",
+                "GPTVQ covariance inverse",
                 "VPTQ deterministic segment sum",
                 "Native CUDA/HIP QR",
                 "Tensor.record_stream",
@@ -2203,6 +2241,7 @@ def run_child(name: str) -> int:
         "Native GPU eigh",
         "CUDA/HIP Cholesky inverse out",
         "VQRound vector codebook",
+        "GPTVQ covariance inverse",
         "VPTQ deterministic segment sum",
         "CUDA/HIP FP64 triangular solve",
         "Native CUDA/HIP LU",

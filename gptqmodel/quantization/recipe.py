@@ -73,6 +73,7 @@ _OTHER_METHODS: Dict[str, str] = {
     "nvfp4": "NVFP4Config",
     "paro": "ParoConfig",
     "recast": "ReCastConfig",
+    "gptvq": "GPTVQConfig",
     "sinq": "SINQConfig",
     "tetra": "TetraConfig",
     "twla": "TWLAConfig",

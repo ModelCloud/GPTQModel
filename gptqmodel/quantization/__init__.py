@@ -33,6 +33,7 @@ from .config import (
                      KronQConfig,
                      SqueezeLLMConfig,
                      ReCastConfig,
+                     GPTVQConfig,
                      EBSSConfig,
                      DRQConfig,
                      EXL3Config,

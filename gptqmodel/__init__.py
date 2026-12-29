@@ -502,6 +502,7 @@ from .quantization import (
     GoldenSectionScaleSolverConfig,
     GPTAQConfig,
     GPTQConfig,
+    GPTVQConfig,
     HeldOut,
     JointQConfig,
     KronQConfig,
