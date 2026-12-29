@@ -76,7 +76,7 @@ def dory_interpolate(state, proposal, strength, scale):
 
 
 def dory_gate(projected, scale, initial_scale, width):
-    return torch.sigmoid(projected * ((scale / initial_scale).square() * width**0.5))
+    return torch.sigmoid(projected * (scale * (width**0.25 / initial_scale)).square())
 
 
 def dory_ffn_input(gate, feature, gate_scale, feature_scale, activation, width_scale):
@@ -100,7 +100,7 @@ class _DoryAttention(_Attention):
 
     def position_qk(self, q, k, rotations):
         q, k = super().position_qk(q, k, rotations)
-        scale = (self.sqk / self.initial).square().view(1, -1, 1, self.head_dim) * self.head_dim
+        scale = (self.sqk * (self.head_dim**0.5 / self.initial)).square().view(1, -1, 1, self.head_dim)
         return q * scale.to(q.dtype), k
 
     def forward(self, x, rotations, mask, cache, *, cache_slot=None, write=True):
@@ -221,7 +221,7 @@ class StandaloneDory(_StandaloneDecoder):
     def project_logits(self, hidden):
         # Use the same CUDA reduction shape for prefill and append.
         logits = fixed_row_projection(hidden, self.lm_head, CUDA_PROJECTION_TILE_ROWS)
-        return logits.float() * (self.lm_head.logit_scale.float() / self.config["initializer_range"])
+        return logits.float() * (self.lm_head.logit_scale.float() * (1 / self.config["initializer_range"]))
 
     def normalize_checkpoint_index(self, index):
         aliases = {value: key for key, value in dory_release_names(self.config["layers_hidden"]).items()}

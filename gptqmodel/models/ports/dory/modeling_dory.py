@@ -58,7 +58,7 @@ class DoryAttention(nn.Module):
         k = self.k_norm(self.k(hidden_states).view(shape)).transpose(1, 2)
         v = self.v(hidden_states).view(shape).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
-        q_scale = (self.sqk / self.config.initializer_range).square() * self.head_dim
+        q_scale = (self.sqk * (self.head_dim**0.5 / self.config.initializer_range)).square()
         q = q * q_scale.view(1, -1, 1, self.head_dim).to(q.dtype)
         if cache is not None:
             if write:
@@ -186,7 +186,7 @@ class DoryLMHead(nn.Linear):
         self.initial_scale = config.initializer_range
 
     def forward(self, x):
-        return super().forward(x).float() * (self.logit_scale.float() / self.initial_scale)
+        return super().forward(x).float() * (self.logit_scale.float() * (1 / self.initial_scale))
 
 
 class DoryForCausalLM(DoryModelBase, GenerationMixin):

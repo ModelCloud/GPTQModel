@@ -271,3 +271,66 @@ def test_dory_publisher_layout_matches_meta_weight_inventory():
     assert names["backbone.layers.70.attn_alpha"] == names["backbone.layers.71.mlp_alpha"] == (2560,)
     assert names["lm_head.logit_scale"] == (131072,)
     assert len(names) == 36 * 14 + 3
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_dory_scaling_arithmetic_matches_reference_exact(dtype):
+    from types import SimpleNamespace
+
+    from gptqmodel_torch.dory import StandaloneDory, _DoryAttention, dory_gate
+
+    torch.manual_seed(73)
+    c = config("dory", recurrent_kv_cache_mode="per_loop")
+    original, candidate = models_for(c, "eager", dtype)
+    ids = torch.tensor([[3, 8, 4, 2, 6, 5], [0, 0, 5, 7, 6, 9]])
+    mask = ids.ne(0)
+
+    with torch.inference_mode():
+        ref_out = original(ids, attention_mask=mask)
+        got_out = candidate(ids, attention_mask=mask)
+        torch.testing.assert_close(got_out.logits[mask], ref_out.logits[mask], atol=0, rtol=0)
+
+        ref_attn = original.model.layers[0].self_attn
+        hidden = torch.randn(2, 6, c.hidden_size, dtype=dtype)
+        ref_gate = torch.sigmoid(hidden * (ref_attn.s_gate * ref_attn.s_gate_scale).square())
+        got_gate = dory_gate(hidden, ref_attn.s_gate, c.initializer_range, c.hidden_size)
+        torch.testing.assert_close(got_gate, ref_gate, atol=0, rtol=0)
+
+        std_attn = _DoryAttention(
+            {
+                "model_type": "dory",
+                "hidden_size": c.hidden_size,
+                "attention_bias": c.attention_bias,
+                "initializer_range": c.initializer_range,
+            },
+            0,
+            c.num_attention_heads,
+            c.num_key_value_heads,
+            c.head_dim,
+            None,
+        ).to(dtype=dtype).eval()
+        with torch.no_grad():
+            std_attn.sqk.copy_(ref_attn.sqk)
+        q = torch.randn(2, c.num_attention_heads, 6, c.head_dim, dtype=dtype)
+        k = torch.randn(2, c.num_key_value_heads, 6, c.head_dim, dtype=dtype)
+        cos = torch.ones(1, 6, c.head_dim, dtype=dtype)
+        sin = torch.zeros(1, 6, c.head_dim, dtype=dtype)
+        ref_q_scale = (ref_attn.sqk * ref_attn.sqk_scale).view(1, -1, 1, c.head_dim).square()
+        got_q, _ = std_attn.position_qk(q, k, (cos, sin))
+        torch.testing.assert_close(got_q, q * ref_q_scale.to(dtype), atol=0, rtol=0)
+        plain_lm_head = torch.nn.Linear(c.hidden_size, c.vocab_size, bias=False).to(dtype=dtype)
+        with torch.no_grad():
+            plain_lm_head.weight.copy_(original.lm_head.weight)
+        plain_lm_head.register_parameter(
+            "logit_scale", torch.nn.Parameter(original.lm_head.logit_scale.detach().clone())
+        )
+        standalone_stub = SimpleNamespace(
+            config={"initializer_range": c.initializer_range},
+            lm_head=plain_lm_head,
+        )
+        torch.testing.assert_close(
+            StandaloneDory.project_logits(standalone_stub, hidden),
+            original.lm_head(hidden),
+            atol=0,
+            rtol=0,
+        )
