@@ -489,10 +489,12 @@ def recast_token_loss(
     scale = torch.ldexp(torch.ones_like(magnitude), exponent - 1)
     normalized_target = targ_rows / scale
     diff = prod_rows / scale - normalized_target
-    numerator = diff.square().sum(dim=-1)
     denominator = normalized_target.square().sum(dim=-1)
     normalized_floor = (floor_root / scale[:, 0]).square()
-    return (numerator / torch.maximum(denominator, normalized_floor)).mean()
+    # Apply the token norm before squaring so a large prediction cannot
+    # overflow the sum while the relative error is still representable.
+    norm = torch.maximum(denominator, normalized_floor).sqrt()
+    return (diff / norm[:, None]).square().sum(dim=-1).mean()
 
 
 def _encode_fixed_grid(

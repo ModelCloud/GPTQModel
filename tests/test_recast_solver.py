@@ -380,6 +380,23 @@ def test_token_loss_matches_scalar_oracle(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("target_value,prediction", [(1.0, 1e18), (0.0, 1e12)])
+def test_token_loss_large_prediction_matches_wide_gradients(device, target_value, prediction):
+    target = torch.full((1, 4096), target_value, device=device, requires_grad=True)
+    produced = torch.full_like(target, prediction, requires_grad=True)
+    wide = produced.detach().double().requires_grad_()
+    ref = target.detach().double().requires_grad_()
+    expected = ((wide - ref).square().sum(-1) / ref.square().sum(-1).clamp_min(1e-8)).mean()
+
+    loss = recast.recast_token_loss(produced, target)
+    torch.testing.assert_close(loss, expected.float(), atol=0, rtol=2e-6)
+    actual_grad = torch.autograd.grad(loss, (produced, target))
+    expected_grad = torch.autograd.grad(expected, (wide, ref))
+    for actual, reference in zip(actual_grad, expected_grad):
+        torch.testing.assert_close(actual, reference.float(), atol=0, rtol=2e-6)
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("amplitude", [1e20, 2e38])
 def test_token_loss_handles_large_finite_activations(device, amplitude):
     target = torch.tensor([[amplitude, -amplitude]], dtype=torch.float32, device=device)
