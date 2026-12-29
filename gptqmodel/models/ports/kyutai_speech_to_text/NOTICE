@@ -1,0 +1,6 @@
+Kyutai Speech-to-Text and Mimi are independently implemented against the released
+Kyutai stt-2.6b-en-trfs configuration, checkpoint tensor layout and behavior.
+Transformers 5.26.0 is used as a test oracle for the released inference interface.
+
+https://huggingface.co/kyutai/stt-2.6b-en-trfs/tree/005de8e7800698a4c9963a5ac000e185b410c2f5
+https://arxiv.org/abs/2410.00037

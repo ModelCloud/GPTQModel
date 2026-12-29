@@ -2364,6 +2364,10 @@
       "definition": "KlearQModel",
       "reason": "Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified."
     },
+    "kyutai_speech_to_text": {
+      "definition": "KyutaiSpeechToTextQModel",
+      "reason": "The audio-conditioned decoder uses split attention projections and a fused gate/up matrix. Whole-model fusion remains unqualified."
+    },
     "laguna": {
       "definition": "LagunaQModel",
       "loader": "AutoModelForCausalLM",

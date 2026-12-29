@@ -667,6 +667,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig": [
         "mllama_text_model"
     ],
+    "gptqmodel.models.ports.kyutai_speech_to_text.configuration.KyutaiSpeechToTextConfig": [
+        "kyutai_speech_to_text"
+    ],
     "gptqmodel.models.ports.native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig": [
         "nemotron_asr_streaming"
     ],

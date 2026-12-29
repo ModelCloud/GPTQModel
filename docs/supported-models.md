@@ -247,6 +247,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [LED long-document summarization](#led-long-document-summarization) | `led` |
 | [Pegasus-X long-document summarization](#pegasus-x-long-document-summarization) | `pegasus_x` |
 | M2M100 and dense NLLB | `m2m_100` |
+| [Kyutai Speech-to-Text](#kyutai-speech-to-text) | `kyutai_speech_to_text` |
 | [NVIDIA Nemotron ASR Streaming](#nvidia-nemotron-asr-streaming) | `nemotron_asr_streaming` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
@@ -2419,6 +2420,31 @@ GPTQ and plain AWQ pack ten linears per decoder block. The encoder and
 shared embeddings stay in floating point. Use paired source and target
 calibration rows as for T5.
 
+
+### Kyutai Speech-to-Text
+
+The native port supports the released [Kyutai STT 2.6B English checkpoint](https://huggingface.co/kyutai/stt-2.6b-en-trfs/tree/005de8e7800698a4c9963a5ac000e185b410c2f5). It accepts 24 kHz mono audio and uses Tokenicer to decode transcript tokens.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("kyutai/stt-2.6b-en-trfs", device="cuda:0")
+batch = model.processor(waveform_24khz, sampling_rate=24000, return_tensors="pt").to(model.model.device)
+tokens = model.generate(**batch)
+transcript = model.processor.batch_decode(tokens[:, 1:].cpu(), skip_special_tokens=True)
+```
+
+The processor adds the release's initial silence and trailing delay. The Mimi codec encodes
+audio frames, and the temporal decoder sums each frame's codebook embeddings with its text
+token embedding. For single-recording streaming, pass complete, processor-padded
+waveform blocks with shape `[1, 1, samples]` to `model.model.generate_stream(blocks)`.
+Each block has a sample count divisible by 1,920. The decoder and Mimi encoder keep
+separate bounded attention caches, and convolution history belongs to the stream.
+
+GPTQ and plain AWQ pack the decoder's 288 attention and feed-forward projections.
+The Mimi codec, joint embedding and independently stored text head stay dense.
+Pass processor outputs as calibration rows to `CalibrationConfig`. For teacher-forced
+calibration, include one text ID per complete codec frame, starting with BOS.
 
 ### NVIDIA Nemotron ASR Streaming
 
