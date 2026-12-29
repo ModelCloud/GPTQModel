@@ -93,7 +93,9 @@ def test_hgnet_stem_stages_and_svtr_match_reference(implementation):
 
 
 def _fixture(destination, characters):
-    model = PPOCRV5ServerRecForTextRecognition(PPOCRV5ServerRecConfig(**_TINY_CONFIG)).eval()
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(2026)
+        model = PPOCRV5ServerRecForTextRecognition(PPOCRV5ServerRecConfig(**_TINY_CONFIG)).eval()
     state = model.state_dict()
     legacy = {
         "model.backbone.embedder.stem1.convolution.weight": "feature_extractor.stem.layers.0.conv.weight",
@@ -145,9 +147,13 @@ def test_calibration_packs_svtr_and_preserves_dense_server_and_ctc_weights(tmp_p
     working = GPTQModel.load(source, quant=quant, **options)
     geometry = {"height": 48, "width": 96}
     rows = []
-    for text in ("Ship 14", "Street", "A B 19"):
-        image = Image.new("RGB", (41, 17), "white")
-        ImageDraw.Draw(image).text((1, 2), text, fill="black")
+    # Each crop contributes 12 SVTR positions. Give the 48-channel MLP a
+    # larger calibration set with different characters, widths and contrast.
+    lines = ("Ship 14", "Street", "A B 19", "Gate 27", "Invoice 48", "Row W", "Coffee", "40% off")
+    for index, text in enumerate(lines):
+        background, foreground = ("white", "black") if index % 2 == 0 else ("black", "white")
+        image = Image.new("RGB", (47 + 3 * index, 17 + index % 3), background)
+        ImageDraw.Draw(image).text((1 + index % 4, 2), text, fill=foreground)
         rows.append(working.processor(image, size=geometry, pad_size=geometry))
     working.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
 
