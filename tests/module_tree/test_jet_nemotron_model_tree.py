@@ -145,8 +145,8 @@ def test_real_decoder_weight_owners_resolve_in_plan():
 
     jet, attention, sliding = model.model.layers
     assert type(jet.self_attn).__name__ == "JetNemotronMixer"
-    assert type(attention.self_attn).__name__ == "JetNemotronAttention"
-    assert type(sliding.self_attn).__name__ == "JetNemotronAttention"
+    assert type(attention.self_attn).__name__ == "JetNemotronAttn"
+    assert type(sliding.self_attn).__name__ == "JetNemotronAttn"
     assert {name for name, _ in jet.named_children()} == {
         "input_layernorm",
         "self_attn",

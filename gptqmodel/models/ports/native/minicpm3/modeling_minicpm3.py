@@ -14,7 +14,7 @@ from ..granite import modeling_granite as granite
 from ..llama.modeling_llama import (
     LlamaRotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
     repeat_kv,
     rotate_half,
 )
@@ -44,7 +44,7 @@ class MiniCPM3MLP(latent.DeepseekV3MLP):
     pass
 
 
-class MiniCPM3Attention(latent.DeepseekV3Attention):
+class MiniCPM3Attn(latent.DeepseekV3Attn):
     norm_class = MiniCPM3RMSNorm
 
 
@@ -53,7 +53,7 @@ class MiniCPM3DecoderLayer(granite.GraniteDecoderLayer):
         nn.Module.__init__(self)
         self.hidden_size = config.hidden_size
         self.residual_scale = self.residual_multiplier = config.scale_depth / sqrt(config.layers_hidden)
-        self.self_attn = MiniCPM3Attention(config, layer_idx)
+        self.self_attn = MiniCPM3Attn(config, layer_idx)
         self.mlp = MiniCPM3MLP(config)
         self.input_layernorm = MiniCPM3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = MiniCPM3RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -67,7 +67,7 @@ class MiniCPM3ModelBase(granite.GraniteModelBase):
 
     config_class = MiniCPM3Config
     _no_split_modules = ["MiniCPM3DecoderLayer"]
-    _can_record_outputs = {"hidden_states": MiniCPM3DecoderLayer, "attentions": MiniCPM3Attention}
+    _can_record_outputs = {"hidden_states": MiniCPM3DecoderLayer, "attentions": MiniCPM3Attn}
 
 
 class MiniCPM3Model(MiniCPM3ModelBase, granite.GraniteModel):

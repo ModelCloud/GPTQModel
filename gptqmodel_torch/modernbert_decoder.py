@@ -6,7 +6,7 @@ from torch import nn
 
 from .activations import ACT2FN
 from .llama import (
-    _Attention,
+    _Attn,
     _positive_int,
     _rope_config,
     _rotary,
@@ -20,7 +20,7 @@ def _norm(config):
     return nn.LayerNorm(config["hidden_size"], eps=config.get("norm_eps", 1e-5), bias=config.get("norm_bias", False))
 
 
-class _ModernAttention(_Attention):
+class _ModernAttn(_Attn):
     output_projection_name = "out"
 
     def __init__(self, config, index, heads, head_dim, group):
@@ -46,7 +46,7 @@ class _Layer(nn.Module):
         super().__init__()
         self.kind = kind
         self.attn_norm = _norm(config) if index else nn.Identity()
-        self.self_attn = _ModernAttention(config, index, heads, head_dim, group)
+        self.self_attn = _ModernAttn(config, index, heads, head_dim, group)
         self.mlp_norm = _norm(config)
         self.mlp = _MLP(config, group)
 

@@ -11,7 +11,7 @@ from .activations import ACT2FN
 from .gemma_config import gemma3_rotary_config, gemma3_text_config, gemma_decoder_config
 from .llama import (
     _MLP,
-    _Attention,
+    _Attn,
     _Layer,
     _rope_config,
     _StandaloneDecoder,
@@ -52,7 +52,7 @@ class _GemmaNorm(nn.Module):
         return (normalized * (1 + self.weight.float())).to(hidden.dtype)
 
 
-def _gemma_attention(q, k, v, mask, scale, softcap=None, *, causal=True, dropout=0.0):
+def _gemma_attn(q, k, v, mask, scale, softcap=None, *, causal=True, dropout=0.0):
     """Compute head-major attention with one K/V matrix per group of query heads."""
     batch, heads, queries, width = q.shape
     kv_heads, keys = k.shape[1:3]
@@ -74,7 +74,7 @@ def _gemma_attention(q, k, v, mask, scale, softcap=None, *, causal=True, dropout
     return context.reshape(batch, heads, queries, v.size(-1))
 
 
-class _GemmaAttention(_Attention):
+class _GemmaAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.scale = config["query_pre_attn_scalar"] ** -0.5
@@ -97,7 +97,7 @@ class _GemmaAttention(_Attention):
         v = self.v(x).reshape(shape).transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.index)
-        out = _gemma_attention(q, k, v, mask, self.scale, self.softcap)
+        out = _gemma_attn(q, k, v, mask, self.scale, self.softcap)
         return self.out(out.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
@@ -112,7 +112,7 @@ class _GemmaMLP(_MLP):
 
 
 class _GemmaLayer(_Layer):
-    attention_class = _GemmaAttention
+    attn_class = _GemmaAttn
     mlp_class = _GemmaMLP
     norm_class = _GemmaNorm
 

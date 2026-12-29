@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from ..mellum import MellumModelBase
 from ..native.laguna.modeling_laguna import LagunaRotaryEmbedding
 from ..native.llama.configuration_llama import LlamaConfig
-from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, eager_attention_forward
+from ..native.llama.modeling_llama import LlamaRMSNorm, apply_rotary_pos_emb, eager_attn_forward
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeExperts, Qwen3MoeForCausalLM
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -121,7 +121,7 @@ class ZayaQKNorm(nn.Module):
         return normalize(q), normalize(k) * self.temp.view(1, 1, -1, 1)
 
 
-class ZayaAttention(nn.Module):
+class ZayaAttn(nn.Module):
     def __init__(self, config, idx):
         super().__init__()
         self.config = config
@@ -144,7 +144,7 @@ class ZayaAttention(nn.Module):
         k = torch.cat((kr, k[..., rotary_width:]), dim=-1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = interface(self, q, k, v, attention_mask, scaling=self.scaling,
                                      sliding_window=self.sliding_window,
                                      dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
@@ -214,7 +214,7 @@ class ZayaDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, idx):
         super().__init__()
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.self_attn = ZayaAttention(config, idx)
+        self.self_attn = ZayaAttn(config, idx)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = ZayaSparseMoE(config, idx)
         self.post_attn_residual_scale = ZayaResidualScale(config)
@@ -235,7 +235,7 @@ class ZayaModel(MellumModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(ZayaRouter, index=0),
         "hidden_states": ZayaDecoderLayer,
-        "attentions": ZayaAttention,
+        "attentions": ZayaAttn,
     }
 
     def __init__(self, config):

@@ -20,7 +20,7 @@ from gptqmodel_torch.llama4_vision import (
     Llama4VisionRotaryEmbedding,
 )
 from gptqmodel_torch.llama4_vision import (
-    Llama4VisionAttention as SharedVisionAttention,
+    Llama4VisionAttn as SharedVisionAttn,
 )
 from gptqmodel_torch.llama4_vision import (
     Llama4VisionEncoderLayer as SharedVisionEncoderLayer,
@@ -57,7 +57,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
-from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attention_forward
+from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attn_forward
 from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionConfig
 from ...runtime import initialization as init
 
@@ -123,7 +123,7 @@ class Llama4TextRotaryEmbedding(LlamaRotaryEmbedding):
         return torch.polar(torch.ones_like(angles), angles) * self.attention_scaling
 
 
-class Llama4TextAttention(nn.Module):
+class Llama4TextAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -163,7 +163,7 @@ class Llama4TextAttention(nn.Module):
         q, k, v = (t.transpose(1, 2) for t in (q, k, v))
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = backend(self, q, k, v, attention_mask, scaling=self.scaling,
                                   dropout=self.attention_dropout if self.training else 0, **kwargs)
         return self.out(result.reshape(batch, length, -1)), weights
@@ -175,7 +175,7 @@ class Llama4TextDecoderLayer(GradientCheckpointingLayer):
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
         self.is_moe_layer = layer_idx in config.moe_layers
-        self.self_attn = Llama4TextAttention(config, layer_idx)
+        self.self_attn = Llama4TextAttn(config, layer_idx)
         self.mlp = Llama4TextMoe(config) if self.is_moe_layer else Llama4TextMLP(config)
         self.input_layernorm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Llama4TextRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -216,7 +216,7 @@ class Llama4TextModel(Llama4ModelBase):
     config_class = Llama4TextConfig
     base_model_prefix = "model"
     _no_split_modules = ["Llama4TextDecoderLayer"]
-    _can_record_outputs = {"attentions": Llama4TextAttention, "hidden_states": Llama4TextDecoderLayer,
+    _can_record_outputs = {"attentions": Llama4TextAttn, "hidden_states": Llama4TextDecoderLayer,
                            "router_logits": OutputRecorder(Llama4Router, index=1)}
 
     def __init__(self, config):
@@ -285,10 +285,10 @@ class Llama4CausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
         return None if self.image_outputs is None else self.image_outputs.pooler_output
 
 
-vision_eager_attention_forward = eager_attention_forward
+vision_eager_attention_forward = eager_attn_forward
 
 
-class Llama4VisionAttention(SharedVisionAttention):
+class Llama4VisionAttn(SharedVisionAttn):
     def attend(self, q, k, v, mask, **kwargs):
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, vision_eager_attention_forward)
         return backend(self, q, k, v, mask, scaling=self.scaling,
@@ -296,7 +296,7 @@ class Llama4VisionAttention(SharedVisionAttention):
 
 
 class Llama4VisionEncoderLayer(GradientCheckpointingLayer, SharedVisionEncoderLayer):
-    attention_class = Llama4VisionAttention
+    attn_class = Llama4VisionAttn
 
 
 class Llama4VisionEncoder(nn.Module):

@@ -454,7 +454,7 @@ class Inkling2LoopGatedOutputProjection(nn.Module):
         return self.linear((attn_output.float() * gate).to(attn_output.dtype))
 
 
-class _Inkling2LoopAttention(nn.Module):
+class _Inkling2LoopAttn(nn.Module):
     """Shared attention body; ``log_scaling`` and ``dynamic_conv`` select the layer flavour."""
 
     log_scaling = False
@@ -557,11 +557,11 @@ class _Inkling2LoopAttention(nn.Module):
         return self.out(attn_output, hidden_states), None
 
 
-class Inkling2LoopSlidingAttention(_Inkling2LoopAttention):
+class Inkling2LoopSlidingAttn(_Inkling2LoopAttn):
     """Sliding-window layers: static short convolutions, no log scaling."""
 
 
-class Inkling2LoopFullAttention(_Inkling2LoopAttention):
+class Inkling2LoopFullAttn(_Inkling2LoopAttn):
     """Full-context layers: input-conditioned short convolutions and log scaling."""
 
     log_scaling = True
@@ -621,7 +621,7 @@ class Inkling2LoopSparseMoeBlock(nn.Module):
 # --------------------------------------------------------------------------- #
 
 
-class Inkling2LoopBlockAttentionResidual(nn.Module):
+class Inkling2LoopBlockAttnResidual(nn.Module):
     """Retrieve one layer input from the bank of block-boundary states."""
 
     def __init__(self, config: Any, num_queries: int = 1):
@@ -641,7 +641,7 @@ class Inkling2LoopBlockAttentionResidual(nn.Module):
         return attended.transpose(1, 2).unbind(-2)
 
 
-class Inkling2LoopMessageAttentionResidual(nn.Module):
+class Inkling2LoopMessageAttnResidual(nn.Module):
     """Retrieve the q/k/v/mlp messages a loop layer receives from the previous pass."""
 
     def __init__(self, config: Any):
@@ -722,18 +722,18 @@ class Inkling2DecoderLayer(nn.Module):
 
         num_queries = 3 if self.is_full_attention else 1
         self.attention_input = (
-            Inkling2LoopBlockAttentionResidual(config, num_queries=num_queries)
+            Inkling2LoopBlockAttnResidual(config, num_queries=num_queries)
             if layer_idx > 0
             else None
         )
-        self.mlp_input = Inkling2LoopBlockAttentionResidual(config)
+        self.mlp_input = Inkling2LoopBlockAttnResidual(config)
         if self.is_full_attention:
-            self.self_attn = Inkling2LoopFullAttention(config, layer_idx)
+            self.self_attn = Inkling2LoopFullAttn(config, layer_idx)
             self.q_input_layernorm = Inkling2LoopRMSNorm(config.hidden_size, config.rms_norm_eps)
             self.k_input_layernorm = Inkling2LoopRMSNorm(config.hidden_size, config.rms_norm_eps)
             self.v_input_layernorm = Inkling2LoopRMSNorm(config.hidden_size, config.rms_norm_eps)
         else:
-            self.self_attn = Inkling2LoopSlidingAttention(config, layer_idx)
+            self.self_attn = Inkling2LoopSlidingAttn(config, layer_idx)
             self.input_layernorm = Inkling2LoopRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = Inkling2LoopSparseMoeBlock(config, experts)
         self.post_attn_layernorm = Inkling2LoopRMSNorm(

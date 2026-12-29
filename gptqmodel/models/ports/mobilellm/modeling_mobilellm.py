@@ -22,11 +22,11 @@ from torch.nn import functional as F
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaMLP,
     LlamaRMSNorm,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -137,7 +137,7 @@ class MobileLLMMLP(LlamaMLP):
         return _row_sliced(self.act_fn(gate) * up, self.down.weight, parts)
 
 
-class MobileLLMAttention(LlamaAttention):
+class MobileLLMAttn(LlamaAttn):
     def __init__(self, config: MobileLLMConfig, layer_idx: int):
         super().__init__(config, layer_idx)
         self.rotary_emb = MobileLLMRotaryEmbedding(config)
@@ -170,10 +170,10 @@ class MobileLLMAttention(LlamaAttention):
             slot = self.layer_idx if cache_slot is None else cache_slot
             key_states, value_states = cache.update(key_states, value_states, slot)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -195,7 +195,7 @@ class MobileLLMDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: MobileLLMConfig, layer_idx: int):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = MobileLLMAttention(config=config, layer_idx=layer_idx)
+        self.self_attn = MobileLLMAttn(config=config, layer_idx=layer_idx)
         self.mlp = MobileLLMMLP(config)
         self.input_layernorm = MobileLLMRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attn_layernorm = MobileLLMRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -269,7 +269,7 @@ class MobileLLMModelBase(TypedModelBase):
     _keep_in_fp32_modules_strict = ["inv_freq"]
     _can_record_outputs = {
         "hidden_states": MobileLLMDecoderLayer,
-        "attentions": MobileLLMAttention,
+        "attentions": MobileLLMAttn,
     }
 
     @torch.no_grad()

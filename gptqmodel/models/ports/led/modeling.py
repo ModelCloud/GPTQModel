@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
 from ..native.bart.modeling_bart import (
-    BartAttention,
+    BartAttn,
     BartDecoder,
     BartDecoderLayer,
     BartVocabularyMixin,
@@ -29,7 +29,7 @@ from ..runtime import (
 from ..runtime import initialization as init
 from ..runtime.loss import seq2seq_logits_and_loss
 from ..speech_to_text.modeling import Speech2TextMLP
-from .attention import LEDAttention, LEDAttentionMask
+from .attention import LEDAttn, LEDAttnMask
 from .checkpoint import normalize_checkpoint_state
 from .configuration import LEDConfig, LEDStackConfig
 
@@ -56,17 +56,17 @@ class LEDLayer(BartDecoderLayer):
         nn.Module.__init__(self)
         width = config.hidden_size
         if config.is_causal:
-            self.self_attn = BartAttention(
+            self.self_attn = BartAttn(
                 width, config.attention_heads, config.attention_dropout, is_decoder=True,
                 is_causal=True, config=config, layer_idx=index,
             )
-            self.cross_attn = BartAttention(
+            self.cross_attn = BartAttn(
                 width, config.attention_heads, config.attention_dropout, is_decoder=True,
                 config=config, layer_idx=index,
             )
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         else:
-            self.self_attn = LEDAttention(config, config.attention_window[index])
+            self.self_attn = LEDAttn(config, config.attention_window[index])
         self.self_attn_layer_norm = nn.LayerNorm(width)
         self.final_layernorm = nn.LayerNorm(width)
         self.mlp = Speech2TextMLP(config)
@@ -77,7 +77,7 @@ class LEDLayer(BartDecoderLayer):
 
     def forward(self, hidden_states, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
                 cache=None, use_cache=None, **kwargs):
-        if isinstance(self.self_attn, LEDAttention):
+        if isinstance(self.self_attn, LEDAttn):
             delta, _, _ = self.self_attn(hidden_states, attention_mask, **kwargs)
             output = self.feed_forward(self.residual(hidden_states, delta, self.self_attn_layer_norm))
             if output.dtype == torch.float16 and not torch.isfinite(output).all():
@@ -96,8 +96,8 @@ class LEDStack(BartDecoder):
     _supports_flex_attn = False
     _can_record_outputs = {
         "hidden_states": LEDLayer,
-        "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(BartAttn, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):
@@ -126,8 +126,8 @@ class LEDStack(BartDecoder):
 class LEDEncoder(LEDStack):
     _can_record_outputs = {
         "hidden_states": LEDLayer,
-        "attentions": OutputRecorder(LEDAttention, index=1),
-        "global_attentions": OutputRecorder(LEDAttention, index=2),
+        "attentions": OutputRecorder(LEDAttn, index=1),
+        "global_attentions": OutputRecorder(LEDAttn, index=2),
     }
 
     @merge_with_config_defaults
@@ -145,7 +145,7 @@ class LEDEncoder(LEDStack):
             if global_attention_mask.shape != shape:
                 raise ValueError("LED global_attention_mask must match the source token rows")
             global_keep = global_attention_mask.to(device=state.device, dtype=torch.bool) & keep
-        mask = LEDAttentionMask.build(keep, global_keep, max(self.config.attention_window))
+        mask = LEDAttnMask.build(keep, global_keep, max(self.config.attention_window))
         return self.run_layers(
             state, mask, output_attentions=output_attentions,
             output_global_attentions=output_attentions and bool(mask.positions.numel()), **kwargs,

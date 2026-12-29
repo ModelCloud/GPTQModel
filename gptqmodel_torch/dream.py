@@ -13,7 +13,7 @@ from .checkpoint_metadata import checkpoint_config
 from .diffusion_dispatch import DiffusionDispatch
 from .dispatch import ContinuousBatcher
 from .dream_sampling import dream_refinement
-from .llama import _Attention, _Layer, _ScaledRotaryDecoder
+from .llama import _Attn, _Layer, _ScaledRotaryDecoder
 from .model_config import _positive_int
 
 
@@ -30,12 +30,12 @@ class DreamOutput:
     history: list[torch.Tensor] | None
 
 
-class _DreamAttention(_Attention):
+class _DreamAttn(_Attn):
     is_causal = False
 
 
 class _DreamLayer(_Layer):
-    attention_class = _DreamAttention
+    attn_class = _DreamAttn
 
 
 class StandaloneDream(_ScaledRotaryDecoder):
@@ -73,7 +73,7 @@ class StandaloneDream(_ScaledRotaryDecoder):
             raise ValueError("Dream's bidirectional refinement requires fresh attention projections")
         return super().forward(input_ids, position_ids, attention_mask, inputs_embeds=inputs_embeds)
 
-    def full_attention_mask(self, mask, offset, timeline, hidden):
+    def full_attn_mask(self, mask, offset, timeline, hidden):
         if mask is None or isinstance(mask, str) and mask == "full":
             return None
         batch, length = hidden.shape[:2]

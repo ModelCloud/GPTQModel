@@ -50,7 +50,7 @@ class VitsRelativePositions(nn.Module):
         return torch.where(offset.abs() <= self.window, offset + self.window, 2 * self.window + 1)
 
 
-class VitsAttention(nn.Module):
+class VitsAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
@@ -108,7 +108,7 @@ class VitsFeedForward(nn.Module):
 class VitsEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.self_attn = VitsAttention(config)
+        self.self_attn = VitsAttn(config)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = VitsFeedForward(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
@@ -124,7 +124,7 @@ class VitsEncoder(TypedModelBase):
     config_class = VitsConfig
     _can_record_outputs = {
         "hidden_states": VitsEncoderLayer,
-        "attentions": OutputRecorder(VitsAttention, index=1),
+        "attentions": OutputRecorder(VitsAttn, index=1),
     }
 
     def __init__(self, config):

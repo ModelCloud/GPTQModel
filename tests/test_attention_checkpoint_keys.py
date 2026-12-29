@@ -4,7 +4,7 @@
 
 import pytest
 
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_container_key
 
 
@@ -37,20 +37,20 @@ def test_cross_attention_container_spellings_collapse_to_cross_attn(spelling):
     assert canonicalize_container_key(key) == "model.layers.0.cross_attn.q.weight"
 
 
-def test_nested_family_wrapper_keeps_its_name():
+def test_nested_family_wrapper_uses_attn():
     key = "transformer.h.0.attn.attention.q.weight"
-    assert canonicalize_container_key(key) == "transformer.h.0.self_attn.attention.q.weight"
+    assert canonicalize_container_key(key) == "transformer.h.0.self_attn.attn.q.weight"
 
 
-def test_nested_attn_attention_collapses_outer_container_only():
+def test_nested_attn_attention_resolves_registered_names():
     key = "transformer.h.0.attn.attention.q_proj.weight"
 
     def exists(path):
-        return path in {"transformer.h.0.self_attn", "transformer.h.0.self_attn.attention"}
+        return path in {"transformer.h.0.self_attn", "transformer.h.0.self_attn.attn"}
 
     container = canonicalize_container_key(key, exists=exists)
-    assert container == "transformer.h.0.self_attn.attention.q_proj.weight"
-    assert canonicalize_attention_key(container) == "transformer.h.0.self_attn.attention.q.weight"
+    assert container == "transformer.h.0.self_attn.attn.q_proj.weight"
+    assert canonicalize_attn_key(container) == "transformer.h.0.self_attn.attn.q.weight"
 
 
 def test_bert_attention_container_survives_when_runtime_keeps_it():
@@ -66,13 +66,13 @@ def test_bert_attention_container_is_not_forced_onto_self_attn():
     # Without a matching runtime module the alias stays a candidate only; the
     # loader always passes ``exists`` so a BERT encoder keeps ``attention``.
     key = "encoder.layer.0.attention.self.query.weight"
-    assert canonicalize_attention_key(canonicalize_container_key(key, exists=lambda path: False)) == (
+    assert canonicalize_attn_key(canonicalize_container_key(key, exists=lambda path: False)) == (
         "encoder.layer.0.attention.self.q.weight"
     )
 
 
 def test_released_attention_q_proj_becomes_canonical_self_attn_q():
-    assert canonicalize_attention_key(
+    assert canonicalize_attn_key(
         canonicalize_container_key("model.layers.0.attention.q_proj.weight")
     ) == "model.layers.0.self_attn.q.weight"
 
@@ -80,7 +80,7 @@ def test_released_attention_q_proj_becomes_canonical_self_attn_q():
 @pytest.mark.parametrize("spelling", ("encoder_attn", "encoder_attention"))
 def test_encoder_attention_k_proj_becomes_canonical_cross_attn_k(spelling):
     key = f"model.layers.0.{spelling}.k_proj.weight"
-    assert canonicalize_attention_key(canonicalize_container_key(key)) == "model.layers.0.cross_attn.k.weight"
+    assert canonicalize_attn_key(canonicalize_container_key(key)) == "model.layers.0.cross_attn.k.weight"
 
 
 def test_bert_attention_self_query_is_preserved_and_leaf_canonicalized():
@@ -90,7 +90,7 @@ def test_bert_attention_self_query_is_preserved_and_leaf_canonicalized():
         return path == "encoder.layer.0.attention"
 
     assert canonicalize_container_key(key, exists=exists) == key
-    assert canonicalize_attention_key(canonicalize_container_key(key, exists=exists)) == (
+    assert canonicalize_attn_key(canonicalize_container_key(key, exists=exists)) == (
         "encoder.layer.0.attention.self.q.weight"
     )
 
@@ -112,7 +112,7 @@ def test_bert_attention_self_query_is_preserved_and_leaf_canonicalized():
     ),
 )
 def test_attention_projection_leaves_canonicalize_below_any_container(key, expected):
-    assert canonicalize_attention_key(key) == expected
+    assert canonicalize_attn_key(key) == expected
 
 
 @pytest.mark.parametrize(
@@ -125,7 +125,7 @@ def test_attention_projection_leaves_canonicalize_below_any_container(key, expec
     ),
 )
 def test_attention_leaf_canonicalization_is_idempotent(key):
-    assert canonicalize_attention_key(key) == key
+    assert canonicalize_attn_key(key) == key
 
 
 def test_attention_container_table_covers_checkpoint_spellings():
@@ -149,13 +149,24 @@ def test_projection_role_scopes_attention_gate_by_container():
 
 def test_cross_attn_layers_projection_round_trip():
     from gptqmodel_torch.attention_keys import (
-        attention_checkpoint_key_candidates,
-        default_checkpoint_attention_key,
+        attn_checkpoint_key_candidates,
+        default_checkpoint_attn_key,
     )
 
     for runtime, published in (("q", "q_proj"), ("k", "k_proj"), ("v", "v_proj"), ("out", "o_proj")):
         runtime_key = f"model.local_encoder.cross_attn_layers.0.{runtime}.weight"
         published_key = f"model.local_encoder.cross_attn_layers.0.{published}.weight"
-        assert published_key in attention_checkpoint_key_candidates(runtime_key)
-        assert default_checkpoint_attention_key(runtime_key) == published_key
-        assert canonicalize_attention_key(published_key) == runtime_key
+        assert published_key in attn_checkpoint_key_candidates(runtime_key)
+        assert default_checkpoint_attn_key(runtime_key) == published_key
+        assert canonicalize_attn_key(published_key) == runtime_key
+
+
+@pytest.mark.parametrize("wrapper", ["self_attn.attention", "attn.attention", "attention.self_attention", "self_att.self_attention"])
+def test_nested_attn_load_and_lazy_candidates(wrapper):
+    from gptqmodel_torch.checkpoint_keys import checkpoint_container_candidates
+
+    published = f"model.layers.0.{wrapper}.q.weight"
+    runtime = "model.layers.0.self_attn.attn.q.weight"
+    assert canonicalize_container_key(published) == runtime
+    assert canonicalize_container_key(runtime) == runtime
+    assert published in checkpoint_container_candidates(runtime)

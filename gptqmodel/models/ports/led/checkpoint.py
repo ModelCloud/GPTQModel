@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translate LED's released attention and shared token-table paths."""
 
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 
 
 _LEAVES = {
@@ -32,7 +32,7 @@ def checkpoint_key(name):
         name = "model." + name.removeprefix("led.")
     name = name.replace(".self_attn.longformer_self_attn.", ".self_attn.")
     name = name.replace(".self_attn.output.", ".self_attn.out.")
-    return canonicalize_attention_key(".".join(_LEAVES.get(part, part) for part in name.split(".")))
+    return canonicalize_attn_key(".".join(_LEAVES.get(part, part) for part in name.split(".")))
 
 
 def normalize_checkpoint_state(state_dict, *, with_head):

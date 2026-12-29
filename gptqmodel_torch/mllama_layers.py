@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Mllama gated text cross-attention over projected image tiles."""
 
-from .attention import image_attention_bias, split_heads
+from .attention import image_attn_bias, split_heads
 
 
 def cross_qkv(layer, hidden, states, cache):
@@ -29,4 +29,4 @@ def gated_cross_residual(layer, hidden, attended, row_mask):
 
 
 def image_visibility(mask, patches, length, dtype):
-    return image_attention_bias(mask[:, -length:].flatten(2), patches, dtype, unmask_empty_queries=True)
+    return image_attn_bias(mask[:, -length:].flatten(2), patches, dtype, unmask_empty_queries=True)

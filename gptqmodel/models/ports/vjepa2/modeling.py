@@ -7,11 +7,11 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_attention
+from gptqmodel_torch.attention import eager_attn
 
 from ..model_entry import TypedModelBase
 from ..runtime import ALL_ATTENTION_FUNCTIONS, ModelOutput, can_return_tuple
-from ..vit.modeling import ViTAttention, ViTEncoder, ViTLayer
+from ..vit.modeling import ViTAttn, ViTEncoder, ViTLayer
 from .checkpoint import normalize_checkpoint_state
 from .configuration import VJEPA2Config
 
@@ -53,13 +53,13 @@ def _select(tokens, indices):
     return tokens.gather(1, indices.unsqueeze(-1).expand(-1, -1, tokens.size(-1)))
 
 
-class VJEPA2Attention(ViTAttention):
+class VJEPA2Attn(ViTAttn):
     def forward(self, hidden_states, position_embeddings, attention_mask=None):
         shape = (*hidden_states.shape[:2], self.num_heads, self.head_dim)
         query = self.q(hidden_states).reshape(shape).transpose(1, 2)
         key = self.k(hidden_states).reshape(shape).transpose(1, 2)
         value = self.v(hidden_states).reshape(shape).transpose(1, 2)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
         attended, weights = attend(
             self, _rotate(query, position_embeddings), _rotate(key, position_embeddings), value,
             attention_mask, scaling=self.scale, dropout=self.dropout if self.training else 0.0,
@@ -68,7 +68,7 @@ class VJEPA2Attention(ViTAttention):
 
 
 class VJEPA2Layer(ViTLayer):
-    attention_class = VJEPA2Attention
+    attn_class = VJEPA2Attn
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, output_attentions=False, use_cache=False):
         update, weights = self.self_attn(self.input_layernorm(hidden_states), position_embeddings, attention_mask)

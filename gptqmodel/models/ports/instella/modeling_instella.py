@@ -85,7 +85,7 @@ class InstellaRotaryEmbedding(nn.Module):
         return cos.to(dtype=x.dtype), sin.to(dtype=x.dtype)
 
 
-def eager_attention_forward(
+def eager_attn_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -110,7 +110,7 @@ def eager_attention_forward(
     return attn_output, attn_weights
 
 
-class InstellaAttention(nn.Module):
+class InstellaAttn(nn.Module):
     def __init__(self, config: InstellaConfig, layer_idx: int):
         super().__init__()
         self.config = config
@@ -156,10 +156,10 @@ class InstellaAttention(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -180,7 +180,7 @@ class InstellaDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
         self.pre_attn_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.self_attn = InstellaAttention(config=config, layer_idx=layer_idx)
+        self.self_attn = InstellaAttn(config=config, layer_idx=layer_idx)
         self.pre_feedforward_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mlp = Qwen2MLP(config)
 
@@ -217,7 +217,7 @@ class InstellaModelBase(TypedModelBase):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": InstellaDecoderLayer,
-        "attentions": InstellaAttention,
+        "attentions": InstellaAttn,
     }
 
     @torch.no_grad()

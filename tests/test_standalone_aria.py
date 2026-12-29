@@ -241,13 +241,13 @@ def test_aria_legacy_reduction_preserves_bf16_slot_sum(device):
 def test_aria_vision_projector_preserves_bf16_probability_rounding(device):
     from types import SimpleNamespace
 
-    from gptqmodel.models.ports.aria import _CrossAttention
-    from gptqmodel_torch.aria import _VisionCrossAttention
+    from gptqmodel.models.ports.aria import _CrossAttn
+    from gptqmodel_torch.aria import _VisionCrossAttn
 
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(71)
-        expected = _CrossAttention(SimpleNamespace(hidden_size=128, attention_heads=16))
-        actual = _VisionCrossAttention(128, 16)
+        expected = _CrossAttn(SimpleNamespace(hidden_size=128, attention_heads=16))
+        actual = _VisionCrossAttn(128, 16)
         actual.load_state_dict(expected.state_dict())
         queries = torch.randn((2, 19, 128))
         patches = torch.randn((2, 95, 128))

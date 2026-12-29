@@ -442,7 +442,7 @@ class Step5MoEBlock(nn.Module):
         return output.reshape(original_shape), router_logits
 
 
-def _attention_weights(scores, allowed):
+def _attn_weights(scores, allowed):
     weights = torch.softmax(scores.masked_fill(~allowed, -1.0e30), dim=-1)
     return weights.masked_fill(~allowed, 0.0)
 
@@ -469,7 +469,7 @@ def _indexer_regions(indexer_keys, indexer_z, positions, valid, block_size):
     return region_ids, region_tokens, complete, summaries
 
 
-def _sparse_attention_row(
+def _sparse_attn_row(
     q, k, v, indexer_q, indexer_w, indexer_k, indexer_z,
     query_positions, query_valid, key_positions, key_valid, sparse, scaling,
     output_attentions,
@@ -528,7 +528,7 @@ def _sparse_attention_row(
         keys = k[group_index, token_ids].float()
         values = v[group_index, token_ids].float()
         query = q[:, :, chunk].transpose(1, 2)
-        weights = _attention_weights(
+        weights = _attn_weights(
             torch.matmul(query, keys.transpose(-2, -1)) * scaling,
             allowed.unsqueeze(-2),
         )
@@ -613,13 +613,13 @@ class Step5SparseIndexer(nn.Module):
         return q_fp8, k, z, w
 
 
-class Step5Attention(nn.Module):
+class Step5Attn(nn.Module):
     def __init__(self, config, layer_idx: int):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
-        geometry = config.attention_geometry(layer_idx)
+        geometry = config.attn_geometry(layer_idx)
         self.num_heads = geometry["num_attention_heads"]
         self.num_key_value_heads = geometry["num_attention_groups"]
         self.head_dim = geometry["head_dim"]
@@ -658,7 +658,7 @@ class Step5Attention(nn.Module):
                 torch.zeros(self.num_heads), requires_grad=False
             )
 
-    def _dense_attention(
+    def _dense_attn(
         self, q, k, v, query_positions, query_valid, key_positions, key_valid, output_attentions,
     ):
         contexts = []
@@ -685,7 +685,7 @@ class Step5Attention(nn.Module):
                 allowed = allowed.index_select(-1, indices)
             query = q[..., chunk, :]
             key_width = keys.shape[-2]
-            weights = _attention_weights(
+            weights = _attn_weights(
                 torch.matmul(query.flatten(-3, -2), keys.float().transpose(-2, -1))
                 .reshape(*query.shape[:-1], key_width) * self.scaling,
                 allowed[:, None, None],
@@ -764,7 +764,7 @@ class Step5Attention(nn.Module):
         v_all = v_all.transpose(1, 2)
         if self.sparse_enabled and batch and seq_len:
             rows = [
-                _sparse_attention_row(
+                _sparse_attn_row(
                     q[row], k_all[row], v_all[row], indexer_q[row], indexer_w[row],
                     indexer_k_all[row], indexer_z_all[row], position_ids[row],
                     valid[row], key_positions[row], key_valid[row], self.config.sparse_config,
@@ -775,7 +775,7 @@ class Step5Attention(nn.Module):
             context = torch.stack([row[0] for row in rows])
             weights = torch.stack([row[1] for row in rows]) if output_attentions else None
         elif batch and seq_len:
-            context, weights = self._dense_attention(
+            context, weights = self._dense_attn(
                 q, k_all, v_all, position_ids, valid, key_positions, key_valid, output_attentions,
             )
         else:
@@ -802,7 +802,7 @@ class Step5DecoderLayer(GradientCheckpointingLayer):
             eps=config.rms_norm_eps,
             zero_centered=config.zero_centered,
         )
-        self.self_attn = Step5Attention(config, layer_idx)
+        self.self_attn = Step5Attn(config, layer_idx)
         self.post_attn_layernorm = Step5RMSNorm(
             config.hidden_size,
             eps=config.rms_norm_eps,
@@ -1206,7 +1206,7 @@ class Step5LayerScale(nn.Module):
         self.gamma = nn.Parameter(torch.full((width,), float(init_value)))
 
 
-class Step5VisionAttention(nn.Module):
+class Step5VisionAttn(nn.Module):
     def __init__(self, width: int, heads: int):
         super().__init__()
         self.width = width
@@ -1228,7 +1228,7 @@ class Step5VisionBlock(nn.Module):
         super().__init__()
         width = config.width
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.self_attn = Step5VisionAttention(width, config.heads)
+        self.self_attn = Step5VisionAttn(width, config.heads)
         self.post_attn_layernorm = nn.LayerNorm(
             width, eps=config.layer_norm_eps
         )
@@ -1491,7 +1491,7 @@ class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
             module,
             (
                 Step5VisionBlock,
-                Step5VisionAttention,
+                Step5VisionAttn,
                 Step5VisionMLP,
                 Step5VisionModel,
                 Step5LayerScale,

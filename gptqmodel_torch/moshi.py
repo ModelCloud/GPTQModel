@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from .checkpoint import CheckpointIndexView
-from .llama import _Attention, _Layer, _positive_int, _StandaloneDecoder, packed_linear
+from .llama import _Attn, _Layer, _positive_int, _StandaloneDecoder, packed_linear
 from .llama_layers import FusedSwiGLU
 from .llava import _ModalPrefill
 
@@ -30,7 +30,7 @@ class MoshiProjection(nn.Module):
         return self.linear(x)
 
 
-class _MoshiAttention(_Attention):
+class _MoshiAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         for name in ("q", "k", "v", "out"):
@@ -46,7 +46,7 @@ class _MoshiMLP(FusedSwiGLU):
 
 
 class _MoshiLayer(_Layer):
-    attention_class = _MoshiAttention
+    attn_class = _MoshiAttn
     mlp_class = _MoshiMLP
 
 

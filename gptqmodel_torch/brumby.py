@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView
 from .hybrid_decoder import _HybridCache
-from .llama import _Attention, _Layer, _rotary_inv_freq, _ScaledRotaryDecoder
+from .llama import _Attn, _Layer, _rotary_inv_freq, _ScaledRotaryDecoder
 from .model_config import _positive_int
 from .power_retention import PowerRetentionState, exponential_retention, power_retention
 
@@ -17,7 +17,7 @@ _TAIL = ("keys", "values", "gates", "valid")
 _SUMMARY = ("state", "normalizer")
 
 
-class _BrumbyAttention(_Attention):
+class _BrumbyAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.g_proj = nn.Linear(config["hidden_size"], kv_heads, bias=config.get("attention_bias", False))
@@ -65,7 +65,7 @@ class _BrumbyAttention(_Attention):
 
 
 class _BrumbyLayer(_Layer):
-    attention_class = _BrumbyAttention
+    attn_class = _BrumbyAttn
 
 
 class StandaloneBrumby(_ScaledRotaryDecoder):
@@ -139,9 +139,9 @@ class StandaloneBrumby(_ScaledRotaryDecoder):
                 cache.seen, cache.layers, cache.recurrent = snapshot
             raise
 
-    def full_attention_mask(self, mask, offset, timeline, hidden):
+    def full_attn_mask(self, mask, offset, timeline, hidden):
         if self.config["use_exp"]:
-            return super().full_attention_mask(mask, offset, timeline, hidden)
+            return super().full_attn_mask(mask, offset, timeline, hidden)
         # Power retention applies its own causal and padding masks blockwise.
         return None
 

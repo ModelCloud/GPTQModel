@@ -5,7 +5,7 @@
 from torch import nn
 
 from gptqmodel_torch.apertus_layers import ApertusMLP
-from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
+from gptqmodel_torch.attention import eager_masked_grouped_attn as eager_attn_forward
 from gptqmodel_torch.attention import split_heads
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
@@ -20,7 +20,7 @@ from ...runtime import (
 from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
-from ..dense_attention import DenseGqaAttention
+from ..dense_attention import DenseGqaAttn
 from .configuration_apertus import ApertusConfig
 
 
@@ -32,7 +32,7 @@ class ApertusRotaryEmbedding(RotaryEmbedding):
     pass
 
 
-class ApertusAttention(DenseGqaAttention):
+class ApertusAttn(DenseGqaAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.q_norm = ApertusRMSNorm(self.head_dim, config.rms_norm_eps)
@@ -49,7 +49,7 @@ class ApertusAttention(DenseGqaAttention):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(context.reshape(batch, length, -1)), weights
@@ -59,7 +59,7 @@ class ApertusDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = ApertusAttention(config, layer_idx)
+        self.self_attn = ApertusAttn(config, layer_idx)
         self.mlp = ApertusMLP(config)
         self.input_layernorm = ApertusRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.feedforward_layernorm = ApertusRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -79,7 +79,7 @@ class ApertusModelBase(NativeModelBase):
     _no_split_modules = ["ApertusDecoderLayer"]
     _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
     _supports_attention_backend = _can_compile_fullgraph = True
-    _can_record_outputs = {"hidden_states": ApertusDecoderLayer, "attentions": ApertusAttention}
+    _can_record_outputs = {"hidden_states": ApertusDecoderLayer, "attentions": ApertusAttn}
 
 
 class ApertusModel(CausalMaskDecoderForward, ApertusModelBase):

@@ -93,7 +93,7 @@ def test_standalone_flint_router_and_attention_match_reference_under_autocast():
     )
 
     from gptqmodel_torch.deepseek_config import flint_config
-    from gptqmodel_torch.flint import _FlintAttention, _FlintMoE
+    from gptqmodel_torch.flint import _FlintAttn, _FlintMoE
 
     local_config = flint_config({
         "model_type": "flint",
@@ -132,7 +132,7 @@ def test_standalone_flint_router_and_attention_match_reference_under_autocast():
         attn_implementation="eager",
     )
     expected_attention = ReferenceAttention(reference_config, 0).eval().cuda()
-    actual_attention = _FlintAttention(local_config, 0, 4, 2, 4, None).eval().cuda()
+    actual_attention = _FlintAttn(local_config, 0, 4, 2, 4, None).eval().cuda()
     expected_router = ReferenceRouter(reference_config).cuda()
     actual_moe = _FlintMoE(local_config, None).cuda()
 

@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..native.bart.modeling_bart import (
-    BartAttention,
+    BartAttn,
     BartDecoder,
     BartDecoderLayer,
     BartEncoder,
@@ -32,8 +32,8 @@ from ..seq_decoders.configuration import MarianConfig
 
 
 class _MarianFeedForward:
-    def __init__(self, config, layer_idx, *, attention_cls=BartAttention):
-        super().__init__(config, layer_idx, attention_cls=attention_cls)
+    def __init__(self, config, layer_idx, *, attn_cls=BartAttn):
+        super().__init__(config, layer_idx, attn_cls=attn_cls)
         self.mlp = nn.ModuleDict({"up": self.up, "down": self.down})
         del self.up, self.down
 

@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 
 from ..model_entry import TypedModelBase
@@ -109,7 +109,7 @@ class PPLCNetV3Features(nn.Module):
         return F.avg_pool2d(state, (3, 2)), tuple(hidden_states) if hidden_states is not None else None
 
 
-class SVTRAttention(nn.Module):
+class SVTRAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -127,7 +127,7 @@ class SVTRAttention(nn.Module):
         qkv = self.fused_qkv(state).unflatten(-1, (3, self.heads, self.head_dim))
         query, key, value = qkv.permute(2, 0, 3, 1, 4).unbind()
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, encoder_eager_attention
+            self.config._attn_implementation, encoder_eager_attn
         )
         context, weights = attend(
             self, query, key, value, attention_mask=None, scaling=self.scale,
@@ -146,13 +146,13 @@ class SVTRLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = SVTRAttention(config)
+        self.self_attn = SVTRAttn(config)
         self.pre_mlp_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = SVTRMLP(config)
 
     def forward(self, state, **kwargs):
-        attention, _ = self.self_attn(self.input_layernorm(state), **kwargs)
-        state = state + attention
+        attn, _ = self.self_attn(self.input_layernorm(state), **kwargs)
+        state = state + attn
         return state + self.mlp(self.pre_mlp_layernorm(state))
 
 

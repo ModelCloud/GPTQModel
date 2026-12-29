@@ -46,7 +46,7 @@ from ..runtime import initialization as init
 from .configuration_gigachat35 import GigaChat35Config
 
 
-def eager_attention_forward(
+def eager_attn_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -68,7 +68,7 @@ def eager_attention_forward(
     return output, weights
 
 
-def _prepare_attention_mask(attention_mask, key_length):
+def _prepare_attn_mask(attention_mask, key_length):
     """Align explicit masks with the keys and make empty rows safe for softmax."""
     if not isinstance(attention_mask, torch.Tensor) or attention_mask.ndim != 4:
         return attention_mask, None
@@ -331,7 +331,7 @@ class GigaChat35MoE(nn.Module):
         return routed + shared
 
 
-class GigaChat35Attention(nn.Module):
+class GigaChat35Attn(nn.Module):
     def __init__(self, config: GigaChat35Config, layer_idx: int):
         super().__init__()
         self.config = config
@@ -474,11 +474,11 @@ class GigaChat35Attention(nn.Module):
                 key_states, value_states, self.layer_idx
             )
 
-        attention_mask, row_valid = _prepare_attention_mask(attention_mask, key_states.shape[-2])
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attention_mask, row_valid = _prepare_attn_mask(attention_mask, key_states.shape[-2])
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -508,11 +508,11 @@ class GigaChat35GatedDeltaNet(GigaChatGatedDeltaNet):
         super().__init__(config, layer_idx, norm_class=GigaChat35GatedDeltaRMSNorm)
 
 
-class GigaChat35FullAttentionCacheLayer(DynamicLayer):
+class GigaChat35FullAttnCacheLayer(DynamicLayer):
     pass
 
 
-class GigaChat35LinearAttentionCacheLayer(LinearAttentionLayer):
+class GigaChat35LinearAttnCacheLayer(LinearAttentionLayer):
     is_croppable = False
 
     def batch_repeat_interleave(self, repeats: int) -> None:
@@ -556,9 +556,9 @@ class GigaChat35DynamicCache(DynamicCache):
             0,
         )
         layers = [
-            GigaChat35FullAttentionCacheLayer()
+            GigaChat35FullAttnCacheLayer()
             if kind == "full_attention"
-            else GigaChat35LinearAttentionCacheLayer()
+            else GigaChat35LinearAttnCacheLayer()
             for kind in config.layer_types
         ]
         Cache.__init__(
@@ -612,7 +612,7 @@ class GigaChat35DecoderLayer(GradientCheckpointingLayer):
         self.use_post = config.layernorm_type in {"post", "pre_post"}
 
         if self.layer_type == "full_attention":
-            self.self_attn = GigaChat35Attention(config, layer_idx)
+            self.self_attn = GigaChat35Attn(config, layer_idx)
         else:
             self.self_attn = GigaChat35GatedDeltaNet(config, layer_idx)
 
@@ -702,7 +702,7 @@ class GigaChat35ModelBase(TypedModelBase):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": GigaChat35DecoderLayer,
-        "attentions": GigaChat35Attention,
+        "attentions": GigaChat35Attn,
     }
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
     _is_stateful = True

@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPMLP, CLIPAttention
+from ..native.clip.modeling_clip import CLIPMLP, CLIPAttn
 from ..runtime import GradientCheckpointingLayer, ModelOutput, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
@@ -54,7 +54,7 @@ class DinoV2Embeddings(nn.Module):
         return self.dropout(tokens + self.image_positions(patches.shape[-2:]))
 
 
-class DinoV2Attention(CLIPAttention):
+class DinoV2Attn(CLIPAttn):
     is_causal = False
 
 
@@ -69,20 +69,20 @@ class DinoV2LayerScale(nn.Module):
 
 
 class DinoV2Layer(GradientCheckpointingLayer):
-    attention_class = DinoV2Attention
+    attn_class = DinoV2Attn
 
     def __init__(self, config):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = self.attention_class(config, qkv_bias=config.qkv_bias)
+        self.self_attn = self.attn_class(config, qkv_bias=config.qkv_bias)
         self.attention_scale = DinoV2LayerScale(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = CLIPMLP(config)
         self.mlp_scale = DinoV2LayerScale(config)
 
     def forward(self, hidden_states, attention_mask=None, use_cache=False):
-        attention, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask)
-        hidden_states = hidden_states + self.attention_scale(attention)
+        attn, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask)
+        hidden_states = hidden_states + self.attention_scale(attn)
         return hidden_states + self.mlp_scale(self.mlp(self.post_attn_layernorm(hidden_states)))
 
 
@@ -233,7 +233,7 @@ class DepthAnythingForDepthEstimation(DinoV2ModelBase):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["DinoV2Layer"]
-    _can_record_outputs = {"attentions": DinoV2Attention}
+    _can_record_outputs = {"attentions": DinoV2Attn}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

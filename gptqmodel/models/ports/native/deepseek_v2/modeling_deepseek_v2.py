@@ -30,7 +30,7 @@ def apply_rotary_emb(xq, xk, freqs_cis):
     return rotate_complex_pairs(xq, frequencies), rotate_complex_pairs(xk, frequencies)
 
 
-class DeepseekV2Attention(mla.DeepseekV3Attention):
+class DeepseekV2Attn(mla.DeepseekV3Attn):
     norm_class = DeepseekV2RMSNorm
     rotate_queries_keys = staticmethod(apply_rotary_emb)
 
@@ -71,7 +71,7 @@ class DeepseekV2Moe(mla.DeepseekV3MoE):
 
 
 class DeepseekV2DecoderLayer(mla.DeepseekV3DecoderLayer):
-    attention_class = DeepseekV2Attention
+    attn_class = DeepseekV2Attn
     mlp_class = DeepseekV2MLP
     moe_class = DeepseekV2Moe
     norm_class = DeepseekV2RMSNorm
@@ -89,7 +89,7 @@ class DeepseekV2ModelBase(mla.DeepseekV3ModelBase):
     _no_split_modules = ["DeepseekV2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": DeepseekV2DecoderLayer,
-        "attentions": DeepseekV2Attention,
+        "attentions": DeepseekV2Attn,
         "router_logits": OutputRecorder(DeepseekV2TopkRouter, index=0),
     }
 

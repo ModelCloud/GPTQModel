@@ -15,7 +15,7 @@ from ...runtime import GradientCheckpointingLayer, MoeModelOutputWithPast, Outpu
 from ...runtime import initialization as init
 from ..deepseek_v3 import modeling_deepseek_v3 as deepseek
 from ..granitemoehybrid.modeling_granitemoehybrid import GraniteMoeHybridModel
-from ..jamba.modeling_jamba import JambaAttention
+from ..jamba.modeling_jamba import JambaAttn
 from ..zamba2.modeling_zamba2 import Zamba2MambaMixer, Zamba2RMSNormGated
 from .configuration_nemotron_h import NemotronHConfig
 
@@ -43,7 +43,7 @@ class NemotronHMamba2Mixer(Zamba2MambaMixer):
         self.time_step_limit = tuple(config.time_step_limit)
 
 
-class NemotronHAttention(JambaAttention):
+class NemotronHAttn(JambaAttn):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.config = config
@@ -135,7 +135,7 @@ class NemotronHBlock(GradientCheckpointingLayer):
         if self.block_type == "linear_attention":
             self.mixer = NemotronHMamba2Mixer(config, layer_idx)
         elif self.block_type == "full_attention":
-            self.mixer = NemotronHAttention(config, layer_idx)
+            self.mixer = NemotronHAttn(config, layer_idx)
         else:
             self.mixer = NemotronHMoE(config) if self.block_type == "moe" else NemotronHMLP(config)
 
@@ -159,7 +159,7 @@ class NemotronHModelBase(deepseek.DeepseekV3ModelBase):
     _no_split_modules = ["NemotronHBlock"]
     _can_record_outputs = {
         "hidden_states": NemotronHBlock,
-        "attentions": NemotronHAttention,
+        "attentions": NemotronHAttn,
         "router_logits": OutputRecorder(NemotronHTopkRouter, index=0),
     }
 

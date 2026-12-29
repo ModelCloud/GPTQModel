@@ -7,7 +7,7 @@ from torch import nn
 from ..runtime import is_flash_attention_requested
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.log_mel_encoder import chunk_log_mel_frames, log_mel_frames, spatial_audio_attention_lengths
+from gptqmodel_torch.log_mel_encoder import chunk_log_mel_frames, log_mel_frames, spatial_audio_attn_lengths
 
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -16,7 +16,7 @@ from ..runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from .qwen2.modeling_qwen2 import Qwen2ModelBase, eager_attention_forward
+from .qwen2.modeling_qwen2 import Qwen2ModelBase, eager_attn_forward
 from .whisper.modeling_whisper import sinusoids
 from ..runtime import initialization as init
 
@@ -32,7 +32,7 @@ class SinusoidsPositionEmbedding(nn.Module):
         return self.positional_embedding[:length]
 
 
-class OmniAudioAttention(nn.Module):
+class OmniAudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -50,7 +50,7 @@ class OmniAudioAttention(nn.Module):
         q, k, v = [
             proj(hidden_states).view(shape).transpose(0, 1)[None] for proj in (self.q, self.k, self.v)
         ]
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         options = dict(
             scaling=self.scaling,
             is_causal=False,
@@ -58,7 +58,7 @@ class OmniAudioAttention(nn.Module):
             **kwargs,
         )
         if is_flash_attention_requested(self.config):
-            result, _ = attention(
+            result, _ = attn(
                 self,
                 q,
                 k,
@@ -73,14 +73,14 @@ class OmniAudioAttention(nn.Module):
         else:
             lengths = cu_seqlens.diff().tolist()
             blocks = zip(*(x.split(lengths, dim=2) for x in (q, k, v)))
-            result = torch.cat([attention(self, *block, None, **options)[0] for block in blocks], dim=1)
+            result = torch.cat([attn(self, *block, None, **options)[0] for block in blocks], dim=1)
         return self.out(result.reshape_as(hidden_states))
 
 
 class OmniAudioLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.self_attn = OmniAudioAttention(config)
+        self.self_attn = OmniAudioAttn(config)
         self.self_attn_layer_norm = nn.LayerNorm(config.d_model)
         self.activation_fn = ACT2FN[config.activation_function]
         self.up = nn.Linear(config.d_model, config.encoder_ffn_dim)
@@ -94,7 +94,7 @@ class OmniAudioLayer(GradientCheckpointingLayer):
 
 class OmniAudioEncoder(Qwen2ModelBase):
     main_input_name = "input_features"
-    _can_record_outputs = {"hidden_states": OmniAudioLayer, "attentions": OmniAudioAttention}
+    _can_record_outputs = {"hidden_states": OmniAudioLayer, "attentions": OmniAudioAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -158,7 +158,7 @@ class OmniAudioEncoder(Qwen2ModelBase):
         hidden = hidden + self.positional_embedding(hidden.size(1)).to(hidden)
         hidden = torch.cat([chunk[:n] for chunk, n in zip(hidden, lengths)])
         if self.spatial_conv:
-            grouped = spatial_audio_attention_lengths(frame_lengths, chunk_frames, self.config.n_window_infer)
+            grouped = spatial_audio_attn_lengths(frame_lengths, chunk_frames, self.config.n_window_infer)
         else:
             grouped = lengths
         offsets = torch.tensor([0, *grouped], device=hidden.device).cumsum(0, dtype=torch.int32)

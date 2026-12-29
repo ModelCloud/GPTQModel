@@ -70,7 +70,7 @@ class MiMoV2FlashMoE(nn.Module):
         return self.experts(hidden_states.flatten(0, 1), indices, weights).view_as(hidden_states)
 
 
-def _eager_attention(module, q, k, v, attention_mask, scaling, dropout, **kwargs):
+def _eager_attn(module, q, k, v, attention_mask, scaling, dropout, **kwargs):
     score = (q @ repeat_kv(k, module.num_key_value_groups).transpose(-2, -1)) * scaling
     if attention_mask is not None:
         score = score + attention_mask
@@ -85,7 +85,7 @@ def _eager_attention(module, q, k, v, attention_mask, scaling, dropout, **kwargs
     return (weights @ repeat_kv(v, module.num_key_value_groups)).transpose(1, 2), weights
 
 
-class MiMoV2FlashAttention(nn.Module):
+class MiMoV2FlashAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -120,7 +120,7 @@ class MiMoV2FlashAttention(nn.Module):
         k = torch.cat((kr, k[..., dim:]), -1)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_attn)
         context, weights = attend(
             self,
             q,
@@ -139,7 +139,7 @@ class MiMoV2FlashAttention(nn.Module):
 class MiMoV2FlashDecoderLayer(DeepseekV3DecoderLayer):
     norm_class = MiMoV2FlashRMSNorm
     mlp_class = MiMoV2FlashMLP
-    attention_class = MiMoV2FlashAttention
+    attn_class = MiMoV2FlashAttn
     moe_class = MiMoV2FlashMoE
 
 
@@ -151,13 +151,13 @@ class MiMoV2FlashModelBase(DeepseekV3ModelBase):
     _supports_sdpa = False
     _can_record_outputs = {
         "hidden_states": MiMoV2FlashDecoderLayer,
-        "attentions": MiMoV2FlashAttention,
+        "attentions": MiMoV2FlashAttn,
         "router_logits": OutputRecorder(MiMoV2FlashTopkRouter, index=0),
     }
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, MiMoV2FlashAttention) and module.sinks is not None:
+        if isinstance(module, MiMoV2FlashAttn) and module.sinks is not None:
             init.normal_(module.sinks, mean=0.0, std=self.config.initializer_range)
         elif isinstance(module, MiMoV2FlashRotaryEmbedding):
             module.reset_frequencies()

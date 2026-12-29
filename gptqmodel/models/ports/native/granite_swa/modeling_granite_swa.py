@@ -11,21 +11,21 @@ from ...runtime import create_masks_for_generate
 from gptqmodel_torch.attention import eager_gqa
 
 from ..granite.modeling_granite import (
-    GraniteAttention, GraniteDecoderLayer, GraniteForCausalLM, GraniteMLP, GraniteModel,
+    GraniteAttn, GraniteDecoderLayer, GraniteForCausalLM, GraniteMLP, GraniteModel,
     GraniteModelBase, GraniteRMSNorm, GraniteRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half,
 )
 from .configuration_granite_swa import GraniteSWAConfig
 
 
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return eager_gqa(
         query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training,
         sinks=module.sinks, sink_lse_in_input_dtype=True,
     )
 
 
-class GraniteSWAAttention(GraniteAttention):
-    eager_attention = staticmethod(eager_attention_forward)
+class GraniteSWAAttn(GraniteAttn):
+    eager_attn = staticmethod(eager_attn_forward)
 
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
@@ -47,7 +47,7 @@ class GraniteSWAMLP(GraniteMLP):
 
 
 class GraniteSWADecoderLayer(GraniteDecoderLayer):
-    attention_class = GraniteSWAAttention
+    attn_class = GraniteSWAAttn
     mlp_class = GraniteSWAMLP
     norm_class = GraniteSWARMSNorm
 
@@ -56,7 +56,7 @@ class GraniteSWAModelBase(GraniteModelBase):
     config_class = GraniteSWAConfig
     _supports_sdpa = False
     _no_split_modules = ["GraniteSWADecoderLayer"]
-    _can_record_outputs = {"hidden_states": GraniteSWADecoderLayer, "attentions": GraniteSWAAttention}
+    _can_record_outputs = {"hidden_states": GraniteSWADecoderLayer, "attentions": GraniteSWAAttn}
     _compatible_flash_implementations = ["kernels-community/vllm-flash-attn3", "flash_attention_4",
                                          "kernels-community/aiter-flash-attn"]
 

@@ -12,7 +12,7 @@ from gptqmodel.models.definitions.gemma3 import Gemma3QModel
 from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3TextConfig
 from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, BatchFeature
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-from gptqmodel_torch.attention import softcapped_eager_attention
+from gptqmodel_torch.attention import softcapped_eager_attn
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -98,7 +98,7 @@ def _attach_visibility_hooks(qmodel, implementation):
         query = torch.zeros(1, 2, length, length)
         key = torch.zeros(1, 1, length, length)
         value = torch.eye(length)[None, None]
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, softcapped_eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, softcapped_eager_attn)
         output, _ = attend(module, query, key, value, args[2], scaling=1.0, dropout=0.0)
         visible[module.layer_idx].append((output > 0).transpose(1, 2).detach().cpu())
 
@@ -340,7 +340,7 @@ def test_all_boolean_and_disabled_replay_policies_are_unchanged(policy, padded):
     query, key = positions[:, None], positions[None, :]
     qmodel = object.__new__(Gemma3QModel)
     for layer_type in ("sliding_attention", "full_attention"):
-        mask = qmodel._build_layer_type_attention_mask(
+        mask = qmodel._build_layer_type_attn_mask(
             config, layer_type, torch.zeros(1, 6, 16), padding, positions.unsqueeze(0)
         )
         bidirectional = policy is True or policy == "all"

@@ -18,7 +18,7 @@ from ...runtime import (
     capture_outputs,
 )
 from ..auto import NativeModelBase
-from ..llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attention_forward
+from ..llama.modeling_llama import LlamaRotaryEmbedding, apply_rotary_pos_emb, eager_attn_forward
 from ..voxtral.modeling_voxtral import VoxtralForConditionalGeneration, VoxtralModel, VoxtralModelOutputWithPast
 from .configuration_glmasr import GlmAsrConfig, GlmAsrEncoderConfig
 
@@ -27,7 +27,7 @@ class GlmAsrRotaryEmbedding(LlamaRotaryEmbedding):
     pass
 
 
-class GlmAsrAttention(nn.Module):
+class GlmAsrAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
@@ -51,7 +51,7 @@ class GlmAsrAttention(nn.Module):
         qrot, krot = apply_rotary_pos_emb(query[..., :n], key[..., :n], cos, sin)
         query = torch.cat((qrot, query[..., n:]), dim=-1)
         key = torch.cat((krot, key[..., n:]), dim=-1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         state, weights = attend(self, query, key, value, None, scaling=self.scaling,
                                 dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(state.reshape_as(hidden_states)), weights
@@ -71,7 +71,7 @@ class GlmAsrMLP(nn.Module):
 class GlmAsrEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.self_attn = GlmAsrAttention(config)
+        self.self_attn = GlmAsrAttn(config)
         self.mlp = GlmAsrMLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size)
@@ -92,7 +92,7 @@ class GlmAsrModelBase(NativeModelBase):
 
 class GlmAsrEncoder(GlmAsrModelBase):
     config_class = GlmAsrEncoderConfig
-    _can_record_outputs = {"attentions": GlmAsrAttention, "hidden_states": GlmAsrEncoderLayer}
+    _can_record_outputs = {"attentions": GlmAsrAttn, "hidden_states": GlmAsrEncoderLayer}
 
     def __init__(self, config):
         super().__init__(config)

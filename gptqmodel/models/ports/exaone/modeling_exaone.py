@@ -13,7 +13,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
@@ -115,7 +115,7 @@ class ExaoneRotaryEmbedding(nn.Module):
             # EXAONE 3.0's YaRN uses max_position_embeddings, not the optional
             # original_max_position_embeddings used by newer generic helpers.
             factor = params["factor"]
-            attention = params.get("attention_factor", 0.1 * math.log(factor) + 1.0)
+            attn = params.get("attention_factor", 0.1 * math.log(factor) + 1.0)
             def correction(rotations):
                 return dim * math.log(config.max_position_embeddings / (rotations * 2 * math.pi)) / (
                     2 * math.log(base)
@@ -125,7 +125,7 @@ class ExaoneRotaryEmbedding(nn.Module):
             if low == high:
                 high += 0.001
             ramp = ((torch.arange(dim // 2, device=device).float() - low) / (high - low)).clamp(0, 1)
-            return inv_freq / factor * ramp + inv_freq * (1 - ramp), attention
+            return inv_freq / factor * ramp + inv_freq * (1 - ramp), attn
         return ROPE_INIT_FUNCTIONS[self.rope_type](config, device=device, seq_len=seq_len)
 
     @torch.no_grad()
@@ -142,7 +142,7 @@ class ExaoneRotaryEmbedding(nn.Module):
         return cos.to(x.dtype), sin.to(x.dtype)
 
 
-class ExaoneSelfAttention(nn.Module):
+class ExaoneSelfAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -168,23 +168,23 @@ class ExaoneSelfAttention(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        output, weights = attention_interface(
+        output, weights = attn_interface(
             self, q, k, v, attention_mask,
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,
         )
         return self.out(output.reshape(batch, length, -1).contiguous()), weights
 
 
-class ExaoneAttention(nn.Module):
+class ExaoneAttn(nn.Module):
     def __init__(self, config, layer_id):
         super().__init__()
-        self.attention = ExaoneSelfAttention(config, layer_id)
+        self.attn = ExaoneSelfAttn(config, layer_id)
 
     def forward(self, hidden_states, position_embeddings=None, **kwargs):
-        return self.attention(hidden_states, position_embeddings=position_embeddings, **kwargs)
+        return self.attn(hidden_states, position_embeddings=position_embeddings, **kwargs)
 
 
 class ExaoneGatedMLP(nn.Module):
@@ -203,13 +203,13 @@ class ExaoneBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_id):
         super().__init__()
         self.input_layernorm = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.self_attn = ExaoneAttention(config, layer_id)
+        self.self_attn = ExaoneAttn(config, layer_id)
         self.post_attn_layernorm = ExaoneRMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = ExaoneGatedMLP(config)
 
     def forward(self, hidden_states, **kwargs):
-        attention, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
-        hidden_states = hidden_states + attention
+        attn, _ = self.self_attn(self.input_layernorm(hidden_states), **kwargs)
+        hidden_states = hidden_states + attn
         return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
@@ -221,7 +221,7 @@ class ExaoneModelBase(TypedModelBase):
     _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": ExaoneBlock, "attentions": ExaoneSelfAttention}
+    _can_record_outputs = {"hidden_states": ExaoneBlock, "attentions": ExaoneSelfAttn}
 
     @classmethod
     def load(cls, src, *model_args, **kwargs):

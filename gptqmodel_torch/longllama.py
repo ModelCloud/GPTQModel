@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .attention import split_heads
-from .llama import _Attention, _Layer, _positive_int, _rotary_inv_freq, _rotate, _StandaloneDecoder
+from .llama import _Attn, _Layer, _positive_int, _rotary_inv_freq, _rotate, _StandaloneDecoder
 from .nn import rotary_cos_sin
 from .olmo2 import _Olmo2Norm
 from .outputs import DecoderOutput
@@ -120,7 +120,7 @@ class _Segment:
     next_layers: list
 
 
-class _LongLlamaAttention(_Attention):
+class _LongLlamaAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.rotary_emb = nn.Module()
@@ -216,7 +216,7 @@ class _LongLlamaAttention(_Attention):
 
 
 class _LongLlamaLayer(_Layer):
-    attention_class = _LongLlamaAttention
+    attn_class = _LongLlamaAttn
     norm_class = _Olmo2Norm
 
 

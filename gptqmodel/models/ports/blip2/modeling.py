@@ -10,7 +10,7 @@ from torch import nn
 from ..blip.modeling import BlipMultimodalLayer, BlipVisionModel
 from ..model_entry import TypedModelBase
 from ..native.opt.modeling_opt import OPTForCausalLM
-from ..native.roberta.modeling_roberta import RobertaCrossAttention, RobertaSelfAttention
+from ..native.roberta.modeling_roberta import RobertaCrossAttn, RobertaSelfAttn
 from ..runtime import (
     BaseModelOutputWithPooling,
     BaseModelOutputWithPoolingAndCrossAttentions,
@@ -45,8 +45,8 @@ class Blip2QFormerModel(TypedModelBase):
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": Blip2QFormerLayer,
-        "attentions": RobertaSelfAttention,
-        "cross_attentions": RobertaCrossAttention,
+        "attentions": RobertaSelfAttn,
+        "cross_attentions": RobertaCrossAttn,
     }
 
     def __init__(self, config, num_query_tokens):

@@ -8,7 +8,7 @@ from gptqmodel.models.ports.musicgen.composite import (
     MusicgenConfig,
     MusicgenForConditionalGeneration,
 )
-from gptqmodel.models.ports.musicgen.text_encoder import TextAttention
+from gptqmodel.models.ports.musicgen.text_encoder import TextAttn
 
 
 def _text_config(**overrides):
@@ -95,7 +95,7 @@ def test_text_attention_matches_t5_reference(attn_implementation, dtype):
 
     torch.manual_seed(41)
     reference = T5Attention(t5_config, has_relative_attention_bias=True, layer_idx=0).to(dtype).eval()
-    local = TextAttention(config, attn_implementation=attn_implementation).to(dtype).eval()
+    local = TextAttn(config, attn_implementation=attn_implementation).to(dtype).eval()
     local.load_state_dict(
         {
             "q.weight": reference.q.weight,
@@ -126,7 +126,7 @@ def test_text_attention_training_dropout_matches_t5_reference(attn_implementatio
 
     torch.manual_seed(1)
     reference = T5Attention(t5_config, has_relative_attention_bias=True, layer_idx=0).train()
-    local = TextAttention(config, attn_implementation=attn_implementation).train()
+    local = TextAttn(config, attn_implementation=attn_implementation).train()
     local.load_state_dict(
         {
             "q.weight": reference.q.weight,

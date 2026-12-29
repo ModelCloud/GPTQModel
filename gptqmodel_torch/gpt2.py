@@ -9,7 +9,7 @@ from .checkpoint import CheckpointIndexView, TransposedCheckpointWeight
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         width = config["hidden_size"]
@@ -31,10 +31,10 @@ class _Attention(nn.Module):
             q, k, v = q.float(), k.float(), v.float()
             if mask is not None and mask.is_floating_point():
                 mask = mask.float()
-        attention = F.scaled_dot_product_attention(
+        attn = F.scaled_dot_product_attention(
             q, k, v, attn_mask=mask, is_causal=mask is None and x.shape[1] > 1, scale=self.scale
         )
-        return self.out(attention.transpose(1, 2).reshape_as(x).to(x.dtype))
+        return self.out(attn.transpose(1, 2).reshape_as(x).to(x.dtype))
 
 
 class _MLP(nn.Module):
@@ -60,7 +60,7 @@ class _Block(nn.Module):
         width = config["hidden_size"]
         eps = config.get("layer_norm_epsilon", 1e-5)
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
-        self.self_attn = _Attention(config, index, group)
+        self.self_attn = _Attn(config, index, group)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = _MLP(config, group, activation)
 

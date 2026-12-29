@@ -5,7 +5,7 @@
 from torch import nn
 
 from .dense_decoder_config import olmo2_config
-from .llama import _MLP, _ProjectedNormAttention, _RMSNorm, _StandaloneDecoder
+from .llama import _MLP, _ProjectedNormAttn, _RMSNorm, _StandaloneDecoder
 from .nn import rms_norm_with_float32_gain
 from .olmoe import StandaloneOlmoe, _OlmoeExperts
 
@@ -16,18 +16,18 @@ class _Olmo2Norm(_RMSNorm):
         return rms_norm_with_float32_gain(x, self.weight, self.eps)
 
 
-class _Olmo2Attention(_ProjectedNormAttention):
+class _Olmo2Attn(_ProjectedNormAttn):
     norm_class = _Olmo2Norm
 
 
 class _Layer(nn.Module):
-    attention_class = _Olmo2Attention
+    attn_class = _Olmo2Attn
     norm_class = _Olmo2Norm
     mlp_class = _MLP
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = self.attn_class(config, index, heads, kv_heads, head_dim, group)
         eps = config.get("rms_norm_eps", 1e-5)
         self.mlp = self.mlp_class(config, group)
         self.post_attn_layernorm = self.norm_class(config["hidden_size"], eps)

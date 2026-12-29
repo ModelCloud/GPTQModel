@@ -83,7 +83,7 @@ def test_biogpt_decoder_layer_matches_reference(device, implementation, dtype):
 def test_opt_attention_default_preserves_query_prescale(device, implementation, dtype):
     transformers = pytest.importorskip("transformers", minversion="5.26.0")
     from gptqmodel.models.ports.native.opt.configuration_opt import OPTConfig
-    from gptqmodel.models.ports.native.opt.modeling_opt import OPTAttention
+    from gptqmodel.models.ports.native.opt.modeling_opt import OPTAttn
 
     options = {
         "vocab_size": 64,
@@ -100,7 +100,7 @@ def test_opt_attention_default_preserves_query_prescale(device, implementation, 
     reference_config._attn_implementation = implementation
 
     torch.manual_seed(123)
-    local = OPTAttention(local_config, 0)
+    local = OPTAttn(local_config, 0)
     reference = transformers.models.opt.modeling_opt.OPTAttention(reference_config, 0)
     with torch.no_grad():
         for source, target in (

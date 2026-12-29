@@ -4,9 +4,9 @@
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_attention
+from gptqmodel_torch.attention import eager_attn
 
-from ..depth_anything.modeling import DinoV2Attention, DinoV2Layer, DinoV2ModelBase
+from ..depth_anything.modeling import DinoV2Attn, DinoV2Layer, DinoV2ModelBase
 from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPooling, can_return_tuple, capture_outputs
 from ..runtime import initialization as init
 from .checkpoint import normalize_checkpoint_state
@@ -49,7 +49,7 @@ def _rotate_patches(states, position_embeddings):
     return torch.cat((prefix, rotated), dim=-2)
 
 
-class DINOv3Attention(DinoV2Attention):
+class DINOv3Attn(DinoV2Attn):
     def __init__(self, config, *, qkv_bias):
         super().__init__(config, qkv_bias=qkv_bias)
         if not config.key_bias:
@@ -59,7 +59,7 @@ class DINOv3Attention(DinoV2Attention):
         shape = (*hidden_states.shape[:2], self.num_heads, self.head_dim)
         query, key, value = (projection(hidden_states).reshape(shape).transpose(1, 2)
                              for projection in (self.q, self.k, self.v))
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
         attended, weights = attend(
             self, _rotate_patches(query, position_embeddings), _rotate_patches(key, position_embeddings), value,
             attention_mask, scaling=self.scale, dropout=self.dropout if self.training else 0.0,
@@ -68,7 +68,7 @@ class DINOv3Attention(DinoV2Attention):
 
 
 class DINOv3Layer(DinoV2Layer):
-    attention_class = DINOv3Attention
+    attn_class = DINOv3Attn
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, use_cache=False):
         update, _ = self.self_attn(self.input_layernorm(hidden_states), position_embeddings=position_embeddings)
@@ -84,7 +84,7 @@ class DINOv3ViTModel(DinoV2ModelBase):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["DINOv3Layer"]
-    _can_record_outputs = {"attentions": DINOv3Attention}
+    _can_record_outputs = {"attentions": DINOv3Attn}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

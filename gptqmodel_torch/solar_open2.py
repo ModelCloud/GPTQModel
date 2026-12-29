@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone Solar Open 2 hybrid grouped-query and Kimi Delta Attention."""
 
-from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
+from .decoder_variants import _partial_rotary_width, _PartialRotaryAttn
 from .hybrid_config import solar_open2_config
 from .kda import _KDADecoder, _KDALayer
 from .llama import _rotary, packed_linear
 
 
-class _SolarOpen2Attention(_PartialRotaryAttention):
+class _SolarOpen2Attn(_PartialRotaryAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.g_proj = None
@@ -20,8 +20,8 @@ class _SolarOpen2Attention(_PartialRotaryAttention):
     def position_qk(self, q, k, rotations):
         return (q, k) if rotations is None else super().position_qk(q, k, rotations)
 
-    def attention_context(self, x, q, k, v, mask):
-        output = super().attention_context(x, q, k, v, mask)
+    def attn_context(self, x, q, k, v, mask):
+        output = super().attn_context(x, q, k, v, mask)
         if self.g_proj is not None:
             gate = self.g_proj(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
             output = output * gate.sigmoid()
@@ -29,7 +29,7 @@ class _SolarOpen2Attention(_PartialRotaryAttention):
 
 
 class _SolarOpen2Layer(_KDALayer):
-    attention_class = _SolarOpen2Attention
+    attn_class = _SolarOpen2Attn
 
 
 class StandaloneSolarOpen2(_KDADecoder):

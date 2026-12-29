@@ -55,7 +55,7 @@ class XLNetDecoderOutput(ModelOutput):
     attentions: tuple | None = None
 
 
-class _RelativeAttention(nn.Module):
+class _RelativeAttn(nn.Module):
     """Content, relative-position and segment scores from XLNet's two-stream attention."""
 
     def __init__(self, config):
@@ -108,7 +108,7 @@ class _FeedForward(nn.Module):
 class _Layer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.rel_attn = _RelativeAttention(config)
+        self.rel_attn = _RelativeAttn(config)
         self.mlp = _FeedForward(config)
 
     def forward(
@@ -162,7 +162,7 @@ class XLNetLMHeadModel(NativeModelBase, GenerationMixin):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, _RelativeAttention):
+        if isinstance(module, _RelativeAttn):
             for parameter in module.parameters(recurse=False):
                 init.normal_(parameter, std=self.config.initializer_range)
         if module is self.transformer:

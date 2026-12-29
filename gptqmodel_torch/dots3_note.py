@@ -9,8 +9,8 @@ import torch
 from torch import nn
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys
-from .deepseek import _DeepseekLayer, _GroupedExpertDecoder, _LatentAttention, _RoutedMLP, _validate_groups
-from .deepseek_v32 import _fp32_indexed_router_keys, _IndexedAttention, _Indexer
+from .deepseek import _DeepseekLayer, _GroupedExpertDecoder, _LatentAttn, _RoutedMLP, _validate_groups
+from .deepseek_v32 import _fp32_indexed_router_keys, _IndexedAttn, _Indexer
 from .dots3_note_media import _Dots3AudioTower, _Dots3VisionMoE, _Dots3VisionTower
 from .llama import _positive_float, _positive_int, _RMSNorm, _rotary, packed_linear
 from .llava import _ImageTokenDecoder
@@ -79,7 +79,7 @@ class _Dots3Indexer(_Indexer):
     stable_selection = True
 
 
-class _Dots3TextAttention(_IndexedAttention):
+class _Dots3TextAttn(_IndexedAttn):
     indexer_class = _Dots3Indexer
 
     def __init__(self, config, index, group):
@@ -103,7 +103,7 @@ class _Dots3TextAttention(_IndexedAttention):
     def _cache_and_select(self, x, query_residual, rotations, latent, kr, mask, cache, index_selection):
         if self.indexed_attention:
             return super()._cache_and_select(x, query_residual, rotations, latent, kr, mask, cache, index_selection)
-        return _LatentAttention._cache_and_select(self, x, query_residual, rotations, latent, kr, mask, cache, index_selection)
+        return _LatentAttn._cache_and_select(self, x, query_residual, rotations, latent, kr, mask, cache, index_selection)
 
     def project_context(self, x, context):
         gated = context * self.g_proj(x).sigmoid().unsqueeze(-1)
@@ -118,8 +118,8 @@ class _Dots3TextLayer(_DeepseekLayer):
     routed_mlp_class = _Dots3TextMoE
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        attention = _Dots3TextAttention(config, index, group)
-        super().__init__(config, index, heads, kv_heads, head_dim, group, attention=attention)
+        attn = _Dots3TextAttn(config, index, group)
+        super().__init__(config, index, heads, kv_heads, head_dim, group, attn=attn)
 
 
 def _causal_index(index, count, *, with_media):
@@ -204,8 +204,8 @@ class StandaloneDots3NoteText(_GroupedExpertDecoder):
             x = layer(x, rotations[layer.self_attn.kind], masks[window], cache)
         return x
 
-    def padding_attention_mask(self, causal, padding, dtype):
-        mask = super().padding_attention_mask(causal, padding, dtype)
+    def padding_attn_mask(self, causal, padding, dtype):
+        mask = super().padding_attn_mask(causal, padding, dtype)
         if "indexed_attention" in self.config["layer_types"]:
             mask = mask & padding[:, None, -causal.size(-2):, None].bool()
         return mask

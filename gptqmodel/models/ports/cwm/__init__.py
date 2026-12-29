@@ -5,7 +5,7 @@ from torch import nn
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaMLP,
@@ -13,7 +13,7 @@ from ..native.llama.modeling_llama import (
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
-from ..native.qwen2.modeling_qwen2 import Qwen2Attention, Qwen2Model
+from ..native.qwen2.modeling_qwen2 import Qwen2Attn, Qwen2Model
 from ..runtime import GenerationMixin, GradientCheckpointingLayer
 
 
@@ -44,8 +44,8 @@ class CwmConfig(LlamaConfig):
         super().__post_init__(**kwargs)
 
 
-class _CwmAttention(LlamaAttention):
-    forward = Qwen2Attention.forward
+class _CwmAttn(LlamaAttn):
+    forward = Qwen2Attn.forward
 
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
@@ -58,7 +58,7 @@ class _CwmLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = _CwmAttention(config, layer_idx)
+        self.self_attn = _CwmAttn(config, layer_idx)
         self.mlp = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -68,7 +68,7 @@ class CwmModel(LlamaModelBase):
     config_class = CwmConfig
     forward = Qwen2Model.forward
     _no_split_modules = ["_CwmLayer"]
-    _can_record_outputs = {"hidden_states": _CwmLayer, "attentions": _CwmAttention}
+    _can_record_outputs = {"hidden_states": _CwmLayer, "attentions": _CwmAttn}
 
     def __init__(self, config):
         super().__init__(config)

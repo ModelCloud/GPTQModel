@@ -24,7 +24,7 @@ from gptqmodel.models.ports.native.decision_transformer.configuration_decision_t
     DecisionTransformerConfig,
 )
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
@@ -47,9 +47,9 @@ BLOCK_NORMS = {"input_layernorm", "post_attn_layernorm"}
 def _canonical_spec(spec, context=""):
     name, *flags = spec.split(":")
     full = f"{context}.{name}" if context else name
-    canonical = canonicalize_checkpoint_key(canonicalize_attention_key(full))
+    canonical = canonicalize_checkpoint_key(canonicalize_attn_key(full))
     canonical_context = (
-        canonicalize_checkpoint_key(canonicalize_attention_key(context)) if context else ""
+        canonicalize_checkpoint_key(canonicalize_attn_key(context)) if context else ""
     )
     if context and canonical.startswith(f"{canonical_context}."):
         canonical = canonical[len(canonical_context) + 1 :]
@@ -57,7 +57,7 @@ def _canonical_spec(spec, context=""):
 
 
 def _canonical_name(name):
-    return canonicalize_checkpoint_key(canonicalize_attention_key(name))
+    return canonicalize_checkpoint_key(canonicalize_attn_key(name))
 
 
 def _canonical_tree(node, context=""):

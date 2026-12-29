@@ -7,7 +7,7 @@ from copy import copy
 from dataclasses import replace
 
 from gptqmodel.weight_loader import safe_open
-from gptqmodel_torch.attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attention_key
+from gptqmodel_torch.attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_leaf,
     canonicalize_container_key,
@@ -34,7 +34,7 @@ def _checkpoint_keys(state_dict, checkpoint_files):
                 yield from checkpoint.keys()
 
 
-def _scoped_attention_target(suffix, scope, runtime):
+def _scoped_attn_target(suffix, scope, runtime):
     # A scoped QKV split may specify only q_proj.weight. Recover the missing
     # attention container from the receiver before canonicalizing that suffix.
     projection, _, parameter = suffix.partition(".")
@@ -83,7 +83,7 @@ def _literal_canonical_target(suffix, runtime, modules):
     for source in sources:
         for container, canonicalize in (
             ("mlp", canonicalize_checkpoint_leaf),
-            ("self_attn", canonicalize_attention_key),
+            ("self_attn", canonicalize_attn_key),
         ):
             candidate = canonicalize(source if has_context else f"{container}.{source}")
             if candidate == suffix:
@@ -132,7 +132,7 @@ def _canonical_converter_targets(conversions, runtime):
             if target is None:
                 target = mapping.get(suffix)
             if target is None:
-                target = _scoped_attention_target(suffix, conversion.scope_prefix, runtime)
+                target = _scoped_attn_target(suffix, conversion.scope_prefix, runtime)
             targets.append(separator + (target or suffix))
         if targets == conversion.target_patterns:
             yield conversion

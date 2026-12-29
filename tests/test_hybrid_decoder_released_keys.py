@@ -51,8 +51,8 @@ SELECTORS = {
         (("mlp.", ".up.weight"), ("mlp_block", ".up_proj.weight")),
     ),
     "reformer": (
-        (("self_attn.attention", ".q.weight"), ("attention.self_attention", ".query.weight")),
-        (("self_attn.attention", ".fused_qk.weight"), ("attention.self_attention", ".query_key.weight")),
+        (("self_attn.attn", ".q.weight"), ("attention.self_attention", ".query.weight")),
+        (("self_attn.attn", ".fused_qk.weight"), ("attention.self_attention", ".query_key.weight")),
         (("mlp.dense.up", ".weight"), ("feed_forward.dense.dense", ".weight")),
     ),
     "rwkv": (

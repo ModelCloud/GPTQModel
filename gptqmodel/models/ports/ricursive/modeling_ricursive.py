@@ -13,7 +13,7 @@ from gptqmodel.models.ports.model_entry import TypedModelBase
 from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveConfig
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, clamped_glu
-from gptqmodel_torch.ricursive import ripple_attention_gate, ripple_rotary, ripple_value_input
+from gptqmodel_torch.ricursive import ripple_attn_gate, ripple_rotary, ripple_value_input
 
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -75,7 +75,7 @@ def apply_rotary_pos_emb(
     return ripple_rotary(q, cos, sin), ripple_rotary(k, cos, sin)
 
 
-class RicursiveAttention(nn.Module):
+class RicursiveAttn(nn.Module):
     def __init__(self, config: RicursiveConfig, layer_idx: int):
         super().__init__()
         self.config = config
@@ -184,7 +184,7 @@ class RicursiveAttention(nn.Module):
 
         # Gated attention: output * sigmoid(g_proj(input))
         if self.config.use_gated_attention:
-            attn_output = ripple_attention_gate(
+            attn_output = ripple_attn_gate(
                 attn_output, self.g_proj(hidden_states), self.config.gate_full_precision,
             )
 
@@ -243,7 +243,7 @@ class RicursiveDecoderLayer(GradientCheckpointingLayer):
 
     def __init__(self, config: RicursiveConfig, layer_idx: int):
         super().__init__()
-        self.self_attn = RicursiveAttention(config, layer_idx)
+        self.self_attn = RicursiveAttn(config, layer_idx)
         self.mlp = RicursiveMLP(config)
 
         # PeriNorm: 4 norms
@@ -294,7 +294,7 @@ class RicursiveModelBase(TypedModelBase):
     _no_split_modules = ["RicursiveDecoderLayer"]
     _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": RicursiveDecoderLayer, "attentions": RicursiveAttention}
+    _can_record_outputs = {"hidden_states": RicursiveDecoderLayer, "attentions": RicursiveAttn}
 
 
 class RicursiveModel(RicursiveModelBase):

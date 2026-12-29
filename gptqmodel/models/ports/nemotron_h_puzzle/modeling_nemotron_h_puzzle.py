@@ -16,7 +16,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
-from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 
 from ...dispatch import is_dispatch_cache
 from ..native.nemotron_h.modeling_nemotron_h import (
@@ -134,7 +134,7 @@ class NemotronHMoE(nn.Module):
         return routed + self.shared_experts(hidden_states)
 
 
-class NemotronHPuzzleAttention(nn.Module):
+class NemotronHPuzzleAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -157,10 +157,10 @@ class NemotronHPuzzleAttention(nn.Module):
             k, v = cache.update(k, v, self.layer_idx)
         if attention_mask is None:
             attention_mask = _causal_mask(None, hidden_states, k.shape[-2] - length)
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        output, _ = attention_interface(
+        output, _ = attn_interface(
             self, q, k, v, attention_mask,
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,
         )
@@ -199,7 +199,7 @@ class NemotronHPuzzleBlock(GradientCheckpointingLayer):
         if self.block_type == "mamba":
             self.mixer = NemotronHMamba2Mixer(self.config, layer_idx)
         elif self.block_type == "attention":
-            self.mixer = NemotronHPuzzleAttention(self.config, layer_idx)
+            self.mixer = NemotronHPuzzleAttn(self.config, layer_idx)
         else:
             self.mixer = NemotronHMoE(self.config)
 

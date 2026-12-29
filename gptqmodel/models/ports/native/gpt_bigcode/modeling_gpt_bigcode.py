@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import repeat_kv
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -30,7 +30,7 @@ from ..gpt2.modeling_gpt2 import GPT2Block, GPT2LMHeadModel
 from .configuration_gpt_bigcode import GPTBigCodeConfig
 
 
-def eager_attention_forward(module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs):
     groups = query.size(1) // key.size(1)
     scores = query @ repeat_kv(key, groups).transpose(-1, -2)
     scores = scores * (module.scaling if scaling is None else scaling)
@@ -40,7 +40,7 @@ def eager_attention_forward(module, query, key, value, attention_mask, scaling=N
     return (weights @ repeat_kv(value, groups)).transpose(1, 2), weights
 
 
-class GPTBigCodeAttention(nn.Module):
+class GPTBigCodeAttn(nn.Module):
     def __init__(self, config, is_cross_attention=False, layer_idx=None):
         super().__init__()
         self.config = config
@@ -93,7 +93,7 @@ class GPTBigCodeAttention(nn.Module):
             store = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             if store is not None:
                 key, value = store.update(key, value, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = backend(self, query, key, value, attention_mask, scaling=self.scaling,
                                    dropout=self.config.attn_pdrop if self.training else 0.0,
                                    is_causal=self.is_causal and not cross, **kwargs)
@@ -117,10 +117,10 @@ class GPTBigCodeBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.self_attn = GPTBigCodeAttention(config, layer_idx=layer_idx)
+        self.self_attn = GPTBigCodeAttn(config, layer_idx=layer_idx)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         if config.add_cross_attention:
-            self.crossattention = GPTBigCodeAttention(config, is_cross_attention=True, layer_idx=layer_idx)
+            self.cross_attn = GPTBigCodeAttn(config, is_cross_attention=True, layer_idx=layer_idx)
             self.ln_cross_attn = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = GPTBigCodeMLP(config.n_inner or 4 * config.hidden_size, config)
 
@@ -139,14 +139,14 @@ class GPTBigCodeModelBase(NativeModelBase):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": GPTBigCodeBlock,
-        "attentions": OutputRecorder(GPTBigCodeAttention, index=1, layer_name=".self_attn"),
-        "cross_attentions": OutputRecorder(GPTBigCodeAttention, index=1, layer_name=".crossattention"),
+        "attentions": OutputRecorder(GPTBigCodeAttn, index=1, layer_name=".self_attn"),
+        "cross_attentions": OutputRecorder(GPTBigCodeAttn, index=1, layer_name=".cross_attn"),
     }
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, (GPTBigCodeAttention, GPTBigCodeMLP)):
-            residual = module.out if isinstance(module, GPTBigCodeAttention) else module.down
+        if isinstance(module, (GPTBigCodeAttn, GPTBigCodeMLP)):
+            residual = module.out if isinstance(module, GPTBigCodeAttn) else module.down
             init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
 
 

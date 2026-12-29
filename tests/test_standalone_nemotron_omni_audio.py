@@ -85,9 +85,9 @@ def test_nemotron_omni_packed_prepared_audio_and_mixed_dispatch(tmp_path, monkey
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
 def test_parakeet_terminal_query_keeps_uniform_attention(device):
-    from gptqmodel_torch.parakeet import _relative_positions, _RelativeAttention
+    from gptqmodel_torch.parakeet import _relative_positions, _RelativeAttn
 
-    attention = _RelativeAttention({"hidden_size": 1024, "attention_heads": 8, "attention_bias": False}).to(device)
+    attention = _RelativeAttn({"hidden_size": 1024, "attention_heads": 8, "attention_bias": False}).to(device)
     attention.bias_u.zero_()
     attention.bias_v.zero_()
     hidden = torch.randn(2, 9, 1024, device=device)

@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
-from gptqmodel_torch.attention import softcapped_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import repeat_kv
+from gptqmodel_torch.attention import softcapped_eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 from gptqmodel_torch.qwen_delta import OffsetRMSNorm
@@ -26,7 +26,7 @@ from ...runtime import (
 from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..decoder_forward import LayerTypeMaskDecoderForward
-from ..dense_attention import DenseGqaAttention
+from ..dense_attention import DenseGqaAttn
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_gemma2 import Gemma2Config
 
@@ -49,7 +49,7 @@ class Gemma2RotaryEmbedding(RotaryEmbedding):
     pass
 
 
-class Gemma2Attention(DenseGqaAttention):
+class Gemma2Attn(DenseGqaAttn):
     def __init__(self, config, layer_idx=None):
         super().__init__(config, layer_idx)
         self.scaling = config.query_pre_attn_scalar ** -0.5
@@ -68,7 +68,7 @@ class Gemma2Attention(DenseGqaAttention):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(self, query, key, value, attention_mask, scaling=self.scaling,
                                   sliding_window=self.sliding_window, softcap=self.attn_logit_softcapping,
                                   dropout=self.attention_dropout if self.training else 0.0, **kwargs)
@@ -85,7 +85,7 @@ class Gemma2DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Gemma2Attention(config, layer_idx)
+        self.self_attn = Gemma2Attn(config, layer_idx)
         self.mlp = Gemma2MLP(config)
         self.input_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Gemma2RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -109,7 +109,7 @@ class Gemma2ModelBase(NativeModelBase):
     _supports_flash_attn = _supports_flex_attn = True
     _supports_sdpa = False
     _supports_attention_backend = _can_compile_fullgraph = True
-    _can_record_outputs = {"hidden_states": Gemma2DecoderLayer, "attentions": Gemma2Attention}
+    _can_record_outputs = {"hidden_states": Gemma2DecoderLayer, "attentions": Gemma2Attn}
 
 
     @torch.no_grad()

@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 
-class PegasusXGlobalLocalAttention(nn.Module):
+class PegasusXGlobalLocalAttn(nn.Module):
     def __init__(self, width, heads, block_size, dropout):
         super().__init__()
         self.heads = heads

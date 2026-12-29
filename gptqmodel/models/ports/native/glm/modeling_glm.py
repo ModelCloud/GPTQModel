@@ -18,7 +18,7 @@ from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward, PreNormDecoderForward
 from ..helium.modeling_helium import apply_rotary_pos_emb
-from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
+from ..llama.modeling_llama import LlamaRMSNorm, eager_attn_forward
 from ..phi.modeling_phi import PhiRotaryEmbedding
 from .configuration_glm import GlmConfig
 
@@ -43,8 +43,8 @@ class GlmMLP(nn.Module):
         return self.down(self.activation_fn(gate) * up)
 
 
-class GlmAttention(nn.Module):
-    eager_attention = staticmethod(eager_attention_forward)
+class GlmAttn(nn.Module):
+    eager_attn = staticmethod(eager_attn_forward)
 
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -77,8 +77,8 @@ class GlmAttention(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attention)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
+        context, weights = attn(
             self,
             query,
             key,
@@ -95,7 +95,7 @@ class GlmDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = GlmAttention(config, layer_idx)
+        self.self_attn = GlmAttn(config, layer_idx)
         self.mlp = GlmMLP(config)
         self.input_layernorm = GlmRMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = GlmRMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -111,7 +111,7 @@ class GlmModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": GlmDecoderLayer, "attentions": GlmAttention}
+    _can_record_outputs = {"hidden_states": GlmDecoderLayer, "attentions": GlmAttn}
 
 
 class GlmModel(DenseDecoderForward, GlmModelBase):

@@ -5,13 +5,13 @@
 from torch import nn
 
 from .dense_decoder_config import instella_config
-from .llama import _MLP, _ProjectedNormAttention, _RMSNorm, _StandaloneDecoder
+from .llama import _MLP, _ProjectedNormAttn, _RMSNorm, _StandaloneDecoder
 
 
 class _InstellaLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, dim, group):
         super().__init__()
-        self.self_attn = _ProjectedNormAttention(config, index, heads, kv_heads, dim, group)
+        self.self_attn = _ProjectedNormAttn(config, index, heads, kv_heads, dim, group)
         self.mlp = _MLP(config, group)
         self.pre_attn_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])
         self.pre_feedforward_layernorm = _RMSNorm(config["hidden_size"], config["rms_norm_eps"])

@@ -3,15 +3,15 @@
 """MiMo V2's fused-projection text decoder and release checkpoint format."""
 
 from .mimo_v2_config import mimo_v2_fused_config
-from .mimo_v2_flash import _MiMoV2Attention, _MiMoV2Layer, _MiMoV2TextDecoder
+from .mimo_v2_flash import _MiMoV2Attn, _MiMoV2Layer, _MiMoV2TextDecoder
 
 
-class _MiMoV2FusedAttention(_MiMoV2Attention):
+class _MiMoV2FusedAttn(_MiMoV2Attn):
     is_fused_qkv = True
 
 
 class _MiMoV2FusedLayer(_MiMoV2Layer):
-    attention_class = _MiMoV2FusedAttention
+    attn_class = _MiMoV2FusedAttn
 
 
 def _has_media(config):

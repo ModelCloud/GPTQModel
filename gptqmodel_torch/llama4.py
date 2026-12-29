@@ -11,7 +11,7 @@ from torch import nn
 
 from .attention import eager_gqa
 from .checkpoint import rename_checkpoint_keys
-from .llama import _AppendCache, _Attention, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
+from .llama import _AppendCache, _Attn, _positive_int, _RMSNorm, _StandaloneDecoder, packed_linear
 from .llama4_layers import Llama4Router, Llama4TextMLP, _rotate
 from .llama4_vision import (
     Llama4MultiModalProjector,
@@ -46,7 +46,7 @@ class _SparseMLP(nn.Module):
         return (self.shared_expert(tokens) + routed).reshape_as(x)
 
 
-class _Llama4Attention(_Attention):
+class _Llama4Attn(_Attn):
     def __init__(self, config, index, heads, kv, dim, group):
         super().__init__(config, index, heads, kv, dim, group)
         self.use_rope = config["no_rope_layers"][index]
@@ -103,7 +103,7 @@ class _Llama4Layer(nn.Module):
         cfg = SimpleNamespace(**config)
         self.input_layernorm = _RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
         self.post_attn_layernorm = _RMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
-        self.self_attn = _Llama4Attention(config, index, heads, kv, dim, group)
+        self.self_attn = _Llama4Attn(config, index, heads, kv, dim, group)
         linear = partial(packed_linear, config, group_size=group)
         self.mlp = _SparseMLP(cfg, linear) if index in cfg.moe_layers else Llama4TextMLP(cfg, linear=linear)
 

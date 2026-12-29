@@ -12,7 +12,7 @@ from gptqmodel_torch.dory import DoryL2Norm, dory_ffn_input, dory_gate, dory_int
 
 from ..layer_rotary import LayerRotaryEmbedding
 from ..model_entry import TypedModelBase
-from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb, eager_attention_forward
+from ..native.llama.modeling_llama import LlamaForCausalLM, apply_rotary_pos_emb, eager_attn_forward
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
@@ -30,7 +30,7 @@ from .checkpoint import weight_mapping
 from .configuration_dory import DoryConfig
 
 
-class DoryAttention(nn.Module):
+class DoryAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -68,7 +68,7 @@ class DoryAttention(nn.Module):
                 layer = cache.layers[slot]
                 k = torch.cat((layer.keys, k), dim=-2)
                 v = torch.cat((layer.values, v), dim=-2)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = attend(
             self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0,
@@ -100,7 +100,7 @@ class DoryMLP(nn.Module):
 class DoryDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = DoryAttention(config, layer_idx)
+        self.self_attn = DoryAttn(config, layer_idx)
         self.mlp = DoryMLP(config)
         self.input_layernorm = DoryL2Norm()
         self.post_attn_layernorm = DoryL2Norm()
@@ -125,7 +125,7 @@ class DoryModelBase(TypedModelBase):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["DoryDecoderLayer"]
-    _can_record_outputs = {"hidden_states": DoryDecoderLayer, "attentions": OutputRecorder(DoryAttention, index=1)}
+    _can_record_outputs = {"hidden_states": DoryDecoderLayer, "attentions": OutputRecorder(DoryAttn, index=1)}
 
 
     def _init_weights(self, module):

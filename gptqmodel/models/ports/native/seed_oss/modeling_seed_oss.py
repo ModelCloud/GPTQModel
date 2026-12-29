@@ -19,11 +19,11 @@ from ..decoder_forward import DenseDecoderForward
 from ..llama.modeling_llama import LlamaMLP as SeedOssMLP
 from ..llama.modeling_llama import LlamaRMSNorm as SeedOssRMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as SeedOssRotaryEmbedding
-from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
+from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attn_forward
 from .configuration_seed_oss import SeedOssConfig
 
 
-class SeedOssAttention(nn.Module):
+class SeedOssAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -51,8 +51,8 @@ class SeedOssAttention(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self,
             query,
             key,
@@ -70,7 +70,7 @@ class SeedOssDecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.residual_dropout = config.residual_dropout
         self.hidden_size = config.hidden_size
-        self.self_attn = SeedOssAttention(config, layer_idx)
+        self.self_attn = SeedOssAttn(config, layer_idx)
         self.mlp = SeedOssMLP(config)
         self.input_layernorm = SeedOssRMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = SeedOssRMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -108,7 +108,7 @@ class SeedOssModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": SeedOssDecoderLayer, "attentions": SeedOssAttention}
+    _can_record_outputs = {"hidden_states": SeedOssDecoderLayer, "attentions": SeedOssAttn}
 
 
 class SeedOssModel(DenseDecoderForward, SeedOssModelBase):

@@ -20,7 +20,7 @@ from ...runtime import (
     use_experts_implementation,
 )
 from ...runtime import initialization as init
-from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, repeat_kv
+from ..llama.modeling_llama import LlamaAttn, LlamaRotaryEmbedding, repeat_kv
 from ..mixtral import modeling_mixtral as mixtral
 from .configuration_gpt_oss import GptOssConfig
 
@@ -114,7 +114,7 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return _apply_rotary_emb(q, cos, sin), _apply_rotary_emb(k, cos, sin)
 
 
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     groups = module.num_key_value_groups
     scores = (query @ repeat_kv(key, groups).transpose(-1, -2)) * scaling
     if attention_mask is not None:
@@ -126,7 +126,7 @@ def eager_attention_forward(module, query, key, value, attention_mask, scaling, 
     return (weights @ repeat_kv(value, groups)).transpose(1, 2).contiguous(), weights
 
 
-class GptOssAttention(LlamaAttention):
+class GptOssAttn(LlamaAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.layer_type = config.layer_types[layer_idx]
@@ -139,7 +139,7 @@ class GptOssAttention(LlamaAttention):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             q,
@@ -156,7 +156,7 @@ class GptOssAttention(LlamaAttention):
 
 
 class GptOssDecoderLayer(mixtral.MixtralDecoderLayer):
-    attention_class = GptOssAttention
+    attn_class = GptOssAttn
     norm_class = GptOssRMSNorm
     mlp_class = GptOssMLP
 
@@ -186,7 +186,7 @@ class GptOssModelBase(mixtral.MixtralModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(GptOssTopKRouter, index=0),
         "hidden_states": GptOssDecoderLayer,
-        "attentions": GptOssAttention,
+        "attentions": GptOssAttn,
     }
 
     def _init_weights(self, module):
@@ -199,7 +199,7 @@ class GptOssModelBase(mixtral.MixtralModelBase):
             init.normal_(module.down, std=self.config.initializer_range)
             init.zeros_(module.gate_up_proj_bias)
             init.zeros_(module.down_proj_bias)
-        if isinstance(module, GptOssAttention):
+        if isinstance(module, GptOssAttn):
             init.normal_(module.sinks, std=self.config.initializer_range)
 
 

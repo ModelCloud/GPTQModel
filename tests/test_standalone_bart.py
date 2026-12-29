@@ -232,10 +232,10 @@ def test_decoder_against_external_oracle(packed_bart):
 
 def _oracle_module_path(oracle, name):
     """Resolve a canonical runtime module path to the oracle's published spelling."""
-    from gptqmodel_torch.attention_keys import attention_checkpoint_key_candidates
+    from gptqmodel_torch.attention_keys import attn_checkpoint_key_candidates
     from gptqmodel_torch.checkpoint_keys import checkpoint_leaf_candidates
 
-    for candidate in (name, *attention_checkpoint_key_candidates(name), *checkpoint_leaf_candidates(name)):
+    for candidate in (name, *attn_checkpoint_key_candidates(name), *checkpoint_leaf_candidates(name)):
         try:
             oracle.get_submodule(candidate)
         except AttributeError:

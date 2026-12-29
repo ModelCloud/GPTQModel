@@ -14,7 +14,7 @@ from gptqmodel.models.definitions.llava_onevision1_5 import LlavaOnevision15QMod
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.granite_docling import GraniteDoclingConfig
 from gptqmodel.models.ports.llava_onevision1_5 import LlavaOnevision15Config
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
 
@@ -38,7 +38,7 @@ def _released_key(name, granite):
                 "model.vision_model.final_layernorm.",
                 "model.vision_model.post_layernorm.",
             )
-        return default_checkpoint_leaf(default_checkpoint_attention_key(name)).replace(
+        return default_checkpoint_leaf(default_checkpoint_attn_key(name)).replace(
             "token_embedding", "embed_tokens"
         )
 
@@ -59,7 +59,7 @@ def _released_key(name, granite):
             .replace(".attn.out.", ".attn.proj.")
             .replace(".attn.fused_qkv.", ".attn.qkv.")
         )
-    return default_checkpoint_leaf(default_checkpoint_attention_key(name)).replace(
+    return default_checkpoint_leaf(default_checkpoint_attn_key(name)).replace(
         "token_embedding", "embed_tokens"
     )
 

@@ -71,7 +71,7 @@ class CloverLinearCacheLayer:
         return self.ssm
 
 
-class CloverFullAttentionCacheLayer:
+class CloverFullAttnCacheLayer:
     def __init__(
         self,
         key: torch.Tensor | None = None,
@@ -106,7 +106,7 @@ class CloverCache(Cache):
                 layers = [
                     CloverLinearCacheLayer()
                     if layer_type == "linear_attention"
-                    else CloverFullAttentionCacheLayer()
+                    else CloverFullAttnCacheLayer()
                     for layer_type in config.layer_types
                 ]
         super().__init__(layers=layers)
@@ -139,7 +139,7 @@ class CloverCache(Cache):
         return values
 
 
-class CloverLinearAttention(nn.Module):
+class CloverLinearAttn(nn.Module):
     def __init__(self, config: CloverMoeConfig):
         super().__init__()
         self.config = config
@@ -398,7 +398,7 @@ class CloverLinearAttention(nn.Module):
         return projected, (next_conv, next_state)
 
 
-class CloverAttention(nn.Module):
+class CloverAttn(nn.Module):
     def __init__(self, config: CloverMoeConfig, layer_idx: int):
         super().__init__()
         self.config = config
@@ -433,7 +433,7 @@ class CloverAttention(nn.Module):
         self.q_norm = CloverRMSNorm(self.head_dim, config.rms_norm_eps, offset=True)
         self.k_norm = CloverRMSNorm(self.head_dim, config.rms_norm_eps, offset=True)
 
-    def _attention(
+    def _attn(
         self,
         query: torch.Tensor,
         key: torch.Tensor,
@@ -475,7 +475,7 @@ class CloverAttention(nn.Module):
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: torch.Tensor,
         *,
-        cache_layer: CloverFullAttentionCacheLayer | None = None,
+        cache_layer: CloverFullAttnCacheLayer | None = None,
         prefix_mask: torch.Tensor | None = None,
         preview: bool = False,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor | None, torch.Tensor | None]]:
@@ -538,7 +538,7 @@ class CloverAttention(nn.Module):
             current_allowed = attention_mask[:, None, :] & causal[None, :, :]
         allowed[:, :, prefix_length:] = current_allowed
 
-        output = self._attention(
+        output = self._attn(
             query,
             all_key,
             all_value,
@@ -717,9 +717,9 @@ class CloverDecoderLayer(GradientCheckpointingLayer):
         self.layer_idx = layer_idx
         self.block_type = config.layer_types[layer_idx]
         if self.block_type == "linear_attention":
-            self.self_attn = CloverLinearAttention(config)
+            self.self_attn = CloverLinearAttn(config)
         else:
-            self.self_attn = CloverAttention(config, layer_idx)
+            self.self_attn = CloverAttn(config, layer_idx)
         self.mlp = CloverMoEBlock(config)
         self.input_layernorm = CloverRMSNorm(
             config.hidden_size, config.rms_norm_eps, offset=True
@@ -793,7 +793,7 @@ class CloverMoeModelBase(TypedModelBase):
             init.normal_(module.fused_gate_up, std=std)
             init.normal_(module.down, std=std)
             return
-        if isinstance(module, CloverLinearAttention):
+        if isinstance(module, CloverLinearAttn):
             init.zeros_(module.log_decay)
             init.ones_(module.decay_bias)
             init.zeros_(module.conv_right_weight)

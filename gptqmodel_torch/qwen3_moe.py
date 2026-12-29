@@ -4,7 +4,7 @@
 
 from torch import nn
 
-from .llama import _MLP, _Attention, _Layer, _RMSNorm, _rotary, _StandaloneDecoder
+from .llama import _MLP, _Attn, _Layer, _RMSNorm, _rotary, _StandaloneDecoder
 from .mixtral import SparseExpertMLP, normalize_expert_index
 from .qwen_config import mellum_config, qwen3_moe_config
 
@@ -15,7 +15,7 @@ class _Qwen3MoeLayer(_Layer):
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _Attn(config, index, heads, kv_heads, head_dim, group)
         if (
             config["local_experts"]
             and index not in config["mlp_only_layers"]

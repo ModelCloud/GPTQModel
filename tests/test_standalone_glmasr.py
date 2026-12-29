@@ -111,7 +111,7 @@ def test_glmasr_audio_prefill_and_dispatch(packed_glmasr, format_, device):
 
 
 def test_glmasr_nano_released_header():
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint import _source_shapes, checkpoint_tied_keys
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
     from gptqmodel_torch.llama import decoder_class
@@ -141,7 +141,7 @@ def test_glmasr_nano_released_header():
             ):
                 name = name.replace(modern, released)
             return name
-        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
     published = {published_key(name): shape for name, shape in shapes.items()}
     digest = hashlib.sha256(json.dumps(published, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

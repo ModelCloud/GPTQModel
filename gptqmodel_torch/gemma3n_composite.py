@@ -8,10 +8,10 @@ import torch
 from torch import nn
 
 from .gemma3n import StandaloneGemma3nText
-from .gemma3n_conformer_config import ConformerAttentionConfig, SubsamplingConvConfig
+from .gemma3n_conformer_config import ConformerAttnConfig, SubsamplingConvConfig
 from .gemma3n_media import (
     AudioTower,
-    Gemma3nAudioAttention,
+    Gemma3nAudioAttn,
     Gemma3nAudioRelativePositionEmbedding,
     Gemma3nMultimodalEmbedder,
     MediaInputs,
@@ -101,7 +101,7 @@ class StandaloneGemma3n(_ImageTokenDecoder):
                 "rms_norm_eps": 1e-6,
                 "input_feat_size": 128,
                 "gradient_clipping": 1e10,
-                "conformer_attention": ConformerAttentionConfig(),
+                "conformer_attention": ConformerAttnConfig(),
                 "conf_num_hidden_layers": 12,
                 "conf_conv_kernel_size": 5,
                 "conf_reduction_factor": 4,
@@ -136,7 +136,7 @@ class StandaloneGemma3n(_ImageTokenDecoder):
         for module in self.model.audio_tower.modules():
             if isinstance(module, _ClippedAudioModule):
                 module.gradient_clipping = torch.tensor(module.clip_value, device=device)
-            elif isinstance(module, Gemma3nAudioAttention):
+            elif isinstance(module, Gemma3nAudioAttn):
                 module.q_scale = torch.tensor(module.query_scale(), device=device)
                 module.softcap = torch.tensor(module.cap, device=device)
                 module.local_causal_valid_mask = module.window_mask(device)

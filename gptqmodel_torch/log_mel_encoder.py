@@ -51,7 +51,7 @@ def spatial_audio_token_count(frames, chunk_frames):
     return chunks * ((chunk_frames + 7) // 8) + (tail + 7) // 8
 
 
-def spatial_audio_attention_lengths(frame_lengths, chunk_frames, window_frames):
+def spatial_audio_attn_lengths(frame_lengths, chunk_frames, window_frames):
     """Size the independent attention blocks in each convolution-encoded recording."""
     longest_chunk = min(chunk_frames, max(frame_lengths))
     # An attention block accommodates at least one convolution chunk.
@@ -72,7 +72,7 @@ def log_mel_embeddings(input_features, conv1, conv2, positions):
     return log_mel_frames(input_features, conv1, conv2) + positions.weight
 
 
-class _AudioAttention(nn.Module):
+class _AudioAttn(nn.Module):
     output_projection_name = "out"
 
     def __init__(self, width, heads, *, kv_heads=None, key_bias=False):
@@ -102,7 +102,7 @@ class _AudioLayer(nn.Module):
         super().__init__()
         width = config["d_model"]
         inner = config["encoder_ffn_dim"]
-        self.self_attn = _AudioAttention(width, config["encoder_attention_heads"], key_bias=key_bias)
+        self.self_attn = _AudioAttn(width, config["encoder_attention_heads"], key_bias=key_bias)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         self.final_layernorm = nn.LayerNorm(width)
         self.up = nn.Linear(width, inner)

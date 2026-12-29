@@ -23,7 +23,7 @@ class MLlamaQModel(BaseQModel):
         model_class="gptqmodel.models.ports.native.auto.NativeForPreTraining",
         processor_class="gptqmodel.models.ports.native.auto.NativeProcessor",
     )
-    _cross_attention_decoder_layer = "MllamaCrossAttentionDecoderLayer"
+    _cross_attn_decoder_layer = "MllamaCrossAttnDecoderLayer"
 
     require_load_processor = True
 
@@ -110,10 +110,10 @@ class MLlamaQModel(BaseQModel):
         return None, "", None
 
     @classmethod
-    def _is_cross_attention_decoder_layer(cls, layer):
+    def _is_cross_attn_decoder_layer(cls, layer):
         return (
             layer is not None
-            and layer.__class__.__name__.lower() == cls._cross_attention_decoder_layer.lower()
+            and layer.__class__.__name__.lower() in {cls._cross_attn_decoder_layer.lower(), "mllamacrossattentiondecoderlayer"}
         )
 
     @classmethod
@@ -121,7 +121,7 @@ class MLlamaQModel(BaseQModel):
         # Mllama cross-attention decoder layers consume vision features. They are
         # not quantized today, so their child modules must also stay dense when
         # loading or re-saving a quantized checkpoint.
-        if cls._is_cross_attention_decoder_layer(layer):
+        if cls._is_cross_attn_decoder_layer(layer):
             return False
 
         return super().should_quantize_layer(layer, layer_name, layer_index, quantize_config)
@@ -147,7 +147,7 @@ class MLlamaQModel(BaseQModel):
         )
 
     @staticmethod
-    def _prepare_first_layer_attention_mask(
+    def _prepare_first_layer_attn_mask(
         attention_mask,
         *,
         text_config,
@@ -209,7 +209,7 @@ class MLlamaQModel(BaseQModel):
             position_ids = position_ids.to(device=inputs_embeds.device)
 
         position_embeddings = language_model.rotary_emb(inputs_embeds, position_ids=position_ids)
-        first_layer_attention_mask = self._prepare_first_layer_attention_mask(
+        first_layer_attention_mask = self._prepare_first_layer_attn_mask(
             attention_mask,
             text_config=language_model.config,
             inputs_embeds=inputs_embeds,

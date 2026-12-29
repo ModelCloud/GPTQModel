@@ -140,7 +140,7 @@ class XverseMoEMLP(nn.Module):
         return result, logits
 
 
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     key = repeat_kv(key, module.num_key_value_groups)
     value = repeat_kv(value, module.num_key_value_groups)
     scores = torch.matmul(query, key.transpose(2, 3)) * scaling
@@ -152,7 +152,7 @@ def eager_attention_forward(module, query, key, value, attention_mask, scaling, 
     return torch.matmul(weights, value).transpose(1, 2).contiguous(), weights
 
 
-class XverseAttention(nn.Module):
+class XverseAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -193,10 +193,10 @@ class XverseAttention(nn.Module):
         q, k = q * cos + _rotate(q) * sin, k * cos + _rotate(k) * sin
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            "eager" if kwargs.get("output_attentions") else self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            "eager" if kwargs.get("output_attentions") else self.config._attn_implementation, eager_attn_forward
         )
-        out, probabilities = attention_interface(
+        out, probabilities = attn_interface(
             self, q, k, v, attention_mask,
             dropout=self.config.attention_dropout if self.training else 0.0, scaling=self.scaling, **kwargs,
         )
@@ -216,7 +216,7 @@ class XverseAttention(nn.Module):
 class XverseDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = XverseAttention(config, layer_idx)
+        self.self_attn = XverseAttn(config, layer_idx)
         self.mlp = XverseMoEMLP(config) if config.experts else XverseMLP(config)
         self.input_layernorm = XverseRMSNorm(config)
         self.post_attn_layernorm = XverseRMSNorm(config)
@@ -242,7 +242,7 @@ class XverseModelBase(TypedModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(XverseMoEMLP, index=1),
         "hidden_states": XverseDecoderLayer,
-        "attentions": XverseAttention,
+        "attentions": XverseAttn,
     }
     _keep_in_fp32_modules_strict = ["router", "inv_freq"]
 

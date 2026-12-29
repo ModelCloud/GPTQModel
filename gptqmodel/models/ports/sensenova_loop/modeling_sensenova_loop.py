@@ -73,7 +73,7 @@ class SenseNovaLoopMHCDecoderLayer(Qwen3_5DecoderLayer):
 
     def forward(self, hidden_states, position_embeddings, attention_mask=None, position_ids=None,
                 cache=None, **kwargs):
-        def attention(branch):
+        def attn(branch):
             branch = self.input_layernorm(branch)
             if self.block_type == "linear_attention":
                 return self.linear_attn(
@@ -89,7 +89,7 @@ class SenseNovaLoopMHCDecoderLayer(Qwen3_5DecoderLayer):
             )[0]
 
         return mhc_residual_layer(
-            hidden_states, self.mhc_attn, self.mhc_ffn, attention,
+            hidden_states, self.mhc_attn, self.mhc_ffn, attn,
             lambda x: self.mlp(self.post_attn_layernorm(x)),
             open_streams=self.layer_idx == self.mhc_start, close_streams=self.layer_idx == self.mhc_end - 1,
         )

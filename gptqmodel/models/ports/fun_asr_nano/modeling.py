@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
@@ -26,7 +26,7 @@ from .checkpoint import normalize_checkpoint
 from .configuration import FunAsrNanoConfig
 
 
-class FunAsrNanoAttention(nn.Module):
+class FunAsrNanoAttn(nn.Module):
     def __init__(self, config, input_size, memory_kernel=None):
         super().__init__()
         self.config = config
@@ -54,7 +54,7 @@ class FunAsrNanoAttention(nn.Module):
         values = self.v(states)
         v = values.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, encoder_eager_attention
+            self.config._attn_implementation, encoder_eager_attn
         )
         context, _ = attend(
             self, q, k, v, attention_mask, scaling=self.scaling,
@@ -87,7 +87,7 @@ class FunAsrNanoBlock(nn.Module):
         width = config.hidden_size
         self.input_layernorm = nn.LayerNorm(input_size, eps=config.layer_norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.self_attn = FunAsrNanoAttention(config, input_size, memory_kernel)
+        self.self_attn = FunAsrNanoAttn(config, input_size, memory_kernel)
         self.mlp = FunAsrNanoMLP(config)
         self.final_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps) if normalize_output else nn.Identity()
         self.attention_residual = input_size == width

@@ -111,15 +111,15 @@ class PrismaticForConditionalGeneration(TypedModelBase, GenerationMixin):
             # shared norm cannot absorb a scale for either branch alone, the
             # attention output never feeds `fc1`, and GELU separates fc1/fc2.
             # Only `v -> dense` is an AWQ fold (same flags as `phi.py`).
-            attention = ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1:nosrc")
+            attn = ("q:0:in=x", "k:0:in=x", "v:0:in=x", "out:1:nosrc")
             if config.text_config.qk_layernorm:
                 # Per-head q/k norms are not on the value path; declared first
                 # so they do not interrupt the `v -> dense` fold.
-                attention = ("q_norm:!", "k_norm:!") + attention
+                attn = ("q_norm:!", "k_norm:!") + attn
             self.gptqmodel_effective_module_tree = [
                 "language_model", "model", "layers", "#", {
                     "input_layernorm": ("input_layernorm:!:nosrc",),
-                    "self_attn": attention,
+                    "self_attn": attn,
                     "mlp": ("up:0:nosrc", "down:1"),
                 },
             ]

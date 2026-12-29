@@ -17,7 +17,7 @@ from ...runtime import (
     OutputRecorder,
 )
 from ..dense_mlp import ActivatedGatedMLP
-from ..lfm2.modeling_lfm2 import Lfm2Attention, Lfm2RMSNorm, Lfm2RotaryEmbedding
+from ..lfm2.modeling_lfm2 import Lfm2Attn, Lfm2RMSNorm, Lfm2RotaryEmbedding
 from ..lfm2_moe.modeling_lfm2_moe import (
     Lfm2MoeExperts,
     Lfm2MoeForCausalLM,
@@ -68,7 +68,7 @@ class LagunaSparseMoeBlock(nn.Module):
 class LagunaDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, c, i):
         super().__init__()
-        self.self_attn = Lfm2Attention(c, i)
+        self.self_attn = Lfm2Attn(c, i)
         self.mlp = LagunaMLP(c, c.intermediate_size) if c.mlp_layer_types[i] == "dense" else LagunaSparseMoeBlock(c)
         self.input_layernorm = Lfm2RMSNorm(c.hidden_size, eps=c.rms_norm_eps)
         self.post_attn_layernorm = Lfm2RMSNorm(c.hidden_size, eps=c.rms_norm_eps)
@@ -87,7 +87,7 @@ class LagunaModelBase(Lfm2MoeModelBase):
     config_class = LagunaConfig
     _can_record_outputs = {
         "hidden_states": LagunaDecoderLayer,
-        "attentions": Lfm2Attention,
+        "attentions": Lfm2Attn,
         "router_logits": OutputRecorder(LagunaTopKRouter, index=0),
     }
 

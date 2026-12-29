@@ -52,7 +52,7 @@ class _Mixer(nn.Module):
         return self.out_proj((scanned.flatten(2) * F.silu(gate)).to(x.dtype))
 
 
-class _MemoryAttention(nn.Module):
+class _MemoryAttn(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         size = cfg["hidden_size"]
@@ -88,11 +88,11 @@ class _MemoryAttention(nn.Module):
 
 
 class _Memory(nn.Module):
-    def __init__(self, cfg, *, attention=None, mlp=None):
+    def __init__(self, cfg, *, attn=None, mlp=None):
         super().__init__()
         size, eps = cfg["hidden_size"], cfg["rms_norm_eps"]
         self.input_layernorm = _RMSNorm(2 * size, eps)
-        self.self_attn = _MemoryAttention(cfg) if attention is None else attention
+        self.self_attn = _MemoryAttn(cfg) if attn is None else attn
         self.pre_ff_layernorm = _RMSNorm(size, eps)
         if mlp is None:
             mlp = _MLP(cfg, None, linear=nn.Linear)

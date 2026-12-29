@@ -12,7 +12,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.trocr_positions import TokenPositions
 
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartAttention, BartScaledWordEmbedding, shift_tokens_right
+from ..native.bart.modeling_bart import BartAttn, BartScaledWordEmbedding, shift_tokens_right
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     DynamicCache,
@@ -48,7 +48,7 @@ class SpeechSubsampler(nn.Module):
             hidden = F.glu(layer(hidden), dim=1)
         return hidden.transpose(1, 2).contiguous()
 
-    def attention_mask(self, mask, frames):
+    def attn_mask(self, mask, frames):
         if mask.ndim == 3:
             mask = mask[..., -1]
         lengths = mask.sum(-1, keepdim=True)
@@ -74,14 +74,14 @@ class Speech2TextLayer(GradientCheckpointingLayer):
     def __init__(self, config, index, *, attention_bias=True):
         super().__init__()
         width = config.hidden_size
-        attention = {
+        attn = {
             "embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
             "is_decoder": config.is_causal, "config": config, "layer_idx": index, "bias": attention_bias,
         }
-        self.self_attn = BartAttention(**attention, is_causal=config.is_causal)
+        self.self_attn = BartAttn(**attn, is_causal=config.is_causal)
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         if config.is_causal:
-            self.cross_attn = BartAttention(**attention)
+            self.cross_attn = BartAttn(**attn)
             self.cross_attn_layer_norm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
@@ -103,8 +103,8 @@ class Speech2TextStack(TypedModelBase):
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": Speech2TextLayer,
-        "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(BartAttn, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):
@@ -149,7 +149,7 @@ class Speech2TextEncoder(Speech2TextStack):
         if input_features.ndim != 3 or input_features.shape[1] == 0:
             raise ValueError("Speech2Text needs nonempty [batch, frames, channels] input features")
         hidden = self.subsampler(input_features) * self.embedding_scale
-        keep = None if attention_mask is None else self.subsampler.attention_mask(attention_mask, hidden.shape[1])
+        keep = None if attention_mask is None else self.subsampler.attn_mask(attention_mask, hidden.shape[1])
         position_symbols = torch.full(hidden.shape[:2], self.config.pad_token_id + 1,
                                       device=hidden.device, dtype=torch.long)
         if keep is not None:
@@ -249,7 +249,7 @@ class Speech2TextForConditionalGeneration(TypedModelBase, GenerationMixin):
         memory = encoder_outputs.last_hidden_state
         keep = encoder_outputs.get("attention_mask")
         if keep is None and attention_mask is not None:
-            keep = self.model.encoder.subsampler.attention_mask(attention_mask, memory.shape[1])
+            keep = self.model.encoder.subsampler.attn_mask(attention_mask, memory.shape[1])
         decoded = self.model.decoder(
             decoder_input_ids, decoder_attention_mask, memory=memory, memory_attention_mask=keep, cache=cache,
             inputs_embeds=decoder_inputs_embeds, use_cache=use_cache, **kwargs,

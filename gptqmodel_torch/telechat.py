@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from .falcon import _Transformer
 from .llama import (
-    _Attention,
+    _Attn,
     _RMSNorm,
     _StandaloneDecoder,
     packed_group_size,
@@ -32,7 +32,7 @@ def telechat_rotary(positions, head_dim, theta, base_length, training_length, bf
     return tuple((table.float() * amplitude).half().to(dtype) for table in (cos, sin))
 
 
-class _TelechatAttention(_Attention):
+class _TelechatAttn(_Attn):
     output_projection_name = "out"
 
     def __init__(self, cfg, index, head_dim, group):
@@ -67,7 +67,7 @@ class _TelechatLayer(nn.Module):
         width, eps = cfg["hidden_size"], cfg["layer_norm_epsilon"]
         self.input_layernorm = _RMSNorm(width, eps)
         self.post_attn_layernorm = _RMSNorm(width, eps)
-        self.self_attn = _TelechatAttention(cfg, index, head_dim, group)
+        self.self_attn = _TelechatAttn(cfg, index, head_dim, group)
         self.mlp = _FeedForward(
             width, cfg["ffn_hidden_size"], bias=False, down_bias=True, linear=partial(packed_linear, cfg, group_size=group)
         )

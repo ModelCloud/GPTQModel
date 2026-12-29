@@ -18,7 +18,7 @@ from ...runtime import (
     OutputRecorder,
 )
 from ..cohere2.modeling_cohere2 import (
-    Cohere2Attention,
+    Cohere2Attn,
     Cohere2DecoderLayer,
     Cohere2ForCausalLM,
     Cohere2LayerNorm,
@@ -121,7 +121,7 @@ class Cohere2MoeSparseMoeBlock(nn.Module):
         return output.reshape_as(hidden_states)
 
 
-class Cohere2MoeAttention(Cohere2Attention):
+class Cohere2MoeAttn(Cohere2Attn):
     def __init__(self, config, layer_idx=None):
         super().__init__(config, layer_idx)
         self.force_rope = (
@@ -138,7 +138,7 @@ class Cohere2MoeDecoderLayer(Cohere2DecoderLayer):
     def __init__(self, config, layer_idx):
         GradientCheckpointingLayer.__init__(self)
         self.hidden_size = config.hidden_size
-        self.self_attn = Cohere2MoeAttention(config, layer_idx)
+        self.self_attn = Cohere2MoeAttn(config, layer_idx)
         if config.mlp_layer_types[layer_idx] == "dense":
             self.mlp = Cohere2MoeMLP(config, config.prefix_dense_intermediate_size)
         else:
@@ -156,7 +156,7 @@ class Cohere2MoeModelBase(Cohere2ModelBase):
     _no_split_modules = ["Cohere2MoeDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": Cohere2MoeDecoderLayer,
-        "attentions": Cohere2MoeAttention,
+        "attentions": Cohere2MoeAttn,
         "router_logits": OutputRecorder(Cohere2MoeTopKRouter, index=0),
     }
 

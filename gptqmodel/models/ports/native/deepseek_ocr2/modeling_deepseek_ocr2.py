@@ -25,8 +25,8 @@ from ..deepseek_v2.modeling_deepseek_v2 import DeepseekV2Moe, DeepseekV2TopkRout
 from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3DecoderLayer, DeepseekV3Model, DeepseekV3ModelBase
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenDecoder, ImageTokenGeneration
 from ..got_ocr2.modeling_got_ocr2 import GotOcr2VisionEncoder
-from ..llama.modeling_llama import LlamaAttention, LlamaMLP, LlamaRMSNorm, LlamaRotaryEmbedding
-from ..qwen2.modeling_qwen2 import Qwen2Attention, Qwen2DecoderLayer, Qwen2RMSNorm, Qwen2RotaryEmbedding
+from ..llama.modeling_llama import LlamaAttn, LlamaMLP, LlamaRMSNorm, LlamaRotaryEmbedding
+from ..qwen2.modeling_qwen2 import Qwen2Attn, Qwen2DecoderLayer, Qwen2RMSNorm, Qwen2RotaryEmbedding
 from .configuration_deepseek_ocr2 import (
     DeepseekOcr2Config,
     DeepseekOcr2SamVisionConfig,
@@ -94,7 +94,7 @@ class DeepseekOcr2VisionEncoder(NativeModelBase):
 
     config_class = DeepseekOcr2VisionEncoderConfig
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": Qwen2DecoderLayer, "attentions": Qwen2Attention}
+    _can_record_outputs = {"hidden_states": Qwen2DecoderLayer, "attentions": Qwen2Attn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -154,7 +154,7 @@ class DeepseekOcr2VisionModel(NativeModelBase):
 
 
 class DeepseekOcr2TextDecoderLayer(DeepseekV3DecoderLayer):
-    attention_class = LlamaAttention
+    attn_class = LlamaAttn
     norm_class = LlamaRMSNorm
     mlp_class = LlamaMLP
     moe_class = DeepseekV2Moe
@@ -167,7 +167,7 @@ class DeepseekOcr2TextModelBase(DeepseekV3ModelBase):
     _no_split_modules = ["DeepseekOcr2TextDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": DeepseekOcr2TextDecoderLayer,
-        "attentions": LlamaAttention,
+        "attentions": LlamaAttn,
         "router_logits": OutputRecorder(DeepseekV2TopkRouter, index=0),
     }
 

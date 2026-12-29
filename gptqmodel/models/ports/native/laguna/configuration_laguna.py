@@ -20,12 +20,12 @@ from ...runtime import auto_docstring
 
 from ...configuration import ModelingConfig
 from ...rope_parameters import RopeParameters
-from ..liquid_config import LiquidAttentionConfig
+from ..liquid_config import LiquidAttnConfig
 
 
 @auto_docstring(checkpoint="poolside/laguna-XS.2")
 @strict
-class LagunaConfig(LiquidAttentionConfig, ModelingConfig):
+class LagunaConfig(LiquidAttnConfig, ModelingConfig):
     r"""
     gating (`bool` or `str`, *optional*, defaults to `True`):
         Softplus output-gate granularity. ``True`` or ``"per-head"`` applies one gate per head,

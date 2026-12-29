@@ -9,12 +9,12 @@ from torch import nn
 from .bailing import _BailingMoE
 from .bailing_config import _profile as _profile
 from .bailing_config import bailing_v3_config
-from .bailing_hybrid import _BailingHybridDecoder, _BailingLatentAttention
-from .kda import KimiDeltaAttention
+from .bailing_hybrid import _BailingHybridDecoder, _BailingLatentAttn
+from .kda import KimiDeltaAttn
 from .llama import _MLP, _Layer, _rotary
 
 
-class _GatedLatentAttention(_BailingLatentAttention):
+class _GatedLatentAttn(_BailingLatentAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         style = config["gated_attention_proj_granularity_type"]
@@ -31,7 +31,7 @@ class _GatedLatentAttention(_BailingLatentAttention):
 
 
 class _BailingV3Layer(_Layer):
-    attention_name = "self_attn"
+    attn_name = "self_attn"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         self.recurrent = config["recurrent_layers"][index]
@@ -40,12 +40,12 @@ class _BailingV3Layer(_Layer):
             mlp = partial(
                 _BailingMoE, routed_limit=config["routed_limits"][index], shared_limit=config["shared_limits"][index],
             )
-        attention = self.make_kda if self.recurrent else _GatedLatentAttention
-        super().__init__(config, index, heads, kv_heads, head_dim, group, mlp_class=mlp, attention_class=attention)
+        attn = self.make_kda if self.recurrent else _GatedLatentAttn
+        super().__init__(config, index, heads, kv_heads, head_dim, group, mlp_class=mlp, attn_class=attn)
 
     @staticmethod
     def make_kda(config, index, heads, kv_heads, head_dim, group):
-        return KimiDeltaAttention(config, index, group)
+        return KimiDeltaAttn(config, index, group)
 
 
 class StandaloneBailingV3(_BailingHybridDecoder):

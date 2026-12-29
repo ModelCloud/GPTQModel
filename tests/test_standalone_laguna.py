@@ -29,7 +29,7 @@ def test_laguna_bf16_attention_is_invariant_to_cached_prefix(monkeypatch, device
 
     config = {"model_type": "laguna", "hidden_size": 32, "layer_types": ["full_attention"], "gating": False}
     with torch.device("meta"):
-        attention = laguna_attention.LagunaAttention(config, 0, 4, 4, 8, None)
+        attention = laguna_attention.LagunaAttn(config, 0, 4, 4, 8, None)
     generator = torch.Generator().manual_seed(24)
     q, k, v = [torch.randn((1, 4, 7, 8), generator=generator).to(device, torch.bfloat16) for _ in range(3)]
     full = attention.attend(q, k, v, None)

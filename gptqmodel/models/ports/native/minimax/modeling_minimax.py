@@ -25,7 +25,7 @@ from ..llama.modeling_llama import (
 from ..llama.modeling_llama import (
     LlamaRotaryEmbedding as MiniMaxRotaryEmbedding,
 )
-from ..mistral.modeling_mistral import MistralAttention
+from ..mistral.modeling_mistral import MistralAttn
 from ..mixtral.modeling_mixtral import (
     MixtralForCausalLM,
     MixtralForQuestionAnswering,
@@ -69,11 +69,11 @@ class MiniMaxCache(DynamicCache):
         raise ValueError("A recurrent attention state cannot be truncated")
 
 
-class MiniMaxAttention(MistralAttention):
+class MiniMaxAttn(MistralAttn):
     pass
 
 
-class MiniMaxLightningAttention(nn.Module):
+class MiniMaxLightningAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
@@ -154,7 +154,7 @@ class MiniMaxDecoderLayer(GradientCheckpointingLayer):
         self.layer_idx = layer_idx
         self.block_type = config.layer_types[layer_idx]
         linear = self.block_type == "linear_attention"
-        self.self_attn = (MiniMaxLightningAttention if linear else MiniMaxAttention)(config, layer_idx)
+        self.self_attn = (MiniMaxLightningAttn if linear else MiniMaxAttn)(config, layer_idx)
         self.input_layernorm = MiniMaxRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = MiniMaxRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = MixtralSparseMoeBlock(config)
@@ -184,7 +184,7 @@ class MiniMaxModelBase(MixtralModelBase):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, MiniMaxLightningAttention):
+        if isinstance(module, MiniMaxLightningAttn):
             init.copy_(module.slope_rate, module.get_slope_rate(module.slope_rate.device))
             query_decay, key_decay, diagonal_decay = module.decay_factors(module.slope_rate)
             init.copy_(module.query_decay, query_decay)
@@ -193,7 +193,7 @@ class MiniMaxModelBase(MixtralModelBase):
 
     _can_record_outputs = {
         "hidden_states": MiniMaxDecoderLayer,
-        "attentions": [MiniMaxAttention, MiniMaxLightningAttention],
+        "attentions": [MiniMaxAttn, MiniMaxLightningAttn],
         "router_logits": OutputRecorder(MixtralTopKRouter, index=0, layer_name="mlp.gate"),
     }
 

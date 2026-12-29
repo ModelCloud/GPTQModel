@@ -13,7 +13,7 @@ from gptqmodel_torch.mixtral import apply_experts, biased_sigmoid_route
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.qwen3_moe.modeling_qwen3_moe import (
-    Qwen3MoeAttention,
+    Qwen3MoeAttn,
     Qwen3MoeMLP,
     Qwen3MoeRMSNorm,
     Qwen3MoeRotaryEmbedding,
@@ -47,7 +47,7 @@ class KlearRotaryEmbedding(Qwen3MoeRotaryEmbedding):
     pass
 
 
-class KlearAttention(Qwen3MoeAttention):
+class KlearAttn(Qwen3MoeAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.q_norm = KlearRMSNorm(self.head_dim, eps=config.rms_norm_eps)
@@ -88,7 +88,7 @@ class KlearDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = KlearAttention(config, layer_idx)
+        self.self_attn = KlearAttn(config, layer_idx)
         sparse = config.experts > 0 and (layer_idx + 1) % config.decoder_sparse_step == 0
         self.mlp = KlearSparseMoeBlock(config) if sparse and layer_idx not in config.mlp_only_layers else KlearMLP(config)
         self.input_layernorm = KlearRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -121,7 +121,7 @@ class KlearModelBase(TypedModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(KlearSparseMoeBlock, index=1),
         "hidden_states": KlearDecoderLayer,
-        "attentions": KlearAttention,
+        "attentions": KlearAttn,
     }
 
     def _init_weights(self, module):

@@ -26,7 +26,7 @@ def _language_model(model):
     return model.model.encoder.language_model
 
 
-def _patch_attention_mask_capture(model):
+def _patch_attn_mask_capture(model):
     language_model = _language_model(model)
     if getattr(language_model, "_gptqmodel_attention_mask_capture_patched", False):
         return
@@ -47,7 +47,7 @@ def _patch_attention_mask_capture(model):
     language_model._gptqmodel_attention_mask_capture_patched = True
 
 
-def _restore_attention_mask_capture(model):
+def _restore_attn_mask_capture(model):
     language_model = _language_model(model)
     original = getattr(language_model, "_gptqmodel_original_forward", None)
     if original is not None:
@@ -333,7 +333,7 @@ class DiffusionGemmaQModel(BaseQModel):
                 "independent decoder weights dense. Load the checkpoint without "
                 "quantizing, or use a tied checkpoint."
             )
-        _patch_attention_mask_capture(self.model)
+        _patch_attn_mask_capture(self.model)
 
         # These modules sit outside the quantized layer list but participate in
         # the calibration forward. Quantize them before capturing inputs so the
@@ -346,7 +346,7 @@ class DiffusionGemmaQModel(BaseQModel):
         language_model.rotary_emb = self.pre_quantize(language_model.rotary_emb)
 
     def pre_quantize_generate_hook_end(self):
-        _restore_attention_mask_capture(self.model)
+        _restore_attn_mask_capture(self.model)
         super().pre_quantize_generate_hook_end()
 
     def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):

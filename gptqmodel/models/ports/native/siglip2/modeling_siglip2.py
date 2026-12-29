@@ -7,15 +7,15 @@ from dataclasses import dataclass
 from gptqmodel_torch.siglip2 import Siglip2VisionEmbeddings
 
 from ...runtime import can_return_tuple, capture_outputs
-from ..clip.modeling_clip import eager_attention_forward as eager_attention_forward
+from ..clip.modeling_clip import eager_attn_forward
 from ..siglip.modeling_siglip import (
-    SiglipAttention,
+    SiglipAttn,
     SiglipEncoder,
     SiglipEncoderLayer,
     SiglipForImageClassification,
     SiglipMLP,
     SiglipModel,
-    SiglipMultiheadAttentionPoolingHead,
+    SiglipMultiheadAttnPoolingHead,
     SiglipOutput,
     SiglipModelBase,
     SiglipTextEmbeddings,
@@ -46,7 +46,7 @@ class Siglip2TextEmbeddings(SiglipTextEmbeddings):
     pass
 
 
-class Siglip2Attention(SiglipAttention):
+class Siglip2Attn(SiglipAttn):
     pass
 
 
@@ -55,7 +55,7 @@ class Siglip2MLP(SiglipMLP):
 
 
 class Siglip2EncoderLayer(SiglipEncoderLayer):
-    attention_type = Siglip2Attention
+    attn_class = Siglip2Attn
     mlp_type = Siglip2MLP
 
 
@@ -63,7 +63,7 @@ class Siglip2Encoder(SiglipEncoder):
     layer_type = Siglip2EncoderLayer
 
 
-class Siglip2MultiheadAttentionPoolingHead(SiglipMultiheadAttentionPoolingHead):
+class Siglip2MultiheadAttnPoolingHead(SiglipMultiheadAttnPoolingHead):
     mlp_type = Siglip2MLP
 
 
@@ -83,7 +83,7 @@ class Siglip2VisionModel(SiglipVisionModel, Siglip2ModelBase):
     config_class = Siglip2VisionConfig
     embeddings_type = Siglip2VisionEmbeddings
     encoder_type = Siglip2Encoder
-    head_type = Siglip2MultiheadAttentionPoolingHead
+    head_type = Siglip2MultiheadAttnPoolingHead
 
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, pixel_values, pixel_attention_mask, spatial_shapes, **kwargs):

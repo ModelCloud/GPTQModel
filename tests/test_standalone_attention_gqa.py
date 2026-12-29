@@ -6,12 +6,12 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from gptqmodel_torch.llama import _Attention
+from gptqmodel_torch.llama import _Attn
 
 
 def _attention(heads=8, kv_heads=2, head_dim=8):
     config = {"model_type": "llama", "hidden_size": heads * head_dim}
-    return _Attention(config, 0, heads, kv_heads, head_dim, None)
+    return _Attn(config, 0, heads, kv_heads, head_dim, None)
 
 
 def _reference(q, k, v, mask, is_causal, repeats, scale):

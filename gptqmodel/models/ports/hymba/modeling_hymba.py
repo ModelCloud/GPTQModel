@@ -84,7 +84,7 @@ def _rotate(x, cos, sin):
     return x * cos[:, None] + torch.cat((-right, left), dim=-1) * sin[:, None]
 
 
-class HybridMambaAttentionDynamicCache(Cache):
+class HybridMambaAttnDynamicCache(Cache):
     """Request-owned hybrid state on 5.23 cache layers. A partially updated request must be reset.
 
     KV producers own a `LinearAttentionAndFullAttentionLayer` (SSM conv/recurrent
@@ -171,7 +171,7 @@ class HybridMambaAttentionDynamicCache(Cache):
         raise NotImplementedError("Hymba recurrent state cannot be cropped; replay into a fresh cache")
 
 
-class HymbaAttention(nn.Module):
+class HymbaAttn(nn.Module):
     def __init__(self, config, layer_idx, reuse_kv=False):
         super().__init__()
         self.config, self.layer_idx, self.reuse_kv = config, layer_idx, reuse_kv
@@ -282,7 +282,7 @@ class HymbaBlock(nn.Module):
         self.latent_dim = self.intermediate_size + self.attn_hidden_size
         if not reuse_kv:
             self.latent_dim += self.k_hidden_size + self.v_hidden_size
-        self.self_attn = HymbaAttention(config, layer_idx, reuse_kv)
+        self.self_attn = HymbaAttn(config, layer_idx, reuse_kv)
         self.pre_avg_layernorm1 = HymbaRMSNorm(self.intermediate_size, config.rms_norm_eps)
         self.pre_avg_layernorm2 = HymbaRMSNorm(self.intermediate_size, config.rms_norm_eps)
         self.in_proj = nn.Linear(config.hidden_size, self.latent_dim + self.intermediate_size,
@@ -327,7 +327,7 @@ class HymbaBlock(nn.Module):
         else:
             extended = F.pad(raw, (self.conv_kernel_size - 1, 0))
         x = ACT2FN[self.config.hidden_act](self.conv1d(extended)).transpose(1, 2) * current_mask
-        attention, shared = self.self_attn(
+        attn, shared = self.self_attn(
             query, key, value, position_ids=position_ids, attention_mask=attention_mask,
             kv_last_layer=kv_last_layer, cache=cache, use_cache=use_cache,
             use_swa=use_swa, memory_mask=memory_mask,
@@ -350,7 +350,7 @@ class HymbaBlock(nn.Module):
             else:
                 cache_layer.update_conv_state(raw.detach(), conv_kernel_size=self.conv_kernel_size)
                 cache_layer.update_recurrent_state(state.to(x.dtype).detach())
-        mixed = (self.pre_avg_layernorm1(attention) + self.pre_avg_layernorm2(ssm)) / 2
+        mixed = (self.pre_avg_layernorm1(attn) + self.pre_avg_layernorm2(ssm)) / 2
         return self.out_proj(mixed), shared
 
 
@@ -499,10 +499,10 @@ class HymbaModel(HymbaModelBase):
         if not embeds.shape[1]:
             raise ValueError("Hymba requires at least one input token")
         if use_cache and cache is None:
-            cache = HybridMambaAttentionDynamicCache(self.config, embeds.shape[0])
+            cache = HybridMambaAttnDynamicCache(self.config, embeds.shape[0])
         paged = is_dispatch_cache(cache)
-        if cache is not None and not paged and not isinstance(cache, HybridMambaAttentionDynamicCache):
-            raise TypeError("Hymba requires HybridMambaAttentionDynamicCache, not a KV-only cache")
+        if cache is not None and not paged and not isinstance(cache, HybridMambaAttnDynamicCache):
+            raise TypeError("Hymba requires HybridMambaAttnDynamicCache, not a KV-only cache")
         context = cache.transaction() if use_cache and not paged else nullcontext()
         with context:
             return self._forward(embeds, attention_mask, position_ids, cache, use_cache, **kwargs)
@@ -622,8 +622,8 @@ class HymbaForCausalLM(HymbaModelBase, GenerationMixin):
         if use_cache and cache is None:
             source = inputs_embeds if inputs_embeds is not None else input_ids
             if source is not None:
-                cache = HybridMambaAttentionDynamicCache(self.config, source.shape[0])
-        context = cache.transaction() if isinstance(cache, HybridMambaAttentionDynamicCache) else nullcontext()
+                cache = HybridMambaAttnDynamicCache(self.config, source.shape[0])
+        context = cache.transaction() if isinstance(cache, HybridMambaAttnDynamicCache) else nullcontext()
         with context:
             outputs = self.model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids,
                                  cache=cache, inputs_embeds=inputs_embeds, use_cache=use_cache,

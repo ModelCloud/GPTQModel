@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from .checkpoint import rename_checkpoint_keys
-from .laguna_attention import LagunaAttention, LagunaLinear, LagunaRotary
+from .laguna_attention import LagunaAttn, LagunaLinear, LagunaRotary
 from .llama import _MLP, _Layer, _positive_float, _positive_int, _StandaloneDecoder
 from .mixtral import apply_experts, normalize_expert_index
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection, laguna_route
@@ -43,7 +43,7 @@ class _LagunaExperts(nn.Module):
 
 
 class _LagunaLayer(_Layer):
-    attention_class = LagunaAttention
+    attn_class = LagunaAttn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         mlp_class = _LagunaExperts if config["mlp_layer_types"][index] == "sparse" else None

@@ -19,7 +19,7 @@ from gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration import PPOCRV5Mobi
 from gptqmodel.models.ports.pp_ocrv5_mobile_rec.modeling import (
     PPOCRV5MobileRecForTextRecognition,
     PPOCRV5MobileRecOutput,
-    SVTRAttention,
+    SVTRAttn,
 )
 from gptqmodel.models.ports.pp_ocrv5_mobile_rec.processing import PPOCRV5MobileRecImageProcessor
 
@@ -80,8 +80,8 @@ def test_svtr_attention_dispatches_sdpa_without_dense_weights():
 
     eager_config = PPOCRV5MobileRecConfig(attn_implementation="eager", **options)
     sdpa_config = PPOCRV5MobileRecConfig(attn_implementation="sdpa", **options)
-    eager = SVTRAttention(eager_config).eval()
-    sdpa = SVTRAttention(sdpa_config).eval()
+    eager = SVTRAttn(eager_config).eval()
+    sdpa = SVTRAttn(sdpa_config).eval()
     sdpa.load_state_dict(eager.state_dict(), strict=True)
     state = torch.randn(2, 17, 24, generator=torch.Generator().manual_seed(0))
     with torch.inference_mode():

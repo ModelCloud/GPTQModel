@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
-from .deepseek import StandaloneDeepseekV3, _DeepseekLayer, _fp32_router_keys, _LatentAttention
+from .deepseek import StandaloneDeepseekV3, _DeepseekLayer, _fp32_router_keys, _LatentAttn
 from .deepseek_config import deepseek_v32_config
 from .llama import _positive_int, packed_linear
 from .mla import scaled_index_scores
@@ -95,7 +95,7 @@ def _fp32_indexed_router_keys(model):
     }
 
 
-class _IndexedAttention(_LatentAttention):
+class _IndexedAttn(_LatentAttn):
     indexer_class = _Indexer
     indexed_attention = True
 
@@ -133,7 +133,7 @@ class _IndexedAttention(_LatentAttention):
 
 
 class _IndexedLayer(_DeepseekLayer):
-    attention_class = _IndexedAttention
+    attn_class = _IndexedAttn
 
 
 def _indexer_schedule(config, count, family):

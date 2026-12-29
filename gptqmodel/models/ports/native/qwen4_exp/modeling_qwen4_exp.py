@@ -14,7 +14,7 @@ from ...qwen4.modeling_qwen4 import (
     Qwen4MultimodalOutput,
     Qwen4TextModel,
 )
-from ...qwen4.modeling_qwen4 import Qwen4IndexedAttention
+from ...qwen4.modeling_qwen4 import Qwen4IndexedAttn
 from ...qwen4.modeling_qwen4 import Qwen4Indexer
 from .._qwen4_components import (
     Qwen4ExpModelBase,
@@ -31,7 +31,7 @@ from .._qwen4_components import (
     Qwen4ExpTextTopKRouter,
     Qwen4ExpVisionModel,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
     load_balancing_loss_func,
 )
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
@@ -42,12 +42,12 @@ class Qwen4ExpTextQSAIndexer(Qwen4Indexer):
     pass
 
 
-class Qwen4ExpTextAttention(Qwen4IndexedAttention):
+class Qwen4ExpTextAttn(Qwen4IndexedAttn):
     indexer_class = Qwen4ExpTextQSAIndexer
 
 
 class Qwen4ExpTextDecoderLayer(Qwen4DecoderLayer):
-    attention_class = Qwen4ExpTextAttention
+    attn_class = Qwen4ExpTextAttn
 
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
@@ -119,7 +119,7 @@ __all__ = [
     "Qwen4ExpForConditionalGeneration",
     "Qwen4ExpModel",
     "Qwen4ExpModelBase",
-    "Qwen4ExpTextAttention",
+    "Qwen4ExpTextAttn",
     "Qwen4ExpTextConfig",
     "Qwen4ExpTextDecoderLayer",
     "Qwen4ExpTextExperts",
@@ -137,6 +137,6 @@ __all__ = [
     "Qwen4ExpTextTopKRouter",
     "Qwen4ExpVisionModel",
     "apply_rotary_pos_emb",
-    "eager_attention_forward",
+    "eager_attn_forward",
     "load_balancing_loss_func",
 ]

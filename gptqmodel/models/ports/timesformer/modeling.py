@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_attention
+from gptqmodel_torch.attention import eager_attn
 
 from ..depth_anything.modeling import DinoV2Embeddings
 from ..model_entry import TypedModelBase
@@ -29,7 +29,7 @@ class TimesformerEmbeddings(DinoV2Embeddings):
         return torch.cat((tokens[:, 0, :1], self.dropout(patches).flatten(1, 2)), dim=1)
 
 
-class TimesformerAttention(nn.Module):
+class TimesformerAttn(nn.Module):
     is_causal = False
 
     def __init__(self, config):
@@ -43,7 +43,7 @@ class TimesformerAttention(nn.Module):
     def forward(self, hidden_states):
         shape = (*hidden_states.shape[:2], 3, self.config.attention_heads, self.head_dim)
         query, key, value = self.fused_qkv(hidden_states).reshape(shape).permute(2, 0, 3, 1, 4)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
         attended, weights = attend(
             self, query, key, value, None, scaling=self.head_dim ** -0.5,
             dropout=self.config.attention_dropout if self.training else 0.0,
@@ -51,18 +51,18 @@ class TimesformerAttention(nn.Module):
         return self.out(attended.reshape_as(hidden_states)), weights
 
 
-class TimesformerSpatialAttention(TimesformerAttention):
+class TimesformerSpatialAttn(TimesformerAttn):
     """Only spatial attention weights belong to the classifier's attention output."""
 
 
 class TimesformerLayer(ViTLayer):
-    attention_class = TimesformerSpatialAttention
+    attn_class = TimesformerSpatialAttn
 
     def __init__(self, config):
         super().__init__(config)
         self.frames = config.num_frames
         self.temporal_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.temporal_attn = TimesformerAttention(config)
+        self.temporal_attn = TimesformerAttn(config)
         self.temporal_projection = nn.Linear(config.hidden_size, config.hidden_size)
 
     def forward(self, hidden_states, attention_mask=None, use_cache=False):
@@ -105,7 +105,7 @@ class TimesformerForVideoClassification(TypedModelBase):
     input_modalities = ("video",)
     _supports_sdpa = True
     _no_split_modules = ["TimesformerLayer"]
-    _can_record_outputs = {"attentions": TimesformerSpatialAttention, "hidden_states": TimesformerLayer}
+    _can_record_outputs = {"attentions": TimesformerSpatialAttn, "hidden_states": TimesformerLayer}
     _owns_checkpoint_key_normalization = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 

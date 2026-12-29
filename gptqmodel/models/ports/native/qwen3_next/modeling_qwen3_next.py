@@ -16,7 +16,7 @@ from ...runtime import (
 )
 from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
 from .._qwen_hybrid import (
-    HybridAttention,
+    HybridAttn,
     HybridDecoderLayer,
     HybridMoE,
     HybridModelBase,
@@ -40,7 +40,7 @@ class Qwen3NextMLP(Qwen2MoeMLP):
     pass
 
 
-class Qwen3NextAttention(HybridAttention):
+class Qwen3NextAttn(HybridAttn):
     norm_class = Qwen3NextRMSNorm
 
 
@@ -71,7 +71,7 @@ class Qwen3NextDecoderLayer(HybridDecoderLayer):
     mlp_class = Qwen3NextMLP
     moe_class = Qwen3NextSparseMoeBlock
     delta_class = Qwen3NextGatedDeltaNet
-    attn_class = Qwen3NextAttention
+    attn_class = Qwen3NextAttn
     norm_class = Qwen3NextRMSNorm
 
 
@@ -86,7 +86,7 @@ class Qwen3NextModel(HybridTextModel, Qwen3NextModelBase):
     layer_class = Qwen3NextDecoderLayer
     rotary_class = Qwen3NextRotaryEmbedding
     multimodal = False
-    _can_record_outputs = {"hidden_states": Qwen3NextDecoderLayer, "attentions": Qwen3NextAttention, "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0)}
+    _can_record_outputs = {"hidden_states": Qwen3NextDecoderLayer, "attentions": Qwen3NextAttn, "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0)}
     output_class = MoeModelOutputWithPast
 
 

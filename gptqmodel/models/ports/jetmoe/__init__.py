@@ -14,7 +14,7 @@ from ..native.llama.modeling_llama import (
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeModel, Qwen3MoeModelBase
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
@@ -111,7 +111,7 @@ class JetMoeMLP(JetMoeExpertPair):
         return self.combine(self.activation(gate) * up, indices, weights).view_as(x)
 
 
-class JetMoeAttention(nn.Module):
+class JetMoeAttn(nn.Module):
     def __init__(self, config, idx):
         super().__init__()
         self.config = config
@@ -135,7 +135,7 @@ class JetMoeAttention(nn.Module):
             k, v = cache.update(k, v, self.layer_idx)
         repeats = self.config.experts_per_token
         k, v = k.repeat(1, repeats, 1, 1), v.repeat(1, repeats, 1, 1)
-        interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        interface = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         features, attn = interface(self, q, k, v, attention_mask, scaling=self.scaling,
                                    dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         return self.experts.combine(features.reshape(b * t, repeats, self.width), indices, weights).view_as(x), attn
@@ -144,7 +144,7 @@ class JetMoeAttention(nn.Module):
 class JetMoeDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = JetMoeAttention(config, idx)
+        self.self_attn = JetMoeAttn(config, idx)
         self.mlp = JetMoeMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -161,7 +161,7 @@ class JetMoeModel(Qwen3MoeModelBase):
     _no_split_modules = ["JetMoeDecoderLayer"]
     _can_record_outputs = {
         "router_logits": OutputRecorder(JetMoeRouter, index=0),
-        "attentions": JetMoeAttention,
+        "attentions": JetMoeAttn,
         "hidden_states": JetMoeDecoderLayer,
     }
     forward = Qwen3MoeModel.forward

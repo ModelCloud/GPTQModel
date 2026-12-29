@@ -15,7 +15,7 @@ RELEASED_RDA_LAYERS = tuple(i for i in range(1, 26) if i not in RELEASED_MLA_LAY
 
 
 @dataclass(frozen=True)
-class RaonDeltaAttentionConfig(FlatConfigGroup):
+class RaonDeltaAttnConfig(FlatConfigGroup):
     """Recurrent projections and depthwise convolution for one delta-attention block."""
 
     heads: int
@@ -97,12 +97,12 @@ def raon_layout(config):
         rda = {"rda_layers": RELEASED_RDA_LAYERS, "mla_layers": RELEASED_MLA_LAYERS}
     if not isinstance(rda, dict) or rda.get("full_rank_gate", True) is not True:
         raise ValueError("Raon requires full-rank delta-attention output gates")
-    linear, attention = rda.get("rda_layers", ()), rda.get("mla_layers", ())
+    linear, attn = rda.get("rda_layers", ()), rda.get("mla_layers", ())
     count = config["layers_hidden"]
     if (
-        not isinstance(linear, (tuple, list)) or not isinstance(attention, (tuple, list))
-        or not all(type(i) is int for i in (*linear, *attention))
-        or sorted((*linear, *attention)) != list(range(1, count + 1))
+        not isinstance(linear, (tuple, list)) or not isinstance(attn, (tuple, list))
+        or not all(type(i) is int for i in (*linear, *attn))
+        or sorted((*linear, *attn)) != list(range(1, count + 1))
     ):
         raise ValueError("Raon RDA and MLA schedules must partition the one-based decoder layers")
     if (
@@ -134,7 +134,7 @@ def raon_layout(config):
     default_dim = config.get("head_dim") or layout.hidden_size // layout.attention_heads
     for key, default in (("num_heads", layout.attention_heads), ("head_dim", default_dim), ("conv_kernel_size", 4)):
         _positive_int(rda.get(key, default), f"rda_config.{key}")
-    layout.recurrent_attention = RaonDeltaAttentionConfig.from_layout(rda, layout.rda_decay_rank, layout.attention_heads, default_dim)
+    layout.recurrent_attention = RaonDeltaAttnConfig.from_layout(rda, layout.rda_decay_rank, layout.attention_heads, default_dim)
     layout._attn_implementation = "eager"
     return layout
 

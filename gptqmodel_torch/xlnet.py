@@ -23,7 +23,7 @@ class XLNetOutput(DecoderOutput):
         return self.cache
 
 
-class _RelAttention(nn.Module):
+class _RelAttn(nn.Module):
     def __init__(self, width, heads, channels, epsilon):
         super().__init__()
         for name in ("q", "k", "v", "o", "r"):
@@ -73,7 +73,7 @@ class _FeedForward(_MLP):
 class _Layer(nn.Module):
     def __init__(self, config, group, activation):
         super().__init__()
-        self.rel_attn = _RelAttention(config["d_model"], config["attention_heads"], config["d_head"], config["layer_norm_eps"])
+        self.rel_attn = _RelAttn(config["d_model"], config["attention_heads"], config["d_head"], config["layer_norm_eps"])
         self.mlp = _FeedForward(config, group, activation)
 
     def attend(self, streams, key, value, relative_key, offsets, blocked, segments=None, mapping=None):

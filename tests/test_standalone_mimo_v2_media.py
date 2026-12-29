@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import _checkpoint_index, _source_shapes, quantize_checkpoint
 from gptqmodel_torch.llama import decoder_class
-from gptqmodel_torch.mimo_v2_media import _VisionAttention
+from gptqmodel_torch.mimo_v2_media import _VisionAttn
 
 
 @pytest.fixture(scope="module", params=("gemm", "gptq_v2", "calibrated"))
@@ -166,7 +166,7 @@ def test_mimo_media_checkpoint_and_private_dispatch(media_checkpoint, device):
 )])
 @torch.inference_mode()
 def test_mimo_vision_window_tiles_preserve_first_key_bias(device):
-    attention = _VisionAttention({"hidden_size": 16, "attention_heads": 2, "key_value_heads": 1,
+    attention = _VisionAttn({"hidden_size": 16, "attention_heads": 2, "key_value_heads": 1,
                                   "qk_channels": 8, "use_sink": True}, window=7).to(device)
     attention.sinks.copy_(torch.tensor([1.7, -2.0], device=device))
     rng = torch.Generator(device=device).manual_seed(73)

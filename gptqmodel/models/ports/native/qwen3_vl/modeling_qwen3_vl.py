@@ -23,10 +23,10 @@ from gptqmodel_torch.qwen3_vl_ops import (
 
 from ...runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_config_defaults
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
-from .._qwen2_vision import AxialRotaryEmbedding, VisionAttention, VisionBlock
+from .._qwen2_vision import AxialRotaryEmbedding, VisionAttn, VisionBlock
 from ..decoder_rotary import default_rotary_frequencies
 from ..qwen2.modeling_qwen2 import Qwen2ModelBase, Qwen2RotaryEmbedding
-from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3MLP, Qwen3RMSNorm
+from ..qwen3.modeling_qwen3 import Qwen3Attn, Qwen3DecoderLayer, Qwen3MLP, Qwen3RMSNorm
 from .configuration_qwen3_vl import Qwen3VLConfig, Qwen3VLTextConfig, Qwen3VLVisionConfig
 
 
@@ -52,7 +52,7 @@ class Qwen3VLTextRotaryEmbedding(Qwen2RotaryEmbedding):
         return tuple(interleaved_multimodal_rotary(table, sections) for table in (cos, sin))
 
 
-class Qwen3VLTextAttention(Qwen3Attention):
+class Qwen3VLTextAttn(Qwen3Attn):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.config = config
@@ -78,7 +78,7 @@ class Qwen3VLTextDecoderLayer(Qwen3DecoderLayer):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.hidden_size = config.hidden_size
-        self.self_attn = Qwen3VLTextAttention(config, layer_idx)
+        self.self_attn = Qwen3VLTextAttn(config, layer_idx)
         self.mlp = type(self).build_mlp(config, layer_idx)
         self.input_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Qwen3RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -92,10 +92,10 @@ class Qwen3VLTextModel(MultimodalTextModel, Qwen3VLModelBase):
     config_class = Qwen3VLTextConfig
     layer_class = Qwen3VLTextDecoderLayer
     rotary_class = Qwen3VLTextRotaryEmbedding
-    _can_record_outputs = {"hidden_states": Qwen3VLTextDecoderLayer, "attentions": Qwen3VLTextAttention}
+    _can_record_outputs = {"hidden_states": Qwen3VLTextDecoderLayer, "attentions": Qwen3VLTextAttn}
 
 
-class Qwen3VLVisionAttention(VisionAttention):
+class Qwen3VLVisionAttn(VisionAttn):
     def __init__(self, config):
         super().__init__(config, config.hidden_size)
 
@@ -105,14 +105,14 @@ class Qwen3VLVisionRotaryEmbedding(AxialRotaryEmbedding):
 
 
 class Qwen3VLVisionBlock(VisionBlock):
-    attention_class = Qwen3VLVisionAttention
+    attn_class = Qwen3VLVisionAttn
     mlp_class = Qwen3VLVisionMLP
 
     def __init__(self, config, attn_implementation="sdpa"):
         nn.Module.__init__(self)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.self_attn = self.attention_class(config)
+        self.self_attn = self.attn_class(config)
         self.mlp = self.mlp_class(config)
 
 
@@ -126,7 +126,7 @@ class Qwen3VLVisionModel(Qwen3VLModelBase):
     block_class = Qwen3VLVisionBlock
     config_class = Qwen3VLVisionConfig
     input_modalities = ("image", "video")
-    _can_record_outputs = {"hidden_states": Qwen3VLVisionBlock, "attentions": Qwen3VLVisionAttention}
+    _can_record_outputs = {"hidden_states": Qwen3VLVisionBlock, "attentions": Qwen3VLVisionAttn}
 
     def __init__(self, config):
         super().__init__(config)

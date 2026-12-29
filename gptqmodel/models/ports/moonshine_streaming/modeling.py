@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from ..model_entry import TypedModelBase
 from ..moonshine.modeling import (
     EncoderMLP,
-    MoonshineAttention,
+    MoonshineAttn,
     MoonshineDecoder,
     MoonshineDecoderLayer,
     MoonshineEncoderOutput,
@@ -88,7 +88,7 @@ class OffsetLayerNorm(nn.Module):
 class MoonshineStreamingEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_index):
         super().__init__()
-        self.self_attn = MoonshineAttention(config, layer_index)
+        self.self_attn = MoonshineAttn(config, layer_index)
         self.mlp = EncoderMLP(config)
         self.input_layernorm = OffsetLayerNorm(config.hidden_size)
         self.post_attn_layernorm = OffsetLayerNorm(config.hidden_size)
@@ -110,7 +110,7 @@ class MoonshineStreamingEncoder(TypedModelBase):
     config_class = MoonshineStreamingEncoderConfig
     main_input_name = "input_values"
     _supports_sdpa = True
-    _can_record_outputs = {"attentions": MoonshineAttention, "hidden_states": MoonshineStreamingEncoderLayer}
+    _can_record_outputs = {"attentions": MoonshineAttn, "hidden_states": MoonshineStreamingEncoderLayer}
 
     def __init__(self, config):
         super().__init__(config)
@@ -184,7 +184,7 @@ class MoonshineStreamingForConditionalGeneration(MoonshineForConditionalGenerati
     backbone_class = MoonshineStreamingModel
     _no_split_modules = [MoonshineStreamingEncoderLayer.__name__, MoonshineDecoderLayer.__name__]
 
-    def frame_attention_mask(self, mask, frames):
+    def frame_attn_mask(self, mask, frames):
         if mask is None:
             return None
         frame_length = self.config.encoder_config.frame_length

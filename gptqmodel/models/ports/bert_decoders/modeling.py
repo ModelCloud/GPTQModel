@@ -131,18 +131,18 @@ class _Backbone(RobertaModelBase):
             if not config.use_bias:
                 for layer in self.encoder.layer:
                     attentions = (
-                        (layer.attention, layer.crossattention) if config.add_cross_attention else (layer.attention,)
+                        (layer.attention, layer.cross_attn) if config.add_cross_attention else (layer.attention,)
                     )
-                    for attention in attentions:
-                        for linear in (attention.self.q, attention.self.k, attention.self.v):
+                    for attn in attentions:
+                        for linear in (attn.self.q, attn.self.k, attn.self.v):
                             linear.register_parameter("bias", None)
         self.has_embed_positions = config.model_type == "roformer"
         if self.has_embed_positions:
-            from .rotary import RotaryAttention, sinusoidal_positions
+            from .rotary import RotaryAttn, sinusoidal_positions
 
             self.encoder.embed_positions = sinusoidal_positions(config)
             for index, layer in enumerate(self.encoder.layer):
-                layer.attention.self = RotaryAttention(config, index)
+                layer.attention.self = RotaryAttn(config, index)
         self.post_init()
 
     def get_input_embeddings(self):

@@ -19,16 +19,16 @@ class ReformerQModel(BaseQModel):
         (r"\.mlp\.layer_norm\.", ".feed_forward.layer_norm."),
         (r"\.mlp\.dense\.up\.", ".feed_forward.dense.dense."),
         (r"\.mlp\.output\.down\.", ".feed_forward.output.dense."),
-        (r"\.self_attn\.attention\.fused_qk\.", ".attention.self_attention.query_key."),
-        (r"\.self_attn\.attention\.q\.", ".attention.self_attention.query."),
-        (r"\.self_attn\.attention\.k\.", ".attention.self_attention.key."),
-        (r"\.self_attn\.attention\.v\.", ".attention.self_attention.value."),
+        (r"\.self_attn\.attn\.fused_qk\.", ".attention.self_attention.query_key."),
+        (r"\.self_attn\.attn\.q\.", ".attention.self_attention.query."),
+        (r"\.self_attn\.attn\.k\.", ".attention.self_attention.key."),
+        (r"\.self_attn\.attn\.v\.", ".attention.self_attention.value."),
         (r"\.embeddings\.token_embedding\.", ".embeddings.word_embeddings."),
     )
     module_tree = ["reformer.encoder", "layers", "#", {
         "self_attn": {
             "layer_norm": ("layer_norm:!",),
-            "attention": ("q:0", "k:0", "fused_qk:0", "v:0"),
+            "attn": ("q:0", "k:0", "fused_qk:0", "v:0"),
             "output": ("out:1",),
         },
         "mlp": {

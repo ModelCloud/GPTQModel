@@ -47,14 +47,14 @@ def test_doge_matches_production(doge_checkpoint, tmp_path, device):
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
 )
 def test_doge_tied_value_scores_ignore_padding_width(device):
-    from gptqmodel_torch.attention import doge_attention_bias
+    from gptqmodel_torch.attention import doge_attn_bias
 
     dtype = torch.float16
     decay = torch.zeros(1, device=device, dtype=dtype)
     project = torch.nn.Linear(2, 1, bias=False, device=device, dtype=dtype)
     value = torch.rand(1, 1, 4, 2, device=device, dtype=dtype)
     valid = torch.tensor([True, True, True, False], device=device)
-    narrow = doge_attention_bias(value[..., :3, :], None, 1, 2, decay, project, 2)
-    padded = doge_attention_bias(value, valid, 1, 2, decay, project, 2)
+    narrow = doge_attn_bias(value[..., :3, :], None, 1, 2, decay, project, 2)
+    padded = doge_attn_bias(value, valid, 1, 2, decay, project, 2)
     torch.testing.assert_close(narrow, padded[..., :3], rtol=0, atol=0)
     assert narrow.eq(1).flatten().tolist() == [True, True, False] * 2

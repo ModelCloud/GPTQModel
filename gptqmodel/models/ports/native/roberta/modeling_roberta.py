@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import encoder_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import encoder_eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import positions_from_nonpadding_ids
 
 from ...runtime import (
@@ -70,7 +70,7 @@ class RobertaEmbeddings(nn.Module):
         return self.dropout(self.LayerNorm(hidden + self.position_embeddings(position_ids)))
 
 
-class _ProjectedAttention(nn.Module):
+class _ProjectedAttn(nn.Module):
     def __init__(self, config, is_causal=False, layer_idx=None, *, source_width=None):
         super().__init__()
         self.config = config
@@ -105,8 +105,8 @@ class _ProjectedAttention(nn.Module):
                 k, v = store.update(k, v, self.layer_idx)
                 if cross and hasattr(cache, "cross_attention_cache"):
                     cache.is_updated[self.layer_idx] = True
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        result, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        result, weights = attn(
             self,
             q,
             k,
@@ -119,11 +119,11 @@ class _ProjectedAttention(nn.Module):
         return result.reshape_as(hidden_states), weights
 
 
-class RobertaSelfAttention(_ProjectedAttention):
+class RobertaSelfAttn(_ProjectedAttn):
     pass
 
 
-class RobertaCrossAttention(_ProjectedAttention):
+class RobertaCrossAttn(_ProjectedAttn):
     pass
 
 
@@ -148,10 +148,10 @@ class RobertaFFNOutput(RobertaOutput):
         return self.LayerNorm(self.dropout(self.down(x)) + residual)
 
 
-class RobertaAttention(nn.Module):
+class RobertaAttn(nn.Module):
     def __init__(self, config, is_causal=False, layer_idx=None, is_cross_attention=False, *, source_width=None):
         super().__init__()
-        kind = RobertaCrossAttention if is_cross_attention else RobertaSelfAttention
+        kind = RobertaCrossAttn if is_cross_attention else RobertaSelfAttn
         self.self = kind(config, is_causal=is_causal, layer_idx=layer_idx, source_width=source_width)
         self.output = RobertaOutput(config, config.hidden_size)
 
@@ -186,9 +186,9 @@ class RobertaIntermediate(nn.Module):
 class RobertaLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.attention = RobertaAttention(config, is_causal=config.is_decoder, layer_idx=layer_idx)
+        self.attention = RobertaAttn(config, is_causal=config.is_decoder, layer_idx=layer_idx)
         if config.add_cross_attention:
-            self.crossattention = RobertaAttention(config, layer_idx=layer_idx, is_cross_attention=True)
+            self.cross_attn = RobertaAttn(config, layer_idx=layer_idx, is_cross_attention=True)
         self.intermediate = RobertaIntermediate(config)
         self.output = RobertaFFNOutput(config, config.intermediate_size)
 
@@ -203,7 +203,7 @@ class RobertaLayer(GradientCheckpointingLayer):
     ):
         hidden = self.attention(hidden_states, attention_mask=attention_mask, cache=cache, **kwargs)
         if encoder_hidden_states is not None:
-            hidden = self.crossattention(
+            hidden = self.cross_attn(
                 hidden,
                 encoder_hidden_states=encoder_hidden_states,
                 encoder_attention_mask=encoder_attention_mask,
@@ -255,8 +255,8 @@ class RobertaPooler(nn.Module):
 class RobertaModelBase(NativeModelBase):
     _can_record_outputs = {
         "hidden_states": RobertaLayer,
-        "attentions": RobertaSelfAttention,
-        "cross_attentions": RobertaCrossAttention,
+        "attentions": RobertaSelfAttn,
+        "cross_attentions": RobertaCrossAttn,
     }
     config_class = RobertaConfig
     base_model_prefix = "roberta"

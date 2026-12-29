@@ -9,14 +9,14 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ..d_fine.decoder import DFineCrossAttention, RegressionHead
+from ..d_fine.decoder import DFineCrossAttn, RegressionHead
 from ..d_fine.encoder import (
     DFineConv,
     DFineCSP,
     DFineEncoderLayer,
     DFineFeedForward,
     DFineHybridEncoder,
-    DFineSelfAttention,
+    DFineSelfAttn,
     FrozenBatchNorm,
 )
 from ..d_fine.modeling import DFineDetectionOutput, encoder_anchors
@@ -109,7 +109,7 @@ class RTDetrV2HybridEncoder(DFineHybridEncoder):
         self.pan_blocks = nn.ModuleList(RTDetrV2Fusion(config) for _ in range(stages))
 
 
-class RTDetrV2CrossAttention(DFineCrossAttention):
+class RTDetrV2CrossAttn(DFineCrossAttn):
     def __init__(self, config):
         fixed_points = config.decoder_n_points if isinstance(config, RTDetrConfig) else None
         super().__init__(config, fixed_points=fixed_points)
@@ -125,8 +125,8 @@ class RTDetrV2DecoderLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width, epsilon = config.hidden_size, config.layer_norm_eps
-        self.self_attn = DFineSelfAttention(config, width, config.decoder_attention_heads, config.attention_dropout)
-        self.cross_attn = RTDetrV2CrossAttention(config)
+        self.self_attn = DFineSelfAttn(config, width, config.decoder_attention_heads, config.attention_dropout)
+        self.cross_attn = RTDetrV2CrossAttn(config)
         self.input_layernorm = nn.LayerNorm(width, eps=epsilon)
         self.cross_attn_layer_norm = nn.LayerNorm(width, eps=epsilon)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=epsilon)

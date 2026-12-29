@@ -51,7 +51,7 @@ def mimo_v2_config(config):
         settings, "mlp_layer_types", "moe_layer_freq", ("dense", "sparse"), ["dense", *(["sparse"] * (layers - 1))],
     )
     if "full_attention" in settings["layer_types"]:
-        settings["full_attention"] = MiMoProjectionConfig.full_attention(settings)
+        settings["full_attention"] = MiMoProjectionConfig.full_attn(settings)
     for kind in set(settings["layer_types"]):
         settings[kind].validate()
     window = settings.get("sliding_window_size")

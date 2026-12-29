@@ -10,7 +10,7 @@ from .model_config import _positive_int
 from .qwen_config import qwen_vision_config
 
 
-def _exaone_attention_types(settings, count):
+def _exaone_attn_types(settings, count):
     if settings["sliding_window"] is None:
         return ["full_attention"] * count
     pattern = settings.get("sliding_window_pattern", 4)
@@ -65,7 +65,7 @@ def exaone4_config(config):
     }
     if settings.get("layer_types") is None:
         count = _positive_int(settings["layers_hidden"], "layers_hidden")
-        settings["layer_types"] = _exaone_attention_types(settings, count)
+        settings["layer_types"] = _exaone_attn_types(settings, count)
     return settings
 
 
@@ -100,7 +100,7 @@ def exaone_moe_config(config):
         settings["layer_types"] = kinds
         settings["sliding_window"] = max(windows) or None
     if settings.get("layer_types") is None:
-        settings["layer_types"] = _exaone_attention_types(settings, count)
+        settings["layer_types"] = _exaone_attn_types(settings, count)
     limits = settings.get("swiglu_limits")
     if limits is None:
         limits = [settings.get("swiglu_limit") or 0] * count

@@ -11,7 +11,7 @@ import torch
 from safetensors.torch import save_file
 
 from gptqmodel_torch import load_checkpoint
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.brumby import StandaloneBrumby
 from gptqmodel_torch.checkpoint import _source_shapes, checkpoint_tensors, quantize_checkpoint
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
@@ -142,7 +142,7 @@ def test_brumby_release_projection_inventory():
     assert len(shapes) == 483
     assert len(projections) == 280
     assert all(not name.endswith("g_proj.weight") for name in projections)
-    released = {default_checkpoint_leaf(default_checkpoint_attention_key(name)): shape for name, shape in shapes.items()}
+    released = {default_checkpoint_leaf(default_checkpoint_attn_key(name)): shape for name, shape in shapes.items()}
     digest = sha256(json.dumps(sorted(released.items()), separators=(",", ":")).encode()).hexdigest()
     assert digest == "b97bf50cfad38b6fbd2cbdc4e94b3f9ae8d4327956e1a2352c7e0b1be331cb37"
 

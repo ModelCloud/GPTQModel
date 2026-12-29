@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import softcapped_eager_attention
+from gptqmodel_torch.attention import softcapped_eager_attn
 
 from ..internvl_chat.modeling_intern_vit import DropPath
 from ..mbart.configuration import MBartStackConfig
@@ -64,7 +64,7 @@ class DonutPatchEmbedding(nn.Module):
         return self.dropout(self.norm(grid.flatten(2).transpose(1, 2))), *grid.shape[-2:]
 
 
-class WindowAttention(nn.Module):
+class WindowAttn(nn.Module):
     key_bias = True
 
     def __init__(self, config, width, heads):
@@ -92,7 +92,7 @@ class WindowAttention(nn.Module):
         return layer(windows).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
 
 
-class DonutWindowAttention(WindowAttention):
+class DonutWindowAttn(WindowAttn):
     def __init__(self, config, width, heads):
         super().__init__(config, width, heads)
         self.relative_position_bias = nn.Parameter(torch.zeros((2 * self.window_size - 1)**2, heads))
@@ -107,7 +107,7 @@ class DonutWindowAttention(WindowAttention):
         if region_mask is not None:
             batch = windows.size(0) // region_mask.size(0)
             mask = (mask + region_mask[:, None]).repeat(batch, 1, 1, 1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
         hidden, weights = attend(self, query, key, value, mask, scaling=self.scaling,
                                  dropout=self.dropout.p if self.training else 0.0)
         return self.dropout(self.out(hidden.flatten(-2))), weights
@@ -126,17 +126,17 @@ class DonutVisionMLP(nn.Module):
 
 
 class ShiftedWindowLayer(GradientCheckpointingLayer):
-    attention_class = DonutWindowAttention
+    attn_class = DonutWindowAttn
 
     def __init__(self, config, width, heads, *, shift, drop_path):
         super().__init__()
         self.window_size = config.window_size
         self.shift = self.window_size // 2 if shift else 0
-        self.self_attn = self.attention_class(config, width, heads)
+        self.self_attn = self.attn_class(config, width, heads)
         self.mlp = DonutVisionMLP(config, width)
         self.drop_path = DropPath(drop_path)
 
-    def window_attention(self, hidden, height, width, always_partition):
+    def window_attn(self, hidden, height, width, always_partition):
         size = self.window_size
         shift = self.shift if always_partition or min(height, width) > size else 0
         grid = hidden.unflatten(1, (height, width))
@@ -165,8 +165,8 @@ class DonutVisionLayer(ShiftedWindowLayer):
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
 
     def forward(self, hidden, height, width, *, always_partition=False, **kwargs):
-        attention, weights = self.window_attention(self.input_layernorm(hidden), height, width, always_partition)
-        hidden = hidden + self.drop_path(attention)
+        attn, weights = self.window_attn(self.input_layernorm(hidden), height, width, always_partition)
+        hidden = hidden + self.drop_path(attn)
         return hidden + self.mlp(self.pre_mlp_layernorm(hidden)), weights
 
 
@@ -237,7 +237,7 @@ class DonutVisionEncoder(TypedModelBase):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, DonutWindowAttention):
+        if isinstance(module, DonutWindowAttn):
             init.zeros_(module.relative_position_bias)
             init.copy_(module.relative_position_index, module.position_index(module.relative_position_index.device))
 

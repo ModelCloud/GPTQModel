@@ -10,7 +10,7 @@ import torch
 import torch.nn as nn
 from torch.nn import LayerNorm
 
-from gptqmodel_torch.attention import eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ..model_entry import TypedModelBase
@@ -370,7 +370,7 @@ def apply_rotary_pos_emb(q, k, freqs):
     return q_embed, k_embed
 
 
-class MageVLVisionAttention(nn.Module):
+class MageVLVisionAttn(nn.Module):
     """
     Multi-headed attention with RoPE support, dispatched through
     :data:`ALL_ATTENTION_FUNCTIONS` (``eager`` / ``sdpa`` / ``flash_attention_2``)
@@ -420,8 +420,8 @@ class MageVLVisionAttention(nn.Module):
         if rotary_pos_emb is not None:
             query_states, key_states = apply_rotary_pos_emb(query_states, key_states, rotary_pos_emb)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation or "eager", eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation or "eager", eager_attn_forward
         )
         dropout = 0.0 if not self.training else self.attention_dropout
         attn_weights = None
@@ -430,7 +430,7 @@ class MageVLVisionAttention(nn.Module):
             # Flash Attention varlen path: pass cu_seq_lens / max_length kwargs.
             if max_seqlen is None:
                 max_seqlen = int((cu_seqlens[1:] - cu_seqlens[:-1]).max().item())
-            attn_output, _ = attention_interface(
+            attn_output, _ = attn_interface(
                 self,
                 query_states,
                 key_states,
@@ -452,7 +452,7 @@ class MageVLVisionAttention(nn.Module):
             lengths = (cu_seqlens[1:] - cu_seqlens[:-1]).tolist()
             splits = [torch.split(t, lengths, dim=2) for t in (query_states, key_states, value_states)]
             attn_outputs = [
-                attention_interface(
+                attn_interface(
                     self,
                     q_chunk,
                     k_chunk,
@@ -476,7 +476,7 @@ class MageVLVisionAttention(nn.Module):
                 if attn_mask.shape[0] == 1 and batch_size > 1:
                     attn_mask = attn_mask.expand(batch_size, -1, -1)
                 attn_mask = attn_mask.unsqueeze(1)  # (B, 1, L, L)
-            attn_output, attn_weights = attention_interface(
+            attn_output, attn_weights = attn_interface(
                 self,
                 query_states,
                 key_states,
@@ -500,7 +500,7 @@ class MageVLVisionEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: MageVLVisionConfig):
         super().__init__()
         self.embed_dim = config.hidden_size
-        self.self_attn = MageVLVisionAttention(config)
+        self.self_attn = MageVLVisionAttn(config)
         self.input_layernorm = get_norm_layer(config)
         self.mlp = SiglipMLP(config)
         self.post_attn_layernorm = get_norm_layer(config)
@@ -588,7 +588,7 @@ class MageVLModelBase(TypedModelBase):
                 init.copy_(module.inv_freq_w, inv_w.to(module.inv_freq_w.device))
 
 
-class Siglip2MultiheadAttentionPoolingHead(nn.Module):
+class Siglip2MultiheadAttnPoolingHead(nn.Module):
     """
     Multi-Head Attention Pooling with a learned probe (PMA-style).
     """
@@ -635,7 +635,7 @@ class MageVLVisionModel(MageVLModelBase):
 
     _can_record_outputs = {
         "hidden_states": MageVLVisionEncoderLayer,
-        "attentions": MageVLVisionAttention,
+        "attentions": MageVLVisionAttn,
     }
 
     def __init__(self, config: MageVLVisionConfig):
@@ -651,7 +651,7 @@ class MageVLVisionModel(MageVLModelBase):
 
         if config.use_head:
             self.layernorm_post = get_norm_layer(config)
-            self.head = Siglip2MultiheadAttentionPoolingHead(config)
+            self.head = Siglip2MultiheadAttnPoolingHead(config)
         else:
             self.layernorm_post = None
             self.head = None
@@ -729,7 +729,7 @@ class MageVLVisionModel(MageVLModelBase):
 
         return torch.tensor(cu_seqlens, dtype=torch.int32, device=device), max_seqlen
 
-    def _build_block_attention_mask(
+    def _build_block_attn_mask(
         self,
         grid_thw: torch.Tensor,
         total_patches: int,

@@ -4,12 +4,12 @@
 
 import torch
 
-from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
-from .llama import _positive_int, _ProjectedNormAttention, _rotary
+from .decoder_variants import _partial_rotary_width, _PartialRotaryAttn
+from .llama import _positive_int, _ProjectedNormAttn, _rotary
 from .mixtral import SparseExpertMLP, StandaloneMixtral, _MixtralLayer, biased_sigmoid_route
 
 
-class _MiniMaxAttention(_PartialRotaryAttention, _ProjectedNormAttention):
+class _MiniMaxAttn(_PartialRotaryAttn, _ProjectedNormAttn):
     pass
 
 
@@ -23,7 +23,7 @@ class _MiniMaxExperts(SparseExpertMLP):
 
 
 class _MiniMaxLayer(_MixtralLayer):
-    attention_class = _MiniMaxAttention
+    attn_class = _MiniMaxAttn
     mlp_class = _MiniMaxExperts
 
 

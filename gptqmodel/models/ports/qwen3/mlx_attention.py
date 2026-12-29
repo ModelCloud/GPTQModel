@@ -10,7 +10,7 @@ from mlx import nn
 from ....utils.sealkv_mlx_cache import SealKVMlxCache
 
 
-class _SealKVAttention(nn.Module):
+class _SealKVAttn(nn.Module):
     def __init__(self, upstream):
         super().__init__()
         self.q, self.k, self.v = upstream.q_proj, upstream.k_proj, upstream.v_proj
@@ -46,7 +46,7 @@ class _SealKVAttention(nn.Module):
         return self.out(context.reshape(batch, 1, self.attention_heads * 128))
 
 
-def with_sealkv_attention(model, config):
+def with_sealkv_attn(model, config):
     """Build a generation view with packed Qwen3 decode and shared weights."""
     packed = config.bits.key in (2, 3) and config.bits.value == 2
     if not packed and not config.balance and not config.dynamic:
@@ -60,22 +60,22 @@ def with_sealkv_attention(model, config):
     layers = []
     for i, source in enumerate(model.layers):
         layer = copy(source)
-        attention = source.self_attn
+        attn = source.self_attn
         if config.for_module(f"model.layers.{i}.self_attn").balance:
-            attention = copy(attention)
-            attention.q_norm = copy(attention.q_norm)
-            attention.k_norm = copy(attention.k_norm)
+            attn = copy(attn)
+            attn.q_norm = copy(attn.q_norm)
+            attn.k_norm = copy(attn.k_norm)
 
             def pair_gain(weight):
                 pair = weight.astype(mx.float32).reshape(2, -1)
                 return mx.maximum(mx.sqrt(mx.mean(mx.square(pair), axis=0)), 1e-6)
 
-            q, k = attention.q_norm.weight, attention.k_norm.weight
+            q, k = attn.q_norm.weight, attn.k_norm.weight
             scale = mx.sqrt(pair_gain(q) / pair_gain(k))
             scale = mx.tile(mx.clip(scale / mx.exp(mx.mean(mx.log(scale))), 0.5, 2), 2)
-            attention.q_norm.weight = (q / scale).astype(q.dtype)
-            attention.k_norm.weight = (k * scale).astype(k.dtype)
-        layer.self_attn = _SealKVAttention(attention) if packed else attention
+            attn.q_norm.weight = (q / scale).astype(q.dtype)
+            attn.k_norm.weight = (k * scale).astype(k.dtype)
+        layer.self_attn = _SealKVAttn(attn) if packed else attn
         layers.append(layer)
     decoder = copy(model.model)
     decoder.layers = layers

@@ -34,7 +34,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ..model_entry import TypedModelBase
 from ..native.deepseek_v2.modeling_deepseek_v2 import DeepseekV2RMSNorm
-from ..native.llama.modeling_llama import eager_attention_forward, rotate_half
+from ..native.llama.modeling_llama import eager_attn_forward, rotate_half
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
@@ -302,7 +302,7 @@ class DeepseekV2MoE(nn.Module):
         )
 
 
-class DeepseekV2Attention(nn.Module):
+class DeepseekV2Attn(nn.Module):
     """Multi-head latent attention; the cache stores the normalized latent and the roped shared key."""
 
     def __init__(self, config: DeepseekV2Config, layer_idx: int):
@@ -369,10 +369,10 @@ class DeepseekV2Attention(nn.Module):
         query_states = torch.cat((q_nope, q_pe), dim=-1)
         key_states = torch.cat((k_nope, k_pe.expand(-1, self.num_heads, -1, -1)), dim=-1)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self, query_states, key_states, value_states, attention_mask,
             dropout=0.0 if not self.training else self.attention_dropout, scaling=self.scaling, **kwargs,
         )
@@ -380,7 +380,7 @@ class DeepseekV2Attention(nn.Module):
         return self.out(attn_output), attn_weights
 
 
-class DenseAttention(nn.Module):
+class DenseAttn(nn.Module):
     """The VL2-tiny Llama-style GQA layout (not MLA's interleaved RoPE)."""
 
     def __init__(self, config, layer_idx):
@@ -408,10 +408,10 @@ class DenseAttention(nn.Module):
         q, k = q * cos + rotate_half(q) * sin, k * cos + rotate_half(k) * sin
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self, q, k, v, attention_mask,
             dropout=0.0 if not self.training else self.config.attention_dropout, scaling=self.scaling, **kwargs,
         )
@@ -421,8 +421,8 @@ class DenseAttention(nn.Module):
 class DeepseekV2DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: DeepseekV2Config, layer_idx: int):
         super().__init__()
-        attention_class = DeepseekV2Attention if config.use_mla else DenseAttention
-        self.self_attn = attention_class(config=config, layer_idx=layer_idx)
+        attn_class = DeepseekV2Attn if config.use_mla else DenseAttn
+        self.self_attn = attn_class(config=config, layer_idx=layer_idx)
         is_moe = (
             config.n_routed_experts is not None
             and layer_idx >= config.first_k_dense_replace
@@ -454,7 +454,7 @@ class DeepseekV2ModelBase(TypedModelBase):
     _can_compile_fullgraph = False  # data-dependent expert dispatch
     _can_record_outputs = {
         "hidden_states": DeepseekV2DecoderLayer,
-        "attentions": [DeepseekV2Attention, DenseAttention],
+        "attentions": [DeepseekV2Attn, DenseAttn],
     }
 
     @torch.no_grad()

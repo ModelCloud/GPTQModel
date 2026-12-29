@@ -7,7 +7,7 @@ from .mx import MxFp4Weight
 
 
 class _KimiK3Plan(_RoutedGatedPlan):
-    def attention_groups(self, layer):
+    def attn_groups(self, layer):
         attn = layer.self_attn
         if not layer.linear:
             first, *low_rank = _mla_projection_groups(attn, "self_attn")

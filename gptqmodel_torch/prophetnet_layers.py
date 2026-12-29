@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from .activations import ACT2FN
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, idx, linear=nn.Linear):
         super().__init__()
         width = config.hidden_size
@@ -22,7 +22,7 @@ class _Attention(nn.Module):
         self.key_proj = linear(width, width)
         self.value_proj = linear(width, width)
         self.out = linear(width, width)
-        self.attention_dropout = nn.Dropout(config.attention_dropout)
+        self.attn_dropout = nn.Dropout(config.attention_dropout)
 
     def split(self, features):
         return features.unflatten(-1, (self.heads, self.head_dim)).transpose(-3, -2)
@@ -30,7 +30,7 @@ class _Attention(nn.Module):
     def attend(self, scores, values, mask):
         scores = scores.masked_fill(~mask, torch.finfo(scores.dtype).min)
         weights = F.softmax(scores, dim=-1, dtype=torch.float32).to(scores.dtype)
-        hidden = self.attention_dropout(weights) @ values
+        hidden = self.attn_dropout(weights) @ values
         return hidden.transpose(-3, -2).flatten(-2), weights
 
     def forward(self, hidden, encoder_hidden_states, encoder_attention_mask, cache=None):
@@ -49,7 +49,7 @@ class _Attention(nn.Module):
         return self.out(outputs), weights
 
 
-class _FutureAttention(_Attention):
+class _FutureAttn(_Attn):
     def __init__(self, config, idx, linear=nn.Linear):
         super().__init__(config, idx, linear)
         self.ngram = config.ngram
@@ -123,10 +123,10 @@ class _FeedForward(nn.Module):
 class ProphetNetLayer(nn.Module):
     def __init__(self, config, idx, linear=nn.Linear):
         super().__init__()
-        self.self_attn = _FutureAttention(config, idx, linear)
+        self.self_attn = _FutureAttn(config, idx, linear)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         if config.add_cross_attention:
-            self.cross_attn = _Attention(config, idx)
+            self.cross_attn = _Attn(config, idx)
             self.cross_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         self.mlp = _FeedForward(config, linear)
         self.mlp_layer_norm = nn.LayerNorm(config.hidden_size)
@@ -200,7 +200,7 @@ def decode_streams(
         if encoder_attention_mask is None:
             encoder_attention_mask = torch.ones(encoder_hidden_states.shape[:2], device=hidden.device)
         encoder_attention_mask = encoder_attention_mask[:, None, None].bool()
-    states, future_states, attention, future_attention, cross = [], [], [], [], []
+    states, future_states, attn, future_attention, cross = [], [], [], [], []
     record = config.output_hidden_states if output_hidden_states is None else output_hidden_states
     attend = config.output_attentions if output_attentions is None else output_attentions
     for layer in decoder.layers:
@@ -217,7 +217,7 @@ def decode_streams(
         )
         if attend:
             hidden, a, f, c = hidden
-            attention.append(a)
+            attn.append(a)
             future_attention.append(f)
             cross.append(c)
     if record:
@@ -243,7 +243,7 @@ def decode_streams(
         "cache": cache,
         "hidden_states": tuple(states) if record else None,
         "hidden_states_ngram": tuple(future_states) if record else None,
-        "attentions": tuple(attention) if attend else None,
+        "attentions": tuple(attn) if attend else None,
         "ngram_attentions": tuple(future_attention) if attend else None,
         "cross_attentions": tuple(cross) if attend and config.add_cross_attention else None,
     }

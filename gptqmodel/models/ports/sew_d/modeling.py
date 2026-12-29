@@ -7,7 +7,7 @@ import math
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..runtime import OutputRecorder, create_bidirectional_padding_mask
 from ..sew.modeling import SEWEncoder, SEWForCTC, SEWModel, SEWPositionEmbedding
@@ -42,7 +42,7 @@ class SEWDPositionEmbedding(SEWPositionEmbedding):
         )
 
 
-class SEWDAttention(nn.Module):
+class SEWDAttn(nn.Module):
     def __init__(self, width, heads, dropout, *, config, layer_idx):
         super().__init__()
         self.num_heads = heads
@@ -99,7 +99,7 @@ class SEWDAttention(nn.Module):
             if bias is None:
                 bias = torch.zeros_like(blocked, dtype=query.dtype)
             bias = bias.masked_fill(blocked & ~fully_masked, float("-inf"))
-        context, weights = encoder_eager_attention(self, query, key / scale, value, bias, 1.0, self.dropout)
+        context, weights = encoder_eager_attn(self, query, key / scale, value, bias, 1.0, self.dropout)
         if fully_masked is not None:
             context = context.masked_fill(fully_masked.transpose(1, 2), 0)
             weights = weights.masked_fill(fully_masked, 0)
@@ -107,7 +107,7 @@ class SEWDAttention(nn.Module):
 
 
 class SEWDEncoderLayer(Wav2Vec2EncoderLayer):
-    attention_class = SEWDAttention
+    attn_class = SEWDAttn
 
 
 class SEWDEncoder(SEWEncoder):
@@ -118,10 +118,10 @@ class SEWDEncoder(SEWEncoder):
     _supports_sdpa = False
     _can_record_outputs = {
         "hidden_states": SEWDEncoderLayer,
-        "attentions": OutputRecorder(SEWDAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(SEWDAttn, index=1, layer_name="self_attn"),
     }
 
-    def _attention_inputs(self, state, attention_mask):
+    def _attn_inputs(self, state, attention_mask):
         inputs = {"attention_mask": create_bidirectional_padding_mask(self.config, state, attention_mask)}
         if self.config.relative_attention:
             positions = self.position_embedding
@@ -132,9 +132,9 @@ class SEWDEncoder(SEWEncoder):
             )
         return inputs
 
-    def _encode_layers(self, state, attention_inputs, **kwargs):
+    def _encode_layers(self, state, attn_inputs, **kwargs):
         for layer in self.layers:
-            state = layer(state, **attention_inputs, **kwargs)
+            state = layer(state, **attn_inputs, **kwargs)
         return state
 
 

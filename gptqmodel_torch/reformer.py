@@ -114,10 +114,10 @@ class StandaloneReformer(nn.Module, metaclass=StandaloneConfigBoundary):
                 if ref is not None and (ref.shape or not ref.is_floating or ref.load().item() != expected):
                     raise ValueError(f"Invalid legacy Reformer mask constant {ref.name}")
         released = (
-            (".attention.self_attention.query_key.", ".self_attn.attention.fused_qk."),
-            (".attention.self_attention.query.", ".self_attn.attention.q."),
-            (".attention.self_attention.key.", ".self_attn.attention.k."),
-            (".attention.self_attention.value.", ".self_attn.attention.v."),
+            (".attention.self_attention.query_key.", ".self_attn.attn.fused_qk."),
+            (".attention.self_attention.query.", ".self_attn.attn.q."),
+            (".attention.self_attention.key.", ".self_attn.attn.k."),
+            (".attention.self_attention.value.", ".self_attn.attn.v."),
             (".attention.output.dense.", ".self_attn.output.out."),
             (".feed_forward.dense.dense.", ".mlp.dense.up."),
             (".feed_forward.output.dense.", ".mlp.output.down."),

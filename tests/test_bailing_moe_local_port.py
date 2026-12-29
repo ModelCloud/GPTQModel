@@ -13,7 +13,7 @@ from gptqmodel.models.ports.bailing_moe.configuration_bailing import BailingConf
 from gptqmodel.models.ports.bailing_moe.modeling_bailing import (
     BailingCache,
     BailingForCausalLM,
-    LinearAttention,
+    LinearAttn,
     RotaryEmbedding,
 )
 from gptqmodel.models.ports.runtime import LinearAttentionLayer
@@ -321,7 +321,7 @@ def test_validation_fails_before_cache_mutation_and_retry_works():
 
 def test_no_optional_cuda_import_is_needed_for_linear_forward():
     model = BailingForCausalLM(tiny_config("hybrid")).eval()
-    assert isinstance(model.model.layers[0].self_attn, LinearAttention)
+    assert isinstance(model.model.layers[0].self_attn, LinearAttn)
     assert model(torch.tensor([[3, 5]]), use_cache=False).logits.shape == (1, 2, 37)
 
 

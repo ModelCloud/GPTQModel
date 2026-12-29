@@ -11,7 +11,7 @@ from ...runtime import create_causal_mask, create_recurrent_attention_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...dbrx_ops import eager_attention_forward
+from ...dbrx_ops import eager_attn_forward
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     GenericForSequenceClassification,
@@ -151,7 +151,7 @@ class JambaSparseMoeBlock(nn.Module):
         return self.experts(hidden_states.flatten(0, 1), ids, weights).reshape_as(hidden_states)
 
 
-class JambaAttention(nn.Module):
+class JambaAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -173,7 +173,7 @@ class JambaAttention(nn.Module):
         )
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attend(
             self,
             q,
@@ -187,10 +187,10 @@ class JambaAttention(nn.Module):
         return self.out(result.reshape(batch, length, -1)), weights
 
 
-class JambaAttentionDecoderLayer(GradientCheckpointingLayer):
+class JambaAttnDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = JambaAttention(config, layer_idx)
+        self.self_attn = JambaAttn(config, layer_idx)
         self.mlp = (
             JambaMLP(config) if config.layers_num_experts[layer_idx] == 1 else JambaSparseMoeBlock(config)
         )
@@ -223,10 +223,10 @@ class JambaMambaDecoderLayer(GradientCheckpointingLayer):
 class JambaModelBase(mistral.MistralModelBase):
     config_class = JambaConfig
     _can_set_experts_implementation_cached_value = True
-    _no_split_modules = ["JambaAttentionDecoderLayer", "JambaMambaDecoderLayer"]
+    _no_split_modules = ["JambaAttnDecoderLayer", "JambaMambaDecoderLayer"]
     _can_record_outputs = {
-        "hidden_states": [JambaAttentionDecoderLayer, JambaMambaDecoderLayer],
-        "attentions": JambaAttention,
+        "hidden_states": [JambaAttnDecoderLayer, JambaMambaDecoderLayer],
+        "attentions": JambaAttn,
         "router_logits": OutputRecorder(JambaTopKRouter, index=0),
     }
 
@@ -243,7 +243,7 @@ class JambaModel(JambaModelBase):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
         self.layers = nn.ModuleList(
-            (JambaAttentionDecoderLayer if kind == "attention" else JambaMambaDecoderLayer)(config, idx)
+            (JambaAttnDecoderLayer if kind == "attention" else JambaMambaDecoderLayer)(config, idx)
             for idx, kind in enumerate(config.layers_block_type)
         )
         self.final_layernorm = JambaRMSNorm(config.hidden_size, config.rms_norm_eps)

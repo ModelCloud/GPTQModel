@@ -13,13 +13,13 @@ from ..native.internvl.modeling_internvl import (
     InternVLVisionLayer,
     InternVLVisionModel,
 )
-from ..native.llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
+from ..native.llama.modeling_llama import LlamaRMSNorm, eager_attn_forward
 from ..runtime import ALL_ATTENTION_FUNCTIONS, can_return_tuple
 from .checkpoint import checkpoint_key, vision_checkpoint_key
 from .configuration import QianfanOCRConfig, QianfanOCRVisionConfig
 
 
-class QianfanOCRVisionAttention(nn.Module):
+class QianfanOCRVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -53,7 +53,7 @@ class QianfanOCRVisionAttention(nn.Module):
     def forward(self, hidden_states, attention_mask=None, **kwargs):
         q, k, v = self.project_qkv(hidden_states)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward,
+            self.config._attn_implementation, eager_attn_forward,
         )
         features, weights = attend(
             self, q, k, v, attention_mask,
@@ -65,7 +65,7 @@ class QianfanOCRVisionAttention(nn.Module):
 
 
 class QianfanOCRVisionLayer(InternVLVisionLayer):
-    attention_class = QianfanOCRVisionAttention
+    attn_class = QianfanOCRVisionAttn
 
     def __init__(self, config, layer_index):
         super().__init__(config)
@@ -73,8 +73,8 @@ class QianfanOCRVisionLayer(InternVLVisionLayer):
         self.drop_path = DropPath(rate)
 
     def forward(self, hidden_states):
-        attention, _ = self.self_attn(self.layernorm_before(hidden_states))
-        hidden_states = hidden_states + self.drop_path(attention * self.lambda_1)
+        attn, _ = self.self_attn(self.layernorm_before(hidden_states))
+        hidden_states = hidden_states + self.drop_path(attn * self.lambda_1)
         feed_forward = self.mlp(self.layernorm_after(hidden_states))
         return hidden_states + self.drop_path(self.dropout(feed_forward) * self.lambda_2)
 
@@ -87,7 +87,7 @@ class QianfanOCRVisionEncoder(InternVLVisionEncoder):
 class QianfanOCRVisionModel(InternVLVisionModel):
     config_class = QianfanOCRVisionConfig
     encoder_class = QianfanOCRVisionEncoder
-    _can_record_outputs = {"hidden_states": QianfanOCRVisionLayer, "attentions": QianfanOCRVisionAttention}
+    _can_record_outputs = {"hidden_states": QianfanOCRVisionLayer, "attentions": QianfanOCRVisionAttn}
     _no_split_modules = ["QianfanOCRVisionLayer"]
 
     @staticmethod

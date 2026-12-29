@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import normalize_empty_attention_queries
+from gptqmodel_torch.attention import normalize_empty_attn_queries
 from gptqmodel_torch.blt_ops import (
     additive_mask as _additive,
 )
@@ -30,13 +30,13 @@ from gptqmodel_torch.nn import rotate_pairs
 
 from ..native.auto import NativeModelBase
 from ..native.llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaMLP,
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..runtime import ALL_ATTENTION_FUNCTIONS, BaseModelOutputWithPast, GenerationMixin, GradientCheckpointingLayer
 from .configuration import (
@@ -48,7 +48,7 @@ from .configuration import (
 )
 
 
-class _BltSelfAttention(LlamaAttention):
+class _BltSelfAttn(LlamaAttn):
     def forward(self, hidden_states, attention_mask=None, position_embeddings=None, **kwargs):
         def heads(proj):
             return proj(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
@@ -60,8 +60,8 @@ class _BltSelfAttention(LlamaAttention):
         query = rotate_pairs(heads(self.q), sin, cos)
         key = rotate_pairs(heads(self.k), sin, cos)
         value = heads(self.v)
-        query, attention_mask = normalize_empty_attention_queries(query, attention_mask)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        query, attention_mask = normalize_empty_attn_queries(query, attention_mask)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = backend(
             self,
             query,
@@ -79,7 +79,7 @@ class _BltBlock(GradientCheckpointingLayer):
 
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = _BltSelfAttention(config, idx)
+        self.self_attn = _BltSelfAttn(config, idx)
         self.mlp = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -87,7 +87,7 @@ class _BltBlock(GradientCheckpointingLayer):
 
 class _Backbone(NativeModelBase):
     base_model_prefix = "model"
-    _no_split_modules = ["_BltBlock", "_CrossAttention"]
+    _no_split_modules = ["_BltBlock", "_CrossAttn"]
     _supports_sdpa = True
 
     def __init__(self, config):
@@ -96,7 +96,7 @@ class _Backbone(NativeModelBase):
         self.rotary_emb = LlamaRotaryEmbedding(config)
 
 
-class _CrossAttention(nn.Module):
+class _CrossAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -116,8 +116,8 @@ class _CrossAttention(nn.Module):
             return tensor.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         key = self.k_norm(context)
-        query, mask = normalize_empty_attention_queries(heads(self.q(self.q_norm(x))), mask)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        query, mask = normalize_empty_attn_queries(heads(self.q(self.q_norm(x))), mask)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, _ = backend(
             self,
             query,
@@ -179,7 +179,7 @@ class BltLocalEncoder(_Backbone):
             config.hidden_size, config.cross_attn_k * config.hidden_size, bias=False
         )
         count = config.layers_hidden if config.cross_attn_all_layers else 1
-        self.cross_attn_layers = nn.ModuleList(_CrossAttention(config) for _ in range(count))
+        self.cross_attn_layers = nn.ModuleList(_CrossAttn(config) for _ in range(count))
         self.post_init()
 
     def forward(
@@ -228,7 +228,7 @@ class BltLocalDecoder(_Backbone):
             config.hidden_size_global, config.cross_attn_k * config.hidden_size, bias=False
         )
         count = config.layers_hidden if config.cross_attn_all_layers else 1
-        self.cross_attn_layers = nn.ModuleList(_CrossAttention(config) for _ in range(count))
+        self.cross_attn_layers = nn.ModuleList(_CrossAttn(config) for _ in range(count))
         self.post_init()
 
     def forward(self, inputs_embeds, patch_embeds, attention_mask, position_ids, encoder_attention_mask, **kwargs):

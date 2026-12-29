@@ -9,9 +9,9 @@ from torch import nn
 from torch.nn import functional as F
 
 from .dense_decoder_config import olmo3_config
-from .llama import _MLP, _Attention, _Layer, _rotary, _StandaloneDecoder
+from .llama import _MLP, _Attn, _Layer, _rotary, _StandaloneDecoder
 from .olmo2 import _Layer as _Olmo2Layer
-from .olmo2 import _Olmo2Attention, _Olmo2Norm
+from .olmo2 import _Olmo2Attn, _Olmo2Norm
 
 
 class _LayerNorm(nn.LayerNorm):
@@ -22,7 +22,7 @@ class _LayerNorm(nn.LayerNorm):
         return F.layer_norm(x.float(), self.normalized_shape, eps=self.eps).to(x.dtype)
 
 
-class _OlmoAttention(_Attention):
+class _OlmoAttn(_Attn):
     def __init__(self, config, *args):
         super().__init__(config, *args)
         self.clip_qkv = config.get("clip_qkv")
@@ -37,7 +37,7 @@ class _OlmoAttention(_Attention):
 class _OlmoLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = _OlmoAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _OlmoAttn(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _MLP(config, group)
         self.input_layernorm = _LayerNorm(config["hidden_size"])
         self.post_attn_layernorm = _LayerNorm(config["hidden_size"])
@@ -57,7 +57,7 @@ class StandaloneOlmo(_StandaloneDecoder):
         self.model.norm = _LayerNorm(config["hidden_size"])
 
 
-class _Olmo3Attention(_Olmo2Attention):
+class _Olmo3Attn(_Olmo2Attn):
     def position_qk(self, q, k, rotations):
         # OLMo 3 applies FP32 rotary tables before rounding each projection.
         q_rot, k_rot = super().position_qk(q, k, rotations)
@@ -65,7 +65,7 @@ class _Olmo3Attention(_Olmo2Attention):
 
 
 class _Olmo3Layer(_Olmo2Layer):
-    attention_class = _Olmo3Attention
+    attn_class = _Olmo3Attn
 
     def __init__(self, config, index, *args):
         super().__init__(config, index, *args)

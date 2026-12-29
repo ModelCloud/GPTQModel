@@ -99,7 +99,7 @@ def _causal_visibility(attention_mask, offset, length, batch, device):
     return causal & padding[:, None, None, :]
 
 
-class _TextAttention(nn.Module):
+class _TextAttn(nn.Module):
     def __init__(self, config, layer_idx: int):
         super().__init__()
         self.layer_idx = layer_idx
@@ -244,7 +244,7 @@ class _TextLayer(nn.Module):
     def __init__(self, config, layer_idx: int):
         super().__init__()
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.self_attn = _TextAttention(config, layer_idx)
+        self.self_attn = _TextAttn(config, layer_idx)
         self.post_attn_layernorm = LlamaRMSNorm(
             config.hidden_size, config.rms_norm_eps
         )
@@ -314,7 +314,7 @@ class _PositionEmbedding(nn.Module):
         self.weight = nn.Parameter(torch.empty(height, width, hidden))
 
 
-class _VisionAttention(nn.Module):
+class _VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         hidden = config.hidden_size
@@ -359,7 +359,7 @@ class _VisionLayer(nn.Module):
         super().__init__()
         hidden = config.hidden_size
         self.input_layernorm = nn.LayerNorm(hidden, eps=_VISION_NORM_EPS)
-        self.self_attn = _VisionAttention(config)
+        self.self_attn = _VisionAttn(config)
         self.post_attn_layernorm = nn.LayerNorm(hidden, eps=_VISION_NORM_EPS)
         self.mlp = _VisionMLP(config)
 

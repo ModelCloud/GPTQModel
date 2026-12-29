@@ -28,7 +28,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ..model_entry import TypedModelBase
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import (
     Qwen3_5MoeModelBase,
-    eager_attention_forward,
+    eager_attn_forward,
     load_balancing_loss_func,
     torch_chunk_gated_delta_rule,  # noqa: F401 - re-exported kernel reference
     torch_recurrent_gated_delta_rule,  # noqa: F401 - re-exported kernel reference
@@ -77,7 +77,7 @@ class InternS2PreviewModelBase(Qwen3_5MoeModelBase):
     ]
 
 
-class InternS2PreviewTimeSeriesAttention(nn.Module):
+class InternS2PreviewTimeSeriesAttn(nn.Module):
     """Multi-headed self-attention of the (uncached) causal time-series encoder."""
 
     def __init__(
@@ -127,10 +127,10 @@ class InternS2PreviewTimeSeriesAttention(nn.Module):
         key_states = self.k(hidden_states).view(hidden_shape).transpose(1, 2).contiguous()
         value_states = self.v(hidden_states).view(hidden_shape).transpose(1, 2).contiguous()
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -151,7 +151,7 @@ class InternS2PreviewTimeSeriesEncoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.embed_dim = config.d_model
 
-        self.self_attn = InternS2PreviewTimeSeriesAttention(
+        self.self_attn = InternS2PreviewTimeSeriesAttn(
             embed_dim=self.embed_dim,
             num_heads=config.encoder_attention_heads,
             dropout=config.attention_dropout,
@@ -249,7 +249,7 @@ class InternS2PreviewTimeSeriesEncoder(TypedModelBase):
         self.mask_type = masktype
         self.chunk_length = chunk_length
 
-    def prepare_chunk_attention_mask(self, attention_mask, input_shape, inputs_embeds):
+    def prepare_chunk_attn_mask(self, attention_mask, input_shape, inputs_embeds):
 
         block_size = round(self.chunk_length / 4 * 2)
         matrix_size = input_shape[1]
@@ -303,7 +303,7 @@ class InternS2PreviewTimeSeriesEncoder(TypedModelBase):
 
         input_shape = inputs_embeds.size()[:-1]
         if self.mask_type == "chunk":
-            attention_mask = self.prepare_chunk_attention_mask(None, input_shape, inputs_embeds)
+            attention_mask = self.prepare_chunk_attn_mask(None, input_shape, inputs_embeds)
         else:
             # The source encoder is causal over the (unpadded) time-series frames.
             attention_mask = create_causal_mask(

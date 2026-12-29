@@ -10,7 +10,7 @@ from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
 from .hybrid_config import zamba2_config
 from .llama import _rotary
 from .mamba2 import _Mixer
-from .zamba import _Hybrid, _Memory, _MemoryAttention, _Recurrent, _SharedMemoryDecoder
+from .zamba import _Hybrid, _Memory, _MemoryAttn, _Recurrent, _SharedMemoryDecoder
 
 
 def _adapters(ids, inputs, outputs, rank):
@@ -20,7 +20,7 @@ def _adapters(ids, inputs, outputs, rank):
     })
 
 
-class _AdaptedAttention(_MemoryAttention):
+class _AdaptedAttn(_MemoryAttn):
     def __init__(self, config, ids):
         super().__init__(config)
         self.hybrid_ordinals = config["hybrid_ordinals"]
@@ -53,8 +53,8 @@ class _AdaptedMemory(_Memory):
     def __init__(self, config, memory_slot):
         ordinals = config["hybrid_ordinals"]
         ids = tuple(range(memory_slot, len(ordinals), config["mem_blocks"]))
-        attention = _AdaptedAttention(config, ids) if config["use_shared_attention_adapter"] else _MemoryAttention(config)
-        super().__init__(config, attention=attention, mlp=_AdaptedMLP(config, ids))
+        attn = _AdaptedAttn(config, ids) if config["use_shared_attention_adapter"] else _MemoryAttn(config)
+        super().__init__(config, attn=attn, mlp=_AdaptedMLP(config, ids))
         self.hybrid_ordinals = ordinals
 
     def project_output(self, x, index):
@@ -105,11 +105,11 @@ class StandaloneZamba2(_SharedMemoryDecoder):
             memory = self.text_backbone.layers[owner].shared_transformer
             banks = [("mlp.gate_up_proj_adapter_list", memory.mlp.gate_up_proj_adapter_list)]
             if self.config["use_shared_attention_adapter"]:
-                attention = memory.self_attn
+                attn = memory.self_attn
                 banks.extend((
-                    ("self_attn.linear_q_adapter_list", attention.linear_q_adapter_list),
-                    ("self_attn.linear_k_adapter_list", attention.linear_k_adapter_list),
-                    ("self_attn.linear_v_adapter_list", attention.linear_v_adapter_list),
+                    ("self_attn.linear_q_adapter_list", attn.linear_q_adapter_list),
+                    ("self_attn.linear_k_adapter_list", attn.linear_k_adapter_list),
+                    ("self_attn.linear_v_adapter_list", attn.linear_v_adapter_list),
                 ))
             for name, bank in banks:
                 prefix = path + name + "."

@@ -29,7 +29,7 @@ class LongcatFlashExperts(mla.DeepseekV3Experts):
     pass
 
 
-class LongcatFlashMLA(mla.DeepseekV3Attention):
+class LongcatFlashMLA(mla.DeepseekV3Attn):
     norm_class = LongcatFlashRMSNorm
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
@@ -52,7 +52,7 @@ class LongcatFlashMLA(mla.DeepseekV3Attention):
             kv, kr = cache.update(kv, kr, self.layer_idx)
         key, value = self.expand_kv(kv, kr)
         query = torch.cat((q, qr), -1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         result, weights = attend(
             self,
             query,
@@ -116,8 +116,8 @@ class LongcatFlashDecoderLayer(mistral.MistralDecoderLayer):
         position_embeddings=None,
         **kwargs,
     ):
-        for i, attention in enumerate(self.self_attn):
-            result, _ = attention(
+        for i, attn in enumerate(self.self_attn):
+            result, _ = attn(
                 self.input_layernorm[i](hidden_states), position_embeddings, attention_mask, cache, **kwargs
             )
             hidden_states = hidden_states + result

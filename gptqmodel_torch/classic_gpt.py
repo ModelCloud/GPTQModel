@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from .activations import ACT2FN
 from .checkpoint import CheckpointIndexView
-from .gpt2 import _MLP, StandaloneGPT2, _Attention, _Transformer
+from .gpt2 import _MLP, StandaloneGPT2, _Attn, _Transformer
 from .gptj import _MLP as _ParallelMLP
 from .gptj import StandaloneGPTJ, _rotate_prefix
 from .llama import _positive_float, _positive_int, _StandaloneDecoder, packed_group_size, packed_linear
@@ -50,7 +50,7 @@ def _attend_fp32(query, key, value, index, mask, cache, scale=None):
     return (weights @ value).transpose(1, 2).flatten(2)
 
 
-class _SplitAttention(nn.Module):
+class _SplitAttn(nn.Module):
     projection_bias = False
     input_projection_names = ("q", "k", "v")
     output_projection_name = "out"
@@ -78,20 +78,20 @@ class _SplitAttention(nn.Module):
         return getattr(self, self.output_projection_name)(mixed)
 
 
-class _NeoProjectionAttention(_SplitAttention):
+class _NeoProjectionAttn(_SplitAttn):
     eager_fp32 = True
 
 
-class _NeoAttention(nn.Module):
+class _NeoAttn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
-        self.attention = _NeoProjectionAttention(config, index, group)
+        self.attn = _NeoProjectionAttn(config, index, group)
 
     def forward(self, x, mask, cache):
-        return self.attention(x, mask, cache)
+        return self.attn(x, mask, cache)
 
 
-class _BigCodeAttention(nn.Module):
+class _BigCodeAttn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
@@ -113,7 +113,7 @@ class _BigCodeAttention(nn.Module):
         return self.out(_attend(q, k, v, self.index, mask, cache, self.scale))
 
 
-class _CodeGenAttention(nn.Module):
+class _CodeGenAttn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         width = config["hidden_size"]
@@ -134,7 +134,7 @@ class _CodeGenAttention(nn.Module):
         return _attend(q.to(v.dtype), k.to(v.dtype), v, self.index, mask, cache)
 
 
-class _MossAttention(_CodeGenAttention):
+class _MossAttn(_CodeGenAttn):
     def attend(self, q, k, v, mask, cache):
         if cache is not None:
             k, v = cache.update(k, v, self.index)
@@ -162,30 +162,30 @@ def _activation(config):
 
 
 class _SerialBlock(nn.Module):
-    attention_class = None
+    attn_class = None
 
     def __init__(self, config, index, group):
         super().__init__()
         width, eps = config["hidden_size"], config["layer_norm_epsilon"]
-        attention = self.attention_class
-        if attention is None:
-            attention = _NeoAttention if config["model_type"] == "gpt_neo" else _BigCodeAttention
-        self.self_attn = attention(config, index, group)
+        attn = self.attn_class
+        if attn is None:
+            attn = _NeoAttn if config["model_type"] == "gpt_neo" else _BigCodeAttn
+        self.self_attn = attn(config, index, group)
         self.input_layernorm = nn.LayerNorm(width, eps)
         self.post_attn_layernorm = nn.LayerNorm(width, eps)
         self.mlp = _MLP(config, group, _activation(config))
 
-    def forward(self, x, rotations, mask, cache, **attention_inputs):
-        x = x + self.self_attn(self.input_layernorm(x), mask, cache, **attention_inputs)
+    def forward(self, x, rotations, mask, cache, **attn_inputs):
+        x = x + self.self_attn(self.input_layernorm(x), mask, cache, **attn_inputs)
         return x + self.mlp(self.post_attn_layernorm(x))
 
 
 class _ParallelBlock(nn.Module):
-    attention_class = _CodeGenAttention
+    attn_class = _CodeGenAttn
 
     def __init__(self, config, index, group):
         super().__init__()
-        self.self_attn = self.attention_class(config, index, group)
+        self.self_attn = self.attn_class(config, index, group)
         self.input_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
         self.mlp = _ParallelMLP(config, group)
 
@@ -195,17 +195,17 @@ class _ParallelBlock(nn.Module):
 
 
 class _MossBlock(_ParallelBlock):
-    attention_class = _MossAttention
+    attn_class = _MossAttn
 
 
-class _PanguAttention(_SplitAttention):
+class _PanguAttn(_SplitAttn):
     projection_bias = True
     output_projection_name = "out"
     scaled_attention = True
 
 
 class _PanguBlock(_SerialBlock):
-    attention_class = _PanguAttention
+    attn_class = _PanguAttn
 
     def __init__(self, config, index, group):
         super().__init__(config, index, group)
@@ -215,7 +215,7 @@ class _PanguBlock(_SerialBlock):
 class _PostNormBlock(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
-        self.self_attn = _Attention(config, index, group)
+        self.self_attn = _Attn(config, index, group)
         self.mlp = _MLP(config, group, _activation(config))
         self.input_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
         self.post_attn_layernorm = nn.LayerNorm(config["hidden_size"], config["layer_norm_epsilon"])
@@ -245,7 +245,7 @@ class _CTRLBackbone(_Transformer):
         return self.layernorm
 
 
-class _CTRLAttention(nn.Module):
+class _CTRLAttn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
@@ -267,7 +267,7 @@ class _CTRLBlock(nn.Module):
         super().__init__()
         width, inner = config["hidden_size"], config["dff"]
         eps = config["layer_norm_epsilon"]
-        self.self_attn = _CTRLAttention(config, index, group)
+        self.self_attn = _CTRLAttn(config, index, group)
         self.layernorm1 = nn.LayerNorm(width, eps)
         self.layernorm2 = nn.LayerNorm(width, eps)
         self.mlp = nn.Sequential(
@@ -417,11 +417,11 @@ class StandaloneGPTNeo(_ClassicGPT):
             prefix = f"transformer.h.{i}.attn.attention."
             scalar = refs.pop(prefix + "masked_bias", None)
             mask = refs.pop(prefix + "bias", None)
-            _validate_attention_metadata(mask, scalar, size, window, "GPT-Neo")
+            _validate_attn_metadata(mask, scalar, size, window, "GPT-Neo")
         return CheckpointIndexView(refs) if len(refs) != len(index.refs) else index
 
 
-def _validate_attention_metadata(mask, scalar, size, window, family, *, sentinel=-1e9, dtypes=(torch.float32,)):
+def _validate_attn_metadata(mask, scalar, size, window, family, *, sentinel=-1e9, dtypes=(torch.float32,)):
     if scalar is not None and (
         scalar.shape != () or scalar.dtype not in dtypes
         or scalar.load().item() != torch.tensor(sentinel, dtype=scalar.dtype, device="cpu").item()
@@ -479,7 +479,7 @@ class StandalonePangu(_ClassicGPT):
         # loader, while the standalone cache builds the active mask per request.
         for i in range(len(self.layer_windows)):
             prefix = f"transformer.h.{i}.attn."
-            _validate_attention_metadata(
+            _validate_attn_metadata(
                 index.refs.get(prefix + "bias"), index.refs.get(prefix + "masked_bias"),
                 self.config["n_positions"], None, "PanGu", sentinel=-10000.0,
                 dtypes=(torch.float32, torch.float16, torch.bfloat16),
@@ -587,7 +587,7 @@ class StandaloneMoss(StandaloneCodeGen):
 
     def normalize_checkpoint_index(self, index):
         for key in self.auxiliary_tensor_keys:
-            _validate_attention_metadata(index.refs.get(key), None, self.config["n_positions"], None, "MOSS")
+            _validate_attn_metadata(index.refs.get(key), None, self.config["n_positions"], None, "MOSS")
         return index
 
     def rotary_embeddings_for_step(self, position_ids, dtype, cache):
@@ -600,7 +600,7 @@ class StandaloneMoss(StandaloneCodeGen):
             raise ValueError("MOSS context or position IDs exceed n_positions")
         return self.rotary_embeddings(position_ids, dtype)
 
-    def padding_attention_mask(self, causal, padding, dtype):
+    def padding_attn_mask(self, causal, padding, dtype):
         return (1 - padding[:, None, None, :].to(dtype)) * torch.finfo(dtype).min
 
 

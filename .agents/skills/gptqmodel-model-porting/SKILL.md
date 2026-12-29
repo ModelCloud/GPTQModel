@@ -37,7 +37,7 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    - masks from the package runtime (`create_causal_mask`,
      `create_sliding_window_causal_mask`, `create_bidirectional_mask`, ...);
      no `_prepare_4d_*`, `AttentionMaskConverter`, `_update_causal_mask`;
-   - attention through `ALL_ATTENTION_FUNCTIONS` / `eager_attention_forward`;
+   - attention through `ALL_ATTENTION_FUNCTIONS` / `eager_attn_forward`;
      layers subclass `GradientCheckpointingLayer`;
    - outputs via `@merge_with_config_defaults`, `@capture_outputs`,
      `_can_record_outputs` and `@can_return_tuple`; no manual
@@ -82,6 +82,10 @@ semantics. For split attention projections and operands, use `q`, `k`, and
 path. Do not keep a checkpoint spelling as a runtime alias. Reuse the
 corresponding shared operation when its contract fits.
 
+Use `Attn` in model class names and `attn` in model functions, methods,
+local objects and factories. Preserve external API fields and checkpoint
+spellings at the boundary. Run `tests/test_model_nodes.py` to check names.
+
 Register projections under the canonical module names and use those names
 for newly exported tensors. Resolve legacy tensor paths, config defaults,
 and optional layouts at ingress. Populate `node_name` and `node_path`
@@ -115,8 +119,7 @@ checkpoint-boundary spelling, never a runtime container. Register a block's
 feed-forward block as `mlp`. The spellings `self_attention`, `attention`,
 `attn`, and `attentions` are never block-level runtime container
 names. A family-specific inner wrapper keeps its own name under the canonical
-container, for example `self_attn.attention`, `self_attn.self_attention`,
-`self_attn.attn`, or `cross_attn.multihead_attn`. The sole exception is a
+container, for example `self_attn.attn`, or `cross_attn.multihead_attn`. The sole exception is a
 BERT/Roberta-style encoder block that owns the nested `attention.self` /
 `attention.output` decomposition and keeps `attention`.
 
@@ -143,11 +146,11 @@ Classify each hit:
   `self_attn`, a cross-attention container is not `cross_attn`, or a
   feed-forward block is not `mlp`.
 - **Allowed nested wrapper:** the hit is an inner module under a canonical
-  block-level container, such as `self_attn.attention` or
+  block-level container, such as `self_attn.attn` or
   `cross_attn.multihead_attn`.
 - **Config or operation name:** the spelling names a behavior or callable,
   not a module container, such as `block_type == "attention"` or
-  `self.attention = attention_fn`.
+  `self.attn_fn = attn_fn`.
 - **BERT/Roberta exception:** the block keeps the `attention.self` /
   `attention.output` decomposition.
 

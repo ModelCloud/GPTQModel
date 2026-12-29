@@ -58,24 +58,24 @@ class StandaloneMpt(_StandaloneDecoder):
             "tie_word_embeddings": True,
             **config,
         }
-        attention = config.get("attn_config")
-        if attention is not None and not isinstance(attention, dict):
+        attn = config.get("attn_config")
+        if attn is not None and not isinstance(attn, dict):
             raise ValueError("Expected an MPT attention configuration")
-        attention = {
+        attn = {
             "softmax_scale": None,
             "clip_qkv": None,
             "alibi_bias_max": 8,
             "attn_pdrop": 0.0,
-            **(attention or {}),
+            **(attn or {}),
         }
         if (
-            attention.get("attn_type", "multihead_attention") != "multihead_attention"
-            or attention.get("kv_n_heads", config["attention_heads"]) != config["attention_heads"]
-            or attention.get("rope")
-            or attention.get("qk_gn")
-            or attention.get("sliding_window_size", -1) not in (None, -1)
-            or attention.get("alibi", True) is not True
-            or any(attention.get(key) for key in ("prefix_lm", "qk_ln", "attn_uses_sequence_id"))
+            attn.get("attn_type", "multihead_attention") != "multihead_attention"
+            or attn.get("kv_n_heads", config["attention_heads"]) != config["attention_heads"]
+            or attn.get("rope")
+            or attn.get("qk_gn")
+            or attn.get("sliding_window_size", -1) not in (None, -1)
+            or attn.get("alibi", True) is not True
+            or any(attn.get(key) for key in ("prefix_lm", "qk_ln", "attn_uses_sequence_id"))
             or config.get("expansion_ratio", 4) != 4
             or config.get("no_bias", True) is not True
             or config.get("norm_type", "low_precision_layernorm") not in ("layernorm", "low_precision_layernorm")
@@ -93,17 +93,17 @@ class StandaloneMpt(_StandaloneDecoder):
             raise ValueError("tie_word_embeddings must be boolean")
         eps = _positive_float(config["layer_norm_epsilon"], "layer_norm_epsilon")
         for name in ("softmax_scale", "clip_qkv", "alibi_bias_max"):
-            value = attention[name]
+            value = attn[name]
             if (value is not None or name == "alibi_bias_max") and (
                 type(value) not in (int, float) or not math.isfinite(value)
             ):
                 raise ValueError(f"{name} must be finite")
-        if attention["clip_qkv"] is not None and attention["clip_qkv"] < 0:
+        if attn["clip_qkv"] is not None and attn["clip_qkv"] < 0:
             raise ValueError("clip_qkv must be nonnegative")
-        self.bias_max = attention["alibi_bias_max"]
+        self.bias_max = attn["alibi_bias_max"]
         self.config = config
         settings = SimpleNamespace(
-            d_model=width, attention_heads=config["attention_heads"], layer_norm_epsilon=eps, attn_config=SimpleNamespace(**attention)
+            d_model=width, attention_heads=config["attention_heads"], layer_norm_epsilon=eps, attn_config=SimpleNamespace(**attn)
         )
         linear = partial(packed_linear, config, group_size=packed_group_size(config))
         self.transformer = _Transformer()

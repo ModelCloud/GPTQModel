@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Resolve published VibeVoice ASR owners to the native audio and decoder trees."""
 
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
 
@@ -44,4 +44,4 @@ def checkpoint_key(key):
             owner, _, parameter = legacy.removeprefix(prefix).partition(".")
             if owner in _PROJECTOR_OWNERS:
                 return f"model.audio_tower.{stream}_projector.{_PROJECTOR_OWNERS[owner]}.{parameter}"
-    return canonicalize_checkpoint_leaf(canonicalize_attention_key(key))
+    return canonicalize_checkpoint_leaf(canonicalize_attn_key(key))

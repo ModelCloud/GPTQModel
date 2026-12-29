@@ -21,7 +21,7 @@ class GlmMoeDsaIndexer(indexed.DeepseekV32Indexer):
         return scaled_index_scores(dot, weights, self.head_dim)
 
 
-class GlmMoeDsaAttention(core.DeepseekV3Attention):
+class GlmMoeDsaAttn(core.DeepseekV3Attn):
     norm_class = GlmMoeDsaRMSNorm
 
     def __init__(self, config, layer_idx):
@@ -34,11 +34,11 @@ class GlmMoeDsaAttention(core.DeepseekV3Attention):
                 prev_topk_indices=None, **kwargs):
         if self.skip_topk and prev_topk_indices is None:
             raise ValueError("Shared DSA layers require top-k indices from a previous full indexer layer.")
-        query, key, value, latent = self._project_attention(hidden_states, position_embeddings, cache)
+        query, key, value, latent = self._project_attn(hidden_states, position_embeddings, cache)
         indices = prev_topk_indices if self.skip_topk else self.indexer(
             hidden_states, latent, position_embeddings, attention_mask, cache=cache,
         )
-        mask = indexed.indexed_attention_mask(query, indices, key.shape[-2], self.config._attn_implementation)
+        mask = indexed.indexed_attn_mask(query, indices, key.shape[-2], self.config._attn_implementation)
         output, weights = self._attend(hidden_states, query, key, value, mask, **kwargs)
         return output, weights, indices
 
@@ -66,7 +66,7 @@ class GlmMoeDsaMoE(core.DeepseekV3MoE):
 
 
 class GlmMoeDsaDecoderLayer(core.DeepseekV3DecoderLayer):
-    attention_class = GlmMoeDsaAttention
+    attn_class = GlmMoeDsaAttn
     norm_class = GlmMoeDsaRMSNorm
     mlp_class = GlmMoeDsaMLP
     moe_class = GlmMoeDsaMoE
@@ -87,7 +87,7 @@ class GlmMoeDsaModelBase(core.DeepseekV3ModelBase):
     _no_split_modules = ["GlmMoeDsaDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": GlmMoeDsaDecoderLayer,
-        "attentions": GlmMoeDsaAttention,
+        "attentions": GlmMoeDsaAttn,
         "router_logits": OutputRecorder(GlmMoeDsaTopkRouter, index=0),
     }
 

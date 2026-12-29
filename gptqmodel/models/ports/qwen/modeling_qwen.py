@@ -73,7 +73,7 @@ def apply_rotary_pos_emb(tensor, positions, alpha, config):
     return torch.cat((rot, tensor[..., dim:].float()), dim=-1).to(tensor.dtype)
 
 
-class QWenAttention(nn.Module):
+class QWenAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -128,7 +128,7 @@ class QWenAttention(nn.Module):
                 q, k, v, attn_mask=sdpa_mask, dropout_p=c.attn_dropout_prob if self.training else 0.0
             )
         else:
-            # The upstream flag scale_attn_weights is stored, but QWenAttention
+            # The upstream flag scale_attn_weights is stored, but QWenAttn
             # always scales, even when that config field is False.
             scores = (q @ k.transpose(-1, -2)) / math.sqrt(c.kv_channels)
             scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
@@ -159,7 +159,7 @@ class QWenBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
-        self.self_attn = QWenAttention(config, layer_idx)
+        self.self_attn = QWenAttn(config, layer_idx)
         self.post_attn_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = QWenMLP(config)
 

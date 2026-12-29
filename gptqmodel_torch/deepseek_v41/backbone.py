@@ -7,16 +7,16 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..paged_stream import append_stream, read_stream
-from .attention import DeepSeekV41FlashCache, V41Attention, V41AttentionState, V41DraftAttention
+from .attention import DeepSeekV41FlashCache, V41Attn, V41AttnState, V41DraftAttn
 from .dspark_config import draft_config as _draft_config
 from .engram import V41Engram, V41EngramHash, engram_layers
 from .layers import V41HyperConnection, V41MoE, V41PackedLinear, V41RMSNorm, collapse_streams, expand_streams
-from .schedule import attention_schedule
+from .schedule import attn_schedule
 from .vision import V41Aligner, V41VisionTower
 
 
 class V41DecoderLayer(nn.Module):
-    attention_class = V41Attention
+    attn_class = V41Attn
 
     def __init__(self, config, dtype, layer_id, schedule, *, vision, engram_rows=None):
         super().__init__()
@@ -24,7 +24,7 @@ class V41DecoderLayer(nn.Module):
         self.ffn_norm = V41RMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
         self.attn_hc = V41HyperConnection(config)
         self.ffn_hc = V41HyperConnection(config)
-        self.self_attn = self.attention_class(config, dtype, layer_id, schedule)
+        self.self_attn = self.attn_class(config, dtype, layer_id, schedule)
         self.mlp = V41MoE(config, dtype, vision=vision)
         self.engram = None if engram_rows is None else V41Engram(config, engram_rows, dtype)
 
@@ -39,7 +39,7 @@ class V41DecoderLayer(nn.Module):
 
 
 class V41DraftLayer(V41DecoderLayer):
-    attention_class = V41DraftAttention
+    attn_class = V41DraftAttn
 
     def __init__(self, config, dtype, stage, *, vision):
         super().__init__(config, dtype, config.layers_hidden + stage, (0, None, None), vision=vision)
@@ -72,7 +72,7 @@ class V41Backbone:
             or text.qk_rope_head_dim % 2
         ):
             raise ValueError("Invalid DeepSeek V4.1 attention geometry")
-        schedule = attention_schedule(text)
+        schedule = attn_schedule(text)
         tables = engram_layers(text)
         vision = config.vision_config is not None and config.vision_config.layers_hidden > 0
         self.embed = nn.Embedding(text.vocab, text.hidden_size, dtype=dtype)
@@ -185,7 +185,7 @@ class V41Backbone:
 
         targets = self.config.text_config.dspark.target_layer_ids if output_mtp_features and not self.is_calibrating() else ()
         taps = {}
-        state = V41AttentionState()
+        state = V41AttnState()
         pre = hidden.new_zeros((batch, length, streams), dtype=torch.float32)
         pre[..., 0] = 1
         hidden = hidden.unsqueeze(-2).expand(-1, -1, streams, -1)

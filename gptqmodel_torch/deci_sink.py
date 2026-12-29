@@ -41,7 +41,7 @@ def shifted_update(prior, keys, values, tables, window, sinks):
     )
 
 
-def nas_attention_mask(q, k, mask, window, sinks, unshifted, prefill_window):
+def nas_attn_mask(q, k, mask, window, sinks, unshifted, prefill_window):
     """Mask physical cache slots, including fixed sinks and compacted retained history."""
     shifted = sinks is not None and not unshifted
     length, keys = q.size(-2), k.size(-2)

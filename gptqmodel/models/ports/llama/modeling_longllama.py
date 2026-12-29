@@ -99,7 +99,7 @@ class LongLlamaMLP(nn.Module):
         return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
-class LongLlamaAttention(nn.Module):
+class LongLlamaAttn(nn.Module):
     def __init__(self, config: LongLlamaConfig, mem_config: Optional[LongLlamaMemConfig] = None):
         super().__init__()
         self.config = config
@@ -331,7 +331,7 @@ class LongLlamaDecoderLayer(nn.Module):
     def __init__(self, config: LongLlamaConfig, mem_config: Optional[LongLlamaMemConfig] = None):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = LongLlamaAttention(config=config, mem_config=mem_config)
+        self.self_attn = LongLlamaAttn(config=config, mem_config=mem_config)
         self.mlp = LongLlamaMLP(
             hidden_size=self.hidden_size, intermediate_size=config.intermediate_size, hidden_act=config.hidden_act
         )
@@ -519,7 +519,7 @@ class LongLlamaModelBase(TypedModelBase):
     _keys_to_ignore_on_load_unexpected = ["decoder\\.version"]
     _can_record_outputs = {
         "hidden_states": LongLlamaDecoderLayer,
-        "attentions": OutputRecorder(LongLlamaAttention, index=1),
+        "attentions": OutputRecorder(LongLlamaAttn, index=1),
     }
 
     @torch.no_grad()
@@ -550,7 +550,7 @@ def _prepare_pos_ids(cache, batch_size, input_length, device):
     return position_ids + next_pos
 
 
-def _fot_attention_mask(attention_mask, batch_size, query_length, inputs_embeds, past_length):
+def _fot_attn_mask(attention_mask, batch_size, query_length, inputs_embeds, past_length):
     """Additive [bsz, 1, q, past + q] mask: causal over the local window plus 2D key padding.
 
     FoT attention adds this to scores and then clamps at -1e6, so masked entries are summed (not saturated)
@@ -636,7 +636,7 @@ class LongLlamaModel(LongLlamaModelBase):
             attention_mask = torch.ones(
                 (batch_size, seq_length + past_length), dtype=torch.bool, device=inputs_embeds.device
             )
-        attention_mask = _fot_attention_mask(attention_mask, batch_size, seq_length, inputs_embeds, past_length)
+        attention_mask = _fot_attn_mask(attention_mask, batch_size, seq_length, inputs_embeds, past_length)
         hidden_states = inputs_embeds
         if self.gradient_checkpointing and self.training and use_cache:
             logger.warning_once("`use_cache=True` is incompatible with gradient checkpointing. Setting `use_cache=False`.")

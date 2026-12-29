@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView
-from .deepseek import _GroupedExpertDecoder, _LatentAttention
+from .deepseek import _GroupedExpertDecoder, _LatentAttn
 from .deepseek_config import longcat_flash_config
 from .llama import _MLP, _RMSNorm
 from .mixtral import apply_experts
@@ -58,7 +58,7 @@ class _LongcatMoE(nn.Module):
         return (routed + identity).reshape_as(hidden)
 
 
-class _LongcatAttention(_LatentAttention):
+class _LongcatAttn(_LatentAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         if config["mla_scale_q_lora"] and config["latent_projection"].query_rank is not None:
@@ -72,7 +72,7 @@ class _LongcatLayer(nn.Module):
         super().__init__()
         self.mlp = _LongcatMoE(config, group)
         self.self_attn = nn.ModuleList(
-            _LongcatAttention(config, 2 * index + i, heads, kv_heads, head_dim, group) for i in range(2)
+            _LongcatAttn(config, 2 * index + i, heads, kv_heads, head_dim, group) for i in range(2)
         )
         self.mlps = nn.ModuleList(_MLP(config, group) for _ in range(2))
         width, eps = config["hidden_size"], config["rms_norm_eps"]
@@ -80,8 +80,8 @@ class _LongcatLayer(nn.Module):
         self.post_attn_layernorm = nn.ModuleList(_RMSNorm(width, eps) for _ in range(2))
 
     def forward(self, x, rotations, mask, cache):
-        for i, attention in enumerate(self.self_attn):
-            x = x + attention(self.input_layernorm[i](x), rotations, mask, cache)
+        for i, attn in enumerate(self.self_attn):
+            x = x + attn(self.input_layernorm[i](x), rotations, mask, cache)
             normalized = self.post_attn_layernorm[i](x)
             if i == 0:
                 shortcut = self.mlp(normalized)

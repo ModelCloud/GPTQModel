@@ -28,7 +28,7 @@ from gptqmodel.utils.model_dequant import (
     dequantize_model,
     detect_format,
 )
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
 
@@ -82,7 +82,7 @@ def _effective_weight(module):
 
 
 def _published_key(name):
-    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
 
 def _kernel_state(model):

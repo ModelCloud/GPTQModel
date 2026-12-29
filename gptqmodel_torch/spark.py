@@ -7,13 +7,13 @@ from torch import nn
 from torch.nn import functional as F
 
 from .attention_keys import FUSED_PROJECTION_ALIASES
-from .llama import _MLP, _CanonicalAttention, _Layer, _rotary, _StandaloneDecoder
+from .llama import _MLP, _CanonicalAttn, _Layer, _rotary, _StandaloneDecoder
 from .model_config import _partial_rotary_width, _positive_int
 from .model_nodes import describe_text_model
 from .nn import apply_rotary_prefix
 
 
-class _SparkAttention(_CanonicalAttention):
+class _SparkAttn(_CanonicalAttn):
     is_fused_qkv = True
     output_projection_name = "out"
 
@@ -29,8 +29,8 @@ class _SparkAttention(_CanonicalAttention):
         cos, sin = rotations[self.window]
         return apply_rotary_prefix(q.float(), cos, sin).to(q.dtype), apply_rotary_prefix(k.float(), cos, sin).to(k.dtype)
 
-    def attention_context(self, x, q, k, v, mask):
-        context = super().attention_context(x, q, k, v, mask)
+    def attn_context(self, x, q, k, v, mask):
+        context = super().attn_context(x, q, k, v, mask)
         if self.g_proj is None:
             return context
         scores = self.g_proj(x).float().transpose(1, 2).unsqueeze(-1)
@@ -42,7 +42,7 @@ class _SparkMLP(_MLP):
 
 
 class _SparkLayer(_Layer):
-    attention_class = _SparkAttention
+    attn_class = _SparkAttn
     mlp_class = _SparkMLP
 
     def forward(self, x, rotations, mask, cache):

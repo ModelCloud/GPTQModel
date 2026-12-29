@@ -89,7 +89,7 @@ class DeepSeekV41FlashCache:
 
 
 @dataclass
-class V41AttentionState:
+class V41AttnState:
     """Source outputs passed between decoder layers during one forward."""
 
     kv: torch.Tensor | None = None
@@ -232,7 +232,7 @@ class V41Indexer(nn.Module):
         return torch.cat(selected, dim=1), candidates
 
 
-class V41Attention(nn.Module):
+class V41Attn(nn.Module):
     def __init__(self, config, dtype, layer_id, schedule):
         super().__init__()
         ratio, kv_source, index_source = schedule
@@ -331,7 +331,7 @@ class V41Attention(nn.Module):
         return self.wo_b(self.wo_a(grouped).flatten(-2))
 
 
-class V41DraftAttention(V41Attention):
+class V41DraftAttn(V41Attn):
     """A draft block attends to accepted KV and jointly to its draft positions."""
 
     def accepted_kv(self, main, positions, previous):

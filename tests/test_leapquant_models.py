@@ -13,7 +13,7 @@ from gptqmodel.models.ports.kimi_k3.modeling_kimi_linear import KimiLinearForCau
 from gptqmodel.models.ports.native.glm5_next.configuration_glm5_next import Glm5NextConfig, Glm5NextTextConfig
 from gptqmodel.models.ports.native.glm5_next.modeling_glm5_next import (
     Glm5NextForConditionalGeneration,
-    Glm5NextTextLinearAttention,
+    Glm5NextTextLinearAttn,
     Glm5NextTextModel,
 )
 from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5Config, Qwen3_5TextConfig
@@ -663,7 +663,7 @@ def test_thin_singular_pairs_retries_failed_eigh(monkeypatch):
 def test_glm_quantized_attention_matches_fp32(device):
     torch.manual_seed(321)
     config = _glm_config()
-    module = Glm5NextTextLinearAttention(config, 0).to(device).eval()
+    module = Glm5NextTextLinearAttn(config, 0).to(device).eval()
     prefill = torch.randn(1, 4, 32, device=device)
     decode = torch.randn(1, 1, 32, device=device)
     with eager_torch_ssm_kernels(), torch.no_grad():
@@ -727,7 +727,7 @@ def test_quantized_qwen_rejects_padded_mask_and_cu_seqlens():
 
 def test_quantized_glm_rejects_padded_mask_and_cu_seqlens():
     config = _glm_config()
-    module = Glm5NextTextLinearAttention(config, 0)
+    module = Glm5NextTextLinearAttn(config, 0)
     cache = make_leapquant_cache(config, LeapQuantConfig())
     hidden = torch.randn(1, 4, config.hidden_size)
     with pytest.raises(ValueError, match="unpadded"):

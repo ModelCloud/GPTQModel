@@ -6,7 +6,7 @@ from torch.nn import functional as F
 
 from .hybrid_config import jamba_config
 from .hybrid_decoder import HybridDecoder, SequentialHybridLayer
-from .llama import _MLP, _Attention, _RMSNorm
+from .llama import _MLP, _Attn, _RMSNorm
 from .mamba import _Mixer
 from .mixtral import SparseExpertMLP, normalize_expert_index
 
@@ -36,7 +36,7 @@ class _Layer(SequentialHybridLayer):
         self.pre_ff_layernorm = _RMSNorm(size, config["rms_norm_eps"])
         self.is_attention = index % config["attn_layer_period"] == config["attn_layer_offset"]
         if self.is_attention:
-            self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
+            self.self_attn = _Attn(config, index, heads, kv_heads, head_dim, group)
         else:
             self.mamba = _JambaMixer(config["mamba_settings"], index, group)
         if config["local_experts"] > 1 and index % config["expert_layer_period"] == config["expert_layer_offset"]:

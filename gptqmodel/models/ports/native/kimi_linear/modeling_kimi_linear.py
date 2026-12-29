@@ -21,7 +21,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ..deepseek_v3.modeling_deepseek_v3 import (
-    DeepseekV3Attention,
+    DeepseekV3Attn,
     DeepseekV3Experts,
     DeepseekV3MLP,
     DeepseekV3ModelBase,
@@ -31,7 +31,7 @@ from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3RMSNorm as KimiLinearRMSNorm,
 )
 from ..glm5_next.modeling_glm5_next import chunked_delta
-from ..llama.modeling_llama import eager_attention_forward
+from ..llama.modeling_llama import eager_attn_forward
 from ..mixtral.modeling_mixtral import MixtralForCausalLM
 from .configuration_kimi_linear import KimiLinearConfig
 
@@ -56,7 +56,7 @@ class KimiLinearRMSNormGated(nn.Module):
         return state.to(hidden_states.dtype)
 
 
-class KimiLinearAttention(DeepseekV3Attention):
+class KimiLinearAttn(DeepseekV3Attn):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.config, self.layer_idx = config, layer_idx
@@ -122,7 +122,7 @@ def _delta_rule(q, k, v, log_decay, beta, initial):
     return torch.stack(outputs, 1).to(v.dtype), state
 
 
-class KimiLinearDeltaAttention(nn.Module):
+class KimiLinearDeltaAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
@@ -191,7 +191,7 @@ class KimiLinearDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, idx):
         super().__init__()
         self.linear = config.layer_types[idx] == "linear_attention"
-        self.self_attn = (KimiLinearDeltaAttention if self.linear else KimiLinearAttention)(config, idx)
+        self.self_attn = (KimiLinearDeltaAttn if self.linear else KimiLinearAttn)(config, idx)
         self.mlp = (DeepseekV3MLP if config.mlp_layer_types[idx] == "dense" else KimiLinearMoE)(config)
         self.input_layernorm = KimiLinearRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = KimiLinearRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -214,7 +214,7 @@ class KimiLinearModelBase(DeepseekV3ModelBase):
 
     _can_record_outputs = {
         "hidden_states": KimiLinearDecoderLayer,
-        "attentions": KimiLinearAttention,
+        "attentions": KimiLinearAttn,
         "router_logits": OutputRecorder(KimiLinearTopkRouter, index=0),
     }
 

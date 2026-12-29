@@ -15,11 +15,11 @@ from .checkpoint_keys import iquestloopcoder_checkpoint_key_for_load
 from .iquestloopcoder_ops import (
     IQuestLoopGeometry,
     LoopCache,
-    attention_context,
-    is_additive_attention_mask,
-    local_attention_masks,
-    mix_loop_attention,
-    prepare_attention_mask,
+    attn_context,
+    is_additive_attn_mask,
+    local_attn_masks,
+    mix_loop_attn,
+    prepare_attn_mask,
     rotate_qk,
     split_heads,
 )
@@ -50,7 +50,7 @@ def _default_causal_mask(query_length, key_length, query_offset, dtype, device):
     return mask
 
 
-class _IQuestAttention(nn.Module):
+class _IQuestAttn(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.config = config
@@ -105,7 +105,7 @@ class _IQuestAttention(nn.Module):
             global_mask = self._global_mask(
                 attention_mask, global_key.shape[-2], query_length, query_offset, query.dtype
             )
-            context, _ = attention_context(
+            context, _ = attn_context(
                 query,
                 global_key,
                 global_value,
@@ -140,7 +140,7 @@ class _IQuestAttention(nn.Module):
             global_mask = self._global_mask(
                 attention_mask, global_key.shape[-2], query_length, query_offset, query.dtype
             )
-            local_mask, local_sdpa_mask = local_attention_masks(
+            local_mask, local_sdpa_mask = local_attn_masks(
                 global_mask,
                 explicit_additive=attention_mask_explicit,
                 query_offset=query_offset,
@@ -150,7 +150,7 @@ class _IQuestAttention(nn.Module):
                 query_dtype=query.dtype,
                 device=query.device,
             )
-            context, _ = mix_loop_attention(
+            context, _ = mix_loop_attn(
                 query,
                 global_key,
                 global_value,
@@ -192,7 +192,7 @@ class _IQuestLayer(nn.Module):
         self.input_layernorm = LlamaRMSNorm(
             config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         )
-        self.self_attn = _IQuestAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _IQuestAttn(config, index, heads, kv_heads, head_dim, group)
         self.post_attn_layernorm = LlamaRMSNorm(
             config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         )
@@ -235,14 +235,14 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
         config = {"rms_norm_eps": 1e-5, "loop_num": 2, "loop_window_size": 64, **config}
         self.dense_projections = config.get("quantization_config") is None
         super().__init__(config)
-        attention = self.text_backbone.layers[0].self_attn
+        attn = self.text_backbone.layers[0].self_attn
         self.loop_geometry = IQuestLoopGeometry(
             layers=config["layers_hidden"],
             passes=config["loop_num"],
             window=config["loop_window_size"],
-            heads=attention.heads,
-            kv_heads=attention.kv_heads,
-            head_dim=attention.head_dim,
+            heads=attn.heads,
+            kv_heads=attn.kv_heads,
+            head_dim=attn.head_dim,
         )
         describe_text_model(self)
 
@@ -328,8 +328,8 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
             hidden = self.prepare_embeddings(hidden)
             hidden = self.add_position_embeddings(hidden, position_ids)
             rotations = self.rotary_embeddings(position_ids, hidden.dtype)
-            attention_mask_explicit = is_additive_attention_mask(attention_mask)
-            mask = prepare_attention_mask(
+            attention_mask_explicit = is_additive_attn_mask(attention_mask)
+            mask = prepare_attn_mask(
                 self.loop_geometry.heads,
                 attention_mask,
                 position_ids,

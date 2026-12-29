@@ -10,15 +10,15 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_masked_grouped_attention
+from gptqmodel_torch.attention import eager_masked_grouped_attn
 
 from ...dispatch import is_dispatch_cache
 from ..native.minimax.modeling_minimax import (
-    MiniMaxAttention,
+    MiniMaxAttn,
     MiniMaxCache,
     MiniMaxDecoderLayer,
     MiniMaxForCausalLM,
-    MiniMaxLightningAttention,
+    MiniMaxLightningAttn,
     MiniMaxModel,
     MiniMaxModelBase,
     MiniMaxRMSNorm,
@@ -85,7 +85,7 @@ class MiniMaxText01RotaryEmbedding(MiniMaxRotaryEmbedding):
         return super().forward(x.float(), position_ids)
 
 
-class MiniMaxText01LightningAttention(MiniMaxLightningAttention):
+class MiniMaxText01LightningAttn(MiniMaxLightningAttn):
     def __init__(self, config, layer_idx):
         self.config = config
         super().__init__(config, layer_idx)
@@ -101,7 +101,7 @@ def _partial_rotate(states, cos, sin):
     return torch.cat((result, passthrough), dim=-1).to(states.dtype)
 
 
-class MiniMaxText01Attention(MiniMaxAttention):
+class MiniMaxText01Attn(MiniMaxAttn):
     def forward(self, hidden_states, position_embeddings, attention_mask=None, cache=None, **kwargs):
         input_shape = hidden_states.shape[:-1]
         hidden_shape = (*input_shape, -1, self.head_dim)
@@ -112,10 +112,10 @@ class MiniMaxText01Attention(MiniMaxAttention):
         query, key = _partial_rotate(query, cos, sin), _partial_rotate(key, cos, sin)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation or "eager", eager_masked_grouped_attention
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation or "eager", eager_masked_grouped_attn
         )
-        output, weights = attention(
+        output, weights = attn(
             self,
             query,
             key,
@@ -149,10 +149,10 @@ class MiniMaxText01DecoderLayer(MiniMaxDecoderLayer):
         if self.shared_moe:
             self.shared_experts = MiniMaxText01SharedExperts(config)
             self.coefficient = nn.Linear(config.hidden_size, 1, bias=False)
-        attention_cls = (
-            MiniMaxText01Attention if self.block_type == "full_attention" else MiniMaxText01LightningAttention
+        attn_cls = (
+            MiniMaxText01Attn if self.block_type == "full_attention" else MiniMaxText01LightningAttn
         )
-        self.self_attn = attention_cls(config, layer_idx)
+        self.self_attn = attn_cls(config, layer_idx)
 
     def forward(
         self,

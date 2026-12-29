@@ -14,10 +14,10 @@ from tests.test_standalone_llama import _worker
 
 @torch.inference_mode()
 def test_inherited_head_split_with_custom_attention_constructor():
-    from gptqmodel_torch.bailing import _BailingAttention
+    from gptqmodel_torch.bailing import _BailingAttn
 
     config = {"hidden_size": 32, "use_qkv_bias": False, "use_bias": False, "use_qk_norm": False}
-    attention = _BailingAttention(config, index=0, heads=4, kv_heads=2, head_dim=8, group=None)
+    attention = _BailingAttn(config, index=0, heads=4, kv_heads=2, head_dim=8, group=None)
     projections = attention.project_heads(torch.zeros(1, 3, 32))
     assert [tensor.shape for tensor in projections] == [(1, 4, 3, 8), (1, 2, 3, 8), (1, 2, 3, 8)]
 
@@ -155,7 +155,7 @@ def test_mimo_v2_window_head_layout_and_dispatch(packed_mimo, tmp_path, device):
     "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
 )])
 def test_unequal_width_attention_sinks_against_dense_reference(device):
-    from gptqmodel_torch.attention import bounded_math_attention
+    from gptqmodel_torch.attention import bounded_math_attn
 
     rng = torch.Generator(device=device).manual_seed(153)
     q = torch.randn((2, 4, 5, 12), device=device, generator=rng).bfloat16()
@@ -169,5 +169,5 @@ def test_unequal_width_attention_sinks_against_dense_reference(device):
     scores = scores.masked_fill(~mask, float("-inf"))
     scores = torch.cat((scores, sinks.view(1, 4, 1, 1).expand(2, 4, 5, 1)), dim=-1)
     expected = (scores.softmax(-1)[..., :5] @ v.double().repeat_interleave(2, 1)).bfloat16()
-    actual = bounded_math_attention(q, k, v, mask, scale, sinks=sinks)
+    actual = bounded_math_attn(q, k, v, mask, scale, sinks=sinks)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)

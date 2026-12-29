@@ -52,8 +52,8 @@ class SEWEncoder(Wav2Vec2Encoder):
         positions = self.position_embedding(state)
         pooled = F.avg_pool1d(state.transpose(1, 2), kernel_size=factor).transpose(1, 2)
         state = pooled + positions[:, :windows]
-        attention_inputs = self._attention_inputs(state, attention_mask)
-        state = self._encode_layers(self.dropout(self.layernorm(state)), attention_inputs, **kwargs)
+        attn_inputs = self._attn_inputs(state, attention_mask)
+        state = self._encode_layers(self.dropout(self.layernorm(state)), attn_inputs, **kwargs)
         restored = self.upsample_activation(self.upsample(state)).reshape(batch, windows * factor, width)
         return BaseModelOutput(last_hidden_state=F.pad(restored, (0, 0, 0, frames % factor)))
 

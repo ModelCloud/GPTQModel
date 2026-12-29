@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import softcapped_eager_attention
+from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.baichuan_layers import RMSNorm
 
 from ..model_entry import TypedModelBase
@@ -35,7 +35,7 @@ from ..runtime.loss import seq2seq_logits_and_loss
 from .configuration import MT5Config, T5Config, T5StackConfig, UMT5Config
 
 
-class T5RelativeAttentionBias(nn.Embedding):
+class T5RelativeAttnBias(nn.Embedding):
     def __init__(self, config):
         super().__init__(config.relative_attention_num_buckets, config.attention_heads)
         self.max_distance = config.relative_attention_max_distance
@@ -88,7 +88,7 @@ class T5RelativeAttentionBias(nn.Embedding):
         return sign_offset + torch.where(distance < exact, distance, large)
 
 
-class T5Attention(nn.Module):
+class T5Attn(nn.Module):
     def __init__(self, config, layer_idx, *, cross=False, relative=False, attention_dropout=None, scaling=1.0):
         super().__init__()
         self.config = config
@@ -105,7 +105,7 @@ class T5Attention(nn.Module):
         self.k = nn.Linear(config.hidden_size, inner, bias=False)
         self.v = nn.Linear(config.hidden_size, inner, bias=False)
         self.out = nn.Linear(inner, config.hidden_size, bias=False)
-        self.relative_attention_bias = T5RelativeAttentionBias(config) if relative else None
+        self.relative_attention_bias = T5RelativeAttnBias(config) if relative else None
 
     def forward(self, hidden_states, attention_mask=None, relative_bias=None, memory=None, cache=None, *,
                 relative_buckets=None, **kwargs):
@@ -140,7 +140,7 @@ class T5Attention(nn.Module):
         if not self.is_causal:
             # Decoder defaults must not restrict the vision encoder or cross-attention.
             kwargs["is_causal"] = False
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
         context, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0, **kwargs,
@@ -168,15 +168,15 @@ class T5MLP(nn.Module):
 
 
 class T5Layer(GradientCheckpointingLayer):
-    _self_attention_class = T5Attention
+    _self_attn_class = T5Attn
 
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = self._self_attention_class(config, index, relative=index == 0 or config.relative_attention_per_layer)
+        self.self_attn = self._self_attn_class(config, index, relative=index == 0 or config.relative_attention_per_layer)
         self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.cross_attn = None
         if config.is_causal:
-            self.cross_attn = T5Attention(config, index, cross=True)
+            self.cross_attn = T5Attn(config, index, cross=True)
             self.cross_attn_layer_norm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.pre_mlp_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.mlp = self._build_mlp(config, index)
@@ -214,14 +214,14 @@ class T5ModelBase(TypedModelBase):
         factor = self.config.initializer_factor
         if isinstance(module, RMSNorm):
             init.constant_(module.weight, factor)
-        elif isinstance(module, T5RelativeAttentionBias):
+        elif isinstance(module, T5RelativeAttnBias):
             init.normal_(module.weight, std=factor * self.config.hidden_size ** -0.5)
         elif isinstance(module, nn.Embedding):
             init.normal_(module.weight, std=factor)
         elif isinstance(module, nn.Linear):
             std = factor if module is getattr(self, "lm_head", None) else factor * module.in_features ** -0.5
             init.normal_(module.weight, std=std)
-        elif isinstance(module, T5Attention):
+        elif isinstance(module, T5Attn):
             init.normal_(module.q.weight, std=factor * (module.q.in_features * module.head_dim) ** -0.5)
         else:
             super()._init_weights(module)
@@ -233,8 +233,8 @@ class T5Stack(T5ModelBase):
     _layer_class = T5Layer
     _can_record_outputs = {
         "hidden_states": T5Layer,
-        "attentions": OutputRecorder(T5Attention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(T5Attention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(T5Attn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(T5Attn, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):
@@ -274,10 +274,10 @@ class T5Encoder(T5Stack):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Supply one T5 encoder input representation")
         hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
-        mask = self._prepare_attention_mask(hidden, attention_mask)
+        mask = self._prepare_attn_mask(hidden, attention_mask)
         return BaseModelOutput(last_hidden_state=self.run_layers(hidden, mask, **kwargs))
 
-    def _prepare_attention_mask(self, hidden, attention_mask):
+    def _prepare_attn_mask(self, hidden, attention_mask):
         return create_bidirectional_padding_mask(self.config, hidden, attention_mask)
 
 

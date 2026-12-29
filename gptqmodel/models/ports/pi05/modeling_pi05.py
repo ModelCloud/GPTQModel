@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..native.auto import NativeModelBase
-from ..native.gemma.modeling_gemma import GemmaAttention, GemmaMLP, GemmaModel, GemmaRotaryEmbedding
+from ..native.gemma.modeling_gemma import GemmaAttn, GemmaMLP, GemmaModel, GemmaRotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipVisionModel
 from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GradientCheckpointingLayer, can_return_tuple
 from ..runtime import initialization as init
@@ -36,7 +36,7 @@ class PI05ActionBlock(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = PI05AdaptiveNorm(config)
         self.post_attn_layernorm = PI05AdaptiveNorm(config)
-        self.self_attn = GemmaAttention(config, index)
+        self.self_attn = GemmaAttn(config, index)
         self.mlp = GemmaMLP(config)
 
     def forward(self, hidden, condition, mask, positions, cache):
@@ -113,7 +113,7 @@ class PI05Model(PI05ModelBase):
         return torch.where(is_image[:, :, None], images.gather(1, patch_ids[:, :, None].expand_as(words)), words)
 
     @staticmethod
-    def _attention_mask(visible, embeds, config):
+    def _attn_mask(visible, embeds, config):
         if config._attn_implementation == "eager":
             return torch.zeros_like(visible, dtype=embeds.dtype).masked_fill(~visible, torch.finfo(embeds.dtype).min)
         return visible
@@ -121,7 +121,7 @@ class PI05Model(PI05ModelBase):
     def _encode_prefix(self, embeds, valid, position_ids=None):
         positions = valid.long().cumsum(-1) - 1 if position_ids is None else position_ids
         visible = valid[:, None, None, :].expand(-1, 1, valid.shape[1], -1)
-        visible = self._attention_mask(visible, embeds, self.vlm.language_model.config)
+        visible = self._attn_mask(visible, embeds, self.vlm.language_model.config)
         return self.vlm.language_model(
             inputs_embeds=embeds, position_ids=positions, attention_mask=visible, use_cache=True
         ).cache
@@ -154,7 +154,7 @@ class PI05Model(PI05ModelBase):
         prefix = attention_mask.bool()
         pos = prefix.long().sum(1, keepdim=True) + torch.arange(steps, device=action_embeds.device)
         visible = F.pad(prefix, (0, steps), value=True)[:, None, None, :].expand(-1, 1, steps, -1)
-        visible = self._attention_mask(visible, action_embeds, self.config.dit_config)
+        visible = self._attn_mask(visible, action_embeds, self.config.dit_config)
         hidden = self.dit(action_embeds, timestep_embeds, visible, pos, cache)
         return BaseModelOutputWithPast(last_hidden_state=hidden, cache=cache)
 

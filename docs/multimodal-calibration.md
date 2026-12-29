@@ -188,7 +188,7 @@ flowchart TD
     style L fill:#f6ffed,stroke:#389e0d
 ```
 
-`_layer_zero_mask_builder` and `_prepare_first_layer_attention_mask` are at
+`_layer_zero_mask_builder` and `_prepare_first_layer_attn_mask` are at
 `gptqmodel/models/definitions/base_qwen2_vl.py:169` and `:183`; the Mllama copy
 is at `gptqmodel/models/definitions/mllama.py:168`.
 

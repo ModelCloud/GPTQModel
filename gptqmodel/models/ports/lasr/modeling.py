@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import softcapped_eager_attention
+from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
 from ..model_entry import TypedModelBase
@@ -46,7 +46,7 @@ class LasrSubsampler(nn.Module):
         return self.output_projection(state)
 
 
-class LasrAttention(nn.Module):
+class LasrAttn(nn.Module):
     is_causal = False
     num_key_value_groups = 1
 
@@ -67,7 +67,7 @@ class LasrAttention(nn.Module):
                    for projection in (self.q, self.k, self.v))
         cos, sin = position_embeddings
         q, k = apply_rotary_pos_emb(q, k, cos.to(q.device), sin.to(q.device))
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attn)
         context, weights = attend(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=self.config.attention_dropout if self.training else 0.0,
@@ -100,7 +100,7 @@ class LasrEncoderLayer(GradientCheckpointingLayer):
         self.mlp_before_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps, bias=False)
         self.mlp_before = Speech2TextMLP(config, bias=config.attention_bias)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps, bias=False)
-        self.self_attn = LasrAttention(config)
+        self.self_attn = LasrAttn(config)
         self.conv_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps, bias=False)
         self.conv = LasrConvolution(config)
         self.mlp_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps, bias=False)
@@ -133,7 +133,7 @@ class LasrEncoder(TypedModelBase):
     _no_split_modules = ["LasrEncoderLayer"]
     _can_record_outputs = {
         "hidden_states": LasrEncoderLayer,
-        "attentions": OutputRecorder(LasrAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(LasrAttn, index=1, layer_name="self_attn"),
     }
 
     def __init__(self, config):

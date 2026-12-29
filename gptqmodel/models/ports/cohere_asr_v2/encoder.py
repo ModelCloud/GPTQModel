@@ -38,7 +38,7 @@ class FeedForward(nn.Module):
         return self.down(F.silu(self.gate(x)) * self.up(x))
 
 
-class SpeechAttention(nn.Module):
+class SpeechAttn(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         width = cfg.hidden_size
@@ -70,7 +70,7 @@ class EncoderLayer(nn.Module):
         self.scale = cfg.feed_forward_residual_scale
         self.feed_forward1 = FeedForward(cfg)
         self.feed_forward2 = FeedForward(cfg)
-        self.self_attn = SpeechAttention(cfg)
+        self.self_attn = SpeechAttn(cfg)
         self.conv = ParakeetEncoderConvolutionModule(cfg)
         self.norm_feed_forward1 = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)
         self.norm_feed_forward2 = nn.RMSNorm(cfg.hidden_size, eps=cfg.rms_norm_eps)

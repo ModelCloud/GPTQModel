@@ -7,7 +7,7 @@ from torch import nn
 
 from .llama import (
     _MLP,
-    _Attention,
+    _Attn,
     _dynamic_ntk_frequencies,
     _Layer,
     _StandaloneDecoder,
@@ -18,7 +18,7 @@ from .nn import rotary_cos_sin
 from .olmo2 import _Olmo2Norm
 
 
-class _XverseAttention(_Attention):
+class _XverseAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.rotary_emb = nn.Module()
@@ -57,12 +57,12 @@ class _XverseExperts(SparseExpertMLP):
 
 
 class _XverseLayer(_Layer):
-    attention_class = _XverseAttention
+    attn_class = _XverseAttn
     norm_class = _Olmo2Norm
 
 
 class _XverseMoeLayer(_Layer):
-    attention_class = _XverseAttention
+    attn_class = _XverseAttn
     mlp_class = _XverseExperts
 
 

@@ -21,7 +21,15 @@ These rules apply to config consumed by modeling, registered modules,
 parameters, buffers, local variables that carry the same concept, and modeling
 operation names.
 
-- Use lowercase `snake_case`. Established short attention names `q`, `k`,
+- Spell attention as `Attn` in model class names, including compound names
+  such as `LlamaAttn`, `RobertaSelfAttn` and `GPTNeoFlashAttn2`. Use `attn`
+  in functions, methods, local objects and factories, for example
+  `eager_attn_forward`, `get_attn`, `attn_context` and `attn_class`.
+  Use the same spelling in imports, output recorders and class-name lookups.
+  Keep framework signatures, output fields, configuration properties and
+  published checkpoint keys in their required spelling. Examples include
+  `attention_mask`, `output_attentions`, `attention_heads` and `full_attention`.
+- Use lowercase `snake_case` for functions and variables. Established short attention names `q`, `k`,
   and `v` are canonical for split projections. Fused modules carry the
   `fused_` prefix: `fused_qkv`, `fused_qk`, `fused_kv`, and
   `fused_gate_up`. Do not expand them into checkpoint spellings.
@@ -44,8 +52,7 @@ operation names.
   `feed_forward` as a block-level runtime spelling for the same role. Those
   spellings, together with `encoder_attn`, are checkpoint-boundary or
   family-internal names only. A family-specific wrapper inside a canonical
-  container keeps its own name, such as `self_attn.attention`; the block-level
-  container is what must be canonical. The sole exception is a
+  container uses `attn` for an inner attention module, as in `self_attn.attn`. The sole exception is a
   BERT/Roberta-style encoder block that owns a distinct `self`/`output`
   decomposition and keeps `attention` as its container. Translate the
   external container spelling at the checkpoint boundary.
@@ -335,7 +342,7 @@ forward path use the canonical leaf.
 | Layer stack | `layers`, one `layer` logical segment per physical block | Use the zero-based physical index in `node_path`. |
 | Self-attention container | `self_attn` | Use `self_attn` in both registered and logical paths. |
 | TimeSformer temporal mixing | `time_embedding`, `temporal_layernorm`, `temporal_attn`, `temporal_projection` | Learned frame positions, pre-normalization, attention across frames and a separate residual projection. Spatial attention uses `self_attn`. |
-| Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` is an external spelling only. |
+| Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` and `crossattention` are external spellings only. |
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
 | Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
 | Gated DeltaNet combined projections | `in_proj_qkvz`, `in_proj_ba` | Each key-head group stores query, key, value and output gate rows in `in_proj_qkvz`. The matching `in_proj_ba` group stores update-rate and decay input rows. |
@@ -373,17 +380,16 @@ second container for the same role.
 | Role | Canonical container | Common external containers |
 | --- | --- | --- |
 | Self-attention (text decoder, vision tower, audio tower) | `self_attn` | `self_attention`, `attention`, `attn`, and nested `attn.attention` / `attention.self_attention` |
-| Cross-attention (including encoder-decoder attention) | `cross_attn` | `encoder_attn`, `encoder_attention`, `cross_attention`, and `encoder_attn_layer_norm` for its sibling norm |
+| Cross-attention (including encoder-decoder attention) | `cross_attn` | `crossattention`, `encoder_attn`, `encoder_attention`, `cross_attention`, and `encoder_attn_layer_norm` for its sibling norm |
 | Feed-forward block | `mlp` | `ffn`, `feed_forward`, `feedforward`, `mlp_block`, `ff` |
 | Routed expert population | `experts` | A family-qualified population keeps its qualifier, such as `text_experts` |
 | Shared expert population | `shared_experts` | |
 | Router | `router` | A published `gate` router normalizes to `router` |
 
-The block-level container of each role is canonical. A nested
-family-specific wrapper keeps its own name under that container, so
-`attn.attention` becomes `self_attn.attention`. `self_attn.self_attention`,
-`self_attn.attn`, and `cross_attn.multihead_attn` are also allowed when the
-block-level container is canonical. Every self-attention block uses
+Keep both levels when attention has a nested wrapper. GPT-Neo's
+`attn.attention`, Reformer’s `attention.self_attention` and CPM-Ant’s
+`self_att.self_attention` all become `self_attn.attn`. A qualified inner
+name such as `cross_attn.multihead_attn` retains its qualifier. Every self-attention block uses
 `self_attn` at the block level, including vision and audio towers.
 `self_attention`, `attention`, `attn`, and `attentions` are never
 block-level runtime names for a self-attention container. `encoder_attn` is
@@ -410,7 +416,7 @@ Apply this order when choosing a container name:
    `encoder_attn`.
 3. A block's feed-forward block is `mlp`.
 4. An inner family-specific wrapper inside one of those containers keeps its
-   family name, for example `self_attn.attention` or `mlp.ffn`. The inner name
+   family name, for example `self_attn.attn` or `mlp.ffn`. The inner name
    never replaces the canonical block-level container.
 5. Only a BERT/Roberta-style `attention.self` / `attention.output`
    decomposition uses `attention` at the block level.

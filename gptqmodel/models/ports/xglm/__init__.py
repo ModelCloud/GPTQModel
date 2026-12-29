@@ -10,7 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativeModelBase
-from ..native.bart.modeling_bart import BartScaledWordEmbedding, PreScaledBartAttention
+from ..native.bart.modeling_bart import BartScaledWordEmbedding, PreScaledBartAttn
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -99,23 +99,23 @@ class XGLMSinusoidalPositionalEmbedding(nn.Module):
         return self.weights.index_select(0, positions.view(-1)).view(batch, sequence, -1).detach()
 
 
-class XGLMAttention(PreScaledBartAttention):
+class XGLMAttn(PreScaledBartAttn):
     pass
 
 
 class XGLMDecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, idx, *, ffn_dim=None, cross_attention=None, bias=True, attention_cls=None):
+    def __init__(self, config, idx, *, ffn_dim=None, cross_attention=None, bias=True, attn_cls=None):
         super().__init__()
-        attention_cls = XGLMAttention if attention_cls is None else attention_cls
+        attn_cls = XGLMAttn if attn_cls is None else attn_cls
         width = config.d_model
         options = {"embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
                        "is_decoder": True, "bias": bias, "config": config, "layer_idx": idx}
-        self.self_attn = attention_cls(**options, is_causal=True)
+        self.self_attn = attn_cls(**options, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         if cross_attention is None:
             cross_attention = config.add_cross_attention
         if cross_attention:
-            self.cross_attn = attention_cls(**options)
+            self.cross_attn = attn_cls(**options)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         ffn_dim = config.ffn_dim if ffn_dim is None else ffn_dim
         self.up = nn.Linear(width, ffn_dim)
@@ -147,8 +147,8 @@ class XGLMModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     _can_record_outputs = {
         "hidden_states": XGLMDecoderLayer,
-        "attentions": OutputRecorder(XGLMAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(XGLMAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(XGLMAttn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(XGLMAttn, index=1, layer_name="cross_attn"),
     }
 
 

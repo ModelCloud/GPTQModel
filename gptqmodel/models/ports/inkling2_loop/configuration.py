@@ -18,7 +18,7 @@ import os
 from typing import Optional
 
 from gptqmodel_torch.inkling2_loop_config import InklingLoopConfig
-from gptqmodel_torch.inkling_sliding import Inkling2LoopSlidingAttentionConfig
+from gptqmodel_torch.inkling_sliding import Inkling2LoopSlidingAttnConfig
 from gptqmodel_torch.inkling_vocabulary import Inkling2VocabularyConfig
 
 from ..configuration import ModelingConfig
@@ -85,9 +85,9 @@ class Inkling2LoopTextConfig(GroupedConfigMixin, ModelingConfig):
     """
 
     VocabularyConfig = Inkling2VocabularyConfig
-    SlidingAttentionConfig = Inkling2LoopSlidingAttentionConfig
+    SlidingAttnConfig = Inkling2LoopSlidingAttnConfig
     LoopConfig = InklingLoopConfig
-    config_groups = {"vocabulary": VocabularyConfig, "sliding_attention": SlidingAttentionConfig, "loop": LoopConfig}
+    config_groups = {"vocabulary": VocabularyConfig, "sliding_attention": SlidingAttnConfig, "loop": LoopConfig}
 
     model_type = "inkling2_loop_text"
 

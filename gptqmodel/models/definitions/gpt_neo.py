@@ -14,10 +14,10 @@ _GPT_NEO_DENSE_EXPORT_REPLACEMENTS = (
     (".token_embedding.", ".wte."),
     (".input_layernorm.", ".ln_1."),
     (".post_attn_layernorm.", ".ln_2."),
-    (".self_attn.attention.q.", ".attn.attention.q_proj."),
-    (".self_attn.attention.k.", ".attn.attention.k_proj."),
-    (".self_attn.attention.v.", ".attn.attention.v_proj."),
-    (".self_attn.attention.out.", ".attn.attention.out_proj."),
+    (".self_attn.attn.q.", ".attn.attention.q_proj."),
+    (".self_attn.attn.k.", ".attn.attention.k_proj."),
+    (".self_attn.attn.v.", ".attn.attention.v_proj."),
+    (".self_attn.attn.out.", ".attn.attention.out_proj."),
     (".mlp.up.", ".mlp.c_fc."),
     (".mlp.down.", ".mlp.c_proj."),
     (".final_layernorm.", ".ln_f."),
@@ -47,7 +47,7 @@ class GptNeoQModel(BaseQModel):
         {
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": {
-                "attention": ("q:0", "k:0", "v:0", "out:1")
+                "attn": ("q:0", "k:0", "v:0", "out:1")
             },
             "post_attn_layernorm": ("post_attn_layernorm:!",),
             # GELU between the two projections is not positively homogeneous.
@@ -55,4 +55,4 @@ class GptNeoQModel(BaseQModel):
         }
     ]
     # `out_proj` carries no o role.
-    awq_folds = (AWQFoldDeclaration("self_attn.attention.v", "self_attn.attention.out"),)
+    awq_folds = (AWQFoldDeclaration("self_attn.attn.v", "self_attn.attn.out"),)

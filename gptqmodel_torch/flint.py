@@ -9,13 +9,13 @@ from .attention import eager_gqa
 from .checkpoint import rename_checkpoint_keys
 from .deepseek import _DeepseekLayer
 from .deepseek_config import flint_config
-from .gpt_oss import _GptOssAttention
+from .gpt_oss import _GptOssAttn
 from .llama import _MLP, _StandaloneDecoder
 from .llama_layers import Float32GainRMSNorm
 from .mixtral import SparseExpertMLP, apply_experts, normalize_expert_index, select_expert_scores
 
 
-class _FlintAttention(_GptOssAttention):
+class _FlintAttn(_GptOssAttn):
     score_dtype = torch.float32
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -63,7 +63,7 @@ class _FlintMoE(SparseExpertMLP):
 
 
 class _FlintLayer(_DeepseekLayer):
-    attention_class = _FlintAttention
+    attn_class = _FlintAttn
     routed_mlp_class = _FlintMoE
     norm_class = Float32GainRMSNorm
 

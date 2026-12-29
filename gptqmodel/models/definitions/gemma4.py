@@ -13,10 +13,10 @@ from ...utils.model import get_module_by_name_prefix, move_to, nested_move_to
 from ..base import _LAYER_TYPE_MASK_UNSUPPORTED
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
-from ..ports.native.gemma4_unified.modeling_gemma4_unified import resolve_gemma4_attention_masks
+from ..ports.native.gemma4_unified.modeling_gemma4_unified import resolve_gemma4_attn_masks
 from . import LlamaQModel
 from ._kv_shared_replay import (
-    kv_shared_attention_folds,
+    kv_shared_attn_folds,
     rebuild_kv_shared_replay_states,
 )
 
@@ -85,7 +85,7 @@ def _gemma4_module_tree():
     return ["model", "layers", "#", _gemma4_decoder_block()]
 
 
-def _build_gemma4_layer_type_attention_masks(
+def _build_gemma4_layer_type_attn_masks(
     model_def,
     *,
     text_config,
@@ -108,7 +108,7 @@ def _build_gemma4_layer_type_attention_masks(
             return dict.fromkeys(patterns, _LAYER_TYPE_MASK_UNSUPPORTED)
         mm_token_type_ids = move_to(mm_token_type_ids, device=hidden_states.device)
     try:
-        masks = resolve_gemma4_attention_masks(
+        masks = resolve_gemma4_attn_masks(
             config=config,
             inputs_embeds=hidden_states,
             attention_mask=raw_attention_mask,
@@ -337,7 +337,7 @@ class Gemma4TextQModel(LlamaQModel):
         return _gemma4_awq_replay_inputs(self, module, x, module_kwargs)
 
     def awq_fold_declarations(self, layer):
-        return kv_shared_attention_folds(layer, super().awq_fold_declarations(layer))
+        return kv_shared_attn_folds(layer, super().awq_fold_declarations(layer))
 
     @classmethod
     def get_num_experts(cls, model_config):
@@ -364,7 +364,7 @@ class Gemma4TextQModel(LlamaQModel):
             layer_input_kwargs[_GEMMA4_ALL_PER_LAYER_INPUTS] = move_to(all_per_layer_inputs, device=batch_device)
         return layer_input_kwargs
 
-    def _build_layer_type_attention_masks(
+    def _build_layer_type_attn_masks(
         self,
         *,
         text_config,
@@ -374,7 +374,7 @@ class Gemma4TextQModel(LlamaQModel):
         position_ids,
         source,
     ):
-        return _build_gemma4_layer_type_attention_masks(
+        return _build_gemma4_layer_type_attn_masks(
             self,
             text_config=text_config,
             layer_types=layer_types,
@@ -384,7 +384,7 @@ class Gemma4TextQModel(LlamaQModel):
             source=source,
         )
 
-    def _build_layer_type_attention_mask(
+    def _build_layer_type_attn_mask(
         self,
         text_config,
         layer_type,
@@ -393,7 +393,7 @@ class Gemma4TextQModel(LlamaQModel):
         position_ids,
     ):
         source = object.__getattribute__(self, "__dict__").get("_layer_type_replay_source")
-        return _build_gemma4_layer_type_attention_masks(
+        return _build_gemma4_layer_type_attn_masks(
             self,
             text_config=text_config,
             layer_types=(layer_type,),

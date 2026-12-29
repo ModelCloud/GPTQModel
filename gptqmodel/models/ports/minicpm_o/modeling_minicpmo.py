@@ -45,7 +45,7 @@ from ..model_entry import TypedModelBase
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.qwen3.modeling_qwen3 import Qwen3ModelBase
 from ..native.whisper.configuration_whisper import WhisperConfig
-from ..native.whisper.modeling_whisper import WhisperAttention, WhisperEncoder
+from ..native.whisper.modeling_whisper import WhisperAttn, WhisperEncoder
 from ..runtime import (
     BaseModelOutputWithPast,
     DynamicCache,
@@ -3736,7 +3736,7 @@ class MiniCPMWhisperEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: WhisperConfig, layer_idx: int = None):
         super().__init__()
         self.embed_dim = config.d_model
-        self.self_attn = WhisperAttention(
+        self.self_attn = WhisperAttn(
             embed_dim=self.embed_dim,
             num_heads=config.encoder_attention_heads,
             dropout=config.attention_dropout,

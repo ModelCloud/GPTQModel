@@ -9,7 +9,7 @@ from torch import nn
 from .checkpoint import rename_checkpoint_keys
 from .deepseek import _DeepseekLayer, _fp32_router_keys, _RoutedMLP
 from .got_ocr2 import _PatchTower
-from .llama import StandaloneQwen2, _Attention, _positive_int, _StandaloneDecoder, _UnpaddedCausalMask
+from .llama import StandaloneQwen2, _Attn, _positive_int, _StandaloneDecoder, _UnpaddedCausalMask
 from .llava import _ImageTokenDecoder
 from .mixtral import normalize_expert_index
 from .ocr_config import _subconfig, deepseek_ocr2_text_config, ocr_sam_config
@@ -75,7 +75,7 @@ class _OcrExpertMLP(_RoutedMLP):
 
 
 class _OcrTextLayer(_DeepseekLayer):
-    attention_class = _Attention
+    attn_class = _Attn
     routed_mlp_class = _OcrExpertMLP
 
 

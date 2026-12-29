@@ -21,7 +21,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
-from gptqmodel_torch.attention import sliced_mask_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import sliced_mask_eager_attn as eager_attn_forward
 from gptqmodel_torch.k2_horizon import calc_router_weights
 from gptqmodel_torch.mixtral import apply_experts
 from gptqmodel_torch.nn import rms_norm
@@ -95,7 +95,7 @@ def interleaved_to_split(x):
     return x.reshape(*x.shape[:-1], -1, 2).transpose(-1, -2).reshape(*x.shape[:-1], -1)
 
 
-class K2HorizonAttention(nn.Module):
+class K2HorizonAttn(nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
 
     def __init__(self, config: K2HorizonConfig, layer_idx: int):
@@ -190,11 +190,11 @@ class K2HorizonAttention(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
 
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -245,7 +245,7 @@ def apply_rotary_pos_emb_xllm(q, k, freqs_cis):
     return q_embed, k_embed
 
 
-class K2HorizonMoVAAttention(nn.Module):
+class K2HorizonMoVAAttn(nn.Module):
     """MoVA attention with routed value experts and optional post-attention gate."""
 
     def __init__(self, config: K2HorizonConfig, layer_idx: int):
@@ -371,11 +371,11 @@ class K2HorizonMoVAAttention(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
 
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -475,9 +475,9 @@ class K2HorizonDecoderLayer(GradientCheckpointingLayer):
                 config.experts > 0 and (layer_idx + 1) % config.decoder_sparse_step == 0)
 
         if is_sparse_layer and config.mova_num_experts > 0:
-            self.self_attn = K2HorizonMoVAAttention(config=config, layer_idx=layer_idx)
+            self.self_attn = K2HorizonMoVAAttn(config=config, layer_idx=layer_idx)
         else:
-            self.self_attn = K2HorizonAttention(config, layer_idx)
+            self.self_attn = K2HorizonAttn(config, layer_idx)
 
         if is_sparse_layer:
             self.mlp = K2HorizonSparseMoeBlock(config)
@@ -603,7 +603,7 @@ class K2HorizonModelBase(TypedModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(K2HorizonSparseMoeBlock, index=1),
         "hidden_states": K2HorizonDecoderLayer,
-        "attentions": [K2HorizonAttention, K2HorizonMoVAAttention],
+        "attentions": [K2HorizonAttn, K2HorizonMoVAAttn],
     }
 
     @torch.no_grad()

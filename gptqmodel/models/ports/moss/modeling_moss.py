@@ -67,7 +67,7 @@ def _rotary(x, positions, dim):
     return torch.cat((rotated * cosine + swapped * sine, rest), -1)
 
 
-class MossAttention(nn.Module):
+class MossAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -133,7 +133,7 @@ class MossBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
-        self.self_attn = MossAttention(config, layer_idx)
+        self.self_attn = MossAttn(config, layer_idx)
         self.mlp = MossMLP(config)
 
     def forward(self, hidden_states, layer_past=None, attention_mask=None,
@@ -153,7 +153,7 @@ class MossModelBase(TypedModelBase):
 
     def _init_weights(self, module):
         super()._init_weights(module)  # TF5 default: normal(initializer_range) Linear/Embedding, unit LayerNorm
-        if isinstance(module, MossAttention):
+        if isinstance(module, MossAttn):
             # HF's no-init/meta loader may need to initialize a missing buffer.
             init.copy_(module.causal_mask, torch.ones_like(module.causal_mask).tril())
 

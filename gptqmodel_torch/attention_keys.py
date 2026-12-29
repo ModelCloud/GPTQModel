@@ -192,7 +192,7 @@ _DEFAULT_CHECKPOINT_PROJECTIONS = {
 }
 
 
-def _attention_projection_parts(name, aliases):
+def _attn_projection_parts(name, aliases):
     """Locate the projection child below the nearest attention container."""
     parts = name.split(".")
     projection_names = set(aliases) | set(aliases.values())
@@ -204,18 +204,18 @@ def _attention_projection_parts(name, aliases):
     return None
 
 
-def attention_projection_path(name):
+def attn_projection_path(name):
     """Return the module path through a direct attention projection child."""
-    located = _attention_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
+    located = _attn_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
     if located is None:
         return None
     parts, projection_index = located
     return ".".join(parts[: projection_index + 1])
 
 
-def rename_attention_projection(name, aliases):
+def rename_attn_projection(name, aliases):
     """Map a projection child of an attention container to its canonical name."""
-    located = _attention_projection_parts(name, aliases)
+    located = _attn_projection_parts(name, aliases)
     if located is None:
         return name
     parts, projection_index = located
@@ -231,10 +231,10 @@ def rename_attention_projection(name, aliases):
     return ".".join(parts)
 
 
-def canonicalize_attention_key(name):
+def canonicalize_attn_key(name):
     """Map every recognized external attention projection spelling to its runtime name."""
-    renamed = rename_attention_projection(name, ATTENTION_PROJECTION_ALIASES)
-    located = _attention_projection_parts(renamed, ATTENTION_PROJECTION_ALIASES)
+    renamed = rename_attn_projection(name, ATTENTION_PROJECTION_ALIASES)
+    located = _attn_projection_parts(renamed, ATTENTION_PROJECTION_ALIASES)
     if located is None:
         return renamed
     parts, projection_index = located
@@ -258,9 +258,9 @@ def canonicalize_attention_key(name):
     return renamed
 
 
-def attention_checkpoint_key_candidates(name):
+def attn_checkpoint_key_candidates(name):
     """Return published spellings for a canonical runtime attention projection."""
-    located = _attention_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
+    located = _attn_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
     if located is None:
         return ()
     parts, projection_index = located
@@ -283,9 +283,9 @@ def attention_checkpoint_key_candidates(name):
     return tuple(candidates)
 
 
-def default_checkpoint_attention_key(name):
+def default_checkpoint_attn_key(name):
     """Map a canonical runtime attention projection to the default published spelling."""
-    located = _attention_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
+    located = _attn_projection_parts(name, ATTENTION_PROJECTION_ALIASES)
     if located is None:
         return name
     parts, projection_index = located

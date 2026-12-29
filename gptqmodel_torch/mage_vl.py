@@ -7,13 +7,13 @@ from torch import nn
 
 from .checkpoint import rename_checkpoint_keys
 from .llama import StandaloneQwen3
-from .llava import _ImageTokenDecoder, _VisionAttention, _VisionLayer
+from .llava import _ImageTokenDecoder, _VisionAttn, _VisionLayer
 from .model_config import _positive_float, _positive_int
 from .nn import rotate_adjacent_pairs
-from .qwen2_vl import _segmented_vision_attention, _vision_grid_sizes, _VisionPatchMerger
+from .qwen2_vl import _segmented_vision_attn, _vision_grid_sizes, _VisionPatchMerger
 
 
-class _MageAttention(_VisionAttention):
+class _MageAttn(_VisionAttn):
     output_projection_name = "proj"
 
     def __init__(self, config):
@@ -23,11 +23,11 @@ class _MageAttention(_VisionAttention):
         cos, sin, lengths = attention_mask
         q, k, v = (item.reshape(tokens.size(0), self.heads, -1) for item in self.project_qkv(tokens))
         q, k = ((value * cos + rotate_adjacent_pairs(value) * sin).to(v.dtype) for value in (q.float(), k.float()))
-        return self.proj(_segmented_vision_attention(q, k, v, lengths).reshape_as(tokens))
+        return self.proj(_segmented_vision_attn(q, k, v, lengths).reshape_as(tokens))
 
 
 class _MageVisionLayer(_VisionLayer):
-    attention_class = _MageAttention
+    attn_class = _MageAttn
 
 
 class _MageVision(nn.Module):

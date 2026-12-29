@@ -16,7 +16,7 @@ from .deepseek import _fp32_router_keys, _RoutedMLP
 from .deepseek_config import _validate_groups, expert_layer_config
 from .deepseek_v4_ops import DeepseekV4HyperConnection
 from .deepseek_v32 import _indexer_schedule, _IndexSelection
-from .glm5_next_attention import _Glm5DeltaAttention, _Glm5NopeAttention
+from .glm5_next_attention import _Glm5DeltaAttn, _Glm5NopeAttn
 from .glm_vision import _GlmVision
 from .hybrid_decoder import HybridDecoder, _HybridCache
 from .llama import _MLP, _positive_int, _RMSNorm
@@ -117,7 +117,7 @@ class _Glm5Layer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.linear = config["layer_types"][index] == "linear_attention"
-        self.self_attn = _Glm5DeltaAttention(config, index, group) if self.linear else _Glm5NopeAttention(
+        self.self_attn = _Glm5DeltaAttn(config, index, group) if self.linear else _Glm5NopeAttn(
             config, index, heads, kv_heads, head_dim, group, own_indexer=config["indexer_types"][index] == "full",
         )
         mlp_type = _Glm5MLP if config["mlp_layer_types"][index] == "dense" else _Glm5RoutedMLP
@@ -172,7 +172,7 @@ class _Glm5NextText(HybridDecoder):
     def rotary_embeddings(self, position_ids, dtype):
         return None
 
-    def full_attention_mask(self, mask, offset, timeline, hidden):
+    def full_attn_mask(self, mask, offset, timeline, hidden):
         # The pooled indexer uses the cumulative padding counts to enforce causality.
         return None
 

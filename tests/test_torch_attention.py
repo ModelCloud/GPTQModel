@@ -54,7 +54,7 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
     from gptqmodel.models.ports.native.llama import modeling_llama as llama
 
     config = llama.LlamaConfig(hidden_size=32, num_attention_heads=4, num_key_value_heads=2, head_dim=8)
-    attention = llama.LlamaAttention(config, layer_idx=1)
+    attention = llama.LlamaAttn(config, layer_idx=1)
     attention.attention_dropout = 0.25
     events = []
     for name in ("q", "k", "v", "out"):
@@ -66,10 +66,10 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
             assert layer_idx == 1 and key.shape == value.shape == (1, 2, 3, 8)
             return torch.cat((key, key), dim=2), torch.cat((value, value), dim=2)
 
-    eager = llama.eager_attention_forward
+    eager = llama.eager_attn_forward
     mask = torch.zeros(1, 1, 3, 6)
 
-    def attention_interface(module, query, key, value, attention_mask, *, scaling, dropout, **kwargs):
+    def attn_interface(module, query, key, value, attention_mask, *, scaling, dropout, **kwargs):
         events.append("attention")
         assert attention_mask is mask and kwargs == {"test_argument": 7}
         assert key.shape == value.shape == (1, 2, 6, 8)
@@ -78,7 +78,7 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
 
     def select_interface(implementation, fallback):
         assert fallback is eager
-        return attention_interface
+        return attn_interface
 
     monkeypatch.setattr(llama.ALL_ATTENTION_FUNCTIONS, "get_interface", select_interface)
     rotations = torch.ones(1, 3, 8), torch.zeros(1, 3, 8)
@@ -88,15 +88,15 @@ def test_native_projection_cache_and_attention_hooks(monkeypatch):
 
 
 def test_standalone_projection_modules_register_canonical_slots():
-    from gptqmodel_torch.llama import _CanonicalAttention
+    from gptqmodel_torch.llama import _CanonicalAttn
 
-    class FusedAttention(_CanonicalAttention):
+    class FusedAttention(_CanonicalAttn):
         is_fused_qkv = True
 
     config = {"hidden_size": 16, "model_type": "llama"}
     hidden = torch.randn(1, 3, 16)
 
-    split = _CanonicalAttention(config, 0, 2, 1, 8, None)
+    split = _CanonicalAttn(config, 0, 2, 1, 8, None)
     split.q = torch.nn.Linear(16, 16, bias=False)
     expected = tuple(module(hidden) for module in (split.q, split.k, split.v))
     for actual, projected in zip(split.project_qkv(hidden), expected, strict=True):

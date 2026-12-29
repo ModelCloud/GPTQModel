@@ -26,7 +26,7 @@ from ..auto import NativeModelBase
 from .configuration_gpt_neo import GPTNeoConfig
 
 
-class GPTNeoSelfAttention(nn.Module):
+class GPTNeoSelfAttn(nn.Module):
     def __init__(self, config, attention_type, layer_id=None):
         super().__init__()
         self.config = config
@@ -82,7 +82,7 @@ class GPTNeoSelfAttention(nn.Module):
         return self.resid_dropout(self.out(merged)), weights
 
 
-class GPTNeoFlashAttention2(GPTNeoSelfAttention):
+class GPTNeoFlashAttn2(GPTNeoSelfAttn):
     def _attn(self, query, key, value, attention_mask, query_offset, key_offset):
         backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, None)
         window = self.config.window_size if self.attention_type == "local" else None
@@ -91,19 +91,19 @@ class GPTNeoFlashAttention2(GPTNeoSelfAttention):
         return context.transpose(1, 2), weights
 
 
-GPT_NEO_ATTENTION_CLASSES = {"eager": GPTNeoSelfAttention, "flash_attention_2": GPTNeoFlashAttention2}
+GPT_NEO_ATTENTION_CLASSES = {"eager": GPTNeoSelfAttn, "flash_attention_2": GPTNeoFlashAttn2}
 
 
-class GPTNeoAttention(nn.Module):
+class GPTNeoAttn(nn.Module):
     def __init__(self, config, layer_id=0):
         super().__init__()
         self.layer_id = layer_id
         self.attention_type = config.attention_layers[layer_id]
-        attention = GPT_NEO_ATTENTION_CLASSES[config._attn_implementation or "eager"]
-        self.attention = attention(config, self.attention_type, layer_id)
+        attn = GPT_NEO_ATTENTION_CLASSES[config._attn_implementation or "eager"]
+        self.attn = attn(config, self.attention_type, layer_id)
 
     def forward(self, hidden_states, layer_past=None, attention_mask=None, use_cache=False, output_attentions=False, **kwargs):
-        return self.attention(hidden_states, attention_mask, layer_past, use_cache, output_attentions, **kwargs)
+        return self.attn(hidden_states, attention_mask, layer_past, use_cache, output_attentions, **kwargs)
 
 
 class GPTNeoMLP(nn.Module):
@@ -122,7 +122,7 @@ class GPTNeoBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.self_attn = GPTNeoAttention(config, layer_idx)
+        self.self_attn = GPTNeoAttn(config, layer_idx)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = GPTNeoMLP(config.intermediate_size or 4 * config.hidden_size, config)
 

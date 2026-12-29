@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
-from ..native.clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
+from ..native.clip.modeling_clip import CLIPAttn, CLIPEncoder, CLIPEncoderLayer
 from ..runtime import (
     BaseModelOutput,
     Seq2SeqLMOutput,
@@ -50,7 +50,7 @@ class TrOCRPatchEmbedding(nn.Module):
         return self.dropout(tokens + positions)
 
 
-class TrOCRVisionAttention(CLIPAttention):
+class TrOCRVisionAttn(CLIPAttn):
     is_causal = False
 
     def __init__(self, config):
@@ -58,7 +58,7 @@ class TrOCRVisionAttention(CLIPAttention):
 
 
 class TrOCRVisionLayer(CLIPEncoderLayer):
-    attention_class = TrOCRVisionAttention
+    attn_class = TrOCRVisionAttn
 
     def __init__(self, config):
         super().__init__(config)
@@ -79,7 +79,7 @@ class TrOCRVisionEncoder(TypedModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": TrOCRVisionLayer, "attentions": TrOCRVisionAttention}
+    _can_record_outputs = {"hidden_states": TrOCRVisionLayer, "attentions": TrOCRVisionAttn}
 
     def __init__(self, config):
         super().__init__(config)

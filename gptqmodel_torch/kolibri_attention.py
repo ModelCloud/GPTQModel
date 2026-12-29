@@ -26,7 +26,7 @@ def round_nvfp4(x):
     return rounded
 
 
-def _round_attention_operand(x):
+def _round_attn_operand(x):
     return x + (round_nvfp4(x) - x).detach()
 
 
@@ -149,6 +149,6 @@ class KolibriIndex:
                 active = (ranks >= 0) & (ranks < lengths)
                 indices = timeline.physical_indices(ranks.clamp(0, key_length - 1))
             output[:, :, rows] = selected_gqa(
-                query[:, :, rows], key, value, indices[:, None], active[:, None], transform=_round_attention_operand,
+                query[:, :, rows], key, value, indices[:, None], active[:, None], transform=_round_attn_operand,
             )
         return output, pool

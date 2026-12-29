@@ -6,7 +6,7 @@ from torch import nn
 
 from ..depth_anything.modeling import DinoV2Embeddings, DinoV2ModelBase
 from ..runtime import BaseModelOutput, can_return_tuple, capture_outputs
-from ..vit.modeling import ViTAttention, ViTEncoder, ViTLayer
+from ..vit.modeling import ViTAttn, ViTEncoder, ViTLayer
 from .checkpoint import normalize_checkpoint_state
 from .configuration import ViTMSNConfig
 
@@ -20,7 +20,7 @@ class ViTMSNModel(DinoV2ModelBase):
     _supports_sdpa = True
     _supports_attention_backend = True
     _no_split_modules = ["ViTLayer"]
-    _can_record_outputs = {"attentions": ViTAttention, "hidden_states": ViTLayer}
+    _can_record_outputs = {"attentions": ViTAttn, "hidden_states": ViTLayer}
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 
     def __init__(self, config):

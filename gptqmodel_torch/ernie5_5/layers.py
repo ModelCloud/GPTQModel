@@ -365,7 +365,7 @@ class ErnieCompressor(nn.Module):
                 state.pending_gates = None
                 state.pending_start = start + self.ratio
 
-class ErnieHCAAttention(nn.Module):
+class ErnieHCAAttn(nn.Module):
     def __init__(self, config, dtype, *, compressor=True):
         super().__init__()
         hidden = config.hidden_size
@@ -486,7 +486,7 @@ class ErnieIndexer(nn.Module):
         weights = weights.float()
         return q, k, weights
 
-class ErnieMLAAttention(nn.Module):
+class ErnieMLAAttn(nn.Module):
     def __init__(self, config, dtype):
         super().__init__()
         hidden = config.hidden_size
@@ -589,7 +589,7 @@ class ErnieMLAAttention(nn.Module):
         return torch.stack(outputs, dim=0).unsqueeze(0)
 
 
-class ErnieDraftAttention(ErnieHCAAttention):
+class ErnieDraftAttn(ErnieHCAAttn):
     def __init__(self, config, dtype):
         super().__init__(config, dtype, compressor=False)
         # Draft attention uses ordinary, unscaled rotary frequencies.

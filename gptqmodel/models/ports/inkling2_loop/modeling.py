@@ -31,10 +31,10 @@ from torch import nn
 
 from gptqmodel_torch.inkling2_layers import (
     Inkling2DecoderLayer,
-    Inkling2LoopBlockAttentionResidual,
+    Inkling2LoopBlockAttnResidual,
     Inkling2LoopDynamicShortConvolution,
     Inkling2LoopLogScaledL2Clip,
-    Inkling2LoopMessageAttentionResidual,
+    Inkling2LoopMessageAttnResidual,
     Inkling2LoopNormedEmbedding,
     Inkling2LoopRelativePositionBias,
     Inkling2LoopRMSNorm,
@@ -191,11 +191,11 @@ class Inkling2LoopModelBase(TypedModelBase):
         elif isinstance(module, Inkling2LoopDynamicShortConvolution):
             init.zeros_(module.static_weight)
         elif isinstance(
-            module, (Inkling2LoopBlockAttentionResidual, Inkling2LoopMessageAttentionResidual)
+            module, (Inkling2LoopBlockAttnResidual, Inkling2LoopMessageAttnResidual)
         ):
             init.zeros_(module.query)
             # `kv_query` exists only when the checkpoint stores split message queries.
-            if isinstance(module, Inkling2LoopMessageAttentionResidual) and "kv_query" in module._parameters:
+            if isinstance(module, Inkling2LoopMessageAttnResidual) and "kv_query" in module._parameters:
                 init.zeros_(module._parameters["kv_query"])
 
 
@@ -226,9 +226,9 @@ class Inkling2LoopTextModel(Inkling2LoopModelBase):
             self.layers.append(layer_class(config, layer_idx))
         self.norm = Inkling2LoopRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.gradient_checkpointing = False
-        self.final_input = Inkling2LoopBlockAttentionResidual(config)
+        self.final_input = Inkling2LoopBlockAttnResidual(config)
         if config.loop.end > config.loop.start:
-            self.message_input = Inkling2LoopMessageAttentionResidual(config)
+            self.message_input = Inkling2LoopMessageAttnResidual(config)
         self.post_init()
 
     def get_input_embeddings(self):

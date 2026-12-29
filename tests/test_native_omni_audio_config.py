@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from gptqmodel.models.ports.native._qwen_omni_audio import OmniAudioAttention
+from gptqmodel.models.ports.native._qwen_omni_audio import OmniAudioAttn
 from gptqmodel.models.ports.native.qwen2_5_omni.configuration_qwen2_5_omni import Qwen2_5OmniAudioEncoderConfig
 from gptqmodel.models.ports.native.qwen3_omni_moe.configuration_qwen3_omni_moe import Qwen3OmniMoeAudioEncoderConfig
 from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
@@ -20,7 +20,7 @@ def test_audio_frontend_preserves_key_projection_shape(config_cls, extra, spatia
     config.save(tmp_path)
     restored = config_cls.load(tmp_path)
     assert restored.spatial_convolution is spatial
-    attention = OmniAudioAttention(restored)
+    attention = OmniAudioAttn(restored)
     assert ("k.bias" in attention.state_dict()) is spatial
 
 

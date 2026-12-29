@@ -4,11 +4,11 @@
 
 from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder
 from .deepseek_config import dots1_config
-from .llama import _Attention
+from .llama import _Attn
 
 
 class _Dots1Layer(_DeepseekLayer):
-    attention_class = _Attention
+    attn_class = _Attn
 
 
 class StandaloneDots1(_GroupedExpertDecoder):

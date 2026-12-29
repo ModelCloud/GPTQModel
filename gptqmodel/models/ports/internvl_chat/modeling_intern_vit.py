@@ -90,7 +90,7 @@ class InternVisionEmbeddings(nn.Module):
         return embeddings
 
 
-class InternAttention(nn.Module):
+class InternAttn(nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
 
     def __init__(self, config: InternVisionConfig):
@@ -163,7 +163,7 @@ class InternVisionEncoderLayer(GradientCheckpointingLayer):
         self.intermediate_size = config.intermediate_size
         self.norm_type = config.norm_type
 
-        self.self_attn = InternAttention(config)
+        self.self_attn = InternAttn(config)
         self.mlp = InternMLP(config)
         self.input_layernorm = NORM2FN[self.norm_type](self.embed_dim, eps=config.layer_norm_eps)
         self.post_attn_layernorm = NORM2FN[self.norm_type](self.embed_dim, eps=config.layer_norm_eps)

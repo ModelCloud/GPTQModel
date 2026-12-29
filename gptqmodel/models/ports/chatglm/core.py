@@ -145,9 +145,9 @@ class RMSNorm(torch.nn.Module):
         return (self.weight * hidden_states).to(input_dtype)
 
 
-class CoreAttention(torch.nn.Module):
+class CoreAttn(torch.nn.Module):
     def __init__(self, config: ChatGLMConfig, layer_number):
-        super(CoreAttention, self).__init__()
+        super(CoreAttn, self).__init__()
 
         self.apply_query_key_layer_scaling = config.apply_query_key_layer_scaling
         self.attention_softmax_in_fp32 = config.attention_softmax_in_fp32
@@ -169,7 +169,7 @@ class CoreAttention(torch.nn.Module):
             self.norm_factor *= coeff
         self.coeff = coeff
 
-        self.attention_dropout = torch.nn.Dropout(config.attention_dropout)
+        self.attn_dropout = torch.nn.Dropout(config.attention_dropout)
 
     def forward(self, query_layer, key_layer, value_layer, attention_mask):
         query_layer, key_layer, value_layer = [
@@ -185,7 +185,7 @@ class CoreAttention(torch.nn.Module):
         )
 
 
-class SelfAttention(torch.nn.Module):
+class SelfAttn(torch.nn.Module):
     """Parallel self-attention layer abstract class.
 
     Self-attention layer takes input with size [s, b, h]
@@ -193,7 +193,7 @@ class SelfAttention(torch.nn.Module):
     """
 
     def __init__(self, config: ChatGLMConfig, layer_number, device=None):
-        super(SelfAttention, self).__init__()
+        super(SelfAttn, self).__init__()
         self.layer_number = max(1, layer_number)
         self.layer_idx = self.layer_number - 1
 
@@ -215,7 +215,7 @@ class SelfAttention(torch.nn.Module):
                                          device=device, **_config_to_kwargs(config)
                                          )
 
-        self.core_attention = CoreAttention(config, self.layer_number)
+        self.core_attn = CoreAttn(config, self.layer_number)
 
         # Output.
         self.out = nn.Linear(self.projection_size, config.hidden_size, bias=config.add_bias_linear,
@@ -297,7 +297,7 @@ class SelfAttention(torch.nn.Module):
         # core attention computation
         # ==================================
 
-        context_layer = self.core_attention(query_layer, key_layer, value_layer, attention_mask)
+        context_layer = self.core_attn(query_layer, key_layer, value_layer, attention_mask)
 
         # =================
         # Output. [sq, b, h]
@@ -368,7 +368,7 @@ class GLMBlock(GradientCheckpointingLayer):
     output of the same size.
     """
 
-    attention_class = SelfAttention
+    attn_class = SelfAttn
 
     def __init__(self, config: ChatGLMConfig, layer_number, device=None):
         super(GLMBlock, self).__init__()
@@ -384,7 +384,7 @@ class GLMBlock(GradientCheckpointingLayer):
                                              dtype=config.dtype)
 
         # Self attention.
-        self.self_attn = self.attention_class(config, layer_number, device=device)
+        self.self_attn = self.attn_class(config, layer_number, device=device)
         self.hidden_dropout = config.hidden_dropout
 
         # Layernorm on the attention output

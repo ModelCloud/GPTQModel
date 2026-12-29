@@ -59,7 +59,7 @@ class LatentMoE(nn.Module):
         return self.fc2_latent_proj(selected).reshape_as(x)
 
 
-class GatedAttention(nn.Module):
+class GatedAttn(nn.Module):
     def __init__(self, cfg, index):
         super().__init__()
         self.index = index
@@ -123,7 +123,7 @@ class DecoderLayer(nn.Module):
         if cfg.layer_types[index] == "linear_attention":
             self.linear_attn = GatedDeltaNet(cfg, index)
         else:
-            self.self_attn = GatedAttention(cfg, index)
+            self.self_attn = GatedAttn(cfg, index)
         self.mlp = LatentMoE(cfg) if cfg.mlp_layer_types[index] == "sparse" else Qwen2MoeMLP(cfg)
 
     def forward(self, sources, queries, cache):

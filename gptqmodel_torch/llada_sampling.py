@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 LLADA_VERSIONS = ("2.0", "2.0-mini-preview", "2.0-flash-preview", "2.0-cap", "2.1", "2.2")
 
 
-def prepare_attention_mask(mask, embeddings, past_seen_tokens=0):
+def prepare_attn_mask(mask, embeddings, past_seen_tokens=0):
     """2D tokenizer masks are causal; 4D block masks preserve diffusion visibility."""
     batch, length = embeddings.shape[:2]
     keys = past_seen_tokens + length

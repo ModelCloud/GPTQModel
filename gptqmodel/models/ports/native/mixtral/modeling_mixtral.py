@@ -85,12 +85,12 @@ class MixtralRotaryEmbedding(mistral.MistralRotaryEmbedding):
     pass
 
 
-class MixtralAttention(mistral.MistralAttention):
+class MixtralAttn(mistral.MistralAttn):
     pass
 
 
 class MixtralDecoderLayer(mistral.MistralDecoderLayer):
-    attention_class = MixtralAttention
+    attn_class = MixtralAttn
     mlp_class = MixtralSparseMoeBlock
     norm_class = MixtralRMSNorm
 
@@ -101,7 +101,7 @@ class MixtralModelBase(mistral.MistralModelBase):
     _no_split_modules = ["MixtralDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MixtralDecoderLayer,
-        "attentions": MixtralAttention,
+        "attentions": MixtralAttn,
         "router_logits": OutputRecorder(MixtralTopKRouter, index=0),
     }
 

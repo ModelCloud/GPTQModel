@@ -17,7 +17,7 @@ from gptqmodel.models.definitions.qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VL
 from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.utils.model import get_layers_with_prefixes
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_key,
     canonicalize_checkpoint_leaf,
@@ -54,7 +54,7 @@ def _canonicalize_live_key(key, live):
         return any(name.startswith(prefix) for name in live)
 
     key = canonicalize_container_key(key, exists=owns)
-    key = canonicalize_attention_key(key)
+    key = canonicalize_attn_key(key)
     key = canonicalize_moe_router(key)
     return canonicalize_checkpoint_leaf(key)
 

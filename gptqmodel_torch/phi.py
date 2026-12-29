@@ -7,8 +7,8 @@ from functools import partial
 from torch import nn
 
 from .activations import ACT2FN
-from .decoder_variants import _PartialRotaryAttention
-from .gpt_neox import _Attention as _NeoXAttention
+from .decoder_variants import _PartialRotaryAttn
+from .gpt_neox import _Attn as _NeoXAttn
 from .gpt_neox import _Layer as _NeoXLayer
 from .llama import _positive_float, _StandaloneDecoder, packed_group_size, packed_linear
 from .llama_layers import TwoProjectionMLP
@@ -28,7 +28,7 @@ class _QKLayerNorm:
         return q, k
 
 
-class _PhiAttention(_QKLayerNorm, _PartialRotaryAttention):
+class _PhiAttn(_QKLayerNorm, _PartialRotaryAttn):
     output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -45,14 +45,14 @@ class _PhiLayer(nn.Module):
         super().__init__()
         width, inner = config["hidden_size"], config["intermediate_size"]
         self.input_layernorm = nn.LayerNorm(width, eps=config["layer_norm_eps"])
-        self.self_attn = _PhiAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _PhiAttn(config, index, heads, kv_heads, head_dim, group)
         self.mlp = TwoProjectionMLP(width, inner, bias=True, linear=partial(packed_linear, config, group_size=group))
         self.mlp.act_fn = ACT2FN[config["hidden_act"]]
 
     def forward(self, hidden, rotations, mask, cache):
         normalized = self.input_layernorm(hidden)
-        attention = self.self_attn(normalized, rotations, mask, cache)
-        return attention + self.mlp(normalized) + hidden
+        attn = self.self_attn(normalized, rotations, mask, cache)
+        return attn + self.mlp(normalized) + hidden
 
 
 class _PhiModel(nn.Module):
@@ -99,7 +99,7 @@ class StandalonePhi(_StandaloneDecoder):
         self.eval()
 
 
-class _PersimmonAttention(_QKLayerNorm, _NeoXAttention):
+class _PersimmonAttn(_QKLayerNorm, _NeoXAttn):
     normalize_qk = _QKLayerNorm.apply_qk_layernorm
 
     def __init__(self, config, index, group):
@@ -108,8 +108,8 @@ class _PersimmonAttention(_QKLayerNorm, _NeoXAttention):
 
 
 class _PersimmonLayer(_NeoXLayer):
-    attention_name = "self_attn"
-    attention_class = _PersimmonAttention
+    attn_name = "self_attn"
+    attn_class = _PersimmonAttn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         if heads != kv_heads or head_dim * heads != config["hidden_size"]:

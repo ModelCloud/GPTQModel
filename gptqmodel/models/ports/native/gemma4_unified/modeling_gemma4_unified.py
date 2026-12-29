@@ -33,7 +33,7 @@ from ..dense_mlp import ActivatedGatedMLP
 from ..gemma3.modeling_gemma3 import (
     Gemma3RotaryEmbedding,
     Gemma3TextScaledWordEmbedding,
-    eager_attention_forward,
+    eager_attn_forward,
     rotate_half,
 )
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
@@ -48,7 +48,7 @@ class Gemma4UnifiedTextRotaryEmbedding(Gemma3RotaryEmbedding):
         )
 
 
-class Gemma4UnifiedTextAttention(nn.Module):
+class Gemma4UnifiedTextAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         layer = config.per_layer_config[layer_idx]
@@ -104,7 +104,7 @@ class Gemma4UnifiedTextAttention(nn.Module):
                 key, value = cache.update(key, value, self.layer_idx)
             if self.store_full_length_kv and shared_kv_states is not None:
                 shared_kv_states[self.layer_type] = key, value
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             query,
@@ -127,7 +127,7 @@ class Gemma4UnifiedTextMLP(ActivatedGatedMLP):
 class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = Gemma4UnifiedTextAttention(config, layer_idx)
+        self.self_attn = Gemma4UnifiedTextAttn(config, layer_idx)
         width = config.per_layer_config[layer_idx].intermediate_size
         if config.use_double_wide_mlp and layer_idx >= config.layers_hidden - config.kv_shared_layers:
             width *= 2
@@ -142,10 +142,10 @@ class Gemma4UnifiedTextDecoderLayer(GradientCheckpointingLayer):
         self.register_buffer("layer_scalar", torch.ones(1))
 
     def forward(self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, **kwargs):
-        attention, _ = self.self_attn(
+        attn, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings, attention_mask, cache, **kwargs
         )
-        hidden_states = hidden_states + self.post_attn_layernorm(attention)
+        hidden_states = hidden_states + self.post_attn_layernorm(attn)
         hidden_states = hidden_states + self.post_feedforward_layernorm(
             self.mlp(self.pre_feedforward_layernorm(hidden_states))
         )
@@ -185,7 +185,7 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedModelBase):
     input_modalities = ("text",)
     output_class = Gemma4UnifiedTextModelOutputWithPast
     layer_class = Gemma4UnifiedTextDecoderLayer
-    _can_record_outputs = {"hidden_states": Gemma4UnifiedTextDecoderLayer, "attentions": Gemma4UnifiedTextAttention}
+    _can_record_outputs = {"hidden_states": Gemma4UnifiedTextDecoderLayer, "attentions": Gemma4UnifiedTextAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -228,7 +228,7 @@ class Gemma4UnifiedTextModel(Gemma4UnifiedModelBase):
             position_ids = (torch.arange(states.shape[1], device=states.device) + offset).unsqueeze(0)
         masks = attention_mask
         if not isinstance(masks, dict):
-            masks = resolve_gemma4_attention_masks(
+            masks = resolve_gemma4_attn_masks(
                 self.config, states, attention_mask, cache, position_ids
             )
         positions = {kind: self.rotary_emb(states, position_ids, kind) for kind in masks}
@@ -461,7 +461,7 @@ class Gemma4UnifiedModel(Gemma4UnifiedModelBase):
             position_ids = (torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device) + offset).unsqueeze(0)
         masks = attention_mask
         if not isinstance(masks, dict):
-            masks = resolve_gemma4_attention_masks(
+            masks = resolve_gemma4_attn_masks(
                 self.config, inputs_embeds, attention_mask, cache, position_ids, mm_token_type_ids
             )
         text = self.language_model(
@@ -492,7 +492,7 @@ def _gemma4_vision_groups(mm_token_type_ids: torch.Tensor) -> torch.Tensor:
     return (starts.long().cumsum(-1) - 1).masked_fill(~vision, -1)
 
 
-def resolve_gemma4_attention_masks(
+def resolve_gemma4_attn_masks(
     config,
     inputs_embeds,
     attention_mask,
@@ -566,7 +566,7 @@ def resolve_gemma4_attention_masks(
 
 
 def _multimodal_masks(config, inputs_embeds, attention_mask, cache, position_ids, mm_token_type_ids=None, **kwargs):
-    return resolve_gemma4_attention_masks(
+    return resolve_gemma4_attn_masks(
         config, inputs_embeds, attention_mask, cache, position_ids, mm_token_type_ids
     )
 
@@ -659,5 +659,5 @@ __all__ = [
     "Gemma4UnifiedForCausalLM",
     "Gemma4UnifiedModel",
     "Gemma4UnifiedForConditionalGeneration",
-    "resolve_gemma4_attention_masks",
+    "resolve_gemma4_attn_masks",
 ]

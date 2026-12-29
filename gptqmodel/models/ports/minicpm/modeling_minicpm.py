@@ -14,7 +14,7 @@ from collections.abc import Callable
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_gqa_forward as eager_attention_forward
+from gptqmodel_torch.attention import eager_gqa_forward as eager_attn_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.minicpm_layers import (
     MiniCPMMLP,
@@ -49,7 +49,7 @@ class MiniCPMRMSNorm(LlamaRMSNorm):
         super().__init__(size, eps)
 
 
-class MiniCPMAttention(nn.Module):
+class MiniCPMAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -79,10 +79,10 @@ class MiniCPMAttention(nn.Module):
         q, k = _rotate(q, cos, sin), _rotate(k, cos, sin)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            c._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            c._attn_implementation, eager_attn_forward
         )
-        output, weights = attention_interface(
+        output, weights = attn_interface(
             self, q, k, v, attention_mask,
             dropout=0.0 if not self.training else self.attention_dropout, scaling=self.scaling, **kwargs,
         )
@@ -94,7 +94,7 @@ class MiniCPMAttention(nn.Module):
 class MiniCPMDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = MiniCPMAttention(config, layer_idx)
+        self.self_attn = MiniCPMAttn(config, layer_idx)
         self.mlp = MiniCPMMoE(config) if config.experts else MiniCPMMLP(config)
         self.input_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = MiniCPMRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -102,11 +102,11 @@ class MiniCPMDecoderLayer(GradientCheckpointingLayer):
 
     def forward(self, hidden_states, attention_mask=None, position_ids=None, cache=None,
                 use_cache=False, position_embeddings=None, **kwargs):
-        attention, _ = self.self_attn(
+        attn, _ = self.self_attn(
             self.input_layernorm(hidden_states), position_embeddings=position_embeddings,
             attention_mask=attention_mask, cache=cache, **kwargs,
         )
-        hidden_states = hidden_states + attention * self.residual_scale
+        hidden_states = hidden_states + attn * self.residual_scale
         return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states)) * self.residual_scale
 
 
@@ -119,7 +119,7 @@ class MiniCPMModelBase(TypedModelBase):
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": MiniCPMDecoderLayer,
-        "attentions": MiniCPMAttention,
+        "attentions": MiniCPMAttn,
     }
 
     @torch.no_grad()

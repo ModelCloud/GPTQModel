@@ -21,7 +21,7 @@ from ..runtime import initialization as init
 from .configuration_pangu import GPTPanguConfig
 
 
-class GPTPanguAttention(nn.Module):
+class GPTPanguAttn(nn.Module):
     bias: torch.Tensor
     masked_bias: torch.Tensor
 
@@ -103,7 +103,7 @@ class GPTPanguBlock(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.self_attn = GPTPanguAttention(config, layer_idx)
+        self.self_attn = GPTPanguAttn(config, layer_idx)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = GPTPanguMLP(config)
 
@@ -118,7 +118,7 @@ class GPTPanguBlock(nn.Module):
         output_attentions=False,
         **kwargs,
     ):
-        attention = self.self_attn(
+        attn = self.self_attn(
             self.input_layernorm(hidden_states),
             layer_past=layer_past,
             attention_mask=attention_mask,
@@ -127,9 +127,9 @@ class GPTPanguBlock(nn.Module):
             use_cache=use_cache,
             output_attentions=output_attentions,
         )
-        hidden_states = hidden_states + attention[0]
+        hidden_states = hidden_states + attn[0]
         hidden_states = hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
-        return (hidden_states,) + (attention[1:] if use_cache else attention[2:])
+        return (hidden_states,) + (attn[1:] if use_cache else attn[2:])
 
 
 class GPTPanguModelBase(TypedModelBase):
@@ -146,9 +146,9 @@ class GPTPanguModelBase(TypedModelBase):
         elif isinstance(module, nn.LayerNorm):
             init.ones_(module.weight)
             init.zeros_(module.bias)
-        elif isinstance(module, (GPTPanguAttention, GPTPanguMLP)):
+        elif isinstance(module, (GPTPanguAttn, GPTPanguMLP)):
             std = self.config.initializer_range / math.sqrt(2 * self.config.layers_hidden)
-            output = module.out if isinstance(module, GPTPanguAttention) else module.down
+            output = module.out if isinstance(module, GPTPanguAttn) else module.down
             init.normal_(output.weight, std=std)
 
 

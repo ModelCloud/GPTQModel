@@ -12,7 +12,7 @@ from ...runtime import BaseModelOutputWithPooling
 from .._qwen_delta import GatedDeltaNet, GatedRMSNorm, OffsetRMSNorm
 from .._qwen_delta import l2norm as l2norm
 from .._qwen_hybrid import (
-    HybridAttention,
+    HybridAttn,
     HybridDecoderLayer,
     HybridMultimodalRotaryEmbedding,
     HybridModelBase,
@@ -23,7 +23,7 @@ from ..qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
 from ..qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLForConditionalGeneration,
     Qwen3VLModel,
-    Qwen3VLVisionAttention,
+    Qwen3VLVisionAttn,
     Qwen3VLVisionBlock,
     Qwen3VLVisionMLP,
     Qwen3VLVisionModel,
@@ -46,7 +46,7 @@ class Qwen3_5MLP(Qwen2MoeMLP):
     pass
 
 
-class Qwen3_5Attention(HybridAttention):
+class Qwen3_5Attn(HybridAttn):
     norm_class = Qwen3_5RMSNorm
 
 
@@ -62,7 +62,7 @@ class Qwen3_5GatedDeltaNet(GatedDeltaNet):
 class Qwen3_5DecoderLayer(HybridDecoderLayer):
     mlp_class = Qwen3_5MLP
     delta_class = Qwen3_5GatedDeltaNet
-    attn_class = Qwen3_5Attention
+    attn_class = Qwen3_5Attn
     norm_class = Qwen3_5RMSNorm
 
 
@@ -81,7 +81,7 @@ class Qwen3_5TextModel(HybridTextModel, Qwen3_5ModelBase):
     layer_class = Qwen3_5DecoderLayer
     rotary_class = Qwen3_5TextRotaryEmbedding
     multimodal = True
-    _can_record_outputs = {"hidden_states": Qwen3_5DecoderLayer, "attentions": Qwen3_5Attention}
+    _can_record_outputs = {"hidden_states": Qwen3_5DecoderLayer, "attentions": Qwen3_5Attn}
 
 
 class Qwen3_5ForCausalLM(LeapQuantGenerationMixin, Qwen2ForCausalLM, Qwen3_5ModelBase):
@@ -96,7 +96,7 @@ class Qwen3_5ForCausalLM(LeapQuantGenerationMixin, Qwen2ForCausalLM, Qwen3_5Mode
         self.post_init()
 
 
-class Qwen3_5VisionAttention(Qwen3VLVisionAttention):
+class Qwen3_5VisionAttn(Qwen3VLVisionAttn):
     pass
 
 
@@ -117,7 +117,7 @@ class Qwen3_5VisionMLP(Qwen3VLVisionMLP):
 
 
 class Qwen3_5VisionBlock(Qwen3VLVisionBlock):
-    attention_class = Qwen3_5VisionAttention
+    attn_class = Qwen3_5VisionAttn
     mlp_class = Qwen3_5VisionMLP
 
 

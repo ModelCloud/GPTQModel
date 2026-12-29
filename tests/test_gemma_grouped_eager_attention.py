@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel_torch.gemma import _gemma_attention
-from gptqmodel_torch.gemma4_media import Gemma4VisionAttention
+from gptqmodel_torch.gemma import _gemma_attn
+from gptqmodel_torch.gemma4_media import Gemma4VisionAttn
 
 
 @pytest.fixture(params=["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"])
@@ -21,7 +21,7 @@ def test_unmasked_vision_attention_is_bidirectional(device):
         attention_dropout=1.0, rms_norm_eps=1e-6, use_clipped_linears=False,
     )
     torch.manual_seed(17)
-    attention = Gemma4VisionAttention(config, 0).to(device).eval()
+    attention = Gemma4VisionAttn(config, 0).to(device).eval()
     hidden = torch.randn(2, 5, 16, device=device)
     rotation = torch.ones(2, 5, 4, device=device), torch.zeros(2, 5, 4, device=device)
     valid = torch.ones(2, 1, 1, 5, dtype=torch.bool, device=device)
@@ -59,5 +59,5 @@ def test_grouped_gemma_matches_repeated_kv(device, dtype, mask_kind):
     else:
         scores = scores.masked_fill(~visible, torch.finfo(dtype).min)
     expected = scores.softmax(-1, dtype=torch.float32).to(dtype) @ v.repeat_interleave(4, dim=1)
-    actual = _gemma_attention(q, k, v, mask, scale, softcap)
+    actual = _gemma_attn(q, k, v, mask, scale, softcap)
     torch.testing.assert_close(actual, expected)

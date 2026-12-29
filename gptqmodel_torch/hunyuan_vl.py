@@ -10,7 +10,7 @@ from .checkpoint import rename_checkpoint_keys
 from .hunyuan import StandaloneHunyuan
 from .hunyuan_vl_config import hunyuan_ocr_text_config, hunyuan_ocr_vision_config
 from .llama import _positive_int, _RMSNorm, _UnpaddedCausalMask
-from .llava import _activation, _ImageTokenDecoder, _VisionAttention, _VisionLayer
+from .llava import _activation, _ImageTokenDecoder, _VisionAttn, _VisionLayer
 from .nn import select_rotary_axes
 from .qwen2_vl import _MultimodalPositions, _VisualPrefill
 
@@ -55,12 +55,12 @@ class _HunyuanText(_UnpaddedCausalMask, _MultimodalPositions, StandaloneHunyuan)
         return super().rotary_embeddings_for_step(position_ids, dtype, cache)
 
 
-class _OcrVisionAttention(_VisionAttention):
+class _OcrVisionAttn(_VisionAttn):
     output_projection_name = "out"
 
 
 class _OcrVisionLayer(_VisionLayer):
-    attention_class = _OcrVisionAttention
+    attn_class = _OcrVisionAttn
 
 
 class _HunyuanPatchEmbeddings(nn.Module):

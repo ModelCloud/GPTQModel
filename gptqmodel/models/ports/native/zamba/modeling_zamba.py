@@ -10,7 +10,7 @@ from ...runtime import create_causal_mask, create_recurrent_attention_mask
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...dbrx_ops import eager_attention_forward
+from ...dbrx_ops import eager_attn_forward
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
@@ -90,7 +90,7 @@ class ZambaMambaMixer(nn.Module):
         return self.out_proj(torch.cat(outputs, dim=1).transpose(1, 2).to(hidden_states.dtype))
 
 
-class ZambaAttention(nn.Module):
+class ZambaAttn(nn.Module):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.config = config
@@ -115,7 +115,7 @@ class ZambaAttention(nn.Module):
             q, k = mistral.apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, weights = attend(
             self,
             q,
@@ -133,10 +133,10 @@ class ZambaMLP(mistral.MistralMLP):
     pass
 
 
-class ZambaAttentionDecoderLayer(GradientCheckpointingLayer):
+class ZambaAttnDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.self_attn = ZambaAttention(config)
+        self.self_attn = ZambaAttn(config)
         self.mlp = ZambaMLP(config)
         self.input_layernorm = ZambaRMSNorm(config.attention_hidden_size, config.rms_norm_eps)
         self.pre_ff_layernorm = ZambaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -164,7 +164,7 @@ class ZambaMambaDecoderLayer(GradientCheckpointingLayer):
 class ZambaHybridLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.shared_transf = ZambaAttentionDecoderLayer(config)
+        self.shared_transf = ZambaAttnDecoderLayer(config)
         self.linear = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
         self.mamba_decoder = ZambaMambaDecoderLayer(config, layer_idx)
 
@@ -192,7 +192,7 @@ class ZambaModelBase(mistral.MistralModelBase):
 
     config_class = ZambaConfig
     _no_split_modules = ["ZambaMambaDecoderLayer", "ZambaHybridLayer"]
-    _can_record_outputs = {"hidden_states": ZambaMambaDecoderLayer, "attentions": ZambaAttention}
+    _can_record_outputs = {"hidden_states": ZambaMambaDecoderLayer, "attentions": ZambaAttn}
 
 
 class ZambaModel(ZambaModelBase):

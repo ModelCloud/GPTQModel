@@ -181,7 +181,7 @@ class AudioMLP(native.Phi4MultimodalAudioMLP):
         return self.net[2]
 
 
-class AudioAttention(native.Phi4MultimodalAudioAttention):
+class AudioAttn(native.Phi4MultimodalAudioAttn):
     def __init__(self, source):
         nn.Module.__init__(self)
         for name in ("config", "head_dim", "scaling", "attention_dropout"):
@@ -213,7 +213,7 @@ class Phi4MMAudioLayer(nn.Module):
         super().__init__()
         self.feed_forward_in = AudioMLP(source.feed_forward_in)
         self.feed_forward_out = AudioMLP(source.feed_forward_out)
-        self.self_attn = AudioAttention(source.self_attn)
+        self.self_attn = AudioAttn(source.self_attn)
         self.conv = source.conv
         self.layer_norm_att = source.layer_norm_att
         self.layer_norm = source.layer_norm

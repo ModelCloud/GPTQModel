@@ -132,7 +132,7 @@ def test_flint_attention_matches_reference_under_autocast():
 
     from gptqmodel.models.ports.native.flint.configuration_flint import FlintConfig
     from gptqmodel.models.ports.native.flint.modeling_flint import (
-        FlintAttention,
+        FlintAttn,
     )
 
     config = {
@@ -156,7 +156,7 @@ def test_flint_attention_matches_reference_under_autocast():
     reference_config = ReferenceConfig(**config)
     local_config = FlintConfig(**config)
     expected_attention = ReferenceAttention(reference_config, 0).eval().cuda()
-    actual_attention = FlintAttention(local_config, 0).eval().cuda()
+    actual_attention = FlintAttn(local_config, 0).eval().cuda()
     torch.manual_seed(0)
     with torch.no_grad():
         for name, parameter in expected_attention.named_parameters():

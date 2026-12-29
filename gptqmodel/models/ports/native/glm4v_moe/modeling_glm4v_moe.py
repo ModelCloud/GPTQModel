@@ -48,14 +48,14 @@ class Glm4vMoeTextRMSNorm(core.Glm4MoeRMSNorm):
     pass
 
 
-class Glm4vMoeTextAttention(core.Glm4MoeAttention):
+class Glm4vMoeTextAttn(core.Glm4MoeAttn):
     pass
 
 
 class Glm4vMoeTextDecoderLayer(Glm4MoeDecoderLayer):
     mlp_class = Glm4vMoeTextMLP
     moe_class = Glm4vMoeTextMoE
-    attention_class = Glm4vMoeTextAttention
+    attn_class = Glm4vMoeTextAttn
     norm_class = Glm4vMoeTextRMSNorm
 
     def __init__(self, config, layer_idx):

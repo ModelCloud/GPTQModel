@@ -26,7 +26,7 @@ from ...runtime import initialization as init
 from ..auto import NativeModelBase
 from ..decoder_forward import PreNormDecoderForward
 from ..expert_forward import GatedExpertsForward
-from ..hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1Attention, HunYuanDenseV1MLP
+from ..hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1Attn, HunYuanDenseV1MLP
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanMoEV1RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as HunYuanMoEV1RotaryEmbedding
 from .configuration_hunyuan_v1_moe import HunYuanMoEV1Config
@@ -36,7 +36,7 @@ class HunYuanMoEV1MLP(HunYuanDenseV1MLP):
     pass
 
 
-class HunYuanMoEV1Attention(HunYuanDenseV1Attention):
+class HunYuanMoEV1Attn(HunYuanDenseV1Attn):
     norm_class = HunYuanMoEV1RMSNorm
 
 
@@ -86,7 +86,7 @@ class HunYuanMoEV1DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = HunYuanMoEV1Attention(config, layer_idx)
+        self.self_attn = HunYuanMoEV1Attn(config, layer_idx)
         self.mlp = HunYuanMoEV1Moe(config, layer_idx)
         self.input_layernorm = HunYuanMoEV1RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = HunYuanMoEV1RMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -112,7 +112,7 @@ class HunYuanMoEV1ModelBase(NativeModelBase):
 
     _can_record_outputs = {
         "hidden_states": HunYuanMoEV1DecoderLayer,
-        "attentions": HunYuanMoEV1Attention,
+        "attentions": HunYuanMoEV1Attn,
         "router_logits": OutputRecorder(HunYuanMoEV1Gate, index=0),
     }
 

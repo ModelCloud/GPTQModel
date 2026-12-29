@@ -9,7 +9,7 @@ from .._qwen2_multimodal import ConditionalGeneration
 from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vModelBase, Glm4vTextModel
 from ..glm5_next.modeling_glm5_next import (
     Glm5NextRMSNorm,
-    Glm5NextVisionAttention,
+    Glm5NextVisionAttn,
     Glm5NextVisionBlock,
     Glm5NextVisionModel,
     Glm5NextVisionPatchMerger,
@@ -27,7 +27,7 @@ class GlmOcrVisionBlock(Glm5NextVisionBlock):
         width = config.hidden_size
         self.input_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
         self.post_attn_layernorm = Glm5NextRMSNorm(width, config.rms_norm_eps)
-        self.self_attn = Glm5NextVisionAttention(config, width)
+        self.self_attn = Glm5NextVisionAttn(config, width)
         self.mlp = vision.VisionMLP(config, width, True)
 
 

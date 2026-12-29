@@ -3,7 +3,7 @@
 """Grouped-query decoders with rotary positions and grouped sigmoid expert routing."""
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
-from .decoder_variants import _PartialRotaryAttention
+from .decoder_variants import _PartialRotaryAttn
 from .deepseek import _DeepseekLayer, _fp32_router_keys, _GroupedExpertDecoder
 from .glm_config import glm4_moe_config
 from .grouped_expert_config import grouped_expert_config, param2moe_config, sarvam_config, solar_open_config
@@ -11,7 +11,7 @@ from .llama import _rotary
 
 
 class _GroupedQueryExpertLayer(_DeepseekLayer):
-    attention_class = _PartialRotaryAttention
+    attn_class = _PartialRotaryAttn
 
 
 class _GroupedQueryExpertDecoder(_GroupedExpertDecoder):

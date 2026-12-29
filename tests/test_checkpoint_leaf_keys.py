@@ -21,11 +21,11 @@ from gptqmodel_torch.checkpoint_keys import (
         ("transformer.h.0.mlp.c_proj.weight", "transformer.h.0.mlp.down.weight"),
         (
             "transformer.h.0.attn.attention.q_proj.weight",
-            "transformer.h.0.self_attn.attention.q.weight",
+            "transformer.h.0.self_attn.attn.q.weight",
         ),
         (
             "transformer.h.0.attn.attention.out_proj.weight",
-            "transformer.h.0.self_attn.attention.out.weight",
+            "transformer.h.0.self_attn.attn.out.weight",
         ),
         ("model.layers.0.attention.q_proj.weight", "model.layers.0.self_attn.q.weight"),
         ("model.layers.0.encoder_attn.k_proj.weight", "model.layers.0.cross_attn.k.weight"),
@@ -39,7 +39,7 @@ def test_checkpoint_key_chain_normalizes_released_names(key, expected):
 
 
 def test_bert_attention_container_is_preserved_against_the_runtime_tree():
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_container_key
 
     # The BERT encoder block keeps a distinct ``attention`` container whose
@@ -48,7 +48,7 @@ def test_bert_attention_container_is_preserved_against_the_runtime_tree():
     exists = lambda path: path == "encoder.layer.0.attention"  # noqa: E731
     container = canonicalize_container_key(key, exists=exists)
     assert container == key
-    assert canonicalize_attention_key(container) == "encoder.layer.0.attention.self.q.weight"
+    assert canonicalize_attn_key(container) == "encoder.layer.0.attention.self.q.weight"
 
 
 def test_dense_gate_is_not_renamed_without_ffn_context():
@@ -61,7 +61,7 @@ def test_dense_gate_is_not_renamed_without_ffn_context():
     (
         "model.layers.1.self_attn.q.weight",
         "model.layers.1.self_attn.fused_qkv.weight",
-        "model.layers.1.self_attn.attention.out.weight",
+        "model.layers.1.self_attn.attn.out.weight",
         "model.layers.1.mlp.router.weight",
         "model.layers.1.mlp.down.weight",
         "model.layers.1.cross_attn.k.weight",
@@ -98,7 +98,7 @@ def test_loader_converter_validates_renames_and_is_idempotent():
     runtime = (
         "model.layers.1.self_attn.q.weight",
         "model.layers.1.self_attn.qkv.weight",
-        "model.layers.1.self_attn.attention.out.weight",
+        "model.layers.1.self_attn.attn.out.weight",
         "model.layers.3.mlp.gate.weight",
         "model.layers.3.mlp.down.weight",
         "model.layers.1.cross_attn.k.weight",

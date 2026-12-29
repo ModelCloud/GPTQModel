@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ...dbrx_ops import eager_attention_forward
+from ...dbrx_ops import eager_attn_forward
 from ...runtime import ALL_ATTENTION_FUNCTIONS
 from ..auto import NativeModelBase
 from .configuration_phi4_multimodal import Phi4MultimodalAudioConfig
@@ -43,7 +43,7 @@ class Phi4MultimodalAudioMLP(nn.Module):
         return self.dropout(self.down(value * self.act_fn(gate)))
 
 
-class Phi4MultimodalAudioAttention(nn.Module):
+class Phi4MultimodalAudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -63,7 +63,7 @@ class Phi4MultimodalAudioAttention(nn.Module):
             proj(hidden_states).reshape(b, s, -1, self.head_dim).transpose(1, 2)
             for proj in (self.q, self.k, self.v)
         )
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, _ = attend(
             self,
             q,
@@ -125,7 +125,7 @@ class Phi4MultimodalAudioConformerEncoderLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.feed_forward_in = Phi4MultimodalAudioMLP(config)
-        self.self_attn = Phi4MultimodalAudioAttention(config)
+        self.self_attn = Phi4MultimodalAudioAttn(config)
         self.conv = Phi4MultimodalAudioConvModule(config)
         self.feed_forward_out = Phi4MultimodalAudioMLP(config)
         self.layer_norm_att = nn.LayerNorm(config.hidden_size)
@@ -160,7 +160,7 @@ class Phi4MultimodalAudioNemoConvSubsampling(nn.Module):
         return x, mask
 
 
-class Phi4MultimodalAudioRelativeAttentionBias(nn.Module):
+class Phi4MultimodalAudioRelativeAttnBias(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.max_distance = config.bias_max_distance
@@ -199,7 +199,7 @@ class Phi4MultimodalAudioModel(Phi4MultimodalAudioModelBase):
         super().__init__(config)
         self.encoder_embedding = Phi4MultimodalAudioMeanVarianceNormLayer(config)
         self.embed = Phi4MultimodalAudioNemoConvSubsampling(config)
-        self.relative_attention_bias_layer = Phi4MultimodalAudioRelativeAttentionBias(config)
+        self.relative_attention_bias_layer = Phi4MultimodalAudioRelativeAttnBias(config)
         self.encoders = nn.ModuleList(
             Phi4MultimodalAudioConformerEncoderLayer(config) for _ in range(config.layers_hidden)
         )

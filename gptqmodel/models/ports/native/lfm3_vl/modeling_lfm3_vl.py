@@ -21,7 +21,7 @@ from ...runtime import (
 )
 from ...runtime import initialization as init
 from ..auto import NativeModelBase
-from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb, eager_attention_forward
+from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb, eager_attn_forward
 from ..lfm2.modeling_lfm2 import Lfm2MLP, Lfm2RMSNorm
 from ..lfm3.modeling_lfm3 import Lfm3Model
 from .configuration_lfm3_vl import Lfm3VlConfig, Lfm3VlVisionConfig
@@ -82,7 +82,7 @@ class Lfm3VlVisionShortConv(nn.Module):
         return self.out_proj(g * torch.cat(outputs))
 
 
-class Lfm3VlVisionAttention(nn.Module):
+class Lfm3VlVisionAttn(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.config = c
@@ -106,7 +106,7 @@ class Lfm3VlVisionAttention(nn.Module):
             self.q_norm(project(self.q)), self.k_norm(project(self.k)), *position_embeddings, unsqueeze_dim=1
         )
         q, k, v = (z.transpose(0, 1).unsqueeze(0).split(sizes, dim=2) for z in (q, k, project(self.v)))
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         values, weights = zip(
             *(fn(self, a, b, c, None, scaling=self.scaling, is_causal=False, **kwargs) for a, b, c in zip(q, k, v))
         )
@@ -120,7 +120,7 @@ class Lfm3VlVisionLayer(nn.Module):
         if self.is_conv:
             self.conv = Lfm3VlVisionShortConv(c)
         else:
-            self.self_attn = Lfm3VlVisionAttention(c)
+            self.self_attn = Lfm3VlVisionAttn(c)
         self.mlp = Lfm2MLP(c)
         self.operator_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
         self.ffn_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
@@ -149,7 +149,7 @@ class Lfm3VlModelBase(NativeModelBase):
 class Lfm3VlVisionModel(Lfm3VlModelBase):
     config_class = Lfm3VlVisionConfig
     input_modalities = ("image", "video")
-    _can_record_outputs = {"hidden_states": Lfm3VlVisionLayer, "attentions": Lfm3VlVisionAttention}
+    _can_record_outputs = {"hidden_states": Lfm3VlVisionLayer, "attentions": Lfm3VlVisionAttn}
 
     def __init__(self, config):
         super().__init__(config)

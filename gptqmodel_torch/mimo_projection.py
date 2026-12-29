@@ -20,7 +20,7 @@ class MiMoProjectionConfig(FlatConfigGroup):
     }
 
     @classmethod
-    def full_attention(cls, config):
+    def full_attn(cls, config):
         fused = config.get("model_type") == "mimo_v2"
         return cls(config.get("attention_heads", config.get("num_attention_heads", 128 if fused else 64)),
                    config.get("key_value_heads", config.get("num_key_value_heads", 8 if fused else 4)),
@@ -28,7 +28,7 @@ class MiMoProjectionConfig(FlatConfigGroup):
 
     @classmethod
     def from_members(cls, config, members):
-        return cls(**(vars(cls.full_attention(config)) | members))
+        return cls(**(vars(cls.full_attn(config)) | members))
 
     def validate(self):
         if any(type(value) is not int or value <= 0 for value in vars(self).values()):

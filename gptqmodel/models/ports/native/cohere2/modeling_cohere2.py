@@ -15,7 +15,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ..cohere.modeling_cohere import (
-    CohereAttention,
+    CohereAttn,
     CohereForCausalLM,
     CohereLayerNorm,
     CohereMLP,
@@ -23,7 +23,7 @@ from ..cohere.modeling_cohere import (
     CohereModelBase,
     CohereRotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
     repeat_kv,
     rotate_half,
 )
@@ -42,7 +42,7 @@ class Cohere2MLP(CohereMLP):
     pass
 
 
-class Cohere2Attention(CohereAttention):
+class Cohere2Attn(CohereAttn):
     _supports_qk_norm = False
     force_rope = False
 
@@ -63,7 +63,7 @@ class Cohere2DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Cohere2Attention(config, layer_idx)
+        self.self_attn = Cohere2Attn(config, layer_idx)
         self.mlp = Cohere2MLP(config)
         self.input_layernorm = Cohere2LayerNorm(config.hidden_size, config.layer_norm_eps)
 
@@ -72,16 +72,16 @@ class Cohere2DecoderLayer(GradientCheckpointingLayer):
         self, hidden_states, position_embeddings=None, attention_mask=None, cache=None, use_cache=False, **kwargs
     ):
         x = self.input_layernorm(hidden_states)
-        attention, _ = self.self_attn(
+        attn, _ = self.self_attn(
             x, position_embeddings=position_embeddings, attention_mask=attention_mask, cache=cache, **kwargs
         )
-        return hidden_states + attention + self.mlp(x)
+        return hidden_states + attn + self.mlp(x)
 
 
 class Cohere2ModelBase(CohereModelBase):
     config_class = Cohere2Config
     _no_split_modules = ["Cohere2DecoderLayer"]
-    _can_record_outputs = {"hidden_states": Cohere2DecoderLayer, "attentions": Cohere2Attention}
+    _can_record_outputs = {"hidden_states": Cohere2DecoderLayer, "attentions": Cohere2Attn}
 
 
 class Cohere2Model(CohereModel, Cohere2ModelBase):

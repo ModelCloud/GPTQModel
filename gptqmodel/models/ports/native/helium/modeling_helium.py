@@ -6,7 +6,7 @@ from torch import nn
 from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
 
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
@@ -16,7 +16,7 @@ from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
 from ..dense_mlp import ActivatedGatedMLP
-from ..gemma.modeling_gemma import GemmaAttention, GemmaDecoderLayer
+from ..gemma.modeling_gemma import GemmaAttn, GemmaDecoderLayer
 from .configuration_helium import HeliumConfig
 
 
@@ -35,7 +35,7 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return q * cosine + rotate_half(q) * sine, k * cosine + rotate_half(k) * sine
 
 
-class HeliumAttention(nn.Module):
+class HeliumAttn(nn.Module):
     rotate = staticmethod(apply_rotary_pos_emb)
 
     def __init__(self, config, layer_idx=None):
@@ -54,7 +54,7 @@ class HeliumAttention(nn.Module):
         self.v = nn.Linear(config.hidden_size, kv_width, bias=config.attention_bias)
         self.out = nn.Linear(query_width, config.hidden_size, bias=False)
 
-    forward = GemmaAttention.forward
+    forward = GemmaAttn.forward
 
 
 class HeliumMLP(ActivatedGatedMLP):
@@ -67,7 +67,7 @@ class HeliumDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx=None):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = HeliumAttention(config, layer_idx)
+        self.self_attn = HeliumAttn(config, layer_idx)
         self.mlp = HeliumMLP(config)
         self.input_layernorm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = HeliumRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -86,7 +86,7 @@ class HeliumModelBase(NativeModelBase):
     _no_split_modules = ["HeliumDecoderLayer"]
     _supports_flash_attn = _supports_sdpa = _supports_flex_attn = True
     _supports_attention_backend = _can_compile_fullgraph = True
-    _can_record_outputs = {"hidden_states": HeliumDecoderLayer, "attentions": HeliumAttention}
+    _can_record_outputs = {"hidden_states": HeliumDecoderLayer, "attentions": HeliumAttn}
 
 
 class HeliumModel(CausalMaskDecoderForward, HeliumModelBase):

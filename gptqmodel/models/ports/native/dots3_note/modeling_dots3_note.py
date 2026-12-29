@@ -59,9 +59,9 @@ class Dots3NoteTextIndexer(indexed.DeepseekV32Indexer):
     rotate = staticmethod(mla.apply_rotary_pos_emb_interleave)
 
 
-class Dots3NoteTextAttention(mla.DeepseekV3Attention):
+class Dots3NoteTextAttn(mla.DeepseekV3Attn):
     norm_class = Dots3NoteRMSNorm
-    indexed_mask = indexed.DeepseekV32Attention.indexed_mask
+    indexed_mask = indexed.DeepseekV32Attn.indexed_mask
 
     def __init__(self, config, layer_idx):
         self.layer_type = config.layer_types[layer_idx]
@@ -96,7 +96,7 @@ class Dots3NoteTextAttention(mla.DeepseekV3Attention):
         mask = attention_mask[self.layer_type] if isinstance(attention_mask, dict) else attention_mask
         if self.has_indexer:
             mask = self.indexed_mask(hidden_states, latent, rotary, mask, cache)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         y, w = attend(
             self,
             query,
@@ -146,7 +146,7 @@ class Dots3NoteTextMoE(mla.DeepseekV3MoE):
 
 
 class Dots3NoteTextDecoderLayer(mla.DeepseekV3DecoderLayer):
-    attention_class = Dots3NoteTextAttention
+    attn_class = Dots3NoteTextAttn
     norm_class = Dots3NoteRMSNorm
     mlp_class = Dots3NoteTextMLP
     moe_class = Dots3NoteTextMoE
@@ -168,7 +168,7 @@ class Dots3NoteModelBase(mla.DeepseekV3ModelBase):
     _no_split_modules = ["Dots3NoteTextDecoderLayer", "Dots3NoteAudioLayer", "Dots3NoteVisionBlock"]
     _can_record_outputs = {
         "hidden_states": Dots3NoteTextDecoderLayer,
-        "attentions": Dots3NoteTextAttention,
+        "attentions": Dots3NoteTextAttn,
         "router_logits": OutputRecorder(Dots3NoteTextTopkRouter, index=0),
     }
 
@@ -253,7 +253,7 @@ class Dots3NoteAudioRotaryEmbedding(mistral.MistralRotaryEmbedding):
 
 
 
-class Dots3NoteAudioAttention(nn.Module):
+class Dots3NoteAudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -275,7 +275,7 @@ class Dots3NoteAudioAttention(nn.Module):
         qr, kr = mla.apply_rotary_pos_emb(q[..., :width], k[..., :width], *position_embeddings)
         q = torch.cat((qr, q[..., width:]), -1)
         k = torch.cat((kr, k[..., width:]), -1)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         y, w = attend(
             self,
             q,
@@ -304,7 +304,7 @@ class Dots3NoteAudioMLP(nn.Module):
 class Dots3NoteAudioLayer(mistral.MistralDecoderLayer):
     def __init__(self, config):
         nn.Module.__init__(self)
-        self.self_attn = Dots3NoteAudioAttention(config)
+        self.self_attn = Dots3NoteAudioAttn(config)
         self.input_layernorm = Dots3NoteRMSNorm(config.hidden_size, 1e-6)
         self.mlp = Dots3NoteAudioMLP(config)
         self.post_attn_layernorm = Dots3NoteRMSNorm(config.hidden_size, 1e-6)
@@ -334,7 +334,7 @@ class Dots3NoteAudioModelBase(Dots3NoteModelBase):
     _supports_flash_attn = True
     _supports_flex_attn = True
     config_class = Dots3NoteAudioConfig
-    _can_record_outputs = {"hidden_states": Dots3NoteAudioLayer, "attentions": Dots3NoteAudioAttention}
+    _can_record_outputs = {"hidden_states": Dots3NoteAudioLayer, "attentions": Dots3NoteAudioAttn}
 
 
 class Dots3NoteAudioModel(Dots3NoteAudioModelBase):
@@ -394,7 +394,7 @@ class Dots3NoteVisionRotaryEmbedding(nn.Module):
         return phase.cos().to(x.dtype), phase.sin().to(x.dtype)
 
 
-class Dots3NoteVisionAttention(nn.Module):
+class Dots3NoteVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -414,7 +414,7 @@ class Dots3NoteVisionAttention(nn.Module):
         streams = torch.arange(cu_seqlens.numel() - 1, device=q.device).repeat_interleave(cu_seqlens.diff())
         same = streams[:, None] == streams
         mask = q.new_zeros((1, 1, len(q), len(q))).masked_fill(~same, torch.finfo(q.dtype).min)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, mla.eager_attn_forward)
         y, _ = attend(
             self,
             *(t.transpose(0, 1)[None] for t in (q, k, v)),
@@ -461,7 +461,7 @@ class Dots3NoteVisionBlock(nn.Module):
     def __init__(self, config, idx):
         super().__init__()
         self.input_layernorm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.self_attn = Dots3NoteVisionAttention(config)
+        self.self_attn = Dots3NoteVisionAttn(config)
         self.post_attn_layernorm = Dots3NoteRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = (
             Dots3NoteVisionMoE(config.per_layer_config[idx])

@@ -33,10 +33,10 @@ RELEASES = {
     "exaone35_32b": ((5120, 64, 40, 8, 27392, False), 579,
                      "f447133a23855bc2a7776c23baeb8997a1041f73596f6b856b634510843217a8"),
 }
-QUANTIZED = {"self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v",
-             "self_attn.attention.out", "mlp.gate", "mlp.up", "mlp.down"}
-BLOCKS = [["input_layernorm:!"], ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"],
-          ["self_attn.attention.out"], ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]]
+QUANTIZED = {"self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v",
+             "self_attn.attn.out", "mlp.gate", "mlp.up", "mlp.down"}
+BLOCKS = [["input_layernorm:!"], ["self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"],
+          ["self_attn.attn.out"], ["post_attn_layernorm:!"], ["mlp.gate", "mlp.up"], ["mlp.down"]]
 
 
 @pytest.mark.parametrize("release", RELEASES)
@@ -48,11 +48,20 @@ def test_actual_released_checkpoint_exact_meta_ownership(release):
         model = ExaoneForCausalLM(config)
     actual = set(model.state_dict())
     checkpoint = actual - {"lm_head.weight"} if tied else actual
+    # The pinned inventory predates the MLP and attention vocabulary migrations.
+    checkpoint = {
+        k.replace(".self_attn.attn.", ".self_attn.attention.")
+        .replace(".post_attn_layernorm.", ".post_attention_layernorm.")
+        .replace(".mlp.up.", ".mlp.c_fc_1.")
+        .replace(".mlp.gate.", ".mlp.c_fc_0.")
+        .replace(".mlp.down.", ".mlp.c_proj.")
+        for k in checkpoint
+    }
     if tied:
         assert model.lm_head.weight is model.transformer.token_embedding.weight
     assert len(checkpoint) == count
     assert hashlib.sha256("\n".join(sorted(checkpoint)).encode()).hexdigest() == keys_sha256
-    assert model.transformer.h[0].self_attn.attention.k.weight.shape == (
+    assert model.transformer.h[0].self_attn.attn.k.weight.shape == (
         config.num_key_value_heads * config.head_dim, config.hidden_size)
     assert len(model.transformer.h) == config.num_layers
     assert not any("inv_freq" in key for key in actual)
@@ -85,14 +94,14 @@ def test_live_decoder_plan_covers_all_checkpoint_owners(kv_heads, tied, device):
             assert plan.find(owner + ".undeclared") is None
             assert plan.find(owner + "_extra") is None
     for projection, role in [("q", "q"), ("k", "k"), ("v", "v")]:
-        assert plan.roles("self_attn.attention." + projection) == (role,)
+        assert plan.roles("self_attn.attn." + projection) == (role,)
     registry = json.loads((Path(__file__).parent / "fixtures/registered_module_plans.json").read_text())
     assert registry["models"]["exaone"] == "ExaOneQModel"
     assert registry["cases"]["ExaOneQModel/gptq"] == {"layers": ["transformer.h"], "blocks": BLOCKS}
 
 
-ATTENTION_GROUP = ("input_layernorm", ["self_attn.attention.q", "self_attn.attention.k", "self_attn.attention.v"], [])
-VALUE_GROUP = ("self_attn.attention.v", ["self_attn.attention.out"], [])
+ATTENTION_GROUP = ("input_layernorm", ["self_attn.attn.q", "self_attn.attn.k", "self_attn.attn.v"], [])
+VALUE_GROUP = ("self_attn.attn.v", ["self_attn.attn.out"], [])
 MLP_GROUPS = [("post_attn_layernorm", ["mlp.gate", "mlp.up"], []), ("mlp.up", ["mlp.down"], [])]
 
 

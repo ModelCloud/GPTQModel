@@ -17,7 +17,7 @@ from gptqmodel_torch.gemma4_media import (
     AudioTowerLayers as AudioTowerLayers,
 )
 from gptqmodel_torch.gemma4_media import (
-    Gemma4AudioAttention as Gemma4AudioAttention,
+    Gemma4AudioAttn,
 )
 from gptqmodel_torch.gemma4_media import (
     Gemma4AudioFeedForward as Gemma4AudioFeedForward,
@@ -41,7 +41,7 @@ from gptqmodel_torch.gemma4_media import (
     Gemma4ClippableLinear as Gemma4ClippableLinear,
 )
 from gptqmodel_torch.gemma4_media import (
-    Gemma4VisionAttention as Gemma4VisionAttention,
+    Gemma4VisionAttn,
 )
 from gptqmodel_torch.gemma4_media import (
     Gemma4VisionEncoder as Gemma4VisionEncoder,
@@ -74,7 +74,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attention_forward
+from ..gemma3.modeling_gemma3 import Gemma3TextScaledWordEmbedding, eager_attn_forward
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
 
 
@@ -87,7 +87,7 @@ from ..gemma4_unified.modeling_gemma4_unified import (
     Gemma4UnifiedModel,
     Gemma4UnifiedModelOutputWithPast,
     Gemma4UnifiedModelBase,
-    Gemma4UnifiedTextAttention,
+    Gemma4UnifiedTextAttn,
     Gemma4UnifiedTextDecoderLayer,
     Gemma4UnifiedTextModel,
     Gemma4UnifiedTextModelOutputWithPast,
@@ -218,7 +218,7 @@ class Gemma4ModelBase(Gemma4UnifiedModelBase):
         elif isinstance(module, Gemma4TextExperts):
             for weight in (module.gate_up_proj, module.down):
                 init.normal_(weight, std=self.config.initializer_range)
-        elif isinstance(module, Gemma4AudioAttention):
+        elif isinstance(module, Gemma4AudioAttn):
             init.constant_(module.softcap, module.cap)
             init.zeros_(module.per_dim_scale)
         elif isinstance(module, Gemma4AudioRelPositionalEncoding):
@@ -233,7 +233,7 @@ class Gemma4TextModel(Gemma4UnifiedTextModel, Gemma4ModelBase):
     output_class = Gemma4TextModelOutputWithPast
     _can_record_outputs = {
         "hidden_states": Gemma4TextDecoderLayer,
-        "attentions": Gemma4UnifiedTextAttention,
+        "attentions": Gemma4UnifiedTextAttn,
         "router_logits": OutputRecorder(Gemma4TextRouter, index=0),
     }
 
@@ -282,7 +282,7 @@ class Gemma4AudioModel(AudioTowerLayers, Gemma4ModelBase):
     config_class = Gemma4AudioConfig
     base_model_prefix = "model.audio_tower"
     main_input_name = "input_features"
-    _can_record_outputs = {"hidden_states": Gemma4AudioLayer, "attentions": Gemma4AudioAttention}
+    _can_record_outputs = {"hidden_states": Gemma4AudioLayer, "attentions": Gemma4AudioAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -300,7 +300,7 @@ class Gemma4VisionModel(VisionTowerLayers, Gemma4ModelBase):
     config_class = Gemma4VisionConfig
     main_input_name = "pixel_values"
     base_model_prefix = "model.vision_tower"
-    _can_record_outputs = {"hidden_states": Gemma4VisionEncoderLayer, "attentions": Gemma4VisionAttention}
+    _can_record_outputs = {"hidden_states": Gemma4VisionEncoderLayer, "attentions": Gemma4VisionAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -312,9 +312,9 @@ class Gemma4VisionModel(VisionTowerLayers, Gemma4ModelBase):
     def forward(self, pixel_values, pixel_position_ids, **kwargs):
         from ...runtime import create_bidirectional_mask
 
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result = self.encode_vision(
-            pixel_values, pixel_position_ids, vision_mask_factory=create_bidirectional_mask, vision_attention=attention, **kwargs
+            pixel_values, pixel_position_ids, vision_mask_factory=create_bidirectional_mask, vision_attention=attn, **kwargs
         )
         return BaseModelOutputWithPooling(last_hidden_state=result)
 

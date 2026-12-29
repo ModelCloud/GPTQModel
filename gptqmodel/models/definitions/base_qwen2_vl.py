@@ -80,12 +80,12 @@ class BaseQwen2VLGPTQ(BaseQModel):
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
         """Write checkpoint keys in the source HF layout (issue #6360)."""
-        from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+        from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
         from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
         released = CheckpointTranslator.convert_checkpoint_key(name, cls.CHECKPOINT_MAP)
         if name.startswith("model.language_model."):
-            return default_checkpoint_leaf(default_checkpoint_attention_key(released))
+            return default_checkpoint_leaf(default_checkpoint_attn_key(released))
         if released.startswith("visual.blocks."):
             parts = released.split(".")
             if len(parts) > 4:
@@ -223,7 +223,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
 
         return create_causal_mask
 
-    def _prepare_first_layer_attention_mask(
+    def _prepare_first_layer_attn_mask(
         self,
         attention_mask: Optional[torch.Tensor],
         *,
@@ -340,7 +340,7 @@ class BaseQwen2VLGPTQ(BaseQModel):
             position_ids=position_ids,
             cache=cache,
         )
-        first_layer_attention_mask = self._prepare_first_layer_attention_mask(
+        first_layer_attention_mask = self._prepare_first_layer_attn_mask(
             attention_mask,
             text_config=getattr(self.model.config, "text_config", self.model.config),
             inputs_embeds=inputs_embeds,

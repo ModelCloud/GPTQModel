@@ -5,8 +5,8 @@
 import torch
 from torch import nn
 
-from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
+from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -47,7 +47,7 @@ class MistralMLP(ActivatedGatedMLP):
         super().__init__(config.hidden_size, config.intermediate_size, config.hidden_act, bias=False)
 
 
-class MistralAttention(nn.Module):
+class MistralAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -79,7 +79,7 @@ class MistralAttention(nn.Module):
         q = self.scale_queries(q, kwargs.get("position_ids"))
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         result, weights = attend(
             self, q, k, v, attention_mask, scaling=self.scaling,
             dropout=self.attention_dropout if self.training else 0.0,
@@ -89,14 +89,14 @@ class MistralAttention(nn.Module):
 
 
 class MistralDecoderLayer(GradientCheckpointingLayer):
-    attention_class = MistralAttention
+    attn_class = MistralAttn
     mlp_class = MistralMLP
     norm_class = MistralRMSNorm
 
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = self.attention_class(config, layer_idx)
+        self.self_attn = self.attn_class(config, layer_idx)
         self.mlp = self.mlp_class(config)
         self.input_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
@@ -122,7 +122,7 @@ class MistralModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": MistralDecoderLayer, "attentions": MistralAttention}
+    _can_record_outputs = {"hidden_states": MistralDecoderLayer, "attentions": MistralAttn}
 
 
 class MistralModel(MistralModelBase):

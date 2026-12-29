@@ -15,7 +15,7 @@ class _CrossLayer(NamedTuple):
     values: torch.Tensor
 
 
-class _CrossAttentionCache:
+class _CrossAttnCache:
     """Encoder K/V projections are written once per decoder layer."""
 
     def __init__(self):
@@ -56,7 +56,7 @@ class _EncoderContext:
     decoder_prompt_mask: torch.Tensor | None = None
     ready: tuple = ()
     position: int = 0
-    cross_attention_cache: _CrossAttentionCache = field(default_factory=_CrossAttentionCache)
+    cross_attention_cache: _CrossAttnCache = field(default_factory=_CrossAttnCache)
 
 
 class EncoderDecoderAdapter:

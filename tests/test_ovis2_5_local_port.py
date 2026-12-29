@@ -133,12 +133,12 @@ def _vision_oracle(model, pixels, grids):
 
 def _released_llm_state(model):
     """Project the canonical port weights onto the Transformers oracle's names."""
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
     llm = model.llm
     return {
-        default_checkpoint_leaf(default_checkpoint_attention_key(name), llm): tensor
+        default_checkpoint_leaf(default_checkpoint_attn_key(name), llm): tensor
         for name, tensor in llm.state_dict().items()
     }
 
@@ -183,7 +183,7 @@ def test_vision_attention_training_dropout_matches_reference(dtype, backend):
     from transformers.models.ovis2_5.modeling_ovis2_5 import Ovis2_5VisionAttention
 
     from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Siglip2NavitConfig
-    from gptqmodel.models.ports.ovis2_5.vision_ovis2_5 import Siglip2Attention
+    from gptqmodel.models.ports.ovis2_5.vision_ovis2_5 import Siglip2Attn
 
     torch.manual_seed(11)
     reference = Ovis2_5VisionAttention(
@@ -191,7 +191,7 @@ def test_vision_attention_training_dropout_matches_reference(dtype, backend):
             hidden_size=32, num_attention_heads=4, attention_dropout=0.5, attn_implementation=backend,
         )
     ).to(dtype)
-    local = Siglip2Attention(
+    local = Siglip2Attn(
         Siglip2NavitConfig(
             hidden_size=32, num_attention_heads=4, attention_dropout=0.5, use_rope=True,
             attn_implementation=backend,

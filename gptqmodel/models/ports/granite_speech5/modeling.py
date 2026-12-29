@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel_torch.attention import eager_grouped_attention
+from gptqmodel_torch.attention import eager_grouped_attn
 
 from ..ctc import greedy_ctc_output
 from ..model_entry import TypedModelBase
@@ -35,7 +35,7 @@ def subsample_mask(keep, factor):
     return keep[:, :full * factor].unflatten(1, (full, factor)).all(-1)
 
 
-class GraniteSpeech5Attention(nn.Module):
+class GraniteSpeech5Attn(nn.Module):
     is_causal = False
     num_key_value_groups = 1
 
@@ -79,7 +79,7 @@ class GraniteSpeech5Attention(nn.Module):
             keys = F.pad(keep, (0, pad), value=False).reshape(-1, 1, 1, window)
             bias.masked_fill_(~keys, torch.finfo(bias.dtype).min)
 
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attn)
         context, _ = attend(
             self, q, k, v, attention_mask=bias, scaling=self.scaling,
             dropout=self.config.attention_dropout if self.training else 0.0,
@@ -127,7 +127,7 @@ class GraniteSpeech5Layer(GradientCheckpointingLayer):
         self.mlp_before_layernorm = nn.LayerNorm(config.hidden_size)
         self.mlp_before = Speech2TextMLP(config, bias=config.attention_bias)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size)
-        self.self_attn = GraniteSpeech5Attention(config)
+        self.self_attn = GraniteSpeech5Attn(config)
         self.conv_layernorm = nn.LayerNorm(config.hidden_size)
         self.conv = GraniteSpeech5Convolution(config, self.stride)
         self.mlp_layernorm = nn.LayerNorm(config.hidden_size)

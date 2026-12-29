@@ -6,8 +6,8 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_grouped_attention as eager_attention_forward
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import eager_grouped_attn as eager_attn_forward
+from gptqmodel_torch.attention import repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
@@ -36,7 +36,7 @@ class Phi3RotaryEmbedding(RotaryEmbedding):
     pass
 
 
-class Phi3Attention(nn.Module):
+class Phi3Attn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -63,8 +63,8 @@ class Phi3Attention(nn.Module):
         query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self,
             query,
             key,
@@ -102,7 +102,7 @@ class Phi3DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Phi3Attention(config, layer_idx)
+        self.self_attn = Phi3Attn(config, layer_idx)
         self.mlp = Phi3MLP(config)
         self.input_layernorm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attn_layernorm = Phi3RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -138,7 +138,7 @@ class Phi3ModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": Phi3DecoderLayer, "attentions": Phi3Attention}
+    _can_record_outputs = {"hidden_states": Phi3DecoderLayer, "attentions": Phi3Attn}
 
 
 class Phi3Model(Phi3ModelBase):

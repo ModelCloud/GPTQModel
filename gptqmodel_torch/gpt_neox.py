@@ -15,7 +15,7 @@ from .neox_config import neox_config, neox_japanese_config
 from .nn import apply_rotary_prefix
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         width = config["hidden_size"]
@@ -61,7 +61,7 @@ class _MLP(TwoProjectionMLP):
 
 
 class _Layer(nn.Module):
-    attention_class = _Attention
+    attn_class = _Attn
 
     def __init__(self, config, index, group):
         super().__init__()
@@ -70,14 +70,14 @@ class _Layer(nn.Module):
         eps = config["layer_norm_eps"]
         self.input_layernorm = nn.LayerNorm(width, eps=eps)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=eps)
-        self.self_attn = self.attention_class(config, index, group)
+        self.self_attn = self.attn_class(config, index, group)
         self.mlp = _MLP(config, group)
 
     def forward(self, hidden, rotations, mask, cache):
-        attention = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache)
+        attn = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache)
         if self.parallel:
-            return self.mlp(self.post_attn_layernorm(hidden)) + attention + hidden
-        hidden = hidden + attention
+            return self.mlp(self.post_attn_layernorm(hidden)) + attn + hidden
+        hidden = hidden + attn
         return self.mlp(self.post_attn_layernorm(hidden)) + hidden
 
 

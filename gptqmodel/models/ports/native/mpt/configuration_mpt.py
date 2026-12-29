@@ -27,7 +27,7 @@ from ...configuration import ModelingConfig
 
 @auto_docstring(checkpoint="mosaicml/mpt-7b")
 @strict
-class MptAttentionConfig(ModelingConfig):
+class MptAttnConfig(ModelingConfig):
     r"""
     attn_type (`str`, *optional*, defaults to `"multihead_attention"`):
         type of attention to use. Options: `"multihead_attention"`, `"multiquery_attention"`.
@@ -69,7 +69,7 @@ class MptAttentionConfig(ModelingConfig):
     alibi: bool = True
     alibi_bias_max: int = 8
 
-    def validate_attention_dropout(self):
+    def validate_attn_dropout(self):
         if not 0 <= self.attn_pdrop <= 1:
             raise ValueError("MPT attn_pdrop must be between zero and one.")
 
@@ -117,7 +117,7 @@ class MptConfig(TokenClassificationConfig):
     """
 
     model_type = "mpt"
-    sub_configs = {"attn_config": MptAttentionConfig}
+    sub_configs = {"attn_config": MptAttnConfig}
     attribute_map = {
         "num_attention_heads": "n_heads",
         "hidden_size": "d_model",
@@ -134,7 +134,7 @@ class MptConfig(TokenClassificationConfig):
     layer_norm_epsilon: float = 1e-5
     emb_pdrop: float | int = 0.0
     learned_pos_emb: bool = True
-    attn_config: dict | MptAttentionConfig | None = None
+    attn_config: dict | MptAttnConfig | None = None
     init_device: str = "cpu"
     logit_scale: float | str | None = None
     no_bias: bool = True
@@ -149,9 +149,9 @@ class MptConfig(TokenClassificationConfig):
 
     def __post_init__(self, **kwargs):
         if self.attn_config is None:
-            self.attn_config = MptAttentionConfig()
+            self.attn_config = MptAttnConfig()
         elif isinstance(self.attn_config, dict):
-            self.attn_config = MptAttentionConfig(**self.attn_config)
+            self.attn_config = MptAttnConfig(**self.attn_config)
         self.num_key_value_heads = 1 if self.attn_config.attn_type == "multiquery_attention" else self.n_heads
         super().__post_init__(**kwargs)
 

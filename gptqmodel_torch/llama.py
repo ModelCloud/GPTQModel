@@ -160,7 +160,7 @@ def _rotary(position_ids, head_dim, rope, dtype, *, interleaved=False):
     return cos.unsqueeze(1), sin.unsqueeze(1)
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     query_projection_name = "q"
     key_projection_name = "k"
     value_projection_name = "v"
@@ -243,10 +243,10 @@ class _Attention(nn.Module):
         q, k, v = self.position_and_cache(
             q, k, v, rotations, cache, cache_slot=cache_slot,
         )
-        y = self.attention_context(x, q, k, v, mask)
+        y = self.attn_context(x, q, k, v, mask)
         return self.project_output(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
-    def attention_context(self, x, q, k, v, mask):
+    def attn_context(self, x, q, k, v, mask):
         return self.attend(q, k, v, mask)
 
     def position_and_cache(self, q, k, v, rotations, cache, *, cache_slot=None):
@@ -274,7 +274,7 @@ class _Attention(nn.Module):
         )
 
 
-class _CanonicalAttention(_Attention):
+class _CanonicalAttn(_Attn):
     query_projection_name = "q"
     key_projection_name = "k"
     value_projection_name = "v"
@@ -285,7 +285,7 @@ class _CanonicalAttention(_Attention):
         return self.q(hidden), self.k(hidden), self.v(hidden)
 
 
-class _ProjectedNormAttention(_Attention):
+class _ProjectedNormAttn(_Attn):
     """Apply RMSNorm across the projected Q/K channels before splitting into heads."""
 
     norm_class = _RMSNorm
@@ -315,24 +315,24 @@ class _MLP(GatedMLP):
 
 
 class _Layer(nn.Module):
-    attention_class = _Attention
-    attention_name = "self_attn"
+    attn_class = _Attn
+    attn_name = "self_attn"
     mlp_class = _MLP
     mlp_name = "mlp"
     norm_class = _RMSNorm
 
-    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, mlp_class=None, attention_class=None):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, mlp_class=None, attn_class=None):
         super().__init__()
-        attention_class = self.attention_class if attention_class is None else attention_class
-        self.add_module(self.attention_name, attention_class(config, index, heads, kv_heads, head_dim, group))
+        attn_class = self.attn_class if attn_class is None else attn_class
+        self.add_module(self.attn_name, attn_class(config, index, heads, kv_heads, head_dim, group))
         self.add_module(self.mlp_name, (self.mlp_class if mlp_class is None else mlp_class)(config, group))
         width, epsilon = config["hidden_size"], config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = self.norm_class(width, epsilon)
         self.post_attn_layernorm = self.norm_class(width, epsilon)
 
-    def forward(self, x, rotations, mask, cache, **attention_inputs):
-        attention = self._modules[self.attention_name]
-        x = x + attention(self.input_layernorm(x), rotations, mask, cache, **attention_inputs)
+    def forward(self, x, rotations, mask, cache, **attn_inputs):
+        attn = self._modules[self.attn_name]
+        x = x + attn(self.input_layernorm(x), rotations, mask, cache, **attn_inputs)
         return x + self._modules[self.mlp_name](self.post_attn_layernorm(x))
 
 
@@ -604,7 +604,7 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
             elif window is not None:
                 mask = _window_mask(mask, cache, offset, length, window, x, i, chunked=self.chunked_attention)
             else:
-                mask = self.full_attention_mask(mask, offset, timeline, x)
+                mask = self.full_attn_mask(mask, offset, timeline, x)
             masks[window] = mask
         x = self.run_layers(x, input_ids, rotations, masks, cache, **layer_inputs)
         return self.finalize_layers(x, cache)
@@ -612,19 +612,19 @@ class _StandaloneDecoder(nn.Module, metaclass=StandaloneConfigBoundary):
     def finalize_layers(self, hidden, cache):
         return self.decoder_output(getattr(self.text_backbone, self.final_norm_name)(hidden), cache)
 
-    def full_attention_mask(self, mask, offset, timeline, hidden):
+    def full_attn_mask(self, mask, offset, timeline, hidden):
         length = hidden.size(1)
         if mask is None or mask.ndim == 2:
             if mask is not None and mask.shape != (hidden.size(0), offset + length):
                 raise ValueError("2-D attention_mask must cover the current and all cached tokens")
             if mask is not None or (offset and length > 1):
                 causal = torch.arange(offset + length, device=hidden.device) <= timeline[:, None]
-                return causal if mask is None else self.padding_attention_mask(causal, mask, hidden.dtype)
+                return causal if mask is None else self.padding_attn_mask(causal, mask, hidden.dtype)
         elif mask.ndim != 4:
             raise ValueError("attention_mask must be a 2-D padding mask or a 4-D attention mask")
         return mask
 
-    def padding_attention_mask(self, causal, padding, dtype):
+    def padding_attn_mask(self, causal, padding, dtype):
         return causal & padding[:, None, None, :].bool()
 
     def decoder_output(self, hidden, cache):
@@ -677,12 +677,12 @@ def _dynamic_ntk_frequencies(positions, head_dim, theta, factor, original_length
 
 
 class _UnpaddedCausalMask:
-    def padding_attention_mask(self, causal, padding, dtype):
+    def padding_attn_mask(self, causal, padding, dtype):
         queries, keys = causal.shape
         if (queries == keys or queries == 1) and padding.bool().all():
             # Select the same SDPA path for paged and direct unpadded decoding.
             return None
-        return super().padding_attention_mask(causal, padding, dtype)
+        return super().padding_attn_mask(causal, padding, dtype)
 
 
 class _ScaledRotaryDecoder(_StandaloneDecoder):
@@ -729,7 +729,7 @@ class _ScaledRotaryDecoder(_StandaloneDecoder):
 
 
 class _LlamaLayer(_Layer):
-    attention_class = _CanonicalAttention
+    attn_class = _CanonicalAttn
 
 
 class _LlamaBackbone(_ScaledRotaryDecoder):

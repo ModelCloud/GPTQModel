@@ -11,7 +11,7 @@ from gptqmodel_torch.phimoe_ops import longrope_tables, sparsemixer
 from ...rope_parameters import dynamic_rope_update
 from ...runtime import OutputRecorder
 from ..llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaRotaryEmbedding,
 )
 from ..mixtral import modeling_mixtral as mixtral
@@ -32,7 +32,7 @@ class PhimoeRotaryEmbedding(LlamaRotaryEmbedding):
         return rotary_cos_sin(position_ids, self.inv_freq, x.dtype, self.attention_scaling)
 
 
-class PhimoeAttention(LlamaAttention):
+class PhimoeAttn(LlamaAttn):
     pass
 
 
@@ -71,7 +71,7 @@ class PhimoeSparseMoeBlock(nn.Module):
 
 
 class PhimoeDecoderLayer(mixtral.MixtralDecoderLayer):
-    attention_class = PhimoeAttention
+    attn_class = PhimoeAttn
     norm_class = nn.LayerNorm
     mlp_class = PhimoeSparseMoeBlock
 
@@ -81,7 +81,7 @@ class PhimoeModelBase(mixtral.MixtralModelBase):
     _no_split_modules = ["PhimoeDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": PhimoeDecoderLayer,
-        "attentions": PhimoeAttention,
+        "attentions": PhimoeAttn,
         "router_logits": OutputRecorder(PhimoeTopKRouter, index=0),
     }
 

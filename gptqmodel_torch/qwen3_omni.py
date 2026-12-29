@@ -12,7 +12,7 @@ from .log_mel_encoder import (
     _AudioLayer,
     audio_sinusoids,
     chunk_log_mel_frames,
-    spatial_audio_attention_lengths,
+    spatial_audio_attn_lengths,
     spatial_audio_token_count,
 )
 from .mixtral import normalize_expert_index
@@ -61,7 +61,7 @@ class _SpatialAudioEncoder(nn.Module):
         lengths = [(length + 7) // 8 for length in lengths]
         packed = torch.cat([chunk[:length] for chunk, length in zip(x, lengths, strict=True)])
         frame_lengths = [recording.size(0) for recording in recordings]
-        groups = spatial_audio_attention_lengths(frame_lengths, self.audio_window.chunk_frames, self.attention_frames)
+        groups = spatial_audio_attn_lengths(frame_lengths, self.audio_window.chunk_frames, self.attention_frames)
         x = pad_sequence(packed.split(groups), batch_first=True)
         valid = torch.arange(x.size(1), device=x.device)[None] < x.new_tensor(groups, dtype=torch.long)[:, None]
         for layer in self.layers:

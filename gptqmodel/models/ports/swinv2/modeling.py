@@ -11,7 +11,7 @@ from ..donut.modeling import (
     DonutPatchMerge,
     DonutVisionStage,
     ShiftedWindowLayer,
-    WindowAttention,
+    WindowAttn,
 )
 from ..runtime import initialization as init
 from ..swin.checkpoint import normalize_checkpoint_state
@@ -33,7 +33,7 @@ class Swinv2PositionBias(nn.Module):
         return self.down(self.up(coords.to(self.up.weight.dtype)).relu())
 
 
-class Swinv2WindowAttention(WindowAttention):
+class Swinv2WindowAttn(WindowAttn):
     key_bias = False
 
     def __init__(self, config, width, heads):
@@ -56,7 +56,7 @@ class Swinv2WindowAttention(WindowAttention):
 
 
 class Swinv2Layer(ShiftedWindowLayer):
-    attention_class = Swinv2WindowAttention
+    attn_class = Swinv2WindowAttn
 
     def __init__(self, config, width, heads, *, shift, drop_path):
         super().__init__(config, width, heads, shift=shift, drop_path=drop_path)
@@ -64,8 +64,8 @@ class Swinv2Layer(ShiftedWindowLayer):
         self.post_feedforward_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
 
     def forward(self, hidden, height, width, *, always_partition=False, **kwargs):
-        attention, weights = self.window_attention(hidden, height, width, always_partition)
-        hidden = hidden + self.drop_path(self.post_self_attn_layernorm(attention))
+        attn, weights = self.window_attn(hidden, height, width, always_partition)
+        hidden = hidden + self.drop_path(self.post_self_attn_layernorm(attn))
         return hidden + self.drop_path(self.post_feedforward_layernorm(self.mlp(hidden))), weights
 
 
@@ -88,7 +88,7 @@ class Swinv2Encoder(SwinEncoder):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, Swinv2WindowAttention):
+        if isinstance(module, Swinv2WindowAttn):
             init.constant_(module.logit_scale, math.log(10))
 
 

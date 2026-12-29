@@ -26,7 +26,7 @@ def released_key_map(target, weights):
     first candidate present in ``weights`` wins. Keys with no runtime
     counterpart are omitted.
     """
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import (
         canonicalize_checkpoint_leaf,
         canonicalize_container_key,
@@ -43,7 +43,7 @@ def released_key_map(target, weights):
         # Container canonicalization only renames a container that exists in
         # the runtime tree (``attn`` -> ``self_attn``, ``mlp`` -> ``feed_forward``).
         container = canonicalize_container_key(name, exists=module_paths.__contains__)
-        attention = canonicalize_attention_key(container)
+        attention = canonicalize_attn_key(container)
         for candidate in (
             canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
             canonicalize_checkpoint_leaf(attention),

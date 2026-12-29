@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import torch
 
-from .baichuan_layers import Attention, RMSNorm, attention_bias, document_mask, normalized_logits
+from .baichuan_layers import Attn, RMSNorm, attn_bias, document_mask, normalized_logits
 from .dense_decoder_config import baichuan_config
 from .llama import _Layer, _StandaloneDecoder, packed_linear
 
 
-class _BaichuanAttention(Attention):
+class _BaichuanAttn(Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(SimpleNamespace(**config), index, linear=partial(packed_linear, config, group_size=group))
 
@@ -21,7 +21,7 @@ class _BaichuanAttention(Attention):
         if mask is None:
             keep = document_mask(x, x.size(1), 0, None, False)
             heads = self.num_heads if self.config.position_embedding_type == "alibi" else None
-            mask = attention_bias(x, keep, heads)
+            mask = attn_bias(x, keep, heads)
         output, _ = super().forward(
             x, attention_mask=mask, position_ids=positions, cache=cache, rotary_seq_len=mask.size(-1)
         )
@@ -29,7 +29,7 @@ class _BaichuanAttention(Attention):
 
 
 class _BaichuanLayer(_Layer):
-    attention_class = _BaichuanAttention
+    attn_class = _BaichuanAttn
     norm_class = RMSNorm
 
 
@@ -78,7 +78,7 @@ class StandaloneBaichuan(_StandaloneDecoder):
         else:
             keep = mask if mask.dtype == torch.bool else mask == 0
         heads = self.config["attention_heads"] if self.config["position_embedding_type"] == "alibi" else None
-        bias = attention_bias(x, keep, heads)
+        bias = attn_bias(x, keep, heads)
         return super().run_layers(x, input_ids, positions, {None: bias}, cache)
 
     def continuous_dispatch(self, **kwargs):

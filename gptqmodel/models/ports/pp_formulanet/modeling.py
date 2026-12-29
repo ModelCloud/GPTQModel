@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.vision_windows import (
-    grid_attention,
+    grid_attn,
     partition_vision_windows,
     restore_vision_windows,
 )
@@ -30,7 +30,7 @@ from ..speech_to_text.modeling import Speech2TextMLP
 from .configuration import PPFormulaNetConfig, PPFormulaNetVisionConfig
 
 
-class PPFormulaNetVisionAttention(nn.Module):
+class PPFormulaNetVisionAttn(nn.Module):
     def __init__(self, config, extent):
         super().__init__()
         width = config.hidden_size
@@ -43,7 +43,7 @@ class PPFormulaNetVisionAttention(nn.Module):
         self.rel_pos_w = nn.Parameter(torch.zeros(2 * extent - 1, self.head_dim)) if config.use_rel_pos else None
 
     def forward(self, hidden, output_attentions=True):
-        context, weights = grid_attention(
+        context, weights = grid_attn(
             self.fused_qkv(hidden), self.heads, self.rel_pos_h, self.rel_pos_w,
             dropout=self.dropout.p if self.training else 0.0, output_attentions=output_attentions,
         )
@@ -55,7 +55,7 @@ class PPFormulaNetVisionLayer(GradientCheckpointingLayer):
         super().__init__()
         self.window_size = window
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = PPFormulaNetVisionAttention(config, window or config.image_size // config.patch_size)
+        self.self_attn = PPFormulaNetVisionAttn(config, window or config.image_size // config.patch_size)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = Speech2TextMLP(config)
 
@@ -100,7 +100,7 @@ class PPFormulaNetVisionEncoder(TypedModelBase):
     supports_gradient_checkpointing = True
     _can_record_outputs = {
         "hidden_states": PPFormulaNetVisionLayer,
-        "attentions": OutputRecorder(PPFormulaNetVisionAttention, index=1),
+        "attentions": OutputRecorder(PPFormulaNetVisionAttn, index=1),
     }
 
     def __init__(self, config):
@@ -120,7 +120,7 @@ class PPFormulaNetVisionEncoder(TypedModelBase):
         super()._init_weights(module)
         if module is self and self.position_embedding is not None:
             init.zeros_(self.position_embedding)
-        if isinstance(module, PPFormulaNetVisionAttention) and module.rel_pos_h is not None:
+        if isinstance(module, PPFormulaNetVisionAttn) and module.rel_pos_h is not None:
             init.zeros_(module.rel_pos_h)
             init.zeros_(module.rel_pos_w)
 

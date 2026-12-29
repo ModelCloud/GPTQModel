@@ -91,7 +91,7 @@ def encode_tiles(self, pixel_values, aspect_ratio_ids, aspect_ratio_mask):
     return features
 
 
-class MllamaVisionAttention(nn.Module):
+class MllamaVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -116,11 +116,11 @@ class MllamaVisionAttention(nn.Module):
 
 
 class MllamaVisionEncoderLayer(nn.Module):
-    attention_class = MllamaVisionAttention
+    attn_class = MllamaVisionAttn
 
     def __init__(self, config, is_gated=False):
         super().__init__()
-        self.self_attn = self.attention_class(config)
+        self.self_attn = self.attn_class(config)
         self.mlp = self.make_mlp(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)

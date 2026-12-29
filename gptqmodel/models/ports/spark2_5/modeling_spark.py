@@ -97,7 +97,7 @@ def apply_rotary_pos_emb(x, cos, sin):
     return result.to(x.dtype)
 
 
-def eager_attention_forward(
+def eager_attn_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -148,7 +148,7 @@ class Spark2_5MLP(nn.Module):
         return self.down(self.act_fn(self.gate(x)) * self.up(x))
 
 
-class Spark2_5Attention(nn.Module):
+class Spark2_5Attn(nn.Module):
     def __init__(self, config: Spark2_5Config, layer_idx: int | None = None):
         super().__init__()
         self.config = config
@@ -205,10 +205,10 @@ class Spark2_5Attention(nn.Module):
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
 
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             q,
             k,
@@ -241,7 +241,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.hidden_size = config.hidden_size
 
-        self.self_attn = Spark2_5Attention(config=config, layer_idx=layer_idx)
+        self.self_attn = Spark2_5Attn(config=config, layer_idx=layer_idx)
         self.mlp = Spark2_5MLP(config)
         self.input_layernorm = Spark2_5RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.post_attn_layernorm = Spark2_5RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
@@ -300,7 +300,7 @@ class Spark2_5ModelBase(TypedModelBase):
     _no_split_modules = ["Spark2_5DecoderLayer"]  # noqa: RUF012
     _skip_keys_device_placement = ["cache"]  # noqa: RUF012
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": Spark2_5DecoderLayer, "attentions": Spark2_5Attention}  # noqa: RUF012
+    _can_record_outputs = {"hidden_states": Spark2_5DecoderLayer, "attentions": Spark2_5Attn}  # noqa: RUF012
 
     @classmethod
     def load(cls, src, *args, key_mapping=None, **kwargs):

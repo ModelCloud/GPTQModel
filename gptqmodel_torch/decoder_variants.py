@@ -12,7 +12,7 @@ from .activations import ACT2FN
 from .dense_decoder_config import hyperclovax_config, nanochat_config
 from .gemma import StandaloneGemma2, _Gemma2Layer, _GemmaLayer
 from .llama import (
-    _Attention,
+    _Attn,
     _Layer,
     _positive_float,
     _RMSNorm,
@@ -48,7 +48,7 @@ def _unweighted_rms_norm(width, eps):
     return nn.RMSNorm(width, eps=eps, elementwise_affine=False)
 
 
-class _NanoChatAttention(_Attention):
+class _NanoChatAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.per_head_qk_norm = True
@@ -57,7 +57,7 @@ class _NanoChatAttention(_Attention):
 
 
 class _NanoChatLayer(_Layer):
-    attention_class = _NanoChatAttention
+    attn_class = _NanoChatAttn
     mlp_class = _TwoProjectionMLP
     norm_class = staticmethod(_unweighted_rms_norm)
 
@@ -103,7 +103,7 @@ class _LayerNorm1P(nn.LayerNorm):
 class _TwoProjectionLayer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = self.attn_class(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _TwoProjectionMLP(config, group)
         if config["model_type"] == "nemotron":
             norm = _LayerNorm1P
@@ -143,13 +143,13 @@ class LayerRotaryEmbedding(nn.Module):
         return rotations
 
 
-class _PartialRotaryAttention(_Attention):
+class _PartialRotaryAttn(_Attn):
     def position_qk(self, q, k, rotations):
         return apply_rotary_prefix(q, *rotations), apply_rotary_prefix(k, *rotations)
 
 
 class _NemotronLayer(_TwoProjectionLayer):
-    attention_class = _PartialRotaryAttention
+    attn_class = _PartialRotaryAttn
 
 
 class StandaloneArcee(_StandaloneDecoder):

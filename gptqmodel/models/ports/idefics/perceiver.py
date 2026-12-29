@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.attention import split_heads
 
 
-class IdeficsPerceiverAttention(nn.Module):
+class IdeficsPerceiverAttn(nn.Module):
     def __init__(self, config, width):
         super().__init__()
         self.head_dim = config.head_dim
@@ -47,7 +47,7 @@ class IdeficsPerceiverMLP(nn.Module):
 class IdeficsPerceiverLayer(nn.Module):
     def __init__(self, config, width):
         super().__init__()
-        self.cross_attn = IdeficsPerceiverAttention(config, width)
+        self.cross_attn = IdeficsPerceiverAttn(config, width)
         self.post_attn_layernorm = nn.LayerNorm(width)
         self.mlp = IdeficsPerceiverMLP(width)
 

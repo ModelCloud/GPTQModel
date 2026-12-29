@@ -4,16 +4,16 @@
 
 import torch
 
-from .attention import bounded_math_attention, split_gated_query, split_heads
+from .attention import bounded_math_attn, split_gated_query, split_heads
 from .checkpoint import rename_checkpoint_keys
 from .deepseek import _RoutedMLP
 from .glm4_moe import _GroupedQueryExpertDecoder, _GroupedQueryExpertLayer
 from .grouped_expert_config import minicpm5_moe_config
-from .llama import _Attention, _FixedRowRMSNorm
+from .llama import _Attn, _FixedRowRMSNorm
 from .nn import CUDA_PROJECTION_TILE_ROWS, fixed_row_projection
 
 
-class _MiniCPM5Attention(_Attention):
+class _MiniCPM5Attn(_Attn):
     query_projection_name = "q_gate_proj"
     query_projection_multiplier = 2
 
@@ -24,12 +24,12 @@ class _MiniCPM5Attention(_Attention):
         query, key, value = self.position_and_cache(
             query.transpose(1, 2), key, value, rotations, cache, cache_slot=cache_slot,
         )
-        context = self.attention_context(x, query, key, value, mask).transpose(1, 2)
+        context = self.attn_context(x, query, key, value, mask).transpose(1, 2)
         return self.project_output((context * gate.sigmoid()).flatten(2))
 
     def attend(self, q, k, v, mask):
         if q.dtype in (torch.float16, torch.bfloat16):
-            return bounded_math_attention(q, k, v, mask, self.head_dim ** -0.5)
+            return bounded_math_attn(q, k, v, mask, self.head_dim ** -0.5)
         return super().attend(q, k, v, mask)
 
 
@@ -41,7 +41,7 @@ class _MiniCPM5Experts(_RoutedMLP):
 
 
 class _MiniCPM5Layer(_GroupedQueryExpertLayer):
-    attention_class = _MiniCPM5Attention
+    attn_class = _MiniCPM5Attn
     norm_class = _FixedRowRMSNorm
     routed_mlp_class = _MiniCPM5Experts
 

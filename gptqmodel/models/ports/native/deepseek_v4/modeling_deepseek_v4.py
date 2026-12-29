@@ -36,7 +36,7 @@ from gptqmodel_torch.deepseek_v4_ops import (
     _Router as _Router,
 )
 from gptqmodel_torch.deepseek_v4_ops import (
-    eager_attention_forward as eager_attention_forward,
+    eager_attn_forward,
 )
 from gptqmodel_torch.nn import rotary_cos_sin
 
@@ -138,7 +138,7 @@ class DeepseekV4Compressor(ops.DeepseekV4Compressor):
     indexer_class = DeepseekV4Indexer
 
 
-class DeepseekV4Attention(ops.V4AttentionForward, nn.Module):
+class DeepseekV4Attn(ops.V4AttnForward, nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -161,14 +161,14 @@ class DeepseekV4Attention(ops.V4AttentionForward, nn.Module):
         if self.layer_type != "sliding_attention":
             self.compressor = DeepseekV4Compressor(config, layer_idx)
 
-    def get_attention(self):
-        return ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+    def get_attn(self):
+        return ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
 
 
 class DeepseekV4DecoderLayer(ops.V4LayerForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = DeepseekV4Attention(config, layer_idx)
+        self.self_attn = DeepseekV4Attn(config, layer_idx)
         self.mlp = DeepseekV4SparseMoeBlock(config, layer_idx)
         self.input_layernorm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -202,7 +202,7 @@ class DeepseekV4ModelBase(NativeModelBase):
     _no_split_modules = ["DeepseekV4DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": DeepseekV4DecoderLayer,
-        "attentions": DeepseekV4Attention,
+        "attentions": DeepseekV4Attn,
         "router_logits": OutputRecorder(DeepseekV4TopKRouter, index=0),
     }
     _can_set_experts_implementation_cached_value = True

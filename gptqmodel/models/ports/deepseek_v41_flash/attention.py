@@ -3,10 +3,10 @@
 
 from gptqmodel_torch.deepseek_v41.attention import (
     DeepSeekV41FlashCache,
-    V41Attention,
-    V41AttentionState,
+    V41Attn,
+    V41AttnState,
     V41Compressor,
-    V41DraftAttention,
+    V41DraftAttn,
     V41Indexer,
     V41Rotary,
     _candidate_blocks,
@@ -19,10 +19,10 @@ from gptqmodel_torch.deepseek_v41.attention import (
 
 __all__ = [
     "DeepSeekV41FlashCache",
-    "V41Attention",
-    "V41AttentionState",
+    "V41Attn",
+    "V41AttnState",
     "V41Compressor",
-    "V41DraftAttention",
+    "V41DraftAttn",
     "V41Indexer",
     "V41Rotary",
     "_GrowingSequence",

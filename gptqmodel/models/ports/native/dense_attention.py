@@ -4,7 +4,7 @@
 from torch import nn
 
 
-class DenseGqaAttention(nn.Module):
+class DenseGqaAttn(nn.Module):
     """Register the ``q``, ``k``, ``v`` and ``out`` projections of a dense GQA decoder layer."""
 
     def __init__(self, config, layer_idx):

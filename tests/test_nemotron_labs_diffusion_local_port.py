@@ -19,7 +19,7 @@ from gptqmodel.models.ports.nemotron_labs_diffusion.generation import (
     _crop_dynamic_cache,
     _get_transfer_index,
 )
-from gptqmodel.models.ports.nemotron_labs_diffusion.modeling_ministral import attention_keep_mask
+from gptqmodel.models.ports.nemotron_labs_diffusion.modeling_ministral import attn_keep_mask
 from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from gptqmodel.utils.loading import load_model_config
 
@@ -374,7 +374,7 @@ def test_source_loss_and_block_mask_semantics(paradigm):
 
 
 def test_dense_training_mask_matches_independent_boolean_table():
-    mask = attention_keep_mask(8, 0, torch.device("cpu"), causal=False, block_size=2)
+    mask = attn_keep_mask(8, 0, torch.device("cpu"), causal=False, block_size=2)
     expected = torch.tensor([
         [1,1,0,0,0,0,0,0], [1,1,0,0,0,0,0,0],
         [0,0,1,1,1,1,0,0], [0,0,1,1,1,1,0,0],

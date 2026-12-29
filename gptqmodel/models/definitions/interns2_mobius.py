@@ -108,12 +108,12 @@ class InternS2MobiusQModel(BaseQwen3VLGPTQ):
         captured.pop("bank", None)
         return captured
 
-    def _build_layer_type_attention_mask(self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids):
+    def _build_layer_type_attn_mask(self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids):
         if layer_type == "linear_attention":
             from ..ports.interns2_mobius.modeling_interns2_mobius import _create_linear_mask
 
             return _create_linear_mask(raw_attention_mask, hidden_states, cache=None)
-        return super()._build_layer_type_attention_mask(
+        return super()._build_layer_type_attn_mask(
             text_config, layer_type, hidden_states, raw_attention_mask, position_ids
         )
 

@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import repeat_kv as repeat_kv
+from gptqmodel_torch.attention import repeat_kv
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -37,7 +37,7 @@ from ..auto import NativeModelBase
 from .configuration_gpt2 import GPT2Config
 
 
-def eager_attention_forward(module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask, scaling=None, dropout=0.0, **kwargs):
     groups = query.size(1) // key.size(1)
     if module.reorder_and_upcast_attn:
         with torch.autocast(device_type=query.device.type, enabled=False):
@@ -51,7 +51,7 @@ def eager_attention_forward(module, query, key, value, attention_mask, scaling=N
     return (weights @ repeat_kv(value, groups)).transpose(1, 2), weights
 
 
-class GPT2Attention(nn.Module):
+class GPT2Attn(nn.Module):
     def __init__(self, config, is_cross_attention=False, layer_idx=None):
         super().__init__()
         self.config = config
@@ -98,7 +98,7 @@ class GPT2Attention(nn.Module):
             store = cache.self_attention_cache if hasattr(cache, "cross_attention_cache") else cache
             if store is not None:
                 key, value = store.update(key, value, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = backend(self, query, key, value, attention_mask, scaling=self.scaling,
                                    dropout=self.config.attn_pdrop if self.training else 0.0,
                                    is_causal=self.is_causal and not cross, **kwargs)
@@ -122,10 +122,10 @@ class GPT2Block(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
-        self.self_attn = GPT2Attention(config, layer_idx=layer_idx)
+        self.self_attn = GPT2Attn(config, layer_idx=layer_idx)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         if config.add_cross_attention:
-            self.crossattention = GPT2Attention(config, is_cross_attention=True, layer_idx=layer_idx)
+            self.cross_attn = GPT2Attn(config, is_cross_attention=True, layer_idx=layer_idx)
             self.ln_cross_attn = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_epsilon)
         self.mlp = GPT2MLP(config.n_inner or 4 * config.hidden_size, config)
 
@@ -134,7 +134,7 @@ class GPT2Block(GradientCheckpointingLayer):
         attended, _ = self.self_attn(self.input_layernorm(hidden_states), cache, attention_mask, **kwargs)
         hidden_states = hidden_states + attended
         if encoder_hidden_states is not None:
-            cross, _ = self.crossattention(self.ln_cross_attn(hidden_states), cache, attention_mask,
+            cross, _ = self.cross_attn(self.ln_cross_attn(hidden_states), cache, attention_mask,
                                             encoder_hidden_states, encoder_attention_mask, **kwargs)
             hidden_states = hidden_states + cross
         return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
@@ -152,14 +152,14 @@ class GPT2ModelBase(NativeModelBase):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": GPT2Block,
-        "attentions": OutputRecorder(GPT2Attention, index=1, layer_name=".self_attn"),
-        "cross_attentions": OutputRecorder(GPT2Attention, index=1, layer_name=".crossattention"),
+        "attentions": OutputRecorder(GPT2Attn, index=1, layer_name=".self_attn"),
+        "cross_attentions": OutputRecorder(GPT2Attn, index=1, layer_name=".cross_attn"),
     }
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, (GPT2Attention, GPT2MLP)):
-            residual = module.out if isinstance(module, GPT2Attention) else module.down
+        if isinstance(module, (GPT2Attn, GPT2MLP)):
+            residual = module.out if isinstance(module, GPT2Attn) else module.down
             init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
 
 

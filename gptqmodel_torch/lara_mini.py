@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
 from .hybrid_config import lara_mini_config
 from .hybrid_decoder import HybridDecoder
-from .llama import _MLP, _Attention
+from .llama import _MLP, _Attn
 from .mixtral import SparseExpertMLP, normalize_expert_index
 from .olmo2 import _Olmo2Norm
 from .qwen_delta import GatedDeltaNet
@@ -36,7 +36,7 @@ class _LaraDeltaNet(GatedDeltaNet):
     gated_norm_class = _LaraGatedNorm
 
 
-class _LaraAttention(_Attention):
+class _LaraAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.per_head_qk_norm = True
@@ -64,7 +64,7 @@ class _LaraLayer(nn.Module):
         if self.kind == "linear_attention":
             self.linear_attn = packed_gated_delta(config, index, group, delta=_LaraDeltaNet)
         else:
-            self.self_attn = _LaraAttention(config, index, heads, kv_heads, head_dim, group)
+            self.self_attn = _LaraAttn(config, index, heads, kv_heads, head_dim, group)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm = _Olmo2Norm(width, eps)
         self.post_attn_layernorm = _Olmo2Norm(width, eps)

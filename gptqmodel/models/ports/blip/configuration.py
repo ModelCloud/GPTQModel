@@ -5,7 +5,7 @@
 from ..configuration import ModelingConfig
 
 
-class BlipAttentionConfig(ModelingConfig):
+class BlipAttnConfig(ModelingConfig):
     """Shared caption decoder and Q-Former block geometry."""
 
     hidden_size: int = 768
@@ -22,7 +22,7 @@ class BlipAttentionConfig(ModelingConfig):
             raise ValueError("BLIP attention heads must divide the hidden size")
 
 
-class BlipTextConfig(BlipAttentionConfig):
+class BlipTextConfig(BlipAttnConfig):
     model_type = "blip_text_model"
     base_config_key = "text_config"
 

@@ -8,12 +8,12 @@ from torch.nn import functional as F
 
 from ..m2m100.modeling import M2M100Decoder
 from ..model_entry import TypedModelBase
-from ..native.bart.modeling_bart import BartAttention
+from ..native.bart.modeling_bart import BartAttn
 from ..runtime import GradientCheckpointingLayer, OutputRecorder, capture_outputs, create_bidirectional_mask
 from ..runtime import initialization as init
 from ..speech_to_text.modeling import Speech2TextEncoderOutput, Speech2TextForConditionalGeneration, Speech2TextMLP
 from ..wav2vec2_conformer.modeling import (
-    Wav2Vec2ConformerAttention,
+    Wav2Vec2ConformerAttn,
     Wav2Vec2ConformerEncoderLayer,
     Wav2Vec2ConformerRelativePositions,
 )
@@ -32,7 +32,7 @@ class SeamlessM4TAdapterLayer(GradientCheckpointingLayer):
         self.residual_conv = nn.Conv1d(width, width * 2, **geometry)
         self.self_attn_layer_norm = nn.LayerNorm(width, eps=eps)
         self.self_attn_conv = nn.Conv1d(width, width * 2, **geometry)
-        self.self_attn = BartAttention(width, config.attention_heads, config.attention_dropout, config=config)
+        self.self_attn = BartAttn(width, config.attention_heads, config.attention_dropout, config=config)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=eps)
         self.mlp = Speech2TextMLP(config, activation_function=config.adapter_activation, hidden_size=width)
         self.dropout = nn.Dropout(config.adapter_dropout)
@@ -64,7 +64,7 @@ class SeamlessM4TSubsampler(nn.Module):
             for _ in range(config.adapter_layers)
         )
 
-    def attention_mask(self, mask, frames):
+    def attn_mask(self, mask, frames):
         lengths = mask.sum(-1)
         for layer in self.layers:
             lengths = layer.feature_lengths(lengths)
@@ -94,13 +94,13 @@ class SeamlessM4TConformer(nn.Module):
     def _make_positions(config):
         return Wav2Vec2ConformerRelativePositions()
 
-    def _attention_mask(self, state, attention_mask):
+    def _attn_mask(self, state, attention_mask):
         return create_bidirectional_mask(self.config, state, attention_mask)
 
     def forward(self, state, attention_mask=None):
         if attention_mask is not None:
             state = state.masked_fill(~attention_mask[:, :, None].bool(), 0)
-        mask = self._attention_mask(state, attention_mask)
+        mask = self._attn_mask(state, attention_mask)
         state = self.dropout(state)
         positions = self.positions(state)
         for layer in self.layers:
@@ -127,7 +127,7 @@ class SeamlessM4TSpeechEncoder(TypedModelBase):
     main_input_name = "input_features"
     _can_record_outputs = {
         "hidden_states": Wav2Vec2ConformerEncoderLayer,
-        "attentions": OutputRecorder(Wav2Vec2ConformerAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(Wav2Vec2ConformerAttn, index=1, layer_name="self_attn"),
     }
 
     def __init__(self, config):
@@ -145,7 +145,7 @@ class SeamlessM4TSpeechEncoder(TypedModelBase):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if self.config.position_mode == "relative" and isinstance(module, Wav2Vec2ConformerAttention):
+        if self.config.position_mode == "relative" and isinstance(module, Wav2Vec2ConformerAttn):
             init.xavier_uniform_(module.bias_u)
             init.xavier_uniform_(module.bias_v)
 
@@ -157,7 +157,7 @@ class SeamlessM4TSpeechEncoder(TypedModelBase):
         hidden = self.encoder(hidden, attention_mask)
         hidden = hidden + 0.5 * self.mlp(hidden)
         hidden = self.final_layernorm(self.subsampler(hidden, attention_mask))
-        keep = None if attention_mask is None else self.subsampler.attention_mask(attention_mask, hidden.shape[1])
+        keep = None if attention_mask is None else self.subsampler.attn_mask(attention_mask, hidden.shape[1])
         return Speech2TextEncoderOutput(last_hidden_state=hidden, attention_mask=keep)
 
 

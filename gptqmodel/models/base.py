@@ -1757,7 +1757,7 @@ def _global_state_reader(method):
 
 
 
-def resolve_calibration_attention_sinks(
+def resolve_calibration_attn_sinks(
     model_cls, quantize_config, calibration: CalibrationConfig, model_config=None,
 ) -> CalibrationConfig:
     """Resolve default attention-sink policies against the model definition.
@@ -1766,7 +1766,7 @@ def resolve_calibration_attention_sinks(
     ``exclude``/``weight`` defers to the model definition: off unless the model
     class body (not a base class) lists the run's quantization method in
     ``attention_sink_exclusion_methods`` and, if it defines
-    ``attention_sink_exclusion_applies(model_config)``, that predicate accepts
+    ``attn_sink_exclusion_applies(model_config)``, that predicate accepts
     the checkpoint (issue #6498). An explicit ``True`` / ``False`` always wins.
     Weight-only runs (no calibration rows) and staged GSQ resolve to ``False``.
 
@@ -1799,8 +1799,8 @@ def resolve_calibration_attention_sinks(
         and quantize_config.requires_calibration_dataset()
         and not (staged_gsq is not None and getattr(staged_gsq, "enabled", False))
     )
-    if default_enabled and "attention_sink_exclusion_applies" in model_cls.__dict__:
-        default_enabled = bool(getattr(model_cls, "attention_sink_exclusion_applies")(model_config))
+    if default_enabled and "attn_sink_exclusion_applies" in model_cls.__dict__:
+        default_enabled = bool(getattr(model_cls, "attn_sink_exclusion_applies")(model_config))
 
     changed = False
     resolved = []
@@ -3619,7 +3619,7 @@ class BaseQModel(nn.Module):
             raise ValueError(
                 "quantize() binds the model's dataset preparer; pass an unbound CalibrationConfig."
             )
-        calibration = resolve_calibration_attention_sinks(
+        calibration = resolve_calibration_attn_sinks(
             type(self), self.quantize_config, calibration, getattr(getattr(self, "model", None), "config", None)
         )
         if self.quantize_config.is_load_only():
@@ -5683,7 +5683,7 @@ class BaseQModel(nn.Module):
         return sanitized
 
     def _generate_with_runtime(self, runtime_generate, inputs=None, **kwargs):
-        def _normalize_generate_attention_mask(input_ids, attention_mask):
+        def _normalize_generate_attn_mask(input_ids, attention_mask):
             if not torch.is_tensor(attention_mask) or attention_mask.ndim <= 2:
                 return attention_mask
 
@@ -5703,7 +5703,7 @@ class BaseQModel(nn.Module):
             kwargs.setdefault("input_ids", inputs)
 
         if "attention_mask" in kwargs:
-            kwargs["attention_mask"] = _normalize_generate_attention_mask(
+            kwargs["attention_mask"] = _normalize_generate_attn_mask(
                 kwargs.get("input_ids"),
                 kwargs["attention_mask"],
             )
@@ -6004,7 +6004,7 @@ class BaseQModel(nn.Module):
                     kwargs["kv"] = kv_config
                 return self._generate_with_runtime(runtime_generate, inputs=inputs, **kwargs)
 
-            def _normalize_generate_attention_mask(input_ids, attention_mask):
+            def _normalize_generate_attn_mask(input_ids, attention_mask):
                 if not torch.is_tensor(attention_mask) or attention_mask.ndim <= 2:
                     return attention_mask
 
@@ -6019,7 +6019,7 @@ class BaseQModel(nn.Module):
                     raise ValueError("You passed in an `input` to `generate()` of type `str` but model is missing `model.tokenizer`. Please set `model.tokenizer = my_tokenizer`.")
                 inputs = self.tokenizer(inputs, return_tensors="pt", padding=True, padding_side="left")
                 if "attention_mask" in inputs:
-                    inputs["attention_mask"] = _normalize_generate_attention_mask(
+                    inputs["attention_mask"] = _normalize_generate_attn_mask(
                         inputs.get("input_ids"),
                         inputs["attention_mask"],
                     )
@@ -6031,7 +6031,7 @@ class BaseQModel(nn.Module):
 
             if hasattr(inputs, "get") and not torch.is_tensor(inputs):
                 if "attention_mask" in inputs:
-                    inputs["attention_mask"] = _normalize_generate_attention_mask(
+                    inputs["attention_mask"] = _normalize_generate_attn_mask(
                         inputs.get("input_ids"),
                         inputs["attention_mask"],
                     )
@@ -6044,7 +6044,7 @@ class BaseQModel(nn.Module):
                 )
 
             if "attention_mask" in kwargs:
-                kwargs["attention_mask"] = _normalize_generate_attention_mask(
+                kwargs["attention_mask"] = _normalize_generate_attn_mask(
                     kwargs.get("input_ids", inputs),
                     kwargs["attention_mask"],
                 )
@@ -6834,7 +6834,7 @@ class BaseQModel(nn.Module):
             return None
         return sliding_window_bidirectional_overlay(window)
 
-    def _build_layer_type_attention_masks(
+    def _build_layer_type_attn_masks(
         self,
         *,
         text_config,
@@ -6849,7 +6849,7 @@ class BaseQModel(nn.Module):
         del text_config, layer_types, hidden_states, raw_attention_mask, position_ids, source
         return None
 
-    def _build_layer_type_attention_mask(
+    def _build_layer_type_attn_mask(
         self,
         text_config,
         layer_type: str,
@@ -6997,7 +6997,7 @@ class BaseQModel(nn.Module):
         # those embeddings would index a rotary table that was never created.
         rope_parameters = getattr(text_config, "rope_parameters", None)
 
-        resolved_masks = self._build_layer_type_attention_masks(
+        resolved_masks = self._build_layer_type_attn_masks(
             text_config=text_config,
             layer_types=layer_types,
             hidden_states=hidden_states,
@@ -7012,7 +7012,7 @@ class BaseQModel(nn.Module):
             if resolved_masks is not None:
                 layer_type_mask = resolved_masks.get(layer_type, _LAYER_TYPE_MASK_UNSUPPORTED)
             else:
-                layer_type_mask = self._build_layer_type_attention_mask(
+                layer_type_mask = self._build_layer_type_attn_mask(
                     text_config=text_config,
                     layer_type=layer_type,
                     hidden_states=hidden_states,
@@ -7063,8 +7063,8 @@ class BaseQModel(nn.Module):
             # looked up in `by_type`.
             return value if isinstance(value, str) and value in layer_types else None
 
-        attention = getattr(layer, "self_attn", None)
-        declared = _declared(getattr(attention, "layer_type", None))
+        attn = getattr(layer, "self_attn", None)
+        declared = _declared(getattr(attn, "layer_type", None))
         if declared is None:
             declared = _declared(getattr(layer, "layer_type", None))
         if declared is None:
@@ -7081,7 +7081,7 @@ class BaseQModel(nn.Module):
         if declared is not None:
             return declared
 
-        index = getattr(attention, "layer_idx", None)
+        index = getattr(attn, "layer_idx", None)
         if not isinstance(index, int):
             index = getattr(layer, "layer_idx", None)
         if not isinstance(index, int):
@@ -7165,7 +7165,7 @@ class BaseQModel(nn.Module):
         AWQ replays the common parent of a multi-module scaling group to score
         the combined block. Some attention modules require arguments that the
         per-linear activation capture never records (TeleChat2's
-        ``TelechatAttention.forward`` needs ``residual`` and ``attention_mask``),
+        ``TelechatAttn.forward`` needs ``residual`` and ``attention_mask``),
         so the definition may add them here. Returning ``x`` unchanged and the
         same kwargs is the default for every other family.
         """

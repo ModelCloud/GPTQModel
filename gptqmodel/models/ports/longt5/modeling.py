@@ -7,11 +7,11 @@ from dataclasses import dataclass
 import torch
 from torch.nn import functional as F
 
-from gptqmodel_torch.attention import softcapped_eager_attention
+from gptqmodel_torch.attention import softcapped_eager_attn
 from gptqmodel_torch.baichuan_layers import RMSNorm
 
 from ..runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
-from ..t5.modeling import T5Attention, T5Encoder, T5ForConditionalGeneration, T5Layer, T5RelativeAttentionBias
+from ..t5.modeling import T5Attn, T5Encoder, T5ForConditionalGeneration, T5Layer, T5RelativeAttnBias
 from .configuration import LongT5Config, LongT5EncoderConfig
 
 
@@ -19,7 +19,7 @@ _MASK_PENALTY = -1e10
 
 
 @dataclass(frozen=True, slots=True)
-class _EncoderAttentionLayout:
+class _EncoderAttnLayout:
     bias: torch.Tensor
     fully_masked: torch.Tensor
     token_mask: torch.Tensor
@@ -50,7 +50,7 @@ def _sum_global_slots(hidden, token_mask, last_slot, block_size):
     return (full + tail * (slots == last_slot[:, None])[..., None]).to(hidden.dtype)
 
 
-class LongT5EncoderAttention(T5Attention):
+class LongT5EncoderAttn(T5Attn):
     def __init__(self, config, layer_idx, *, relative=False):
         super().__init__(config, layer_idx, relative=relative)
         self.block_size = config.local_radius + 1
@@ -58,7 +58,7 @@ class LongT5EncoderAttention(T5Attention):
         self.transient_global = config.encoder_attention_type == "transient-global"
         if self.transient_global:
             self.global_input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
-            self.global_relative_attention_bias = T5RelativeAttentionBias(config) if relative else None
+            self.global_relative_attention_bias = T5RelativeAttnBias(config) if relative else None
 
     def prepare_layout(self, token_mask, *, sdpa_dtype=None):
         block = self.block_size
@@ -88,7 +88,7 @@ class LongT5EncoderAttention(T5Attention):
             if sdpa_dtype == torch.float16:
                 bias = bias.clamp_min(torch.finfo(sdpa_dtype).min)
             bias = bias.to(sdpa_dtype).masked_fill(fully_masked[:, :, None, :, None], 0)
-        return _EncoderAttentionLayout(bias, fully_masked, token_mask, last_slot)
+        return _EncoderAttnLayout(bias, fully_masked, token_mask, last_slot)
 
     def forward(self, hidden_states, *, encoder_layout, attention_mask=None, relative_bias=None, cache=None, **kwargs):
         batch, length, _ = hidden_states.shape
@@ -122,7 +122,7 @@ class LongT5EncoderAttention(T5Attention):
         if implementation == "sdpa":
             query = query.masked_fill(encoder_layout.fully_masked[:, :, None, :, None].to(query.device), 0)
             bias = bias.to(query.dtype)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, softcapped_eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(implementation, softcapped_eager_attn)
         context, weights = attend(
             self, query.flatten(0, 1), key.flatten(0, 1), value.flatten(0, 1), bias, scaling=1.0,
             dropout=self.config.dropout if self.training else 0.0, **kwargs,
@@ -132,7 +132,7 @@ class LongT5EncoderAttention(T5Attention):
 
 
 class LongT5EncoderLayer(T5Layer):
-    _self_attention_class = LongT5EncoderAttention
+    _self_attn_class = LongT5EncoderAttn
 
 
 class LongT5Encoder(T5Encoder):
@@ -140,10 +140,10 @@ class LongT5Encoder(T5Encoder):
     _layer_class = LongT5EncoderLayer
     _can_record_outputs = {
         "hidden_states": LongT5EncoderLayer,
-        "attentions": OutputRecorder(LongT5EncoderAttention, index=1, layer_name="self_attn"),
+        "attentions": OutputRecorder(LongT5EncoderAttn, index=1, layer_name="self_attn"),
     }
 
-    def _prepare_attention_mask(self, hidden, attention_mask):
+    def _prepare_attn_mask(self, hidden, attention_mask):
         if hidden.size(1) == 0:
             raise ValueError("LongT5 requires at least one encoder token")
         first_attention = self.layers[0].self_attn

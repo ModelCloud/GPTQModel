@@ -27,7 +27,7 @@ class _SpatialResidual(nn.Module):
         return self.nin_shortcut(x) + self.conv2(self.dropout(F.silu(self.post_attn_layernorm(hidden))))
 
 
-class _SpatialAttention(nn.Module):
+class _SpatialAttn(nn.Module):
     def __init__(self, width):
         super().__init__()
         self.norm = _group_norm(width)
@@ -50,14 +50,14 @@ class _SpatialDownsample(nn.Module):
 
 
 class _SpatialStage(nn.Module):
-    def __init__(self, inputs, width, count, attention, downsample, dropout):
+    def __init__(self, inputs, width, count, attn, downsample, dropout):
         super().__init__()
         self.layers = nn.Sequential()
         for i in range(count):
             block = nn.Sequential()
             block.add_module("resnet", _SpatialResidual(inputs if i == 0 else width, width, dropout))
-            if attention:
-                block.add_module("self_attn", _SpatialAttention(width))
+            if attn:
+                block.add_module("self_attn", _SpatialAttn(width))
             self.layers.append(block)
         self.downsample = _SpatialDownsample(width) if downsample else nn.Identity()
 
@@ -69,12 +69,12 @@ class _ImageEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
         base, latent = config["base_channels"], config["latent_channels"]
-        multipliers, attention = config["channel_multiplier"], config["attn_resolutions"]
+        multipliers, attn = config["channel_multiplier"], config["attn_resolutions"]
         self.conv_in = nn.Conv2d(config["in_channels"], base, 3, padding=1)
         widths = [base, *(base * n for n in multipliers)]
         self.stages = nn.Sequential(*(
             _SpatialStage(
-                inputs, width, config["res_blocks"], config["resolution"] // 2**i in attention,
+                inputs, width, config["res_blocks"], config["resolution"] // 2**i in attn,
                 i < len(multipliers) - 1, config["dropout"],
             )
             for i, (inputs, width) in enumerate(zip(widths[:-1], widths[1:], strict=True))
@@ -82,7 +82,7 @@ class _ImageEncoder(nn.Module):
         width = widths[-1]
         self.mid = nn.Sequential()
         self.mid.add_module("block_1", _SpatialResidual(width, width, config["dropout"]))
-        self.mid.add_module("self_attn", _SpatialAttention(width))
+        self.mid.add_module("self_attn", _SpatialAttn(width))
         self.mid.add_module("block_2", _SpatialResidual(width, width, config["dropout"]))
         self.norm_out = _group_norm(width)
         self.conv_out = nn.Conv2d(width, latent, 3, padding=1)
@@ -120,13 +120,13 @@ class ApertusImageTokenizer(nn.Module, metaclass=StandaloneConfigBoundary):
         ):
             _positive_int(config[name], f"vision_config.{name}")
         multipliers = config["channel_multiplier"]
-        attention = config["attn_resolutions"]
+        attn = config["attn_resolutions"]
         if (
             config.get("model_type") not in (None, "apertus1p5_vision_tokenizer")
             or config["base_channels"] % 32 or not isinstance(multipliers, (tuple, list)) or not multipliers
             or any(type(n) is not int or n < 1 for n in multipliers)
-            or not isinstance(attention, (tuple, list))
-            or any(type(n) is not int or n < 1 for n in attention)
+            or not isinstance(attn, (tuple, list))
+            or any(type(n) is not int or n < 1 for n in attn)
         ):
             raise ValueError("Expected Apertus image tokenizer channel groups and resolution schedule")
         self.factor = 2 ** (len(multipliers) - 1)

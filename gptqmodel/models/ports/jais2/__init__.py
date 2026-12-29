@@ -7,7 +7,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaModel,
@@ -50,7 +50,7 @@ class Jais2DecoderLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = LlamaAttention(config, layer_idx)
+        self.self_attn = LlamaAttn(config, layer_idx)
         self.mlp = Jais2MLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
@@ -59,7 +59,7 @@ class Jais2DecoderLayer(GradientCheckpointingLayer):
 class Jais2Model(LlamaModelBase):
     config_class = Jais2Config
     _no_split_modules = ["Jais2DecoderLayer"]
-    _can_record_outputs = {"hidden_states": Jais2DecoderLayer, "attentions": LlamaAttention}
+    _can_record_outputs = {"hidden_states": Jais2DecoderLayer, "attentions": LlamaAttn}
     forward = LlamaModel.forward
 
     def __init__(self, config):

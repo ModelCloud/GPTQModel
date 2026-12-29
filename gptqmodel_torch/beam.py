@@ -9,7 +9,7 @@ from torch import nn
 
 from .attention import eager_gqa
 from .deepseek import _fp32_router_keys, _GroupedExpertDecoder, _RoutedMLP, _validate_groups
-from .llama import _MLP, _Attention, _positive_float, _positive_int, _rotary, packed_linear
+from .llama import _MLP, _Attn, _positive_float, _positive_int, _rotary, packed_linear
 from .llama_layers import gate_up_product
 from .mla import grouped_expert_indices
 from .nn import rms_norm, softcap_logits
@@ -47,11 +47,11 @@ def beam_query_scale(position_ids):
     return (1 + (position_ids[:, None, :, None].float() + 1) / 2048) ** 0.1
 
 
-def beam_attention_gate(attended, gate, bias):
+def beam_attn_gate(attended, gate, bias):
     return attended * (gate.reshape_as(attended) + bias[:, None]).sigmoid()
 
 
-class _BeamAttention(_Attention):
+class _BeamAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.scale = head_dim ** -0.5
@@ -68,9 +68,9 @@ class _BeamAttention(_Attention):
             return q_rot.to(q.dtype), k_rot.to(k.dtype)
         return (q.float() * positions).to(q.dtype), k
 
-    def attention_context(self, x, q, k, v, mask):
+    def attn_context(self, x, q, k, v, mask):
         attended, _ = eager_gqa(q, k, v, mask, self.scale, self.repeats, 0.0, False, causal=mask is None)
-        return beam_attention_gate(attended, self.gate(x), self.gate_bias).transpose(1, 2)
+        return beam_attn_gate(attended, self.gate(x), self.gate_bias).transpose(1, 2)
 
 
 class _BeamMLP(_MLP):
@@ -99,7 +99,7 @@ class _BeamLayer(nn.Module):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
         self.count = 2 + 2 * index
-        self.self_attn = _BeamAttention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _BeamAttn(config, index, heads, kv_heads, head_dim, group)
         mlp = _BeamMLP if config["mlp_layer_types"][index] == "dense" else _BeamSparseMLP
         self.mlp = mlp(config, group)
         width = config["hidden_size"]

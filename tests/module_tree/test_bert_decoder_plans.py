@@ -58,7 +58,7 @@ def test_decoder_quantization_plan(definition_name):
             assert not plan.find("output.adapter_modules").quantize
             assert name not in quantized
             continue
-        expected = isinstance(submodule, torch.nn.Linear) and not name.startswith("crossattention")
+        expected = isinstance(submodule, torch.nn.Linear) and not name.startswith("cross_attn")
         assert plan.find(name).quantize == expected
         assert (name in quantized) == expected
     assert len(quantized) == 6

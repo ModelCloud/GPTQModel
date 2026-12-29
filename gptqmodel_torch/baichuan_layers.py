@@ -72,7 +72,7 @@ class RotaryEmbedding(nn.Module):
                 (key * cos + rotate(key) * sin).to(dtype))
 
 
-class Attention(nn.Module):
+class Attn(nn.Module):
     def __init__(self, config, layer_idx, *, linear=nn.Linear):
         super().__init__()
         self.config = config
@@ -137,7 +137,7 @@ def document_mask(hidden, length, past, attention_mask, alibi):
     return keep
 
 
-def attention_bias(hidden, keep, alibi_heads=None, *, relative_positions=None):
+def attn_bias(hidden, keep, alibi_heads=None, *, relative_positions=None):
     mask = hidden.new_zeros(keep.shape)
     if alibi_heads is not None:
         slopes = hidden.new_tensor(_get_interleave(alibi_heads))

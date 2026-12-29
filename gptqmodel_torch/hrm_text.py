@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from .checkpoint import CheckpointIndexView, rename_checkpoint_keys, split_checkpoint_rows
-from .llama import _Attention, _Layer, _StandaloneDecoder, _UnpaddedCausalMask, packed_linear
+from .llama import _Attn, _Layer, _StandaloneDecoder, _UnpaddedCausalMask, packed_linear
 from .model_config import _positive_float, _positive_int
 from .nn import rms_norm
 
@@ -49,21 +49,21 @@ class _ParameterlessNorm(nn.Module):
         return rms_norm(x, self.eps)
 
 
-class _GatedAttention(_Attention):
+class _GatedAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.gate = packed_linear(
             config, config["hidden_size"], heads * head_dim, group, config.get("attention_bias", False),
         )
 
-    def attention_context(self, x, q, k, v, mask):
-        context = super().attention_context(x, q, k, v, mask)
+    def attn_context(self, x, q, k, v, mask):
+        context = super().attn_context(x, q, k, v, mask)
         gate = self.gate(x).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         return context * gate.sigmoid()
 
 
 class _HrmLayer(_Layer):
-    attention_class = _GatedAttention
+    attn_class = _GatedAttn
     norm_class = _ParameterlessNorm
 
 

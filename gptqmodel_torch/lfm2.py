@@ -7,7 +7,7 @@ from torch import nn
 from .checkpoint import rename_checkpoint_keys
 from .hybrid_decoder import HybridDecoder
 from .lfm_config import lfm2_config
-from .llama import _MLP, _Attention, _RMSNorm, packed_linear
+from .llama import _MLP, _Attn, _RMSNorm, packed_linear
 from .mamba import causal_depthwise
 
 
@@ -35,7 +35,7 @@ def export_lfm_mlp_key(name):
     )
 
 
-class _Lfm2Attention(_Attention):
+class _Lfm2Attn(_Attn):
     output_projection_name = "out"
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -70,7 +70,7 @@ class _ShortConv(nn.Module):
 
 
 class _Lfm2Block(nn.Module):
-    attention_class = _Lfm2Attention
+    attn_class = _Lfm2Attn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
@@ -80,7 +80,7 @@ class _Lfm2Block(nn.Module):
         if self.is_conv:
             self.conv = _ShortConv(config, index, group)
         else:
-            self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
+            self.self_attn = self.attn_class(config, index, heads, kv_heads, head_dim, group)
         self.operator_norm = _RMSNorm(width, eps)
         self.ffn_norm = _RMSNorm(width, eps)
         self.mlp = self.make_feed_forward(config, index, group)

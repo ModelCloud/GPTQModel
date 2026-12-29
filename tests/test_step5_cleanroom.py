@@ -238,7 +238,7 @@ def test_sparse_provider_groups_match_the_active_attention_geometry():
     config = Step5TextConfig(
         **settings, sparse_config={"enabled": True, "num_provider_groups": 2}
     )
-    assert config.attention_geometry(0)["num_attention_groups"] == 2
+    assert config.attn_geometry(0)["num_attention_groups"] == 2
     assert Step5TextConfig(**config.to_dict()).sparse_config.num_provider_groups == 2
 
 

@@ -18,7 +18,7 @@
 from huggingface_hub.dataclasses import strict
 from ...runtime import auto_docstring
 
-from gptqmodel_torch.inkling_sliding import SlidingAttentionConfig
+from gptqmodel_torch.inkling_sliding import SlidingAttnConfig
 from gptqmodel_torch.inkling_vocabulary import VocabularyConfig
 
 from ...configuration import ModelingConfig
@@ -76,8 +76,8 @@ class InklingTextConfig(InklingCheckpointVocabulary, GroupedConfigMixin, Modelin
 
     tie_word_embeddings = False
     VocabularyConfig = VocabularyConfig
-    SlidingAttentionConfig = SlidingAttentionConfig
-    config_groups = {"vocabulary": VocabularyConfig, "sliding_attention": SlidingAttentionConfig}
+    SlidingAttnConfig = SlidingAttnConfig
+    config_groups = {"vocabulary": VocabularyConfig, "sliding_attention": SlidingAttnConfig}
 
     model_type = "inkling_text"
     base_config_key = "text_config"
@@ -103,7 +103,7 @@ class InklingTextConfig(InklingCheckpointVocabulary, GroupedConfigMixin, Modelin
         "sliding_window": "sliding_window_size",
         "num_local_experts": "n_routed_experts",
         # checkpoints store `sconv_kernel_size`; without the mapping a fresh config has no such
-        # attribute (InklingAttention reads it) and a checkpoint value would bypass `conv_kernel_size`
+        # attribute (InklingAttn reads it) and a checkpoint value would bypass `conv_kernel_size`
         "sconv_kernel_size": "conv_kernel_size",
         # checkpoints advertise the context length as `model_max_length`
         "model_max_length": "max_position_embeddings",

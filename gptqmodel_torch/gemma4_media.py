@@ -9,13 +9,13 @@ from torch import nn
 from torch.nn import functional as F
 
 from .activations import ACT2FN
-from .gemma import _gemma_attention
+from .gemma import _gemma_attn
 from .gemma4 import _Norm
 from .nn import rotate_half
 
 
-def _vision_attention(module, q, k, v, mask, scaling, dropout=0.0, **kwargs):
-    out = _gemma_attention(q, k, v, mask, scaling, causal=module.is_causal, dropout=dropout)
+def _vision_attn(module, q, k, v, mask, scaling, dropout=0.0, **kwargs):
+    out = _gemma_attn(q, k, v, mask, scaling, causal=module.is_causal, dropout=dropout)
     return out.transpose(1, 2).contiguous(), None
 
 
@@ -126,7 +126,7 @@ class Gemma4AudioRelPositionalEncoding(nn.Module):
         return torch.cat((scaled.sin(), scaled.cos()), dim=-1).to(x.dtype)
 
 
-class Gemma4AudioAttention(nn.Module):
+class Gemma4AudioAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
@@ -223,7 +223,7 @@ class Gemma4AudioLayer(nn.Module):
         super().__init__()
         self.feed_forward1 = Gemma4AudioFeedForward(config)
         self.feed_forward2 = Gemma4AudioFeedForward(config)
-        self.self_attn = Gemma4AudioAttention(config, layer_idx)
+        self.self_attn = Gemma4AudioAttn(config, layer_idx)
         self.lconv1d = Gemma4AudioLightConv1d(config)
         for name in ("norm_pre_attn", "norm_post_attn", "norm_out"):
             setattr(self, name, _Norm(config.hidden_size, config.rms_norm_eps))
@@ -311,7 +311,7 @@ class Gemma4VisionRotaryEmbedding(nn.Module):
         return both_axes(angles.cos()), both_axes(angles.sin())
 
 
-class Gemma4VisionAttention(nn.Module):
+class Gemma4VisionAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -344,7 +344,7 @@ class Gemma4VisionAttention(nn.Module):
         q = project(self.q, self.q_norm, True)
         k = project(self.k, self.k_norm, True)
         v = project(self.v, self.v_norm, False)
-        attend = kwargs.pop("vision_attention", _vision_attention)
+        attend = kwargs.pop("vision_attention", _vision_attn)
         out, weights = attend(
             self,
             q,
@@ -374,7 +374,7 @@ class Gemma4VisionMLP(nn.Module):
 class Gemma4VisionEncoderLayer(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = Gemma4VisionAttention(config, layer_idx)
+        self.self_attn = Gemma4VisionAttn(config, layer_idx)
         self.mlp = Gemma4VisionMLP(config)
         for name in (
             "input_layernorm",

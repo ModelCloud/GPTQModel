@@ -13,7 +13,7 @@ from ...runtime import create_causal_mask
 from ...runtime import ModelOutput
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import eager_attn as eager_attn_forward
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -125,7 +125,7 @@ class CLIPTextEmbeddings(nn.Module):
         return inputs_embeds + self.position_embedding(position_ids)
 
 
-class CLIPAttention(nn.Module):
+class CLIPAttn(nn.Module):
     def __init__(self, config, *, qkv_bias=True):
         super().__init__()
         self.config = config
@@ -146,7 +146,7 @@ class CLIPAttention(nn.Module):
         query = self.q(hidden_states).reshape(shape).transpose(1, 2)
         key = self.k(hidden_states).reshape(shape).transpose(1, 2)
         value = self.v(hidden_states).reshape(shape).transpose(1, 2)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         attended, weights = attend(
             self, query, key, value, attention_mask, scaling=self.scale,
             dropout=self.dropout if self.training else 0.0, **kwargs,
@@ -167,18 +167,18 @@ class CLIPMLP(nn.Module):
 
 
 class CLIPEncoderLayer(GradientCheckpointingLayer):
-    attention_class = CLIPAttention
+    attn_class = CLIPAttn
 
     def __init__(self, config):
         super().__init__()
-        self.self_attn = self.attention_class(config)
+        self.self_attn = self.attn_class(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = CLIPMLP(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
     def forward(self, hidden_states, attention_mask, **kwargs):
-        attention, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, **kwargs)
-        hidden_states = hidden_states + attention
+        attn, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask, **kwargs)
+        hidden_states = hidden_states + attn
         return hidden_states + self.mlp(self.post_attn_layernorm(hidden_states))
 
 
@@ -207,7 +207,7 @@ class CLIPModelBase(NativeModelBase):
     _supports_flex_attn = True
     _supports_attention_backend = True
     _no_split_modules = ["CLIPEncoderLayer", "CLIPVisionEmbeddings", "CLIPTextEmbeddings"]
-    _can_record_outputs = {"hidden_states": CLIPEncoderLayer, "attentions": CLIPAttention}
+    _can_record_outputs = {"hidden_states": CLIPEncoderLayer, "attentions": CLIPAttn}
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -221,10 +221,10 @@ class CLIPModelBase(NativeModelBase):
             init.normal_(module.class_embedding, std=module.embed_dim ** -0.5 * factor)
             for table in (module.patch_embedding, module.position_embedding):
                 init.normal_(table.weight, std=module.config.initializer_range * factor)
-        elif isinstance(module, (CLIPAttention, CLIPMLP)):
+        elif isinstance(module, (CLIPAttn, CLIPMLP)):
             config = module.config
             residual_std = (2 * config.layers_hidden * config.hidden_size) ** -0.5 * factor
-            if isinstance(module, CLIPAttention):
+            if isinstance(module, CLIPAttn):
                 for linear in (module.q, module.k, module.v):
                     init.normal_(linear.weight, std=residual_std)
                 init.normal_(module.out.weight, std=config.hidden_size ** -0.5 * factor)

@@ -821,7 +821,7 @@ flowchart TD
     A["IQuestQ1Attention.forward"] --> B["Align cached K/V, positions and mask"]
     B --> C{"Attention weights or diagnostics requested?"}
     C -->|Yes| D["Compute full scores and reported tensors"]
-    C -->|No| E["attention_context uses grouped K/V and query tiles"]
+    C -->|No| E["attn_context uses grouped K/V and query tiles"]
     F["StandaloneIQuestQ1.forward"] --> E
     D --> G["Output projection"]
     E --> G

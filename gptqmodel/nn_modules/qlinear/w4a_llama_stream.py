@@ -193,7 +193,7 @@ def _attention_forward(self, hidden_states: W4AActivation, position_embeddings=N
     from gptqmodel.models.ports.native.llama.modeling_llama import (
         ALL_ATTENTION_FUNCTIONS,
         apply_rotary_pos_emb,
-        eager_attention_forward,
+        eager_attn_forward,
     )
 
     if not isinstance(hidden_states, W4AActivation):
@@ -212,10 +212,10 @@ def _attention_forward(self, hidden_states: W4AActivation, position_embeddings=N
     if cache is not None:
         key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-    attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-        self.config._attn_implementation, eager_attention_forward,
+    attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+        self.config._attn_implementation, eager_attn_forward,
     )
-    attn_output, attn_weights = attention_interface(
+    attn_output, attn_weights = attn_interface(
         self, query_states, key_states, value_states, attention_mask,
         dropout=0.0 if not self.training else self.attention_dropout,
         scaling=self.scaling, **kwargs,

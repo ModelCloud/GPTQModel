@@ -12,13 +12,13 @@ from .checkpoint import CheckpointIndexView
 from .deepseek_config import _validate_groups as _validate_groups
 from .deepseek_config import deepseek_config, sarvam_mla_config, youtu_config
 from .expert_selection import packed_selection
-from .llama import _MLP, _Attention, _Layer, _RMSNorm, _StandaloneDecoder, packed_linear
+from .llama import _MLP, _Attn, _Layer, _RMSNorm, _StandaloneDecoder, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .mla import deepseek_v2_topk, deepseek_v3_topk, expand_mla_key_value, rotate_complex_pairs
 from .nn import apply_rotary_prefix
 
 
-class _LatentAttention(nn.Module):
+class _LatentAttn(nn.Module):
     output_projection_name = "out"
     query_expansion_name = "q_b_proj"
     fused_query_gate = False
@@ -179,14 +179,14 @@ def _fp32_router_keys(model, *, layers="model.layers"):
 
 
 class _DeepseekLayer(_Layer):
-    attention_class = _LatentAttention
+    attn_class = _LatentAttn
     routed_mlp_class = _RoutedMLP
     dense_mlp_class = _MLP
 
-    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, attention=None):
+    def __init__(self, config, index, heads, kv_heads, head_dim, group, *, attn=None):
         nn.Module.__init__(self)
         self.self_attn = (
-            self.attention_class(config, index, heads, kv_heads, head_dim, group) if attention is None else attention
+            self.attn_class(config, index, heads, kv_heads, head_dim, group) if attn is None else attn
         )
         sparse = config["mlp_layer_types"][index] != "dense"
         mlp = self.routed_mlp_class if sparse and config["n_routed_experts"] else self.dense_mlp_class
@@ -231,8 +231,8 @@ class StandaloneDeepseekV3(_GroupedExpertDecoder):
 
 class _DeepseekV2Layer(_DeepseekLayer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
-        attention = None if config.get("use_mla", True) else _Attention(config, index, heads, kv_heads, head_dim, group)
-        super().__init__(config, index, heads, kv_heads, head_dim, group, attention=attention)
+        attn = None if config.get("use_mla", True) else _Attn(config, index, heads, kv_heads, head_dim, group)
+        super().__init__(config, index, heads, kv_heads, head_dim, group, attn=attn)
 
 
 class StandaloneDeepseekV2(StandaloneDeepseekV3):

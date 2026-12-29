@@ -94,12 +94,12 @@ class Xing4_0QModel(BaseQModel):
         """
 
         nodes = super().awq_get_modules_for_scaling(module, input_feat, module_kwargs)
-        attention = getattr(module, "self_attn", None)
+        attn = getattr(module, "self_attn", None)
         readers = {}
         for norm_name, consumer_name in (("q_a_layernorm", "q_b_proj"), ("kv_a_layernorm", "kv_b_proj")):
-            norm = getattr(attention, norm_name, None)
+            norm = getattr(attn, norm_name, None)
             if norm is not None:
-                readers[id(norm)] = getattr(attention, consumer_name, None)
+                readers[id(norm)] = getattr(attn, consumer_name, None)
         return [
             node
             for node in nodes

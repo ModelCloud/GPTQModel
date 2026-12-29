@@ -16,7 +16,7 @@ name comparison.
 
 import torch
 
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import (
     canonicalize_checkpoint_leaf,
     canonicalize_container_key,
@@ -32,7 +32,7 @@ def canonical_name(name: str) -> str:
     parts = ["gate" if part == "router" else part for part in parts]
     name = ".".join(parts)
     return canonicalize_checkpoint_leaf(
-        canonicalize_attention_key(canonicalize_container_key(name))
+        canonicalize_attn_key(canonicalize_container_key(name))
     )
 
 

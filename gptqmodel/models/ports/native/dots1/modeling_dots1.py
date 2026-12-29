@@ -6,7 +6,7 @@ from ...runtime import create_masks_for_generate
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as mla
-from ..dense_attention import DenseGqaAttention
+from ..dense_attention import DenseGqaAttn
 from ..llama.modeling_llama import LlamaRotaryEmbedding
 from ..mistral import modeling_mistral as mistral
 from ..qwen3 import modeling_qwen3 as qwen
@@ -29,7 +29,7 @@ class Dots1Experts(mla.DeepseekV3Experts):
     pass
 
 
-class Dots1Attention(DenseGqaAttention):
+class Dots1Attn(DenseGqaAttn):
     norm_class = Dots1RMSNorm
 
     def __init__(self, config, layer_idx):
@@ -50,10 +50,10 @@ class Dots1Attention(DenseGqaAttention):
         q, k = qwen.apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, qwen.eager_attention_forward
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, qwen.eager_attn_forward
         )
-        context, weights = attention(
+        context, weights = attn(
             self,
             q,
             k,
@@ -78,7 +78,7 @@ class Dots1MoE(mla.DeepseekV3MoE):
 
 
 class Dots1DecoderLayer(mla.DeepseekV3DecoderLayer):
-    attention_class = Dots1Attention
+    attn_class = Dots1Attn
     norm_class = Dots1RMSNorm
     moe_class = Dots1MoE
     mlp_class = Dots1MLP
@@ -91,7 +91,7 @@ class Dots1ModelBase(mla.DeepseekV3ModelBase):
     _no_split_modules = ["Dots1DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": Dots1DecoderLayer,
-        "attentions": Dots1Attention,
+        "attentions": Dots1Attn,
         "router_logits": OutputRecorder(Dots1TopkRouter, index=0),
     }
 
@@ -102,7 +102,7 @@ class Dots1Model(Dots1ModelBase, mla.DeepseekV3Model):
     norm_class = Dots1RMSNorm
 
     @staticmethod
-    def prepare_attention_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
+    def prepare_attn_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
         return create_masks_for_generate(config, states, mask, cache, position_ids=position_ids)
 
 

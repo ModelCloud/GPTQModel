@@ -245,7 +245,7 @@ def test_qianfan_ocr_vision_attention_qk_norm_matches_reference(dtype, atol, rto
         QianfanOCRVisionAttention as ReferenceAttention,
     )
 
-    from gptqmodel.models.ports.qianfan_ocr.modeling import QianfanOCRVisionAttention as LocalAttention
+    from gptqmodel.models.ports.qianfan_ocr.modeling import QianfanOCRVisionAttn as LocalAttn
 
     options = {
         "hidden_size": 32,
@@ -260,7 +260,7 @@ def test_qianfan_ocr_vision_attention_qk_norm_matches_reference(dtype, atol, rto
     torch.manual_seed(21)
     reference = ReferenceAttention(transformers.QianfanOCRVisionConfig(**options)).to(dtype).eval()
     torch.manual_seed(21)
-    local = LocalAttention(QianfanOCRVisionConfig(**options)).to(dtype).eval()
+    local = LocalAttn(QianfanOCRVisionConfig(**options)).to(dtype).eval()
     with torch.no_grad():
         local.fused_qkv.weight.copy_(
             torch.cat((reference.q_proj.weight, reference.k_proj.weight, reference.v_proj.weight))
@@ -296,7 +296,7 @@ def test_qianfan_ocr_vision_attention_projection_dropout_matches_reference():
         QianfanOCRVisionAttention as ReferenceAttention,
     )
 
-    from gptqmodel.models.ports.qianfan_ocr.modeling import QianfanOCRVisionAttention as LocalAttention
+    from gptqmodel.models.ports.qianfan_ocr.modeling import QianfanOCRVisionAttn as LocalAttn
 
     options = {
         "hidden_size": 32,
@@ -311,7 +311,7 @@ def test_qianfan_ocr_vision_attention_projection_dropout_matches_reference():
     torch.manual_seed(21)
     reference = ReferenceAttention(transformers.QianfanOCRVisionConfig(**options)).train()
     torch.manual_seed(21)
-    local = LocalAttention(QianfanOCRVisionConfig(**options)).train()
+    local = LocalAttn(QianfanOCRVisionConfig(**options)).train()
     with torch.no_grad():
         local.fused_qkv.weight.copy_(
             torch.cat((reference.q_proj.weight, reference.k_proj.weight, reference.v_proj.weight))

@@ -23,15 +23,15 @@ from ...runtime import (
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
-from ..dense_attention import DenseGqaAttention
+from ..dense_attention import DenseGqaAttn
 from ..llama.modeling_llama import LlamaMLP as SmolLM3MLP
 from ..llama.modeling_llama import LlamaRMSNorm as SmolLM3RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as SmolLM3RotaryEmbedding
-from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
+from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attn_forward
 from .configuration_smollm3 import SmolLM3Config
 
 
-class SmolLM3Attention(DenseGqaAttention):
+class SmolLM3Attn(DenseGqaAttn):
 
     @lpcd_gqa(
         rotary_enabled=lambda module: module.config.no_rope_layers[module.layer_idx],
@@ -51,8 +51,8 @@ class SmolLM3Attention(DenseGqaAttention):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self,
             query,
             key,
@@ -72,7 +72,7 @@ class SmolLM3DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = SmolLM3Attention(config, layer_idx)
+        self.self_attn = SmolLM3Attn(config, layer_idx)
         self.mlp = SmolLM3MLP(config)
         self.input_layernorm = SmolLM3RMSNorm(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = SmolLM3RMSNorm(self.hidden_size, config.rms_norm_eps)
@@ -88,7 +88,7 @@ class SmolLM3ModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": SmolLM3DecoderLayer, "attentions": SmolLM3Attention}
+    _can_record_outputs = {"hidden_states": SmolLM3DecoderLayer, "attentions": SmolLM3Attn}
 
 
 class SmolLM3Model(SmolLM3ModelBase):

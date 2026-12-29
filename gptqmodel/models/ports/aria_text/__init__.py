@@ -10,7 +10,7 @@ from gptqmodel_torch.activations import ACT2FN
 from ..native.dense_mlp import ActivatedGatedMLP
 from ..native.llama.configuration_llama import LlamaConfig
 from ..native.llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaModel,
@@ -92,7 +92,7 @@ class AriaTextDecoderLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = LlamaAttention(config, idx)
+        self.self_attn = LlamaAttn(config, idx)
         self.mlp = AriaTextMoE(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -101,7 +101,7 @@ class AriaTextDecoderLayer(GradientCheckpointingLayer):
 class AriaTextModel(LlamaModelBase):
     config_class = AriaTextConfig
     _no_split_modules = ["AriaTextDecoderLayer"]
-    _can_record_outputs = {"hidden_states": AriaTextDecoderLayer, "attentions": LlamaAttention}
+    _can_record_outputs = {"hidden_states": AriaTextDecoderLayer, "attentions": LlamaAttn}
     forward = LlamaModel.forward
 
     def __init__(self, config):

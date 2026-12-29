@@ -12,7 +12,7 @@ from .deepseek import _RoutedMLP
 from .deepseek_v32 import (
     StandaloneDeepseekV32,
     _fp32_indexed_router_keys,
-    _IndexedAttention,
+    _IndexedAttn,
     _IndexedLayer,
     _Indexer,
     _indexer_schedule,
@@ -102,7 +102,7 @@ class _HyV4Indexer(_Indexer):
         return (scores + mask).masked_fill(~allowed, -torch.inf)
 
 
-class _HyV4Attention(_IndexedAttention):
+class _HyV4Attn(_IndexedAttn):
     indexer_class = _HyV4Indexer
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -187,7 +187,7 @@ class _HyV4MoE(_RoutedMLP):
 
 
 class _HyV4Layer(_IndexedLayer):
-    attention_class = _HyV4Attention
+    attn_class = _HyV4Attn
     routed_mlp_class = _HyV4MoE
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):

@@ -108,8 +108,8 @@ def decoder_step(self, hidden_states, per_layer_input, attend):
     active = predicted[self.config.altup.active_index]
     normalized = self.input_layernorm(active)
     side = self.laurel(normalized)
-    attention = attend(normalized)
-    active = (active + self.post_attn_layernorm(attention) + side) / math.sqrt(2)
+    attn = attend(normalized)
+    active = (active + self.post_attn_layernorm(attn) + side) / math.sqrt(2)
     active = active + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(active)))
     corrected = self.altup.correct(predicted, active)
     branch = corrected[self.config.altup.active_index]

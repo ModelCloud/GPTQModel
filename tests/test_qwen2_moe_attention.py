@@ -9,7 +9,7 @@ from transformers.models.qwen2_moe.modeling_qwen2_moe import (
 )
 
 from gptqmodel.models.ports.native.qwen2_moe.configuration_qwen2_moe import Qwen2MoeConfig
-from gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeAttention
+from gptqmodel.models.ports.native.qwen2_moe.modeling_qwen2_moe import Qwen2MoeAttn
 
 
 DTYPES = (torch.float32, torch.float16, torch.bfloat16)
@@ -45,7 +45,7 @@ def test_qwen2_moe_attention_honors_qkv_bias(qkv_bias, dtype):
     reference = ReferenceQwen2MoeAttention(
         _config(ReferenceQwen2MoeConfig, qkv_bias), 0
     ).to(dtype).eval()
-    candidate = Qwen2MoeAttention(_config(Qwen2MoeConfig, qkv_bias), 0).to(dtype).eval()
+    candidate = Qwen2MoeAttn(_config(Qwen2MoeConfig, qkv_bias), 0).to(dtype).eval()
 
     assert (candidate.q.bias is None) == (not qkv_bias)
     assert (candidate.k.bias is None) == (not qkv_bias)

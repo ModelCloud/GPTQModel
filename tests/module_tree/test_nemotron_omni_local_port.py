@@ -155,7 +155,7 @@ def test_awq_folds_are_neutral_on_every_mixer(kv, latent):
     layers = model.language_model.model.layers
     # tiny_config layer order: mamba, attention, dense MLP, MoE.
     assert [type(layer.mixer).__name__ for layer in layers] == [
-        "NemotronHMamba2Mixer", "NemotronHAttention", "NemotronHMLP", "NemotronHMoE",
+        "NemotronHMamba2Mixer", "NemotronHAttn", "NemotronHMLP", "NemotronHMoE",
     ]
     groups = []
     for layer in layers:

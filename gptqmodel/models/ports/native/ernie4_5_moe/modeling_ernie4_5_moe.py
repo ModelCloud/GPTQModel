@@ -27,7 +27,7 @@ from ..auto import NativeModelBase
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
 from ..dense_mlp import ActivatedGatedMLP
-from ..ernie4_5.modeling_ernie4_5 import Ernie4_5Attention
+from ..ernie4_5.modeling_ernie4_5 import Ernie4_5Attn
 from ..expert_forward import GatedExpertsForward
 from .configuration_ernie4_5_moe import Ernie4_5_MoeConfig
 
@@ -40,9 +40,9 @@ class Ernie4_5_MoeRotaryEmbedding(RotaryEmbedding):
         return 1 / config.rope_parameters["rope_theta"] ** (powers / width), 1.0
 
 
-class Ernie4_5_MoeAttention(Ernie4_5Attention):
+class Ernie4_5_MoeAttn(Ernie4_5Attn):
     @staticmethod
-    def attention_head_dim(config):
+    def attn_head_dim(config):
         return config.hidden_size // config.attention_heads
 
 
@@ -99,7 +99,7 @@ class Ernie4_5_MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Ernie4_5_MoeAttention(config, layer_idx)
+        self.self_attn = Ernie4_5_MoeAttn(config, layer_idx)
         use_experts = (config.moe_layer_start_index <= layer_idx <= config.moe_layer_end_index
                        and (layer_idx - config.moe_layer_start_index) % config.moe_layer_interval == 0)
         self.mlp = Ernie4_5_MoeSparseMoeBlock(config) if use_experts else Ernie4_5_MoeMLP(config)
@@ -128,7 +128,7 @@ class Ernie4_5_MoeModelBase(NativeModelBase):
         elif isinstance(module, Ernie4_5_MoeStatics):
             init.zeros_(module.e_score_correction_bias)
 
-    _can_record_outputs = {"router_logits": OutputRecorder(Ernie4_5_MoeTopKRouter, index=0), "hidden_states": Ernie4_5_MoeDecoderLayer, "attentions": Ernie4_5_MoeAttention}
+    _can_record_outputs = {"router_logits": OutputRecorder(Ernie4_5_MoeTopKRouter, index=0), "hidden_states": Ernie4_5_MoeDecoderLayer, "attentions": Ernie4_5_MoeAttn}
 
 
 class Ernie4_5_MoeModel(Ernie4_5_MoeModelBase):

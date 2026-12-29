@@ -12,7 +12,7 @@ from .llama_layers import FusedSwiGLU
 from .mixtral import apply_experts
 from .mla import deepseek_v3_topk
 from .nn import apply_rotary, apply_rotary_prefix
-from .qwen2_vl import _Attention as _VisionAttention
+from .qwen2_vl import _Attn as _VisionAttn
 from .qwen2_vl import _Block as _VisionBlock
 from .qwen2_vl import _vision_grid, _vision_rotary
 
@@ -66,7 +66,7 @@ def _vision_config(config, text_width):
     return settings
 
 
-class _Dots3VisionAttention(_VisionAttention):
+class _Dots3VisionAttn(_VisionAttn):
     def forward(self, x, tables, lengths):
         q, k, v = self.fused_qkv(x).unflatten(-1, (3, self.heads, self.head_dim)).unbind(1)
         cos, sin = tables
@@ -102,7 +102,7 @@ class _Dots3VisionBlock(_VisionBlock):
         nn.Module.__init__(self)
         width, eps = config["hidden_size"], config["rms_norm_eps"]
         self.input_layernorm, self.post_attn_layernorm = _RMSNorm(width, eps), _RMSNorm(width, eps)
-        self.self_attn = _Dots3VisionAttention(
+        self.self_attn = _Dots3VisionAttn(
             width, config["attention_heads"], qk_norm_eps=eps, bias=config["attention_bias"]
         )
         self.mlp = _MLP(config, None) if experts < 0 else _Dots3VisionMoE(config, experts)
@@ -172,7 +172,7 @@ def _audio_config(config, text_width):
     return settings
 
 
-class _Dots3AudioAttention(nn.Module):
+class _Dots3AudioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         width, heads, bias = config["hidden_size"], config["attention_heads"], config["attention_bias"]
@@ -197,7 +197,7 @@ class _Dots3AudioLayer(_Layer):
         nn.Module.__init__(self)
         width = config["hidden_size"]
         self.input_layernorm = _RMSNorm(width, 1e-6)
-        self.self_attn = _Dots3AudioAttention(config)
+        self.self_attn = _Dots3AudioAttn(config)
         self.post_attn_layernorm = _RMSNorm(width, 1e-6)
         self.mlp = FusedSwiGLU(width, config["intermediate_size"], bias=True, linear=nn.Linear)
 

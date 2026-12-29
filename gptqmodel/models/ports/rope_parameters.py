@@ -193,7 +193,7 @@ def compute_yarn_parameters(config, device=None, seq_len=None, layer_type=None):
     return interpolation * (1 - extrapolation_factor) + extrapolation * extrapolation_factor, attention_factor
 
 
-def _longrope_attention_factor(config, parameters, use_long):
+def _longrope_attn_factor(config, parameters, use_long):
     attention_factor = parameters.get("attention_factor")
     if attention_factor is not None:
         return attention_factor
@@ -215,7 +215,7 @@ def compute_longrope_parameters(config, device=None, seq_len=None, layer_type=No
     base = parameters["rope_theta"]
     width = _rope_width(config, parameters)
     use_long = seq_len is not None and seq_len > parameters["original_max_position_embeddings"]
-    attention_factor = _longrope_attention_factor(config, parameters, use_long)
+    attention_factor = _longrope_attn_factor(config, parameters, use_long)
     factors = parameters["long_factor"] if use_long else parameters["short_factor"]
     exponent = torch.arange(0, width, 2, dtype=torch.int64, device=device).float() / width
     return 1.0 / (torch.tensor(factors, dtype=torch.float32, device=device) * base**exponent), attention_factor
@@ -274,8 +274,8 @@ def _longrope_frequency_update(module, position_ids, device, layer_type):
     inv_freq = torch.where(use_long, long_inv_freq, original_inv_freq)
     if "short_mscale" in parameters or "long_mscale" in parameters:
         config = _layer_config(module.config, layer_type)
-        short_scale = _longrope_attention_factor(config, parameters, use_long=False)
-        long_scale = _longrope_attention_factor(config, parameters, use_long=True)
+        short_scale = _longrope_attn_factor(config, parameters, use_long=False)
+        long_scale = _longrope_attn_factor(config, parameters, use_long=True)
         scale = torch.where(use_long, long_scale, short_scale)
         if layer_type is None:
             module.attention_scaling = scale

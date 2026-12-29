@@ -34,7 +34,7 @@ from gptqmodel import GPTQModel
 from gptqmodel.looper.gptq_processor import GPTQProcessor
 from gptqmodel.looper.loop_processor import LoopProcessor
 from gptqmodel.looper.module_looper import ModuleLooper
-from gptqmodel.models.base import resolve_calibration_attention_sinks
+from gptqmodel.models.base import resolve_calibration_attn_sinks
 from gptqmodel.models.definitions.llama import LlamaQModel
 from gptqmodel.quantization.config import (
     META_FIELD_CALIBRATION_ATTENTION_SINK_POLICIES,
@@ -219,9 +219,9 @@ def test_attention_sink_rejects_duplicate_token_ids():
 
 def test_weight_turns_off_the_model_default_exclusion():
     gptq = GPTQConfig(bits=4, group_size=128)
-    default = resolve_calibration_attention_sinks(LlamaQModel, gptq, CalibrationConfig(), LLAMA3)
+    default = resolve_calibration_attn_sinks(LlamaQModel, gptq, CalibrationConfig(), LLAMA3)
     assert default.attention_sink[0].exclude is True
-    weighted = resolve_calibration_attention_sinks(
+    weighted = resolve_calibration_attn_sinks(
         LlamaQModel,
         gptq,
         CalibrationConfig(attention_sink=[SinkTokenPolicy(weight=WEIGHT)]),
@@ -233,7 +233,7 @@ def test_weight_turns_off_the_model_default_exclusion():
 
 def test_weight_is_refused_outside_gptq():
     with pytest.raises(ValueError, match="calibrated GPTQ only; it is not supported with method `awq`"):
-        resolve_calibration_attention_sinks(
+        resolve_calibration_attn_sinks(
             LlamaQModel,
             AWQConfig(bits=4, group_size=128),
             CalibrationConfig(attention_sink=[SinkTokenPolicy(weight=WEIGHT)]),
@@ -243,7 +243,7 @@ def test_weight_is_refused_outside_gptq():
 
 def test_custom_token_ids_keep_the_model_default_off():
     gptq = GPTQConfig(bits=4, group_size=128)
-    weighted = resolve_calibration_attention_sinks(
+    weighted = resolve_calibration_attn_sinks(
         LlamaQModel,
         gptq,
         CalibrationConfig(attention_sink=[SinkTokenPolicy(token_id=11, weight=WEIGHT)]),
@@ -252,7 +252,7 @@ def test_custom_token_ids_keep_the_model_default_off():
     assert weighted.attention_sink[0].exclude is False
     assert weighted.attention_sink[0].token_id == 11
     assert weighted.attention_sink[0].weight == WEIGHT
-    excluded = resolve_calibration_attention_sinks(
+    excluded = resolve_calibration_attn_sinks(
         LlamaQModel,
         gptq,
         CalibrationConfig(attention_sink=[SinkTokenPolicy(token_id=11, exclude=True)]),
@@ -264,7 +264,7 @@ def test_custom_token_ids_keep_the_model_default_off():
 
 def test_multiple_policies_resolve_independently():
     gptq = GPTQConfig(bits=4, group_size=128)
-    resolved = resolve_calibration_attention_sinks(
+    resolved = resolve_calibration_attn_sinks(
         LlamaQModel,
         gptq,
         CalibrationConfig(

@@ -9,7 +9,7 @@ from torch import nn
 
 from ...runtime import OutputRecorder
 from ..qwen2.modeling_qwen2 import Qwen2Model, Qwen2ModelBase, Qwen2RotaryEmbedding
-from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm
+from ..qwen3.modeling_qwen3 import Qwen3Attn, Qwen3DecoderLayer, Qwen3RMSNorm
 from .base import Qwen3OmniMoeModelBase
 from .configuration_qwen3_omni_moe import Qwen3OmniMoeCode2WavConfig
 from ...runtime import initialization as init
@@ -99,7 +99,7 @@ class Qwen3OmniMoeCode2WavTransformerModel(Qwen2Model, Qwen3OmniMoeModelBase):
     config_class = Qwen3OmniMoeCode2WavConfig
     _can_record_outputs = {
         "hidden_states": Qwen3OmniMoeCode2WavTransformerLayer,
-        "attentions": OutputRecorder(Qwen3Attention, index=1),
+        "attentions": OutputRecorder(Qwen3Attn, index=1),
     }
 
     def __init__(self, config):

@@ -307,10 +307,10 @@ def _model_index(index, model, *, fp8_block=None):
             index = normalize(index)
     aliases = getattr(model, "checkpoint_attention_aliases", None)
     if aliases:
-        from .attention_keys import rename_attention_projection
+        from .attention_keys import rename_attn_projection
 
-        index = rename_checkpoint_keys(index, lambda name: rename_attention_projection(name, aliases), "attention projection")
-    from .attention_keys import canonicalize_attention_key
+        index = rename_checkpoint_keys(index, lambda name: rename_attn_projection(name, aliases), "attention projection")
+    from .attention_keys import canonicalize_attn_key
     from .checkpoint_keys import (
         canonicalize_checkpoint_leaf,
         canonicalize_container_key,
@@ -342,7 +342,7 @@ def _model_index(index, model, *, fp8_block=None):
             return hasattr(module, attribute)
 
         container = canonicalize_container_key(name, exists=has_module)
-        leaf = canonicalize_checkpoint_leaf(canonicalize_attention_key(container))
+        leaf = canonicalize_checkpoint_leaf(canonicalize_attn_key(container))
         # The dense source names a parameter leaf (`weight`), while a quantized
         # shell owns packed leaves (`qweight`). Accept the first canonical
         # spelling whose owning module exists in the runtime tree.

@@ -10,7 +10,7 @@ from ..native.qwen3.modeling_qwen3 import (
     Qwen3RMSNorm,
     Qwen3RotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -124,7 +124,7 @@ def _sparse_mask(q, k, allowed, pool, c):
     return keep.unsqueeze(1), assigned_pool
 
 
-class Attention(nn.Module):
+class Attn(nn.Module):
     def __init__(self, c, i):
         super().__init__()
         self.config, self.layer_idx = c, i
@@ -174,7 +174,7 @@ class Attention(nn.Module):
             k, v = _round_nvfp4(k), _round_nvfp4(v)
         elif mask.dtype == torch.bool and c._attn_implementation == "eager":
             mask = torch.zeros_like(mask, dtype=q.dtype).masked_fill_(~mask, torch.finfo(q.dtype).min)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(c._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(c._attn_implementation, eager_attn_forward)
         out, weights = backend(
             self, q, k, v, mask, scaling=self.scaling, dropout=c.attention_dropout if self.training else 0.0, **kwargs
         )
@@ -184,7 +184,7 @@ class Attention(nn.Module):
 class Layer(GradientCheckpointingLayer):
     def __init__(self, c, i):
         super().__init__()
-        self.self_attn = Attention(c, i)
+        self.self_attn = Attn(c, i)
         self.mlp = DeepseekV3MLP(c, c.mlp_only_intermediate_size) if i in c.mlp_only_layers else Mixture(c)
         for name in ("input_layernorm", "post_attn_layernorm", "post_self_attn_layernorm", "post_mlp_layernorm"):
             setattr(self, name, Qwen3RMSNorm(c.hidden_size, c.rms_norm_eps))
@@ -207,7 +207,7 @@ class KolibriModelBase(NativeModelBase):
     _can_set_experts_implementation_cached_value = True
     _can_record_outputs = {
         "hidden_states": Layer,
-        "attentions": OutputRecorder(Attention, index=1),
+        "attentions": OutputRecorder(Attn, index=1),
         "router_logits": OutputRecorder(Router, index=0),
     }
 

@@ -116,7 +116,7 @@ class _OmniThinker(_ImageTokenDecoder):
             if name.startswith(local):
                 name = original + name[len(local):]
                 break
-        from .attention_keys import default_checkpoint_attention_key
+        from .attention_keys import default_checkpoint_attn_key
         from .checkpoint_keys import default_checkpoint_leaf
 
         if name.startswith("thinker.audio_tower."):
@@ -139,7 +139,7 @@ class _OmniThinker(_ImageTokenDecoder):
                 ".post_attn_layernorm.", ".norm2."
             )
             return default_checkpoint_leaf(name)
-        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
     def _audio_recordings(self, features, mask, lengths):
         tower = self.model.audio_tower

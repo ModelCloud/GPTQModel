@@ -43,9 +43,9 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ports" / "native_pari
 CASES = sorted(path.stem for path in FIXTURES.glob("*.json"))
 
 
-def _classes(family, module, name):
+def _classes(family, module, name, *, local_name=None):
     native = getattr(importlib.import_module(f"transformers.models.{family}.{module}"), name)
-    vendored = getattr(importlib.import_module(f"gptqmodel.models.ports.native.{family}.{module}"), name)
+    vendored = getattr(importlib.import_module(f"gptqmodel.models.ports.native.{family}.{module}"), local_name or name)
     return native, vendored
 
 
@@ -413,15 +413,15 @@ def test_native_falcon_sdpa_decodes_from_compact_kv_heads():
     from transformers import DynamicCache
 
     from gptqmodel.models.ports.native.falcon.configuration_falcon import FalconConfig
-    from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconAttention
+    from gptqmodel.models.ports.native.falcon.modeling_falcon import FalconAttn
 
     torch.manual_seed(32)
     raw = {
         "hidden_size": 256, "num_attention_heads": 8, "num_kv_heads": 2,
         "num_hidden_layers": 1, "new_decoder_architecture": True,
     }
-    sdpa = FalconAttention(FalconConfig(**raw, attn_implementation="sdpa"), 0).cuda().half().eval()
-    eager = FalconAttention(FalconConfig(**raw, attn_implementation="eager"), 0).cuda().half().eval()
+    sdpa = FalconAttn(FalconConfig(**raw, attn_implementation="sdpa"), 0).cuda().half().eval()
+    eager = FalconAttn(FalconConfig(**raw, attn_implementation="eager"), 0).cuda().half().eval()
     eager.load_state_dict(sdpa.state_dict(), strict=True)
     old = tuple(torch.randn(1, 2, 128, 32, device="cuda", dtype=torch.float16) for _ in range(2))
     hidden = torch.randn(1, 1, 256, device="cuda", dtype=torch.float16)
@@ -1001,7 +1001,7 @@ def test_gpt2_multiple_choice_token_types():
 
 def test_gpt2_upcast_eager_attention():
     reference_config, local_config = _classes("gpt2", "configuration_gpt2", "GPT2Config")
-    reference_class, local_class = _classes("gpt2", "modeling_gpt2", "GPT2Attention")
+    reference_class, local_class = _classes("gpt2", "modeling_gpt2", "GPT2Attention", local_name="GPT2Attn")
     options = {"n_embd": 24, "n_head": 2, "reorder_and_upcast_attn": True, "attn_implementation": "eager"}
     reference = reference_class(reference_config(**options), layer_idx=0).eval().bfloat16()
     local = local_class(local_config(**options), layer_idx=0).eval().bfloat16()

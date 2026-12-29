@@ -11,7 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from gptqmodel_torch.attention import eager_attention
+from gptqmodel_torch.attention import eager_attn
 
 from ..native.auto import NativeModelBase
 from ..native.qwen2.modeling_qwen2 import (
@@ -63,7 +63,7 @@ class DotsVisionPatchEmbedding(nn.Module):
         return self.norm(hidden)
 
 
-class DotsVisionAttention(nn.Module):
+class DotsVisionAttn(nn.Module):
     def __init__(self, config: DotsVisionConfig):
         super().__init__()
         self.config = config
@@ -93,7 +93,7 @@ class DotsVisionAttention(nn.Module):
         q = (q.float() * cos + rotate_half(q.float()) * sin).to(v.dtype)
         k = (k.float() * cos + rotate_half(k.float()) * sin).to(v.dtype)
 
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn)
         contexts = []
         for q_image, k_image, v_image in zip(q.split(lengths), k.split(lengths), v.split(lengths), strict=True):
             context, _ = attend(
@@ -124,7 +124,7 @@ class DotsVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config: DotsVisionConfig):
         super().__init__()
         self.input_layernorm = Qwen2RMSNorm(config.embed_dim, config.rms_norm_eps)
-        self.self_attn = DotsVisionAttention(config)
+        self.self_attn = DotsVisionAttn(config)
         self.post_attn_layernorm = Qwen2RMSNorm(config.embed_dim, config.rms_norm_eps)
         self.mlp = DotsVisionMLP(config)
 
@@ -455,7 +455,7 @@ class DotsOCRForCausalLM(Qwen2ModelBase, GenerationMixin):
 __all__ = [
     "DotsOCRForCausalLM",
     "DotsOCRTextModel",
-    "DotsVisionAttention",
+    "DotsVisionAttn",
     "DotsVisionBlock",
     "DotsVisionMLP",
     "DotsVisionMerger",

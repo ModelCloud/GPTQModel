@@ -9,7 +9,7 @@ from ...runtime import GenerationMixin
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gptj_ops import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.gptj_ops import create_sinusoidal_positions as create_sinusoidal_positions
-from gptqmodel_torch.gptj_ops import eager_attention_forward as eager_attention_forward
+from gptqmodel_torch.gptj_ops import eager_attn_forward
 from gptqmodel_torch.gptj_ops import rotate_every_two as rotate_every_two
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
@@ -39,7 +39,7 @@ class CodeGenRotaryEmbedding(nn.Module):
         return self.embed_positions[position_ids].chunk(2, dim=-1)
 
 
-class CodeGenAttention(nn.Module):
+class CodeGenAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -73,7 +73,7 @@ class CodeGenAttention(nn.Module):
         value = value.transpose(1, 2)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         context, weights = backend(
             self,
             query.to(value.dtype),
@@ -103,7 +103,7 @@ class CodeGenBlock(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.n_embd, eps=config.layer_norm_epsilon)
-        self.self_attn = CodeGenAttention(config, layer_idx)
+        self.self_attn = CodeGenAttn(config, layer_idx)
         self.mlp = CodeGenMLP(config.n_inner or 4 * config.n_embd, config)
 
     forward = GPTJBlock.forward
@@ -126,7 +126,7 @@ class CodeGenModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": CodeGenBlock, "attentions": CodeGenAttention}
+    _can_record_outputs = {"hidden_states": CodeGenBlock, "attentions": CodeGenAttn}
 
 
 class CodeGenModel(CodeGenModelBase):

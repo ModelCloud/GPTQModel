@@ -69,7 +69,7 @@ class JambaQModel(BaseQModel):
     ]
 
     @classmethod
-    def attention_layer_replay_mask(cls, config, hidden_states, attention_mask, position_ids):
+    def attn_layer_replay_mask(cls, config, hidden_states, attention_mask, position_ids):
         """Rebuild the full-attention causal mask `JambaModel.forward` passes to attention layers."""
 
         from gptqmodel.models.ports.runtime import create_causal_mask
@@ -86,7 +86,7 @@ class JambaQModel(BaseQModel):
         additional_inputs = super().prepare_layer_replay_kwargs(layer, layer_input, additional_inputs, target_device)
 
         # Calibration captures the first (Mamba) layer kwargs, whose 2D padding mask is
-        # not a full-attention mask: JambaAttention would silently run bidirectional
+        # not a full-attention mask: JambaAttn would silently run bidirectional
         # attention instead of causal attention. Rebuild the mask that
         # JambaModel.forward passes to attention decoder layers.
         if (
@@ -95,7 +95,7 @@ class JambaQModel(BaseQModel):
             and torch.is_tensor(layer_input[0])
         ):
             additional_inputs["attention_mask"] = nested_move_to(
-                self.attention_layer_replay_mask(
+                self.attn_layer_replay_mask(
                     config=self.model.config,
                     hidden_states=layer_input[0],
                     attention_mask=additional_inputs.get("attention_mask"),

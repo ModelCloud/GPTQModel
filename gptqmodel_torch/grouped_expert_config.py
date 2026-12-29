@@ -4,13 +4,13 @@
 
 from .dimensions import model_dimensions
 from .deepseek_config import _validate_groups, expert_layer_config
-from .model_config import _partial_rotary_width, _positive_float, _positive_int, attention_head_dim, rotary_parameters
+from .model_config import _partial_rotary_width, _positive_float, _positive_int, attn_head_dim, rotary_parameters
 
 
 def grouped_expert_config(settings, rotary_fraction):
     _validate_groups(settings)
     settings = expert_layer_config(settings)
-    settings["head_dim"] = attention_head_dim(
+    settings["head_dim"] = attn_head_dim(
         settings["head_dim"], _positive_int(settings["hidden_size"], "hidden_size"),
         _positive_int(settings["attention_heads"], "attention_heads"),
     )

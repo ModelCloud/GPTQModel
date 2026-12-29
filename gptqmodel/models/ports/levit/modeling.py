@@ -17,7 +17,7 @@ class TokenNorm(nn.BatchNorm1d):
         return super().forward(x.flatten(0, 1)).reshape_as(x)
 
 
-class LevitAttention(nn.Module):
+class LevitAttn(nn.Module):
     def __init__(self, width, side, heads, dim, ratio, target=None):
         super().__init__()
         self.side = side
@@ -74,7 +74,7 @@ class LevitMLP(nn.Module):
 class LevitLayer(nn.Module):
     def __init__(self, width, side, heads, dim, ratio, expansion, target=None):
         super().__init__()
-        self.self_attn = LevitAttention(width, side, heads, dim, ratio, target)
+        self.self_attn = LevitAttn(width, side, heads, dim, ratio, target)
         self.mlp = LevitMLP(target or width, expansion)
 
     def forward(self, hidden_states, **kwargs):

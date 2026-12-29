@@ -11,7 +11,7 @@ class Glm4MoeLiteRMSNorm(core.DeepseekV3RMSNorm):
     pass
 
 
-class Glm4MoeLiteAttention(core.DeepseekV3Attention):
+class Glm4MoeLiteAttn(core.DeepseekV3Attn):
     norm_class = Glm4MoeLiteRMSNorm
 
 
@@ -38,7 +38,7 @@ class Glm4MoeLiteMoE(core.DeepseekV3MoE):
 
 
 class Glm4MoeLiteDecoderLayer(core.DeepseekV3DecoderLayer):
-    attention_class = Glm4MoeLiteAttention
+    attn_class = Glm4MoeLiteAttn
     norm_class = Glm4MoeLiteRMSNorm
     mlp_class = Glm4MoeLiteMLP
     moe_class = Glm4MoeLiteMoE
@@ -51,7 +51,7 @@ class Glm4MoeLiteModelBase(core.DeepseekV3ModelBase):
     _no_split_modules = ["Glm4MoeLiteDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": Glm4MoeLiteDecoderLayer,
-        "attentions": Glm4MoeLiteAttention,
+        "attentions": Glm4MoeLiteAttn,
         "router_logits": OutputRecorder(Glm4MoeLiteTopkRouter, index=0),
     }
 

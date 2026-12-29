@@ -6,10 +6,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .llava import _VisionAttention, _VisionLayer, _VisionMLP
+from .llava import _VisionAttn, _VisionLayer, _VisionMLP
 
 
-class _TileAttention(_VisionAttention):
+class _TileAttn(_VisionAttn):
     output_projection_name = "proj"
 
     def __init__(self, config):
@@ -17,7 +17,7 @@ class _TileAttention(_VisionAttention):
 
 
 class _TileBlock(_VisionLayer):
-    attention_class = _TileAttention
+    attn_class = _TileAttn
 
 
 class FusedPatchEncoder(nn.Module):

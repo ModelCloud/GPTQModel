@@ -15,7 +15,7 @@ from .mixtral import SparseExpertMLP, normalize_expert_index
 from .model_config import rotary_parameters
 from .qwen2_vl import (
     StandaloneQwen2VL,
-    _Attention,
+    _Attn,
     _MultimodalPositions,
     _packed_positions,
     _vision_grid,
@@ -44,7 +44,7 @@ class _Block(_VisionBlock):
         nn.Module.__init__(self)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.self_attn = _Attention(config.hidden_size, config.attention_heads)
+        self.self_attn = _Attn(config.hidden_size, config.attention_heads)
         self.mlp = Qwen3VLVisionMLP(config)
 
 

@@ -19,7 +19,7 @@ def apply_rotary_pos_emb(tensor, sin, cos):
     return tensor * cosine + rotate_every_two(tensor) * sine
 
 
-def eager_attention_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_attn_forward(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     scores = (query.float() @ key.float().transpose(-1, -2)) * scaling
     if attention_mask is not None:
         scores = scores + attention_mask

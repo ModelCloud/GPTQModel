@@ -194,12 +194,12 @@ def _load(model_dir):
 def _capture_consumer_inputs(hf_model, consumer, *, batches, seq_len):
     """Capture one shared-indexer attention input and kwargs per batch."""
 
-    attention_inputs = []
+    attn_inputs = []
     decoder_kwargs = []
 
     def attention_hook(module, args, kwargs):
         hidden_states = args[0] if args else kwargs["hidden_states"]
-        attention_inputs.append(hidden_states.detach().clone())
+        attn_inputs.append(hidden_states.detach().clone())
 
     def layer_hook(module, args, kwargs):
         decoder_kwargs.append(
@@ -231,9 +231,9 @@ def _capture_consumer_inputs(hf_model, consumer, *, batches, seq_len):
         for handle in handles:
             handle.remove()
 
-    assert len(attention_inputs) == batches
+    assert len(attn_inputs) == batches
     assert len(decoder_kwargs) == batches
-    return attention_inputs, decoder_kwargs
+    return attn_inputs, decoder_kwargs
 
 
 def _replay_shared_attention(qmodel, hf_model, consumer, feature_name, capture):
@@ -241,7 +241,7 @@ def _replay_shared_attention(qmodel, hf_model, consumer, feature_name, capture):
 
     from gptqmodel.looper.awq_processor import AWQProcessor, _AWQLayerState
 
-    attention_inputs, decoder_kwargs = capture
+    attn_inputs, decoder_kwargs = capture
     layer_input_kwargs = [
         {
             key: value
@@ -251,7 +251,7 @@ def _replay_shared_attention(qmodel, hf_model, consumer, feature_name, capture):
         for kwargs in decoder_kwargs
     ]
     cache = InputCache(
-        layer_inputs=[[tensor] for tensor in attention_inputs],
+        layer_inputs=[[tensor] for tensor in attn_inputs],
         layer_input_kwargs=layer_input_kwargs,
         position_ids=[kwargs.get("position_ids") for kwargs in decoder_kwargs],
         attention_masks=[kwargs["attention_mask"] for kwargs in decoder_kwargs],
@@ -268,8 +268,8 @@ def _replay_shared_attention(qmodel, hf_model, consumer, feature_name, capture):
     processor.inputs_cache = cache
     processor.tasks = {
         feature_name: {
-            "inputs": list(attention_inputs),
-            "batch_indices": list(range(len(attention_inputs))),
+            "inputs": list(attn_inputs),
+            "batch_indices": list(range(len(attn_inputs))),
         }
     }
     processor._module_forward_kwargs = dict(cache.layer_input_kwargs[-1])
@@ -297,9 +297,9 @@ def _replay_shared_attention(qmodel, hf_model, consumer, feature_name, capture):
 
 
 def _reference_attention_output(consumer, capture):
-    attention_inputs, decoder_kwargs = capture
+    attn_inputs, decoder_kwargs = capture
     outputs = []
-    for x, kwargs in zip(attention_inputs, decoder_kwargs):
+    for x, kwargs in zip(attn_inputs, decoder_kwargs):
         replay_kwargs = {
             key: value
             for key, value in kwargs.items()

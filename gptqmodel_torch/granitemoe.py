@@ -7,8 +7,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from .checkpoint import CheckpointIndexView
-from .granite import StandaloneGranite, _GraniteSWAAttention
-from .llama import _MLP, _Attention, _positive_int, _RMSNorm, packed_linear
+from .granite import StandaloneGranite, _GraniteSWAAttn
+from .llama import _MLP, _Attn, _positive_int, _RMSNorm, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
 from .nn import topk_softmax
 
@@ -48,11 +48,11 @@ def export_granite_moe_key(name):
 
 
 class _GraniteMoeLayer(nn.Module):
-    attention_class = _Attention
+    attn_class = _Attn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = self.attn_class(config, index, heads, kv_heads, head_dim, group)
         self.self_attn.scale = config["attention_multiplier"]
         self.residual_multiplier = config["residual_multiplier"]
         self.mlp = _GraniteExperts(config, group)
@@ -126,7 +126,7 @@ class StandaloneGraniteMoeShared(StandaloneGraniteMoe):
 
 
 class _GraniteMoeSWALayer(_GraniteMoeLayer):
-    attention_class = _GraniteSWAAttention
+    attn_class = _GraniteSWAAttn
 
 
 class StandaloneGraniteMoeSWA(StandaloneGraniteMoeShared):

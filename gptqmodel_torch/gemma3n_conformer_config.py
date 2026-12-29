@@ -6,7 +6,7 @@ from .config_group import FlatConfigGroup
 
 
 @dataclass
-class ConformerAttentionConfig(FlatConfigGroup):
+class ConformerAttnConfig(FlatConfigGroup):
     """Local audio attention; left context includes the current frame."""
 
     heads: int = 8

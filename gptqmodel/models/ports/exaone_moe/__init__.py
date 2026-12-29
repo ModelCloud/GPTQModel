@@ -12,7 +12,7 @@ from ..native.deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3TopkRouter,
 )
 from ..native.exaone4.configuration_exaone4 import Exaone4Config
-from ..native.exaone4.modeling_exaone4 import Exaone4Attention, Exaone4RMSNorm, Exaone4RotaryEmbedding
+from ..native.exaone4.modeling_exaone4 import Exaone4Attn, Exaone4RMSNorm, Exaone4RotaryEmbedding
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeForCausalLM, Qwen3MoeModelBase
 from ..runtime import GradientCheckpointingLayer, OutputRecorder, capture_outputs
 
@@ -55,7 +55,7 @@ class ExaoneMoeDecoderLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = Exaone4Attention(config, idx)
+        self.self_attn = Exaone4Attn(config, idx)
         self.input_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = Exaone4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = DeepseekV3MLP(config) if config.mlp_layer_types[idx] == "dense" else DeepseekV3MoE(config)
@@ -69,7 +69,7 @@ class ExaoneMoeModel(DeepseekV3ModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(DeepseekV3TopkRouter, index=0),
         "hidden_states": ExaoneMoeDecoderLayer,
-        "attentions": Exaone4Attention,
+        "attentions": Exaone4Attn,
     }
 
     def __init__(self, config):

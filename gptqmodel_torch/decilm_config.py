@@ -7,7 +7,7 @@ import math
 from .model_config import _positive_int
 
 
-def _attention(part, heads):
+def _attn(part, heads):
     # Nested NAS checkpoint fields retain their published names.
     if "num_sink_tokens" in part:
         part["sink_tokens"] = part.pop("num_sink_tokens")
@@ -56,7 +56,7 @@ def nas_config(config):
             if part["no_op"] and part["replace_with_linear"]:
                 raise ValueError("A NAS subblock cannot be both no_op and linear")
         if not attn["no_op"] and not attn["replace_with_linear"]:
-            attn = _attention(attn, config["attention_heads"])
+            attn = _attn(attn, config["attention_heads"])
         if not ffn["no_op"] and not ffn["replace_with_linear"]:
             mult = ffn.get("ffn_mult")
             if type(mult) not in (float, int) or not math.isfinite(mult) or mult <= 0:

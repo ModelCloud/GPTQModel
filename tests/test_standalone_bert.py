@@ -213,7 +213,7 @@ def test_source_cross_attention_and_type_embeddings(packed_bert):
     cache, reference_cache = None, None
     calls = []
     for layer in packed.backbone.encoder.layer:
-        layer.crossattention.self.k.register_forward_hook(lambda *args: calls.append(1))
+        layer.cross_attn.self.k.register_forward_hook(lambda *args: calls.append(1))
     for start, end in [(0, 2), (2, 3), (3, 4)]:
         step = {k: v[:, start:end] if k.endswith("type_ids") else v for k, v in args.items()}
         out = packed(input_ids=ids[:, start:end], cache=cache, use_cache=True, **step)

@@ -8,7 +8,7 @@ from torch import nn
 from ...runtime import ALL_ATTENTION_FUNCTIONS, OutputRecorder
 from ..deepseek_v3 import modeling_deepseek_v3 as core
 from ..gpt_neox.modeling_gpt_neox import apply_rotary_pos_emb
-from ..llama.modeling_llama import eager_attention_forward
+from ..llama.modeling_llama import eager_attn_forward
 from ..phi.modeling_phi import PhiRotaryEmbedding
 from .configuration_glm4_moe import Glm4MoeConfig
 
@@ -17,7 +17,7 @@ class Glm4MoeRotaryEmbedding(PhiRotaryEmbedding):
     pass
 
 
-class Glm4MoeAttention(nn.Module):
+class Glm4MoeAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -51,8 +51,8 @@ class Glm4MoeAttention(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self,
             query,
             key,
@@ -88,7 +88,7 @@ class Glm4MoeMoE(core.DeepseekV3MoE):
 
 
 class Glm4MoeDecoderLayer(core.DeepseekV3DecoderLayer):
-    attention_class = Glm4MoeAttention
+    attn_class = Glm4MoeAttn
     norm_class = Glm4MoeRMSNorm
     mlp_class = Glm4MoeMLP
     moe_class = Glm4MoeMoE
@@ -101,7 +101,7 @@ class Glm4MoeModelBase(core.DeepseekV3ModelBase):
     _no_split_modules = ["Glm4MoeDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": Glm4MoeDecoderLayer,
-        "attentions": Glm4MoeAttention,
+        "attentions": Glm4MoeAttn,
         "router_logits": OutputRecorder(Glm4MoeTopkRouter, index=0),
     }
 

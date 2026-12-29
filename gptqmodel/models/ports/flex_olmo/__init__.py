@@ -4,7 +4,7 @@
 
 from torch import nn
 
-from ..native.olmo2.modeling_olmo2 import Olmo2Attention, Olmo2DecoderLayer, Olmo2RMSNorm, Olmo2RotaryEmbedding
+from ..native.olmo2.modeling_olmo2 import Olmo2Attn, Olmo2DecoderLayer, Olmo2RMSNorm, Olmo2RotaryEmbedding
 from ..native.olmoe.configuration_olmoe import OlmoeConfig
 from ..native.olmoe.modeling_olmoe import (
     OlmoeForCausalLM,
@@ -36,7 +36,7 @@ class FlexOlmoDecoderLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = Olmo2Attention(config, layer_idx)
+        self.self_attn = Olmo2Attn(config, layer_idx)
         self.mlp = OlmoeSparseMoeBlock(config)
         self.post_attn_layernorm = Olmo2RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_feedforward_layernorm = Olmo2RMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -48,7 +48,7 @@ class FlexOlmoModel(OlmoeModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(OlmoeTopKRouter, index=0),
         "hidden_states": FlexOlmoDecoderLayer,
-        "attentions": Olmo2Attention,
+        "attentions": Olmo2Attn,
     }
     forward = OlmoeModel.forward
 

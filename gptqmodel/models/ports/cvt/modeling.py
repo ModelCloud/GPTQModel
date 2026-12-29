@@ -5,7 +5,7 @@
 import torch
 from torch import nn
 
-from ..d_fine.encoder import DFineFeedForward, DFineSelfAttention
+from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
 from ..pp_ocrv5_mobile_rec.modeling import ConvNorm
 from ..runtime import GradientCheckpointingLayer, ImageClassifierOutput, can_return_tuple
@@ -34,7 +34,7 @@ class CvtEmbedding(nn.Module):
         return tokens, features.shape[-2:]
 
 
-class CvtAttention(DFineSelfAttention):
+class CvtAttn(DFineSelfAttn):
     def __init__(self, config, index):
         width = config.embed_dim[index]
         super().__init__(config, width, config.num_heads[index], 0.0)
@@ -63,7 +63,7 @@ class CvtLayer(GradientCheckpointingLayer):
         super().__init__()
         width = config.embed_dim[index]
         self.input_layernorm = nn.LayerNorm(width)
-        self.self_attn = CvtAttention(config, index)
+        self.self_attn = CvtAttn(config, index)
         self.post_attn_layernorm = nn.LayerNorm(width)
         self.mlp = DFineFeedForward(width, int(width * config.mlp_ratio[index]), "gelu")
 

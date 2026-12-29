@@ -17,7 +17,7 @@ from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward
 from ..dense_mlp import DenseDecoderMLP
-from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
+from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attn_forward
 from ..phi.modeling_phi import PhiRotaryEmbedding as StableLmRotaryEmbedding
 from .configuration_stablelm import StableLmConfig
 
@@ -35,7 +35,7 @@ class StableLmLayerNormPerHead(nn.Module):
         return torch.stack([norm(head) for norm, head in zip(self.norms, x.unbind(1))], dim=1)
 
 
-class StableLmAttention(nn.Module):
+class StableLmAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -78,8 +78,8 @@ class StableLmAttention(nn.Module):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self,
             query,
             key,
@@ -96,7 +96,7 @@ class StableLmDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = StableLmAttention(config, layer_idx)
+        self.self_attn = StableLmAttn(config, layer_idx)
         self.mlp = StableLmMLP(config)
         self.input_layernorm = nn.LayerNorm(self.hidden_size, eps=config.layer_norm_eps)
         self.use_parallel_residual = config.use_parallel_residual
@@ -140,7 +140,7 @@ class StableLmModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": StableLmDecoderLayer, "attentions": StableLmAttention}
+    _can_record_outputs = {"hidden_states": StableLmDecoderLayer, "attentions": StableLmAttn}
 
 
 class StableLmModel(DenseDecoderForward, StableLmModelBase):

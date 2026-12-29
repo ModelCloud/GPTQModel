@@ -45,7 +45,7 @@ class ResidualConv(nn.Module):
         return x + self.conv2(self.dropout(F.silu(self.post_attn_layernorm(branch))))
 
 
-class TemporalAttention(nn.Module):
+class TemporalAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.decoder_hidden_size
@@ -98,7 +98,7 @@ class VocosBackbone(nn.Module):
         super().__init__()
         self.embed = nn.Conv1d(config.codebook_dim, config.decoder_hidden_size, 7, padding=3)
         self.pos_net = nn.Sequential(
-            ResidualConv(config), ResidualConv(config), TemporalAttention(config),
+            ResidualConv(config), ResidualConv(config), TemporalAttn(config),
             ResidualConv(config), ResidualConv(config), _group_norm(config),
         )
         self.norm = BandwidthNorm(config)

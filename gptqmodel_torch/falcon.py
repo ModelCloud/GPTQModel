@@ -30,7 +30,7 @@ def _alibi_mask(mask, slopes, batch, length, keys, dtype, scale):
     return bias + visible
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         width = config["hidden_size"]
@@ -88,7 +88,7 @@ class _Layer(nn.Module):
             self.input_layernorm = nn.LayerNorm(*norm)
             if not config["parallel_attn"]:
                 self.post_attn_layernorm = nn.LayerNorm(*norm)
-        self.self_attn = _Attention(config, index, group)
+        self.self_attn = _Attn(config, index, group)
         self.mlp = _MLP(config, group)
 
     def forward(self, x, positions, mask, cache):

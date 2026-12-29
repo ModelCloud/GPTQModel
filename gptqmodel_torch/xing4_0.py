@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .deepseek import StandaloneDeepseekV3, _DeepseekLayer, _LatentAttention, _RoutedMLP
+from .deepseek import StandaloneDeepseekV3, _DeepseekLayer, _LatentAttn, _RoutedMLP
 from .deepseek_v4_ops import sinkhorn_balance
 from .llama import _positive_float, _positive_int, _RMSNorm
 from .nn import rms_norm
@@ -19,7 +19,7 @@ class _XingNorm(_RMSNorm):
         return (rms_norm(x.float(), self.eps) * self.weight).to(x.dtype)
 
 
-class _XingAttention(_LatentAttention):
+class _XingAttn(_LatentAttn):
     norm_class = _XingNorm
 
     def rotate(self, tensor, rotations):
@@ -62,7 +62,7 @@ class _HyperConnection(nn.Module):
 
 
 class _XingLayer(_DeepseekLayer):
-    attention_class = _XingAttention
+    attn_class = _XingAttn
     routed_mlp_class = _XingMoE
     norm_class = _XingNorm
 

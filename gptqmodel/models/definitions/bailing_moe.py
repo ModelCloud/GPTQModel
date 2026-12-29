@@ -34,7 +34,7 @@ class BailingMoeQModel(BaseQModel):
 
         import torch
 
-        from ..ports.bailing_moe.modeling_bailing import LinearAttention, MLAttention
+        from ..ports.bailing_moe.modeling_bailing import LinearAttn, MLAttn
 
         with torch.no_grad():
             base = self.model.model
@@ -45,8 +45,8 @@ class BailingMoeQModel(BaseQModel):
             positions = additional_inputs.get("_bailing_position_ids")
             if positions is None:
                 positions = torch.arange(length, device=target_device).unsqueeze(0)
-            linear = isinstance(layer.self_attn, LinearAttention)
-            rotary = base.rotary_emb_mla if isinstance(layer.self_attn, MLAttention) else base.rotary_emb
+            linear = isinstance(layer.self_attn, LinearAttn)
+            rotary = base.rotary_emb_mla if isinstance(layer.self_attn, MLAttn) else base.rotary_emb
             result = {"position_embeddings": rotary(hidden, positions), "attention_mask": padding_mask}
             if not linear:
                 allowed = torch.ones(length, length, dtype=torch.bool, device=target_device).tril()[None, None]

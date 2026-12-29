@@ -16,11 +16,11 @@ from ..outputs import DecoderOutput
 from .cache import ErnieCache, ErnieDraftCache
 from .layers import (
     ErnieDenseMLP,
-    ErnieDraftAttention,
+    ErnieDraftAttn,
     ErnieFinalContract,
-    ErnieHCAAttention,
+    ErnieHCAAttn,
     ErnieHyperConnection,
-    ErnieMLAAttention,
+    ErnieMLAAttn,
     ErnieMoE,
     ErnieRMSNorm,
     PackedFP8Linear,
@@ -89,9 +89,9 @@ class ErnieDecoderLayer(nn.Module):
             hidden, config.hc_mult, config.hc_eps, config.rms_norm_eps, config.hc_sinkhorn_iters
         )
         if ratio == -2:
-            self.self_attn = ErnieMLAAttention(config, dtype)
+            self.self_attn = ErnieMLAAttn(config, dtype)
         else:
-            self.self_attn = ErnieHCAAttention(config, dtype, compressor=True)
+            self.self_attn = ErnieHCAAttn(config, dtype, compressor=True)
         if layer_id < config.first_k_dense_replace:
             self.mlp = ErnieDenseMLP(config, dtype)
         else:
@@ -122,7 +122,7 @@ class ErnieDraftLayer(nn.Module):
             hidden, config.hc_mult, config.hc_eps, config.rms_norm_eps,
             config.hc_sinkhorn_iters,
         )
-        self.self_attn = ErnieDraftAttention(config, dtype)
+        self.self_attn = ErnieDraftAttn(config, dtype)
         routed = config.dspark_n_routed_experts or config.n_routed_experts
         selected = config.dspark_num_experts_per_tok or config.num_experts_per_tok
         self.mlp = ErnieMoE(config, dtype, experts=routed, selected=selected)

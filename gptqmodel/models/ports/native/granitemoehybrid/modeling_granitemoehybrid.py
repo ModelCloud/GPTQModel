@@ -41,7 +41,7 @@ class GraniteMoeHybridMambaLayer(Zamba2MambaMixer):
         )
 
 
-class GraniteMoeHybridAttention(granite.GraniteMoeAttention):
+class GraniteMoeHybridAttn(granite.GraniteMoeAttn):
     pass
 
 
@@ -84,7 +84,7 @@ class GraniteMoeHybridDecoderLayer(GradientCheckpointingLayer):
         self.shared_experts = GraniteMoeHybridMLP(config) if config.shared_intermediate_size else None
         if config.layer_types[layer_idx] == "full_attention":
             self.mamba = None
-            self.self_attn = GraniteMoeHybridAttention(config, layer_idx)
+            self.self_attn = GraniteMoeHybridAttn(config, layer_idx)
         else:
             self.mamba = GraniteMoeHybridMambaLayer(config, layer_idx)
 
@@ -109,7 +109,7 @@ class GraniteMoeHybridModelBase(granite.GraniteMoeModelBase):
     _no_split_modules = ["GraniteMoeHybridDecoderLayer"]
     _can_record_outputs = {
         "hidden_states": GraniteMoeHybridDecoderLayer,
-        "attentions": GraniteMoeHybridAttention,
+        "attentions": GraniteMoeHybridAttn,
         "router_logits": OutputRecorder(GraniteMoeHybridTopKRouter, index=0),
     }
 

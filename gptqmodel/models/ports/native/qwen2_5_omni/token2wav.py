@@ -196,11 +196,11 @@ class SqueezeExcitationRes2NetBlock(nn.Module):
 
 
 class AttentiveStatisticsPooling(nn.Module):
-    def __init__(self, width, attention):
+    def __init__(self, width, attn):
         super().__init__()
-        self.tdnn = TimeDelayNetBlock(3 * width, attention, 1)
+        self.tdnn = TimeDelayNetBlock(3 * width, attn, 1)
         self.tanh = nn.Tanh()
-        self.conv = pointwise(attention, width)
+        self.conv = pointwise(attn, width)
 
     def forward(self, x):
         def stats(weight):
@@ -326,7 +326,7 @@ class AdaptiveNorm(nn.Module):
         return self.norm(x) * (1 + scale[:, None]) + shift[:, None], gate, ff_shift, ff_scale, ff_gate
 
 
-class DiTAttention(nn.Module):
+class DiTAttn(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.heads = c.attention_heads
@@ -380,12 +380,12 @@ class DiTDecoderLayer(nn.Module):
         self.look_ahead_block = int(i in c.look_ahead_layers)
         self.look_backward_block = int(i in c.look_backward_layers)
         self.attn_norm = AdaptiveNorm(c.hidden_size)
-        self.self_attn = DiTAttention(c)
+        self.self_attn = DiTAttn(c)
         self.ff_norm = nn.LayerNorm(c.hidden_size, eps=1e-6, elementwise_affine=False)
         self.mlp = DiTMLP(c)
 
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
-        from gptqmodel_torch.attention_keys import canonicalize_attention_key
+        from gptqmodel_torch.attention_keys import canonicalize_attn_key
 
         for external_name, canonical_name in (("attn.", "self_attn."), ("ff.", "mlp.")):
             external = prefix + external_name
@@ -393,7 +393,7 @@ class DiTDecoderLayer(nn.Module):
             for key in [name for name in state_dict if name.startswith(external)]:
                 renamed = canonical + key[len(external):]
                 if external_name == "attn.":
-                    renamed = canonicalize_attention_key(renamed)
+                    renamed = canonicalize_attn_key(renamed)
                 state_dict[renamed] = state_dict.pop(key)
         return super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 

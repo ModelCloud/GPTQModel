@@ -46,7 +46,7 @@ def _write_source(source, model):
 
 
 def _packed_dense_oracle(reference, folder, fmt):
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
     state = reference.state_dict()
@@ -55,7 +55,7 @@ def _packed_dense_oracle(reference, folder, fmt):
     # the released Transformers model.
     def _reference_key(key):
         key = key.replace(".post_attn_convolution.", ".post_attention_convolution.")
-        key = default_checkpoint_leaf(default_checkpoint_attention_key(key))
+        key = default_checkpoint_leaf(default_checkpoint_attn_key(key))
         if ".vision_tower." in key:
             key = key.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
             key = key.replace(".self_attn.o_proj.", ".self_attn.out_proj.")

@@ -10,8 +10,8 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.molmo3_vision import PatchPositions, vision_blocks
 
 from ..model_entry import TypedModelBase
-from ..native.llama.modeling_llama import eager_attention_forward
-from ..native.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm, Qwen3RotaryEmbedding
+from ..native.llama.modeling_llama import eager_attn_forward
+from ..native.qwen3.modeling_qwen3 import Qwen3Attn, Qwen3DecoderLayer, Qwen3RMSNorm, Qwen3RotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipMLP
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -62,7 +62,7 @@ class MolmoTextOutput(BaseModelOutputWithPast):
 
 class Molmo3TextModel(Molmo3ModelBase):
     config_class = Molmo3TextConfig
-    _can_record_outputs = {"hidden_states": Qwen3DecoderLayer, "attentions": Qwen3Attention}
+    _can_record_outputs = {"hidden_states": Qwen3DecoderLayer, "attentions": Qwen3Attn}
 
     def embedding_vocab_size(self, config):
         return config.vocab
@@ -101,7 +101,7 @@ class Molmo3TextModel(Molmo3ModelBase):
         return MolmoTextOutput(last_hidden_state=self.norm(hidden), cache=cache, pre_norm=hidden)
 
 
-class VisionAttention(nn.Module):
+class VisionAttn(nn.Module):
     def __init__(self, config, input_width, output_projection):
         super().__init__()
         self.config = config
@@ -121,8 +121,8 @@ class VisionAttention(nn.Module):
         q = self.q(query).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         k = self.k(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
         v = self.v(key_value).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        hidden, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        hidden, weights = attn(
             self, q, k, v, attention_mask, scaling=self.head_dim**-0.5,
             dropout=self.config.attention_dropout if self.training else 0.0, **kwargs,
         )
@@ -134,19 +134,19 @@ class MolmoVisionBlock(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.self_attn = VisionAttention(config, config.hidden_size, output_projection=True)
+        self.self_attn = VisionAttn(config, config.hidden_size, output_projection=True)
         self.mlp = SiglipMLP(config)
 
     def forward(self, hidden_states, **kwargs):
         normalized = self.input_layernorm(hidden_states)
-        attention, _ = self.self_attn(normalized, normalized, **kwargs)
-        residual = hidden_states + attention
+        attn, _ = self.self_attn(normalized, normalized, **kwargs)
+        residual = hidden_states + attn
         return residual + self.mlp(self.post_attn_layernorm(residual))
 
 
 class Molmo3VisionModel(Molmo3ModelBase):
     config_class = Molmo3VisionConfig
-    _can_record_outputs = {"hidden_states": MolmoVisionBlock, "attentions": VisionAttention}
+    _can_record_outputs = {"hidden_states": MolmoVisionBlock, "attentions": VisionAttn}
 
     def __init__(self, config):
         super().__init__(config)
@@ -191,7 +191,7 @@ class MolmoAdapter(nn.Module):
     def __init__(self, config, feature_width):
         super().__init__()
         self.config = config
-        self.image_pooling_2d = VisionAttention(config, feature_width, output_projection=False)
+        self.image_pooling_2d = VisionAttn(config, feature_width, output_projection=False)
         self.positional_embeddings = PoolingPositions(config.pooling_positions, feature_width)
         self.image_projector = VisionProjection(config)
 

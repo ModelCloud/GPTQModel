@@ -6,8 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import bounded_math_attention
-from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttention
+from .attention import bounded_math_attn
+from .decoder_variants import LayerRotaryEmbedding, _PartialRotaryAttn
 from .hybrid_decoder import HybridDecoder
 from .llama import _MLP, _positive_int, _RMSNorm, packed_linear
 from .mamba import causal_convolution
@@ -82,7 +82,7 @@ class _QKTemperature(nn.Module):
         return normalize(q), normalize(k) * self.temp[:, None]
 
 
-class _ZayaAttention(_PartialRotaryAttention):
+class _ZayaAttn(_PartialRotaryAttn):
     def __init__(self, config, index, heads, kv_heads, dim, group):
         nn.Module.__init__(self)
         self.index, self.head_dim, self.scale, self.repeats = index, dim, None, heads // kv_heads
@@ -100,7 +100,7 @@ class _ZayaAttention(_PartialRotaryAttention):
     def attend(self, q, k, v, mask):
         # A change in attention reduction can reach the top-1 router.
         if q.device.type == "cuda" and q.dtype in (torch.float16, torch.bfloat16):
-            return bounded_math_attention(q, k, v, mask, self.scale)
+            return bounded_math_attn(q, k, v, mask, self.scale)
         return super().attend(q, k, v, mask)
 
 
@@ -171,7 +171,7 @@ class _ZayaLayer(nn.Module):
         super().__init__()
         self.kind = config["layer_types"][index]
         width, eps = config["hidden_size"], config["rms_norm_eps"]
-        self.self_attn = _ZayaAttention(config, index, heads, kv_heads, dim, group)
+        self.self_attn = _ZayaAttn(config, index, heads, kv_heads, dim, group)
         self.input_layernorm = _ZayaNorm(width, eps)
         self.post_attn_layernorm = _ZayaNorm(width, eps)
         self.post_attn_residual_scale = _ResidualScale(width)
@@ -179,8 +179,8 @@ class _ZayaLayer(nn.Module):
         self.mlp = _ZayaExperts(config, index, group)
 
     def forward(self, hidden, rotations, mask, padding, cache, router):
-        attention = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache, padding=padding)
-        hidden = self.post_attn_residual_scale(attention, hidden)
+        attn = self.self_attn(self.input_layernorm(hidden), rotations, mask, cache, padding=padding)
+        hidden = self.post_attn_residual_scale(attn, hidden)
         branch, router = self.mlp(self.post_attn_layernorm(hidden), router)
         return self.post_mlp_residual_scale(branch, hidden), router
 

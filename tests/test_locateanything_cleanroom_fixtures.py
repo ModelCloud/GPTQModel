@@ -266,7 +266,7 @@ def test_mask_tables_match_fixture():
         if positions is None:
             positions = torch.arange(past, past + ids.shape[1])[None]
         model.train(training)
-        mask = model.build_attention_mask(ids, attention_mask, torch.as_tensor(positions), embeds, past, use_cache)
+        mask = model.build_attn_mask(ids, attention_mask, torch.as_tensor(positions), embeds, past, use_cache)
         return (mask[0, 0] == 0).to(torch.uint8)
 
     window = [1, 4, 5, 6] + [60] * 5

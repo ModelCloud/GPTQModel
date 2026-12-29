@@ -6,11 +6,11 @@ from math import prod
 import torch
 from torch import nn
 
-from ..d_fine.encoder import DFineFeedForward, DFineSelfAttention
+from ..d_fine.encoder import DFineFeedForward, DFineSelfAttn
 from ..model_entry import TypedModelBase
 from ..runtime import GradientCheckpointingLayer, ImageClassifierOutput, can_return_tuple
 from ..runtime import initialization as init
-from ..segformer.modeling import ReducedAttention
+from ..segformer.modeling import ReducedAttn
 from .checkpoint import normalize_checkpoint_state
 from .configuration import PvtConfig
 
@@ -46,14 +46,14 @@ class PvtLayer(GradientCheckpointingLayer):
         self.input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.pre_mlp_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         if ratio == 1:
-            self.self_attn = DFineSelfAttention(config, width, heads, config.attention_probs_dropout_prob)
+            self.self_attn = DFineSelfAttn(config, width, heads, config.attention_probs_dropout_prob)
         else:
-            self.self_attn = ReducedAttention(config, width, heads, ratio)
+            self.self_attn = ReducedAttn(config, width, heads, ratio)
         self.mlp = DFineFeedForward(width, width * config.mlp_ratios[index], config.hidden_act)
 
     def forward(self, hidden_states, **kwargs):
         normalized = self.input_layernorm(hidden_states)
-        if isinstance(self.self_attn, ReducedAttention):
+        if isinstance(self.self_attn, ReducedAttn):
             attended = self.self_attn(normalized, (self.side, self.side))
         else:
             attended = self.self_attn(normalized)

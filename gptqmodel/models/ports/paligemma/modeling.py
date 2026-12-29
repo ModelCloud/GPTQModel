@@ -121,11 +121,11 @@ class PaliGemmaModel(ImageTokenDecoder, PaliGemmaModelBase):
             else:
                 prefix = token_type_ids[:, :length].eq(0)
 
-            def prefix_attention(batch, head, query, key):
+            def prefix_attn(batch, head, query, key):
                 return prefix[batch, query] & prefix[batch, key]
 
             settings = {"config": self.language_model.config, "inputs_embeds": inputs_embeds,
-                            "attention_mask": attention_mask, "cache": cache, "or_mask_function": prefix_attention}
+                            "attention_mask": attention_mask, "cache": cache, "or_mask_function": prefix_attn}
             if self.language_model.config.model_type == "gemma2":
                 attention_mask = {
                     "full_attention": create_causal_mask(**settings),

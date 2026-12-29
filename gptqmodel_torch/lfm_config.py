@@ -24,8 +24,8 @@ def lfm2_config(config):
             not isinstance(indices, list) or any(type(i) is not int or not 0 <= i < count for i in indices)
         ):
             raise ValueError("Invalid LFM2 attention indices")
-        attention = range(count) if indices is None else set(indices)
-        schedule = ["full_attention" if index in attention else "conv" for index in range(count)]
+        attn = range(count) if indices is None else set(indices)
+        schedule = ["full_attention" if index in attn else "conv" for index in range(count)]
     if (
         not isinstance(schedule, list)
         or len(schedule) != count

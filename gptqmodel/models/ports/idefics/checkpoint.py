@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Resolve the released IDEFICS text, vision and Flamingo tensor paths."""
 
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_container_key
 
 
@@ -61,7 +61,7 @@ def checkpoint_key(name):
                 return f"{prefix}layers.{layer}.{_PERCEIVER_SUFFIXES[owner]}.{parameter}"
         if suffix.startswith("layer_norm."):
             return prefix + "final_layernorm." + suffix.removeprefix("layer_norm.")
-    return canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(name)))
+    return canonicalize_checkpoint_leaf(canonicalize_attn_key(canonicalize_container_key(name)))
 
 
 def normalize_checkpoint_state(state_dict, config):

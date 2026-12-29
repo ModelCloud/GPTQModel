@@ -6,12 +6,12 @@ import torch
 from torch.nn import functional as F
 
 from gptqmodel.models.ports.native.got_ocr2.modeling_got_ocr2 import (
-    GotOcr2VisionAttention,
+    GotOcr2VisionAttn,
     GotOcr2VisionConfig,
     GotOcr2VisionEncoder,
 )
 from gptqmodel.models.ports.pp_formulanet.modeling import (
-    PPFormulaNetVisionAttention,
+    PPFormulaNetVisionAttn,
     PPFormulaNetVisionConfig,
     PPFormulaNetVisionEncoder,
 )
@@ -32,10 +32,10 @@ def test_grid_attention_matches_dense_rectangular_reference(kind, relative, monk
     monkeypatch.setattr(vision_windows, "_ATTENTION_SCORE_ELEMENTS", 2 * 4 * 20 * 3)
     config = {"hidden_size": 24, "num_attention_heads": 4, "use_rel_pos": relative}
     if kind == "formula":
-        module = PPFormulaNetVisionAttention(PPFormulaNetVisionConfig(**config), 5)
+        module = PPFormulaNetVisionAttn(PPFormulaNetVisionConfig(**config), 5)
         project = module.out
     else:
-        module = GotOcr2VisionAttention(GotOcr2VisionConfig(**config), 5)
+        module = GotOcr2VisionAttn(GotOcr2VisionConfig(**config), 5)
         module.dispatch_sdpa = kind == "sdpa"
         project = module.proj
     module.eval()
@@ -92,7 +92,7 @@ def test_vision_attention_records_full_weights_only_on_request(encoder, config):
 def test_grid_training_preserves_dropout_and_pre_dropout_weights(monkeypatch):
     monkeypatch.setattr(vision_windows, "_ATTENTION_SCORE_ELEMENTS", 32)
     config = PPFormulaNetVisionConfig(hidden_size=16, num_attention_heads=2, attention_dropout=0.3, use_rel_pos=False)
-    module = PPFormulaNetVisionAttention(config, 4).train()
+    module = PPFormulaNetVisionAttn(config, 4).train()
     grid = torch.randn(2, 4, 4, 16)
     q, k, v = module.fused_qkv(grid).reshape(2, 16, 3, 2, 8).permute(2, 0, 3, 1, 4).flatten(1, 2).unbind()
     weights = ((q * (8 ** -0.5)) @ k.transpose(-1, -2)).softmax(-1)

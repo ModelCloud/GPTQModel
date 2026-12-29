@@ -170,7 +170,7 @@ class LFM3QModel(BaseQModel):
             device=target_device,
         )
 
-    def _attention_mask_for_replay(self, layer_type, text_config, hidden_states, raw_mask, position_ids, target_device):
+    def _attn_mask_for_replay(self, layer_type, text_config, hidden_states, raw_mask, position_ids, target_device):
         if raw_mask is None:
             return None
         if isinstance(raw_mask, dict):
@@ -252,7 +252,7 @@ class LFM3QModel(BaseQModel):
                 additional_inputs["position_embeddings"] = position_embeddings
             additional_inputs["position_ids"] = position_ids
 
-        attention_mask = self._attention_mask_for_replay(
+        attention_mask = self._attn_mask_for_replay(
             layer_type,
             text_config,
             hidden_states,

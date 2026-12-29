@@ -7,7 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import encoder_eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn
 
 from ..model_entry import TypedModelBase
 from ..runtime import (
@@ -66,7 +66,7 @@ class ConvPositions(nn.Module):
         return x + self.activation(convolved.transpose(1, 2))
 
 
-class AudioAttention(nn.Module):
+class AudioAttn(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.config = c
@@ -82,7 +82,7 @@ class AudioAttention(nn.Module):
             return proj(x).view(b, t, self.config.attention_heads, -1).transpose(1, 2)
 
         q, k, v = split(self.q), split(self.k), split(self.v)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attention)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, encoder_eager_attn)
         y, weights = fn(self, q, k, v, attention_mask, scaling=q.size(-1) ** -0.5,
                         dropout=self.config.attention_dropout if self.training else 0.0, **kwargs)
         return self.out(y.reshape(b, t, width)), weights
@@ -106,7 +106,7 @@ class EncoderLayer(GradientCheckpointingLayer):
     def __init__(self, c):
         super().__init__()
         self.layer_norm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
-        self.self_attn = AudioAttention(c)
+        self.self_attn = AudioAttn(c)
         self.dropout = nn.Dropout(c.hidden_dropout)
         self.final_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.mlp = FeedForward(c)
@@ -121,7 +121,7 @@ class OmniASRAudioModel(TypedModelBase):
     config_class = OmniASRAudioConfig
     main_input_name = "input_values"
     _supports_sdpa = True
-    _can_record_outputs = {"hidden_states": EncoderLayer, "attentions": OutputRecorder(AudioAttention, index=1)}
+    _can_record_outputs = {"hidden_states": EncoderLayer, "attentions": OutputRecorder(AudioAttn, index=1)}
     _no_split_modules = ["EncoderLayer"]
 
     def __init__(self, config):

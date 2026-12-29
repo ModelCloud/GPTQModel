@@ -6,14 +6,14 @@ import torch
 from torch import nn
 
 from .checkpoint import rename_checkpoint_keys
-from .decoder_variants import _partial_rotary_width, _PartialRotaryAttention
+from .decoder_variants import _partial_rotary_width, _PartialRotaryAttn
 from .lfm2 import _Lfm2Block, _LfmDecoder, export_lfm_mlp_key, normalize_lfm2_mlp_index
 from .lfm_config import lfm3_config
 from .llama import _positive_float
 from .nn import rotary_cos_sin
 
 
-class _Lfm3Attention(_PartialRotaryAttention):
+class _Lfm3Attn(_PartialRotaryAttn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.kind = config["layer_types"][index]
@@ -23,15 +23,15 @@ class _Lfm3Attention(_PartialRotaryAttention):
         query, key = super().position_qk(q, k, rotations[self.kind])
         return query.to(q.dtype), key.to(k.dtype)
 
-    def attention_context(self, x, q, k, v, mask):
-        context = super().attention_context(x, q, k, v, mask)
+    def attn_context(self, x, q, k, v, mask):
+        context = super().attn_context(x, q, k, v, mask)
         if self.g_proj is not None:
             context = context * self.g_proj(x).sigmoid().transpose(1, 2).unsqueeze(-1)
         return context
 
 
 class _Lfm3Block(_Lfm2Block):
-    attention_class = _Lfm3Attention
+    attn_class = _Lfm3Attn
 
 
 class StandaloneLfm3(_LfmDecoder):

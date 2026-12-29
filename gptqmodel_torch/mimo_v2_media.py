@@ -25,7 +25,7 @@ _MEDIA_INPUTS = (
 )
 
 
-class _VisionAttention(nn.Module):
+class _VisionAttn(nn.Module):
     def __init__(self, config, window):
         super().__init__()
         width = config["hidden_size"]
@@ -77,7 +77,7 @@ class _VisionBlock(nn.Module):
         eps = config.get("rms_norm_eps", 1e-6)
         self.input_layernorm = nn.RMSNorm(width, eps=eps)
         self.post_attn_layernorm = nn.RMSNorm(width, eps=eps)
-        self.self_attn = _VisionAttention(config, window)
+        self.self_attn = _VisionAttn(config, window)
         self.mlp = GatedMLP(width, config["intermediate_size"], bias=True, linear=nn.Linear)
 
     def forward(self, hidden, rotary, lengths):

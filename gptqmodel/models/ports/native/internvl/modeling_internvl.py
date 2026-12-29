@@ -24,7 +24,7 @@ from ...runtime import initialization as init
 from ..auto import NativeModel
 from ..clip.modeling_clip import CLIPMLP
 from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLModelBase, ImageTokenDecoder, ImageTokenGeneration
-from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
+from ..llama.modeling_llama import LlamaRMSNorm, eager_attn_forward
 from .configuration_internvl import InternVLConfig, InternVLVisionConfig
 
 
@@ -85,7 +85,7 @@ class InternVLVisionEmbeddings(nn.Module):
         return self.dropout(x)
 
 
-class InternVLVisionAttention(nn.Module):
+class InternVLVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -108,7 +108,7 @@ class InternVLVisionAttention(nn.Module):
         q = heads(self.q_norm(self.q(hidden_states)))
         k = heads(self.k_norm(self.k(hidden_states)))
         v = heads(self.v(hidden_states))
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, weights = fn(
             self,
             q,
@@ -123,14 +123,14 @@ class InternVLVisionAttention(nn.Module):
 
 
 class InternVLVisionLayer(GradientCheckpointingLayer):
-    attention_class = InternVLVisionAttention
+    attn_class = InternVLVisionAttn
 
     def __init__(self, config):
         super().__init__()
         d = config.hidden_size
         self.lambda_1 = nn.Parameter(torch.full((d,), config.layer_scale_init_value))
         self.lambda_2 = nn.Parameter(torch.full((d,), config.layer_scale_init_value))
-        self.self_attn = self.attention_class(config)
+        self.self_attn = self.attn_class(config)
         self.mlp = CLIPMLP(config)
         norm = nn.LayerNorm if config.norm_type == "layer_norm" else LlamaRMSNorm
         self.layernorm_before = norm(d, eps=config.layer_norm_eps)
@@ -163,7 +163,7 @@ class InternVLVisionModelBase(DeepseekVLModelBase):
     config_class = InternVLVisionConfig
     input_modalities = ("image",)
     main_input_name = "pixel_values"
-    _can_record_outputs = {"attentions": InternVLVisionAttention, "hidden_states": InternVLVisionLayer}
+    _can_record_outputs = {"attentions": InternVLVisionAttn, "hidden_states": InternVLVisionLayer}
     _no_split_modules = ["InternVLVisionLayer"]
 
     def _init_weights(self, module):

@@ -5,7 +5,7 @@
 from .deepseek_v32 import (
     StandaloneDeepseekV32,
     _fp32_indexed_router_keys,
-    _IndexedAttention,
+    _IndexedAttn,
     _IndexedLayer,
     _indexer_schedule,
     _IndexSelection,
@@ -18,7 +18,7 @@ class _GlmIndexer(_ScaledIndexer):
     input_interleaved = True
 
 
-class _GlmAttention(_IndexedAttention):
+class _GlmAttn(_IndexedAttn):
     indexer_class = _GlmIndexer
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
@@ -29,7 +29,7 @@ class _GlmAttention(_IndexedAttention):
 
 
 class _GlmLayer(_IndexedLayer):
-    attention_class = _GlmAttention
+    attn_class = _GlmAttn
 
 
 class StandaloneGlmMoeDsa(StandaloneDeepseekV32):

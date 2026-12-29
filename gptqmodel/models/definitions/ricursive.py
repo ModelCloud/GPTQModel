@@ -255,18 +255,18 @@ class RicursiveQModel(BaseQModel):
             return tree
         tree = deepcopy(tree)
         layer = tree[-1]
-        attention = layer["self_attn:!"]
+        attn = layer["self_attn:!"]
         if not gated:
-            attention = tuple(spec for spec in attention if not spec.startswith("g_proj:"))
+            attn = tuple(spec for spec in attn if not spec.startswith("g_proj:"))
         if not valres:
             # Without the value residual `v` reads the input norm output
             # exactly like q/k/g, so the norm is a valid fold source for all of
             # them and `v` joins their shared-input stage.
             layer["input_layernorm"] = ("input_layernorm:!:norm",)
-            attention = tuple(
-                "v:0:v:in=x" if spec.startswith("v:") else spec for spec in attention
+            attn = tuple(
+                "v:0:v:in=x" if spec.startswith("v:") else spec for spec in attn
             )
-        layer["self_attn:!"] = attention
+        layer["self_attn:!"] = attn
         return tree
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):

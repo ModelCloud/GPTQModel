@@ -8,7 +8,7 @@ from torch import nn
 
 from gptqmodel_torch.trocr_positions import TokenPositions as _TokenPositions
 
-from ..native.bart.modeling_bart import BartAttention, BartDecoderLayer, BartModelBase, BartScaledWordEmbedding
+from ..native.bart.modeling_bart import BartAttn, BartDecoderLayer, BartModelBase, BartScaledWordEmbedding
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -25,7 +25,7 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from ..runtime.loss import aligned_cross_entropy
-from ..xglm import XGLMAttention, XGLMDecoderLayer
+from ..xglm import XGLMAttn, XGLMDecoderLayer
 from .configuration import (
     BigBirdPegasusConfig,
     BlenderbotConfig,
@@ -59,8 +59,8 @@ class _SinusoidalTable(nn.Embedding):
 class _Decoder(BartModelBase):
     _can_record_outputs = {
         "hidden_states": [BartDecoderLayer, XGLMDecoderLayer],
-        "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(BartAttn, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):
@@ -88,9 +88,9 @@ class _Decoder(BartModelBase):
         for idx in range(config.layers_hidden):
             if kind in _PRE_NORM:
                 layer = XGLMDecoderLayer(config, idx, ffn_dim=config.decoder_ffn_dim, cross_attention=True,
-                                         bias=config.use_bias, attention_cls=BartAttention)
+                                         bias=config.use_bias, attn_cls=BartAttn)
             elif kind in {"mvp", "trocr"}:
-                layer = BartDecoderLayer(config, idx, attention_cls=XGLMAttention)
+                layer = BartDecoderLayer(config, idx, attn_cls=XGLMAttn)
             else:
                 layer = BartDecoderLayer(config, idx)
             cross_width = config.cross_attention_hidden_size

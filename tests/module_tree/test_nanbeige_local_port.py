@@ -53,12 +53,12 @@ RELEASED_INVENTORY_SHA256 = "021b2cb33db89272763fc0c539c4bb20fdec7acc01e5d431720
 
 
 def _inventory_sha256(model):
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
     # The pinned digest is the released checkpoint spelling, not the runtime tree.
     lines = sorted(
-        f"{default_checkpoint_leaf(default_checkpoint_attention_key(key))}:{'x'.join(map(str, value.shape))}"
+        f"{default_checkpoint_leaf(default_checkpoint_attn_key(key))}:{'x'.join(map(str, value.shape))}"
         for key, value in model.state_dict().items()
     )
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()

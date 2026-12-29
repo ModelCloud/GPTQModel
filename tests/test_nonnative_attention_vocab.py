@@ -9,11 +9,11 @@ def test_exaone_nested_attention_uses_canonical_block_container():
     groups = _CALIBRATION_PLANS["exaone"].groups
     assert groups[:2] == (
         (
-            "self_attn.attention.q",
-            "self_attn.attention.k",
-            "self_attn.attention.v",
+            "self_attn.attn.q",
+            "self_attn.attn.k",
+            "self_attn.attn.v",
         ),
-        ("self_attn.attention.out",),
+        ("self_attn.attn.out",),
     )
 
 
@@ -23,11 +23,11 @@ def test_gpt_neo_nested_attention_uses_canonical_block_container():
     groups = _CALIBRATION_PLANS["gpt_neo"].groups
     assert groups[:2] == (
         (
-            "self_attn.attention.q",
-            "self_attn.attention.k",
-            "self_attn.attention.v",
+            "self_attn.attn.q",
+            "self_attn.attn.k",
+            "self_attn.attn.v",
         ),
-        ("self_attn.attention.out",),
+        ("self_attn.attn.out",),
     )
 
 

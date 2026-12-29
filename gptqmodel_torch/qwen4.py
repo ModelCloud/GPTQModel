@@ -15,7 +15,7 @@ from .qwen2_moe import _SharedExpertMLP
 from .qwen4_metadata import _MOE_ARCHITECTURES, normalize_qwen4_text_config
 from .qwen4_ops import Qwen4ExpTextGatedDeltaNet, Qwen4ExpTextGatedResidual, Qwen4Indexer
 from .qwen4_ple import TorchPLELayer, normalize_ple_index, recover_embedding_ids
-from .qwen_hybrid import _Attention, _HybridCache, _QwenHybridDecoder
+from .qwen_hybrid import _Attn, _HybridCache, _QwenHybridDecoder
 
 
 class _DenseCache(_HybridCache):
@@ -60,7 +60,7 @@ class _Layer(nn.Module):
 
             self.linear_attn = Qwen4ExpTextGatedDeltaNet(options, index, projection_factory=projection)
         else:
-            self.self_attn = _Attention(config, index, group)
+            self.self_attn = _Attn(config, index, group)
             self.self_attn.indexer = Qwen4Indexer(options, index)
 
     def forward(self, x, phases, valid, recurrent_mask, cache, input_ids):

@@ -28,15 +28,15 @@ class Phi4MMConfig(Phi4MultimodalConfig):
         # preference unless the caller explicitly requested Flash Attention.
         requested_attention = kwargs.pop("attn_implementation", None)
         serialized_attention = kwargs.pop("_attn_implementation", None)
-        attention = requested_attention if requested_attention is not None else serialized_attention
+        attn = requested_attention if requested_attention is not None else serialized_attention
         if (
             requested_attention is None
-            and isinstance(attention, str)
-            and attention.startswith("flash_attention")
+            and isinstance(attn, str)
+            and attn.startswith("flash_attention")
         ):
-            attention = "sdpa"
-        if attention is not None:
-            kwargs["attn_implementation"] = attention
+            attn = "sdpa"
+        if attn is not None:
+            kwargs["attn_implementation"] = attn
         # Released phi4mm config.json files spell RoPE as ``rope_scaling``; convert it once at parse time.
         legacy_rope = kwargs.pop("rope_scaling", None)
         rope = kwargs.get("rope_parameters") or legacy_rope or {}

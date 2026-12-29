@@ -6,21 +6,21 @@ from functools import partial
 
 from .attention_keys import FUSED_PROJECTION_ALIASES
 from .checkpoint import split_gate_up_index
-from .llama import _MLP, _Attention, _CanonicalAttention, _Layer, _rotary, _StandaloneDecoder, packed_linear
+from .llama import _MLP, _Attn, _CanonicalAttn, _Layer, _rotary, _StandaloneDecoder, packed_linear
 from .llama_layers import FusedSwiGLU
 from .model_nodes import describe_text_model
 from .nn import apply_rotary_prefix, longrope_tables
 from .phi_config import phi3_config
 
 
-class _Phi3Attention(_Attention):
+class _Phi3Attn(_Attn):
     is_fused_qkv = True
 
     def position_qk(self, q, k, rotations):
         return apply_rotary_prefix(q, *rotations), apply_rotary_prefix(k, *rotations)
 
 
-class _CanonicalPhi3Attention(_Phi3Attention, _CanonicalAttention):
+class _CanonicalPhi3Attn(_Phi3Attn, _CanonicalAttn):
     pass
 
 
@@ -33,13 +33,13 @@ class _FusedPhi3MLP(FusedSwiGLU):
 
 
 class _Phi3Backbone(_StandaloneDecoder):
-    attention_class = _Phi3Attention
+    attn_class = _Phi3Attn
     family = "phi3"
     multimodal_rotary = False
 
     def layer_class(self, config, index, heads, kv_heads, head_dim, group):
         return _Layer(
-            config, index, heads, kv_heads, head_dim, group, attention_class=self.attention_class,
+            config, index, heads, kv_heads, head_dim, group, attn_class=self.attn_class,
             mlp_class=_FusedPhi3MLP if index in self._fused_layers else _MLP,
         )
 
@@ -74,7 +74,7 @@ class _Phi3Backbone(_StandaloneDecoder):
 
 
 class StandalonePhi3(_Phi3Backbone):
-    attention_class = _CanonicalPhi3Attention
+    attn_class = _CanonicalPhi3Attn
     checkpoint_attention_aliases = FUSED_PROJECTION_ALIASES
 
     @staticmethod

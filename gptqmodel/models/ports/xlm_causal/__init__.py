@@ -82,7 +82,7 @@ def release_names(config):
     return paths
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, index):
         super().__init__()
         self.index = index
@@ -109,7 +109,7 @@ class _Attention(nn.Module):
 class _Layer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = _Attention(config, index)
+        self.self_attn = _Attn(config, index)
         self.input_layernorm = nn.LayerNorm(config.emb_dim, eps=config.layer_norm_eps)
         self.ffns = nn.Module()
         self.ffns.up = nn.Linear(config.emb_dim, 4 * config.emb_dim)

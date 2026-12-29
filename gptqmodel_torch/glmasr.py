@@ -8,11 +8,11 @@ from torch import nn
 from .audio_text import _AudioProjector, _AudioTokenDecoder, normalize_audio_checkpoint
 from .llama import _positive_float, _positive_int
 from .llava import _VisionMLP
-from .log_mel_encoder import _AudioAttention, log_mel_convolutions, log_mel_frames
+from .log_mel_encoder import _AudioAttn, log_mel_convolutions, log_mel_frames
 from .nn import rotary_cos_sin
 
 
-class _GlmAsrAttention(_AudioAttention):
+class _GlmAsrAttn(_AudioAttn):
     output_projection_name = "out"
 
 
@@ -20,7 +20,7 @@ class _GlmAsrLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config["hidden_size"]
-        self.self_attn = _GlmAsrAttention(
+        self.self_attn = _GlmAsrAttn(
             width, config["attention_heads"], kv_heads=config["key_value_heads"],
         )
         self.input_layernorm = nn.LayerNorm(width)

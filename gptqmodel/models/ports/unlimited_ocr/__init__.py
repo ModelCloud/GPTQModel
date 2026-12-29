@@ -75,7 +75,7 @@ class UnlimitedOcrForConditionalGeneration:
     """Loader boundary only; successful construction returns the vendored class."""
 
     @staticmethod
-    def _validate_attention(config, kwargs):
+    def _validate_attn(config, kwargs):
         text = config.text_config
         implementation = kwargs.get("attn_implementation", config._attn_implementation)
         if isinstance(implementation, dict):
@@ -90,14 +90,14 @@ class UnlimitedOcrForConditionalGeneration:
 
     @classmethod
     def build(cls, config, **kwargs):
-        cls._validate_attention(config, kwargs)
+        cls._validate_attn(config, kwargs)
         return NativeUnlimitedOcrForConditionalGeneration.build(config, **kwargs)
 
     @classmethod
     def load(cls, src, **kwargs):
         if kwargs.get("config") is None:
             kwargs["config"] = UnlimitedOcrConfigLoader.load(src)
-        cls._validate_attention(kwargs["config"], kwargs)
+        cls._validate_attn(kwargs["config"], kwargs)
         return NativeUnlimitedOcrForConditionalGeneration.load(src, **kwargs)
 
 

@@ -14,8 +14,8 @@ from .inkling import InklingDecoder
 from .inkling2_checkpoint import normalize_inkling2_index
 from .inkling2_layers import (
     Inkling2DecoderLayer,
-    Inkling2LoopBlockAttentionResidual,
-    Inkling2LoopMessageAttentionResidual,
+    Inkling2LoopBlockAttnResidual,
+    Inkling2LoopMessageAttnResidual,
     Inkling2LoopNormedEmbedding,
     Inkling2LoopRMSNorm,
     Inkling2LoopSoftcap,
@@ -192,16 +192,16 @@ class StandaloneInkling2Text(InklingDecoder):
         if group is not None:
             for layer in backbone.layers:
                 for path in _PACKED_ATTENTION:
-                    attention = layer.self_attn
-                    linear = attention.get_submodule(path)
+                    attn = layer.self_attn
+                    linear = attn.get_submodule(path)
                     parent, attr = path.rsplit(".", 1)
-                    setattr(attention.get_submodule(parent), attr, packed_linear(
+                    setattr(attn.get_submodule(parent), attr, packed_linear(
                         config, linear.in_features, linear.out_features, group, False,
                     ))
         backbone.norm = Inkling2LoopRMSNorm(arch.hidden_size, arch.rms_norm_eps)
-        backbone.final_input = Inkling2LoopBlockAttentionResidual(arch)
+        backbone.final_input = Inkling2LoopBlockAttnResidual(arch)
         if self.looped:
-            backbone.message_input = Inkling2LoopMessageAttentionResidual(arch)
+            backbone.message_input = Inkling2LoopMessageAttnResidual(arch)
 
     @classmethod
     def from_dense_index(cls, config, index):
@@ -231,13 +231,13 @@ class StandaloneInkling2Text(InklingDecoder):
 
     def run_layers(self, x, input_ids, rotations, masks, cache, *, padding=None):
         position_ids, offset = rotations
-        attention = {window: inkling2_step_mask(x, offset, window, mask) for window, mask in masks.items()}
+        attn = {window: inkling2_step_mask(x, offset, window, mask) for window, mask in masks.items()}
         conv_mask = padding.get("linear_attention") if isinstance(padding, dict) else padding
         conv_mask = conv_mask[:, -x.size(1):] if isinstance(conv_mask, torch.Tensor) and conv_mask.ndim == 2 else None
 
         def run(layer, hidden, blocks, messages=None, cache_offset=0):
             window = self.layer_windows[layer.layer_idx + cache_offset]
-            mask, distance = attention[window]
+            mask, distance = attn[window]
             next_hidden = layer(
                 hidden, blocks, messages, attention_mask=mask, relative_distance=distance,
                 conv_mask=conv_mask, cache=cache, cache_offset=cache_offset, position_ids=position_ids,

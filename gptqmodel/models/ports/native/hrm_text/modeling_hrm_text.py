@@ -20,7 +20,7 @@ from ..llama.modeling_llama import (
     LlamaModelBase,
     LlamaRotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..mistral import modeling_mistral as decoder
 from .configuration_hrm_text import HrmTextConfig
@@ -39,7 +39,7 @@ class HrmTextMLP(LlamaMLP):
     pass
 
 
-class HrmTextAttention(nn.Module):
+class HrmTextAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config = config
@@ -64,7 +64,7 @@ class HrmTextAttention(nn.Module):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx + cycle_offset)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(
             self,
             q,
@@ -82,7 +82,7 @@ class HrmTextDecoderLayer(decoder.MistralDecoderLayer):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.hidden_size = config.hidden_size
-        self.self_attn = HrmTextAttention(config, layer_idx)
+        self.self_attn = HrmTextAttn(config, layer_idx)
         self.mlp = HrmTextMLP(config)
         self.input_layernorm = HrmTextRMSNorm(config.rms_norm_eps)
         self.post_attn_layernorm = HrmTextRMSNorm(config.rms_norm_eps)
@@ -116,7 +116,7 @@ class HrmTextRotaryEmbedding(LlamaRotaryEmbedding):
 class HrmTextModelBase(LlamaModelBase):
     config_class = HrmTextConfig
     _no_split_modules = ["HrmTextDecoderLayer"]
-    _can_record_outputs = {"hidden_states": HrmTextDecoderLayer, "attentions": HrmTextAttention}
+    _can_record_outputs = {"hidden_states": HrmTextDecoderLayer, "attentions": HrmTextAttn}
 
 
 class HrmTextModel(HrmTextModelBase):

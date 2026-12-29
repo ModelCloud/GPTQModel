@@ -29,7 +29,7 @@ from ..liquid_config import normalize_liquid_decoder_config
 from .configuration_lfm2 import Lfm2Config
 
 
-def eager_attention_forward(module, q, k, v, attention_mask, scaling, dropout=0.0, **kwargs):
+def eager_attn_forward(module, q, k, v, attention_mask, scaling, dropout=0.0, **kwargs):
     def grouped(x):
         b, h, t, d = x.shape
         return x.unsqueeze(2).expand(b, h, module.num_key_value_groups, t, d).reshape(b, -1, t, d)
@@ -83,7 +83,7 @@ class Lfm2ShortConv(nn.Module):
         return self.out_proj((c * filtered).transpose(1, 2))
 
 
-class Lfm2Attention(nn.Module):
+class Lfm2Attn(nn.Module):
     def __init__(self, c, index):
         super().__init__()
         self.config = c
@@ -139,7 +139,7 @@ class Lfm2Attention(nn.Module):
         q, k = q.to(v.dtype), k.to(v.dtype)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, attn = fn(
             self,
             q,
@@ -166,7 +166,7 @@ class Lfm2DecoderLayer(GradientCheckpointingLayer):
         if not self.is_attention_layer:
             self.conv = Lfm2ShortConv(c, index)
         else:
-            self.self_attn = Lfm2Attention(c, index)
+            self.self_attn = Lfm2Attn(c, index)
         self.mlp = self.make_ffn(c, index)
         self.operator_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
         self.ffn_norm = Lfm2RMSNorm(c.hidden_size, eps=c.norm_eps)
@@ -257,7 +257,7 @@ class Lfm2ModelBase(NativeModelBase):
             super()._init_weights(module)
 
     _no_split_modules = ["Lfm2DecoderLayer"]
-    _can_record_outputs = {"hidden_states": Lfm2DecoderLayer, "attentions": Lfm2Attention}
+    _can_record_outputs = {"hidden_states": Lfm2DecoderLayer, "attentions": Lfm2Attn}
 
 
 class Lfm2Model(Lfm2ModelBase):

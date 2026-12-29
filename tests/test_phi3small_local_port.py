@@ -729,7 +729,7 @@ def test_sparse_attention_matches_dense_oracle(device, homogeneous, local_blocks
     with torch.inference_mode():
         q, k, v, mask = (tensor.to(device) for tensor in (q, k, v, mask))
         for query_length in (11, 1):
-            actual = attention._sparse_attention(q[:, :, -query_length:], k, v, mask).cpu()
+            actual = attention._sparse_attn(q[:, :, -query_length:], k, v, mask).cpu()
             torch.testing.assert_close(actual, expected[:, :, -query_length:].bfloat16(), atol=0.008, rtol=0.008)
             assert (actual[~keep[:, :, -query_length:].any(-1)] == 0).all()
 

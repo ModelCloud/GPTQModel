@@ -28,13 +28,13 @@ INVENTORIES = read_port_json(PORT / "checkpoint_shapes.json")
 
 def _released_checkpoint_key(name):
     """Map a canonical runtime tensor name to the released Nemotron-H checkpoint spelling."""
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf, moe_router_checkpoint_candidates
 
     if name.startswith("model."):
         name = "backbone." + name[len("model."):]
     name = name.replace("backbone.final_layernorm.", "backbone.norm_f.")
-    name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    name = default_checkpoint_leaf(default_checkpoint_attn_key(name))
     for role in ("q", "k", "v"):
         name = name.replace(f".mixer.{role}.", f".mixer.{role}_proj.")
     name = name.replace(".mixer.out.", ".mixer.o_proj.")

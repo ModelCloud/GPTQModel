@@ -40,7 +40,7 @@ def packed(request, tmp_path_factory):
 
     tensors = dict(checkpoint_tensors(result))
     assert json.loads((result / "config.json").read_text()).get("bitnet_online", False) == request.param
-    from gptqmodel_torch.attention_keys import canonicalize_attention_key
+    from gptqmodel_torch.attention_keys import canonicalize_attn_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
     for name, weight in model.named_parameters():
@@ -50,7 +50,7 @@ def packed(request, tmp_path_factory):
                 weight = ((weight.float() * scale).round().clamp(-1, 1) / scale).to(weight.dtype)
             # The standalone runtime registers the canonical projection slots
             # while the stock BitNet module keeps the released ``*_proj`` names.
-            canonical = canonicalize_checkpoint_leaf(canonicalize_attention_key(name))
+            canonical = canonicalize_checkpoint_leaf(canonicalize_attn_key(name))
             for suffix, value in quantize_awq_weight(weight.detach(), group_size=32).items():
                 assert torch.equal(tensors[canonical.removesuffix("weight") + suffix], value)
     return result

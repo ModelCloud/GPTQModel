@@ -63,7 +63,7 @@ def vision_apply_rotary_emb(query, key, freqs_ci):
     return _rotate(query, freqs), _rotate(key, freqs)
 
 
-class Llama4VisionAttention(nn.Module):
+class Llama4VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -106,12 +106,12 @@ class Llama4VisionMLP(nn.Module):
 
 
 class Llama4VisionEncoderLayer(nn.Module):
-    attention_class = Llama4VisionAttention
+    attn_class = Llama4VisionAttn
 
     def __init__(self, config):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = self.attention_class(config)
+        self.self_attn = self.attn_class(config)
         self.mlp = Llama4VisionMLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)

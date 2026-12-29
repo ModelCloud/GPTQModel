@@ -7,7 +7,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ..absolute_decoder import AbsoluteDecoder
 from ..native.gpt2.configuration_gpt2 import GPT2Config
-from ..native.gpt2.modeling_gpt2 import GPT2MLP, GPT2Attention, GPT2LMHeadModel, GPT2ModelBase
+from ..native.gpt2.modeling_gpt2 import GPT2MLP, GPT2Attn, GPT2LMHeadModel, GPT2ModelBase
 from ..runtime import GenerationMixin, GradientCheckpointingLayer
 
 
@@ -24,7 +24,7 @@ class OpenAIGPTConfig(GPT2Config):
 class OpenAIGPTBlock(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = GPT2Attention(config, layer_idx=index)
+        self.self_attn = GPT2Attn(config, layer_idx=index)
         self.mlp = GPT2MLP(config.hidden_size * 4, config)
         if config.afn == "gelu":
             self.mlp.act = ACT2FN["gelu_new"]
@@ -40,7 +40,7 @@ class OpenAIGPTBlock(GradientCheckpointingLayer):
 class OpenAIGPTModel(AbsoluteDecoder, GPT2ModelBase):
     config_class = OpenAIGPTConfig
     _no_split_modules = ["OpenAIGPTBlock"]
-    _can_record_outputs = {"hidden_states": OpenAIGPTBlock, "attentions": GPT2Attention}
+    _can_record_outputs = {"hidden_states": OpenAIGPTBlock, "attentions": GPT2Attn}
     # The reference OpenAI GPT decoder computes attention internally and
     # rejects SDPA and Flash Attention backends.
     _supports_sdpa = False

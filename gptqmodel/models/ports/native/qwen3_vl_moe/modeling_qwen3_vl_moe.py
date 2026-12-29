@@ -14,7 +14,7 @@ from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeModelBase, Qwen3MoeSparseMoeB
 from ..qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLForConditionalGeneration,
     Qwen3VLModel,
-    Qwen3VLTextAttention,
+    Qwen3VLTextAttn,
     Qwen3VLTextDecoderLayer,
     Qwen3VLTextModel,
     Qwen3VLVisionModel,
@@ -64,7 +64,7 @@ class Qwen3VLMoeTextModel(Qwen3VLTextModel, Qwen3VLMoeModelBase):
     output_class = MoeModelOutputWithPast
     _can_record_outputs = {
         "hidden_states": Qwen3VLMoeTextDecoderLayer,
-        "attentions": Qwen3VLTextAttention,
+        "attentions": Qwen3VLTextAttn,
         "router_logits": OutputRecorder(Qwen3MoeTopKRouter, index=0),
     }
 

@@ -16,10 +16,10 @@ from ...runtime import (
 )
 from ...runtime import initialization as init
 from ..llama.modeling_llama import (
-    LlamaAttention,
+    LlamaAttn,
     LlamaRotaryEmbedding,
     apply_rotary_pos_emb,
-    eager_attention_forward,
+    eager_attn_forward,
     repeat_kv,
     rotate_half,
 )
@@ -43,7 +43,7 @@ class OlmoeMLP(Qwen3MoeMLP):
     pass
 
 
-class OlmoeAttention(LlamaAttention):
+class OlmoeAttn(LlamaAttn):
     def __init__(self, config, layer_idx=None):
         super().__init__(config, layer_idx)
         self.q_norm = OlmoeRMSNorm(self.q.out_features, config.rms_norm_eps)
@@ -60,7 +60,7 @@ class OlmoeAttention(LlamaAttention):
         q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         out, weights = attend(self, q, k, v, attention_mask, scaling=self.scaling,
                               dropout=self.attention_dropout if self.training else 0., **kwargs)
         return self.out(out.flatten(2)), weights
@@ -87,7 +87,7 @@ class OlmoeSparseMoeBlock(nn.Module):
 
 
 class OlmoeDecoderLayer(mixtral.MixtralDecoderLayer):
-    attention_class = OlmoeAttention
+    attn_class = OlmoeAttn
     mlp_class = OlmoeSparseMoeBlock
     norm_class = OlmoeRMSNorm
 
@@ -95,7 +95,7 @@ class OlmoeDecoderLayer(mixtral.MixtralDecoderLayer):
 class OlmoeModelBase(mixtral.MixtralModelBase):
     config_class = OlmoeConfig
     _no_split_modules = ["OlmoeDecoderLayer"]
-    _can_record_outputs = {"hidden_states": OlmoeDecoderLayer, "attentions": OlmoeAttention,
+    _can_record_outputs = {"hidden_states": OlmoeDecoderLayer, "attentions": OlmoeAttn,
                            "router_logits": OutputRecorder(OlmoeTopKRouter, index=0)}
 
     def _init_weights(self, module):

@@ -114,7 +114,7 @@ class GroundingDinoBert(nn.Module):
         return self.encoder(embeddings, attention_mask=bias).last_hidden_state
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, width, heads, dropout):
         super().__init__()
         self.heads = heads
@@ -137,7 +137,7 @@ class _Attention(nn.Module):
         return self.out(output.transpose(1, 2).flatten(-2))
 
 
-class _DeformableAttention(nn.Module):
+class _DeformableAttn(nn.Module):
     def __init__(self, config, heads, points):
         super().__init__()
         width = config.hidden_size
@@ -191,7 +191,7 @@ class _BoxMLP(nn.Module):
         return self.layers[-1](inputs)
 
 
-class _BidirectionalAttention(nn.Module):
+class _BidirectionalAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         width, intermediate = config.hidden_size, config.encoder_intermediate_size // 2
@@ -231,7 +231,7 @@ class _Fusion(nn.Module):
         width = config.hidden_size
         self.vision_input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.text_input_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
-        self.cross_attn = _BidirectionalAttention(config)
+        self.cross_attn = _BidirectionalAttn(config)
         self.vision_scale = nn.Parameter(torch.full((width,), 1e-4))
         self.text_scale = nn.Parameter(torch.full((width,), 1e-4))
         self.drop_path = DropPath(config.fusion_droppath)
@@ -247,7 +247,7 @@ class _TextEnhancer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = _Attention(width, config.encoder_attention_heads // 2, config.text_enhancer_dropout)
+        self.self_attn = _Attn(width, config.encoder_attention_heads // 2, config.text_enhancer_dropout)
         self.post_self_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.post_feedforward_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = _FeedForward(width, config.encoder_intermediate_size // 2, config.activation_function, config.text_enhancer_dropout)
@@ -263,7 +263,7 @@ class _VisionEnhancer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width = config.hidden_size
-        self.self_attn = _DeformableAttention(config, config.encoder_attention_heads, config.encoder_sampling_points)
+        self.self_attn = _DeformableAttn(config, config.encoder_attention_heads, config.encoder_sampling_points)
         self.post_self_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.post_feedforward_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.mlp = _FeedForward(width, config.encoder_intermediate_size, config.activation_function, config.activation_dropout)
@@ -305,9 +305,9 @@ class _DecoderLayer(nn.Module):
     def __init__(self, config):
         super().__init__()
         width, heads = config.hidden_size, config.decoder_attention_heads
-        self.self_attn = _Attention(width, heads, config.attention_dropout)
-        self.cross_attn_text = _Attention(width, heads, config.attention_dropout)
-        self.cross_attn_vision = _DeformableAttention(config, heads, config.decoder_sampling_points)
+        self.self_attn = _Attn(width, heads, config.attention_dropout)
+        self.cross_attn_text = _Attn(width, heads, config.attention_dropout)
+        self.cross_attn_vision = _DeformableAttn(config, heads, config.decoder_sampling_points)
         self.post_self_attn_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.post_cross_attn_text_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)
         self.post_cross_attn_vision_layernorm = nn.LayerNorm(width, eps=config.layer_norm_eps)

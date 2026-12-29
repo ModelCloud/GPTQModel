@@ -28,10 +28,10 @@ class AdapterLayer(RobertaLayer):
         if config.adapter_layer_norm:
             self.output.adapter_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
 
-    def _attention(self, attention, hidden, mask, cache, **kwargs):
-        out = attention.output
+    def _attn(self, attn, hidden, mask, cache, **kwargs):
+        out = attn.output
         normalized = out.LayerNorm(hidden) if self.config.pre_norm else hidden
-        attended, _ = attention.self(normalized, attention_mask=mask, cache=cache, **kwargs)
+        attended, _ = attn.self(normalized, attention_mask=mask, cache=cache, **kwargs)
         residual = hidden + out.dropout(out.out(attended))
         return residual if self.config.pre_norm else out.LayerNorm(residual)
 
@@ -46,10 +46,10 @@ class AdapterLayer(RobertaLayer):
         **kwargs,
     ):
         config = self.config
-        hidden = self._attention(self.attention, hidden_states, attention_mask, cache, **kwargs)
+        hidden = self._attn(self.attention, hidden_states, attention_mask, cache, **kwargs)
         if encoder_hidden_states is not None:
-            hidden = self._attention(
-                self.crossattention,
+            hidden = self._attn(
+                self.cross_attn,
                 hidden,
                 encoder_attention_mask,
                 cache,

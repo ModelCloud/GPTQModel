@@ -6,7 +6,7 @@ from torch import nn
 
 from .activations import ACT2FN
 from .dense_decoder_config import starcoder2_config
-from .llama import _Attention, _Layer, _StandaloneDecoder, packed_linear
+from .llama import _Attn, _Layer, _StandaloneDecoder, packed_linear
 
 
 class _Starcoder2MLP(nn.Module):
@@ -25,7 +25,7 @@ class _Starcoder2MLP(nn.Module):
 class _Starcoder2Layer(_Layer):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         nn.Module.__init__(self)
-        self.self_attn = _Attention(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = _Attn(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _Starcoder2MLP(config, group)
         width, epsilon = config["hidden_size"], config["norm_epsilon"]
         self.input_layernorm = nn.LayerNorm(width, eps=epsilon)

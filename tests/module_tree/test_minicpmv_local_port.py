@@ -37,10 +37,10 @@ EXPECTED_PLAN = {
 
 def _released_checkpoint_key(name):
     """Map a canonical runtime tensor name to the pinned released checkpoint spelling."""
-    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
     from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
-    name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    name = default_checkpoint_leaf(default_checkpoint_attn_key(name))
     if name.startswith("resampler.self_attn."):
         name = name.replace("resampler.self_attn.", "resampler.attn.")
     if name.startswith("vpm."):

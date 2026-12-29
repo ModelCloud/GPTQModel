@@ -40,13 +40,13 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ..cohere.modeling_cohere import (
-    CohereAttention,
+    CohereAttn,
     CohereForCausalLM,
     CohereLayerNorm,
     CohereMLP,
     CohereModel,
     CohereModelBase,
-    eager_attention_forward,
+    eager_attn_forward,
 )
 from ..cohere2.modeling_cohere2 import Cohere2DecoderLayer
 from .configuration_cohere_compass import CohereCompassConfig, CohereCompassTextConfig, CohereCompassVisionConfig
@@ -93,7 +93,7 @@ class CohereCompassRotaryEmbedding(PatternRotaryEmbedding):
         return (angle.cos() * scale).to(x.dtype), (angle.sin() * scale).to(x.dtype)
 
 
-class CohereCompassAttention(CohereAttention):
+class CohereCompassAttn(CohereAttn):
     apply_rotary = staticmethod(apply_rotary_pos_emb)
 
     def __init__(self, config, layer_idx):
@@ -110,7 +110,7 @@ class CohereCompassDecoderLayer(Cohere2DecoderLayer):
     def __init__(self, config, layer_idx):
         GradientCheckpointingLayer.__init__(self)
         self.hidden_size = config.hidden_size
-        self.self_attn = CohereCompassAttention(config, layer_idx)
+        self.self_attn = CohereCompassAttn(config, layer_idx)
         self.mlp = CohereCompassMLP(config)
         self.input_layernorm = CohereCompassLayerNorm(config.hidden_size, config.layer_norm_eps)
 
@@ -119,7 +119,7 @@ class CohereCompassModelBase(CohereModelBase):
     config_class = CohereCompassConfig
     input_modalities = ("image", "video", "text")
     _no_split_modules = ["CohereCompassDecoderLayer", "CohereCompassVisionBlock"]
-    _can_record_outputs = {"hidden_states": CohereCompassDecoderLayer, "attentions": CohereCompassAttention}
+    _can_record_outputs = {"hidden_states": CohereCompassDecoderLayer, "attentions": CohereCompassAttn}
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -250,7 +250,7 @@ def apply_rotary_pos_emb_vision(q, k, cos, sin):
     return qr.to(q.dtype), kr.to(k.dtype)
 
 
-class CohereCompassVisionAttention(nn.Module):
+class CohereCompassVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -268,7 +268,7 @@ class CohereCompassVisionAttention(nn.Module):
         q, k, v = self.fused_qkv(hidden_states).reshape(-1, 3, self.num_heads, self.head_dim).unbind(1)
         q, k = apply_rotary_pos_emb_vision(q, k, *position_embeddings)
         q, k, v = [t.transpose(0, 1).unsqueeze(0) for t in (q, k, v)]
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         if self.config._attn_implementation.startswith("flash_attention"):
             result, _ = attend(
                 self,
@@ -302,7 +302,7 @@ class CohereCompassVisionBlock(GradientCheckpointingLayer):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-6)
-        self.self_attn = CohereCompassVisionAttention(config)
+        self.self_attn = CohereCompassVisionAttn(config)
         self.mlp = CohereCompassVisionMLP(config)
 
     def forward(self, hidden_states, cu_seqlens, position_embeddings=None, **kwargs):
@@ -315,7 +315,7 @@ class CohereCompassVisionBlock(GradientCheckpointingLayer):
 class CohereCompassVisionModel(CohereCompassModelBase):
     config_class = CohereCompassVisionConfig
     input_modalities = ("image",)
-    _can_record_outputs = {"hidden_states": CohereCompassVisionBlock, "attentions": CohereCompassVisionAttention}
+    _can_record_outputs = {"hidden_states": CohereCompassVisionBlock, "attentions": CohereCompassVisionAttn}
 
     def __init__(self, config, *inputs, **kwargs):
         super().__init__(config, *inputs, **kwargs)

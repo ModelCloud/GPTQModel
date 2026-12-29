@@ -3,7 +3,7 @@
 """CPM-Ant's prompt-conditioned decoder and segment-relative attention bias."""
 from torch import nn
 
-from gptqmodel_torch.cpmant_layers import CpmAntAttention, CpmAntLayer, build_backbone, decode
+from gptqmodel_torch.cpmant_layers import CpmAntAttn, CpmAntLayer, build_backbone, decode
 
 from ..configuration import ModelingConfig
 from ..inkling2_loop.conversion import CheckpointRename
@@ -22,12 +22,12 @@ from ..runtime import (
 
 
 _CHECKPOINT_CONVERSION_MAPPING = [
-    CheckpointRename(source_patterns=r"\.self_att\.self_attention\.", target_patterns=r".self_attn.attention."),
+    CheckpointRename(source_patterns=r"\.self_att\.self_attention\.", target_patterns=r".self_attn.attn."),
     CheckpointRename(source_patterns=r"\.self_att\.layernorm_before_attention\.", target_patterns=r".self_attn.layernorm_before_attention."),
-    CheckpointRename(source_patterns=r"\.self_attn\.attention\.project_q\.", target_patterns=r".self_attn.attention.q."),
-    CheckpointRename(source_patterns=r"\.self_attn\.attention\.project_k\.", target_patterns=r".self_attn.attention.k."),
-    CheckpointRename(source_patterns=r"\.self_attn\.attention\.project_v\.", target_patterns=r".self_attn.attention.v."),
-    CheckpointRename(source_patterns=r"\.self_attn\.attention\.attention_out\.", target_patterns=r".self_attn.attention.out."),
+    CheckpointRename(source_patterns=r"\.self_attn\.attn\.project_q\.", target_patterns=r".self_attn.attn.q."),
+    CheckpointRename(source_patterns=r"\.self_attn\.attn\.project_k\.", target_patterns=r".self_attn.attn.k."),
+    CheckpointRename(source_patterns=r"\.self_attn\.attn\.project_v\.", target_patterns=r".self_attn.attn.v."),
+    CheckpointRename(source_patterns=r"\.self_attn\.attn\.attention_out\.", target_patterns=r".self_attn.attn.out."),
     CheckpointRename(source_patterns=r"\.ffn\.ffn\.", target_patterns=r".mlp.ffn."),
     CheckpointRename(source_patterns=r"\.ffn\.layernorm_before_ffn\.", target_patterns=r".mlp.layernorm_before_ffn."),
 ]
@@ -63,7 +63,7 @@ class CpmAntModel(NativeModelBase):
     config_class = CpmAntConfig
     base_model_prefix = "cpmant"
     _no_split_modules = ["CpmAntDecoderLayer"]
-    _can_record_outputs = {"hidden_states": CpmAntDecoderLayer, "attentions": CpmAntAttention}
+    _can_record_outputs = {"hidden_states": CpmAntDecoderLayer, "attentions": CpmAntAttn}
 
     def __init__(self, config):
         super().__init__(config)

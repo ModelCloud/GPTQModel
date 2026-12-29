@@ -773,7 +773,7 @@ def test_value_contrast_metal_eigenvectors_span_leading_subspace():
 def test_dynamic_balance_only_selected_qwen3_attention():
     from mlx_lm.models.qwen3 import Model, ModelArgs
 
-    from gptqmodel.models.ports.qwen3.mlx_attention import with_sealkv_attention
+    from gptqmodel.models.ports.qwen3.mlx_attention import with_sealkv_attn
 
     model = Model(ModelArgs(
         model_type="qwen3", hidden_size=128, intermediate_size=256,
@@ -784,7 +784,7 @@ def test_dynamic_balance_only_selected_qwen3_attention():
     for layer in model.layers:
         layer.self_attn.k_norm.weight = mx.linspace(0.5, 2, 128)
     policy = SealKVConfig(dynamic={r"+:model\.layers\.1\.self_attn$": {"balance": True}})
-    view = with_sealkv_attention(model, policy)
+    view = with_sealkv_attn(model, policy)
     for i, layer in enumerate(view.layers):
         changed = mx.any(layer.self_attn.k_norm.weight != model.layers[i].self_attn.k_norm.weight).item()
         assert changed == (i == 1)

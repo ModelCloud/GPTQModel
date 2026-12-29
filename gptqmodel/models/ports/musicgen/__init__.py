@@ -10,7 +10,7 @@ from gptqmodel_torch.musicgen_inputs import MusicgenInputPreparation, musicgen_p
 
 from ..configuration import ModelingConfig
 from ..native.auto import NativeModelBase
-from ..native.bart.modeling_bart import BartAttention
+from ..native.bart.modeling_bart import BartAttn
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
     CausalLMOutputWithCrossAttentions,
@@ -65,10 +65,10 @@ class MusicgenDecoderLayer(GradientCheckpointingLayer):
             "embed_dim": config.hidden_size, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
             "is_decoder": True, "bias": False, "config": config, "layer_idx": index,
         }
-        self.self_attn = BartAttention(**args, is_causal=True)
+        self.self_attn = BartAttn(**args, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         if config.model_type == "musicgen_decoder":
-            self.cross_attn = BartAttention(**args)
+            self.cross_attn = BartAttn(**args)
             self.cross_attn_layer_norm = nn.LayerNorm(config.hidden_size)
         self.up = nn.Linear(config.hidden_size, config.ffn_dim, bias=False)
         self.down = nn.Linear(config.ffn_dim, config.hidden_size, bias=False)

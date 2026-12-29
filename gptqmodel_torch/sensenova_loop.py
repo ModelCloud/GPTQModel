@@ -48,7 +48,7 @@ class _MultistreamLayer(_Layer):
     def forward(self, hidden, rotary, mask, recurrent_mask, cache, *, cache_index=None):
         return mhc_residual_layer(
             hidden, self.mhc_attn, self.mhc_ffn,
-            lambda x: self.attention_branch(x, rotary, mask, recurrent_mask, cache, cache_index=cache_index),
+            lambda x: self.attn_branch(x, rotary, mask, recurrent_mask, cache, cache_index=cache_index),
             lambda x: self.feed_forward(self.post_attn_layernorm(x)),
             open_streams=self.open_streams, close_streams=self.close_streams,
         )

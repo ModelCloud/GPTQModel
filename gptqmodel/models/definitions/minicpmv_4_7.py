@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
 from ...utils.model import MODALITY
@@ -32,8 +32,8 @@ class MiniCPMV4_7QModel(MiniCPMV4_6QModel):
                 "down": "fc2",
                 "out": "out_proj",
             }.get(leaf, leaf)
-            return default_checkpoint_attention_key(f"{prefix}.{leaf}.{slot}")
-        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+            return default_checkpoint_attn_key(f"{prefix}.{leaf}.{slot}")
+        return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
     @classmethod
     def prepare_inputs_for_conversations(cls, processor, conversations):

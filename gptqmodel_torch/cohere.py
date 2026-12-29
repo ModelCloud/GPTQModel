@@ -7,7 +7,7 @@ import math
 import torch
 from torch import nn
 
-from .llama import _MLP, _Attention, _positive_float, _StandaloneDecoder
+from .llama import _MLP, _Attn, _positive_float, _StandaloneDecoder
 from .nn import rms_norm
 
 
@@ -23,7 +23,7 @@ class _LayerNorm(nn.Module):
         return self.weight * rms_norm(centered, self.eps).to(x.dtype)
 
 
-class _CohereAttention(_Attention):
+class _CohereAttn(_Attn):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
         self.per_head_qk_norm = config.get("use_qk_norm", False)
@@ -44,11 +44,11 @@ class _CohereAttention(_Attention):
 
 
 class _Layer(nn.Module):
-    attention_class = _CohereAttention
+    attn_class = _CohereAttn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__()
-        self.self_attn = self.attention_class(config, index, heads, kv_heads, head_dim, group)
+        self.self_attn = self.attn_class(config, index, heads, kv_heads, head_dim, group)
         self.mlp = _MLP(config, group)
         self.input_layernorm = _LayerNorm(config["hidden_size"], config.get("layer_norm_eps", 1e-5))
 

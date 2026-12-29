@@ -23,7 +23,7 @@ from ...runtime import (
 from ...runtime import initialization as init
 from ..auto import NativeModel
 from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLModelBase, ImageTokenDecoder, ImageTokenGeneration
-from ..llama.modeling_llama import LlamaMLP, LlamaRMSNorm, eager_attention_forward
+from ..llama.modeling_llama import LlamaMLP, LlamaRMSNorm, eager_attn_forward
 from .configuration_ovis2 import Ovis2Config, Ovis2VisionConfig
 
 
@@ -61,7 +61,7 @@ class Ovis2VisionEmbeddings(nn.Module):
         return self.rms_norm(x) + self.position_embedding(self.position_ids)
 
 
-class Ovis2VisionAttention(nn.Module):
+class Ovis2VisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -78,7 +78,7 @@ class Ovis2VisionAttention(nn.Module):
         def split(proj):
             return proj(hidden_states).unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
-        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        fn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         x, w = fn(
             self,
             split(self.q),
@@ -95,7 +95,7 @@ class Ovis2VisionAttention(nn.Module):
 class Ovis2VisionEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.self_attn = Ovis2VisionAttention(config)
+        self.self_attn = Ovis2VisionAttn(config)
         self.mlp = LlamaMLP(config)
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -135,7 +135,7 @@ class Ovis2ModelBase(DeepseekVLModelBase):
 
 class Ovis2VisionModel(Ovis2ModelBase):
     config_class = Ovis2VisionConfig
-    _can_record_outputs = {"hidden_states": Ovis2VisionEncoderLayer, "attentions": Ovis2VisionAttention}
+    _can_record_outputs = {"hidden_states": Ovis2VisionEncoderLayer, "attentions": Ovis2VisionAttn}
 
     def __init__(self, config):
         super().__init__(config)

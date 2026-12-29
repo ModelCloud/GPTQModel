@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel.models.base import ost_supported, resolve_calibration_attention_sinks, rotation_supported
+from gptqmodel.models.base import ost_supported, resolve_calibration_attn_sinks, rotation_supported
 from gptqmodel.models.definitions.gemma3n import Gemma3nForConditionalGenerationGPTQ, Gemma3nTextQModel
 from gptqmodel.models.definitions.gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel
 from gptqmodel.models.definitions.gemma4_unified import (
@@ -85,7 +85,7 @@ def test_llama_only_opt_ins_do_not_reach_composite_gemma(definition, model_type)
     assert not rotation_supported(model_def)
     assert not ost_supported(model_def)
     assert not definition.shared_input_verified(config)
-    resolved = resolve_calibration_attention_sinks(
+    resolved = resolve_calibration_attn_sinks(
         definition, QuantizeConfig(bits=4, group_size=128), CalibrationConfig(), model_config=config
     )
     assert resolved.attention_sink[0].exclude is False

@@ -18,7 +18,7 @@ BailingHybridRotaryEmbedding = mla.DeepseekV3RotaryEmbedding
 BailingHybridTopkRouter = mla.DeepseekV3TopkRouter
 
 
-class BailingHybridAttention(mla.DeepseekV3Attention):
+class BailingHybridAttn(mla.DeepseekV3Attn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.g_proj = nn.Linear(config.hidden_size, self.num_heads, bias=False)
@@ -86,7 +86,7 @@ def chunk_kda(q, k, v, log_decay, beta, state):
     return torch.cat(outputs, 2).transpose(1, 2).contiguous(), state
 
 
-class BailingHybridDeltaAttention(nn.Module):
+class BailingHybridDeltaAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
@@ -183,7 +183,7 @@ class BailingHybridDecoderLayer(mla.DeepseekV3DecoderLayer):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.linear = config.layer_types[layer_idx] == "linear_attention"
-        self.self_attn = (BailingHybridDeltaAttention if self.linear else BailingHybridAttention)(config, layer_idx)
+        self.self_attn = (BailingHybridDeltaAttn if self.linear else BailingHybridAttn)(config, layer_idx)
         self.mlp = (
             BailingHybridMLP(config) if config.mlp_layer_types[layer_idx] == "dense" else BailingHybridMoE(config)
         )
@@ -216,7 +216,7 @@ class BailingHybridModelBase(mla.DeepseekV3ModelBase):
 
     _can_record_outputs = {
         "hidden_states": BailingHybridDecoderLayer,
-        "attentions": BailingHybridAttention,
+        "attentions": BailingHybridAttn,
         "router_logits": OutputRecorder(BailingHybridTopkRouter, index=0),
     }
 

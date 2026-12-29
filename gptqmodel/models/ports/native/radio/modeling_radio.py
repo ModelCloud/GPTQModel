@@ -19,7 +19,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ..auto import NativeModelBase
-from ..llama.modeling_llama import eager_attention_forward
+from ..llama.modeling_llama import eager_attn_forward
 from .configuration_radio import RadioConfig
 from ...runtime import initialization as init
 
@@ -123,7 +123,7 @@ class RadioLayerScale(nn.Module):
         return x * self.lambda1
 
 
-class RadioAttention(nn.Module):
+class RadioAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -140,7 +140,7 @@ class RadioAttention(nn.Module):
         q, k, v = [
             proj(hidden_states).reshape(shape).transpose(1, 2) for proj in (self.q, self.k, self.v)
         ]
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         if cu_seqlens is not None and self.config._attn_implementation == "eager":
             groups = torch.arange(cu_seqlens.numel() - 1, device=q.device).repeat_interleave(cu_seqlens.diff().long())
             blocked = groups[:, None] != groups
@@ -185,7 +185,7 @@ class RadioLayer(GradientCheckpointingLayer):
     def __init__(self, c):
         super().__init__()
         self.input_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
-        self.self_attn = RadioAttention(c)
+        self.self_attn = RadioAttn(c)
         self.layer_scale1 = RadioLayerScale(c)
         self.drop_path = RadioDropPath(c.drop_path_rate) if c.drop_path_rate else nn.Identity()
         self.post_attn_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
@@ -205,7 +205,7 @@ class RadioModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     _supports_sdpa = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": RadioLayer, "attentions": RadioAttention}
+    _can_record_outputs = {"hidden_states": RadioLayer, "attentions": RadioAttn}
 
     def _init_weights(self, module):
         super()._init_weights(module)

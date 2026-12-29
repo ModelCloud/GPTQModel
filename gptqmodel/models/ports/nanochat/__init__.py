@@ -14,7 +14,7 @@ from ..native.llama.modeling_llama import (
     LlamaModelBase,
     LlamaRotaryEmbedding,
 )
-from ..native.qwen3.modeling_qwen3 import Qwen3Attention
+from ..native.qwen3.modeling_qwen3 import Qwen3Attn
 from ..runtime import GradientCheckpointingLayer
 
 
@@ -57,7 +57,7 @@ class NanoChatDecoderLayer(GradientCheckpointingLayer):
 
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = Qwen3Attention(config, index)
+        self.self_attn = Qwen3Attn(config, index)
         self.self_attn.q_norm = _norm(config.head_dim, config)
         self.self_attn.k_norm = _norm(config.head_dim, config)
         self.input_layernorm = _norm(config.hidden_size, config)
@@ -74,7 +74,7 @@ class NanoChatRotaryEmbedding(LlamaRotaryEmbedding):
 class NanoChatModel(LlamaModelBase):
     config_class = NanoChatConfig
     _no_split_modules = ["NanoChatDecoderLayer"]
-    _can_record_outputs = {"hidden_states": NanoChatDecoderLayer, "attentions": Qwen3Attention}
+    _can_record_outputs = {"hidden_states": NanoChatDecoderLayer, "attentions": Qwen3Attn}
 
     def __init__(self, config):
         super().__init__(config)

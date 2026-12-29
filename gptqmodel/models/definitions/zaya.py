@@ -35,11 +35,11 @@ class ZayaQModel(Qwen3MoeQModel):
     def awq_fold_declarations(self, layer):
         return ()
 
-    def _build_layer_type_attention_mask(self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids):
+    def _build_layer_type_attn_mask(self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids):
         # The CCA convolution has the same padding mask in every layer. Rebuild
         # only the attention mask for the global or sliding branch being replayed.
         attention_type = "sliding_attention" if layer_type == "hybrid_sliding" else "full_attention"
-        return super()._build_layer_type_attention_mask(text_config, attention_type, hidden_states,
+        return super()._build_layer_type_attn_mask(text_config, attention_type, hidden_states,
                                                         raw_attention_mask, position_ids)
 
     def update_layer_replay_kwargs_from_output(self, layer, layer_output, layer_input_kwargs, target_device):

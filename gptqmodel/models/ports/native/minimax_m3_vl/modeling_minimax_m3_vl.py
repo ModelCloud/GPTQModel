@@ -200,7 +200,7 @@ class MiniMaxM3VLIndexer(nn.Module):
         return ids, selected.masked_fill(~keep, -1)
 
 
-class MiniMaxM3VLAttention(nn.Module):
+class MiniMaxM3VLAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
@@ -237,7 +237,7 @@ class MiniMaxM3VLAttention(nn.Module):
             attention_mask = torch.where(counts.bool(), q.new_tensor(0), q.new_tensor(torch.finfo(q.dtype).min))
             attention_mask = attention_mask.repeat_interleave(q.size(1) // selected.size(1), dim=1)
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, mistral.eager_attention_forward
+            self.config._attn_implementation, mistral.eager_attn_forward
         )
         values, weights = attend(
             self,
@@ -255,7 +255,7 @@ class MiniMaxM3VLAttention(nn.Module):
 class MiniMaxM3VLDecoderLayer(mistral.MistralDecoderLayer):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
-        self.self_attn = MiniMaxM3VLAttention(config, layer_idx)
+        self.self_attn = MiniMaxM3VLAttn(config, layer_idx)
         self.mlp = (
             MiniMaxM3VLDenseMLP if config.mlp_layer_types[layer_idx] == "dense" else MiniMaxM3VLSparseMoeBlock
         )(config)
@@ -271,7 +271,7 @@ class MiniMaxM3VLModelBase(NativeModelBase):
     _can_set_experts_implementation_cached_value = True
     _can_record_outputs = {
         "hidden_states": MiniMaxM3VLDecoderLayer,
-        "attentions": MiniMaxM3VLAttention,
+        "attentions": MiniMaxM3VLAttn,
         "router_logits": OutputRecorder(MiniMaxM3VLTopKRouter, index=0),
     }
 
@@ -419,7 +419,7 @@ class MiniMaxM3VLVisionRotaryEmbedding(nn.Module):
         return tuple(torch.cat((p, p), -1).to(x.dtype) for p in (angles.cos(), angles.sin()))
 
 
-class MiniMaxM3VLVisionAttention(nn.Module):
+class MiniMaxM3VLVisionAttn(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -441,7 +441,7 @@ class MiniMaxM3VLVisionAttention(nn.Module):
         v = self.v(hidden_states).reshape(shape)
         q, k, v = [item.transpose(0, 1).unsqueeze(0) for item in (q, k, v)]
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, mistral.eager_attention_forward
+            self.config._attn_implementation, mistral.eager_attn_forward
         )
         options = dict(
             scaling=self.scaling,
@@ -485,7 +485,7 @@ class MiniMaxM3VLVisionMLP(nn.Module):
 class MiniMaxM3VLVisionEncoderLayer(GradientCheckpointingLayer):
     def __init__(self, config):
         super().__init__()
-        self.self_attn = MiniMaxM3VLVisionAttention(config)
+        self.self_attn = MiniMaxM3VLVisionAttn(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.mlp = MiniMaxM3VLVisionMLP(config)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
@@ -498,7 +498,7 @@ class MiniMaxM3VLVisionEncoderLayer(GradientCheckpointingLayer):
 
 class MiniMaxM3VLVisionModel(MiniMaxM3VLModelBase):
     config_class = MiniMaxM3VLVisionConfig
-    _can_record_outputs = {"hidden_states": MiniMaxM3VLVisionEncoderLayer, "attentions": MiniMaxM3VLVisionAttention}
+    _can_record_outputs = {"hidden_states": MiniMaxM3VLVisionEncoderLayer, "attentions": MiniMaxM3VLVisionAttn}
 
     def __init__(self, config):
         super().__init__(config)

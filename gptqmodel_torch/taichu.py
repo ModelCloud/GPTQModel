@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from .checkpoint import rename_checkpoint_prefixes
 from .internvl import _internvl_merge_size
 from .llama import _positive_int
-from .llava import _VisionAttention, _VisionMLP
+from .llava import _VisionAttn, _VisionMLP
 from .nn import rms_norm_with_float32_gain
 from .qwen2_vl import StandaloneQwen2VL
 from .qwen_hybrid import StandaloneQwenHybrid
@@ -21,7 +21,7 @@ from .vision_patches import merge_square_patches
 _TEXT_PREFIXES = (("language_model.model.", "model.language_model."), ("language_model.lm_head.", "lm_head."))
 
 
-class _RadioAttention(_VisionAttention):
+class _RadioAttn(_VisionAttn):
     output_projection_name = "proj"
 
 
@@ -31,7 +31,7 @@ class _RadioBlock(nn.Module):
         width = options["hidden_size"]
         self.input_layernorm = nn.LayerNorm(width, eps=1e-6)
         self.post_attn_layernorm = nn.LayerNorm(width, eps=1e-6)
-        self.self_attn = _RadioAttention(options, fused_qkv=True)
+        self.self_attn = _RadioAttn(options, fused_qkv=True)
         self.mlp = _VisionMLP(options)
 
     def forward(self, x):

@@ -132,7 +132,7 @@ def test_speech_quantization_reload(tmp_path, checkpoint, method):
 @torch.inference_mode()
 def test_conformer_attention_matches_reference(dtype, length):
     transformers = pytest.importorskip("transformers", minversion="5.26.0")
-    from gptqmodel.models.ports.granite_speech.audio import BlockAttention
+    from gptqmodel.models.ports.granite_speech.audio import BlockAttn
     from gptqmodel.models.ports.granite_speech.configuration import GraniteSpeechEncoderConfig
 
     options = {
@@ -144,7 +144,7 @@ def test_conformer_attention_matches_reference(dtype, length):
     reference = transformers.models.granite_speech.modeling_granite_speech.GraniteSpeechConformerAttention(
         reference_config
     ).eval().to(dtype)
-    local = BlockAttention(GraniteSpeechEncoderConfig(**options)).eval().to(dtype)
+    local = BlockAttn(GraniteSpeechEncoderConfig(**options)).eval().to(dtype)
     mapping = {
         "pre_norm.": "norm.",
         "to_q.": "q.",

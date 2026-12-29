@@ -14,7 +14,7 @@ import torch
 
 from .dimensions import dispatch_layers_hidden, dispatch_vocab
 from .dispatch import _BatchCache, _Page, _PrefixPageIndex
-from .encoder_decoder import _CrossAttentionCache, _CrossLayer, _EncoderDecoderCache
+from .encoder_decoder import _CrossAttnCache, _CrossLayer, _EncoderDecoderCache
 from .speech_dispatch import SpeechBatcher
 
 
@@ -220,7 +220,7 @@ class MusicgenDispatch:
         page_count = (past + width + self.page_size - 1) // self.page_size
         for row in rows:
             row.pages.extend(_Page() for _ in range(page_count - len(row.pages)))
-        cross = _CrossAttentionCache()
+        cross = _CrossAttnCache()
         for layer in first.cross:
             cross.update(*(torch.cat([req.cross[layer][slot] for req in requests]) for slot in (0, 1)), layer)
             cross.is_updated[layer] = True

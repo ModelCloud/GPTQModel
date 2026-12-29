@@ -7,7 +7,7 @@ from torch import nn
 
 from ..model_entry import TypedModelBase
 from ..runtime import SequenceClassifierOutput, can_return_tuple, capture_outputs
-from ..vit.modeling import ViTAttention, ViTBackbone, ViTLayer
+from ..vit.modeling import ViTAttn, ViTBackbone, ViTLayer
 from .checkpoint import normalize_checkpoint_state
 from .configuration import VivitConfig
 
@@ -41,7 +41,7 @@ class VivitForVideoClassification(TypedModelBase):
     input_modalities = ("video",)
     _supports_sdpa = True
     _no_split_modules = ["ViTLayer"]
-    _can_record_outputs = {"attentions": ViTAttention, "hidden_states": ViTLayer}
+    _can_record_outputs = {"attentions": ViTAttn, "hidden_states": ViTLayer}
     _owns_checkpoint_key_normalization = True
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint_state)
 

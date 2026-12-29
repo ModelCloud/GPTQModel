@@ -47,11 +47,11 @@ from ..runtime import initialization as init
 from .configuration_gigachat4 import GigaChat4Config
 
 
-def _attention_backend_name(implementation: str | None) -> str | None:
+def _attn_backend_name(implementation: str | None) -> str | None:
     return implementation.removeprefix("paged|") if implementation is not None else None
 
 
-def eager_attention_forward(
+def eager_attn_forward(
     module: nn.Module,
     query: torch.Tensor,
     key: torch.Tensor,
@@ -83,7 +83,7 @@ def _causal_allowed(query_len: int, key_len: int, device: torch.device) -> torch
     return allowed.view(1, 1, query_len, key_len)
 
 
-def _allowed_from_attention_mask(
+def _allowed_from_attn_mask(
     attention_mask: torch.Tensor | None,
     query_len: int,
     key_len: int,
@@ -425,7 +425,7 @@ class GigaChat4Indexer(nn.Module):
         return selected
 
 
-class GigaChat4Attention(nn.Module):
+class GigaChat4Attn(nn.Module):
     def __init__(
         self,
         config: GigaChat4Config,
@@ -448,7 +448,7 @@ class GigaChat4Attention(nn.Module):
         self.rope_interleave = config.rope_interleave
         self.gated_attention = config.gated_attention
         self.q_lora_rank = config.q_lora_rank
-        self.is_dsa = config.is_dsa_attention_layer(layer_idx) if is_dsa is None else is_dsa
+        self.is_dsa = config.is_dsa_attn_layer(layer_idx) if is_dsa is None else is_dsa
 
         q_hidden = config.hidden_size if config.q_lora_rank is None else config.q_lora_rank
         kv_hidden = config.kv_lora_rank
@@ -513,7 +513,7 @@ class GigaChat4Attention(nn.Module):
         if position_embeddings is None:
             raise ValueError("GigaChat4 attention requires position_embeddings")
         cos, sin = position_embeddings
-        backend = _attention_backend_name(self.config._attn_implementation)
+        backend = _attn_backend_name(self.config._attn_implementation)
         if self.is_dsa and backend not in (None, "eager", "sdpa"):
             raise ValueError(
                 f"GigaChat4 sparse attention requires eager or sdpa, got {backend!r}"
@@ -584,7 +584,7 @@ class GigaChat4Attention(nn.Module):
         row_valid = None
         if backend != "flex_attention":
             key_len = key_states.shape[-2]
-            allowed = _allowed_from_attention_mask(
+            allowed = _allowed_from_attn_mask(
                 attention_mask, seq_len, key_len, query_states.device
             )
             if self.is_dsa:
@@ -601,10 +601,10 @@ class GigaChat4Attention(nn.Module):
             else:
                 attention_mask = _additive_mask(allowed, query_states.dtype)
 
-        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -632,7 +632,7 @@ class GigaChat4GatedDeltaNet(GigaChatGatedDeltaNet):
         super().__init__(config, layer_idx, norm_class=GigaChat4GatedDeltaRMSNorm)
 
 
-class GigaChat4FullAttentionCacheLayer(DynamicLayer):
+class GigaChat4FullAttnCacheLayer(DynamicLayer):
     def __init__(self):
         super().__init__()
         self.index_keys = None
@@ -682,7 +682,7 @@ class GigaChat4FullAttentionCacheLayer(DynamicLayer):
             self.index_keys = self.index_keys[:, : -abs(tokens_to_remove), :]
 
 
-class GigaChat4LinearAttentionCacheLayer(LinearAttentionLayer):
+class GigaChat4LinearAttnCacheLayer(LinearAttentionLayer):
     # Gated DeltaNet retains only the final recurrent state of each call.
     is_croppable = False
 
@@ -714,7 +714,7 @@ class GigaChat4DynamicCache(DynamicCache):
             (idx for idx, kind in enumerate(config.layer_types) if kind == "full_attention"), 0
         )
         layers = [
-            GigaChat4FullAttentionCacheLayer() if kind == "full_attention" else GigaChat4LinearAttentionCacheLayer()
+            GigaChat4FullAttnCacheLayer() if kind == "full_attention" else GigaChat4LinearAttnCacheLayer()
             for kind in config.layer_types
         ]
         Cache.__init__(
@@ -726,7 +726,7 @@ class GigaChat4DynamicCache(DynamicCache):
 
     def update_index_key(self, index_key: torch.Tensor, layer_idx: int) -> torch.Tensor:
         layer = self.layers[layer_idx]
-        if not isinstance(layer, GigaChat4FullAttentionCacheLayer):
+        if not isinstance(layer, GigaChat4FullAttnCacheLayer):
             raise ValueError(
                 f"Layer {layer_idx} does not own a GigaChat4 sparse index key cache"
             )
@@ -738,13 +738,13 @@ class GigaChat4DynamicCache(DynamicCache):
 
     def get_index_key(self, layer_idx: int) -> torch.Tensor | None:
         layer = self.layers[layer_idx]
-        if isinstance(layer, GigaChat4FullAttentionCacheLayer):
+        if isinstance(layer, GigaChat4FullAttnCacheLayer):
             return layer.index_keys
         return None
 
     def __iter__(self):
         for layer in self.layers:
-            if isinstance(layer, GigaChat4FullAttentionCacheLayer):
+            if isinstance(layer, GigaChat4FullAttnCacheLayer):
                 yield layer.keys, layer.values, None
             else:
                 yield None, None, None
@@ -787,7 +787,7 @@ class GigaChat4DecoderLayer(GradientCheckpointingLayer):
         self.use_post = config.layernorm_type in {"post", "pre_post"}
 
         if self.layer_type == "full_attention":
-            self.self_attn = GigaChat4Attention(config, layer_idx)
+            self.self_attn = GigaChat4Attn(config, layer_idx)
         else:
             self.self_attn = GigaChat4GatedDeltaNet(config, layer_idx)
 
@@ -867,7 +867,7 @@ class GigaChat4ModelBase(TypedModelBase):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": GigaChat4DecoderLayer,
-        "attentions": GigaChat4Attention,
+        "attentions": GigaChat4Attn,
     }
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
     _is_stateful = True
@@ -1095,7 +1095,7 @@ class GigaChat4MTPLayer(nn.Module):
         self.post_self_attn_layernorm = _build_norm(config, config.hidden_size)
         self.post_attn_layernorm = _build_norm(config, config.hidden_size)
         self.post_feedforward_layernorm = _build_norm(config, config.hidden_size)
-        self.self_attn = GigaChat4Attention(
+        self.self_attn = GigaChat4Attn(
             config, config.layers_hidden, is_dsa=config.index_topk is not None
         )
         self.mlp = GigaChat4MLP(config)
@@ -1177,7 +1177,7 @@ class GigaChat4MTPLayer(nn.Module):
 
 __all__ = [
     "GigaChat4Config",
-    "GigaChat4Attention",
+    "GigaChat4Attn",
     "GigaChat4DecoderLayer",
     "GigaChat4DynamicCache",
     "GigaChat4ForCausalLM",

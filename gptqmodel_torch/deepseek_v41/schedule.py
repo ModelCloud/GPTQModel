@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-def attention_schedule(config):
+def attn_schedule(config):
     """Resolve the source layers before constructing any checkpoint tensors."""
     depth = config.layers_hidden
     ratios = tuple(config.compress_ratios[:depth])

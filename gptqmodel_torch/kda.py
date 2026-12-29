@@ -16,7 +16,7 @@ from .mamba import causal_convolution
 from .qwen_delta import l2norm, recurrent_delta
 
 
-class KimiDeltaAttention(nn.Module):
+class KimiDeltaAttn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         linear = config["linear_attn_config"]
@@ -135,12 +135,12 @@ class KimiDeltaAttention(nn.Module):
 
 
 class _KDALayer(_DeepseekLayer):
-    delta_class = KimiDeltaAttention
+    delta_class = KimiDeltaAttn
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         linear = config["layer_types"][index] == "linear_attention"
-        attention = self.delta_class(config, index, group) if linear else None
-        super().__init__(config, index, heads, kv_heads, head_dim, group, attention=attention)
+        attn = self.delta_class(config, index, group) if linear else None
+        super().__init__(config, index, heads, kv_heads, head_dim, group, attn=attn)
         self.linear = linear
 
 

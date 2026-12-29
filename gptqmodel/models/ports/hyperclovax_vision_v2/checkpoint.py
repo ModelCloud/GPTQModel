@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-from gptqmodel_torch.attention_keys import canonicalize_attention_key
+from gptqmodel_torch.attention_keys import canonicalize_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf, canonicalize_container_key
 
 
@@ -20,4 +20,4 @@ def checkpoint_key(name):
                     .replace(".attn.qkv.", ".self_attn.fused_qkv.")
                     .replace(".attn.proj.", ".self_attn.proj."))
     # Both towers use dense MLP gates, including in native exports.
-    return canonicalize_checkpoint_leaf(canonicalize_attention_key(canonicalize_container_key(name)))
+    return canonicalize_checkpoint_leaf(canonicalize_attn_key(canonicalize_container_key(name)))

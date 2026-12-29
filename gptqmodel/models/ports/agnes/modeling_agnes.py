@@ -31,12 +31,12 @@ from torch import nn
 from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedModelBase
 from ..native.qwen3_5.modeling_qwen3_5 import (
-    Qwen3_5Attention,
+    Qwen3_5Attn,
     Qwen3_5MLP,
     Qwen3_5RMSNorm,
     Qwen3_5RMSNormGated,
     Qwen3_5TextRotaryEmbedding,
-    Qwen3_5VisionAttention,
+    Qwen3_5VisionAttn,
     Qwen3_5VisionBlock,
     Qwen3_5VisionPatchEmbed,
     Qwen3_5VisionPatchMerger,
@@ -131,7 +131,7 @@ class AgnesDynamicCache(Cache):
 AgnesRMSNorm = Qwen3_5RMSNorm
 AgnesGatedNorm = Qwen3_5RMSNormGated
 AgnesRotaryEmbedding = Qwen3_5TextRotaryEmbedding
-AgnesGlobalAttention = Qwen3_5Attention
+AgnesGlobalAttention = Qwen3_5Attn
 
 
 class AgnesMLP(Qwen3_5MLP):
@@ -288,7 +288,7 @@ def _delta_rule_stepwise(query, key, value, g, beta, initial_state, output_final
     return out.transpose(1, 2).contiguous().to(out_dtype), state
 
 
-class AgnesDeltaAttention(nn.Module):
+class AgnesDeltaAttn(nn.Module):
     """Gated delta-rule recurrent attention with a causal depthwise conv on
     the projected q/k/v and a gated RMS norm on the output."""
 
@@ -399,7 +399,7 @@ class AgnesDecoderLayer(GradientCheckpointingLayer):
         self.hidden_size = config.hidden_size
         self.layer_type = config.layer_types[layer_idx]
         if self.layer_type == LAYER_DELTA:
-            self.delta_attn = AgnesDeltaAttention(config, layer_idx)
+            self.delta_attn = AgnesDeltaAttn(config, layer_idx)
         elif self.layer_type == LAYER_GLOBAL:
             self.global_attn = AgnesGlobalAttention(config, layer_idx)
         self.mlp = AgnesMLP(config, config.intermediate_size, config.parallel_ffn_intermediate_size or 0)
@@ -462,7 +462,7 @@ class AgnesModelBase(TypedModelBase):
     @torch.no_grad()
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, AgnesDeltaAttention):
+        if isinstance(module, AgnesDeltaAttn):
             init.ones_(module.dt_bias)
             init.copy_(module.A_log, torch.empty_like(module.A_log).uniform_(0.01, 16).log_())
         elif isinstance(module, AgnesRMSNorm):
@@ -491,7 +491,7 @@ class AgnesVisionModel(AgnesModelBase):
     input_modalities = ("image", "video")
     _can_record_outputs = {
         "hidden_states": AgnesVisionBlock,
-        "attentions": Qwen3_5VisionAttention,
+        "attentions": Qwen3_5VisionAttn,
     }
     _no_split_modules = ["AgnesVisionBlock"]
 

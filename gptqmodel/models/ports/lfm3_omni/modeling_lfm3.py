@@ -22,7 +22,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv  # noqa: F401
-from gptqmodel_torch.attention import expanded_eager_attention as eager_attention_forward
+from gptqmodel_torch.attention import expanded_eager_attn as eager_attn_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
@@ -147,7 +147,7 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return q_embed.to(q.dtype), k_embed.to(k.dtype)
 
 
-class Lfm3Attention(nn.Module):
+class Lfm3Attn(nn.Module):
     """Llama attention with QK RMSNorm, a sigmoid output gate per head, a sliding window on `sliding_attention`
     layers and RoPE in float32."""
 
@@ -189,11 +189,11 @@ class Lfm3Attention(nn.Module):
         if cache is not None:
             key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+        attn_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, eager_attn_forward
         )
 
-        attn_output, attn_weights = attention_interface(
+        attn_output, attn_weights = attn_interface(
             self,
             query_states,
             key_states,
@@ -382,7 +382,7 @@ class Lfm3DecoderLayer(GradientCheckpointingLayer):
         self.use_sandwich_norm = config.use_sandwich_norm
 
         if self.is_attention_layer:
-            self.self_attn = Lfm3Attention(config, layer_idx)
+            self.self_attn = Lfm3Attn(config, layer_idx)
         else:
             self.conv = Lfm3ShortConv(config, layer_idx)
         self.mlp = Lfm3MLP(config)
@@ -479,7 +479,7 @@ class Lfm3ModelBase(TypedModelBase):
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": Lfm3DecoderLayer,
-        "attentions": Lfm3Attention,
+        "attentions": Lfm3Attn,
     }
 
     @torch.no_grad()

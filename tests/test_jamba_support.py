@@ -238,7 +238,7 @@ def test_jamba_replay_rebuilds_causal_mask_for_attention_layers():
     attention_layer = model.model.layers[1]
     mamba_layer = model.model.layers[0]
 
-    attention_inputs = JambaQModel.prepare_layer_replay_kwargs(
+    attn_inputs = JambaQModel.prepare_layer_replay_kwargs(
         qmodel,
         layer=attention_layer,
         layer_input=[hidden_states],
@@ -252,9 +252,9 @@ def test_jamba_replay_rebuilds_causal_mask_for_attention_layers():
         cache=None,
         position_ids=position_ids,
     )
-    assert attention_inputs["attention_mask"].dtype == torch.bool
-    assert attention_inputs["attention_mask"].shape == expected.shape
-    assert torch.equal(attention_inputs["attention_mask"], expected)
+    assert attn_inputs["attention_mask"].dtype == torch.bool
+    assert attn_inputs["attention_mask"].shape == expected.shape
+    assert torch.equal(attn_inputs["attention_mask"], expected)
 
     mamba_inputs = JambaQModel.prepare_layer_replay_kwargs(
         qmodel,

@@ -49,7 +49,7 @@ def test_log_scaling_matches_reference(dtype):
         InklingTextConfig as LocalConfig,
     )
     from gptqmodel.models.ports.native.inkling.modeling_inkling import (
-        InklingAttention as LocalAttention,
+        InklingAttn as LocalAttn,
     )
 
     options = _config_options()
@@ -59,7 +59,7 @@ def test_log_scaling_matches_reference(dtype):
     local_config._attn_implementation = "eager"
 
     torch.manual_seed(7)
-    local_source = LocalAttention(local_config, 1).eval()
+    local_source = LocalAttn(local_config, 1).eval()
     with torch.no_grad():
         for name, parameter in local_source.named_parameters():
             if "norm" in name:
@@ -77,7 +77,7 @@ def test_log_scaling_matches_reference(dtype):
     }
 
     reference = ReferenceAttention(reference_config, 1).to(dtype).eval()
-    local = LocalAttention(local_config, 1).to(dtype).eval()
+    local = LocalAttn(local_config, 1).to(dtype).eval()
     reference.load_state_dict({name: value.to(dtype) for name, value in state.items()})
     local.load_state_dict(
         {name: value.to(dtype) for name, value in local_source.state_dict().items()}

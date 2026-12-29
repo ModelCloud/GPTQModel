@@ -613,10 +613,10 @@ def test_pinned_1b_checkpoint_parameter_names_and_shapes_on_meta():
     state = model.state_dict()
     assert len(state) == 657
     def released_key(key):
-        from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+        from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
         from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
-        key = default_checkpoint_leaf(default_checkpoint_attention_key(key))
+        key = default_checkpoint_leaf(default_checkpoint_attn_key(key))
         if key.startswith("vision_model."):
             key = (
                 key.replace(".self_attn.", ".attn.")

@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .attention import normalize_empty_attention_queries, repeat_kv
+from .attention import normalize_empty_attn_queries, repeat_kv
 from .blt_ops import (
     additive_mask,
     byte_embeddings,
@@ -19,7 +19,7 @@ from .blt_ops import (
 )
 from .dimensions import StandaloneConfigBoundary
 from .dispatch import ContinuousDispatch
-from .llama import _Attention, _Layer, _RMSNorm, _rotary
+from .llama import _Attn, _Layer, _RMSNorm, _rotary
 from .model_config import _positive_int, _rope_config, packed_group_size
 from .nn import rotate_pairs
 from .outputs import DecoderOutput
@@ -50,14 +50,14 @@ def _component(config, name, defaults):
     return part
 
 
-class _BltAttention(_Attention):
+class _BltAttn(_Attn):
     def position_qk(self, query, key, rotations):
         cos, sin = rotations
         half = self.head_dim // 2
         return rotate_pairs(query, sin[..., :half], cos[..., :half]), rotate_pairs(key, sin[..., :half], cos[..., :half])
 
     def attend(self, query, key, value, mask):
-        query, mask = normalize_empty_attention_queries(query, mask)
+        query, mask = normalize_empty_attn_queries(query, mask)
         return super().attend(query, key, value, mask)
 
 
@@ -73,7 +73,7 @@ class _Blocks(nn.Module):
             raise ValueError("BLT requires evenly sized attention heads with paired rotary channels")
         self.rope = _rope_config(config)
         self.layers = nn.ModuleList(
-            _Layer(config, i, self.heads, self.kv_heads, self.head_dim, group, attention_class=_BltAttention)
+            _Layer(config, i, self.heads, self.kv_heads, self.head_dim, group, attn_class=_BltAttn)
             for i in range(_positive_int(config["layers_hidden"], "BLT num_hidden_layers"))
         )
 
@@ -87,7 +87,7 @@ class _Blocks(nn.Module):
         return inputs
 
 
-class _CrossAttention(nn.Module):
+class _CrossAttn(nn.Module):
     def __init__(self, width, heads, kv_heads, eps):
         super().__init__()
         self.head_dim = width // heads
@@ -104,11 +104,11 @@ class _CrossAttention(nn.Module):
             return tensor.unflatten(-1, (-1, self.head_dim)).transpose(1, 2)
 
         normalized = self.k_norm(context)
-        query, mask = normalize_empty_attention_queries(heads(self.q(self.q_norm(inputs))), mask)
+        query, mask = normalize_empty_attn_queries(heads(self.q(self.q_norm(inputs))), mask)
         key = repeat_kv(heads(self.k(normalized)), self.repeats)
         value = repeat_kv(heads(self.v(normalized)), self.repeats)
-        attention = F.scaled_dot_product_attention(query, key, value, attn_mask=mask)
-        return inputs + self.out(attention.transpose(1, 2).flatten(-2))
+        attn = F.scaled_dot_product_attention(query, key, value, attn_mask=mask)
+        return inputs + self.out(attn.transpose(1, 2).flatten(-2))
 
 
 class _Patcher(_Blocks):
@@ -136,7 +136,7 @@ class _LocalBlocks(_Blocks):
         self.cross_all = bool(config["cross_attn_all_layers"])
         self.patch_embedding_projection = nn.Linear(input_width, self.cross_attn_k * self.width, bias=False)
         self.cross_attn_layers = nn.ModuleList(
-            _CrossAttention(self.width, self.heads, self.kv_heads, config["rms_norm_eps"])
+            _CrossAttn(self.width, self.heads, self.kv_heads, config["rms_norm_eps"])
             for _ in range(len(self.layers) if self.cross_all else 1)
         )
 

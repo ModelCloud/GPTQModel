@@ -10,7 +10,7 @@ from torch import nn
 
 from .attention import eager_gqa
 from .checkpoint import rename_checkpoint_keys, rename_checkpoint_prefixes
-from .conditional_dispatch import _CrossAttentionCache
+from .conditional_dispatch import _CrossAttnCache
 from .llama import _AppendCache, _Layer, _RMSNorm, _StandaloneDecoder
 from .llama_layers import GatedMLP
 from .llama_variant_config import mllama_modal_configs, mllama_text_config
@@ -19,7 +19,7 @@ from .mllama_layers import cross_qkv, gated_cross_residual, image_visibility
 from .mllama_vision import MllamaVisionEncoder, encode_tiles, init_vision
 
 
-class _CrossAttention(nn.Module):
+class _CrossAttn(nn.Module):
     def __init__(self, config, index, heads, kv, dim):
         super().__init__()
         width = config["hidden_size"]
@@ -47,7 +47,7 @@ class _CrossLayer(nn.Module):
     def __init__(self, config, index, heads, kv, dim):
         super().__init__()
         width, eps = config["hidden_size"], config["rms_norm_eps"]
-        self.cross_attn = _CrossAttention(config, index, heads, kv, dim)
+        self.cross_attn = _CrossAttn(config, index, heads, kv, dim)
         self.cross_attn_attn_gate = nn.Parameter(torch.zeros(1))
         self.cross_attn_mlp_gate = nn.Parameter(torch.zeros(1))
         self.input_layernorm = _RMSNorm(width, eps)
@@ -78,7 +78,7 @@ class StandaloneMllamaText(_StandaloneDecoder):
     def forward(self, input_ids=None, *, cache=None, use_cache=False, **kwargs):
         if use_cache and cache is None:
             text_cache = _AppendCache(self.layer_windows, first_layer=self.first_self_layer)
-            cache = _CrossAttentionCache(text_cache, self.cross_layers, {})
+            cache = _CrossAttnCache(text_cache, self.cross_layers, {})
         return super().forward(input_ids, cache=cache, use_cache=use_cache, **kwargs)
 
     def run_layers(
@@ -96,7 +96,7 @@ class StandaloneMllamaText(_StandaloneDecoder):
         for index, layer in enumerate(self.model.layers):
             if index in self.cross_layers:
                 if cross_attention_states is not None or (
-                    isinstance(cache, _CrossAttentionCache) and cache.get_seq_length(index)
+                    isinstance(cache, _CrossAttnCache) and cache.get_seq_length(index)
                 ):
                     x = layer(x, cross_attention_states, cache, cross_attention_mask, full_text_row_masked_out_mask)
             else:
@@ -127,7 +127,7 @@ class _MllamaPrefill(_ModalPrefill):
         return context
 
     def forward_step(self, *, input_ids, attention_mask, cache, context, position):
-        cache = _CrossAttentionCache(cache, self.model.cross_layers, context.image_cache)
+        cache = _CrossAttnCache(cache, self.model.cross_layers, context.image_cache)
         return super().forward_step(
             input_ids=input_ids, attention_mask=attention_mask, cache=cache, context=context, position=position
         )

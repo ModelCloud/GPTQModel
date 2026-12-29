@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from .gemma import GemmaScaledRMSNorm as _Norm
-from .gemma import _gemma_attention, _GemmaEmbedding, _GemmaMLP
+from .gemma import _gemma_attn, _GemmaEmbedding, _GemmaMLP
 from .gemma_config import gemma4_decoder_config, gemma4_layer_configs
 from .llama import _StandaloneDecoder, packed_group_size, packed_linear
 from .mixtral import apply_experts, normalize_expert_index
@@ -27,7 +27,7 @@ def gemma4_rotary_embeddings(position_ids, widths, parameters, dtype):
 
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, cfg, layer, index, kind, shared, source, group):
         super().__init__()
         self.index = index
@@ -65,7 +65,7 @@ class _Attention(nn.Module):
                 k, v = cache.update(k, v, self.index)
             if self.source:
                 shared_kv[self.kind] = (k, v)
-        y = _gemma_attention(q, k, v, mask, 1.0)
+        y = _gemma_attn(q, k, v, mask, 1.0)
         return self.out(y.transpose(1, 2).reshape(*x.shape[:2], -1))
 
 
@@ -128,7 +128,7 @@ class _Layer(Gemma4FeedForwardLayer):
         intermediate = layer["intermediate_size"] * (2 if shared and cfg["use_double_wide_mlp"] else 1)
         super().__init__(cfg, intermediate, group, routed=cfg["enable_moe_block"])
         width, eps = cfg["hidden_size"], cfg["rms_norm_eps"]
-        self.self_attn = _Attention(cfg, layer, index, kind, shared, source, group)
+        self.self_attn = _Attn(cfg, layer, index, kind, shared, source, group)
         self.input_layernorm = _Norm(width, eps)
         self.post_attn_layernorm = _Norm(width, eps)
         self.register_buffer("layer_scalar", torch.ones(1))

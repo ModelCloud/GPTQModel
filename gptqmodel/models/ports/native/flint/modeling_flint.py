@@ -18,7 +18,7 @@ from ...runtime import (
 )
 from ...runtime import initialization as init
 from ..gpt_oss.modeling_gpt_oss import GptOssModel
-from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half
+from ..llama.modeling_llama import LlamaAttn, LlamaRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half
 from ..mixtral import modeling_mixtral as mixtral
 from ..qwen3_moe import modeling_qwen3_moe as expert
 from .configuration_flint import FlintConfig
@@ -70,7 +70,7 @@ class FlintSparseMoeBlock(nn.Module):
         return mixed.reshape_as(hidden_states)
 
 
-def _eager_flint_attention(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
+def _eager_flint_attn(module, query, key, value, attention_mask, scaling, dropout=0.0, **kwargs):
     return eager_gqa(
         query, key, value, attention_mask, scaling, module.num_key_value_groups, dropout, module.training,
         sinks=module.sinks, causal=True, normalize_sink_weights=True, score_dtype=torch.float32,
@@ -78,7 +78,7 @@ def _eager_flint_attention(module, query, key, value, attention_mask, scaling, d
     )
 
 
-class FlintAttention(LlamaAttention):
+class FlintAttn(LlamaAttn):
     def __init__(self, config, layer_idx):
         super().__init__(config, layer_idx)
         self.sinks = nn.Parameter(torch.empty(config.attention_heads))
@@ -95,7 +95,7 @@ class FlintAttention(LlamaAttention):
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_flint_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, _eager_flint_attn)
         out, weights = attend(
             self,
             q,
@@ -115,7 +115,7 @@ class FlintDecoderLayer(mixtral.MixtralDecoderLayer):
     def __init__(self, config, layer_idx):
         nn.Module.__init__(self)
         self.hidden_size = config.hidden_size
-        self.self_attn = FlintAttention(config, layer_idx)
+        self.self_attn = FlintAttn(config, layer_idx)
         sparse = (
             layer_idx not in config.mlp_only_layers
             and config.experts
@@ -135,7 +135,7 @@ class FlintModelBase(mixtral.MixtralModelBase):
     _can_record_outputs = {
         "router_logits": OutputRecorder(FlintTopKRouter, index=0),
         "hidden_states": FlintDecoderLayer,
-        "attentions": FlintAttention,
+        "attentions": FlintAttn,
     }
 
     def _init_weights(self, module):
@@ -143,7 +143,7 @@ class FlintModelBase(mixtral.MixtralModelBase):
         if isinstance(module, (FlintExperts, FlintTopKRouter)):
             for param in module.parameters(recurse=False):
                 init.normal_(param, std=self.config.initializer_range)
-        if isinstance(module, FlintAttention):
+        if isinstance(module, FlintAttn):
             init.normal_(module.sinks, std=self.config.initializer_range)
 
 

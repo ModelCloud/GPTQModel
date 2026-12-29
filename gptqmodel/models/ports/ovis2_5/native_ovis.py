@@ -24,7 +24,7 @@ from ..runtime import initialization as init
 from .configuration_ovis2_5 import Siglip2NavitConfig
 from .vision_ovis2_5 import (
     PackedVisionEncoder,
-    Siglip2Attention,
+    Siglip2Attn,
     Siglip2EncoderLayer,
     Siglip2VisionEmbeddings,
 )
@@ -118,7 +118,7 @@ class Ovis2_5ModelBase(NativeModelBase):
 class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5ModelBase):
     config_class = Ovis2_5VisionConfig
     main_input_name = "pixel_values"
-    _can_record_outputs = {"hidden_states": Siglip2EncoderLayer, "attentions": OutputRecorder(Siglip2Attention, index=1)}
+    _can_record_outputs = {"hidden_states": Siglip2EncoderLayer, "attentions": OutputRecorder(Siglip2Attn, index=1)}
 
     def __init__(self, config):
         super().__init__(config)

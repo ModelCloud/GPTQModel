@@ -6,7 +6,7 @@ from .configuration import DotsOCRConfig, DotsVisionConfig
 from .modeling import (
     DotsOCRForCausalLM,
     DotsOCRTextModel,
-    DotsVisionAttention,
+    DotsVisionAttn,
     DotsVisionBlock,
     DotsVisionMerger,
     DotsVisionMLP,
@@ -32,7 +32,7 @@ __all__ = [
     "DotsOCRTextModel",
     "DotsOCRTokenizer",
     "DotsVLProcessor",
-    "DotsVisionAttention",
+    "DotsVisionAttn",
     "DotsVisionBlock",
     "DotsVisionConfig",
     "DotsVisionMLP",

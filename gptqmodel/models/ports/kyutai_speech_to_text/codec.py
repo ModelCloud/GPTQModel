@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ..native.mistral.modeling_mistral import MistralAttention, MistralRotaryEmbedding
+from ..native.mistral.modeling_mistral import MistralAttn, MistralRotaryEmbedding
 from ..runtime import DynamicCache, GradientCheckpointingLayer, create_sliding_window_causal_mask
 
 
@@ -122,7 +122,7 @@ class CodecMLP(nn.Module):
 class CodecTransformerLayer(GradientCheckpointingLayer):
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = MistralAttention(config, index)
+        self.self_attn = MistralAttn(config, index)
         self.mlp = CodecMLP(config)
         self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)
         self.post_attn_layernorm = nn.LayerNorm(config.hidden_size, eps=config.norm_eps)

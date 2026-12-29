@@ -21,7 +21,7 @@ from ...runtime import (
 )
 from ..auto import NativeModel, NativeModelBase
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
-from ..siglip.modeling_siglip import SiglipAttention, SiglipEncoderLayer, SiglipMLP
+from ..siglip.modeling_siglip import SiglipAttn, SiglipEncoderLayer, SiglipMLP
 from .configuration_minicpmv4_6 import MiniCPMV4_6Config, MiniCPMV4_6VisionConfig
 
 
@@ -48,12 +48,12 @@ class MiniCPMV4_6VisionEmbeddings(nn.Module):
         return patches.flatten(2).transpose(1, 2) + self.position_embedding(torch.cat(indices))
 
 
-class MiniCPMV4_6VisionAttention(SiglipAttention):
+class MiniCPMV4_6VisionAttn(SiglipAttn):
     def forward(self, hidden_states, attention_mask=None, cu_seqlens=None, max_seqlen=None, **kwargs):
         if cu_seqlens is None:
             return super().forward(hidden_states, attention_mask, **kwargs)
         pieces = hidden_states.split(cu_seqlens.diff().tolist(), dim=1)
-        outputs = [super(MiniCPMV4_6VisionAttention, self).forward(piece, None, **kwargs)[0] for piece in pieces]
+        outputs = [super(MiniCPMV4_6VisionAttn, self).forward(piece, None, **kwargs)[0] for piece in pieces]
         return torch.cat(outputs, dim=1), None
 
 
@@ -62,7 +62,7 @@ class MiniCPMV4_6VisionMLP(SiglipMLP):
 
 
 class MiniCPMV4_6VisionEncoderLayer(SiglipEncoderLayer):
-    attention_type = MiniCPMV4_6VisionAttention
+    attn_class = MiniCPMV4_6VisionAttn
     mlp_type = MiniCPMV4_6VisionMLP
 
 
@@ -83,11 +83,11 @@ def _windows(grid, window):
     return grid.reshape(h // kh, kh, w // kw, kw, -1).permute(0, 2, 1, 3, 4).reshape(h * w // (kh * kw), -1)
 
 
-class MiniCPMV4_6ViTWindowAttentionMerger(nn.Module):
+class MiniCPMV4_6ViTWindowAttnMerger(nn.Module):
     def __init__(self, c):
         super().__init__()
         self.window = c.window_kernel_size
-        self.self_attn = MiniCPMV4_6VisionAttention(c)
+        self.self_attn = MiniCPMV4_6VisionAttn(c)
         self.input_layernorm = nn.LayerNorm(c.hidden_size, eps=c.layer_norm_eps)
         self.pre_norm = nn.LayerNorm(c.window_hidden_size, eps=c.layer_norm_eps)
         self.linear_1 = nn.Linear(c.window_hidden_size, c.window_intermediate_size)
@@ -132,7 +132,7 @@ class MiniCPMV4_6VisionModel(MiniCPMV4_6VisionModelBase):
         self.embeddings = MiniCPMV4_6VisionEmbeddings(config)
         self.encoder = MiniCPMV4_6VisionEncoder(config)
         self.final_layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
-        self.vit_merger = MiniCPMV4_6ViTWindowAttentionMerger(config)
+        self.vit_merger = MiniCPMV4_6ViTWindowAttnMerger(config)
         self.post_init()
 
     def get_downsampled_inputs(self, target_sizes, max_seqlens, device, **kwargs):

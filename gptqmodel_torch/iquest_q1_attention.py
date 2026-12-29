@@ -8,7 +8,7 @@ import torch
 _SCORE_TILE_ELEMENTS = 1 << 22
 
 
-def validate_attention_mask(mask, batch, heads, queries, keys):
+def validate_attn_mask(mask, batch, heads, queries, keys):
     if mask is None:
         return
     if not isinstance(mask, torch.Tensor):
@@ -26,8 +26,8 @@ def validate_attention_mask(mask, batch, heads, queries, keys):
     )
 
 
-def prepare_attention_mask(mask, batch, heads, queries, keys, device):
-    validate_attention_mask(mask, batch, heads, queries, keys)
+def prepare_attn_mask(mask, batch, heads, queries, keys, device):
+    validate_attn_mask(mask, batch, heads, queries, keys)
     if mask is None:
         return None
     if mask.ndim == 2:
@@ -36,7 +36,7 @@ def prepare_attention_mask(mask, batch, heads, queries, keys, device):
     return mask if mask.dtype == torch.bool else mask == 0
 
 
-def attention_visibility(query_positions, key_positions, window, mask):
+def attn_visibility(query_positions, key_positions, window, mask):
     allowed = key_positions[:, None, :] <= query_positions[:, :, None]
     if window is not None:
         allowed &= query_positions[:, :, None] - key_positions[:, None, :] < window
@@ -44,12 +44,12 @@ def attention_visibility(query_positions, key_positions, window, mask):
     return allowed if mask is None else allowed & mask
 
 
-def attention_context(q, k, v, query_positions, key_positions, mask, *, window, scale, sink_key):
+def attn_context(q, k, v, query_positions, key_positions, mask, *, window, scale, sink_key):
     """Compute the released probability rounding with bounded query tiles."""
     batch, heads, queries, width = q.shape
     kv_heads, keys = k.shape[1:3]
     groups = heads // kv_heads
-    mask = prepare_attention_mask(mask, batch, heads, queries, keys, q.device)
+    mask = prepare_attn_mask(mask, batch, heads, queries, keys, q.device)
     tile = max(1, _SCORE_TILE_ELEMENTS // max(1, batch * heads * keys))
     k_transposed = k.float().transpose(-2, -1)
     values = v.float()
@@ -64,7 +64,7 @@ def attention_context(q, k, v, query_positions, key_positions, mask, *, window, 
         mask_block = mask
         if mask is not None and mask.shape[-2] != 1:
             mask_block = mask[..., start:stop, :]
-        allowed = attention_visibility(query_positions[:, start:stop], key_positions, window, mask_block)
+        allowed = attn_visibility(query_positions[:, start:stop], key_positions, window, mask_block)
         scores = scores.masked_fill(~allowed, float("-inf"))
         row_max = scores.amax(dim=-1, keepdim=True)
         finite = row_max.isfinite()

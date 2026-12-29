@@ -13,7 +13,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import eager_attention
+from gptqmodel_torch.attention import eager_attn
 from gptqmodel_torch.llama_layers import TwoProjectionMLP
 from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_emb_vision
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
@@ -120,7 +120,7 @@ class Siglip2VisionEmbeddings(nn.Module):
         return patch_embeds
 
 
-class Siglip2Attention(nn.Module):
+class Siglip2Attn(nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
 
     def __init__(self, config):
@@ -171,7 +171,7 @@ class Siglip2Attention(nn.Module):
             keys = keys.squeeze(0)
 
         interface = ALL_ATTENTION_FUNCTIONS.get_interface(
-            "eager" if output_attentions else self.config._attn_implementation, eager_attention
+            "eager" if output_attentions else self.config._attn_implementation, eager_attn
         )
         dropout = self.dropout if self.training else 0.0
         outputs, weights = [], []
@@ -202,7 +202,7 @@ class Siglip2EncoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.embed_dim = config.hidden_size
         self.input_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
-        self.self_attn = Siglip2Attention(config)
+        self.self_attn = Siglip2Attn(config)
         self.post_attn_layernorm = nn.LayerNorm(self.embed_dim, eps=config.layer_norm_eps)
         self.mlp = Siglip2MLP(config)
 

@@ -12,7 +12,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 from ..native.llama.modeling_llama import LlamaRotaryEmbedding
-from ..native.qwen3.modeling_qwen3 import Qwen3Attention, eager_attention_forward
+from ..native.qwen3.modeling_qwen3 import Qwen3Attn, eager_attn_forward
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import Qwen3_5MoeGatedDeltaNet
 from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeExperts,
@@ -138,7 +138,7 @@ class LaraMiniMoE(Qwen3MoeSparseMoeBlock):
         return super().forward(hidden_states) + self.shared_expert(hidden_states)
 
 
-class LaraMiniAttention(Qwen3Attention):
+class LaraMiniAttn(Qwen3Attn):
     """The global layers attend without positional encoding; local layers use RoPE."""
 
     def __init__(self, config, layer_idx):
@@ -155,7 +155,7 @@ class LaraMiniAttention(Qwen3Attention):
         v = self.v(hidden_states).view(shape).transpose(1, 2)
         if cache is not None:
             k, v = cache.update(k, v, self.layer_idx)
-        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
+        backend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
         y, weights = backend(
             self,
             q,
@@ -176,7 +176,7 @@ class LaraMiniLayer(GradientCheckpointingLayer):
         if self.layer_type == "linear_attention":
             self.linear_attn = LaraMiniGatedDeltaNet(config, layer_idx)
         else:
-            self.self_attn = LaraMiniAttention(config, layer_idx)
+            self.self_attn = LaraMiniAttn(config, layer_idx)
         self.input_layernorm = LaraMiniRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = LaraMiniRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.mlp = LaraMiniMoE(config)
@@ -197,7 +197,7 @@ class LaraMiniModel(Qwen3MoeModelBase):
     _no_split_modules = ["LaraMiniLayer"]
     _can_record_outputs = {
         "hidden_states": LaraMiniLayer,
-        "attentions": LaraMiniAttention,
+        "attentions": LaraMiniAttn,
         "router_logits": OutputRecorder(LaraMiniRouter, index=0),
     }
 

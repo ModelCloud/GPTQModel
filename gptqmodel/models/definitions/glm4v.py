@@ -55,12 +55,12 @@ class Glm4vGPTQ(BaseQModel):
     @classmethod
     def dense_export_key(cls, name: str) -> str:
         """Publish GLM-4V weights under stock HF spellings, keeping vision ``attn.qkv``."""
-        from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+        from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
         from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
 
         if name.startswith("model.visual."):
             return default_checkpoint_leaf(cls.checkpoint_key_for_save(name))
-        return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+        return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
     module_tree = [
         "model",

@@ -6,7 +6,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from .expert_selection import ExpertSelectionConfig, PackedV2ExpertSelectionConfig, packed_selection
-from .model_config import _positive_int, _rope_config, attention_head_dim, mla_config
+from .model_config import _positive_int, _rope_config, attn_head_dim, mla_config
 
 
 def expert_layer_config(config):
@@ -88,7 +88,7 @@ def deepseek_config(config, family):
     if v2 and not settings.get("use_mla", True):
         width = _positive_int(settings.get("hidden_size"), "hidden_size")
         heads = _positive_int(settings.get("attention_heads"), "attention_heads")
-        settings["head_dim"] = attention_head_dim(None, width, heads)
+        settings["head_dim"] = attn_head_dim(None, width, heads)
         return expert_layer_config(settings)
     settings["head_dim"] = settings["qk_rope_head_dim"]
     return mla_config(expert_layer_config(settings))

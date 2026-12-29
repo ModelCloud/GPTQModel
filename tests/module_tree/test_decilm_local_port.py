@@ -14,7 +14,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.base import rotation_supported
 from gptqmodel.models.definitions.decilm import DeciLMQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
-from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+from gptqmodel_torch.attention_keys import default_checkpoint_attn_key
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key, default_checkpoint_leaf
 from tests.test_decilm_local_port import config_kwargs, reference_forward, tiny
 
@@ -26,7 +26,7 @@ CONTRACT_PATH = Path(__file__).parents[1] / "fixtures/ports/decilm/checkpoint_co
 def _released_key(name):
     """Map a canonical DeciLM runtime key to its released checkpoint spelling."""
 
-    return default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    return default_checkpoint_leaf(default_checkpoint_attn_key(name))
 
 
 def _reference_forward(model, ids):

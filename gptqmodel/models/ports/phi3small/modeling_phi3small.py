@@ -90,7 +90,7 @@ class Phi3SmallDownLinear(nn.Linear):
     """Marker class for the residual-depth-scaled down projection initializer."""
 
 
-class Phi3SmallAttention(nn.Module):
+class Phi3SmallAttn(nn.Module):
     def __init__(self, config: Phi3SmallConfig, layer_idx: int):
         super().__init__()
         self.config = config
@@ -150,7 +150,7 @@ class Phi3SmallAttention(nn.Module):
             return mask != 0
         return None
 
-    def _dense_attention(self, query, key, value, attention_mask):
+    def _dense_attn(self, query, key, value, attention_mask):
         key = repeat_kv(key, self.num_key_value_groups)
         value = repeat_kv(value, self.num_key_value_groups)
         scores = torch.matmul(query, key.transpose(-1, -2)) * self.scaling
@@ -181,7 +181,7 @@ class Phi3SmallAttention(nn.Module):
         context = torch.matmul(weights, value)
         return context, weights
 
-    def _dense_attention_sdpa(self, query, key, value, attention_mask):
+    def _dense_attn_sdpa(self, query, key, value, attention_mask):
         key = repeat_kv(key, self.num_key_value_groups)
         value = repeat_kv(value, self.num_key_value_groups)
         mask = attention_mask
@@ -252,9 +252,9 @@ class Phi3SmallAttention(nn.Module):
             grid = grid.expand(batch, -1, -1, -1)
         if grid.shape[1] == 1 and heads > 1:
             grid = grid.expand(-1, heads, -1, -1)
-        return Phi3SmallAttention._grid_to_keep(grid)
+        return Phi3SmallAttn._grid_to_keep(grid)
 
-    def _sparse_grid_attention(self, query, key, value, allowed_grid):
+    def _sparse_grid_attn(self, query, key, value, allowed_grid):
         batch, heads, query_length, _ = query.shape
         total = key.shape[-2]
         device = query.device
@@ -322,7 +322,7 @@ class Phi3SmallAttention(nn.Module):
                     context[batch_index, head, query_position] = output
         return context
 
-    def _sparse_attention(self, q, k, v, attention_mask):
+    def _sparse_attn(self, q, k, v, attention_mask):
         batch, heads, query_length, _ = q.shape
         key_length = k.shape[-2]
         device = q.device
@@ -330,7 +330,7 @@ class Phi3SmallAttention(nn.Module):
             grid = self._packed_grid_keep(
                 attention_mask.to(device=device), batch, heads, query_length, key_length
             )
-            return self._sparse_grid_attention(
+            return self._sparse_grid_attn(
                 q, repeat_kv(k, self.num_key_value_groups), repeat_kv(v, self.num_key_value_groups), grid
             )
         if attention_mask is None:
@@ -440,15 +440,15 @@ class Phi3SmallAttention(nn.Module):
                     or self.config.attention_dropout_prob == 0
                 )
             ):
-                context, weights = self._dense_attention_sdpa(
+                context, weights = self._dense_attn_sdpa(
                     query, key, value, attention_mask
                 )
             else:
-                context, weights = self._dense_attention(
+                context, weights = self._dense_attn(
                     query, key, value, attention_mask
                 )
         else:
-            context = self._sparse_attention(
+            context = self._sparse_attn(
                 query, key, value, attention_mask
             )
             weights = None
@@ -492,7 +492,7 @@ class Phi3SmallDecoderLayer(GradientCheckpointingLayer):
         self.input_layernorm = nn.LayerNorm(
             config.hidden_size, eps=config.layer_norm_epsilon
         )
-        self.self_attn = Phi3SmallAttention(config, layer_idx)
+        self.self_attn = Phi3SmallAttn(config, layer_idx)
         self.post_attn_layernorm = nn.LayerNorm(
             config.hidden_size, eps=config.layer_norm_epsilon
         )
@@ -547,7 +547,7 @@ class Phi3SmallModelBase(TypedModelBase):
     _keys_to_ignore_on_load_unexpected = [r"\.self_attn\.rotary_emb\.inv_freq$"]
     _can_record_outputs = {
         "hidden_states": Phi3SmallDecoderLayer,
-        "attentions": Phi3SmallAttention,
+        "attentions": Phi3SmallAttn,
     }
 
     def save(self, *args, save_original_format=False, **kwargs):
@@ -894,7 +894,7 @@ Phi3Small = Phi3SmallModel
 
 __all__ = [
     "Phi3Small",
-    "Phi3SmallAttention",
+    "Phi3SmallAttn",
     "Phi3SmallConfig",
     "Phi3SmallDecoderLayer",
     "Phi3SmallForCausalLM",

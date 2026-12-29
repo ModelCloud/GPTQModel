@@ -10,7 +10,7 @@ from .grouped_expert_config import _TEXT_TYPE, minimax_m3_text_config
 from .grouped_expert_config import m3_release_text_config as m3_release_text_config
 from .llama import _MLP, _Layer, _rotary, _StandaloneDecoder
 from .llama_layers import GatedMLP, swiglu_oai
-from .minimax_m3_attention import MiniMaxM3Cache, MiniMaxM3IndexedAttention, _MiniMaxM3Attention
+from .minimax_m3_attention import MiniMaxM3Cache, MiniMaxM3IndexedAttn, _MiniMaxM3Attn
 from .mixtral import SparseExpertMLP, apply_experts, biased_sigmoid_route, normalize_expert_index
 from .qwen_delta import OffsetRMSNorm
 
@@ -59,7 +59,7 @@ class _TextLayer(_Layer):
 
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         indexed = config["layer_types"][index] == "indexed_attention"
-        self.attention_class = MiniMaxM3IndexedAttention if indexed else _MiniMaxM3Attention
+        self.attn_class = MiniMaxM3IndexedAttn if indexed else _MiniMaxM3Attn
         if config["mlp_layer_types"][index] == "sparse":
             self.mlp_class = _Experts
         else:

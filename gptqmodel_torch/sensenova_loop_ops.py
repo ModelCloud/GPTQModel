@@ -142,14 +142,14 @@ class MHCRouter(nn.Module):
             return mixed_residual + post.to(branch.dtype).unsqueeze(-1) * branch.unsqueeze(-2)
 
 
-def mhc_residual_layer(hidden, attention_router, mlp_router, attention, mlp, *, open_streams, close_streams):
+def mhc_residual_layer(hidden, attention_router, mlp_router, attn, mlp, *, open_streams, close_streams):
     streams = attention_router.streams
     if open_streams:
         residual = hidden.unsqueeze(-2).expand(*hidden.shape[:-1], streams, hidden.size(-1)).contiguous()
     else:
         residual = hidden.unflatten(-1, (streams, -1))
     branch, post, mix = attention_router(residual)
-    residual = MHCRouter.merge(residual, attention(branch), post, mix)
+    residual = MHCRouter.merge(residual, attn(branch), post, mix)
     branch, post, mix = mlp_router(residual)
     residual = MHCRouter.merge(residual, mlp(branch), post, mix)
     return residual.mean(-2) if close_streams else residual.flatten(-2)

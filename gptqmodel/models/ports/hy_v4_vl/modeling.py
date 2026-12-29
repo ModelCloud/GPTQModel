@@ -12,7 +12,7 @@ from ..model_entry import TypedModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave, yarn_apply_mscale
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
-    DeepseekV32Attention,
+    DeepseekV32Attn,
     DeepseekV32Experts,
     DeepseekV32Indexer,
     DeepseekV32MLP,
@@ -129,9 +129,9 @@ class _Indexer(DeepseekV32Indexer):
         return (scores + mask).topk(min(self.index_topk, keys.shape[1]), -1).indices
 
 
-class _IndexedAttention(nn.Module):
+class _IndexedAttn(nn.Module):
     # HY layers exchange selected token indices and share the DeepSeek MLA expansion.
-    expand_kv = DeepseekV32Attention.expand_kv
+    expand_kv = DeepseekV32Attn.expand_kv
 
     def __init__(self, config, idx):
         super().__init__()
@@ -245,7 +245,7 @@ class _MoE(DeepseekV32MoE):
 class _DecoderLayer(nn.Module):
     def __init__(self, config, idx):
         super().__init__()
-        self.self_attn = _IndexedAttention(config, idx)
+        self.self_attn = _IndexedAttn(config, idx)
         self.mlp = _MoE(config) if config.mlp_layer_types[idx] == "sparse" else DeepseekV32MLP(config)
         self.input_layernorm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = DeepseekV32RMSNorm(config.hidden_size, config.rms_norm_eps)

@@ -15,11 +15,11 @@ from ...runtime import (
 from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward, PreNormDecoderForward
-from ..dense_attention import DenseGqaAttention
+from ..dense_attention import DenseGqaAttn
 from ..dense_mlp import DenseDecoderMLP
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanDenseV1RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as HunYuanDenseV1RotaryEmbedding
-from ..llama.modeling_llama import eager_attention_forward
+from ..llama.modeling_llama import eager_attn_forward
 from .configuration_hunyuan_v1_dense import HunYuanDenseV1Config
 
 
@@ -27,7 +27,7 @@ class HunYuanDenseV1MLP(DenseDecoderMLP):
     pass
 
 
-class HunYuanDenseV1Attention(DenseGqaAttention):
+class HunYuanDenseV1Attn(DenseGqaAttn):
     norm_class = HunYuanDenseV1RMSNorm
 
     def __init__(self, config, layer_idx):
@@ -49,8 +49,8 @@ class HunYuanDenseV1Attention(DenseGqaAttention):
         value = project(self.v)
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
-        attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
-        context, weights = attention(
+        attn = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attn_forward)
+        context, weights = attn(
             self,
             query,
             key,
@@ -64,14 +64,14 @@ class HunYuanDenseV1Attention(DenseGqaAttention):
 
 
 class HunYuanDenseV1DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
-    attention_class = HunYuanDenseV1Attention
+    attn_class = HunYuanDenseV1Attn
     mlp_class = HunYuanDenseV1MLP
     norm_class = HunYuanDenseV1RMSNorm
 
     def __init__(self, config, layer_idx):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = self.attention_class(config, layer_idx)
+        self.self_attn = self.attn_class(config, layer_idx)
         self.mlp = self.mlp_class(config)
         self.input_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
@@ -87,7 +87,7 @@ class HunYuanDenseV1ModelBase(NativeModelBase):
     _supports_flex_attn = True
     _can_compile_fullgraph = True
     _supports_attention_backend = True
-    _can_record_outputs = {"hidden_states": HunYuanDenseV1DecoderLayer, "attentions": HunYuanDenseV1Attention}
+    _can_record_outputs = {"hidden_states": HunYuanDenseV1DecoderLayer, "attentions": HunYuanDenseV1Attn}
 
 
 class HunYuanDenseV1Model(DenseDecoderForward, HunYuanDenseV1ModelBase):

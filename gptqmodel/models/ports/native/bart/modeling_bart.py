@@ -13,7 +13,7 @@ from ...runtime import GenerationMixin
 from ...runtime import create_bidirectional_padding_mask, create_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
-from gptqmodel_torch.attention import encoder_eager_attention as _eager_attention
+from gptqmodel_torch.attention import encoder_eager_attn as _eager_attn
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -66,8 +66,8 @@ class BartLearnedPositionalEmbedding(nn.Embedding):
         return super().forward(position_ids + self.offset)
 
 
-class BartAttention(nn.Module):
-    eager_attention = staticmethod(_eager_attention)
+class BartAttn(nn.Module):
+    eager_attn = staticmethod(_eager_attn)
 
     def __init__(self, embed_dim, num_heads, dropout=0.0, is_decoder=False, bias=True, is_causal=False,
                  config=None, layer_idx=None, context_layer_norm_eps=None, *, key_bias=True):
@@ -118,14 +118,14 @@ class BartAttention(nn.Module):
                 key, value = bank.update(key, value, self.layer_idx)
                 if cross and has_cross_cache:
                     cache.is_updated[self.layer_idx] = True
-        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attention)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, self.eager_attn)
         context, weights = attend(self, query, key, value, attention_mask, scaling=scaling,
                                   dropout=self.dropout if self.training else 0.0, **kwargs)
         context = self.context_layernorm(context.reshape_as(hidden_states))
         return self.out(context), weights
 
 
-class PreScaledBartAttention(BartAttention):
+class PreScaledBartAttn(BartAttn):
     """Attention whose projected query is scaled before the key matmul."""
 
     def _project_query(self, hidden_states):
@@ -133,15 +133,15 @@ class PreScaledBartAttention(BartAttention):
 
 
 class BartEncoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config, layer_idx=None, *, decoder=False, attention_cls=BartAttention):
+    def __init__(self, config, layer_idx=None, *, decoder=False, attn_cls=BartAttn):
         super().__init__()
         width = config.d_model
         heads = config.decoder_attention_heads if decoder else config.encoder_attention_heads
-        self.self_attn = attention_cls(width, heads, config.attention_dropout, is_decoder=decoder,
+        self.self_attn = attn_cls(width, heads, config.attention_dropout, is_decoder=decoder,
                                        is_causal=decoder, config=config, layer_idx=layer_idx)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         if decoder:
-            self.cross_attn = attention_cls(width, heads, config.attention_dropout, is_decoder=True,
+            self.cross_attn = attn_cls(width, heads, config.attention_dropout, is_decoder=True,
                                             config=config, layer_idx=layer_idx)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         self.activation_fn = ACT2FN[config.activation_function]
@@ -170,8 +170,8 @@ class BartEncoderLayer(GradientCheckpointingLayer):
 
 
 class BartDecoderLayer(BartEncoderLayer):
-    def __init__(self, config, layer_idx=None, *, attention_cls=BartAttention):
-        super().__init__(config, layer_idx, decoder=True, attention_cls=attention_cls)
+    def __init__(self, config, layer_idx=None, *, attn_cls=BartAttn):
+        super().__init__(config, layer_idx, decoder=True, attn_cls=attn_cls)
 
     def forward(self, hidden_states, attention_mask=None, encoder_hidden_states=None, encoder_attention_mask=None,
                 cache=None, use_cache=True, **kwargs):
@@ -227,7 +227,7 @@ class _BartStack(BartModelBase):
 
 
 class BartEncoder(_BartStack):
-    _can_record_outputs = {"hidden_states": BartEncoderLayer, "attentions": BartAttention}
+    _can_record_outputs = {"hidden_states": BartEncoderLayer, "attentions": BartAttn}
 
     def __init__(self, config):
         super().__init__(config, BartEncoderLayer, config.layers_hidden, config.encoder_layerdrop)
@@ -246,8 +246,8 @@ class BartEncoder(_BartStack):
 class BartDecoder(_BartStack):
     _can_record_outputs = {
         "hidden_states": BartDecoderLayer,
-        "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(BartAttn, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(BartAttn, index=1, layer_name="cross_attn"),
     }
 
     def __init__(self, config):

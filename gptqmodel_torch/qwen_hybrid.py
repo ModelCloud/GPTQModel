@@ -53,7 +53,7 @@ class _HybridCache(_RecurrentCache):
         return key, value
 
 
-class _Attention(nn.Module):
+class _Attn(nn.Module):
     def __init__(self, config, index, group):
         super().__init__()
         self.index = index
@@ -103,8 +103,8 @@ def packed_gated_delta(config, index, group, *, delta=GatedDeltaNet):
 
 
 class _Layer(nn.Module):
-    recurrent_attention_name = "linear_attn"
-    global_attention_name = "self_attn"
+    recurrent_attn_name = "linear_attn"
+    global_attn_name = "self_attn"
     delta_class = None
 
     def __init__(self, config, index, group):
@@ -115,9 +115,9 @@ class _Layer(nn.Module):
         self.linear = config["layer_types"][index] == "linear_attention"
         if self.linear:
             delta = self.delta_class or (_CombinedDelta if config["model_type"] == "qwen3_next" else GatedDeltaNet)
-            self.add_module(self.recurrent_attention_name, packed_gated_delta(config, index, group, delta=delta))
+            self.add_module(self.recurrent_attn_name, packed_gated_delta(config, index, group, delta=delta))
         else:
-            self.add_module(self.global_attention_name, _Attention(config, index, group))
+            self.add_module(self.global_attn_name, _Attn(config, index, group))
         self.mlp = self.create_mlp(config, index, group)
 
     @staticmethod
@@ -141,16 +141,16 @@ class _Layer(nn.Module):
     def feed_forward(self, x):
         return self.mlp(x)
 
-    def attention_branch(self, x, rotary, mask, recurrent_mask, cache, *, cache_index=None):
+    def attn_branch(self, x, rotary, mask, recurrent_mask, cache, *, cache_index=None):
         normalized = self.input_layernorm(x)
         if self.linear:
-            attn = getattr(self, self.recurrent_attention_name)
+            attn = getattr(self, self.recurrent_attn_name)
             return attn(normalized, cache=cache, attention_mask=recurrent_mask, cache_index=cache_index)
-        attn = getattr(self, self.global_attention_name)
+        attn = getattr(self, self.global_attn_name)
         return attn(normalized, rotary, mask, cache, cache_index=cache_index)
 
     def forward(self, x, rotary, mask, recurrent_mask, cache, *, cache_index=None):
-        x = x + self.attention_branch(x, rotary, mask, recurrent_mask, cache, cache_index=cache_index)
+        x = x + self.attn_branch(x, rotary, mask, recurrent_mask, cache, cache_index=cache_index)
         return x + self.feed_forward(self.post_attn_layernorm(x))
 
 
@@ -222,7 +222,7 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
             self.config["model_type"],
         )
 
-    def full_attention_mask(self, length, past, device):
+    def full_attn_mask(self, length, past, device):
         if self.causal_full_attention:
             return _causal_mask(length, past, device)
         return torch.ones((1, past + length), device=device, dtype=torch.bool)
@@ -260,7 +260,7 @@ class StandaloneQwenHybrid(_QwenHybridDecoder):
         if position_ids.shape[-1] != length or position_ids.shape[-2] not in (1, batch):
             raise ValueError("Position IDs must match the current tokens")
         rotary = self.rotary_embeddings(position_ids, x.dtype)
-        mask = self.full_attention_mask(length, past, x.device)
+        mask = self.full_attn_mask(length, past, x.device)
         recurrent_mask = None
         if attention_mask is not None:
             if attention_mask.shape != (batch, end):

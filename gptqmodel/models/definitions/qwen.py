@@ -13,7 +13,7 @@ from ..local import LocalModelLoader
 
 class QwenQModel(BaseQModel):
     awq_groups_from_tree_order = True
-    # QWenAttention accepts either a planar padding mask or an explicit
+    # QWenAttn accepts either a planar padding mask or an explicit
     # [1, 1, T, T] causal keep grid, so the token-row replay can keep packed
     # calibration documents from attending each other.
     awq_replay_accepts_attention_grid = True
@@ -67,7 +67,7 @@ class QwenQModel(BaseQModel):
     def awq_module_replay_inputs(self, module, x, module_kwargs):
         """Rebuild Qwen-1's positional scaffolding for the packed replay rows.
 
-        ``QWenAttention.forward`` takes ``positions`` (one index per token into
+        ``QWenAttn.forward`` takes ``positions`` (one index per token into
         the sequence it is currently running) and ``ntk_alpha`` (one dynamic-NTK
         scale per batch). Both are computed by ``QWenModel.forward`` for the
         calibration batch and passed down as keyword arguments, so the
@@ -78,7 +78,7 @@ class QwenQModel(BaseQModel):
         or raises in ``apply_rotary_pos_emb``.
 
         The replay is a new synthetic sequence, so ``positions`` must index that
-        sequence: ``QWenAttention`` also derives its causal ``allowed`` grid
+        sequence: ``QWenAttn`` also derives its causal ``allowed`` grid
         from ``positions`` and intersects it with the replay's block-diagonal
         mask. Per-document position ids would leave every later document unable
         to see its own earlier tokens, so the packed rows use ``arange``. RoPE
@@ -102,7 +102,7 @@ class QwenQModel(BaseQModel):
             return x, module_kwargs
 
         # `positions` indexes the replay's own key axis, not the source
-        # documents: `QWenAttention` builds `arange(key_length) <= positions`
+        # documents: `QWenAttn` builds `arange(key_length) <= positions`
         # and ANDs the replay's block-diagonal mask into it. The packed rows are
         # a fresh dense sequence, so their positions are `arange(rows)`.
         positions = torch.arange(seq_len, device=x.device, dtype=torch.long)

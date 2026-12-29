@@ -82,7 +82,7 @@ class _PowerCacheLayer(CacheLayerMixin):
         self.reorder_cache(indices)
 
 
-class PowerAttentionDynamicCache(Cache):
+class PowerAttnDynamicCache(Cache):
     """Request-owned recurrent cache. Do not share a mutable cache across requests.
 
     No legacy/static/offloaded cache conversion is offered: a KV-only cache
@@ -100,7 +100,7 @@ class PowerAttentionDynamicCache(Cache):
         raise ValueError("Brumby cache offloading is not supported")
 
 
-class BrumbyAttention(nn.Module):
+class BrumbyAttn(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.config, self.layer_idx = config, layer_idx
@@ -189,7 +189,7 @@ class BrumbyAttention(nn.Module):
 class BrumbyDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
-        self.self_attn = BrumbyAttention(config, layer_idx)
+        self.self_attn = BrumbyAttn(config, layer_idx)
         self.mlp = BrumbyMLP(config)
         self.input_layernorm = BrumbyRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attn_layernorm = BrumbyRMSNorm(config.hidden_size, config.rms_norm_eps)
@@ -237,8 +237,8 @@ class BrumbyModel(BrumbyModelBase):
     ):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids or inputs_embeds")
-        if cache is not None and not isinstance(cache, PowerAttentionDynamicCache) and not is_dispatch_cache(cache):
-            raise TypeError("Brumby requires PowerAttentionDynamicCache, not a KV-only or legacy cache")
+        if cache is not None and not isinstance(cache, PowerAttnDynamicCache) and not is_dispatch_cache(cache):
+            raise TypeError("Brumby requires PowerAttnDynamicCache, not a KV-only or legacy cache")
         if cache is not None and not use_cache:
             raise ValueError("A Brumby cache requires use_cache=True; omit it for an independent forward")
         hidden_states = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
@@ -258,8 +258,8 @@ class BrumbyModel(BrumbyModelBase):
         position_embeddings = self.rotary_emb(hidden_states, position_ids.to(hidden_states.device))
         active_cache = cache
         if use_cache and active_cache is None:
-            active_cache = PowerAttentionDynamicCache(self.config)
-        snapshots = [vars(layer).copy() for layer in active_cache.layers] if isinstance(active_cache, PowerAttentionDynamicCache) else None
+            active_cache = PowerAttnDynamicCache(self.config)
+        snapshots = [vars(layer).copy() for layer in active_cache.layers] if isinstance(active_cache, PowerAttnDynamicCache) else None
         try:
             for decoder_layer in self.layers:
                 hidden_states = decoder_layer(
@@ -297,10 +297,10 @@ class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
         if generation_config.is_assistant:
             raise ValueError("Brumby recurrent cache cannot support speculative rollback")
         cache = model_kwargs.get("cache")
-        if cache is not None and not isinstance(cache, PowerAttentionDynamicCache):
-            raise TypeError("Brumby requires PowerAttentionDynamicCache")
+        if cache is not None and not isinstance(cache, PowerAttnDynamicCache):
+            raise TypeError("Brumby requires PowerAttnDynamicCache")
         if generation_config.use_cache and cache is None:
-            model_kwargs["cache"] = PowerAttentionDynamicCache(self.config)
+            model_kwargs["cache"] = PowerAttnDynamicCache(self.config)
 
     @can_return_tuple
     def forward(
@@ -317,7 +317,7 @@ class BrumbyForCausalLM(BrumbyModelBase, GenerationMixin):
     ):
         snapshots = (
             [vars(layer).copy() for layer in cache.layers]
-            if isinstance(cache, PowerAttentionDynamicCache)
+            if isinstance(cache, PowerAttnDynamicCache)
             else None
         )
         try:
