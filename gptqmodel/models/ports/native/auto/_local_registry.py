@@ -275,6 +275,7 @@ CONFIG = vendored.CONFIG | _entries({
     "vit": "vit.configuration.ViTConfig",
     "pvt": "pvt.configuration.PvtConfig",
     "pvt_v2": "pvt_v2.configuration.PvtV2Config",
+    "glpn": "glpn.configuration.GLPNConfig",
     "segformer": "segformer.configuration.SegformerConfig",
     "depth_anything": "depth_anything.configuration.DepthAnythingConfig",
     "dpt": "dpt.configuration.DPTConfig",
@@ -505,6 +506,7 @@ SEMANTIC_SEGMENTATION = _entries({
 
 DEPTH_ESTIMATION = _entries({
     "depth_anything": "depth_anything.modeling.DepthAnythingForDepthEstimation",
+    "glpn": "glpn.modeling.GLPNForDepthEstimation",
     "dpt": "dpt.modeling.DPTForDepthEstimation",
 })
 TEXT_RECOGNITION = _entries({
@@ -558,6 +560,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "vit": "vit.processing.ViTProcessor",
     "pvt": "swin.processing.SwinProcessor",
     "pvt_v2": "swin.processing.SwinProcessor",
+    "glpn": "glpn.processing.GLPNProcessor",
     "segformer": "segformer.processing.SegformerProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingProcessor",
     "dpt": "depth_anything.processing.DepthAnythingProcessor",
@@ -649,6 +652,7 @@ PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "vit",
     "pvt",
     "pvt_v2",
+    "glpn",
     "segformer",
     "depth_anything",
     "dpt",
@@ -723,6 +727,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "vit": "vit.processing.ViTImageProcessor",
     "pvt": "swin.processing.SwinImageProcessor",
     "pvt_v2": "swin.processing.SwinImageProcessor",
+    "glpn": "glpn.processing.GLPNImageProcessor",
     "segformer": "segformer.processing.SegformerImageProcessor",
     "depth_anything": "depth_anything.processing.DepthAnythingImageProcessor",
     "dpt": "depth_anything.processing.DepthAnythingImageProcessor",

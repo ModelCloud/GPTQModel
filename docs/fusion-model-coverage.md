@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **459 registered model types**: **75 qualified** and **384 not
+accounts for all **460 registered model types**: **75 qualified** and **385 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -293,6 +293,7 @@ layout alone does not authorize it.
 | `glm_moe_dsa` | `GlmMoeDsaQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `glm_ocr` | `GlmOCRGPTQ` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `glmasr` | `GlmASRGPTQ` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
+| `glpn` | `GLPNQModel` | The final GLPN stage has no qualified fusion profile. |
 | `got_ocr2` | `GotOcr2QModel` | Definition does not opt this model type into projection fusion. |
 | `gpt-sw3` | `GPT2QModel` | Definition does not opt this model type into projection fusion. |
 | `gpt2` | `GPT2QModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |

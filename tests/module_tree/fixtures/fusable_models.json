@@ -204,6 +204,10 @@
       "definition": "PvtV2QModel",
       "reason": "The final PVTv2 stage has no qualified fusion profile."
     },
+    "glpn": {
+      "definition": "GLPNQModel",
+      "reason": "The final GLPN stage has no qualified fusion profile."
+    },
     "segformer": {
       "definition": "SegformerQModel",
       "reason": "The final SegFormer stage has no qualified fusion profile."

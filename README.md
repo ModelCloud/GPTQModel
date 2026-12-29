@@ -57,7 +57,7 @@
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification), [ViViT B/16x2](docs/supported-models.md#vivit-video-classification), [TimeSformer Base](docs/supported-models.md#timesformer-video-classification) |
   | Image classification | [BEiT Base](docs/supported-models.md#beit-base), [ConvNeXt Tiny](docs/supported-models.md#convnext-tiny), [ConvNeXt V2 Tiny](docs/supported-models.md#convnext-v2-tiny), [CvT-13](docs/supported-models.md#cvt-13), [Data2Vec Vision Base](docs/supported-models.md#data2vec-vision-base), [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [MobileViT XX-Small](docs/supported-models.md#mobilevit-xx-small), [PVT Tiny](docs/supported-models.md#pvt-tiny), [PVTv2 B0](docs/supported-models.md#pvtv2-b0), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
   | Semantic segmentation | [SegFormer B0](docs/supported-models.md#segformer-b0) |
-  | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small), [DPT Large](docs/supported-models.md#dpt-large) |
+  | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small), [DPT Large](docs/supported-models.md#dpt-large), [GLPN KITTI](docs/supported-models.md#glpn-kitti) |
   | Object detection | [YOLOS Tiny](docs/supported-models.md#yolos-tiny), [D-FINE Nano](docs/supported-models.md#d-fine-nano), [Grounding DINO Tiny](docs/supported-models.md#grounding-dino), [RT-DETR R18](docs/supported-models.md#rt-detr-r18), [RT-DETRv2 R18](docs/supported-models.md#rt-detrv2-r18) |
   | OCR and document understanding | Donut, dots.ocr, Kosmos-2.5, LightOnOCR 1 and 2, MiniCPM-OCR 1.0, Nemotron Parse, Nougat, PaddleOCR-VL, Pix2Struct, PP-Chart2Table, PP-FormulaNet L and Plus L, PP-OCRv5 mobile and server recognition, PP-OCRv6 small and tiny recognition, Qianfan-OCR, TrOCR, UDOP |
   | [Speech recognition and translation](docs/speech-calibration.md) | Audio Flamingo 3, NVIDIA Canary 1B v2, Cohere Transcribe 2 and Nano, Fun-ASR-Nano, Granite Speech and Speech Plus, Kyutai Speech-to-Text, Moonshine and Moonshine Streaming, Nemotron ASR Streaming, Parakeet (CTC, RNN-T and TDT), Qwen3 ASR, SeamlessM4T v1 and v2, Speech2Text, SpeechT5 ASR, VibeVoice ASR, Voxtral Realtime, full Whisper audio-to-text |
@@ -621,6 +621,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [PVT Tiny](docs/supported-models.md#pvt-tiny) | `pvt` |
 | [PVTv2 B0](docs/supported-models.md#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](docs/supported-models.md#segformer-b0) | `segformer` |
+| [GLPN KITTI](docs/supported-models.md#glpn-kitti) | `glpn` |
 | [DPT Large](docs/supported-models.md#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](docs/supported-models.md#cvt-13) | `cvt` |
