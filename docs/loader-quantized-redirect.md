@@ -215,13 +215,14 @@ flowchart LR
 Ordered converters preserve the natural order of source names. They reuse
 the initial order when their source names stay unchanged. If a rename
 changes any of those names, the loader sorts the group in place before
-assigning stacked rows and shards.
+assigning stacked rows and shards. The loader records only changed source
+names and releases them after sorting. Equal names retain their input order.
 
 ```mermaid
 flowchart LR
-    A[Ordered inputs] -->|Before| B[Always sort again]
+    A[Ordered inputs] -->|Before| B[Wrap every entry with its sort name]
     A -->|Now| C{Source names changed?}
-    C -->|Yes| D[Sort in place with cached components]
+    C -->|Yes| D[Sort in place and release changed names]
     C -->|No| E[Keep initial order]
 ```
 
