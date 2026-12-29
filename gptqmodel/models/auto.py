@@ -1696,8 +1696,19 @@ class GPTQModel:
                 **kwargs,
             )
 
+        model = getattr(m, "model", None)
+        if isinstance(model, torch.nn.Module):
+            # Attention forwards use this load's settings even after another
+            # load replaces the shared kernel policy.
+            sdpa_force_gqa = kernel.sdpa_force_gqa if kernel is not None else False
+            flash_attention_deterministic = kernel.flash_attention_deterministic if kernel is not None else False
+            for module in model.modules():
+                if hasattr(module, "num_key_value_groups"):
+                    module._sdpa_force_gqa = sdpa_force_gqa
+                if hasattr(module, "config"):
+                    module._flash_attention_deterministic = flash_attention_deterministic
+
         if dtypes is not None and not hasattr(m, "dtypes"):
-            model = getattr(m, "model", None)
             compute = getattr(getattr(model, "config", None), "dtype", None) or dtypes.compute
             if not isinstance(compute, torch.dtype):
                 compute = getattr(model, "dtype", None)
