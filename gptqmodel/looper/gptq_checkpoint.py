@@ -364,6 +364,11 @@ def validate_checkpoint_support(model, *, embed_quant_config=None, adapter=None)
             "VQRound does not support `checkpoint` resume because its "
             "vector-quantized rounding state is not resumable across layer boundaries."
         )
+    if config.method == METHOD.TESSERAQ:
+        raise NotImplementedError(
+            "TesseraQ does not support `checkpoint` resume because its "
+            "block reconstruction state is not resumable across layer boundaries."
+        )
     if (
         config.method not in set(METHOD)
         or not config.true_sequential

@@ -265,6 +265,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.CDQUANT,
     ProcessorStep.KRONQ,
     ProcessorStep.RECAST,
+    ProcessorStep.TESSERAQ,
     ProcessorStep.MACAQ,
     ProcessorStep.NVFP4,
     ProcessorStep.PARO,
@@ -3594,6 +3595,11 @@ class BaseQModel(nn.Module):
         _reset_peak_vram_stats(vram_devices)
 
         embed_quant_config = self._normalize_embed_quant_config(embed)
+        if self.quantize_config.method == METHOD.TESSERAQ:
+            if embed_quant_config is not None:
+                raise NotImplementedError("TesseraQ does not support `embed` quantization.")
+            if adapter is not None or self.quantize_config.adapter is not None:
+                raise NotImplementedError("TesseraQ does not support EoRA adapter generation.")
         if embed_quant_config is not None and not self.quantized:
             embed_mode = embed_quant_config.embed_quant_mode
             if (
@@ -10203,6 +10209,7 @@ class BaseQModel(nn.Module):
             METHOD.VQROUND,
             METHOD.OSTQUANT,
             METHOD.TSGO,
+            METHOD.TESSERAQ,
             METHOD.GGUF,
             METHOD.FP8,
             METHOD.BITSANDBYTES,
@@ -10224,7 +10231,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/TSGO/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

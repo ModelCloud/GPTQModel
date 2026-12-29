@@ -641,6 +641,7 @@ def _gptq_explicit_quantized_modules(
         METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
+        METHOD.TESSERAQ,
     ):
         return None
     if (
@@ -732,6 +733,7 @@ def _gptq_block_name_to_quantize(
         METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.TSGO,
+        METHOD.TESSERAQ,
     ):
         return None
     extract = getattr(owner, "extract_layers_node", None)

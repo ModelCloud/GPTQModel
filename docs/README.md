@@ -28,6 +28,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [SignRound weight quantization](signround.md)
 - [QuantEase weight quantization](quantease.md)
 - [VQRound weight quantization](vqround.md)
+- [TesseraQ block-reconstruction quantization](tesseraq.md)
 - [OSTQuant weight quantization](ostquant.md)
 - [Two-stage grid optimization (TSGO)](tsgo.md)
 - [TWLA ternary weights with low-bit activations](twla.md)

@@ -525,6 +525,7 @@ from .quantization import (
     SINQConfig,
     T,
     TelemetryConfig,
+    TesseraQConfig,
     TetraConfig,
     TSGOConfig,
     TTBlockfloatConfig,

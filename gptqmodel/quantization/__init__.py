@@ -86,6 +86,7 @@ from .config import (
                      TensorParallelPadderConfig,
                      TWLAConfig,
                      TSGOConfig,
+                     TesseraQConfig,
                      VPTQConfig,
                      TetraConfig,
                      LLVQConfig,

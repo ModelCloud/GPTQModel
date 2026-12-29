@@ -34,6 +34,7 @@ class ProcessorStep(str, Enum):
     CDQUANT = "cdquant"
     KRONQ = "kronq"
     RECAST = "recast"
+    TESSERAQ = "tesseraq"
     MACAQ = "macaq"
     NVFP4 = "nvfp4"
     AWQ = "awq"
@@ -57,6 +58,7 @@ _CALIBRATED_PRIMARY = {
     # then shares the GPTQ processor unchanged.
     METHOD.OSTQUANT: ProcessorStep.GPTQ,
     METHOD.TSGO: ProcessorStep.GPTQ,
+    METHOD.TESSERAQ: ProcessorStep.TESSERAQ,
     METHOD.QQQ: ProcessorStep.QQQ,
     METHOD.TWLA: ProcessorStep.TWLA,
     METHOD.VPTQ: ProcessorStep.VPTQ,
@@ -108,6 +110,7 @@ _PROCESSOR_TYPES = {
     ProcessorStep.CDQUANT: ("cdquant_processor", "CDQuantProcessor"),
     ProcessorStep.KRONQ: ("kronq_processor", "KronQProcessor"),
     ProcessorStep.RECAST: ("recast_processor", "ReCastProcessor"),
+    ProcessorStep.TESSERAQ: ("tesseraq_processor", "TesseraQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),
     ProcessorStep.AWQ: ("awq_processor", "AWQProcessor"),
@@ -256,9 +259,8 @@ class QuantizationRunPlan:
             checkpoint_chain_supported,
         )
 
-        if self.method in (METHOD.OSTQUANT, METHOD.TSGO, METHOD.VQROUND):
-            # Layer checkpoints omit OSTQuant's model-wide fusion and
-            # TSGO's solver state.
+        if self.method in (METHOD.OSTQUANT, METHOD.TSGO, METHOD.VQROUND, METHOD.TESSERAQ):
+            # These methods need quantization state beyond the layer checkpoint.
             return False
         roles = tuple(
             CheckpointSupport(
