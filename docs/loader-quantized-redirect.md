@@ -456,9 +456,13 @@ flowchart LR
 #### Checkpoint names
 
 Direct loads and transformed loads with at least 64 keys compare adjacent natural
-keys before reading values. Ordered inputs need no full sort. The loader inserts
-a short unordered tail in stable order. For a longer tail within the final eighth,
-it sorts only the suffix that can change. Earlier inversions trigger a full sort.
+keys before reading values. Ordered inputs need no full sort. After at least 64
+ordered names, the loader handles up to 32 remaining names locally. It inserts
+one to three names directly. For larger groups it finds where the smallest
+remaining key belongs and sorts the affected suffix if it spans at most 32
+prefix names. More distant moves use stable insertion to bound memory.
+Longer tails within the final eighth use a suffix sort. Other inversions
+trigger a full sort.
 
 When order breaks, the loader uses tuples for comparison keys so a full sort
 retains less memory. Equal numeric parts such as `02` and `2` keep their input
@@ -471,12 +475,12 @@ mapping. Dense plans with renames or custom converters replay resolved entries o
 
 ```mermaid
 flowchart LR
-    A[Scan each name] -->|Before| B[Check cache type]
-    B --> C[Look up components]
-    A -->|Now| C
-    C --> D[Compare adjacent keys]
-    D -->|Ordered| E[Keep input order]
-    D -->|Inversion| F[Sort or insert using tuple keys]
+    A[Short unordered tail] -->|Before| B[Insert each name]
+    A -->|Now| C{At least four names?}
+    C -->|No| B
+    C -->|Yes| D[Find first affected position]
+    D -->|Within 32 prefix names| E[Stable suffix sort]
+    D -->|Farther back| B
 ```
 
 The loader adds or removes a nonempty base model prefix only when the
