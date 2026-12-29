@@ -1199,3 +1199,65 @@ print("STEP3P7_WITHOUT_TRANSFORMERS_OK")
         f"exit={completed.returncode}\nstdout:\n{completed.stdout[-2000:]}\n"
         f"stderr:\n{completed.stderr[-2000:]}"
     )
+
+
+@pytest.mark.parametrize("layer_idx", [0, 1])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_step3p7_attention_uses_query_pre_attn_scalar(layer_idx, dtype):
+    from gptqmodel.models.ports.step3p7.modeling_step3p7 import (
+        Step3p7Attention,
+        apply_partial_rotary_pos_emb,
+    )
+    from gptqmodel_torch.attention import expand_grouped_kv
+
+    payload = json.loads(json.dumps(CONFIG))
+    payload["text_config"]["query_pre_attn_scalar"] = 16
+    text_cfg = Step3p7Config.from_dict(payload).text_config
+    text_cfg._attn_implementation = "eager"
+
+    torch.manual_seed(0)
+    attn = Step3p7Attention(text_cfg, layer_idx).to(dtype).eval()
+    assert attn.head_dim == 8
+    assert attn.scaling == 16**-0.5
+
+    hidden = torch.randn(2, 7, text_cfg.hidden_size, dtype=dtype)
+    rotary_dim = 4
+    cos = torch.ones(2, 7, rotary_dim, dtype=dtype)
+    sin = torch.zeros(2, 7, rotary_dim, dtype=dtype)
+    causal = torch.full((1, 1, 7, 7), torch.finfo(dtype).min, dtype=dtype).triu(1)
+    out, weights = attn(hidden, position_embeddings=(cos, sin), attention_mask=causal)
+
+    query = attn.q(hidden).view(2, 7, attn.heads, attn.head_dim).transpose(1, 2)
+    key = attn.k(hidden).view(2, 7, attn.kv_heads, attn.head_dim).transpose(1, 2)
+    value = attn.v(hidden).view(2, 7, attn.kv_heads, attn.head_dim).transpose(1, 2)
+    if attn.q_norm is not None:
+        query = attn.q_norm(query)
+        key = attn.k_norm(key)
+    if attn.use_rope:
+        query, key = apply_partial_rotary_pos_emb(query, key, cos, sin)
+    key_exp = expand_grouped_kv(key, attn.num_key_value_groups)
+    val_exp = expand_grouped_kv(value, attn.num_key_value_groups)
+    ref_weights = (
+        torch.matmul(query, key_exp.transpose(-2, -1)) * (16**-0.5) + causal
+    ).softmax(-1, dtype=torch.float32).to(dtype)
+    head_dim_weights = (
+        torch.matmul(query, key_exp.transpose(-2, -1)) * (attn.head_dim**-0.5) + causal
+    ).softmax(-1, dtype=torch.float32).to(dtype)
+    ref_ctx = torch.matmul(ref_weights, val_exp).transpose(1, 2)
+    if attn.gate is not None:
+        ref_ctx = ref_ctx * attn.gate(hidden).sigmoid().unsqueeze(-1)
+    ref_out = attn.out(ref_ctx.reshape(2, 7, -1))
+
+    assert torch.equal(weights, ref_weights)
+    assert torch.equal(out, ref_out)
+    assert not torch.equal(weights, head_dim_weights)
+
+    for unset in ("omit", None):
+        fallback_payload = json.loads(json.dumps(CONFIG))
+        if unset == "omit":
+            fallback_payload["text_config"].pop("query_pre_attn_scalar", None)
+        else:
+            fallback_payload["text_config"]["query_pre_attn_scalar"] = None
+        fallback_cfg = Step3p7Config.from_dict(fallback_payload).text_config
+        fallback_attn = Step3p7Attention(fallback_cfg, layer_idx)
+        assert fallback_attn.scaling == fallback_attn.head_dim**-0.5
