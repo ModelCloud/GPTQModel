@@ -618,9 +618,9 @@ def test_grouped_prox_batches_strided_groups_and_preserves_tail(monkeypatch, dev
 
     calls = []
 
-    def record_prox(block, radius):
+    def record_prox(block, radius, **kwargs):
         calls.append((block.numel(), block.shape[-1]))
-        return prox_l_infinity(block, radius)
+        return prox_l_infinity(block, radius, **kwargs)
 
     monkeypatch.setattr(magr, "prox_l_infinity", record_prox)
     magr._apply_grouped_prox_(values, 4, 1.5)
@@ -632,9 +632,9 @@ def test_grouped_prox_limits_batch_bytes(monkeypatch):
     values = torch.tensor([[4.0, -4.0, 2.0, -1.0] * 5], dtype=torch.float64)
     calls = []
 
-    def record_prox(block, radius):
+    def record_prox(block, radius, **kwargs):
         calls.append(block.nbytes)
-        return prox_l_infinity(block, radius)
+        return prox_l_infinity(block, radius, **kwargs)
 
     monkeypatch.setattr(magr, "_PROX_BATCH_BYTES", 64)
     monkeypatch.setattr(magr, "prox_l_infinity", record_prox)
