@@ -60,3 +60,21 @@ def test_encoder_decoder_checkpoint_rejected(family, tmp_path):
     config.save_pretrained(tmp_path)
     with pytest.raises(ValueError, match="standalone"):
         owner.loader.load_config(tmp_path)
+
+
+@pytest.mark.parametrize("shape", ((2048, 32), (2048, 16), (64, 15)))
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float16, torch.bfloat16))
+def test_sinusoidal_table_matches_reference_precision(shape, dtype):
+    from transformers.models.marian.modeling_marian import MarianSinusoidalPositionalEmbedding
+    from transformers.models.pegasus.modeling_pegasus import PegasusSinusoidalPositionalEmbedding
+
+    num_positions, dim = shape
+    actual = seq_decoders._SinusoidalTable(num_positions, dim).to(dtype=dtype)
+    actual.reset_parameters()
+    for ref_cls in (MarianSinusoidalPositionalEmbedding, PegasusSinusoidalPositionalEmbedding):
+        expected = ref_cls(num_positions, dim).to(dtype=dtype).create_weight()
+        assert torch.equal(actual.weight, expected)
+    with torch.device("meta"):
+        meta = seq_decoders._SinusoidalTable(num_positions, dim)
+        meta.reset_parameters()
+        assert meta.weight.device.type == "meta"

@@ -47,11 +47,12 @@ _OFFSET_TWO = {"mbart", "mvp", "plbart", "trocr"}
 
 class _SinusoidalTable(nn.Embedding):
     def reset_parameters(self):
-        positions = torch.arange(self.num_embeddings, device=self.weight.device, dtype=torch.float32)
-        dims = torch.arange(0, self.embedding_dim, 2, device=self.weight.device, dtype=torch.float32)
-        phase = positions[:, None] * (10000 ** (-dims / self.embedding_dim))
-        table = torch.cat([phase.sin(), phase[:, :self.embedding_dim // 2].cos()], -1)
-        init.copy_(self.weight, table)
+        device = self.weight.device if self.weight.device.type == "meta" else torch.device("cpu")
+        positions = torch.arange(self.num_embeddings, device=device, dtype=torch.float64)
+        dims = torch.arange(0, self.embedding_dim, 2, device=device, dtype=torch.float64)
+        phase = positions[:, None] / (10000.0 ** (dims / self.embedding_dim))
+        table = torch.cat([phase.sin(), phase[:, :self.embedding_dim // 2].cos()], -1).to(dtype=torch.float32)
+        init.copy_(self.weight, table.to(device=self.weight.device))
         self.weight.requires_grad_(False)
 
 
