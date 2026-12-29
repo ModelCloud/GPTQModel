@@ -36,10 +36,12 @@ from .gar import (
 )
 from .gptq import (
     GPTQ,
+    _apply_column_permutation,
     _column_span,
     _dynamic_group_processing_blocks,
     _gather_columns,
     _move_static_groups,
+    _permutation_scratch,
     _rank_one_outer,
     _static_group_of_column,
     accumulate_native_hessian_products,
@@ -53,6 +55,34 @@ log = setup_logger()
 
 
 _MLX_FOEM_MIN_ELEMENTS = 256 * 1024
+
+
+def _propagate_corrected_error(
+    trailing_weight: torch.Tensor,
+    block_error: torch.Tensor,
+    trailing_factor: torch.Tensor,
+    corrections: tuple[Tuple[torch.Tensor, torch.Tensor], ...],
+) -> None:
+    """Subtract ``A - B ...`` from ``W`` without a third trailing buffer."""
+
+    rows, columns = trailing_weight.shape
+    if rows == 0 or columns == 0:
+        return
+    delta = block_error.matmul(trailing_factor)
+    if corrections:
+        correction_product = torch.empty_like(delta)
+        for left, right in corrections:
+            torch.mm(left, right, out=correction_product)
+            delta.sub_(correction_product)
+    trailing_weight.sub_(delta)
+
+
+def _permute_columns_in_place(tensor: torch.Tensor, perm: torch.Tensor) -> None:
+    scratch, chunk = _permutation_scratch(tensor)
+    try:
+        _apply_column_permutation(tensor, perm, scratch, chunk)
+    finally:
+        del scratch
 
 
 @lru_cache(maxsize=1)
@@ -491,7 +521,8 @@ class FOEM(GPTQ):
         # Mirror GPTQ: the Hessian's device is the canonical quantization
         # device. Move a pre-cloned weight and the auxiliary `dXXT` there so
         # `_neutralize_dead_columns` never mixes devices (issue #4312).
-        if self.module_copy is None:
+        weight_from_module = self.module_copy is None
+        if weight_from_module:
             # log.info("copy W to cuda_1")
             W = self.clone_module(device=self.H.device)
         else:
@@ -539,8 +570,8 @@ class FOEM(GPTQ):
 
         if self.qcfg.desc_act:
             perm = torch.argsort(torch.diag(H), descending=True, stable=True)
-            W = W[:, perm]
             ordered_energy = _gather_columns(energy, perm)
+            _permute_columns_in_place(W, perm)
             H = gather_symmetric_permutation(H, perm)
             if self.gptaq:
                 self.dXXT = gather_symmetric_permutation(self.dXXT, perm)
@@ -558,8 +589,8 @@ class FOEM(GPTQ):
             del local_values
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
-            W = W[:, final_perm]
             ordered_energy = _gather_columns(energy, final_perm)
+            _permute_columns_in_place(W, final_perm)
             H = gather_symmetric_permutation(H, final_perm)
             if self.gptaq:
                 self.dXXT = gather_symmetric_permutation(self.dXXT, final_perm)
@@ -578,19 +609,20 @@ class FOEM(GPTQ):
         result_device = torch.device(self.module.weight.data.device)
 
         beta = self.qcfg.foem.beta
-        W_raw = W.detach().clone() if beta != 0 else None
-
-        # The block loss is only consumed as one scalar, so keep a block-sized
-        # fp32 scratch plus a device scalar instead of a full rows x columns
-        # buffer (issue #5734). Every scratch column is written before it is
-        # read.
-        loss_scratch = torch.empty(
-            (W.shape[0], min(blocksize, self.columns)),
-            dtype=torch.float32,
-            device=W.device,
-        )
-        loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
-        Q = torch.zeros_like(W)
+        if beta != 0:
+            # The source weight is already stored in the module dtype, so a
+            # narrowed copy round-trips every live value exactly and halves the
+            # full raw-weight plane on FP16/BF16 modules.  A supplied
+            # ``module_copy`` may hold values outside that dtype; keep FP32 then.
+            raw_dtype = W.dtype
+            if weight_from_module and self.module.weight.dtype in (
+                torch.float16,
+                torch.bfloat16,
+            ):
+                raw_dtype = self.module.weight.dtype
+            W_raw = W.detach().to(dtype=raw_dtype).clone()
+        else:
+            W_raw = None
 
         def _inverse_and_delta():
             inverse, used_damp = self.hessian_inverse(H)
@@ -607,21 +639,12 @@ class FOEM(GPTQ):
             )
 
         def _prepare_cpu(cdu_device):
-            nonlocal H, W, W_raw, Q, loss_scratch, loss_total, perm, invperm, final_perm, global_perm
+            nonlocal H, W, W_raw, perm, invperm, final_perm, global_perm
             nonlocal static_group_perm, static_group_of_column, scale, zero
             H = H.to(device=cdu_device)
             W = W.to(device=cdu_device)
-            # FOEM's beta correction reads the pre-pass weight, and
-            # ``Q``/``loss_scratch`` were sized from the accelerator weight.
             if W_raw is not None:
                 W_raw = W_raw.to(device=cdu_device)
-            Q = torch.zeros_like(W)
-            loss_scratch = torch.empty(
-                (W.shape[0], min(blocksize, self.columns)),
-                dtype=torch.float32,
-                device=cdu_device,
-            )
-            loss_total = torch.zeros((), dtype=torch.float32, device=cdu_device)
             if self.gptaq:
                 self.dXXT = self.dXXT.to(device=cdu_device)
             if self.qcfg.desc_act:
@@ -708,16 +731,39 @@ class FOEM(GPTQ):
                 self.nsamples,
             )
 
+        # The block loss is only consumed as one scalar, so keep a block-sized
+        # fp32 scratch plus a device scalar instead of a full rows x columns
+        # buffer (issue #5734). Every scratch column is written before it is
+        # read. Allocating these after the inverse keeps them out of the
+        # Hessian workspace peak.
+        loss_scratch = torch.empty(
+            (W.shape[0], min(blocksize, self.columns)),
+            dtype=torch.float32,
+            device=W.device,
+        )
+        loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+        work_scratch = torch.empty_like(loss_scratch)
+        quant_scratch = torch.empty_like(loss_scratch)
+        errors_scratch = torch.empty_like(loss_scratch)
+        pre_scratch = (
+            torch.empty_like(errors_scratch) if self.gptaq else None
+        )
+
         group_size = -1 if self.qcfg.static_groups else self.qcfg.group_size
         for i1, i2 in _dynamic_group_processing_blocks(
             self.columns, blocksize, group_size
         ):
             count = i2 - i1
 
-            W1 = W[:, i1:i2].clone()
+            # Keep one reused contiguous block for the working values and one
+            # for the quantized result.  The quantized columns overwrite ``W``
+            # once the block finishes, so no full rows x columns output copy is
+            # needed.
+            W1 = work_scratch[:, :count]
+            W1.copy_(W[:, i1:i2])
+            Q1 = quant_scratch[:, :count]
             W1_raw = W_raw[:, i1:i2].clone() if W_raw is not None else None
-            Q1 = torch.zeros_like(W1)
-            Err1 = torch.zeros_like(W1)
+            Err1 = errors_scratch[:, :count]
             Losses1 = loss_scratch[:, :count]
             Hinv1 = Hinv[i1:i2, i1:i2]
             if self.gptaq:
@@ -727,7 +773,7 @@ class FOEM(GPTQ):
                 # working value, exactly like the in-block ``P1`` term does;
                 # reading ``W1`` after the loop would apply the correction to
                 # the post-update weight (#5647).
-                W1_pre = torch.empty_like(W1)
+                W1_pre = pre_scratch[:, :count]
 
             for i in range(count):
                 w = W1[:, i]
@@ -755,7 +801,6 @@ class FOEM(GPTQ):
                             self.quantizer = groups[idx // self.qcfg.group_size]
 
                 q = self.quantizer.quantize(w.unsqueeze(1)).flatten()
-                Q1[:, i] = q
                 Losses1[:, i] = (w - q) ** 2 / d ** 2
 
                 err1 = w - q
@@ -770,15 +815,27 @@ class FOEM(GPTQ):
                 if W1_raw is not None and i + 1 < count:
                     W1[:, i + 1] -= beta * (W1[:, i + 1] - W1_raw[:, i + 1])
                 Err1[:, i] = err1
+                Q1[:, i].copy_(q)
 
-            Q[:, i1:i2] = Q1
             Losses1.div_(2)
             loss_total.add_(Losses1.sum())
+            W[:, i1:i2].copy_(Q1)
 
-            if self.gptaq:
-                W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:]) - W1_pre.matmul(P[i1:i2, i2:])
-            else:
-                W[:, i2:] -= Err1.matmul(Hinv[i1:i2, i2:])
+            if i2 < self.columns:
+                if self.gptaq:
+                    _propagate_corrected_error(
+                        W[:, i2:],
+                        Err1,
+                        Hinv[i1:i2, i2:self.columns],
+                        ((W1_pre, P[i1:i2, i2:self.columns]),),
+                    )
+                else:
+                    _propagate_corrected_error(
+                        W[:, i2:],
+                        Err1,
+                        Hinv[i1:i2, i2:self.columns],
+                        (),
+                    )
             # The in-block correction above pulls the next column back toward
             # its raw value before that column is quantized. The first column
             # of the next block needs the same correction at the block
@@ -788,6 +845,13 @@ class FOEM(GPTQ):
             if W_raw is not None and i2 < self.columns:
                 W[:, i2] -= beta * (W[:, i2] - W_raw[:, i2])
 
+        Q = W
+        del work_scratch
+        del quant_scratch
+        del errors_scratch
+        if pre_scratch is not None:
+            del pre_scratch
+        del loss_scratch
         del Hinv
         if self.gptaq:
             del P
@@ -810,11 +874,11 @@ class FOEM(GPTQ):
 
         if self.qcfg.desc_act:
             invperm = invperm.to(device=Q.device)
-            Q = Q[:, invperm]
+            _permute_columns_in_place(Q, invperm)
             g_idx = g_idx[invperm]
         elif self.qcfg.act_group_aware:
             inv_final = invert_perm(final_perm).to(device=Q.device)
-            Q = Q[:, inv_final]
+            _permute_columns_in_place(Q, inv_final)
             if not self.qcfg.static_groups:
                 inv_global_perm = invert_perm(global_perm)
                 inv_global_perm_list = inv_global_perm.tolist()

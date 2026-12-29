@@ -176,6 +176,54 @@ def test_partial_window_tiles_match_independent_equations(frames):
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+@torch.no_grad()
+def test_vision_attention_training_dropout_matches_reference(dtype, backend):
+    from transformers import Ovis2_5VisionConfig
+    from transformers.models.ovis2_5.modeling_ovis2_5 import Ovis2_5VisionAttention
+
+    from gptqmodel.models.ports.ovis2_5.configuration_ovis2_5 import Siglip2NavitConfig
+    from gptqmodel.models.ports.ovis2_5.vision_ovis2_5 import Siglip2Attention
+
+    torch.manual_seed(11)
+    reference = Ovis2_5VisionAttention(
+        Ovis2_5VisionConfig(
+            hidden_size=32, num_attention_heads=4, attention_dropout=0.5, attn_implementation=backend,
+        )
+    ).to(dtype)
+    local = Siglip2Attention(
+        Siglip2NavitConfig(
+            hidden_size=32, num_attention_heads=4, attention_dropout=0.5, use_rope=True,
+            attn_implementation=backend,
+        )
+    ).to(dtype)
+    with torch.no_grad():
+        for local_name, reference_name in (
+            ("q", "q_proj"), ("k", "k_proj"), ("v", "v_proj"), ("out", "out_proj"),
+        ):
+            getattr(local, local_name).weight.copy_(getattr(reference, reference_name).weight)
+            getattr(local, local_name).bias.copy_(getattr(reference, reference_name).bias)
+    reference.train()
+    local.train()
+
+    hidden = torch.randn(9, 32, dtype=dtype)
+    cosine = torch.randn(9, 8, dtype=dtype)
+    sine = torch.randn(9, 8, dtype=dtype)
+    cu_seqlens = torch.tensor([0, 5, 9])
+    torch.manual_seed(42)
+    expected, expected_weights = reference(hidden, cu_seqlens, (cosine, sine))
+    torch.manual_seed(42)
+    actual, actual_weights = local(
+        hidden, cu_seqlens, (cosine, sine), output_attentions=backend == "eager",
+    )
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+    if backend == "eager":
+        for left, right in zip(actual_weights, expected_weights, strict=True):
+            torch.testing.assert_close(left, right, atol=1e-5, rtol=1e-5)
+        assert any(torch.eq(weights, 0).any() for weights in actual_weights)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("attention", ["eager", "sdpa"])
 def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dtype, attention):
     model = _model(text={"attn_implementation": attention},

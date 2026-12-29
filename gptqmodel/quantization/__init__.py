@@ -32,7 +32,9 @@ from .config import (
                      CDQuantConfig,
                      RPTQConfig,
                      KronQConfig,
+                     SqueezeLLMConfig,
                      ReCastConfig,
+                     GPTVQConfig,
                      EBSSConfig,
                      DRQConfig,
                      EXL3Config,
@@ -94,6 +96,7 @@ from .config import (
                      TesseraQConfig,
                      VPTQConfig,
                      TetraConfig,
+                     AQLMConfig,
                      LLVQConfig,
                      FITQConfig,
     FTQConfig,
@@ -157,3 +160,4 @@ from .sinq import SINQ
 from .cdquant import CDQuant
 from .rptq import RPTQ
 from .kronq import KronQ
+from .squeezellm import SqueezeLLM

@@ -27,6 +27,8 @@ SPDX-License-Identifier: Apache-2.0 -->
 - For [autocast](../../gptqmodel-quantization-quality/references/capture.md#ambient-autocast-during-capture-and-solve),
   check where the test enters and exits the scope. A correct Hessian can
   still feed a narrowed solve that selects different codes.
+- For [per-sample gradients](../../gptqmodel-quantization-quality/references/capture.md#per-sample-gradients-for-routed-projections),
+  use a routed and a bypassed sample to check the Fisher denominator.
 - Trace [per-device reductions](../../gptqmodel-quantization-quality/references/capture.md#per-device-calibration-reductions)
   through auxiliary moments and any first-record target selection. Check
   that the expected order is independent of the production sort helper.

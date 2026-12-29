@@ -29,6 +29,7 @@ pages below document specific features, compatibility boundaries, and implementa
 ### Quantization and calibration
 
 - [ADMM-Q weight quantization](admmq.md)
+- [AQLM additive vector quantization](aqlm.md)
 - [SignRound weight quantization](signround.md)
 - [QuantEase weight quantization](quantease.md)
 - [VQRound weight quantization](vqround.md)
@@ -124,8 +125,10 @@ pages below document specific features, compatibility boundaries, and implementa
 - [CDQuant affine group-grid quantization](cdquant.md)
 - [RPTQ channel-cluster affine quantization](rptq.md)
 - [KronQ bidirectional incoherence quantization](kronq.md)
+- [SqueezeLLM non-uniform codebook quantization](squeezellm.md)
 - [QESC router calibration for MoE quantization](qesc.md)
 - [ReCast block-level weight shaping and prefix rescaling](recast.md)
+- [GPTVQ two-dimensional vector quantization](gptvq.md)
 - [Torch compile fallback](torch-compile-fallback.md)
 - [Transformers 5.22 model compatibility](transformers-5-compat.md)
 - [VPTQ (Vector Post-Training Quantization)](vptq.md)

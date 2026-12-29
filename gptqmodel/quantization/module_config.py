@@ -351,6 +351,20 @@ def module_constructor_config(
             "activation_dynamic": bool(module.activation_dynamic),
             "clusters": int(module.clusters),
         }
+    elif quant_type == "aqlm":
+        options = {
+            "num_codebooks": module.num_codebooks,
+            "nbits_per_codebook": module.nbits_per_codebook,
+            "in_group_size": module.in_group_size,
+            "out_group_size": module.out_group_size,
+        }
+    elif quant_type == "gptvq":
+        options = {
+            "vector_size": module.vector_size,
+            "index_bits": module.index_bits,
+            "group_columns": module.group_columns,
+            "group_rows": module.group_rows,
+        }
     if quant_type == "qqq":
         kind = "qqq"
     if quant_type == "macaq":

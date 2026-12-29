@@ -477,6 +477,7 @@ from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     KEEP,
     ADMMQConfig,
+    AQLMConfig,
     AutoDtypeCast,
     AWQConfig,
     BaseQuantizeConfig,
@@ -502,6 +503,7 @@ from .quantization import (
     GoldenSectionScaleSolverConfig,
     GPTAQConfig,
     GPTQConfig,
+    GPTVQConfig,
     HeldOut,
     JointQConfig,
     KronQConfig,
@@ -536,6 +538,7 @@ from .quantization import (
     SignRoundConfig,
     SinkTokenPolicy,
     SINQConfig,
+    SqueezeLLMConfig,
     T,
     TelemetryConfig,
     TesseraQConfig,

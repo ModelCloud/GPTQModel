@@ -169,6 +169,11 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "kronq_gid",
     "kronq_input_mul",
     "kronq_output_mul",
+    "squeezellm_qweight",
+    "squeezellm_codebook",
+    "squeezellm_rows",
+    "squeezellm_cols",
+    "squeezellm_vals",
     "recast_codes",
     "recast_scales",
     "recast_zeros",
@@ -179,6 +184,9 @@ _QUANTIZED_TENSOR_SUFFIXES = (
     "rptq_bounds",
     "rptq_act_scales",
     "rptq_act_zeros",
+    "gptvq_indices",
+    "gptvq_codebook",
+    "gptvq_codebook_scale",
 )
 
 
@@ -424,6 +432,12 @@ def hf_compat_warnings(
         )
     method = getattr(quantize_config, "method", None)
     method_name = getattr(method, "value", method)
+    if method_name == METHOD.AQLM.value:
+        warnings.append(
+            "AQLM checkpoints are validated with `GPTQModel.load`. Transformers' "
+            "`AqlmHfQuantizer` depends on the external `aqlm` package and is not a "
+            "supported loader for GPT-QModel-native AQLM checkpoints."
+        )
     if method_name in REFUSED_HF_QUANT_METHODS:
         warnings.append(
             f"`quant_method: \"{method_name}\"` is a GPT-QModel-only layout that "
@@ -2999,6 +3013,23 @@ def ModelWriter(cls):
                 kronq_rotation=str(quantize_config.rotation),
                 kronq_seed=str(quantize_config.seed),
             )
+        elif quant_method == METHOD.SQUEEZELLM:
+            metadata_dict.update(
+                quant_method=METHOD.SQUEEZELLM.value,
+                checkpoint_format=FORMAT.SQUEEZELLM.value,
+                layout_version=quantize_config.layout_version,
+                squeezellm_bits=str(quantize_config.bits),
+                squeezellm_outlier_mode=str(quantize_config.outlier_mode),
+                squeezellm_sensitivity_percent=str(
+                    quantize_config.sensitivity_percent
+                ),
+                squeezellm_outlier_percent=str(
+                    quantize_config.outlier_percent
+                ),
+                squeezellm_outlier_iqr_range=str(
+                    quantize_config.outlier_iqr_range
+                ),
+            )
         elif quant_method == METHOD.RECAST:
             metadata_dict.update(
                 quant_method=METHOD.RECAST.value,
@@ -3007,6 +3038,19 @@ def ModelWriter(cls):
                 recast_bits=str(quantize_config.bits),
                 recast_group_size=str(quantize_config.group_size),
                 recast_mode=quantize_config.recast_mode,
+            )
+        elif quant_method == METHOD.GPTVQ:
+            metadata_dict.update(
+                quant_method=METHOD.GPTVQ.value,
+                checkpoint_format=FORMAT.GPTVQ.value,
+                layout_version=quantize_config.layout_version,
+                gptvq_bits=str(quantize_config.bits),
+                gptvq_group_size=str(quantize_config.group_size),
+                gptvq_group_columns=str(quantize_config.group_columns),
+                gptvq_group_rows=str(quantize_config.group_rows),
+                gptvq_vector_size=str(quantize_config.vector_size),
+                gptvq_index_bits=str(quantize_config.index_bits),
+                gptvq_kmeans_iters=str(quantize_config.kmeans_iters),
             )
         elif quant_method == METHOD.FTQ:
             metadata_dict.update(quant_method=METHOD.FTQ.value, ftq_version="1", ftq_bits=str(quantize_config.bits))

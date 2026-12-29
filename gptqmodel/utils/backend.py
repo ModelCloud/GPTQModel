@@ -91,6 +91,9 @@ class BACKEND(str, Enum):
     VPTQ_TORCH = "vptq_torch"
     VPTQ_CUDA = "vptq_cuda"
 
+    # AQLM portable lookup-sum kernel
+    AQLM_TORCH = "aqlm_torch"
+
     # Tetra kernels
     TETRA_TORCH = "tetra_torch"
     LLVQ_TORCH = "llvq_torch"
@@ -104,10 +107,14 @@ class BACKEND(str, Enum):
     CDQUANT_TORCH = "cdquant_torch"
     # KronQ bidirectional incoherence affine decoder
     KRONQ_TORCH = "kronq_torch"
+    # SqueezeLLM non-uniform codebook + sparse residual decoder
+    SQUEEZELLM_TORCH = "squeezellm_torch"
     # ReCast uniform group-grid decoder
     RECAST_TORCH = "recast_torch"
     # RPTQ channel-cluster affine decoder
     RPTQ_TORCH = "rptq_torch"
+    # GPTVQ 2D codebook decoder
+    GPTVQ_TORCH = "gptvq_torch"
     FTQ = "ftq"
     FTQ_TORCH = "ftq_torch"
     MDBF_TORCH = "mdbf_torch"
@@ -211,6 +218,9 @@ _LEGACY_BACKEND_BY_METHOD = {
     "vptq": {
         BACKEND.TORCH: BACKEND.VPTQ_TORCH,
     },
+    "aqlm": {
+        BACKEND.TORCH: BACKEND.AQLM_TORCH,
+    },
     "llvq": {BACKEND.TORCH: BACKEND.LLVQ_TORCH},
     "tetra": {
         BACKEND.TORCH: BACKEND.TETRA_TORCH,
@@ -225,11 +235,17 @@ _LEGACY_BACKEND_BY_METHOD = {
     "kronq": {
         BACKEND.TORCH: BACKEND.KRONQ_TORCH,
     },
+    "squeezellm": {
+        BACKEND.TORCH: BACKEND.SQUEEZELLM_TORCH,
+    },
     "recast": {
         BACKEND.TORCH: BACKEND.RECAST_TORCH,
     },
     "rptq": {
         BACKEND.TORCH: BACKEND.RPTQ_TORCH,
+    },
+    "gptvq": {
+        BACKEND.TORCH: BACKEND.GPTVQ_TORCH,
     },
     "ftq": {BACKEND.TORCH: BACKEND.FTQ_TORCH},
     "mdbf": {

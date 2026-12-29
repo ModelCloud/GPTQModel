@@ -24,22 +24,18 @@ round-to-nearest division the eager graph performs, ``rint`` for the
 round-half-to-even step behind ``torch.round``, and the clamp order the
 reference uses, so the result is bitwise identical to the composed graph.
 
-The forward also stores ``-scaled / bounded_scale`` in place of ``scaled``.
-With ``s`` the bounded scale, ``d = w / s`` the scaled weight and ``q`` the
-integer codes, the composed graph's straight-through gradients are::
-
-    grad_w     = (grad_out * s) / s
-    grad_scale = sum(grad_out * q) + sum(grad_out * s * (-d / s))
-
-so ``-d / s`` is the only thing the backward ever needs ``d`` for. Spelling it
-in the forward kernel costs the same single full-size store the old
-intermediate did, and removes the ``square`` plus ``div`` launches the torch
-backward used to spend rebuilding it from ``scaled`` on every optimizer step.
+The forward writes the dequantized weight and a small per-group bounded-scale
+buffer. Earlier versions also saved ``quant`` and ``-scaled / bounded_scale``
+as two full-size intermediates for the backward; the backward now recomputes
+them from the saved input weight and bounded scale in bounded row chunks. That
+removes two full-size live intermediates from every optimizer step and bounds
+the backward's transient working set.
 
 The backward keeps the two per-group reductions in torch. Torch's reduction
 order is what makes ``grad_scale`` bitwise reproducible, and a Triton block
 reduction would sum the same terms in a different order; the elementwise
-partials are therefore produced in the same torch spelling the reference uses.
+partials are therefore produced by the same torch spelling the reference uses
+and reduced by the caller.
 """
 
 from __future__ import annotations
@@ -68,6 +64,9 @@ except Exception:  # pragma: no cover - Triton is an optional accelerator
 
 
 _SYM_STE_BLOCK = 1024
+# Process this many elements (2 Mi elements, 8 MiB in FP32) per backward chunk.
+# See the affine STE module for the measured trade-off on RTX 4090.
+_SYM_STE_BACKWARD_CHUNK_ELEMS = 2 * 1024 * 1024
 
 if _SYM_STE_TRITON_AVAILABLE:
 
@@ -75,14 +74,13 @@ if _SYM_STE_TRITON_AVAILABLE:
     def _sym_qdq_forward_kernel(
         weight_ptr,
         scale_ptr,
+        bounded_scale_ptr,
         out_ptr,
-        neg_scaled_over_scale_ptr,
-        quant_ptr,
         num_elements,
         group_size,
         qmin,
         qmax,
-        STORE_INTERMEDIATES: tl.constexpr,
+        STORE_PARAMS: tl.constexpr,
         BLOCK: tl.constexpr,
     ):
         pid = tl.program_id(0).to(tl.int64)
@@ -94,16 +92,21 @@ if _SYM_STE_TRITON_AVAILABLE:
         weight = tl.load(weight_ptr + offsets, mask=mask, other=0.0)
         scaled = tl.math.div_rn(weight, bounded_scale)
         quant = tl.minimum(tl.maximum(_libdevice.rint(scaled), qmin), qmax)
-        # Value-only callers have no backward to feed, so the two full-size
-        # intermediates stay in registers and the kernel writes one tensor.
-        if STORE_INTERMEDIATES:
+        if STORE_PARAMS:
+            # Every element of a group clamps to the same value, so the group's
+            # first element is the single writer that publishes it.
             tl.store(
-                neg_scaled_over_scale_ptr + offsets,
-                tl.math.div_rn(-scaled, bounded_scale),
-                mask=mask,
+                bounded_scale_ptr + group,
+                bounded_scale,
+                mask=mask & (offsets % group_size == 0),
             )
-            tl.store(quant_ptr + offsets, quant, mask=mask)
         tl.store(out_ptr + offsets, quant * bounded_scale, mask=mask)
+
+
+    def _sym_contiguous_view(weight: torch.Tensor, group_size: int) -> torch.Tensor:
+        """Return the 2-D row view the kernel reads without a redundant copy."""
+        view = weight.reshape(-1, group_size)
+        return view if view.is_contiguous() else view.contiguous()
 
 
     def _triton_sym_qdq_forward(
@@ -114,28 +117,28 @@ if _SYM_STE_TRITON_AVAILABLE:
         qmax: int,
         group_size: int,
     ) -> torch.Tensor:
-        """Run the fused forward kernel and stash the backward operands on ``ctx``."""
-        view = weight.reshape(-1, group_size).contiguous()
+        """Run the fused forward kernel and keep only the input weight for backward."""
+        view = _sym_contiguous_view(weight, group_size)
         num_elements = view.numel()
         out = torch.empty_like(view)
-        neg_scaled_over_scale = torch.empty_like(view)
-        quant = torch.empty_like(view)
+        bounded_scale = torch.empty_like(scale)
         grid = (triton.cdiv(num_elements, _SYM_STE_BLOCK),)
         _sym_qdq_forward_kernel[grid](
             view,
             scale,
+            bounded_scale,
             out,
-            neg_scaled_over_scale,
-            quant,
             num_elements,
             group_size,
             float(qmin),
             float(qmax),
-            STORE_INTERMEDIATES=True,
+            STORE_PARAMS=True,
             BLOCK=_SYM_STE_BLOCK,
         )
-        ctx.save_for_backward(neg_scaled_over_scale, quant, scale)
+        ctx.save_for_backward(view, bounded_scale)
         ctx.group_size = group_size
+        ctx.qmin = qmin
+        ctx.qmax = qmax
         return out.reshape_as(weight)
 
 
@@ -146,14 +149,8 @@ if _SYM_STE_TRITON_AVAILABLE:
         qmax: int,
         group_size: int,
     ) -> torch.Tensor:
-        """Run the fused forward kernel for callers that are outside the autograd graph.
-
-        With no backward to feed, the kernel is specialized to skip the two
-        full-size intermediates and the call returns the dequantized weight
-        directly. ``out`` doubles as the unused intermediate pointers, which the
-        compiled kernel never touches.
-        """
-        view = weight.reshape(-1, group_size).contiguous()
+        """Run the fused forward kernel for callers outside the autograd graph."""
+        view = _sym_contiguous_view(weight, group_size)
         num_elements = view.numel()
         out = torch.empty_like(view)
         grid = (triton.cdiv(num_elements, _SYM_STE_BLOCK),)
@@ -162,25 +159,63 @@ if _SYM_STE_TRITON_AVAILABLE:
             scale,
             out,
             out,
-            out,
             num_elements,
             group_size,
             float(qmin),
             float(qmax),
-            STORE_INTERMEDIATES=False,
+            STORE_PARAMS=False,
             BLOCK=_SYM_STE_BLOCK,
         )
         return out.reshape_as(weight)
 
 
-    class _SymQuantDequantTritonSTE(torch.autograd.Function):
-        """Fused Triton symmetric quantize/dequantize with the torch elementwise backward.
+    def _sym_chunked_torch_backward(
+        weight_view: torch.Tensor,
+        bounded_scale: torch.Tensor,
+        grad_view: torch.Tensor,
+        qmin: int,
+        qmax: int,
+        group_size: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Recompute the symmetric STE partials in bounded row chunks.
 
-        The forward pass is where the reference graph spends its whole-tensor
-        reads and writes, so it collapses into one kernel. The backward keeps the
-        torch spelling of the partials: the two straight-through nodes contribute
-        nothing, and the remaining multiply and division gradients are cheap
-        elementwise kernels whose spelling is what makes ``grad_scale`` bitwise
+        The per-row reductions stay in torch so ``grad_scale`` keeps the
+        reference reduction order bitwise; only the elementwise work is chunked.
+        """
+        num_groups = weight_view.shape[0]
+        grad_weight = torch.empty_like(weight_view)
+        grad_scale = torch.empty(
+            (num_groups, 1),
+            dtype=weight_view.dtype,
+            device=weight_view.device,
+        )
+        step = max(1, _SYM_STE_BACKWARD_CHUNK_ELEMS // group_size)
+        for start in range(0, num_groups, step):
+            end = min(start + step, num_groups)
+            weight_chunk = weight_view[start:end]
+            grad_chunk = grad_view[start:end]
+            bounded = bounded_scale[start:end]
+            scaled = weight_chunk / bounded
+            neg_scaled_over_scale = -scaled / bounded
+            scaled.round_()
+            scaled.clamp_(qmin, qmax)
+            quant = scaled
+            grad_scale_mul = (grad_chunk * quant).sum(dim=1, keepdim=True)
+            del quant, scaled
+            grad_quant = grad_chunk * bounded
+            torch.div(grad_quant, bounded, out=grad_weight[start:end])
+            grad_scale_div = (grad_quant * neg_scaled_over_scale).sum(dim=1, keepdim=True)
+            grad_scale[start:end] = grad_scale_mul + grad_scale_div
+        return grad_weight, grad_scale
+
+
+    class _SymQuantDequantTritonSTE(torch.autograd.Function):
+        """Fused Triton symmetric quantize/dequantize with a chunked torch backward.
+
+        The forward writes only the dequantized weight and a small per-group
+        bounded-scale buffer. The backward recomputes the quantized codes and the
+        neg-scaled factor from the saved input weight in bounded row chunks, then
+        keeps the two per-group reductions in torch so ``grad_scale`` is bitwise
         identical to the composed reference.
         """
 
@@ -197,14 +232,17 @@ if _SYM_STE_TRITON_AVAILABLE:
 
         @staticmethod
         def backward(ctx, grad_output: torch.Tensor):
-            neg_scaled_over_scale, quant, scale = ctx.saved_tensors
-            bounded_scale = scale.clamp(min=1e-5, max=1e5)
-            grad_view = grad_output.reshape(-1, ctx.group_size)
-            grad_quant = grad_view * bounded_scale
-            grad_weight = grad_quant / bounded_scale
-            grad_scale = (grad_view * quant).sum(dim=1, keepdim=True) + (
-                grad_quant * neg_scaled_over_scale
-            ).sum(dim=1, keepdim=True)
+            weight_view, bounded_scale = ctx.saved_tensors
+            group_size = ctx.group_size
+            grad_view = grad_output.reshape(-1, group_size)
+            grad_weight, grad_scale = _sym_chunked_torch_backward(
+                weight_view,
+                bounded_scale,
+                grad_view,
+                ctx.qmin,
+                ctx.qmax,
+                group_size,
+            )
             return grad_weight.reshape_as(grad_output), grad_scale, None, None, None
 
 
@@ -223,8 +261,8 @@ def sym_quant_dequant_ste_forward(
 ) -> Optional[torch.Tensor]:
     """Run the fused Triton symmetric forward for value-only callers, or return None.
 
-    This is the same arithmetic as ``sym_quant_dequant_ste`` with the autograd
-    node and its two saved intermediates removed, for callers that are already
+    This is the same arithmetic as ``sym_quant_dequant_ste`` without the
+    autograd node and its saved input weight, for callers that are already
     outside the autograd graph.
     """
     if not sym_quant_dequant_ste_available():

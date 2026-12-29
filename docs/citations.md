@@ -20,8 +20,12 @@
 * **FITQ** (Fewest-Instruction Trellis Quantization) by Morrowmake defines the weight format, its seven integer-only trellis code types and the normative decoder ([specification](https://github.com/Morrowmake/fitq), CC BY 4.0; reference decoder Apache-2.0). GPT-QModel implements the decoder from `FORMAT.md` and its own encoder, since the format's converter is unpublished.
 * **CDQuant** by Pranav Ajit Nair and Arun Sai Suggala introduced greedy coordinate descent for low-bit LLM weight quantization. GPT-QModel independently implements the method from the published research. [Paper](https://arxiv.org/abs/2406.17542) · [GPT-QModel guide](cdquant.md)
 * **RPTQ** by Zhihang Yuan, Lin Niu, Jiawei Liu, Wenyu Liu, Xinggang Wang, Yuzhang Shang, Guangyu Sun, Qiang Wu, Jiaxiang Wu, and Bingzhe Wu introduced channel reordering and per-cluster affine activation/weight quantization. GPT-QModel independently implements the linear-level method and its own `rptq-cluster-v1` storage layout; no code was copied from the authors' repository. [Paper](https://arxiv.org/abs/2304.01089v4) · [Reference implementation](https://github.com/hahnyuan/RPTQ4LLM) · [GPT-QModel guide](rptq.md)
+
+* **AQLM** by Vage Egiazarian, Andrei Panferov, Denis Kuznedelev, Elias Frantar, Artem Babenko, and Dan Alistarh introduced additive vector quantization for extreme LLM compression. GPT-QModel implements the method clean-room from the paper and the published Hugging Face container layout. [Paper](https://arxiv.org/abs/2401.06118v4) · [Reference implementation](https://github.com/Vahe1994/AQLM) · [AQLM guide](aqlm.md)
 * **KronQ** by Donghyun Lee, Yuhang Li, Ruokai Yin, and Priyadarshini Panda introduced bidirectional incoherence processing over Kronecker-factored activation and output-gradient Hessians. GPT-QModel implements the method clean-room from the published research; no code was copied from the reference repository. [Paper](https://arxiv.org/abs/2607.07964) · [Reference implementation](https://github.com/Intelligent-Computing-Lab-Panda/KronQ) · [GPT-QModel guide](kronq.md)
+* **SqueezeLLM** by Sehoon Kim, Coleman Hooper, Amir Gholami, Zhen Dong, Xiuyu Li, Sheng Shen, Michael W. Mahoney, and Kurt Keutzer introduced sensitivity-weighted non-uniform quantization with a dense-and-sparse weight representation. GPT-QModel independently implements the method from the paper. [Paper](https://arxiv.org/abs/2306.07629v4) · [Reference implementation](https://github.com/SqueezeAILab/SqueezeLLM) · [SqueezeLLM guide](squeezellm.md)
 * **ReCast** by Zi Yang, Naigang Wang, and Penghang Yin introduced error-compensating weight shaping with prefix rescaling for ultra-low-bit weight-only quantization. GPT-QModel independently implements the published algorithm and its own `recast-uniform-v1` storage layout; no reference code was copied. [Paper](https://arxiv.org/abs/2612.19368) · [GPT-QModel guide](recast.md)
+* **GPTVQ** by Mart van Baalen, Andrey Kuzmin, Ivan Koryakovskiy, Markus Nagel, Peter Couperus, Cedric Bastoul, Eric Mahurin, Tijmen Blankevoort, and Paul Whatmough introduced an extension of GPTQ to vector quantization of LLM weights. GPT-QModel independently implements the two-dimensional variant and defines its own `gptvq-d2-v1` checkpoint layout. [Paper](https://arxiv.org/abs/2402.15319v2) · [Reference implementation](https://github.com/Qualcomm-AI-research/gptvq) · [GPT-QModel guide](gptvq.md)
 * **FTQ** (Flexible Trellis Quantization) by Feiteng Li defines the fractional-rate split trellis and FTQ v1 interchange format. GPT-QModel implements its own encoder and decoder from the published format. [Project](https://github.com/lifeiteng/FTQ) · [Author citation](https://github.com/lifeiteng/FTQ/blob/main/CITATION.cff) · [FTQ guide](ftq.md)
 * MACaQ: Huawei CSL, main-authors Lorenz K. Muller, Philippe Bich, Chiara Boretti, Hyun-Min Chang, Jiawei Zhuang, and Lukas Cavigelli. [Official implementation](https://github.com/huawei-csl/MACaQ), [Paper](https://arxiv.org/abs/2611.10649)
 * **SINQ** by Lorenz K. Muller, Philippe Bich, Jiawei Zhuang, Ahmet Celik, Luca Benfenati, and Lukas Cavigelli introduced the Sinkhorn-normalized calibration-free weight quantization used by GPT-QModel's `gptqmodel/quantization/sinq.py`. The implementation is clean-room from the paper; no code was copied from the authors' Apache-2.0 reference repository. The optional NF4 codebook is the NormalFloat4 table from **QLoRA** (Dettmers et al., [arXiv:2305.14314](https://arxiv.org/abs/2305.14314)); the optional NF3 codebook is the 3-bit asymmetric floating-point table from **AFPQ** (Guo et al., [arXiv:2311.01792](https://arxiv.org/abs/2311.01792)). [Paper](https://arxiv.org/abs/2509.22944) · [Reference implementation](https://github.com/huawei-csl/SINQ) · [SINQ guide](sinq.md)
@@ -86,12 +90,35 @@
   url={https://arxiv.org/abs/2304.01089v4}
 }
 
+# AQLM
+@inproceedings{egiazarian2024aqlm,
+  title={Extreme Compression of Large Language Models via Additive Quantization},
+  author={Egiazarian, Vage and Panferov, Andrei and Kuznedelev, Denis and Frantar, Elias and Babenko, Artem and Alistarh, Dan},
+  booktitle={Proceedings of the 41st International Conference on Machine Learning},
+  series={Proceedings of Machine Learning Research},
+  volume={235},
+  pages={12284--12303},
+  publisher={PMLR},
+  year={2024},
+  url={https://proceedings.mlr.press/v235/egiazarian24a.html}
+}
+
 # KronQ
 @article{lee2026kronq,
   title={{KronQ}: {LLM} Quantization via Kronecker-Factored Hessian},
   author={Lee, Donghyun and Li, Yuhang and Yin, Ruokai and Panda, Priyadarshini},
   journal={arXiv preprint arXiv:2607.07964},
   year={2026}
+}
+
+# SqueezeLLM
+@inproceedings{kim2024squeezellm,
+  title={{SqueezeLLM}: {Dense-and-Sparse} Quantization},
+  author={Kim, Sehoon and Hooper, Coleman Richard Charles and Gholami, Amir and Dong, Zhen and Li, Xiuyu and Shen, Sheng and Mahoney, Michael W. and Keutzer, Kurt},
+  booktitle={Proceedings of the 41st International Conference on Machine Learning},
+  pages={23901--23923},
+  year={2024},
+  url={https://proceedings.mlr.press/v235/kim24f.html}
 }
 
 # ReCast
@@ -103,6 +130,17 @@
   archivePrefix = {arXiv},
   primaryClass  = {cs.AI},
   url           = {https://arxiv.org/abs/2612.19368}
+}
+
+# GPTVQ
+@misc{vanbaalen2024gptvq,
+  title        = {{GPTVQ}: The Blessing of Dimensionality for {LLM} Quantization},
+  author       = {van Baalen, Mart and Kuzmin, Andrey and Koryakovskiy, Ivan and Nagel, Markus and Couperus, Peter and Bastoul, Cedric and Mahurin, Eric and Blankevoort, Tijmen and Whatmough, Paul},
+  year         = {2024},
+  eprint       = {2402.15319},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.LG},
+  url          = {https://arxiv.org/abs/2402.15319v2}
 }
 
 # FTQ

@@ -48,6 +48,19 @@ cudaError_t mdbf_native_decode_pair(
 cudaError_t mdbf_native_split_pair(const float* in, __half* out, int64_t total,
                                    cudaStream_t stream);
 
+// Compute the largest absolute FP32 value into `out[0]`.
+cudaError_t mdbf_native_absmax(const float* in, float* out, int64_t total,
+                               cudaStream_t stream);
+
+// Scale a FP32 matrix into the safe FP16 range, then split it into FP16
+// high/low planes. `scale_out[0]` stores the applied scale and
+// `scale_out[1]` its reciprocal.
+cudaError_t mdbf_native_split_or_accumulate(
+    const float* projection, const float* max_abs, const uint8_t* signs,
+    const __half* row_env, const __half* rank_env, float* output,
+    __half* pair, int64_t rows, int64_t columns, int64_t rank,
+    int64_t envelopes, bool first, cudaStream_t stream);
+
 // Fused small-M projection for one path. x is FP32 [m, k], p_scratch is
 // [m, rank], and acc is [m, n] already zero-initialized. The function adds
 // this path's contribution to acc.
@@ -63,4 +76,4 @@ cudaError_t mdbf_native_fill_zero(float* ptr, int64_t total,
 // Add optional FP32 bias to acc and cast to out_dtype.
 cudaError_t mdbf_epilogue(const float* acc, const float* bias, void* out,
                           int64_t m, int64_t n, int out_dtype,
-                          cudaStream_t stream);
+                                                cudaStream_t stream);

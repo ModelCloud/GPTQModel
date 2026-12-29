@@ -291,12 +291,24 @@ class QuantEase(GPTQ):
 
             original_diagonal = hessian.diagonal().clone()
             dead_columns = (original_diagonal <= 0) | ~torch.isfinite(original_diagonal)
+            live_columns = ~dead_columns
 
             permutation = None
             if self.qcfg.desc_act:
                 # The deterministic ordering contract applies to every
                 # quantization permutation, including activation ordering.
                 permutation = torch.argsort(original_diagonal, descending=True, stable=True)
+
+            # Keep the captured Hessian and source weight intact for CPU retry.
+            # An all-dead module retains its weight-range fallback.
+            if bool(dead_columns.any()) and bool(live_columns.any()):
+                weight = weight.masked_fill(dead_columns.unsqueeze(0), 0.0)
+
+            if damping > 0.0:
+                live_mean = original_diagonal.masked_fill(dead_columns, 0.0).sum()
+                live_mean = live_mean / live_columns.sum().clamp_min(1)
+
+            if permutation is not None:
                 weight = weight[:, permutation]
                 hessian = hessian[permutation[:, None], permutation]
                 dead_columns = dead_columns[permutation]
@@ -304,7 +316,7 @@ class QuantEase(GPTQ):
             if damping > 0.0:
                 if permutation is None:
                     hessian = hessian.clone()
-                hessian.diagonal().add_(damping * original_diagonal.mean())
+                hessian.diagonal().add_(damping * live_mean)
 
             grids = self._fit_grids(weight)
 

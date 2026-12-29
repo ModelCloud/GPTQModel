@@ -201,7 +201,14 @@ def _awq_gemm_tile(
     pid_m = pid // num_pid_n
     pid_n = pid % num_pid_n
 
-    WIDE_SCALES: tl.constexpr = scales_ptr.dtype.element_ty == tl.float32
+    # FP16 scales are the only narrow format the fused dot can carry directly.
+    # BF16 activations and BF16/FP32 scales need the FP64 product path even
+    # when the scale storage is FP16, so keep the decision in one place and
+    # avoid materializing a widened host copy of the whole scale table.
+    WIDE_SCALES: tl.constexpr = (
+        scales_ptr.dtype.element_ty != tl.float16
+        or a_ptr.type.element_ty == tl.bfloat16
+    )
     if WIDE_SCALES:
         accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float64)
     elif USE_FP32_ACCUM:
@@ -338,6 +345,64 @@ def awq_dense_range_flag(x: torch.Tensor, scales: torch.Tensor) -> torch.Tensor:
     return flag
 
 
+@triton_jit
+def cutlass_awq_clip_kernel(
+    weight_ptr,
+    max_ptr,
+    num_rows,
+    num_groups,
+    group_width,
+    BLOCK_SIZE: tl.constexpr,
+):
+    """Clamp a contiguous AWQ weight in place to per-(row, group) bounds."""
+
+    pid = tl.program_id(axis=0)
+    offsets = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    total = num_rows * num_groups * group_width
+    mask = offsets < total
+    row_stride = num_groups * group_width
+    row = offsets // row_stride
+    group = (offsets % row_stride) // group_width
+    weight = tl.load(weight_ptr + offsets, mask=mask, other=0.0)
+    bound = tl.load(max_ptr + row * num_groups + group, mask=mask, other=0.0)
+    lower = -bound
+    # Comparisons leave NaN unchanged, matching torch.clamp.
+    clamped = tl.where(
+        bound != bound,
+        bound,
+        tl.where(weight > bound, bound, tl.where(weight < lower, lower, weight)),
+    )
+    tl.store(weight_ptr + offsets, clamped, mask=mask)
+
+
+def awq_clip_triton(weight: torch.Tensor, max_val: torch.Tensor) -> None:
+    """Clamp ``weight`` in place on a CUDA/ROCm device with no result plane."""
+
+    if weight.ndim != 2 or max_val.ndim != 3 or max_val.shape[2] != 1:
+        raise ValueError("AWQ Triton clip requires a 2-D weight and [rows, groups, 1] bounds")
+    if weight.device != max_val.device:
+        raise ValueError("AWQ Triton clip operands must be on the same device")
+    if not weight.is_contiguous() or not max_val.is_contiguous():
+        raise ValueError("AWQ Triton clip operands must be contiguous")
+    rows, groups = max_val.shape[:2]
+    total = weight.numel()
+    if rows * groups == 0 or total % (rows * groups):
+        raise ValueError("AWQ Triton clip bounds do not divide the weight elements")
+    group_width = total // (rows * groups)
+    block_size = 4096
+    grid = (triton.cdiv(total, block_size),)
+    with get_same_device_cm(weight):
+        cutlass_awq_clip_kernel[grid](
+            weight,
+            max_val,
+            rows,
+            groups,
+            group_width,
+            BLOCK_SIZE=block_size,
+            num_warps=8,
+        )
+
+
 def repair_awq_dense_output(x, qweight, scales, qzeros, group_size, dense, flag, bias):
     """Run the dense epilogue or recompute the product in the packed kernel."""
 
@@ -345,6 +410,8 @@ def repair_awq_dense_output(x, qweight, scales, qzeros, group_size, dense, flag,
     n = scales.shape[1]
     tile = 32
     if scales.dtype != torch.float32:
+        # The repair path is the range-unsafe fallback and must keep the FP64
+        # wide-scale accumulation even for FP16 activations.
         scales = scales.float()
     grid = (triton.cdiv(m, tile) * triton.cdiv(n, tile), 1)
     out = torch.empty_like(dense, dtype=x.dtype)
@@ -529,23 +596,24 @@ def awq_gemm_triton(
         output_dtype = input.dtype if input.dtype == torch.bfloat16 else scales.dtype
 
     # A BF16 activation cannot carry the group scale in FP16, and a BF16 scale
-    # must not be narrowed into the low-precision operand. Widen either case to
-    # FP32 so the kernel takes its FP64-accumulated wide-scale path.
-    if input.dtype == torch.bfloat16 or scales.dtype == torch.bfloat16:
-        scales = scales.float().contiguous()
-
-    if scales.dtype == torch.float32:
+    # must not be narrowed into the low-precision operand. The kernel selects
+    # its FP64-accumulated wide-scale path from the operand dtypes directly,
+    # so no full-table FP32 scale copy is needed here.
+    wide_scales = input.dtype == torch.bfloat16 or scales.dtype != torch.float16
+    if wide_scales:
         accum_dtype = torch.float64
     else:
         accum_dtype = torch.float32 if fp32_accum else output_dtype
-    # A single CTA owns every output element, so it can overwrite an
-    # uninitialized buffer.  Atomic split-K needs a correctly initialized
-    # accumulation target; do not turn this branch into ``empty``.
-    result = (
-        torch.empty((M, N), dtype=accum_dtype, device=input.device)
-        if split_k_iters == 1
-        else torch.zeros((M, N), dtype=accum_dtype, device=input.device)
-    )
+
+    # A single CTA owns every output element, so it can write the requested
+    # output dtype directly: the kernel keeps its wider accumulator and casts
+    # once at the store, exactly like the former post-kernel cast.  Atomic
+    # split-K still needs a zero-initialized accumulation target and a wider
+    # dtype when the accumulator is wider than the output.
+    if split_k_iters == 1:
+        result = torch.empty((M, N), dtype=output_dtype, device=input.device)
+    else:
+        result = torch.zeros((M, N), dtype=accum_dtype, device=input.device)
 
     # A = input, B = qweight, C = result
     # A = M x K, B = K x N, C = M x N

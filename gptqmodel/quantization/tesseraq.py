@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from typing import Tuple
+from typing import Optional, Tuple
 
 import torch
 
@@ -51,6 +51,11 @@ class TesseraQResult:
     ``dequantized`` is a transient calibration value and may be discarded
     after the caller consumes it; inference uses ``codes``, ``scales``,
     ``zeros`` and ``g_idx`` directly.
+
+    The block processor populates ``loss_before`` and ``loss_after`` with the
+    mean per-token squared output error over the full calibration capture.
+    It evaluates initial soft weights and finalized hard weights against
+    the same clean targets and excludes masked padding.
     """
 
     codes: torch.Tensor
@@ -256,13 +261,16 @@ def build_grid(
     bits: int,
     group_size: int,
     scale_floor: float = 1e-5,
+    dead_columns: Optional[torch.Tensor] = None,
 ) -> TesseraQGrid:
     """Fit an asymmetric affine grid over contiguous input-column groups.
 
-    The group range is the real min/max of its elements; tail padding never
-    participates. Zero-span groups receive an exact reconstruction grid
-    instead of saturating at the range floor. The returned scale and zero
-    points are FP32 metadata, with integral zero points.
+    The group range is the real min/max of its elements extended to include
+    zero, because integral zero points in ``[0, maxq]`` require the
+    representable grid to contain zero. Tail padding never participates.
+    Zero-span groups receive an exact reconstruction grid instead of
+    saturating at the range floor. The returned scale and zero points are
+    FP32 metadata, with integral zero points.
     """
     _validate_weight(weight)
     if isinstance(bits, bool) or not isinstance(bits, int) or not 2 <= bits <= 8:
@@ -281,6 +289,14 @@ def build_grid(
     device = weight.device
     work_dtype = _work_dtype(weight)
     w = weight.to(dtype=work_dtype)
+    if dead_columns is None:
+        dead = None
+    else:
+        dead = dead_columns.to(device=device, dtype=torch.bool)
+        if dead.shape != (columns,):
+            raise ValueError(
+                f"TesseraQ: dead_columns must have length {columns}, got {tuple(dead.shape)}."
+            )
 
     scale = torch.empty((rows, groups), dtype=torch.float32, device=device)
     zero = torch.empty((rows, groups), dtype=torch.float32, device=device)
@@ -289,8 +305,19 @@ def build_grid(
         start = group * group_size
         stop = min(start + group_size, columns)
         block = w[:, start:stop]
-        lo = block.amin(dim=1)
-        hi = block.amax(dim=1)
+        dead_slice = None if dead is None else dead[start:stop]
+        if dead_slice is not None and bool(dead_slice.any()):
+            live_slice = ~dead_slice
+            if bool(live_slice.any()):
+                live_block = block[:, live_slice]
+                lo = live_block.amin(dim=1)
+                hi = live_block.amax(dim=1)
+            else:
+                lo = torch.zeros(rows, dtype=work_dtype, device=device)
+                hi = torch.zeros_like(lo)
+        else:
+            lo = block.amin(dim=1)
+            hi = block.amax(dim=1)
         span = hi - lo
 
         constant = span == 0

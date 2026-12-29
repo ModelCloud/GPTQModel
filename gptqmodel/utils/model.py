@@ -4116,7 +4116,10 @@ def check_requires_version(requires_version, current_version):
 
 class MODALITY(str, Enum):
     TEXT = "text"
+    VIDEO_CLASSIFICATION = "video_classification"
     IMAGE_CLASSIFICATION = "image_classification"
+    MASKED_IMAGE_MODELING = "masked_image_modeling"
+    SEMANTIC_SEGMENTATION = "semantic_segmentation"
     IMAGE_TO_DEPTH = "image_to_depth"
     IMAGE_TO_TEXT = "image_to_text"
     VIDEO_TO_TEXT = "video_to_text"

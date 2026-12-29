@@ -31,7 +31,7 @@ These changes are on `main`. For a working 7.15 installation, start with the
   workflow remains available for processor-dependent calibration.
 - For GPTQ checkpoint consumers, compare [SignRound](../signround.md),
   [VQRound](../vqround.md), [TesseraQ](../tesseraq.md), [Qronos](../qronos.md), [QuantEase](../quantease.md)
-  and [TSGO](../tsgo.md). [CDQuant](../cdquant.md), [KronQ](../kronq.md),
+  and [TSGO](../tsgo.md). [CDQuant](../cdquant.md), [KronQ](../kronq.md), [SqueezeLLM](../squeezellm.md),
   [ReCast](../recast.md) and calibration-free [MDBF](../onecompression-ptq.md)
   have distinct storage requirements. Check the target runtime before quantizing.
 - [DRQ](../drq.md) refines integer codes after calibrated GPTQ or AWQ

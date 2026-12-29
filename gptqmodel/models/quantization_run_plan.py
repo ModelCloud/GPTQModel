@@ -30,12 +30,15 @@ class ProcessorStep(str, Enum):
     TWLA = "twla"
     VPTQ = "vptq"
     TETRA = "tetra"
+    AQLM = "aqlm"
     LLVQ = "llvq"
     FITQ = "fitq"
     CDQUANT = "cdquant"
     RPTQ = "rptq"
     KRONQ = "kronq"
+    SQUEEZELLM = "squeezellm"
     RECAST = "recast"
+    GPTVQ = "gptvq"
     TESSERAQ = "tesseraq"
     MACAQ = "macaq"
     NVFP4 = "nvfp4"
@@ -67,12 +70,15 @@ _CALIBRATED_PRIMARY = {
     METHOD.TWLA: ProcessorStep.TWLA,
     METHOD.VPTQ: ProcessorStep.VPTQ,
     METHOD.TETRA: ProcessorStep.TETRA,
+    METHOD.AQLM: ProcessorStep.AQLM,
     METHOD.LLVQ: ProcessorStep.LLVQ,
     METHOD.FITQ: ProcessorStep.FITQ,
     METHOD.CDQUANT: ProcessorStep.CDQUANT,
     METHOD.RPTQ: ProcessorStep.RPTQ,
     METHOD.KRONQ: ProcessorStep.KRONQ,
+    METHOD.SQUEEZELLM: ProcessorStep.SQUEEZELLM,
     METHOD.RECAST: ProcessorStep.RECAST,
+    METHOD.GPTVQ: ProcessorStep.GPTVQ,
     METHOD.MACAQ: ProcessorStep.MACAQ,
     METHOD.NVFP4: ProcessorStep.NVFP4,
     METHOD.AWQ: ProcessorStep.AWQ,
@@ -91,6 +97,7 @@ _CHECKPOINT_ROLE_BY_STEP = {
     ProcessorStep.QQQ: "primary",
     ProcessorStep.TWLA: "primary",
     ProcessorStep.TETRA: "primary",
+    ProcessorStep.AQLM: "primary",
     ProcessorStep.LLVQ: "primary",
     ProcessorStep.FITQ: "primary",
     ProcessorStep.CDQUANT: "primary",
@@ -114,12 +121,15 @@ _PROCESSOR_TYPES = {
     ProcessorStep.TWLA: ("twla_processor", "TwlaProcessor"),
     ProcessorStep.VPTQ: ("vptq_processor", "VPTQProcessor"),
     ProcessorStep.TETRA: ("tetra_processor", "TetraProcessor"),
+    ProcessorStep.AQLM: ("aqlm_processor", "AQLMProcessor"),
     ProcessorStep.LLVQ: ("llvq_processor", "LLVQProcessor"),
     ProcessorStep.FITQ: ("fitq_processor", "FITQProcessor"),
     ProcessorStep.CDQUANT: ("cdquant_processor", "CDQuantProcessor"),
     ProcessorStep.RPTQ: ("rptq_processor", "RPTQProcessor"),
     ProcessorStep.KRONQ: ("kronq_processor", "KronQProcessor"),
+    ProcessorStep.SQUEEZELLM: ("squeezellm_processor", "SqueezeLLMProcessor"),
     ProcessorStep.RECAST: ("recast_processor", "ReCastProcessor"),
+    ProcessorStep.GPTVQ: ("gptvq_processor", "GPTVQProcessor"),
     ProcessorStep.TESSERAQ: ("tesseraq_processor", "TesseraQProcessor"),
     ProcessorStep.MACAQ: ("macaq_processor", "MacaqProcessor"),
     ProcessorStep.NVFP4: ("nvfp4_processor", "NVFP4Processor"),

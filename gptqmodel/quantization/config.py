@@ -48,6 +48,7 @@ from .exl3_solver import (
     normalize_exl3_scale_solver,
     normalize_exl3_solver,
 )
+from .gptvq_codec import GPTVQ_LAYOUT_VERSION
 from .gsq_training_config import GSQTrainingConfig
 from .kronq_codec import KRONQ_BITS, KRONQ_LAYOUT_VERSION
 from .nvfp4 import _validate_half_window
@@ -66,6 +67,10 @@ from .rptq_codec import (
 )
 from .rptq_codec import (
     SUPPORTED_BITS as RPTQ_SUPPORTED_BITS,
+)
+from .squeezellm_codec import (
+    SQUEEZELLM_BITS,
+    SQUEEZELLM_LAYOUT_VERSION,
 )
 
 
@@ -208,6 +213,7 @@ class FORMAT(str, Enum):
     VPTQ = "vptq"
     TETRA = "tetra"
     LLVQ = "llvq"
+    AQLM = "aqlm"
     NF12 = "nf12"
     CPTC = "cptc"
     # FITQ trellis tiles (https://github.com/Morrowmake/fitq), stored per module.
@@ -216,10 +222,15 @@ class FORMAT(str, Enum):
     CDQUANT = "cdquant"
     # KronQ bidirectional incoherence + GPTAQ drift layout (kronq-v1).
     KRONQ = "kronq"
+    # SqueezeLLM non-uniform per-row codebooks with sparse residuals
+    # (layout squeezellm-v1).
+    SQUEEZELLM = "squeezellm"
     # ReCast uniform group grid (layout recast-uniform-v1).
     RECAST = "recast"
     # RPTQ channel-cluster affine grid (layout rptq-cluster-v1).
     RPTQ = "rptq"
+    # GPTVQ 2D vector quantization (layout gptvq-d2-v1).
+    GPTVQ = "gptvq"
     FTQ = "ftq"
     MDBF = "mdbf_v1"
     # SINQ's native GPT-QModel layout: GPTQ-style qweight/qzeros/scales plus
@@ -292,16 +303,23 @@ class METHOD(str, Enum):
     PARO = "paro"
     VPTQ = "vptq"
     TETRA = "tetra"
+    # AQLM additive vector quantization: shared per-layer codebooks, packed
+    # indices and one output-row scale per group.
+    AQLM = "aqlm"
     LLVQ = "llvq"
     FITQ = "fitq"
     # CDQuant: greedy coordinate descent on affine group grids.
     CDQUANT = "cdquant"
     # KronQ: bidirectional incoherence processing with drift feedback.
     KRONQ = "kronq"
+    # SqueezeLLM: Fisher-weighted per-row codebooks and sparse residuals.
+    SQUEEZELLM = "squeezellm"
     # ReCast: block-level weight shaping with fixed-grid rounding.
     RECAST = "recast"
     # RPTQ: activation-range channel clustering with per-cluster affine grids.
     RPTQ = "rptq"
+    # GPTVQ: GPTQ-style error compensation with per-group 2D codebooks.
+    GPTVQ = "gptvq"
     FTQ = "ftq"
     MDBF = "mdbf"
     MACAQ = "macaq"
@@ -403,16 +421,22 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     # Tetra is a fixed 48-bit / 24-weight codebook: exactly 2 bits/weight.
     METHOD.TETRA: (2,),
     METHOD.LLVQ: (2,),
+    # AQLM's nominal rate is (num_codebooks * codebook_bits) / in_group_size.
+    METHOD.AQLM: (1, 2, 3),
     # FITQ code types t2, t2p5, t3, t3p5, t4, t5, t6.
     METHOD.FITQ: (2, 2.5, 3, 3.5, 4, 5, 6),
     # CDQuant stores 2/3/4-bit affine grids with FP16 group parameters.
     METHOD.CDQUANT: (2, 3, 4),
     # KronQ stores packed 2/4-bit affine codes with FP16 grid and multipliers.
     METHOD.KRONQ: (2, 4),
+    # SqueezeLLM stores 3/4-bit per-row codebook indices.
+    METHOD.SQUEEZELLM: (3, 4),
     # ReCast stores signed/asymmetric 2/3/4-bit grids and 2-bit ternary.
     METHOD.RECAST: (2, 3, 4),
     # RPTQ stores packed signed codes with per-cluster FP16 scales and INT16 zeros.
     METHOD.RPTQ: tuple(RPTQ_SUPPORTED_BITS),
+    # GPTVQ v1 stores 2D vectors with a 4-bit index per vector (2 bits/weight).
+    METHOD.GPTVQ: (2,),
     METHOD.FTQ: tuple(rate / 8 for rate in range(8, 65)),
     # MACaQ packs OCP MXFP4: E2M1 values plus one E8M0 scale per 32 values.
     METHOD.MACAQ: (4,),
@@ -1572,6 +1596,8 @@ def resolve_quant_format(
         return FORMAT.EXL3
     if method == METHOD.PARO:
         return FORMAT.PARO
+    if method == METHOD.AQLM:
+        return FORMAT.AQLM
     if method == METHOD.MACAQ:
         if isinstance(format_value, (str, FORMAT)) and str(getattr(format_value, "value", format_value)).strip().lower() == FORMAT.MXFP4.value:
             return FORMAT.MXFP4
@@ -1590,10 +1616,14 @@ def resolve_quant_format(
         return FORMAT.CDQUANT
     if method == METHOD.KRONQ:
         return FORMAT.KRONQ
+    if method == METHOD.SQUEEZELLM:
+        return FORMAT.SQUEEZELLM
     if method == METHOD.RECAST:
         return FORMAT.RECAST
     if method == METHOD.RPTQ:
         return FORMAT.RPTQ
+    if method == METHOD.GPTVQ:
+        return FORMAT.GPTVQ
 
     if isinstance(format_value, FORMAT):
         return format_value
@@ -3977,6 +4007,9 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.TETRA: {
         FORMAT.TETRA,
     },
+    METHOD.AQLM: {
+        FORMAT.AQLM,
+    },
     METHOD.LLVQ: {
         FORMAT.LLVQ,
     },
@@ -3989,11 +4022,17 @@ QUANT_METHOD_FORMAT_MAPPING = {
     METHOD.KRONQ: {
         FORMAT.KRONQ,
     },
+    METHOD.SQUEEZELLM: {
+        FORMAT.SQUEEZELLM,
+    },
     METHOD.RECAST: {
         FORMAT.RECAST,
     },
     METHOD.RPTQ: {
         FORMAT.RPTQ,
+    },
+    METHOD.GPTVQ: {
+        FORMAT.GPTVQ,
     },
     METHOD.FTQ: {FORMAT.FTQ},
     METHOD.MDBF: {FORMAT.MDBF},
@@ -4071,6 +4110,9 @@ VPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 TETRA_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.TETRA,
 )
+AQLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.AQLM,
+)
 FITQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.FITQ,
 )
@@ -4080,11 +4122,18 @@ CDQUANT_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 KRONQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.KRONQ,
 )
+SQUEEZELLM_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.SQUEEZELLM,
+)
 RECAST_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RECAST,
 )
 RPTQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
     FORMAT.RPTQ,
+)
+
+GPTVQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
+    FORMAT.GPTVQ,
 )
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
@@ -4145,12 +4194,15 @@ _UNAMBIGUOUS_EXPORT_METHOD_BY_FORMAT = {
     FORMAT.TWLA: METHOD.TWLA,
     FORMAT.VPTQ: METHOD.VPTQ,
     FORMAT.TETRA: METHOD.TETRA,
+    FORMAT.AQLM: METHOD.AQLM,
     FORMAT.LLVQ: METHOD.LLVQ,
     FORMAT.FITQ: METHOD.FITQ,
     FORMAT.CDQUANT: METHOD.CDQUANT,
     FORMAT.KRONQ: METHOD.KRONQ,
+    FORMAT.SQUEEZELLM: METHOD.SQUEEZELLM,
     FORMAT.RECAST: METHOD.RECAST,
     FORMAT.RPTQ: METHOD.RPTQ,
+    FORMAT.GPTVQ: METHOD.GPTVQ,
     FORMAT.FTQ: METHOD.FTQ,
     FORMAT.MDBF: METHOD.MDBF,
     FORMAT.MXFP4_MACAQ: METHOD.MACAQ,
@@ -5339,7 +5391,11 @@ def _dynamic_exclusion_patterns(dynamic, extra=()) -> List[str]:
 # list).  Fold the two exclusion lists into `-:` dynamic rules so the loader
 # has one authoritative decision surface; the inclusion list needs the module
 # tree and is applied by the loader.
-_EXTERNAL_EXCLUSION_KEYS = ("modules_to_not_convert", "ignore")
+_EXTERNAL_EXCLUSION_KEYS = (
+    "modules_to_not_convert",
+    "ignore",
+    "linear_weights_not_to_quantize",
+)
 _EXTERNAL_INCLUSION_KEY = "modules_in_block_to_quantize"
 
 
@@ -6995,7 +7051,7 @@ def _default_damp_percent(method: METHOD) -> float:
     # at 0.05 (= reference GPTQ without AGA). Qwen2.5 is nearly unchanged
     # (20.99 -> 21.30), so this is the cheap correct default; the change is
     # called out in the issue #4074 PR.
-    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.RPTQ, METHOD.TESSERAQ):
+    if method in (METHOD.ADMMQ, METHOD.TSGO, METHOD.RECAST, METHOD.RPTQ, METHOD.GPTVQ, METHOD.TESSERAQ):
         # The ADMM split is insensitive to the damping floor once the
         # preconditioned spectrum is factorized, so the paper's tighter 1%
         # default is used instead of GPTQ's 5%.
@@ -7026,6 +7082,7 @@ def _default_damp_auto_increment(method: METHOD) -> float:
         METHOD.TESSERAQ,
         METHOD.TSGO,
         METHOD.RECAST,
+        METHOD.GPTVQ,
     ):
         # ADMM-Q damps the Hessian once with `damp_percent` and never runs
         # GPTQ's incremental damp-recovery grid, so the shared GPTQ default
@@ -7710,10 +7767,13 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.PARO,
         METHOD.VPTQ,
         METHOD.TETRA,
+        METHOD.AQLM,
         METHOD.LLVQ,
         METHOD.CDQUANT,
         METHOD.KRONQ,
+        METHOD.SQUEEZELLM,
         METHOD.RECAST,
+        METHOD.GPTVQ,
         METHOD.OMNIQUANT,
         METHOD.RPTQ,
         METHOD.MACAQ,
@@ -8428,6 +8488,18 @@ _UNAPPLIED_OPTION_RULES = (
         "KronQ does not run GSQ; remove `gsq`.",
     ),
     (
+        METHOD.SQUEEZELLM,
+        "desc_act",
+        lambda value: value is True,
+        "SqueezeLLM has no input-column permutation; leave `desc_act=False` (the default).",
+    ),
+    (
+        METHOD.SQUEEZELLM,
+        "activation",
+        lambda value: value is not None,
+        "SqueezeLLM is weight-only; remove `activation`.",
+    ),
+    (
         METHOD.RECAST,
         "static_groups",
         lambda value: value is True,
@@ -8534,6 +8606,60 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq_training",
         lambda value: value not in (None, False),
         "RPTQ does not run staged GSQ; remove `gsq_training`.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "static_groups",
+        lambda value: value is True,
+        "GPTVQ fits one codebook per weight group; leave `static_groups=False` (the default).",
+    ),
+    (
+        METHOD.GPTVQ,
+        "damp_auto_increment",
+        _damp_auto_increment_requested,
+        "GPTVQ uses one configured Hessian damping value; leave `damp_auto_increment=0` (the default).",
+    ),
+    (
+        METHOD.GPTVQ,
+        "act_group_aware",
+        lambda value: value is True,
+        "GPTVQ has no activation-group-aware calibration; leave `act_group_aware=False` (the default).",
+    ),
+    (
+        METHOD.GPTVQ,
+        "gptaq",
+        lambda value: value is not None,
+        "GPTVQ does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "foem",
+        lambda value: value is not None,
+        "GPTVQ does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "g2ptq",
+        lambda value: value is not None,
+        "GPTVQ does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "jointq",
+        lambda value: value is not None,
+        "GPTVQ does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "moequant",
+        lambda value: value is not None,
+        "GPTVQ does not run MoEQuant; remove `moequant` or use a GPTQ config.",
+    ),
+    (
+        METHOD.GPTVQ,
+        "gsq",
+        lambda value: value not in (None, False),
+        "GPTVQ does not run GSQ; remove `gsq`.",
     ),
     (
         METHOD.QESC,
@@ -10192,8 +10318,11 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 continue
 
             if key in _EXTERNAL_EXCLUSION_KEYS:
-                external_exclusions.extend(_external_string_list(val))
-                if key == "ignore":
+                exclusions = _external_string_list(val)
+                if key == "linear_weights_not_to_quantize":
+                    exclusions = [name.strip().removesuffix(".weight") for name in exclusions]
+                external_exclusions.extend(exclusions)
+                if key in ("ignore", "linear_weights_not_to_quantize"):
                     # Not a config field; the derived `-:` rules carry it.
                     continue
             if key == _EXTERNAL_INCLUSION_KEY:
@@ -10722,7 +10851,13 @@ class GPTQConfig(PreProcessorConfig):
         if not (
             (0 < self.damp_percent < 1)
             or (
-                self.method in (METHOD.QUANTEASE, METHOD.SIGNROUND, METHOD.VQROUND, METHOD.TESSERAQ)
+                self.method in (
+                    METHOD.QUANTEASE,
+                    METHOD.SIGNROUND,
+                    METHOD.VQROUND,
+                    METHOD.TESSERAQ,
+                    METHOD.AQLM,
+                )
                 and self.damp_percent == 0.0
             )
         ):
@@ -11854,6 +11989,7 @@ class TSGOConfig(GPTQConfig):
     # Left-to-right scale refinement sweeps after the frozen-grid GPTQ pass.
     sweeps: int = field(default=1)
     # Literal paper domain [0, 2^b - 1] with zero point 0, no affine offset.
+    # Non-constant one-sided groups fall back to the zero-anchored affine grid.
     literal: bool = field(default=False)
     # Use the measured (X - F) X^T drift term in the scale objective.
     use_drift: bool = field(default=True)
@@ -13304,6 +13440,257 @@ class VPTQConfig(GPTQConfig):
         super().__post_init__()
 
 
+AQLM_SUPPORTED_BITS: Tuple[int, ...] = (1, 2, 3)
+AQLM_CODEBOOK_BITS: Tuple[int, ...] = (8, 12, 16)
+AQLM_GROUP_SIZES: Tuple[int, ...] = (8, 16)
+# (num_codebooks, nbits_per_codebook) recipes covered by the first version.
+AQLM_CODEBOOK_RECIPES = frozenset({(1, 8), (2, 8), (1, 16), (2, 12)})
+AQLM_OPTIMIZER_PROFILES: Tuple[str, ...] = ("paper", "reference")
+
+
+@dataclass
+class AQLMConfig(GPTQConfig):
+    """Configuration for AQLM additive vector quantization.
+
+    The first version implements the paper's shared-codebook, per-output-row
+    scale layout (``out_group_size=1``, ``scale_nbits=0``) and stores packed
+    indices in the official signed container width.  The nominal rate is
+    ``(num_codebooks * nbits_per_codebook) / in_group_size``; ``bits`` is
+    derived from that expression and kept for kernel selection and logging.
+    """
+
+    method: METHOD = field(default=METHOD.AQLM)
+    format: FORMAT = field(default=FORMAT.AQLM)
+    group_size: int = field(default=-1)
+    bits: int = field(default=2, metadata={"choices": list(AQLM_SUPPORTED_BITS)})
+    num_codebooks: int = field(default=1)
+    nbits_per_codebook: int = field(default=16)
+    in_group_size: int = field(default=8)
+    out_group_size: int = field(default=1)
+    scale_nbits: int = field(default=0)
+    codebook_value_nbits: int = field(default=16)
+    beam_size: int = field(default=1)
+    steps_per_epoch: int = field(default=100)
+    epochs: int = field(default=1)
+    learning_rate: float = field(default=1e-4)
+    beta1: float = field(default=0.90)
+    beta2: float = field(default=0.95)
+    amsgrad: bool = field(default=False)
+    optimizer_profile: str = field(default="paper")
+    kmeans_iters: int = field(default=10)
+    kmeans_seed: int = field(default=42)
+    kmeans_sample_limit: int = field(default=4096)
+
+    _METHOD = METHOD.AQLM
+    _EXPORT_FORMATS = AQLM_EXPORT_FORMATS
+    _FACTORY_FORMATS = AQLM_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "num_codebooks",
+        "nbits_per_codebook",
+        "in_group_size",
+        "out_group_size",
+        "scale_nbits",
+        "codebook_value_nbits",
+        "beam_size",
+        "steps_per_epoch",
+        "epochs",
+        "learning_rate",
+        "beta1",
+        "beta2",
+        "amsgrad",
+        "optimizer_profile",
+        "kmeans_iters",
+        "kmeans_seed",
+        "kmeans_sample_limit",
+    )
+
+    def _derive_bits(self) -> int:
+        numerator = int(self.num_codebooks) * int(self.nbits_per_codebook)
+        denominator = int(self.in_group_size)
+        if denominator <= 0:
+            raise ValueError("AQLMConfig: `in_group_size` must be a positive integer.")
+        if (self.num_codebooks, self.nbits_per_codebook) not in AQLM_CODEBOOK_RECIPES:
+            raise ValueError(
+                "AQLMConfig: supported `(num_codebooks, nbits_per_codebook)` recipes are "
+                f"{sorted(AQLM_CODEBOOK_RECIPES)}; got "
+                f"({self.num_codebooks}, {self.nbits_per_codebook})."
+            )
+        if self.in_group_size not in AQLM_GROUP_SIZES:
+            raise ValueError(
+                f"AQLMConfig: `in_group_size` must be one of {AQLM_GROUP_SIZES}, "
+                f"got {self.in_group_size}."
+            )
+        if numerator % denominator != 0:
+            raise ValueError(
+                "AQLMConfig: the nominal rate `(num_codebooks * nbits_per_codebook) / "
+                f"in_group_size` must be an integer; got {numerator}/{denominator}."
+            )
+        bits = numerator // denominator
+        if bits not in AQLM_SUPPORTED_BITS:
+            raise ValueError(
+                f"AQLMConfig: derived nominal bits {bits} is not in {AQLM_SUPPORTED_BITS}."
+            )
+        return bits
+
+    def _normalize_bits_field(
+        self,
+        bits_value,
+        checkpoint_format: FORMAT,
+        *,
+        field: str = "bits",
+    ):
+        del checkpoint_format
+        derived = self._derive_bits()
+        if bits_value is not None:
+            normalized = _normalize_quant_bits(
+                bits_value,
+                field=field,
+                valid_bit_widths=self.supported_bit_widths(),
+                method=self.method,
+            )
+            if quant_bits_width(normalized) != derived:
+                log.info(
+                    f"AQLMConfig: `bits` is derived from `num_codebooks`, "
+                    f"`nbits_per_codebook` and `in_group_size`; ignoring "
+                    f"`bits={bits_value}` and using `bits={derived}`."
+                )
+        return derived
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        if layer_dict:
+            raise ValueError(
+                f"AQLMConfig: dynamic overrides for layer `{layer_name}` are unsupported; "
+                "configure codebooks and group sizes globally."
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "num_codebooks": int(self.num_codebooks),
+            "nbits_per_codebook": int(self.nbits_per_codebook),
+            "in_group_size": int(self.in_group_size),
+            "out_group_size": int(self.out_group_size),
+        }
+
+    def _update_output_payload(self, out: Dict[str, Any]) -> None:
+        return None
+
+    def calculate_bits_per_weight(self):
+        nominal = self._derive_bits()
+        container_bits = 8 * ((self.nbits_per_codebook + 7) // 8)
+        index_rate = self.num_codebooks * container_bits / self.in_group_size
+        log.info(
+            f"AQLM nominal rate: {nominal} bpw "
+            f"({self.num_codebooks} x {self.nbits_per_codebook} / {self.in_group_size}); "
+            f"stored code-index width: {index_rate:g} bpw before shared codebooks and row scales"
+        )
+
+    def __post_init__(self):
+        self.num_codebooks = _validate_smooth_int(
+            "AQLMConfig", "num_codebooks", self.num_codebooks
+        )
+        self.nbits_per_codebook = _validate_smooth_int(
+            "AQLMConfig", "nbits_per_codebook", self.nbits_per_codebook
+        )
+        self.in_group_size = _validate_smooth_int(
+            "AQLMConfig", "in_group_size", self.in_group_size
+        )
+        self.out_group_size = _validate_smooth_int(
+            "AQLMConfig", "out_group_size", self.out_group_size
+        )
+        self.scale_nbits = _validate_smooth_int(
+            "AQLMConfig", "scale_nbits", self.scale_nbits
+        )
+        self.codebook_value_nbits = _validate_smooth_int(
+            "AQLMConfig", "codebook_value_nbits", self.codebook_value_nbits
+        )
+        self.beam_size = _validate_smooth_int("AQLMConfig", "beam_size", self.beam_size)
+        self.steps_per_epoch = _validate_smooth_int(
+            "AQLMConfig", "steps_per_epoch", self.steps_per_epoch
+        )
+        self.epochs = _validate_smooth_int("AQLMConfig", "epochs", self.epochs)
+        self.kmeans_iters = _validate_smooth_int(
+            "AQLMConfig", "kmeans_iters", self.kmeans_iters
+        )
+        self.kmeans_seed = _validate_smooth_int(
+            "AQLMConfig",
+            "kmeans_seed",
+            self.kmeans_seed,
+        )
+        self.kmeans_sample_limit = _validate_smooth_int(
+            "AQLMConfig",
+            "kmeans_sample_limit",
+            self.kmeans_sample_limit,
+        )
+
+        if self.nbits_per_codebook not in AQLM_CODEBOOK_BITS:
+            raise ValueError(
+                f"AQLMConfig: `nbits_per_codebook` must be one of {AQLM_CODEBOOK_BITS}."
+            )
+        if (self.num_codebooks, self.nbits_per_codebook) not in AQLM_CODEBOOK_RECIPES:
+            raise ValueError(
+                "AQLMConfig: supported `(num_codebooks, nbits_per_codebook)` recipes are "
+                f"{sorted(AQLM_CODEBOOK_RECIPES)}; got "
+                f"({self.num_codebooks}, {self.nbits_per_codebook})."
+            )
+        if self.in_group_size not in AQLM_GROUP_SIZES:
+            raise ValueError(
+                f"AQLMConfig: `in_group_size` must be one of {AQLM_GROUP_SIZES}, "
+                f"got {self.in_group_size}."
+            )
+        self._derive_bits()
+        if self.out_group_size != 1:
+            raise ValueError("AQLMConfig: only `out_group_size=1` is supported.")
+        if self.scale_nbits != 0:
+            raise ValueError("AQLMConfig: only `scale_nbits=0` is supported.")
+        if self.codebook_value_nbits != 16:
+            raise ValueError("AQLMConfig: only `codebook_value_nbits=16` is supported.")
+        if self.beam_size < 1:
+            raise ValueError("AQLMConfig: `beam_size` must be at least 1.")
+        if not isinstance(self.amsgrad, bool):
+            raise ValueError("AQLMConfig: `amsgrad` must be a boolean.")
+        if self.steps_per_epoch < 0 or self.epochs < 0:
+            raise ValueError("AQLMConfig: `steps_per_epoch` and `epochs` must be non-negative.")
+        self.learning_rate = _validate_finite_float(
+            "AQLM", "learning_rate", self.learning_rate, minimum=0.0
+        )
+        if self.learning_rate <= 0:
+            raise ValueError("AQLMConfig: `learning_rate` must be positive.")
+        self.beta1 = _validate_finite_float("AQLM", "beta1", self.beta1, minimum=0.0)
+        self.beta2 = _validate_finite_float("AQLM", "beta2", self.beta2, minimum=0.0)
+        if not (0.0 <= self.beta1 < 1.0 and 0.0 <= self.beta2 < 1.0):
+            raise ValueError("AQLMConfig: `beta1` and `beta2` must be in [0, 1).")
+        if self.optimizer_profile not in AQLM_OPTIMIZER_PROFILES:
+            raise ValueError(
+                f"AQLMConfig: `optimizer_profile` must be one of {AQLM_OPTIMIZER_PROFILES}."
+            )
+        if self.optimizer_profile == "reference":
+            self.beta1 = 0.0
+            self.beta2 = 0.95
+            self.amsgrad = True
+        if self.desc_act:
+            raise ValueError("AQLMConfig: `desc_act=True` is not supported.")
+        if not self.sym:
+            raise ValueError("AQLMConfig: `sym=False` is not supported.")
+        if self.group_size not in (-1, self.in_group_size):
+            raise ValueError(
+                "AQLMConfig: `group_size` must be -1 or equal to `in_group_size`."
+            )
+        self.group_size = self.in_group_size
+        if self.damp_percent is None:
+            self.damp_percent = 0.0
+        self.damp_auto_increment = 0.0
+        super().__post_init__()
+
+
 TETRA_VALID_BITS: Tuple[int, ...] = (2,)
 TETRA_SEARCH_EFFORTS: Tuple[str, ...] = ("fast", "balanced", "paper")
 
@@ -13607,6 +13994,153 @@ class FITQConfig(GPTQConfig):
 
 KRONQ_VALID_BITS: Tuple[int, ...] = tuple(KRONQ_BITS)
 KRONQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
+SQUEEZELLM_OUTLIER_MODES: Tuple[str, ...] = ("percent", "iqr")
+
+
+@dataclass
+class SqueezeLLMConfig(PreProcessorConfig):
+    """Configuration for SqueezeLLM non-uniform weight quantization.
+
+    Each output row stores a small FP32 codebook indexed by packed 3/4-bit
+    codes. Fisher-sensitive and magnitude outliers are removed from the dense
+    fit and reconstructed from sparse FP32 residuals. The ``squeezellm-v1``
+    layout pads the input width to a 32-code word boundary and records the
+    original width in the module configuration.
+    """
+
+    method: METHOD = field(default=METHOD.SQUEEZELLM)
+    format: FORMAT = field(default=FORMAT.SQUEEZELLM)
+    bits: int = field(default=4, metadata={"choices": list(SQUEEZELLM_BITS)})
+    group_size: int = field(default=-1)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=False)
+    sensitivity_percent: float = field(default=0.05)
+    outlier_mode: str = field(
+        default="percent",
+        metadata={"choices": list(SQUEEZELLM_OUTLIER_MODES)},
+    )
+    outlier_percent: float = field(default=0.4)
+    outlier_iqr_range: float = field(default=1.5)
+    max_iters: int = field(default=50)
+    layout_version: str = field(default=SQUEEZELLM_LAYOUT_VERSION)
+
+    _METHOD = METHOD.SQUEEZELLM
+    _EXPORT_FORMATS = SQUEEZELLM_EXPORT_FORMATS
+    _FACTORY_FORMATS = SQUEEZELLM_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _OUTPUT_FIELDS = (
+        "sensitivity_percent",
+        "outlier_mode",
+        "outlier_percent",
+        "outlier_iqr_range",
+        "max_iters",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        owner = type(self).__name__
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int):
+            raise ValueError(
+                f"{owner}: `bits` must be one of {list(SQUEEZELLM_BITS)}, got {self.bits!r}."
+            )
+        if self.bits not in SQUEEZELLM_BITS:
+            raise ValueError(
+                f"{owner}: `bits` must be one of {list(SQUEEZELLM_BITS)}, got {self.bits!r}."
+            )
+        if self.group_size != -1:
+            raise ValueError(
+                f"{owner}: `group_size` must be -1 (SqueezeLLM stores one codebook per output row), "
+                f"got {self.group_size!r}."
+            )
+        if self.desc_act not in (False, None):
+            raise ValueError(f"{owner}: `desc_act` must be False for SqueezeLLM.")
+        if not isinstance(self.sym, bool) or self.sym:
+            raise ValueError(f"{owner}: `sym` must be False for SqueezeLLM.")
+        if not isinstance(self.outlier_mode, str) or self.outlier_mode not in SQUEEZELLM_OUTLIER_MODES:
+            raise ValueError(
+                f"{owner}: `outlier_mode` must be one of {list(SQUEEZELLM_OUTLIER_MODES)}, "
+                f"got {self.outlier_mode!r}."
+            )
+        for name in ("sensitivity_percent", "outlier_percent"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) < 0.0
+                or float(value) > 100.0
+            ):
+                raise ValueError(
+                    f"{owner}: `{name}` must be a finite percentage in [0, 100], got {value!r}."
+                )
+            setattr(self, name, float(value))
+        if (
+            isinstance(self.outlier_iqr_range, bool)
+            or not isinstance(self.outlier_iqr_range, (int, float))
+            or not math.isfinite(float(self.outlier_iqr_range))
+            or float(self.outlier_iqr_range) < 0.0
+        ):
+            raise ValueError(
+                f"{owner}: `outlier_iqr_range` must be a finite non-negative number, "
+                f"got {self.outlier_iqr_range!r}."
+            )
+        self.outlier_iqr_range = float(self.outlier_iqr_range)
+        if isinstance(self.max_iters, bool) or not isinstance(self.max_iters, int) or self.max_iters <= 0:
+            raise ValueError(
+                f"{owner}: `max_iters` must be a positive integer, got {self.max_iters!r}."
+            )
+        if self.layout_version != SQUEEZELLM_LAYOUT_VERSION:
+            raise ValueError(
+                f"{owner}: `layout_version` must be {SQUEEZELLM_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        super().__post_init__()
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return tuple(SQUEEZELLM_BITS)
+
+    def _normalize_bits_field(
+        self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"
+    ):
+        del checkpoint_format
+        if isinstance(bits_value, bool) or not isinstance(bits_value, int):
+            raise ValueError(
+                "SqueezeLLMConfig: "
+                f"`{field}` must be one of {list(SQUEEZELLM_BITS)}, got {bits_value!r}."
+            )
+
+        if bits_value not in SQUEEZELLM_BITS:
+            raise ValueError(
+                "SqueezeLLMConfig: "
+                f"`{field}` must be one of {list(SQUEEZELLM_BITS)}, got {bits_value!r}."
+            )
+
+        return bits_value
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths, checkpoint_format
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                "SqueezeLLMConfig: dynamic overrides for layer "
+                f"{layer_name!r} may only set `bits` (got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                FORMAT.SQUEEZELLM,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {}
 
 
 @dataclass
@@ -14478,6 +15012,165 @@ class ReCastConfig(GPTQConfig):
             "recast_mode": recast_mode_for(
                 sym=self.sym, ternary=self.ternary, bits=self.bits
             ),
+        }
+
+
+GPTVQ_VALID_BITS: Tuple[int, ...] = (2,)
+
+
+@dataclass
+class GPTVQConfig(GPTQConfig):
+    """Configuration for GPTVQ two-dimensional vector quantization.
+
+    GPTVQ (arXiv:2402.15319v2) extends GPTQ with per-group 2D codebooks and
+    Hessian-weighted error compensation.  This first version stores the
+    ``gptvq-d2-v1`` layout: a 4-bit vector index per two weights (2 nominal
+    bits per weight), 16 centroids per group, an INT8 centroid table with one
+    FP32 scale per group, and 8x256-weight groups.
+    """
+
+    method: METHOD = field(default=METHOD.GPTVQ)
+    format: FORMAT = field(default=FORMAT.GPTVQ)
+    bits: int = field(default=2, metadata={"choices": list(GPTVQ_VALID_BITS)})
+    group_size: int = field(default=2048)
+    desc_act: Optional[bool] = field(default=False)
+    sym: bool = field(default=True)
+    vector_size: int = field(default=2)
+    index_bits: int = field(default=4)
+    group_columns: int = field(default=256)
+    group_rows: int = field(default=8)
+    block_size: int = field(default=128)
+    kmeans_iters: int = field(default=100)
+    layout_version: str = field(default=GPTVQ_LAYOUT_VERSION)
+
+    _METHOD = METHOD.GPTVQ
+    _EXPORT_FORMATS = GPTVQ_EXPORT_FORMATS
+    _FACTORY_FORMATS = GPTVQ_EXPORT_FORMATS
+    _OUTPUT_FIELDS = (
+        "vector_size",
+        "index_bits",
+        "group_columns",
+        "group_rows",
+        "block_size",
+        "kmeans_iters",
+        "layout_version",
+    )
+
+    def __post_init__(self):
+        if self.desc_act is not None and not isinstance(self.desc_act, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `desc_act` must be a bool or None, "
+                f"got {type(self.desc_act).__name__} ({self.desc_act!r})."
+            )
+        if not isinstance(self.sym, bool):
+            raise TypeError(
+                f"{self.__class__.__name__}: `sym` must be a bool, "
+                f"got {type(self.sym).__name__} ({self.sym!r})."
+            )
+        super().__post_init__()
+        self.bits = _normalize_quant_bits(
+            self.bits,
+            self.format,
+            field="bits",
+            valid_bit_widths=GPTVQ_VALID_BITS,
+            method=METHOD.GPTVQ,
+        )
+        if bool(self.desc_act):
+            raise ValueError("GPTVQConfig: `desc_act` is not supported; use desc_act=False.")
+        if not self.sym:
+            raise ValueError("GPTVQConfig: only symmetric codebooks are supported; use sym=True.")
+        for name in ("vector_size", "index_bits", "group_columns", "group_rows", "group_size", "block_size", "kmeans_iters"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(
+                    f"GPTVQConfig: `{name}` must be an integer, got {value!r}."
+                )
+            if value <= 0:
+                raise ValueError(
+                    f"GPTVQConfig: `{name}` must be positive, got {value!r}."
+                )
+        if self.vector_size != 2:
+            raise ValueError(
+                f"GPTVQConfig: v1 supports 2D vectors only; got `vector_size={self.vector_size}`."
+            )
+        if self.index_bits != 4:
+            raise ValueError(
+                f"GPTVQConfig: v1 supports 4-bit vector indices only; got `index_bits={self.index_bits}`."
+            )
+        if self.group_rows != 8 or self.group_columns != 256:
+            raise ValueError(
+                "GPTVQConfig: v1 supports 8x256-weight groups only; "
+                f"got group_rows={self.group_rows}, group_columns={self.group_columns}."
+            )
+        if self.group_size != self.group_rows * self.group_columns:
+            raise ValueError(
+                f"GPTVQConfig: `group_size` must equal group_rows * group_columns "
+                f"({self.group_rows * self.group_columns}), got {self.group_size!r}."
+            )
+        if self.layout_version != GPTVQ_LAYOUT_VERSION:
+            raise ValueError(
+                f"GPTVQConfig: `layout_version` must be {GPTVQ_LAYOUT_VERSION!r}, "
+                f"got {self.layout_version!r}."
+            )
+        if self.lm_head:
+            raise ValueError(
+                "GPTVQConfig: `lm_head` quantization is not supported; leave `lm_head=False`."
+            )
+
+    def supported_bit_widths(self) -> Tuple[int, ...]:
+        return GPTVQ_VALID_BITS
+
+    def calculate_bits_per_weight(self):
+        bpw = (
+            math.log2(1 << self.index_bits) / self.vector_size
+            + (1 << self.index_bits) * self.vector_size * 8 / self.group_size
+            + 32 / self.group_size
+        )
+        log.info(
+            f"Estimated Quantization BPW (bits per weight): {bpw:.6f} bpw, "
+            f"based on [index_bits: {self.index_bits}, vector_size: {self.vector_size}, "
+            f"group_size: {self.group_size}, codebook_bits: 8, scale_bits: 32]"
+        )
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        del valid_bit_widths
+        unsupported = sorted(key for key in layer_dict if key != "bits")
+        if unsupported:
+            raise ValueError(
+                f"GPTVQConfig: dynamic overrides for layer {layer_name!r} may only set `bits` "
+                f"(got {', '.join(unsupported)})."
+            )
+        if "bits" in layer_dict:
+            layer_dict["bits"] = self._normalize_bits_field(
+                layer_dict["bits"],
+                checkpoint_format,
+                field=f"dynamic['{layer_name}'].bits",
+            )
+
+    def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
+        del checkpoint_format
+        return _normalize_quant_bits(
+            bits_value,
+            FORMAT.GPTVQ,
+            field=field,
+            valid_bit_widths=GPTVQ_VALID_BITS,
+            method=METHOD.GPTVQ,
+        )
+
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        return {
+            "kernel": resolve_kernel_config(self),
+            "vector_size": self.vector_size,
+            "index_bits": self.index_bits,
+            "group_columns": self.group_columns,
+            "group_rows": self.group_rows,
         }
 
 
@@ -16754,12 +17447,15 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.PARO, FORMAT.PARO, ParoConfig),
     (METHOD.VPTQ, FORMAT.VPTQ, VPTQConfig),
     (METHOD.TETRA, FORMAT.TETRA, TetraConfig),
+    (METHOD.AQLM, FORMAT.AQLM, AQLMConfig),
     (METHOD.LLVQ, FORMAT.LLVQ, LLVQConfig),
     (METHOD.FITQ, FORMAT.FITQ, FITQConfig),
     (METHOD.CDQUANT, FORMAT.CDQUANT, CDQuantConfig),
     (METHOD.RPTQ, FORMAT.RPTQ, RPTQConfig),
     (METHOD.KRONQ, FORMAT.KRONQ, KronQConfig),
+    (METHOD.SQUEEZELLM, FORMAT.SQUEEZELLM, SqueezeLLMConfig),
     (METHOD.RECAST, FORMAT.RECAST, ReCastConfig),
+    (METHOD.GPTVQ, FORMAT.GPTVQ, GPTVQConfig),
     (METHOD.FTQ, FORMAT.FTQ, FTQConfig),
     (METHOD.MDBF, FORMAT.MDBF, MDBFConfig),
     (None, FORMAT.MXFP4_MACAQ, MacaqConfig),
@@ -16872,7 +17568,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OmniQuantConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TetraConfig, AQLMConfig, LLVQConfig, FITQConfig, CDQuantConfig, RPTQConfig, KronQConfig, SqueezeLLMConfig, ReCastConfig, GPTVQConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )

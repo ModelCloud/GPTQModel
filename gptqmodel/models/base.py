@@ -262,12 +262,15 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.QQQ,
     ProcessorStep.VPTQ,
     ProcessorStep.TETRA,
+    ProcessorStep.AQLM,
     ProcessorStep.LLVQ,
     ProcessorStep.FITQ,
     ProcessorStep.CDQUANT,
     ProcessorStep.RPTQ,
     ProcessorStep.KRONQ,
+    ProcessorStep.SQUEEZELLM,
     ProcessorStep.RECAST,
+    ProcessorStep.GPTVQ,
     ProcessorStep.TESSERAQ,
     ProcessorStep.MACAQ,
     ProcessorStep.NVFP4,
@@ -1317,12 +1320,15 @@ def _quant_device_type(device) -> str:
 _METHOD_PACK_BACKEND = {
     METHOD.VPTQ: BACKEND.VPTQ_TORCH,
     METHOD.TETRA: BACKEND.TETRA_TORCH,
+    METHOD.AQLM: BACKEND.AQLM_TORCH,
     METHOD.LLVQ: BACKEND.LLVQ_TORCH,
     METHOD.FITQ: BACKEND.FITQ_TORCH,
     METHOD.CDQUANT: BACKEND.CDQUANT_TORCH,
     METHOD.RPTQ: BACKEND.RPTQ_TORCH,
     METHOD.KRONQ: BACKEND.KRONQ_TORCH,
+    METHOD.SQUEEZELLM: BACKEND.SQUEEZELLM_TORCH,
     METHOD.RECAST: BACKEND.RECAST_TORCH,
+    METHOD.GPTVQ: BACKEND.GPTVQ_TORCH,
     METHOD.FTQ: BACKEND.FTQ,
     METHOD.MDBF: BACKEND.MDBF_TORCH,
     METHOD.NF12: BACKEND.NF12,
@@ -4966,6 +4972,7 @@ class BaseQModel(nn.Module):
             batch_size=run_plan.batch_size,
         )
         kronq_gradients = None
+        squeezellm_fishers = None
         if (
             self.quantize_config.method == METHOD.KRONQ
             and str(getattr(self.quantize_config, "rotation", "hadamard")) == "hadamard"
@@ -4980,6 +4987,21 @@ class BaseQModel(nn.Module):
                 if token_id is not None and token_id not in exclude_token_ids:
                     exclude_token_ids.append(token_id)
             kronq_gradients = collect_model_kronq_gradients(
+                self,
+                prepared_dataset,
+                exclude_token_ids=tuple(exclude_token_ids) or None,
+            )
+        if self.quantize_config.method == METHOD.SQUEEZELLM:
+            from ..quantization.squeezellm_grad import collect_model_squeezellm_fishers
+
+            exclude_token_ids = []
+            for policy in calibration.attention_sink:
+                if not policy.exclude:
+                    continue
+                token_id = resolve_sink_token_id(self.tokenizer, policy.token_id)
+                if token_id is not None and token_id not in exclude_token_ids:
+                    exclude_token_ids.append(token_id)
+            squeezellm_fishers = collect_model_squeezellm_fishers(
                 self,
                 prepared_dataset,
                 exclude_token_ids=tuple(exclude_token_ids) or None,
@@ -5057,6 +5079,11 @@ class BaseQModel(nn.Module):
                     processors.append(factory(**args, backend=run_plan.pack_backend))
                 elif step is ProcessorStep.KRONQ:
                     processors.append(factory(**args, kronq_gradients=kronq_gradients))
+                elif step is ProcessorStep.SQUEEZELLM:
+                    processors.append(
+                        factory(**args, squeezellm_fishers=squeezellm_fishers)
+                    )
+                    squeezellm_fishers = None
                 elif step is ProcessorStep.QESC:
                     processors.append(factory(**args, teacher_cache=qesc_teacher_cache))
                 elif step in (
@@ -10337,12 +10364,15 @@ class BaseQModel(nn.Module):
             METHOD.PARO,
             METHOD.VPTQ,
             METHOD.TETRA,
+            METHOD.AQLM,
             METHOD.LLVQ,
             METHOD.FITQ,
             METHOD.CDQUANT,
             METHOD.RPTQ,
             METHOD.KRONQ,
+            METHOD.SQUEEZELLM,
             METHOD.RECAST,
+            METHOD.GPTVQ,
             METHOD.FTQ,
             METHOD.MDBF,
             METHOD.MACAQ,
@@ -10352,7 +10382,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/RPTQ/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/AQLM/LLVQ/FITQ/CDQUANT/RPTQ/KRONQ/SQUEEZELLM/RECAST/GPTVQ/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import inspect
+import math
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -38,6 +39,7 @@ from ..quantization.config import (
     QuantizeConfig,
     quant_bits_width,
 )
+from ..quantization.gptq import native_correction_precision
 from ..quantization.tesseraq import (
     TesseraQGrid,
     TesseraQResult,
@@ -149,17 +151,22 @@ class _TesseraQLinear(nn.Module):
         self.state = state
         self.activation = activation
         self.use_scale_factor = use_scale_factor
+        self.use_fixed_weight = False
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        work = x.to(dtype=torch.float32)
-        weight = soft_dequant(
+    def soft_weight(self) -> torch.Tensor:
+        return soft_dequant(
             self.source_weight,
             self.grid,
             self.state,
             activation=self.activation,
             use_scale_factor=self.use_scale_factor,
         )
-        return F.linear(work, weight, self.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        with native_correction_precision(self.source_weight.device):
+            work = x.to(dtype=torch.float32)
+            weight = self.source_weight if self.use_fixed_weight else self.soft_weight()
+            return F.linear(work, weight, self.bias)
 
 
 class _TesseraQTask:
@@ -296,7 +303,11 @@ class TesseraQProcessor(GPTQProcessor):
         clean_inputs = layer_inputs
         if clean_selection is not None and clean_selection[0] == layer_index:
             clean_inputs = clean_selection[1]
-        with torch.inference_mode(False), torch.enable_grad():
+        with (
+            torch.inference_mode(False),
+            torch.enable_grad(),
+            native_correction_precision(_module_device(pristine)),
+        ):
             self._optimize_layer(
                 layer_index=layer_index,
                 pristine=pristine,
@@ -372,15 +383,68 @@ class TesseraQProcessor(GPTQProcessor):
             if _accepts_keyword(block, key)
         }
 
+    def _collect_live_columns(
+        self,
+        block: nn.Module,
+        target_paths: List[str],
+        batches: List[Any],
+        kwargs_list: List[Dict[str, Any]],
+        attention_masks: Optional[List[Any]],
+        position_ids: Optional[List[Any]],
+        device: torch.device,
+    ) -> Dict[str, torch.Tensor]:
+        """Record columns observed in the dense FP32 student replay."""
+
+        live_columns: Dict[str, torch.Tensor] = {}
+        handles = []
+        current_keep = None
+
+        def make_hook(name: str):
+            def hook(_module, inp):
+                if not inp or not torch.is_tensor(inp[0]) or inp[0].ndim < 1:
+                    return
+                tensor = inp[0]
+                rows = tensor.reshape(-1, tensor.shape[-1])
+                if torch.is_tensor(current_keep) and current_keep.numel() == rows.shape[0]:
+                    rows = rows[current_keep.reshape(-1).to(device=rows.device, dtype=torch.bool)]
+                observed = rows.any(dim=0)
+                previous = live_columns.get(name)
+                live_columns[name] = observed if previous is None else previous | observed
+
+            return hook
+
+        try:
+            for local_name in target_paths:
+                child = block.get_submodule(local_name)
+                handles.append(child.register_forward_pre_hook(make_hook(local_name)))
+            with torch.no_grad():
+                for index, batch in enumerate(batches):
+                    if not batch:
+                        continue
+                    current_keep = CapturedAttentionMasks.keep_for_batch(attention_masks, index)
+                    values = [_fresh_value(item, device, torch.float32) for item in batch]
+                    kwargs = self._replay_kwargs(
+                        block=block,
+                        captured=kwargs_list[index] if index < len(kwargs_list) else {},
+                        attention_mask=attention_masks[index] if attention_masks is not None else None,
+                        position_ids=position_ids[index] if position_ids is not None else None,
+                        device=device,
+                    )
+                    block(*values, **kwargs)
+        finally:
+            for handle in handles:
+                handle.remove()
+        return live_columns
+
     def _build_training_block(
         self,
         *,
-        pristine: nn.Module,
+        clone: nn.Module,
         tasks: List[_TesseraQTask],
         device: torch.device,
         qcfg: QuantizeConfig,
-    ) -> Tuple[nn.Module, List[Dict[str, Any]]]:
-        clone = self._clone_for_training(pristine, device)
+        live_columns: Dict[str, torch.Tensor],
+    ) -> List[Dict[str, Any]]:
         specs: List[Dict[str, Any]] = []
         activation = str(qcfg.rounding_activation)
         optimize_scale = bool(qcfg.optimize_scale)
@@ -405,11 +469,18 @@ class TesseraQProcessor(GPTQProcessor):
                     f"TesseraQProcessor: weight shape mismatch for `{task.named_module.full_name}`: "
                     f"{tuple(source_weight.shape)} vs {expected_shape}."
                 )
+            observed = live_columns.get(local_name)
+            dead_columns = None
+            # A projection with no observed inputs keeps its weight-range grid.
+            if observed is not None and bool(observed.any()) and not bool(observed.all()):
+                dead_columns = ~observed
+                source_weight.masked_fill_(dead_columns.unsqueeze(0), 0.0)
             grid = build_grid(
                 source_weight,
                 bits=int(task.bits),
                 group_size=int(task.group_size),
                 scale_floor=scale_floor,
+                dead_columns=dead_columns,
             )
             state = initialize_state(source_weight, grid, activation=activation)
             wrapper = _TesseraQLinear(
@@ -427,19 +498,20 @@ class TesseraQProcessor(GPTQProcessor):
                 {
                     "task": task,
                     "local_name": local_name,
+                    "dead_columns": dead_columns,
                     "wrapper": wrapper,
                     "grid": grid,
                     "state": state,
                 }
             )
-        return clone, specs
+        return specs
 
     @staticmethod
-    def _batch_loss(
+    def _token_squared_errors(
         produced: torch.Tensor,
         target: torch.Tensor,
         keep_mask: Optional[torch.Tensor],
-    ) -> Optional[torch.Tensor]:
+    ) -> torch.Tensor:
         if produced.shape != target.shape:
             raise RuntimeError(
                 "TesseraQ student output does not match its pristine target: "
@@ -451,15 +523,84 @@ class TesseraQProcessor(GPTQProcessor):
             and keep_mask.dtype == torch.bool
             and tuple(keep_mask.shape) == tuple(residual.shape[:-1])
         ):
-            # The captured keep mask was created under the looper's inference
-            # mode. Indexing an autograd tensor with an inference tensor is
-            # rejected, so materialize a normal index tensor for the loss.
+            # Backward cannot save the inference-mode mask captured by the looper.
             keep_mask = keep_mask.to(device=residual.device, copy=keep_mask.is_inference())
             # Select before squaring so backward never multiplies a masked NaN by zero.
             residual = residual[keep_mask]
-            if residual.numel() == 0:
-                return None
-        return residual.square().sum(dim=-1).mean()
+        return residual.square().sum(dim=-1)
+
+    def _replay_batch(
+        self,
+        *,
+        block: nn.Module,
+        inputs,
+        kwargs_list,
+        targets,
+        masks,
+        positions,
+        device: torch.device,
+        batch_index: int,
+    ) -> torch.Tensor:
+        values = [_fresh_value(value, device, torch.float32) for value in inputs[batch_index]]
+        kwargs = self._replay_kwargs(
+            block=block,
+            captured=kwargs_list[batch_index] if batch_index < len(kwargs_list) else {},
+            attention_mask=masks[batch_index] if masks is not None else None,
+            position_ids=positions[batch_index] if positions is not None else None,
+            device=device,
+        )
+        produced = _first_tensor(block(*values, **kwargs))
+        if produced is None:
+            raise RuntimeError("TesseraQ student block produced no tensor output.")
+        target_raw = _first_tensor(targets[batch_index])
+        if target_raw is None:
+            raise RuntimeError("TesseraQ pristine replay produced no target tensor.")
+        target = _fresh_value(target_raw, device, torch.float32)
+        keep_mask = CapturedAttentionMasks.keep_for_batch(masks, batch_index)
+        return self._token_squared_errors(produced, target, keep_mask)
+
+    @torch.no_grad()
+    def _evaluate_block_loss(
+        self,
+        *,
+        block: nn.Module,
+        inputs,
+        kwargs_list,
+        targets,
+        masks,
+        positions,
+        device: torch.device,
+        layer_index: int,
+    ) -> float:
+        losses = []
+        counts = []
+        for batch_index in range(len(inputs)):
+            errors = self._replay_batch(
+                block=block,
+                inputs=inputs,
+                kwargs_list=kwargs_list,
+                targets=targets,
+                masks=masks,
+                positions=positions,
+                device=device,
+                batch_index=batch_index,
+            )
+            if errors.numel():
+                losses.append(errors.mean())
+                counts.append(errors.numel())
+        if not counts:
+            raise RuntimeError(
+                f"TesseraQProcessor: layer {layer_index} evaluation has no valid tokens."
+            )
+        loss_values = torch.stack(losses).cpu().tolist()
+        if not all(math.isfinite(value) for value in loss_values):
+            raise RuntimeError(
+                f"TesseraQProcessor: non-finite block loss at layer {layer_index}."
+            )
+        total_error = math.fsum(
+            value * count for value, count in zip(loss_values, counts, strict=True)
+        )
+        return total_error / sum(counts)
 
     def _optimize_layer(
         self,
@@ -499,8 +640,22 @@ class TesseraQProcessor(GPTQProcessor):
         if positions is not None and len(positions) != len(inputs):
             positions = None
 
-        block, specs = self._build_training_block(
-            pristine=pristine, tasks=tasks, device=device, qcfg=qcfg
+        block = self._clone_for_training(pristine, device)
+        live_columns = self._collect_live_columns(
+            block,
+            [task.named_module.name for task in tasks],
+            inputs,
+            kwargs_list,
+            masks,
+            positions,
+            device,
+        )
+        specs = self._build_training_block(
+            clone=block,
+            tasks=tasks,
+            device=device,
+            qcfg=qcfg,
+            live_columns=live_columns,
         )
         thresholds = tuple(float(v) for v in qcfg.thresholds)
         direction = str(qcfg.harden_direction)
@@ -514,9 +669,33 @@ class TesseraQProcessor(GPTQProcessor):
         seed = int(qcfg.seed)
         generator = torch.Generator(device="cpu")
         generator.manual_seed((seed + layer_index) % (2**63 - 1))
-        last_loss: Optional[float] = None
 
         try:
+            # Reuse each projection's FP32 weight buffer for diagnostic replay.
+            # Materialize the initial soft weights once for all evaluation batches.
+            with torch.no_grad():
+                for spec in specs:
+                    wrapper = spec["wrapper"]
+                    wrapper.source_weight.copy_(wrapper.soft_weight())
+                    wrapper.use_fixed_weight = True
+            loss_before = self._evaluate_block_loss(
+                block=block,
+                inputs=inputs,
+                kwargs_list=kwargs_list,
+                targets=targets,
+                masks=masks,
+                positions=positions,
+                device=device,
+                layer_index=layer_index,
+            )
+            with torch.no_grad():
+                for spec in specs:
+                    wrapper = spec["wrapper"]
+                    wrapper.source_weight.copy_(pristine.get_submodule(spec["local_name"]).weight)
+                    if spec["dead_columns"] is not None:
+                        wrapper.source_weight.masked_fill_(spec["dead_columns"].unsqueeze(0), 0.0)
+                    wrapper.use_fixed_weight = False
+
             for threshold in thresholds:
                 for spec in specs:
                     state = select_hardening(
@@ -555,52 +734,19 @@ class TesseraQProcessor(GPTQProcessor):
                     loss_total = torch.zeros((), dtype=torch.float32, device=device)
                     valid_batches = 0
                     for source_index in selected:
-                        values = [
-                            _fresh_value(tensor, device, torch.float32)
-                            for tensor in inputs[source_index]
-                        ]
-                        kwargs = self._replay_kwargs(
+                        errors = self._replay_batch(
                             block=block,
-                            captured=(
-                                kwargs_list[source_index]
-                                if source_index < len(kwargs_list)
-                                else {}
-                            ),
-                            attention_mask=(
-                                masks[source_index]
-                                if masks is not None and source_index < len(masks)
-                                else None
-                            ),
-                            position_ids=(
-                                positions[source_index]
-                                if positions is not None and source_index < len(positions)
-                                else None
-                            ),
+                            inputs=inputs,
+                            kwargs_list=kwargs_list,
+                            targets=targets,
+                            masks=masks,
+                            positions=positions,
                             device=device,
+                            batch_index=source_index,
                         )
-                        produced = _first_tensor(block(*values, **kwargs))
-                        if produced is None:
-                            raise RuntimeError(
-                                "TesseraQ training block produced no tensor output."
-                            )
-                        target_raw = (
-                            _first_tensor(targets[source_index])
-                            if source_index < len(targets)
-                            else None
-                        )
-                        if target_raw is None:
-                            raise RuntimeError(
-                                "TesseraQ pristine replay produced no target tensor."
-                            )
-                        target = _fresh_value(target_raw, device, torch.float32)
-                        keep_mask = (
-                            CapturedAttentionMasks.keep_for_batch(masks, source_index)
-                            if masks is not None
-                            else None
-                        )
-                        batch_loss = self._batch_loss(produced, target, keep_mask)
-                        if batch_loss is None:
+                        if errors.numel() == 0:
                             continue
+                        batch_loss = errors.mean()
                         if not bool(torch.isfinite(batch_loss).all()):
                             raise RuntimeError(
                                 f"TesseraQProcessor: non-finite block loss at layer {layer_index}."
@@ -612,7 +758,6 @@ class TesseraQProcessor(GPTQProcessor):
                             f"TesseraQProcessor: layer {layer_index} training batch has no valid tokens."
                         )
                     loss = loss_total / float(valid_batches)
-                    last_loss = float(loss.detach().cpu())
                     # A routed block can bypass every trainable projection
                     # in a sampled batch. That batch has zero solver gradient.
                     if not loss.requires_grad:
@@ -636,31 +781,42 @@ class TesseraQProcessor(GPTQProcessor):
                 del optimizer
 
             results: Dict[str, TesseraQResult] = {}
-            for spec in specs:
-                state = spec["state"]
-                result = finalize(
-                    spec["wrapper"].source_weight,
-                    spec["grid"],
-                    state,
-                    activation=activation,
-                    use_scale_factor=optimize_scale,
-                    scale_dtype=torch.float16,
-                    loss_before=0.0,
-                    loss_after=0.0 if last_loss is None else last_loss,
-                )
-                # Move every result tensor to CPU before the training copy is
-                # released.  The dense reconstruction is consumed once by
-                # `process()` and never stored on the inference module.
-                result = TesseraQResult(
-                    codes=result.codes.detach().to(device="cpu", dtype=torch.int32).clone(),
-                    scales=result.scales.detach().to(device="cpu", dtype=torch.float16).clone(),
-                    zeros=result.zeros.detach().to(device="cpu", dtype=torch.int32).clone(),
-                    g_idx=result.g_idx.detach().to(device="cpu", dtype=torch.int32).clone(),
-                    dequantized=result.dequantized.detach().to(device="cpu", dtype=torch.float32).clone(),
-                    loss_before=result.loss_before,
-                    loss_after=result.loss_after,
-                )
-                results[spec["task"].named_module.full_name] = result
+            with torch.no_grad():
+                for spec in specs:
+                    wrapper = spec["wrapper"]
+                    result = finalize(
+                        wrapper.source_weight,
+                        spec["grid"],
+                        spec["state"],
+                        activation=activation,
+                        use_scale_factor=optimize_scale,
+                        scale_dtype=torch.float16,
+                    )
+                    wrapper.source_weight.copy_(result.dequantized)
+                    wrapper.use_fixed_weight = True
+                    # Offload each result before finalizing the next projection.
+                    results[spec["task"].named_module.full_name] = TesseraQResult(
+                        codes=result.codes.to(device="cpu", copy=True),
+                        scales=result.scales.to(device="cpu", copy=True),
+                        zeros=result.zeros.to(device="cpu", copy=True),
+                        g_idx=result.g_idx.to(device="cpu", copy=True),
+                        dequantized=wrapper.source_weight.to(device="cpu", copy=True),
+                    )
+                    del result
+            loss_after = self._evaluate_block_loss(
+                block=block,
+                inputs=inputs,
+                kwargs_list=kwargs_list,
+                targets=targets,
+                masks=masks,
+                positions=positions,
+                device=device,
+                layer_index=layer_index,
+            )
+
+            for result in results.values():
+                result.loss_before = loss_before
+                result.loss_after = loss_after
             with self._tesseraq_lock:
                 self._layer_results.update(results)
         finally:

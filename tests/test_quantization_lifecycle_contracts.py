@@ -152,6 +152,7 @@ _MISSING_CALIBRATION_ERRORS = {
     ("gptqmodel.looper.exllamav3_processor", "EXL3Processor"): "EXL3Processor",
     ("gptqmodel.looper.macaq_processor", "MacaqProcessor"): "MacaqProcessor",
     ("gptqmodel.looper.vptq_processor", "VPTQProcessor"): "VPTQProcessor",
+    ("gptqmodel.looper.aqlm_processor", "AQLMProcessor"): "AQLMProcessor",
     ("gptqmodel.looper.paro_processor", "ParoProcessor"): "ParoProcessor",
 }
 

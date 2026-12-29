@@ -42,6 +42,14 @@ correlated channels and a nonzero teacher residual when testing correction.
   devices, test the destination's autocast scope too. The
   [native correction tests](../../../../tests/test_gptaq_foem_batch.py) isolate both stages.
 
+## Per-sample gradients for routed projections
+
+For an empirical Fisher averaged over samples with a loss, a sample that
+bypasses a projection contributes a zero gradient. Test one routed sample
+alone, then add an equally weighted bypassed sample. The second diagonal must
+be half of the first. Track whether a projection was ever observed separately
+from the denominator so an unexercised projection can still be diagnosed.
+
 ## Resuming Hessian capture
 
 A correct row count can accompany a sum containing only the last batch.

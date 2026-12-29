@@ -49,6 +49,18 @@ hipError_t mdbf_hip_split_f32_to_f16(
     void* low,
     hipStream_t stream);
 
+hipError_t mdbf_hip_absmax(
+    const float* input,
+    float* out,
+    int64_t total,
+    hipStream_t stream);
+
+hipError_t mdbf_hip_split_or_accumulate(
+    const float* projection, const float* max_abs, const uint8_t* signs,
+    const void* row_env, const void* rank_env, float* output,
+    void* high, void* low, int64_t rows, int64_t columns, int64_t rank,
+    int64_t envelopes, bool first, hipStream_t stream);
+
 hipError_t mdbf_hip_epilogue(
     const float* accum,
     const float* bias,
