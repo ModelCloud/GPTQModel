@@ -182,6 +182,17 @@ flowchart TD
 
 #### Checkpoint names
 
+Without renaming rules, converters, or a base prefix, the loader uses
+each naturally sorted checkpoint name directly as the target name.
+
+```mermaid
+flowchart LR
+    A[Sorted names] -->|Before| B[Run empty transforms]
+    A -->|Now| C{Any transforms or prefix?}
+    C -->|Yes| D[Resolve target names]
+    C -->|No| E[Reuse source names]
+```
+
 The loader adds or removes a nonempty base model prefix only when the
 resulting name exists in the model. The separator is a literal dot.
 For example, `model.weight` can map to `weight`, while `modelXweight`

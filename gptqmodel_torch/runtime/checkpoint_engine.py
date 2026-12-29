@@ -675,10 +675,16 @@ def _source_prefixes(original, renamed):
 def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
 ):
+    keys = sorted(state_dict, key=partial(dot_natural_key, cache={}))
+    if not (renamings or converters or base_model_prefix):
+        for key in keys:
+            yield key, key, None, state_dict[key]
+        return
+
     ordered_entries = []
     before = after = ""
     exceptions = {}
-    for original_key in sorted(state_dict, key=partial(dot_natural_key, cache={})):
+    for original_key in keys:
         # Stateful renamings still see the checkpoint's original key order.
         source_key = apply_renamings(original_key, renamings)
         target_key, source_pattern = rename_source_key(
@@ -703,6 +709,7 @@ def _checkpoint_load_entries(
         else:
             yield entry
 
+    del keys
     # The collection order determines both the stacked row and its shard.
     if exceptions:
         cache = {}
