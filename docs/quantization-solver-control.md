@@ -114,6 +114,9 @@ candidates: they change the file size, so they belong to
 A Hessian is a sum over samples. The two parts are accumulated separately and added
 for step 4, so the model still runs only once. The cost is one extra solve per
 candidate plus the final one, and memory for a second Hessian per module in flight.
+Held-out scoring streams bounded FP64 tiles rather than materializing full FP64
+Hessian and weight-difference copies; see
+[EXL3 held-out scoring scratch](kernel-scratch-lifecycle.md#exl3-held-out-scoring-scratch).
 The preview states both.
 
 ### Why held-out data is the default

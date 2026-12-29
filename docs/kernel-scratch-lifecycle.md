@@ -8347,6 +8347,123 @@ The regressions are in
 The benchmark is
 [scripts/bench_awq_utils_memory.py](../scripts/bench_awq_utils_memory.py).
 
+## EXL3 held-out scoring scratch
+
+`BestOf` scores each candidate with `held_out_error(weight, quantized,
+hessian)` in FP64. The previous implementation cast the whole held-out Hessian
+to FP64 and materialized a whole FP64 weight difference, then split the output
+columns into 1024-column blocks. For a square 4096 projection that held a
+128 MiB FP64 Hessian, a 128 MiB FP64 difference, a 64 MiB FP32 difference and
+two 32 MiB product planes at once; an 8192 projection held 1.25 GiB. The scorer
+now keeps the single-pass path only when both full FP64 operands fit a 64 MiB
+tile. Larger layers stream one bounded Hessian tile and one bounded column
+tile at a time, releasing both before the next tile. The smaller operand is
+converted once: Hessian row tiles when `rows <= columns`, output-column tiles
+otherwise. The fitted Hessian passed to `solve(candidate, total - held_out)`
+remains one full-size FP32 plane because the solve callback consumes it.
+[Implementation](../gptqmodel/quantization/exl3_solver.py#L235)
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart TD
+    A["choose_exl3_solver"] --> B["fitted = total - held_out<br/>full FP32 Hessian per candidate"]
+    B --> C["solve(candidate, fitted)"]
+    C --> D["held_out_error(weight, quantized, held_out)"]
+    D --> E["held_out.to(float64)<br/>full N x N FP64 copy"]
+    D --> F["(weight - quantized).to(float64)<br/>full N x M FP64 copy and FP32 difference"]
+    E --> G["hessian @ 1024-column block"]
+    F --> G
+    G --> H["total += ((product * block).sum())"]
+    E -. "OOM on wide layers" .-> X["RuntimeError"]
+    F -. "OOM on wide layers" .-> X
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+```mermaid
+flowchart TD
+    A["choose_exl3_solver"] --> B["fitted = total - held_out<br/>full FP32 Hessian per candidate"]
+    B --> C["solve(candidate, fitted)"]
+    C --> D["held_out_error(weight, quantized, held_out)"]
+    D --> E{"Both FP64 operands fit 64 MiB?"}
+    E -- Yes --> F["Single-pass full-plane FP64 scoring"]
+    E -- No --> G["row_tile and col_tile bounded to 64 MiB"]
+    G --> H{"rows at most columns?"}
+    H -- Yes --> I["Convert one Hessian row tile"]
+    H -- No --> J["Convert one column tile of the difference"]
+    I --> K["Score and release each paired tile"]
+    J --> K
+    F --> L["Return FP64 held-out error"]
+    K --> L
+    D -. "shape mismatch" .-> X["ValueError"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+| Scratch | Previous lifetime | Current lifetime |
+| --- | --- | --- |
+| FP64 Hessian | Full `N x N` copy held through every column block | One bounded Hessian tile (at most 64 MiB), released before the next tile |
+| FP64 weight difference | Full `N x M` copy held through scoring | One bounded column tile (at most 64 MiB), released with its product |
+| FP32 difference and FP64 product | Full output-sized planes; the product had a second out-of-place plane | One tile each; the product is multiplied in place and released with the difference |
+| Fitted Hessian in `choose_exl3_solver` | One full FP32 `total - held_out` per candidate | Unchanged: the `solve` callback consumes one full plane |
+
+### Measurement
+
+Peak is the additional memory above the caller's pre-allocated inputs: CPU
+uses `torch.profiler` memory events and CUDA uses
+`torch.cuda.max_memory_allocated()` minus the pre-call allocation. Latency is
+the median of five interleaved base/new repeats after two warmups. CPU runs
+use eight Torch threads on the shared host; the load average was 34-58 during
+the measured run on an AMD Eng Sample 100-000001458-01 (640 logical CPUs,
+754 GiB RAM), so CPU latencies include contention. CUDA runs use GPU 0
+(`CUDA_VISIBLE_DEVICES=0`), an NVIDIA GeForce RTX 4090 (SM89) with driver
+615.71.10; another agent held up to 8.7 GiB on that GPU near the end of the
+run. Peaks are allocation-stable. Environment: Python 3.14.4, torch
+2.15.0+cu132, Triton 3.9.0.
+
+| Case | CPU peak before -> after | CPU median before -> after | CUDA peak before -> after | CUDA median before -> after |
+| --- | --- | --- | --- | --- |
+| `held_out_error`, 4096x4096 FP32 | 320.00 -> 112.00 MiB | 493.72 -> 489.09 ms | 320.00 -> 120.12 MiB | 113.26 -> 113.84 ms |
+| `held_out_error`, 4096x14336 FP32 | 800.00 -> 112.00 MiB | 1666.86 -> 1725.55 ms | 800.00 -> 120.12 MiB | 402.47 -> 398.04 ms |
+| `held_out_error`, 8192x1024 FP32 | 704.00 -> 136.00 MiB | 527.06 -> 591.85 ms | 704.00 -> 144.12 MiB | 113.14 -> 112.90 ms |
+
+On CUDA, `held_out_error` for 8192x8192 FP32 drops from 1280.00 to 160.00 MiB
+with medians 1008.13 -> 926.12 ms in this run (900 -> 908 ms in an earlier
+idle run). Small layers stay on the single-pass path: 1024x1024 is unchanged
+at 32.12 MiB CUDA, and 2048x2048 is unchanged at 96.00 MiB. The peak limit for
+the new regression is 192 MiB, which still catches the base 320 MiB, 704 MiB
+and 800 MiB cases. CPU and CUDA latencies are shared-host noisy; the peaks are
+allocation-stable.
+
+The regression lives in
+[tests/test_exl3_solver_memory.py](../tests/test_exl3_solver_memory.py). On the
+unmodified base commit `6e974c1bb`, eight peak-bound cases fail at 320 MiB
+(4096x4096), 800 MiB (4096x14336) and 704 MiB (8192x1024) CPU and CUDA, and
+`choose_exl3_solver` at 320 MiB, all above the 192 MiB limit; the 19 parity,
+boundary, empty-shape and winner controls pass; the shape-validation case fails
+with `RuntimeError` instead of `ValueError`. After the change all 28 cases pass,
+including FP32/FP16/BF16 full-plane parity within `rel=1e-12` and the exact
+64 MiB tile boundary.
+
+Scratch contract:
+
+- Each FP64 scoring tile is bounded to `_HELD_OUT_TILE_ELEMENTS = 1 << 23`
+  elements (64 MiB) with output-column width capped at `_HELD_OUT_MAX_COLUMNS
+  = 1024`. The fast path runs only when both full FP64 operands fit that
+  budget, so small layers keep the previous arithmetic and allocations.
+- Tiled scoring converts the smaller operand once and streams the larger one
+  in bounded tiles, deleting each tile before the next allocation. The
+  product is multiplied in place, so no second product plane is allocated.
+- Accumulation stays in FP64. The tiled result differs from the full-plane
+  reference only at FP64 rounding (measured relative difference at most
+  `4.7e-16`), and the selected `BestOf` candidate is unchanged.
+- Shape mismatches raise `ValueError` before any tile is allocated; empty
+  dimensions return `0.0`.
+- `choose_exl3_solver` still materializes one full FP32 fitted Hessian per
+  candidate for the `solve` callback; only the held-out scoring scratch is
+  bounded here.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to

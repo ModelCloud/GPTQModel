@@ -142,8 +142,7 @@ class BestOf:
         if len(candidates) < 2:
             raise ValueError("BestOf: list at least two candidates.")
         parsed = tuple(
-            _from_mapping(LDLQSolverConfig, item) if isinstance(item, Mapping) else item
-            for item in candidates
+            _from_mapping(LDLQSolverConfig, item) if isinstance(item, Mapping) else item for item in candidates
         )
         for item in parsed:
             if not isinstance(item, LDLQSolverConfig):
@@ -168,6 +167,33 @@ class BestOf:
 
 EXL3Solver = Union[LDLQSolverConfig, BestOf]
 
+# Bound each FP64 scoring tile to 64 MiB so wide layers never materialize a
+# full-size FP64 Hessian and weight-difference copy at once.
+_HELD_OUT_TILE_ELEMENTS = 1 << 23
+_HELD_OUT_MAX_COLUMNS = 1024
+
+
+def _held_out_row_tile(hessian: torch.Tensor, start: int, end: int) -> torch.Tensor:
+    return hessian[start:end, :].to(torch.float64)
+
+
+def _held_out_column_tile(
+    weight: torch.Tensor, quantized: torch.Tensor, device: torch.device, start: int, end: int
+) -> torch.Tensor:
+    weight_block = weight[:, start:end].to(device)
+    quantized_block = quantized[:, start:end].to(device)
+    difference = weight_block - quantized_block
+    del weight_block, quantized_block
+    return difference.to(torch.float64)
+
+
+def _held_out_tile_contribution(
+    hessian_tile: torch.Tensor, delta: torch.Tensor, row_start: int, row_end: int
+) -> float:
+    product = hessian_tile @ delta
+    product.mul_(delta[row_start:row_end, :])
+    return float(product.sum())
+
 
 def normalize_exl3_solver(value: Any, base: Optional[EXL3Solver] = None) -> EXL3Solver:
     """Return a typed solver. A partial dict changes only those fields of ``base``."""
@@ -184,8 +210,7 @@ def normalize_exl3_solver(value: Any, base: Optional[EXL3Solver] = None) -> EXL3
             return BestOf(*value["candidates"], check=value.get("check"))
         return _from_mapping(LDLQSolverConfig, value, base)
     raise ValueError(
-        "EXL3Config: `solver` must be `LDLQSolverConfig`, `BestOf`, a dict, or None, "
-        f"got {type(value).__name__}."
+        f"EXL3Config: `solver` must be `LDLQSolverConfig`, `BestOf`, a dict, or None, got {type(value).__name__}."
     )
 
 
@@ -214,14 +239,63 @@ def held_out_error(weight: torch.Tensor, quantized: torch.Tensor, hessian: torch
     undamped held-out one: a candidate scored with its own damping would be
     judged by a different ruler than the others. Accumulated in FP64 because
     neighbouring candidates can differ by less than FP32 resolves.
+
+    The quadratic form is accumulated in FP64. When the two FP64 operands do
+    not fit in one 64 MiB tile each, Hessian rows and output columns are
+    streamed in bounded tiles so no full-size FP64 Hessian or weight-difference
+    copy is allocated.
     """
 
-    hessian = hessian.to(torch.float64)
-    delta = (weight.to(hessian.device) - quantized.to(hessian.device)).to(torch.float64)
+    if weight.ndim != 2 or quantized.shape != weight.shape:
+        raise ValueError(
+            f"held_out_error: weight and quantized must be equal 2-D tensors, "
+            f"got {tuple(weight.shape)} and {tuple(quantized.shape)}."
+        )
+    rows, columns = int(weight.shape[0]), int(weight.shape[1])
+    if hessian.ndim != 2 or tuple(hessian.shape) != (rows, rows):
+        raise ValueError(f"held_out_error: hessian must be ({rows}, {rows}), got {tuple(hessian.shape)}.")
+    if rows == 0 or columns == 0:
+        return 0.0
+
+    device = hessian.device
+    hessian_elements = rows * rows
+    delta_elements = rows * columns
+    if hessian_elements <= _HELD_OUT_TILE_ELEMENTS and delta_elements <= _HELD_OUT_TILE_ELEMENTS:
+        # Both full FP64 operands already fit the tile budget: keep the
+        # single-pass arithmetic for small layers.
+        hessian64 = hessian.to(torch.float64)
+        delta = (weight.to(device) - quantized.to(device)).to(torch.float64)
+        total = 0.0
+        # Slice the output columns so the FP64 product stays small on wide layers.
+        for block in delta.split(_HELD_OUT_MAX_COLUMNS, dim=1):
+            total += float(((hessian64 @ block) * block).sum())
+        return total
+
+    row_tile = max(1, min(rows, _HELD_OUT_TILE_ELEMENTS // rows))
+    col_tile = max(1, min(columns, _HELD_OUT_MAX_COLUMNS, _HELD_OUT_TILE_ELEMENTS // rows))
     total = 0.0
-    # Slice the output columns so the FP64 product stays small on wide layers.
-    for block in delta.split(1024, dim=1):
-        total += float(((hessian @ block) * block).sum())
+    if rows <= columns:
+        # Convert the smaller Hessian once; stream the wider weight columns.
+        for row_start in range(0, rows, row_tile):
+            row_end = min(row_start + row_tile, rows)
+            hessian_tile = _held_out_row_tile(hessian, row_start, row_end)
+            for column_start in range(0, columns, col_tile):
+                column_end = min(column_start + col_tile, columns)
+                delta = _held_out_column_tile(weight, quantized, device, column_start, column_end)
+                total += _held_out_tile_contribution(hessian_tile, delta, row_start, row_end)
+                del delta
+            del hessian_tile
+    else:
+        # Convert the smaller weight difference once; stream the taller Hessian.
+        for column_start in range(0, columns, col_tile):
+            column_end = min(column_start + col_tile, columns)
+            delta = _held_out_column_tile(weight, quantized, device, column_start, column_end)
+            for row_start in range(0, rows, row_tile):
+                row_end = min(row_start + row_tile, rows)
+                hessian_tile = _held_out_row_tile(hessian, row_start, row_end)
+                total += _held_out_tile_contribution(hessian_tile, delta, row_start, row_end)
+                del hessian_tile
+            del delta
     return total
 
 
