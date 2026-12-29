@@ -6191,6 +6191,123 @@ solve, limit 120586240). After the change all 10 nodes pass, including bitwise
 chunked-vs-full-plane solver parity on CPU and CUDA and FP64 objective parity
 within `1e-12`.
 
+## Qronos first-column scratch
+
+Qronos keeps the GPTQ checkpoint layout and changes only the offline rounding
+trajectory. Its first-column solve needs three full-width products: the cross
+term `w @ D_T^T`, the two trailing-factor products, and the source-tail
+`w - error * factor[0]` base. The previous implementation cloned the weight,
+cast the whole Hessian only to read `H[0, 0]` and its diagonal, validated the
+whole inverse factor with a full `torch.tril` copy and full boolean finiteness
+masks, then kept four output-sized planes live during the tail solve. The
+solver now derives the dead-column mask and `h00` from the source Hessian,
+scans validation in 1M-element tiles, aliases the read-only first-column
+input when no copy is needed, and reuses two output-sized buffers for the
+three full-width products. The update path still tiles by output rows.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart TD
+    A["qronos_first_column / qronos_solve"] --> B["_prepare_inputs"]
+    B --> C["weight.to(dtype).clone()<br/>full working copy"]
+    B --> D["torch.isfinite(all)<br/>full boolean masks"]
+    B --> E["torch.tril(factor, -1)<br/>full lower-triangle copy"]
+    C --> F["_correct_tail<br/>per row tile or full width"]
+    F --> G["tail = w - error * f0<br/>full output plane"]
+    F --> H["rhs = w @ delta.T<br/>full product plane"]
+    H --> I["rhs @ f.T then @ f<br/>two more full temporaries"]
+    G --> J["return tail or copy into working weight"]
+    I --> J
+    D -. "non-finite" .-> X["ValueError"]
+    E -. "lower entry" .-> X
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+```mermaid
+flowchart TD
+    A["qronos_first_column / qronos_solve"] --> B["_prepare_inputs"]
+    B --> C["weight alias or one private copy"]
+    B --> D["1M-element finiteness tiles"]
+    B --> E["1M-row lower-triangle probe"]
+    C --> F["_correct_tail"]
+    F --> G["tail = w @ delta.T<br/>reuses output buffer"]
+    G --> H["tmp = tail @ f.T<br/>one scratch buffer"]
+    H --> I["tail = tmp @ f<br/>reuses output buffer"]
+    I --> J["tmp = w - error * f0"]
+    J --> K["tail.add_(tmp)"]
+    K --> L["qronos_solve releases tail<br/>before quantized output"]
+    D -. "non-finite" .-> X["ValueError"]
+    E -. "lower entry" .-> X
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X failure
+```
+
+When `delta` is absent the tail path uses one output-sized buffer: the product
+is written into the tail buffer, negated, and added to the source tail. When
+an operand requires gradients, `_correct_tail` keeps the out-of-place formula
+because `out=` products do not support autograd; quantization runs under
+inference mode and uses the bounded path.
+
+### Measurement and contract
+
+Peak is the additional memory above the caller's inputs: CPU uses
+`torch.profiler` memory events and CUDA uses
+`torch.cuda.max_memory_allocated()`. Latency is the median of ten repeats after
+two warmups. CPU runs use eight Torch threads on the shared host. CUDA runs
+use GPU 0 (`CUDA_VISIBLE_DEVICES=0`), an NVIDIA GeForce RTX 4090 with driver
+615.71.10; that GPU is shared with other agents (earlier runs saw 96-98%
+utilization from another process; the reported run started at 0% and ended at
+9% with another process holding 2248 MiB). The peaks are allocation-based and
+stable across runs; the latency medians include shared-host noise. Environment:
+AMD Eng Sample 100-000001458-01 (640 logical CPUs, 754 GiB RAM), Python 3.14.4,
+torch 2.15.0+cu132, Triton 3.9.0.
+
+| Case | CPU peak before -> after | CPU median before -> after | CUDA peak before -> after | CUDA median before -> after |
+| --- | --- | --- | --- | --- |
+| `_prepare_inputs` validation, 2048x2048 FP32 | 36.00 -> 23.00 MiB | 8.57 -> 6.37 ms | 36.00 -> 23.00 MiB | 1.83 -> 2.00 ms |
+| `qronos_first_column`, 4096x1024 FP32, delta | 79.98 -> 32.02 MiB | 55.94 -> 52.41 ms | 88.11 -> 40.14 MiB | 2.37 -> 2.66 ms |
+| `qronos_first_column`, 4096x4096 FP32, delta | 319.98 -> 128.02 MiB | 785.58 -> 650.66 ms | 328.11 -> 136.14 MiB | 14.21 -> 12.03 ms |
+| `qronos_solve`, 16384x128 FP32, delta | 47.94 -> 24.06 MiB | 74.34 -> 57.99 ms | 56.06 -> 32.19 MiB | 7.99 -> 8.48 ms |
+| `estimate_spectral_norm`, 4096x4096 FP32, 30 iters | 16.00 -> 1.00 MiB | 120.62 -> 89.59 ms | 112.00 -> 8.22 MiB | 4.05 -> 2.08 ms |
+
+CUDA peaks include the ~8.1 MiB cuBLAS workspace used by each `matmul`. The
+largest reductions remove the full working-weight clone, the full Hessian cast
+and finiteness masks, the full `torch.tril` probe, and the two extra full-width
+GEMM temporaries. A half-precision spectral-norm Hessian still casts once to
+FP32, and mixed-dtype inputs still upcast `delta`/`factor` once; the
+spectral-norm matvec stays at full row width for bitwise parity.
+
+The regression lives in
+[tests/test_qronos_memory.py](../tests/test_qronos_memory.py). On the
+unmodified base commit `13c98f46c`, its six peak-bound cases fail at
+`prepare_inputs` 36.0 MiB > 28 MiB, first-column 80.0 MiB (CPU) and 88.1 MiB
+(CUDA) > 44 MiB, and solve 47.9 MiB (CPU) and 56.1 MiB (CUDA) > 38 MiB; its
+ten parity, validation, mutation and signed-zero cases pass. After the
+change all sixteen pass, as do `tests/test_qronos.py` (31 tests),
+`tests/test_qronos_processor.py`, `tests/qcfg/test_qronos_config.py` and
+`tests/test_token_loss_scaling.py` (85 passed, 2 skipped). A separate
+42-tensor comparison of base and fixed outputs across CPU and CUDA found zero
+bitwise differences, including first-column tails, solve codes, mixed-dtype
+preparation and spectral norms.
+
+Scratch contract:
+
+- Finiteness and lower-triangle validation scan at most 1M elements per tile;
+  no full boolean plane or full `torch.tril` copy is allocated.
+- `_prepare_inputs` reads the dead-column mask and `h00` from the source
+  Hessian without a full Hessian cast, keeps one private weight copy when
+  needed, and only aliases the input on the read-only first-column path.
+- `_correct_tail` holds at most two output-sized planes (tail and one scratch)
+  and keeps the caller's row width for every full-width GEMM, so CPU and CUDA
+  results are bitwise identical to the old four-plane implementation.
+- `qronos_solve` releases its first-column tail before allocating the
+  quantized output and tiles each per-column outer-product update to at most
+  1M elements.
+- Validation order and error messages are unchanged; the gradient-enabled
+  path keeps out-of-place products when any operand requires gradients.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -6339,3 +6456,8 @@ within `1e-12`.
 - Portable Hadamard transforms and weight norm folds keep the operand's forward
   dtype; grad-requiring Hadamard operands take the differentiable reference
   path instead of the bounded inference path.
+- Qronos validation and first-column solves use bounded validation tiles and
+  reuse output-sized buffers for full-width products; no full working-weight
+  clone, Hessian cast, lower-triangle copy or full-size boolean mask is
+  allocated, and CPU/CUDA results remain bitwise identical to the previous
+  full-plane path.

@@ -23,12 +23,48 @@ from .gptq import GPTQ
 
 # Bound each temporary in the first-column update to about 4 MiB in FP32.
 _TAIL_TILE_ELEMENTS = 1 << 20
+# Bound validation masks and triangle probes to about 4 MiB in FP32.
+_VALIDATION_TILE_ELEMENTS = 1 << 20
 
 
 def _validate_spectral_iterations(iterations: int) -> int:
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
         raise ValueError("Qronos: `iterations` must be an integer >= 1.")
     return iterations
+
+
+def _is_finite_tiled(tensor: torch.Tensor) -> bool:
+    """Check finiteness in row tiles so no full-size boolean plane is allocated."""
+
+    if tensor.numel() == 0:
+        return True
+    rows, columns = tensor.shape
+    row_tile = max(1, _VALIDATION_TILE_ELEMENTS // max(1, columns))
+    bad = torch.zeros((), dtype=torch.bool, device=tensor.device)
+    for start in range(0, rows, row_tile):
+        end = min(start + row_tile, rows)
+        bad |= ~torch.isfinite(tensor[start:end]).all()
+    return not bool(bad.item())
+
+
+def _require_upper_triangular(factor: torch.Tensor) -> None:
+    """Reject nonzero entries below the diagonal without a full tril copy."""
+
+    n = factor.shape[0]
+    if n == 0:
+        return
+    row_tile = max(1, _VALIDATION_TILE_ELEMENTS // n)
+    bad = torch.zeros((), dtype=torch.bool, device=factor.device)
+    for start in range(0, n, row_tile):
+        end = min(start + row_tile, n)
+        block = factor[start:end, :end]
+        if block.numel():
+            # Global row = start + local row. Entries strictly below the
+            # diagonal satisfy local_col - local_row <= start - 1.
+            lower = torch.tril(block, diagonal=start - 1)
+            bad |= lower.ne(0).any()
+    if bool(bad.item()):
+        raise ValueError("Qronos inverse_factor must be upper triangular.")
 
 
 def estimate_spectral_norm(hessian: torch.Tensor, iterations: int = 30) -> float:
@@ -44,7 +80,7 @@ def estimate_spectral_norm(hessian: torch.Tensor, iterations: int = 30) -> float
         raise ValueError("Qronos: `hessian` must be square.")
     if not hessian.is_floating_point():
         raise ValueError("Qronos: `hessian` must be a floating-point tensor.")
-    if not bool(torch.isfinite(hessian).all().item()):
+    if not _is_finite_tiled(hessian):
         raise ValueError("Qronos: `hessian` must be finite.")
     iterations = _validate_spectral_iterations(iterations)
     n = hessian.shape[0]
@@ -107,6 +143,8 @@ def _prepare_inputs(
     cross_delta: Optional[torch.Tensor],
     damping,
     inverse_factor: torch.Tensor,
+    *,
+    copy_weight: bool = True,
 ):
     for name, value in (
         ("weight", weight),
@@ -128,9 +166,7 @@ def _prepare_inputs(
     if hessian.ndim != 2 or hessian.shape[0] != hessian.shape[1]:
         raise ValueError("Qronos hessian must be a square 2-D tensor.")
     if hessian.shape[0] != columns:
-        raise ValueError(
-            "Qronos hessian dimension must match the weight column count."
-        )
+        raise ValueError("Qronos hessian dimension must match the weight column count.")
     if cross_delta is not None and tuple(cross_delta.shape) != tuple(hessian.shape):
         raise ValueError("Qronos cross_delta must have the same shape as the hessian.")
     if tuple(inverse_factor.shape) != tuple(hessian.shape):
@@ -145,32 +181,43 @@ def _prepare_inputs(
     tensors = (weight, hessian, inverse_factor)
     if cross_delta is not None:
         tensors = tensors + (cross_delta,)
-    for name, value in zip(
-        ("weight", "hessian", "inverse_factor", "cross_delta"), tensors
-    ):
-        if not bool(torch.isfinite(value).all().item()):
+    names = (
+        ("weight", "hessian", "inverse_factor", "cross_delta")
+        if cross_delta is not None
+        else ("weight", "hessian", "inverse_factor")
+    )
+    for name, value in zip(names, tensors):
+        if not _is_finite_tiled(value):
             raise ValueError(f"Qronos `{name}` contains non-finite values.")
 
     dtype = torch.float64 if any(value.dtype == torch.float64 for value in tensors) else torch.float32
-    weight_work = weight.to(dtype=dtype).clone()
-    hessian_work = hessian.to(dtype=dtype)
+    if weight.dtype != dtype:
+        weight_work = weight.to(dtype=dtype)
+    elif copy_weight:
+        weight_work = weight.clone()
+    else:
+        weight_work = weight
     delta_work = None if cross_delta is None else cross_delta.to(dtype=dtype)
     factor_work = inverse_factor.to(dtype=dtype)
 
     # Calibration-dead columns carry no signal. The paper's implementation
     # zeroes the working weight and returns the nearest zero code for them.
-    dead = torch.diagonal(hessian_work) == 0
+    # The solver's working dtype is always an upcast of the source dtype, so
+    # reading the diagonal and h00 from the source tensor preserves zero tests.
+    dead = torch.diagonal(hessian) == 0
     if bool(dead.any().item()):
-        weight_work = weight_work.masked_fill(dead.unsqueeze(0), 0.0)
+        if weight_work is weight:
+            weight_work = weight.masked_fill(dead.unsqueeze(0), 0.0)
+        else:
+            weight_work.masked_fill_(dead.unsqueeze(0), 0.0)
+    h00 = hessian[0, 0].to(dtype=dtype)
 
     diagonal = torch.diagonal(factor_work)
     if bool((diagonal == 0).any().item()):
         raise ValueError("Qronos inverse_factor has a zero diagonal entry.")
-    lower = torch.tril(factor_work, diagonal=-1)
-    if bool(lower.ne(0).any().item()):
-        raise ValueError("Qronos inverse_factor must be upper triangular.")
+    _require_upper_triangular(factor_work)
 
-    return weight_work, hessian_work[0, 0], delta_work, factor_work
+    return weight_work, h00, delta_work, factor_work
 
 
 def _quantize_column(
@@ -182,9 +229,7 @@ def _quantize_column(
     if not torch.is_tensor(quantized):
         raise ValueError("Qronos quantize_column must return a tensor.")
     if quantized.numel() != rows:
-        raise ValueError(
-            "Qronos quantize_column must return one value per weight row."
-        )
+        raise ValueError("Qronos quantize_column must return one value per weight row.")
     return quantized.reshape(rows).to(device=values.device, dtype=values.dtype)
 
 
@@ -197,11 +242,41 @@ def _correct_tail(
     # Solve for the update about the source weights. Applying the inverse to
     # (H_TT + damping * I) @ w_T would amplify rounding in near-null directions.
     # The first row of the inverse factor already encodes the response to q0.
-    tail = weight[:, 1:] - error.unsqueeze(1) * factor[0, 1:]
+    if torch.is_grad_enabled() and (
+        weight.requires_grad
+        or error.requires_grad
+        or factor.requires_grad
+        or (delta is not None and delta.requires_grad)
+    ):
+        # out= products do not support autograd; keep the differentiable path.
+        tail = weight[:, 1:] - error.unsqueeze(1) * factor[0, 1:]
+        if delta is not None:
+            tail_factor = factor[1:, 1:]
+            rhs = weight @ delta[1:, :].T
+            tail.add_(rhs.matmul(tail_factor.T).matmul(tail_factor))
+        return tail
+    rows, columns = weight.shape
+    width = columns - 1
+    tail = torch.empty((rows, width), dtype=weight.dtype, device=weight.device)
+    if rows == 0 or width == 0:
+        return tail
     if delta is not None:
         tail_factor = factor[1:, 1:]
-        rhs = weight @ delta[1:, :].T
-        tail.add_(rhs.matmul(tail_factor.T).matmul(tail_factor))
+        # Reuse two distinct output buffers for the three products so the full
+        # intermediate planes never coexist, while keeping each GEMM at the
+        # caller's row width for bitwise-identical BLAS results.
+        torch.matmul(weight, delta[1:, :].T, out=tail)
+        tmp = torch.empty((rows, width), dtype=weight.dtype, device=weight.device)
+        torch.matmul(tail, tail_factor.T, out=tmp)
+        torch.matmul(tmp, tail_factor, out=tail)
+        torch.mul(error.unsqueeze(1), factor[0, 1:], out=tmp)
+        tmp.neg_()
+        tmp.add_(weight[:, 1:])
+        tail.add_(tmp)
+    else:
+        torch.mul(error.unsqueeze(1), factor[0, 1:], out=tail)
+        tail.neg_()
+        tail.add_(weight[:, 1:])
     return tail
 
 
@@ -251,7 +326,7 @@ def qronos_first_column(
         h00,
         delta_work,
         factor_work,
-    ) = _prepare_inputs(weight, hessian, cross_delta, damping, inverse_factor)
+    ) = _prepare_inputs(weight, hessian, cross_delta, damping, inverse_factor, copy_weight=False)
     return _solve_first_column(
         weight_work,
         h00,
@@ -278,7 +353,6 @@ def qronos_solve(
         factor_work,
     ) = _prepare_inputs(weight, hessian, cross_delta, damping, inverse_factor)
     rows, columns = weight_work.shape
-    quantized = torch.zeros_like(weight_work)
     q_col, tail = _solve_first_column(
         weight_work,
         h00,
@@ -286,18 +360,24 @@ def qronos_solve(
         factor_work,
         quantize_column,
     )
-    quantized[:, 0] = q_col
     weight_work[:, 1:] = tail
+    del tail
+    quantized = torch.empty_like(weight_work)
+    quantized[:, 0] = q_col
     for column in range(1, columns):
         q_col = _quantize_column(quantize_column, weight_work[:, column], rows)
         quantized[:, column] = q_col
         if column + 1 < columns:
             error = weight_work[:, column] - q_col
             diagonal = factor_work[column, column]
-            weight_work[:, column + 1 :] -= (
-                (error / diagonal).unsqueeze(1)
-                * factor_work[column, column + 1 :].unsqueeze(0)
-            )
+            scale = error / diagonal
+            width = columns - column - 1
+            tile_rows = max(1, _TAIL_TILE_ELEMENTS // width)
+            for start in range(0, rows, tile_rows):
+                end = min(start + tile_rows, rows)
+                weight_work[start:end, column + 1 :].sub_(
+                    scale[start:end].unsqueeze(1) * factor_work[column, column + 1 :].unsqueeze(0)
+                )
     return quantized
 
 
@@ -324,21 +404,13 @@ class Qronos(GPTAQ):
             mean_diag = float(H.diagonal().mean().item()) if H.numel() else 0.0
             if math.isfinite(mean_diag) and mean_diag > 0.0:
                 ratio = float(config.damp_alpha) * spectral / mean_diag
-                factor, used_damp = GPTQ.hessian_inverse(
-                    self, H, damp_percent_override=ratio
-                )
+                factor, used_damp = GPTQ.hessian_inverse(self, H, damp_percent_override=ratio)
                 self._qronos_damping_lambda = (
-                    used_damp * float(H.diagonal().mean().item())
-                    if factor is not None
-                    else 0.0
+                    used_damp * float(H.diagonal().mean().item()) if factor is not None else 0.0
                 )
                 return factor, used_damp
         factor, used_damp = GPTQ.hessian_inverse(self, H)
-        self._qronos_damping_lambda = (
-            used_damp * float(H.diagonal().mean().item())
-            if factor is not None
-            else 0.0
-        )
+        self._qronos_damping_lambda = used_damp * float(H.diagonal().mean().item()) if factor is not None else 0.0
         self._qronos_spectral_norm = None
         return factor, used_damp
 
