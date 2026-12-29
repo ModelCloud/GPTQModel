@@ -99,3 +99,65 @@ def test_sink_attention_matches_explicit_zero_value(device, dtype):
         actual, _ = eager_gqa(query, key, value, attention_mask, scale, 2, 0.0, False, sinks=sinks)
         tolerance = 1e-6 if dtype == torch.float32 else 2e-3
         torch.testing.assert_close(actual, expected, atol=tolerance, rtol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_granite_swa_attention_matches_reference(device, dtype):
+    transformers = pytest.importorskip("transformers", minversion="5.26.0")
+    from gptqmodel.models.ports.native.granite_swa.configuration_granite_swa import GraniteSWAConfig
+    from gptqmodel.models.ports.native.granite_swa.modeling_granite_swa import GraniteSWAAttention
+
+    options = {
+        "hidden_size": 32,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "intermediate_size": 64,
+        "attention_multiplier": 0.25,
+        "layer_types": ["full_attention"],
+        "sliding_window": 8,
+        "attention_bias": False,
+        "attention_dropout": 0.0,
+        "rms_norm_eps": 1e-5,
+        "vocab_size": 64,
+        "num_hidden_layers": 1,
+        "max_position_embeddings": 16,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+    }
+    local_config = GraniteSWAConfig(**options)
+    reference_config = transformers.GraniteSWAConfig(**options)
+    local_config._attn_implementation = "eager"
+    reference_config._attn_implementation = "eager"
+
+    torch.manual_seed(1234)
+    local = GraniteSWAAttention(local_config, layer_idx=0).eval()
+    reference = transformers.models.granite_swa.modeling_granite_swa.GraniteSWAAttention(
+        reference_config, layer_idx=0
+    ).eval()
+    with torch.no_grad():
+        local.sinks.copy_(torch.tensor([-3.0, -1.0, 1.0, 3.0]))
+        reference.sinks.copy_(local.sinks)
+        for local_projection, reference_projection in (
+            (local.q, reference.q_proj),
+            (local.k, reference.k_proj),
+            (local.v, reference.v_proj),
+            (local.out, reference.o_proj),
+        ):
+            reference_projection.weight.copy_(local_projection.weight)
+            if local_projection.bias is not None:
+                reference_projection.bias.copy_(local_projection.bias)
+
+    generator = torch.Generator().manual_seed(4321)
+    hidden = torch.randn(2, 8, 32, generator=generator)
+    mask = torch.zeros(1, 1, 8, 8)
+    mask.masked_fill_(torch.ones(8, 8, dtype=torch.bool).triu(1), torch.finfo(dtype).min)
+    local = local.to(device=device, dtype=dtype)
+    reference = reference.to(device=device, dtype=dtype)
+    hidden = hidden.to(device=device, dtype=dtype)
+    mask = mask.to(device=device, dtype=dtype)
+
+    actual, _ = local(hidden, None, attention_mask=mask)
+    expected, _ = reference(hidden, None, attention_mask=mask)
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=0)
