@@ -11,11 +11,13 @@ the GPTQ expert solve and packing reuse the ordinary GPTQ path.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import torch
 
 from ..utils.deterministic_order import deterministic_topk
+from .gptq import native_correction_precision
 
 
 _QESC_VARIANTS = ("frozen_teacher", "shared_w")
@@ -151,8 +153,6 @@ def qesc_calibrate_router(
             raise ValueError(
                 f"QESC teacher top-k width {top_indices.shape[1]} does not match top_k={top_k}."
             )
-    n_rows = student_inputs.shape[0]
-    k = top_indices.shape[1]
     if n_rows == 0:
         raise ValueError("QESC router calibration received zero token rows.")
 
@@ -169,40 +169,31 @@ def qesc_calibrate_router(
         teacher_inputs = teacher_inputs.to(device=device, dtype=compute_dtype)
 
     weight = initial_weight.clone()
+    design = student_inputs - teacher_inputs if variant == "shared_w" else student_inputs
+    with native_correction_precision(device):
+        student = design @ weight.T
+        target = 0.0 if variant == "shared_w" else top_values
+        diff = student.gather(-1, top_indices) - target
+        initial_loss = diff.square().sum() / diff.numel()
+        norm_sq = design.square().sum()
+        norm_value = norm_sq.item()
+        if not math.isfinite(norm_value):
+            raise ValueError("QESC router calibration has a non-finite input norm.")
+        if norm_value and steps:
+            alpha = diff.numel() / (2.0 * norm_sq)
+            for step in range(steps):
+                delta = torch.zeros_like(student)
+                delta.scatter_(-1, top_indices, diff)
+                grad = (delta.T @ design) * (2.0 / diff.numel())
+                weight = weight - alpha * grad
+                if step + 1 < steps:
+                    student = design @ weight.T
+                    diff = student.gather(-1, top_indices) - target
 
-    def _selected_logits(logits: torch.Tensor) -> torch.Tensor:
-        return logits.gather(-1, top_indices)
-
-    def _loss(current_weight: torch.Tensor) -> torch.Tensor:
-        student = student_inputs @ current_weight.T
-        if variant == "shared_w":
-            target = _selected_logits(teacher_inputs @ current_weight.T)
-        else:
-            target = top_values
-        diff = _selected_logits(student) - target
-        return diff.square().sum() / (n_rows * k)
-
-    initial_loss = _loss(weight)
-    norm_sq = student_inputs.square().sum()
-    if norm_sq.item() == 0.0 or steps == 0:
-        return weight.to(dtype=original_dtype), initial_loss.detach()
-
-    for _ in range(steps):
-        student = student_inputs @ weight.T
-        if variant == "shared_w":
-            target = _selected_logits(teacher_inputs @ weight.T)
-            right = student_inputs - teacher_inputs
-        else:
-            target = top_values
-            right = student_inputs
-        diff = _selected_logits(student) - target
-        delta = torch.zeros_like(student)
-        delta.scatter_(-1, top_indices, diff)
-        grad = (delta.T @ right) * (2.0 / (n_rows * k))
-        alpha = (n_rows * k) / (2.0 * norm_sq)
-        weight = weight - alpha * grad
-
-    return weight.to(dtype=original_dtype), initial_loss.detach()
+    updated = weight.to(dtype=original_dtype)
+    if not (torch.isfinite(updated).all() & torch.isfinite(initial_loss)):
+        raise ValueError("QESC router calibration produced a non-finite loss or stored weight.")
+    return updated, initial_loss.detach()
 
 
 def apply_router_calibration(
@@ -314,30 +305,33 @@ def validate_qesc_router(router: torch.nn.Module) -> None:
 
 def _extract_logits(
     output: Any,
-    *,
-    rows: int,
-    experts: int,
-    context: str,
+    inputs: torch.Tensor,
+    weight: torch.Tensor,
+    valid: Optional[torch.Tensor],
 ) -> torch.Tensor:
-    """Find the floating router-logits tensor in a router output.
-
-    Several MoE ports return tuples whose first elements are indices or routing
-    weights. Accept only a floating tensor shaped ``[rows, experts]`` (allowing
-    a leading batch/sequence shape) so an unsupported signature fails closed.
-    """
-    candidates = [output] if isinstance(output, torch.Tensor) else list(output) if isinstance(output, (tuple, list)) else []
+    """Require an exposed raw projection, even when routing scores have the same shape."""
+    rows, experts = inputs.shape[0], weight.shape[0]
+    candidates = output if isinstance(output, (tuple, list)) else (output,)
+    projections = {}
     for candidate in candidates:
-        if not isinstance(candidate, torch.Tensor) or not candidate.is_floating_point():
+        if not torch.is_tensor(candidate) or not candidate.is_floating_point() or not candidate.ndim:
             continue
-        if candidate.shape[-1] != experts:
+        if candidate.shape[-1] != experts or candidate.numel() != rows * experts:
             continue
-        if candidate.numel() != rows * experts:
-            continue
-        return candidate.reshape(-1, experts)
+        logits = candidate.reshape(rows, experts)
+        if valid is not None:
+            logits = logits[valid]
+        # Some routers project in their source dtype and widen the logits.
+        # Others widen the operands before projecting.
+        for dtype in dict.fromkeys((weight.dtype, candidate.dtype)):
+            if dtype not in projections:
+                projected = torch.nn.functional.linear(inputs.to(dtype), weight.to(dtype))
+                projections[dtype] = projected if valid is None else projected[valid]
+            if torch.allclose(logits, projections[dtype].to(logits.dtype)):
+                return logits
     raise TypeError(
-        f"QESC {context} could not identify router logits with shape "
-        f"[rows, {experts}] (rows={rows}); router output must expose a floating "
-        "logits tensor. Unsupported router signatures fail closed."
+        "QESC teacher capture could not identify raw router logits from the router's "
+        "input and weight. The router must expose its bias-free linear projection."
     )
 
 
@@ -369,6 +363,8 @@ def collect_qesc_teacher_cache(
             device = next(model.parameters()).device
         except StopIteration:
             device = torch.device("cpu")
+    else:
+        device = torch.device(device)
 
     router_ids = {id(module) for _, module in routers}
     cache: Dict[int, Dict[int, Dict[str, torch.Tensor]]] = {
@@ -405,13 +401,8 @@ def collect_qesc_teacher_cache(
                 raise ValueError("QESC teacher capture saw a router without tensor input")
             experts = _module.weight.shape[0]
             inputs = inputs.reshape(-1, inputs.shape[-1])
-            logits = _extract_logits(
-                output,
-                rows=inputs.shape[0],
-                experts=experts,
-                context="teacher capture",
-            )
             mask = active_batch.get("mask")
+            valid = None
             if mask is not None:
                 valid = mask.reshape(-1).to(device=inputs.device, dtype=torch.bool)
                 if valid.numel() != inputs.shape[0]:
@@ -419,8 +410,9 @@ def collect_qesc_teacher_cache(
                         "QESC teacher capture attention mask row count "
                         f"({valid.numel()}) does not match router rows ({inputs.shape[0]})."
                     )
+            logits = _extract_logits(output, inputs, _module.weight, valid)
+            if valid is not None:
                 inputs = inputs[valid]
-                logits = logits[valid]
             if variant == "frozen_teacher":
                 top_values, top_indices = qesc_teacher_mask(logits, top_k)
                 value_dtype = (
@@ -434,8 +426,8 @@ def collect_qesc_teacher_cache(
                     else torch.int64
                 )
                 payload = {
-                    "top_values": top_values.detach().to(device="cpu", dtype=value_dtype),
-                    "top_indices": top_indices.detach().to(device="cpu", dtype=index_dtype),
+                    "top_values": top_values.detach().to(device="cpu", dtype=value_dtype, copy=True),
+                    "top_indices": top_indices.detach().to(device="cpu", dtype=index_dtype, copy=True),
                 }
             else:
                 value_dtype = (
@@ -463,7 +455,7 @@ def collect_qesc_teacher_cache(
     training_states = {module: module.training for module in model.modules()}
     model.eval()
     try:
-        with torch.no_grad():
+        with torch.no_grad(), native_correction_precision(device):
             for batch_index, raw_batch in enumerate(batches):
                 batch_count = batch_index + 1
                 batch = dict(raw_batch)

@@ -80,6 +80,47 @@ def test_qesc_shared_control_can_reach_zero_loss():
     torch.testing.assert_close(W, W0, atol=1e-8, rtol=0)
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
+def test_qesc_solve_ignores_autocast(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm is required")
+    xq = torch.tensor([[1.0625]], device=device)
+    initial = torch.tensor([[1.0625]], device=device)
+    teacher = torch.tensor([[1.0]], device=device)
+    expected = teacher / xq
+    with torch.autocast(device, dtype=torch.bfloat16):
+        updated, loss = _qesc().qesc_calibrate_router(teacher, xq, initial, top_k=1, steps=1)
+        assert torch.is_autocast_enabled(device)
+    torch.testing.assert_close(updated, expected, atol=1e-7, rtol=0)
+    torch.testing.assert_close(loss, (xq * initial - teacher).square().squeeze(), atol=1e-7, rtol=0)
+
+
+def test_qesc_does_not_write_a_router_update_that_overflows_storage():
+    router = nn.Linear(1, 1, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        router.weight.fill_(1)
+    inputs = torch.tensor([[0.5]])
+    teacher = {"logits": torch.tensor([[40000.0]])}
+    with pytest.raises(ValueError, match="non-finite"):
+        _qesc().apply_router_calibration(router, teacher, inputs, top_k=1, steps=1)
+    torch.testing.assert_close(router.weight, torch.ones_like(router.weight))
+
+    teacher["logits"].fill_(30000)
+    _qesc().apply_router_calibration(router, teacher, inputs, top_k=1, steps=1)
+    torch.testing.assert_close(router.weight, torch.full_like(router.weight, 60000))
+
+
+def test_qesc_shared_control_uses_the_input_difference_for_its_step_size():
+    x = torch.tensor([[-1.0]])
+    xq = torch.tensor([[1.0]])
+    weight = torch.ones(1, 1)
+    updated, loss = _qesc().qesc_calibrate_router(
+        x @ weight.T, xq, weight, top_k=1, steps=1, variant="shared_w", teacher_inputs=x
+    )
+    torch.testing.assert_close(loss, torch.tensor(4.0))
+    torch.testing.assert_close(updated, torch.zeros_like(weight))
+
+
 def test_qesc_gradient_matches_finite_difference():
     qesc = _qesc()
     torch.manual_seed(0)
@@ -237,23 +278,32 @@ def test_qesc_config_dynamic_overrides_are_restricted():
             QescConfig(qesc_top_k=2, dynamic={"model.layers.0.*": rule})
 
 
-def test_qesc_kernel_backend_aliases_to_gptq():
-    from gptqmodel.utils.backend import BACKEND, normalize_backend
-    from gptqmodel.utils.importer import select_quant_linear
+@pytest.mark.parametrize("backend", ["auto", "torch"])
+@pytest.mark.parametrize("checkpoint_format", [FORMAT.GPTQ, FORMAT.GPTQ_V2])
+def test_qesc_kernel_backend_aliases_to_gptq(backend, checkpoint_format):
+    from gptqmodel.utils.backend import normalize_backend
+    from gptqmodel.utils.importer import hf_select_quant_linear_v2, select_quant_linear
 
-    assert normalize_backend(BACKEND.TORCH, quant_method=METHOD.QESC) == BACKEND.GPTQ_TORCH
-    kernel = select_quant_linear(
-        bits=4,
-        group_size=16,
-        desc_act=False,
-        sym=True,
-        device=torch.device("cpu"),
-        backend=BACKEND.TORCH,
-        format=FORMAT.GPTQ,
-        quant_method=METHOD.QESC,
-        pack=False,
+    assert normalize_backend(backend, quant_method=METHOD.QESC) == normalize_backend(
+        backend, quant_method=METHOD.GPTQ
     )
-    assert issubclass(kernel, torch.nn.Module)
+    options = {
+        "bits": 4,
+        "group_size": 16,
+        "desc_act": False,
+        "sym": True,
+        "backend": backend,
+        "format": checkpoint_format,
+        "pack": False,
+        "in_features": 128,
+        "out_features": 128,
+    }
+    assert select_quant_linear(
+        device=torch.device("cpu"), quant_method=METHOD.QESC, **options
+    ) is select_quant_linear(device=torch.device("cpu"), quant_method=METHOD.GPTQ, **options)
+    assert hf_select_quant_linear_v2(
+        quant_method="qesc", **options
+    ) is hf_select_quant_linear_v2(quant_method="gptq", **options)
 
 
 def _tiny_qwen3_moe_dir(root: Path) -> Path:
@@ -308,7 +358,10 @@ def _qesc_calibration():
     ]
 
 
-def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path):
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
+def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm is required")
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel import QuantizeConfig as PublicQuantizeConfig
     from gptqmodel.quantization.config import (
@@ -318,17 +371,18 @@ def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path):
     )
 
     model_dir = _tiny_qwen3_moe_dir(tmp_path / "native")
+    backend = BACKEND.GPTQ_TORCH
     qcfg = PublicQuantizeConfig(
         method=METHOD.QESC,
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        device=device,
         qesc_top_k=3,
         qesc_steps=2,
         offload_to_disk=False,
     )
-    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quant=qcfg, backend=backend)
     router = model.model.model.layers[0].mlp.router
     before = router.weight.detach().clone()
     bad_cfg = PublicQuantizeConfig(
@@ -336,23 +390,23 @@ def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path):
         bits=4,
         group_size=16,
         desc_act=False,
-        device="cpu",
+        device=device,
         qesc_top_k=3,
         qesc_steps=2,
         true_sequential=False,
         offload_to_disk=False,
     )
-    bad_model = GPTQModel.load(str(model_dir), quant=bad_cfg, backend=BACKEND.TORCH)
+    bad_model = GPTQModel.load(str(model_dir), quant=bad_cfg, backend=backend)
     with pytest.raises(ValueError, match="true_sequential"):
         bad_model.quantize(
             CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),
-            backend=BACKEND.TORCH,
+            backend=backend,
         )
     with pytest.raises(NotImplementedError, match="embed"):
         model.quantize(
             CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),
             embed=QuantizeEmbed.OUTPUT,
-            backend=BACKEND.TORCH,
+            backend=backend,
         )
     with pytest.raises(ValueError, match="attention-sink"):
         model.quantize(
@@ -362,12 +416,14 @@ def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path):
                 min_length=1,
                 attention_sink=(SinkTokenPolicy(token_id=1, exclude=True),),
             ),
-            backend=BACKEND.TORCH,
+            backend=backend,
         )
-    model.quantize(
-        CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),
-        backend=BACKEND.TORCH,
-    )
+    with torch.autocast(device, dtype=torch.bfloat16):
+        model.quantize(
+            CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),
+            backend=backend,
+        )
+        assert torch.is_autocast_enabled(device)
     assert model.quantized
     assert model.quantize_config.method == METHOD.QESC
     assert model.quantize_config.qesc_top_k == 3
@@ -379,25 +435,25 @@ def test_qesc_tiny_moe_end_to_end_roundtrip(tmp_path: Path):
         model.requantize(
             CalibrationConfig(dataset=_qesc_calibration(), batch_size=1, min_length=1, attention_sink=()),
             embed=QuantizeEmbed.OUTPUT,
-            backend=BACKEND.TORCH,
+            backend=backend,
         )
 
     saved = tmp_path / "saved"
     model.save(str(saved))
-    from safetensors import safe_open
+    from gptqmodel.weight_loader import safe_open
 
     with safe_open(str(saved / "model.safetensors"), framework="pt", device="cpu") as handle:
         keys = list(handle.keys())
         router_key = "model.layers.0.mlp.router.weight"
         assert router_key in keys
         assert not any("teacher" in key.lower() or "qesc" in key.lower() for key in keys)
-        assert torch.equal(handle.get_tensor(router_key), after)
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu")
+        assert torch.equal(handle.get_tensor(router_key), after.cpu())
+    reloaded = GPTQModel.load(str(saved), backend=backend, device=device)
     assert reloaded.quantize_config.method == METHOD.QESC
     assert reloaded.quantize_config.qesc_top_k == 3
     assert reloaded.quantize_config.qesc_steps == 2
     reloaded_router = reloaded.model.model.layers[0].mlp.router
-    assert torch.equal(reloaded_router.weight, after)
-    ids = torch.tensor([[1, 3, 4, 5]], dtype=torch.long)
+    assert torch.equal(reloaded_router.weight.cpu(), after.cpu())
+    ids = torch.tensor([[1, 3, 4, 5]], dtype=torch.long, device=reloaded_router.weight.device)
     out = reloaded.generate(ids, attention_mask=torch.ones_like(ids), max_new_tokens=2, do_sample=False)
     assert out.shape == (1, 6)

@@ -4076,7 +4076,14 @@ class BaseQModel(nn.Module):
             deterministic=_needs_deterministic_hessian(run_plan)
             or (run_plan.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset())
         )
-        with blas_context:
+        precision_context = nullcontext()
+        if self.quantize_config.method == METHOD.QESC:
+            from ..quantization.gptq import native_correction_precision
+
+            precision_context = native_correction_precision(
+                as_torch_device(self.quantize_config.device or CPU)
+            )
+        with blas_context, precision_context:
             if is_ostquant:
                 from ..quantization.ost import apply_ostquant
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 import torch
 from torch import nn
 
@@ -73,6 +74,19 @@ def test_qesc_teacher_capture_excludes_padding_and_aligns_batches():
     assert entry["top_indices"].min() >= 0 and entry["top_indices"].max() < 3
 
 
+def test_qesc_fp64_teacher_cache_stores_only_selected_values():
+    router = _ToyRouter(hidden=4, experts=32, top_k=2).double()
+    inputs = torch.ones(1, 4, dtype=torch.float64)
+    with torch.no_grad():
+        router.weight.fill_(1)
+    cache = qesc.collect_qesc_teacher_cache(router, [{"hidden": inputs}], top_k=2)
+    entry = cache[id(router)][0]
+    assert entry["top_indices"].tolist() == [[0, 1]]
+    values = entry["top_values"]
+    assert values.tolist() == [[4.0, 4.0]]
+    assert values.untyped_storage().nbytes() == values.numel() * values.element_size()
+
+
 def test_qesc_teacher_capture_shared_w_keeps_logits_and_inputs():
     torch.manual_seed(0)
     model = _ToyMoe()
@@ -119,6 +133,23 @@ def test_qesc_teacher_capture_rejects_router_without_logits():
         assert "router logits" in str(exc)
     else:  # pragma: no cover - fail-closed guard
         raise AssertionError("unsupported router signature must fail closed")
+
+
+def test_qesc_teacher_capture_rejects_probabilities_in_place_of_logits():
+    class _ProbabilityRouter(_ToyRouter):
+        def forward(self, x):
+            logits, _, indices = super().forward(x)
+            probabilities = logits.softmax(-1)
+            return probabilities, probabilities.gather(-1, indices), indices
+
+    router = _ProbabilityRouter(hidden=4, experts=3, top_k=2)
+    inputs = torch.ones(2, 4)
+    with torch.no_grad():
+        router.weight.copy_(torch.arange(12).reshape(3, 4))
+    with pytest.raises(TypeError, match="router logits"):
+        qesc.collect_qesc_teacher_cache(router, [{"hidden": inputs}], top_k=1)
+    assert router.training
+    assert not router._forward_hooks
 
 
 def test_qesc_teacher_capture_rejects_biased_or_grouped_router_semantics():

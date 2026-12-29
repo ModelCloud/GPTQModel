@@ -41,11 +41,17 @@ L = ||M ⊙ (S - T)||²_F / (N K)
 ```
 
 The optimizer starts at `W0`, runs fixed-step full-batch gradient descent on
-an FP32 copy (or an FP64 copy for FP64 inputs), and writes the rounded result
-back in the original dtype. The step size is `N K / (2 ||Xq||²_F)`; zero
-student input leaves the weight unchanged. Ties resolve to the lower expert
-index with `deterministic_topk`. Padding rows are excluded from teacher and
-student calibration.
+an FP32 copy (or an FP64 copy for FP64 router weights), and writes the rounded
+result back in the original dtype after checking that it is finite. QESC
+disables ambient autocast for calibration and replay. The step size is
+`N K / (2 ||Xq||²_F)`. Zero student input leaves the weight unchanged. Ties
+resolve to the lower expert index. Padding rows are excluded from teacher
+and student calibration.
+
+Equation 5 in the paper uses the same `W` notation on both sides. The
+production objective above freezes the teacher at `W0`. The internal
+`shared_w` control uses `(Xq - X) Wᵀ` and sets the step size from the norm of
+that input difference.
 
 ## Lifecycle
 
@@ -59,8 +65,26 @@ student calibration.
 4. The normal routed-expert capture pass then runs under the updated router,
    and the experts use the ordinary GPTQ solve.
 
-Teacher tensors are transient: they are released after calibration and never
-enter the checkpoint.
+```mermaid
+flowchart TD
+    A["BaseQModel.quantize"] --> B["collect_qesc_teacher_cache"]
+    B -->|Valid router logits| C["GPTQProcessor quantizes attention"]
+    B -->|Unsupported router or capture| X["Raise before quantizing layers"]
+    C --> D["QESCProcessor.prepare_subset_forward_capture"]
+    D -->|Finite router update| E["Replay experts with calibrated routing"]
+    D -->|Batch mismatch or invalid update| Y["Raise before router write-back"]
+    E --> F["GPTQ solve and pack"]
+    F --> G["Save GPTQ tensors and dense router weights"]
+```
+
+| Stage | GPTQ | QESC |
+| --- | --- | --- |
+| Before layer processing | Prepare calibration batches | Also capture frozen teacher Top-K targets |
+| After quantizing layer attention | Capture routed-expert inputs | Calibrate the router, then capture routed-expert inputs |
+| Export | Pack GPTQ tensors | Pack the same GPTQ layout and save the calibrated dense router |
+
+Each router's teacher tensors are released after calibration. Checkpoints
+contain the calibrated router weights and the QESC configuration.
 
 ## Router support
 
@@ -69,9 +93,9 @@ the router input and a 2-D router weight. Router discovery recognizes modules
 with `Router`/`Gate` class names, modules exposing `top_k`, and linear modules
 named `router`.
 
-The implementation fails closed for router bias, non-zero correction bias,
-group-limited Top-K, and routers that require extra tensor inputs. These
-semantics change the selected expert set relative to the plain-logit objective.
+The teacher verifies that the router exposes its bias-free linear projection.
+The implementation rejects probability-only outputs, router bias, non-zero
+correction bias, group-limited Top-K, and unsupported extra tensor inputs.
 
 ## Limitations
 
@@ -95,8 +119,8 @@ semantics change the selected expert set relative to the plain-logit objective.
 
 ## Validation
 
-The following end-to-end scores were measured by reloading the saved
-checkpoints and evaluating causal-LM loss on fixed WikiText-2
+The original validation run measured these end-to-end scores by reloading
+saved checkpoints and evaluating causal-LM loss on fixed WikiText-2
 (`wikitext-2-raw-v1`) test windows. Dense, GPTQ, and QESC used the same
 4-bit symmetric configuration with group size 128 and `desc_act=False`.
 
