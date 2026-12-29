@@ -3,6 +3,7 @@
 
 """Processor, capture and checkpoint integration for the ResComp solver."""
 
+import json
 import threading
 from types import SimpleNamespace
 
@@ -157,16 +158,26 @@ def test_dynamic_rescomp_conflicts_with_run_level_mock_quantization():
         clone_gptq_config_for_module(config, "model.layers.0.self_attn.q")
 
 
-def test_dynamic_rescomp_disabled_with_run_level_mock_quantization():
-    config = GPTQConfig(
-        bits=4,
-        offload_to_disk=False,
-        mock_quantization=True,
-        dynamic={r".*\.q$": {"rescomp": False}},
-    )
-    clone = clone_gptq_config_for_module(config, "model.layers.0.self_attn.q")
-    assert clone.rescomp is None
-    assert clone.mock_quantization is True
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"dynamic": {r".*\.q$": {"rescomp": False}}},
+        {"dynamic": {r".*\.q$": {"rescomp": {"alpha": 0.0, "beta": 0.0}}}},
+        {"rescomp": ResCompConfig(alpha=0.0, beta=0.0)},
+    ],
+    ids=["dynamic-disabled", "dynamic-zero", "run-level-zero"],
+)
+def test_inactive_rescomp_uses_mock_gptq(settings):
+    config = GPTQConfig(bits=4, offload_to_disk=False, mock_quantization=True, **settings)
+    processor = GPTQProcessor(tokenizer=None, qcfg=config, calibration=CalibrationConfig())
+    named = _named_linear("self_attn.q")
+    processor.preprocess(named)
+
+    task = processor.tasks[named.name]
+    assert type(task) is GPTQ
+    assert task.qcfg.rescomp is None
+    assert task.qcfg.mock_quantization is True
+    task.free()
 
 
 @pytest.mark.parametrize(
@@ -427,7 +438,8 @@ def _tiny_checkpoint(directory):
     ).save_pretrained(directory)
 
 
-def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path):
+@pytest.mark.parametrize("legacy_mock", [False, True], ids=["current", "legacy-mock"])
+def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path, legacy_mock):
     source = tmp_path / "source"
     source.mkdir()
     _tiny_checkpoint(source)
@@ -456,13 +468,22 @@ def test_rescomp_quantize_save_and_reload_tiny_model(tmp_path):
 
     destination = tmp_path / "quantized"
     model.save(destination)
+    if legacy_mock:
+        config_path = destination / "quantize_config.json"
+        payload = json.loads(config_path.read_text())
+        payload["meta"]["mock_quantization"] = True
+        config_path.write_text(json.dumps(payload))
     reloaded = GPTQModel.load(
-        str(destination), dtype=torch.float16, backend=BACKEND.TORCH
+        str(destination), dtype=torch.float16, backend=BACKEND.TORCH, placement="cpu"
     )
     assert isinstance(reloaded.quantize_config.rescomp, ResCompConfig)
     assert reloaded.quantize_config.rescomp.alpha == pytest.approx(0.5)
     assert reloaded.quantize_config.rescomp.beta == pytest.approx(0.75)
     assert reloaded.quantize_config.sym is False
+    assert reloaded.quantize_config.mock_quantization is False
+    torch.testing.assert_close(
+        reloaded.model.model.layers[0].self_attn.q.qweight, projection.qweight, rtol=0, atol=0
+    )
     with torch.inference_mode():
         logits = reloaded.model(input_ids=input_ids).logits
     assert torch.isfinite(logits).all()

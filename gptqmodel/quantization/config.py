@@ -9625,6 +9625,15 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         target_cls = cls if cls not in {BaseQuantizeConfig, QuantizeConfig} else _resolve_quantize_config_class(normalized)
         normalized = _drop_unapplied_smoothers(normalized, target_cls)
         normalized = _drop_unapplied_options(normalized, target_cls)
+        if (
+            effective_method is METHOD.GPTQ
+            and normalized.get("mock_quantization") is True
+            and _rescomp_active_from_override(normalized.get("rescomp"))
+        ):
+            # Older checkpoints could record mock mode alongside a calibrated
+            # ResComp solve. The flag is irrelevant when loading packed weights.
+            log.warn("QuantizeConfig: Ignoring `mock_quantization` in a checkpoint with active ResComp.")
+            normalized = _drop_option_key(normalized, "mock_quantization")
         normalized = _normalize_quantize_config_payload_for_target_cls(target_cls, normalized)
         if issubclass(target_cls, FTQConfig) and "fine_delta_mode" not in normalized:
             # Checkpoints written before the step selection was recorded used
@@ -10104,7 +10113,7 @@ class GPTQConfig(PreProcessorConfig):
                 f"GPTQConfig: `rescomp` is only supported for method `gptq`; "
                 f"method `{self.method.value}` cannot use it."
             )
-        if self.mock_quantization:
+        if self.mock_quantization and self.rescomp.active:
             raise ValueError("GPTQConfig: `rescomp` is incompatible with mock quantization.")
         if self.gptaq is not None or self.foem is not None:
             raise ValueError(
