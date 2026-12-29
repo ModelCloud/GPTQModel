@@ -780,6 +780,7 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.ast.configuration.ASTConfig": ["audio-spectrogram-transformer"],
     "gptqmodel.models.ports.swin.configuration.SwinConfig": ["swin"],
+    "gptqmodel.models.ports.vit.configuration.ViTConfig": ["vit"],
     "gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig": ["depth_anything"],
     "gptqmodel.models.ports.dinov2.configuration.Dinov2Config": ["dinov2"],
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [

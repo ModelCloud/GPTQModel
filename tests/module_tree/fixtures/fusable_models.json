@@ -136,6 +136,10 @@
       "definition": "SwinQModel",
       "reason": "Shifted-window classification attention has no qualified fusion profile."
     },
+    "vit": {
+      "definition": "ViTQModel",
+      "reason": "ViT uses bidirectional attention. Projection fusion remains unqualified."
+    },
     "depth_anything": {
       "definition": "DepthAnythingQModel",
       "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."

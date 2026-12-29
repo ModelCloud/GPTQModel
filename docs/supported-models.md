@@ -189,6 +189,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PP-Chart2Table](#pp-chart2table) | `pp_chart2table` |
 | [PP-FormulaNet](#pp-formulanet) | `pp_formulanet` |
 | [DINOv2 Small](#dinov2-small) | `dinov2` |
+| [ViT Base](#vit-image-classification) | `vit` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [Swin Tiny](#swin-tiny) | `swin` |
 | [D-FINE Nano](#d-fine-nano) | `d_fine` |
@@ -1020,6 +1021,28 @@ For calibration, supply a list of processor output dictionaries. GPTQ and plain
 AWQ pack the 12 attention and MLP projections in the two final-stage blocks.
 The patch embedding, earlier stages, relative position tables, norms and
 classification head use dense weights. CPU validation used 4 bits and group size 64.
+
+### ViT image classification
+
+[Google ViT Base Patch16 224](https://huggingface.co/google/vit-base-patch16-224/tree/3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3)
+accepts RGB images and returns ImageNet class logits. The native image
+processor resizes and normalizes the input. The checkpoint includes a dense
+classifier and patch embeddings. GPTQ and plain AWQ pack the four attention
+and two MLP projections in each of the twelve encoder blocks.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/vit-base-patch16-224", device="cpu")
+pixels = model.processor(Image.open("photo.jpg").convert("RGB"))
+label = model(**pixels).logits.argmax(-1).item()
+print(model.model.config.id2label[label])
+```
+
+For calibration, pass a list of processor outputs as tensor dictionaries,
+one per image. The released checkpoint uses 224 × 224 pixels. To run a
+different patch grid, pass `interpolate_pos_encoding=True` in the forward call.
 
 ### Depth Anything V2 Small
 
