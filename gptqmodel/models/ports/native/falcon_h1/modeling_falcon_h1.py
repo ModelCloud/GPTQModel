@@ -215,9 +215,9 @@ class FalconH1Mixer(nn.Module):
         y, state = _scan(signal, dt, b, c, self, initial)
         if cache is not None:
             cache.update_recurrent_state(state, self.layer_idx)
-        y = y.flatten(-2).to(x.dtype)
+        y = y.flatten(-2)
         y = self.norm(y, gate) if self.config.mamba_rms_norm else y * F.silu(gate)
-        return self.out_proj(y)
+        return self.out_proj(y.to(x.dtype))
 
 
 class FalconH1DecoderLayer(GradientCheckpointingLayer):
