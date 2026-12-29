@@ -187,14 +187,18 @@ example, a checkpoint’s `q_proj` weight and bias keep their individual
 dtypes when loaded as `q`. Use the model path ending in `q` for dynamic
 overrides. Converter inputs retain their original keys.
 
+The loader sorts checkpoint names in natural order before fetching values.
+This avoids allocating a temporary pair for every name and tensor handle.
 If no direct rename changes a lookup key, the dtype planner reads the
 original checkpoint mapping. It still records the load order so stateful
 renames run once.
 
 ```mermaid
 flowchart LR
-    A[Canonical checkpoint keys] -->|Before| B[Copy all entries into a new mapping]
-    A -->|Now| C[Reuse the checkpoint mapping]
+    A[Checkpoint] -->|Before| B[Sort name and tensor pairs]
+    A -->|Now| C[Sort names only]
+    C --> D[Fetch each value in order]
+    D --> E[Reuse mapping for canonical keys]
 ```
 
 ```mermaid
