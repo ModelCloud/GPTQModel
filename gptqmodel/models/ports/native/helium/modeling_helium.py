@@ -7,7 +7,7 @@ from ...runtime import GenerationMixin
 from ...runtime import GenericForSequenceClassification, GenericForTokenClassification
 
 from gptqmodel_torch.attention import repeat_kv as repeat_kv
-from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ...runtime import GradientCheckpointingLayer
@@ -20,7 +20,7 @@ from ..gemma.modeling_gemma import GemmaAttention, GemmaDecoderLayer
 from .configuration_helium import HeliumConfig
 
 
-class HeliumRMSNorm(LlamaRMSNorm):
+class HeliumRMSNorm(Float32GainRMSNorm):
     pass
 
 
