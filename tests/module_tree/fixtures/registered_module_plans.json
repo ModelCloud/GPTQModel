@@ -9,6 +9,7 @@
     "pp_formulanet": "PPFormulaNetQModel",
     "audio-spectrogram-transformer": "ASTQModel",
     "swin": "SwinQModel",
+    "vit": "ViTQModel",
     "depth_anything": "DepthAnythingQModel",
     "dinov2": "Dinov2QModel",
     "pp_ocrv5_mobile_rec": "PPOCRV5MobileRecQModel",
@@ -1338,6 +1339,17 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "ViTQModel/gptq": {
+      "layers": ["vit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
       ]
