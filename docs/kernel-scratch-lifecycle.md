@@ -3182,6 +3182,126 @@ Measured on RTX 4090 and RTX 5090; the full before/after tables, diagrams and
 reproduction command are in
 [GPU linear algebra](gpu-linalg.md#bounded-cholesky-inverse-and-jacobi-svd-scratch).
 
+### Feature-axis norm fallbacks and CPU exceptional rows
+
+On CUDA, `torch.linalg.vector_norm` widens the whole operand when the reduced
+axis is not the last one.  A `4096 x 8192` FP16 or BF16 matrix therefore adds a
+128 MiB FP32 plane, or a 512 MiB FP64 plane when `dtype=torch.float64` is
+requested.  `linalg_dispatch("vector_norm", ...)` now asks `try_gpu` first and,
+when it returns `None`, calls `_gpu_vector_norm.vector_norm_fallback`.  Large
+feature-axis L2 inputs on a supported device run the native `feature_norm`
+kernel directly, which reads FP16/BF16 and writes one FP32 scalar per column;
+when `dtype=None` the result is cast back to the input dtype.  A large FP64
+request tiles columns at `_FEATURE_NORM_TILE_ELEMENTS` (1 Mi-element), calls
+Torch on each tile, and concatenates the outputs.  Small tensors, explicit
+`out`, autograd, autocast, compiled calls and functorch transforms keep the
+original Torch path.
+
+On CPU, `range_safe_vector_norm_rows` still computes native FP32 row norms and
+recomputes only out-of-range rows in FP64.  It now processes those exceptional
+rows in chunks of at most `_CPU_EXCEPTIONAL_ROW_ELEMENTS` (1 Mi-element)
+instead of copying every flagged row at once.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: unbounded widening"]
+        A["torch.linalg.vector_norm x, dim=0"] --> B["Widen whole input<br/>FP32: 128 MiB at 4096x8192<br/>FP64: 512 MiB"]
+        B --> C["Reduce widened tensor"]
+        C --> D["Column norms"]
+        E["range_safe_vector_norm_rows CPU"] --> F["index_select all exceptional rows<br/>up to 128 MiB copy"]
+        F --> G["Recompute FP64 norms"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: bounded fallbacks"]
+        D0["linalg_dispatch vector_norm"] --> T{"try_gpu result?"}
+        T -- yes --> N0["Native envelope kernel"]
+        T -- no --> FB["vector_norm_fallback"]
+        FB --> C1{"Large feature-axis<br/>low-precision L2?"}
+        C1 -- yes --> K1["feature_norm reads FP16/BF16<br/>writes one FP32 scalar per column"]
+        C1 -- no --> C2{"dtype=float64<br/>large?"}
+        C2 -- yes --> K2["Tile columns at 1 Mi-element<br/>call Torch per tile and concatenate"]
+        C2 -- no --> T0["Original Torch call"]
+        R0["range_safe_vector_norm_rows CPU"] --> R1["Chunk exceptional rows<br/>at most 1 Mi-element"]
+        R1 --> R2["Same per-row FP64 reduction"]
+    end
+```
+
+| Path | Before | After |
+| --- | --- | --- |
+| CUDA feature-axis L2, `dtype=None` or `float32` | Full FP32 widening of the input | `feature_norm` reads FP16/BF16 directly; output is one value per column |
+| CUDA feature-axis `dtype=torch.float64` | Full FP64 widening | Tiled Torch calls over at most 1 Mi-element, concatenated |
+| CPU exceptional rows in `range_safe_vector_norm_rows` | One `index_select` copy of every exceptional row | Bounded 1 Mi-element row chunks with the same FP64 reduction |
+| Small tensors, `out`, autograd, autocast, compiled calls | Torch | Torch (unchanged) |
+
+Measured on RTX 4090 and RTX 5090 (torch 2.15.0+cu132); peak is the
+`torch.cuda.max_memory_allocated` delta for one call and latency is the median
+of ten calls.  CPU values use one thread and an all-exceptional `2**-70`
+input.
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| RTX 4090, `vector_norm` 4096x8192 BF16 `dim=0`, `dtype=None` | 96.02 MiB / 0.028 ms | 0.05 MiB / 0.056 ms | −96 MiB, +0.028 ms |
+| RTX 5090, `vector_norm` 4096x8192 BF16 `dim=0`, `dtype=None` | 128.02 MiB / 0.021 ms | 0.05 MiB / 0.047 ms | −128 MiB, +0.026 ms |
+| RTX 4090, same shape, `dtype=float64` | 448.06 MiB / 0.66 ms | 24.06 MiB / 0.58 ms | −424 MiB, −0.08 ms |
+| RTX 5090, same shape, `dtype=float64` | 512.06 MiB / 0.39 ms | 24.06 MiB / 0.66 ms | −488 MiB, +0.27 ms |
+| CPU 4096x8192 all-exceptional, BF16 | 64.09 MiB / 153.54 ms | 4.06 MiB / 62.28 ms | −60 MiB, −91 ms |
+| CPU 4096x8192 all-exceptional, FP32 | 128.09 MiB / 153.95 ms | 8.06 MiB / 23.63 ms | −120 MiB, −130 ms |
+
+The CUDA fallback is memory-first: on the RTX 4090 shape above it takes about
+0.028 ms longer than the Torch widening path while removing the 96–512 MiB
+plane.  `vector_norm_supported` and the measured speed envelope were left
+unchanged.
+
+### Blocked FP64 QR panel scratch
+
+`qr_blocked` previously kept a WY update buffer for every panel, totalling
+about `n² / 2` doubles.  Factorization applied one panel immediately to the
+trailing columns, and Q replay read each stored panel later.  The kernel now
+allocates one `n * kPanelColumns` (8 columns) scratch panel.  Factorization
+overwrites it for each panel; replay recomputes each panel's W from the stored
+reflectors, `tau` and `Gram` with `cutlass_wy_kernel` before applying it to Q.
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: all panel W buffers retained"]
+        A["qr_blocked"] --> B["Allocate sum width*(n-offset)<br/>about n²/2 doubles"]
+        B --> C["Factor each panel and apply its W"]
+        C --> D["Replay Q from stored W panels"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: one panel scratch plus replay recomputation"]
+        A["qr_blocked"] --> B["Allocate n * kPanelColumns doubles"]
+        B --> C["Factor panel, write W, update trailing columns"]
+        C --> D["Replay Q: cutlass_wy_kernel recomputes W<br/>from reflectors, tau and Gram"]
+        D --> E["apply_panel updates Q"]
+    end
+```
+
+| Scratch | Before | After |
+| --- | --- | --- |
+| WY update storage | One W buffer per panel, about `n²/2` doubles | One `n * kPanelColumns` buffer reused per panel |
+| Q replay | Reads stored W for every panel | Recomputes W from reflectors, `tau` and `Gram` before applying |
+| Order 2048 peak / latency on RTX 4090 | 80.20 MiB / 45.22 ms | 64.27 MiB / 47.02 ms |
+| Order 1024 peak / latency on RTX 4090 | 21.05 MiB / 12.14 ms | 16.13 MiB / 13.02 ms |
+| Order 512 peak / latency on RTX 4090 | 5.05 MiB / 3.84 ms | 4.07 MiB / 4.28 ms |
+
+The single-panel scratch cuts peak VRAM by about 20% at the measured orders
+and costs about 7–11% QR latency from the extra WY launch per panel.  Full
+diagrams and reproduction notes are in
+[GPU linear algebra](gpu-linalg.md#bounded-norm-fallbacks-and-blocked-qr-scratch).
+
+```bash
+PYTHONPATH=. python scripts/bench_torch_linalg_scratch.py cpu_range
+PYTHONPATH=. python scripts/bench_torch_linalg_scratch.py cuda_vnorm
+PYTHONPATH=. python scripts/bench_torch_linalg_scratch.py cuda_qr
+```
+
 ## Tenstorrent int4 staging and Triton negative views
 
 The TT int4 host helpers and the out-axis block-float Triton projection no

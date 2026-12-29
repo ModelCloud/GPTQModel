@@ -3,9 +3,11 @@
 """Parity and fallback coverage for the native CUDA and HIP vector norms."""
 
 import math
+import weakref
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel_torch.linalg._gpu_bridge import _device_target, supported_device
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch, try_gpu
@@ -17,6 +19,58 @@ from gptqmodel_torch.linalg._gpu_vector_norm import (
     vector_norm,
     vector_norm_supported,
 )
+
+
+class _LiveBytesProbe(TorchDispatchMode):
+    """Peak live storage bytes created during a probed CPU call."""
+
+    def __init__(self, ignore=()):
+        super().__init__()
+        self._refs = {}
+        self.peak = 0
+        self._ignore = {
+            tensor.untyped_storage().data_ptr()
+            for tensor in ignore
+            if isinstance(tensor, torch.Tensor) and tensor.numel() > 0
+        }
+
+    def _clean(self):
+        for ptr in [ptr for ptr, (ref, _) in self._refs.items() if ref() is None]:
+            del self._refs[ptr]
+
+    def _track(self, result):
+        items = (
+            [result]
+            if isinstance(result, torch.Tensor)
+            else [item for item in result if isinstance(item, torch.Tensor)]
+            if isinstance(result, (tuple, list))
+            else []
+        )
+        self._clean()
+        for tensor in items:
+            if tensor.numel() == 0:
+                continue
+            storage = tensor.untyped_storage()
+            ptr = storage.data_ptr()
+            if ptr in self._refs or ptr in self._ignore:
+                continue
+            self._refs[ptr] = (weakref.ref(storage), storage.nbytes())
+        self.peak = max(self.peak, sum(size for _, size in self._refs.values()))
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        result = func(*args, **(kwargs or {}))
+        self._track(result)
+        return result
+
+
+def _cuda_peak_allocated_delta(call):
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    result = call()
+    torch.cuda.synchronize()
+    return torch.cuda.max_memory_allocated() - baseline, result
 
 
 @pytest.fixture
@@ -423,3 +477,72 @@ def test_feature_axis_bands_select_the_native_kernel_at_every_edge(device):
             outside = torch.ones((width, high + 1), device=device, dtype=torch.float16)
             if not any(low <= high + 1 <= end for low, end in intervals):
                 assert not vector_norm_supported(outside, ord=2, dim=0, dtype=torch.float32)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("requested", [None, torch.float32])
+def test_feature_axis_l2_fallback_bounds_the_fp32_widening(device, dtype, requested):
+    rows, width = 4096, 8192
+    x = torch.randn((rows, width), device=device, dtype=dtype)
+    assert not vector_norm_supported(x, ord=2, dim=0, dtype=requested)
+
+    peak, actual = _cuda_peak_allocated_delta(lambda: linalg_dispatch("vector_norm", x, ord=2, dim=0, dtype=requested))
+    # The full FP32 widening used to add 128 MiB beside the 64 MiB input.
+    assert peak < 4 * 1024 * 1024
+    assert actual.dtype == (dtype if requested is None else requested)
+    assert actual.shape == (width,)
+
+    reference = torch.linalg.vector_norm(x, ord=2, dim=0, dtype=requested)
+    tolerance = torch.finfo(dtype).eps if requested is None else 1e-6
+    torch.testing.assert_close(actual, reference, rtol=tolerance, atol=0)
+    oracle = torch.linalg.vector_norm(x.double(), ord=2, dim=0)
+    torch.testing.assert_close(actual.double(), oracle, rtol=tolerance, atol=0)
+
+
+def test_feature_axis_fp64_fallback_tiles_the_widening(device):
+    x = torch.randn((4096, 8192), device=device, dtype=torch.bfloat16)
+    peak, actual = _cuda_peak_allocated_delta(
+        lambda: linalg_dispatch("vector_norm", x, ord=2, dim=0, dtype=torch.float64)
+    )
+    # Torch's full FP64 widening would add 512 MiB beside the 64 MiB input.
+    assert peak < 40 * 1024 * 1024
+    assert actual.dtype == torch.float64
+    assert actual.shape == (8192,)
+    oracle = torch.linalg.vector_norm(x[:, :64].double(), ord=2, dim=0)
+    torch.testing.assert_close(actual[:64], oracle, rtol=1e-12, atol=0)
+
+
+def test_feature_axis_fallback_leaves_torch_contract_cases(device):
+    from gptqmodel_torch.linalg._gpu_vector_norm import vector_norm_fallback
+
+    x = torch.randn((1024, 32), device=device, dtype=torch.bfloat16)
+    assert vector_norm_fallback(x, ord=2, dim=1, dtype=torch.float32) is None
+    assert vector_norm_fallback(x, ord=2, dim=1 - 1, dtype=torch.float16) is None
+    out = torch.empty(32, device=device, dtype=torch.float32)
+    assert vector_norm_fallback(x, ord=2, dim=-2, dtype=torch.float32, out=out) is None
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_cpu_range_safe_row_norm_chunks_exceptional_rows(dtype):
+    x = torch.full((4096, 8192), 2.0**-70, dtype=dtype)
+    with _LiveBytesProbe(ignore=(x,)) as probe:
+        actual = range_safe_vector_norm_rows(x)
+    # The previous path copied every exceptional row (64 MiB here) at once.
+    assert probe.peak < 12 * 1024 * 1024
+    oracle = torch.linalg.vector_norm(torch.full((1, 8192), 2.0**-70, dtype=torch.float64), dim=1)
+    torch.testing.assert_close(actual, oracle.expand(4096), rtol=1e-13, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_cpu_range_safe_row_norm_keeps_mixed_row_paths(dtype):
+    x = torch.ones((24, 64), dtype=dtype)
+    x[3].fill_(2.0**-70)
+    x[7].fill_(2.0**126)
+    x[11, -1] = float("inf")
+    actual = range_safe_vector_norm_rows(x)
+
+    fp32 = torch.linalg.vector_norm(x, dim=1, dtype=torch.float32).double()
+    assert actual[0].item() == fp32[0].item()
+    for index in (3, 7, 11):
+        expected = torch.linalg.vector_norm(x[index].double(), dim=0)
+        torch.testing.assert_close(actual[index], expected, rtol=1e-13, atol=0)

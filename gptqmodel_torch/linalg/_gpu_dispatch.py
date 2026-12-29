@@ -108,5 +108,11 @@ def linalg_dispatch(name: str, *args, **kwargs):
     result = try_gpu(name, *args, **kwargs)
     if result is not None:
         return result
+    if name == "vector_norm":
+        from ._gpu_vector_norm import vector_norm_fallback
+
+        fallback = vector_norm_fallback(*args, **kwargs)
+        if fallback is not None:
+            return fallback
     namespace = torch if name == "cholesky_inverse" else torch.linalg
     return getattr(namespace, name)(*args, **kwargs)

@@ -263,8 +263,9 @@ def test_blocked_qr_peak_allocation(gpu_device):
 
     # The previous blocked solver held V and W for every panel plus a separate
     # copy of R (four full-size FP64 matrices). The panel reflectors now live in
-    # work, only W is retained, and work becomes R in place (2.5 matrices).
-    assert peak < 3 * size * size * 8
+    # work, work becomes R in place, and only one panel's WY update is resident
+    # beside the Q and R outputs (two matrices plus a small panel scratch).
+    assert peak < 2 * size * size * 8 + 2 * 1024 * 1024
 
 
 @pytest.mark.parametrize("shape,mode", [((17, 9), "reduced"), ((8, 31, 64), "complete")])

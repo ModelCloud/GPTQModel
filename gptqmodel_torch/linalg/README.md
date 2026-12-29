@@ -27,6 +27,19 @@ sources compiled on demand by the [GPU dispatcher](../../docs/gpu-linalg.md).
 - **Fallback is the caller's job.** The dispatcher tries a native op only
   when `*_supported` is true and otherwise calls torch.
 
+## Bounded GPU fallbacks
+
+`_gpu_dispatch.linalg_dispatch` calls `try_gpu` first. For `vector_norm`, when
+no measured native envelope matches, `_gpu_vector_norm.vector_norm_fallback`
+avoids widening the whole operand for large non-last-axis FP16/BF16 inputs:
+L2 uses the native `feature_norm` read, FP64 output tiles columns at one
+million elements, and small, `out`, autograd, autocast, compiled and functorch
+calls keep Torch's path. CPU `range_safe_vector_norm_rows` chunks exceptional
+FP64 recomputation at one million elements. The blocked FP64 QR kernel keeps
+one `n * kPanelColumns` WY scratch panel and recomputes it during Q replay.
+See [GPU linear algebra](../../docs/gpu-linalg.md#bounded-norm-fallbacks-and-blocked-qr-scratch)
+and [kernel scratch lifecycle](../../docs/kernel-scratch-lifecycle.md#feature-axis-norm-fallbacks-and-cpu-exceptional-rows).
+
 ## Module contract
 
 ```python
