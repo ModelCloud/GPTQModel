@@ -54,10 +54,13 @@ flowchart TD
     A["GPTQModel.quantize"] --> B{"Supported options?"}
     B -->|No| X["Reject before calibration replay"]
     B -->|Yes| C["Replay pristine block on clean inputs"]
-    C --> D["Fit FP32 block copy to clean targets"]
-    N["Use quantized prefix if quant_out is enabled"] --> D
-    D --> E["Harden codes and fold FP16 scales"]
-    E --> F{"Replay weights fit source dtype?"}
+    C --> L["Score initial soft weights with _evaluate_block_loss"]
+    N["Use quantized prefix if quant_out is enabled"] --> L
+    L --> D["Restore source weights and fit FP32 block copy"]
+    D --> E["Harden codes, fold scales and offload each projection"]
+    E --> P["Score final weights with _evaluate_block_loss"]
+    L & P --> Z["Reject missing tokens or non-finite loss"]
+    P --> F{"Replay weights fit source dtype?"}
     F -->|No| Y["Reject non-finite reconstruction"]
     F -->|Yes| G["Replay quantized block and pack_with_codes"]
     G --> H["Save GPTQ checkpoint"]
@@ -105,6 +108,17 @@ while the scale times a selected code overflows the model's replay dtype.
 The processor validates the reconstructed weight in that dtype before it
 installs the weight. Bias values are preserved and added once by the GPTQ
 inference kernel.
+
+The processor evaluates initial soft weights and final hardened weights on
+the FP32 block copy. For each evaluation it sums squared output residuals
+over the hidden dimension and averages over all valid calibration tokens,
+excluding padding. Both evaluations use the same student inputs and clean
+targets. The training sampler can affect the learned weights. For fixed
+weights, the diagnostic always uses the full capture.
+
+The initial and final evaluations reuse the projection weight buffers on
+the training copy. Finalization copies each projection's export tensors to
+CPU before processing the next projection.
 
 ## Defaults and differences from the reference
 
@@ -165,6 +179,9 @@ The repository tests cover:
 - clean-stream continuity across skipped blocks and independent branches,
   backward through captured masks and rotary embeddings, batches that bypass
   trainable projections, and replay overflow;
+- full-block diagnostics with unequal valid token counts, masked padding,
+  fixed weights across different training samples, and per-projection
+  finalization scratch release;
 - padded, two-block tiny Llama quantization, save, reload, and forward in
   GPTQ and GPTQ_V2.
 

@@ -51,6 +51,11 @@ class TesseraQResult:
     ``dequantized`` is a transient calibration value and may be discarded
     after the caller consumes it; inference uses ``codes``, ``scales``,
     ``zeros`` and ``g_idx`` directly.
+
+    The block processor populates ``loss_before`` and ``loss_after`` with the
+    mean per-token squared output error over the full calibration capture.
+    It evaluates initial soft weights and finalized hard weights against
+    the same clean targets and excludes masked padding.
     """
 
     codes: torch.Tensor
