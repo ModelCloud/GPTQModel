@@ -89,7 +89,7 @@ class _Decoder(BartModelBase):
             if kind in _PRE_NORM:
                 layer = XGLMDecoderLayer(config, idx, ffn_dim=config.decoder_ffn_dim, cross_attention=True,
                                          bias=config.use_bias, attention_cls=BartAttention)
-            elif kind == "mvp":
+            elif kind in {"mvp", "trocr"}:
                 layer = BartDecoderLayer(config, idx, attention_cls=XGLMAttention)
             else:
                 layer = BartDecoderLayer(config, idx)

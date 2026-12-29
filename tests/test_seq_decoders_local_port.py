@@ -91,6 +91,42 @@ def test_sinusoidal_position_table_matches_reference(family, dtype):
     )
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@torch.no_grad()
+def test_trocr_attention_scaling_matches_reference(dtype):
+    from transformers.models.trocr.modeling_trocr import TrOCRAttention as ReferenceAttention
+
+    spec = {"d_model": 32, "decoder_layers": 1, "decoder_attention_heads": 4, "encoder_attention_heads": 4,
+            "vocab_size": 64, "decoder_ffn_dim": 64, "decoder_start_token_id": 2, "pad_token_id": 1,
+            "max_position_embeddings": 64, "attn_implementation": "eager",
+            "use_learned_position_embeddings": False, "cross_attention_hidden_size": 24}
+    source = AutoConfig.for_model("trocr", **spec)
+    torch.manual_seed(11)
+    reference = ReferenceAttention(source, embed_dim=32, num_heads=4, is_decoder=True, layer_idx=0)
+    reference = reference.to(dtype=dtype).eval()
+    config = seq_decoders.TrOCRConfig(**spec)
+    local = seq_decoders.TrOCRForCausalLM(config).to(dtype=dtype).eval()
+    attention = local.model.decoder.layers[0].self_attn
+    attention.load_state_dict(
+        {
+            "q.weight": reference.q_proj.weight,
+            "q.bias": reference.q_proj.bias,
+            "k.weight": reference.k_proj.weight,
+            "k.bias": reference.k_proj.bias,
+            "v.weight": reference.v_proj.weight,
+            "v.bias": reference.v_proj.bias,
+            "out.weight": reference.out_proj.weight,
+            "out.bias": reference.out_proj.bias,
+        },
+        strict=True,
+    )
+
+    hidden = torch.randn(2, 8, 32, dtype=dtype)
+    expected, _ = reference(hidden)
+    actual, _ = attention(hidden)
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
+
+
 @pytest.mark.parametrize("family", FAMILIES + ("bart", "whisper"))
 def test_encoder_decoder_checkpoint_rejected(family, tmp_path):
     from gptqmodel.models.definitions import seq_decoders as defs
