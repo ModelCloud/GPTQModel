@@ -5980,6 +5980,119 @@ Contracts:
   parametrized original weight; no extra full-size clone is retained, and
   cleanup or device/dtype moves preserve the existing restore behavior.
 
+## QuantEase solver and objective scratch
+
+`quantease_solve` and `quantease_objective` run only during quantization.
+`QuantEase._quantize_impl` clears `self.H` in its `finally` block and persists
+only the packed GPTQ checkpoint; the solver scratch is transient. The previous
+sweep kept a full working weight plane, a full residual product plane, and,
+when the input dtype differed, full casts of both the weight and Hessian beside
+the output plane. The objective then materialized three more full
+`[rows, columns]` planes for `W - Wq`, `(W - Wq) H`, and the weighted product
+before reducing to one scalar.
+
+### Old tensor flow
+
+```mermaid
+flowchart TD
+  W0["weight R x C"] --> W1["w = weight.to(work dtype)"]
+  H0["hessian C x C"] --> H1["sigma = hessian.to(work dtype)"]
+  W1 --> B0["b = w.clone()<br/>R x C"]
+  B0 --> R0["residual = zeros_like(b)<br/>R x C"]
+  B0 --> S0["column sweep"]
+  R0 --> S0
+  S0 --> Q0["quantized R x C work dtype"]
+  Q0 --> D0["delta = W - Q<br/>R x C"]
+  D0 --> G0["delta @ H<br/>R x C"]
+  G0 --> P0["delta * product<br/>R x C"]
+  P0 --> L0["scalar loss"]
+```
+
+### New tensor flow
+
+```mermaid
+flowchart TD
+  W1["weight R x C"] --> C1["balanced row chunks<br/>at most 10M elements per plane"]
+  C1 --> B1["output plane slice used as b"]
+  B1 --> R1["bounded residual chunk"]
+  H1["hessian C x C"] --> H2["column read plus chunk diagonal"]
+  H2 --> S1["column sweep per row chunk"]
+  B1 --> S1
+  R1 --> S1
+  S1 --> Q1["result plane work dtype"]
+  Q1 --> O1["objective row chunks<br/>at most 2M elements per plane"]
+  H1 --> O1
+  O1 --> L1["accumulated scalar loss"]
+  Q1 --> P1["in-place chunked column reorder"]
+```
+
+`quantease_solve` processes independent output-row chunks through the full
+round schedule. Each chunk reuses its slice of the result plane as the working
+weight, keeps only a bounded residual product, and reads the Hessian one column
+at a time; a dtype or device mismatch casts only the current column. The
+result is bitwise identical to the full-plane sweep because every coordinate
+update and residual rank-one product is independent per output row.
+
+`quantease_objective` accumulates the same quadratic form over balanced row
+chunks. Each chunk owns at most its delta, Gram product, and weighted product
+planes; the final scalar differs only in floating-point reduction order.
+`QuantEase._quantize_impl` reorders owned weight and quantized columns in
+place through bounded row slices for `desc_act`; the retry-preserved
+`module_copy` path keeps the out-of-place copy. A dead-column mask is applied
+in place only on an owned clone.
+
+### Scratch contract
+
+| Plane | Before | After | Lifetime |
+| --- | --- | --- | --- |
+| Solver working weight | Full `[rows, columns]` clone | Result-plane row slice | One row chunk |
+| Solver residual product | Full `[rows, columns]` plane | One bounded row-chunk plane | One row chunk |
+| Hessian cast | Full `[columns, columns]` copy when dtype differs | Per-column cast vector, zero copy when dtype matches | One column step |
+| Objective intermediates | Full delta, Gram product and weighted product planes | Three bounded row-chunk planes, at most 2M elements each | One objective chunk |
+| `desc_act` reorder | Full `weight[:, perm]` and `quantized[:, inv]` copies | Chunked in-place column reorder for owned tensors | One row chunk |
+| Dead-column mask | Out-of-place full `masked_fill` | In-place on an owned clone; out-of-place only for retry-owned `module_copy` | Call only |
+
+No persistent cache, configuration field, environment switch, dtype contract,
+or dispatch rule is added. The solver keeps at most one full work-dtype output
+plane plus one bounded residual chunk (10M elements) and the objective keeps at
+most three bounded chunk planes (2M elements each).
+
+### Measured impact
+
+Measured on the same host with `torch 2.15.0+cu132` and Triton 3.9.0, fresh
+processes per arm, 4 CPU threads, median of repeated calls after warmup.
+CUDA measurements used GPU 3 (NVIDIA GeForce RTX 4090), idle at 0% utilization
+and 4 MiB allocated before and after each arm; GPU 0 was shared with another
+worker and was not used. The CPU host was shared (load average 84-94 on 320
+threads).
+
+| Case | Before | After | Change |
+| --- | --- | --- | --- |
+| CPU `quantease_objective` 4096 x 2048 FP32 peak RSS | 95.9 MiB | 19.8 MiB | -79.4% |
+| CPU `quantease_objective` 4096 x 2048 FP32 latency | 158.4 ms | 133.2 ms | -15.9% |
+| CPU `quantease_solve` 16384 x 1024 FP32, 1 round, peak RSS | 128.1 MiB | 96.1 MiB | -25.0% |
+| CPU `quantease_solve` 16384 x 1024 FP32, 1 round, latency | 1320.8 ms | 1481.6 ms | +12.2% |
+| CUDA `quantease_objective` 4096 x 4096 FP32 peak allocated | 192.0 MiB | 22.4 MiB | -88.3% |
+| CUDA `quantease_objective` 4096 x 4096 FP32 latency | 2.9 ms | 3.3 ms | +13.8% |
+| CUDA `quantease_solve` 4096 x 4096 FP32, 1 round, peak allocated | 129.1 MiB | 96.6 MiB | -25.2% |
+| CUDA `quantease_solve` 4096 x 4096 FP32, 1 round, latency | 358.0 ms | 383.6 ms | +7.2% |
+
+Peak is the additional process RSS (CPU, sampled at 1 ms during the first full
+call) or `torch.cuda.max_memory_allocated()` delta above the caller's weight
+and Hessian inputs; latency is the median of 5 repeats (CPU objective), 3
+repeats (CPU solve), 7 repeats (CUDA objective) and 5 repeats (CUDA solve)
+after 1-3 warmups. The solver trades a small latency increase for bounded
+residual scratch; the objective is both smaller and faster on CPU because the
+chunk planes stay cache-resident.
+
+The regression is [tests/test_quantease_memory.py](../tests/test_quantease_memory.py).
+On unmodified base commit `13c98f46c`, the four peak assertions fail with
+97956 KiB (CPU objective, limit 49152), 131188 KiB (CPU solve, limit 114688),
+201326592 bytes (CUDA objective, limit 67108864), and 135368704 bytes (CUDA
+solve, limit 120586240). After the change all 10 nodes pass, including bitwise
+chunked-vs-full-plane solver parity on CPU and CUDA and FP64 objective parity
+within `1e-12`.
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -5987,6 +6100,12 @@ Contracts:
 - ADMM-Q solve scratch is quantization-time only: the FP64 Hessian, eigen
   vectors, iterates, and PairSwap code plane are released before the layer
   returns, and the RTN projection is recomputed only on the fallback branch.
+- QuantEase solver scratch is quantization-time only: the coordinate sweep
+  reuses its output plane per bounded row chunk and keeps one bounded residual
+  plane; decoded weights stay bitwise identical to the full-plane sweep.
+- QuantEase objective and `desc_act` reorder scratch are bounded to row chunks
+  (at most 2M objective elements and 4M permutation elements per plane); no
+  full transient delta, product, or permutation copy survives the layer.
 - A QQQ reduce buffer is not part of `state_dict()`; it is non-persistent and
   rebuilt lazily.
 - A QQQ reduce buffer is owned by one `(device, stream)`: calls on that stream

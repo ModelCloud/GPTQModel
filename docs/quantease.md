@@ -101,6 +101,25 @@ partial-update acceleration. Its plain experiments use per-row grids, while
 GPT-QModel supports GPTQ group grids and emits GPTQ checkpoints. Format and
 bit-width combinations depend on the selected packer.
 
+## Solver scratch and bounded memory
+
+The solver processes independent output-row chunks through the full round
+schedule. Each chunk reuses its slice of the result plane as the working
+weight, keeps only a bounded residual product, and reads the Hessian one
+column at a time; the result is bitwise identical to a full-plane sweep. The
+reconstruction objective accumulates the same quadratic form over bounded row
+chunks, and `desc_act` reorders owned columns in place. Full details and the
+old/new flowcharts live in [QuantEase solver and objective scratch](kernel-scratch-lifecycle.md#quantease-solver-and-objective-scratch).
+
+| Case (`torch 2.15.0+cu132`, RTX 4090 GPU 3 idle) | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | --- | --- | --- |
+| CUDA `quantease_objective` 4096 x 4096 FP32 | 192.0 MiB | 22.4 MiB | 2.9 ms | 3.3 ms |
+| CUDA `quantease_solve` 4096 x 4096 FP32, 1 round | 129.1 MiB | 96.6 MiB | 358.0 ms | 383.6 ms |
+| CPU `quantease_objective` 4096 x 2048 FP32 | 95.9 MiB | 19.8 MiB | 158.4 ms | 133.2 ms |
+| CPU `quantease_solve` 16384 x 1024 FP32, 1 round | 128.1 MiB | 96.1 MiB | 1320.8 ms | 1481.6 ms |
+
+The regression coverage is [tests/test_quantease_memory.py](../tests/test_quantease_memory.py).
+
 ## Outlier-aware variant
 
 The paper's outlier-aware QuantEase keeps a sparse set of unquantized weights
