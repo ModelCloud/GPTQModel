@@ -22,19 +22,32 @@ import math
 import random
 import time
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
 
 from gptqmodel_torch.scale_storage import scale_storage_floor
 
+from ..utils.device import get_device
 from ..utils.fallback import should_use_fallback
 from ..utils.p2p import safe_move_to
 from ._ste import clamp_ste, round_ste
 from .config import SignRoundConfig
+from .device_order import ordered_partial_devices
 from .gptq import GPTQ
 from .quantizer import FitLimits, _finite_code_bounds
+
+
+# Bounded scratch sizes for the calibration reservoir and the SignRound solver.
+# The reservoir streams rows into CPU storage in bounded chunks; the solver
+# targets 4M elements per chunk plane and caps the chunk count at 8 so small
+# layers avoid per-chunk overhead while large layers stay bounded.
+_RESERVOIR_CHUNK_ROWS = 256
+_SOLVER_CHUNK_ELEMENTS = 4_000_000
+_SOLVER_MAX_CHUNKS = 8
+_ENERGY_CHUNK_ROWS = 512
+_SIGN_BUFFER_DTYPE = torch.float16
 
 
 @dataclass
@@ -81,6 +94,196 @@ def _pad_groups(tensor: torch.Tensor, group_size: int, columns: int) -> torch.Te
         device=tensor.device,
     )
     return torch.cat((tensor, pad), dim=1)
+
+
+def _iter_flat_chunks(tensor: torch.Tensor, chunk_rows: int):
+    """Yield the leading-axis rows of ``tensor`` in bounded chunks.
+
+    The returned tensors have shape ``[rows, last_dim]``.  Contiguous inputs
+    are flattened as a view; non-contiguous inputs are flattened per leading
+    slice so the copy never exceeds one chunk.
+    """
+
+    if chunk_rows < 1:
+        raise ValueError(f"chunk_rows must be positive, got {chunk_rows}.")
+    last = tensor.shape[-1]
+    if tensor.dim() == 1:
+        yield tensor.reshape(1, last)
+        return
+    if tensor.is_contiguous():
+        flat = tensor.reshape(-1, last)
+        total = flat.shape[0]
+        for start in range(0, total, chunk_rows):
+            yield flat[start : start + chunk_rows]
+        return
+    if tensor.dim() == 2:
+        for start in range(0, tensor.shape[0], chunk_rows):
+            yield tensor[start : start + chunk_rows].reshape(-1, last)
+        return
+    outer_shape = tensor.shape[:-1]
+    total_rows = _flat_row_count(tensor)
+    for start in range(0, total_rows, chunk_rows):
+        flat_indices = torch.arange(
+            start, min(total_rows, start + chunk_rows), dtype=torch.long
+        )
+        coordinates = tuple(
+            coordinate.to(device=tensor.device)
+            for coordinate in torch.unravel_index(flat_indices, outer_shape)
+        )
+        yield tensor[coordinates]
+
+
+def _flat_row_count(tensor: torch.Tensor) -> int:
+    if tensor.dim() == 1:
+        return 1
+    rows = 1
+    for size in tensor.shape[:-1]:
+        rows *= size
+    return rows
+
+
+def _reservoir_storage_dtype(rows_dtype: torch.dtype, buffer_dtype: Optional[torch.dtype]) -> torch.dtype:
+    """Pick a lossless CPU storage dtype for sampled calibration rows."""
+
+    low_precision = rows_dtype in (torch.float16, torch.bfloat16)
+    if buffer_dtype is None:
+        return rows_dtype if low_precision else torch.float32
+    if buffer_dtype == torch.float32 or not low_precision:
+        return torch.float32
+    if buffer_dtype == rows_dtype:
+        return buffer_dtype
+    return torch.float32
+
+
+def _isfinite_in_chunks(tensor: torch.Tensor, work_dtype: torch.dtype) -> bool:
+    """Check finiteness without materializing a full boolean plane."""
+
+    finite = torch.ones((), dtype=torch.bool, device=tensor.device)
+    for chunk in _iter_flat_chunks(tensor, _ENERGY_CHUNK_ROWS):
+        if chunk.dtype != work_dtype:
+            chunk = chunk.to(dtype=work_dtype)
+        finite &= torch.isfinite(chunk).all()
+    return bool(finite.item())
+
+
+def _columns_any_in_chunks(tensor: torch.Tensor, work_dtype: torch.dtype, columns: int) -> torch.Tensor:
+    """Return the per-column nonzero mask without widening the whole tensor."""
+
+    any_columns = torch.zeros(columns, dtype=torch.bool, device=tensor.device)
+    for chunk in _iter_flat_chunks(tensor, _ENERGY_CHUNK_ROWS):
+        if chunk.dtype != work_dtype:
+            chunk = chunk.to(dtype=work_dtype)
+        any_columns |= chunk.any(dim=0)
+    return any_columns
+
+
+def _weight_chunk(
+    source_weight: torch.Tensor,
+    start: int,
+    stop: int,
+    work_dtype: torch.dtype,
+    device: torch.device,
+    dead_any: bool,
+    dead_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Cast one output-row slice of the weight and neutralize dead columns."""
+
+    chunk = source_weight[start:stop].to(dtype=work_dtype, device=device)
+    if dead_any:
+        # The caller's FP32 weight may be returned unchanged by ``to``.
+        if chunk.untyped_storage().data_ptr() == source_weight.untyped_storage().data_ptr():
+            chunk = chunk.clone()
+        chunk.masked_fill_(dead_mask.unsqueeze(0), 0.0)
+    return chunk
+
+
+def _signround_chunk_grads(
+    weight_chunk: torch.Tensor,
+    v_chunk: torch.Tensor,
+    max_chunk: torch.Tensor,
+    min_chunk: torch.Tensor,
+    batch: torch.Tensor,
+    score_rows: Optional[torch.Tensor],
+    x_eval: Optional[torch.Tensor],
+    *,
+    bits: int,
+    group_size: int,
+    scale_dtype: torch.dtype,
+    max_abs_value: Optional[float],
+    denom_batch: float,
+    denom_score: float,
+    denom_x: float,
+    sign_v_slice: torch.Tensor,
+    sign_max_slice: torch.Tensor,
+    sign_min_slice: torch.Tensor,
+    compute_score: bool,
+    compute_initial: bool,
+) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
+    """Compute one output-row chunk's loss and SignSGD directions."""
+
+    dequant, _, _, _ = _decode_chunk(
+        weight_chunk,
+        v_chunk,
+        max_chunk,
+        min_chunk,
+        bits=bits,
+        group_size=group_size,
+        scale_dtype=scale_dtype,
+        max_abs_value=max_abs_value,
+    )
+    error = dequant - weight_chunk
+    proj = batch @ error.T
+    loss = proj.square().sum() / denom_batch
+    score_value = None
+    initial_value = None
+    if compute_score or compute_initial:
+        with torch.no_grad():
+            detached_error = error.detach()
+            if compute_score:
+                score_value = (score_rows @ detached_error.T).square().sum() / denom_score
+            if compute_initial:
+                initial_value = (x_eval @ detached_error.T).square().sum() / denom_x
+    grad_v, grad_max, grad_min = torch.autograd.grad(
+        loss, (v_chunk, max_chunk, min_chunk), allow_unused=True
+    )
+    if grad_v is None:
+        sign_v_slice.zero_()
+    else:
+        sign_v_slice.copy_(torch.sign(grad_v))
+    if grad_max is None:
+        sign_max_slice.zero_()
+    else:
+        sign_max_slice.copy_(torch.sign(grad_max))
+    if grad_min is None:
+        sign_min_slice.zero_()
+    else:
+        sign_min_slice.copy_(torch.sign(grad_min))
+    return loss.detach(), score_value, initial_value
+
+
+def _decode_chunk(
+    weight_chunk: torch.Tensor,
+    v_chunk: torch.Tensor,
+    max_chunk: torch.Tensor,
+    min_chunk: torch.Tensor,
+    *,
+    bits: int,
+    group_size: int,
+    scale_dtype: torch.dtype,
+    max_abs_value: Optional[float],
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Decode one output-row chunk with the configured group grid."""
+
+    return _signround_qdq(
+        weight_chunk,
+        v_chunk,
+        max_chunk,
+        min_chunk,
+        bits=bits,
+        group_size=group_size,
+        scale_dtype=scale_dtype,
+        max_abs_value=max_abs_value,
+    )
 
 
 def signround_qdq(
@@ -208,31 +411,51 @@ def _reservoir_update(
 ) -> Tuple[torch.Tensor, int]:
     """Keep a deterministic uniform sample of rows up to ``capacity``."""
 
-    rows = rows.detach().to(device="cpu", dtype=torch.float32).reshape(-1, rows.shape[-1])
-    if rows.numel() == 0:
+    last = rows.shape[-1]
+    rows_detached = rows.detach()
+    storage_dtype = _reservoir_storage_dtype(rows_detached.dtype, None if buffer is None else buffer.dtype)
+    if rows_detached.numel() == 0:
         if buffer is None:
-            return torch.empty((0, rows.shape[1]), dtype=torch.float32), seen
+            return torch.empty((0, last), dtype=storage_dtype), seen
         return buffer, seen
     if buffer is None or buffer.numel() == 0:
-        buffer = torch.empty((0, rows.shape[1]), dtype=torch.float32)
-    total = seen + rows.shape[0]
-    if buffer.shape[0] < capacity:
-        take = min(capacity - buffer.shape[0], rows.shape[0])
-        buffer = torch.cat((buffer, rows[:take]), dim=0)
-        remaining = rows[take:]
-        if remaining.shape[0] == 0:
-            return buffer, total
-        rows = remaining
-        seen_after_fill = seen + take
-    else:
-        seen_after_fill = seen
-    # Algorithm R draws from all rows seen through the current row. Drawing
-    # against the end of the batch biases the sample and changes it on rechunking.
-    for position, row in enumerate(rows, start=seen_after_fill + 1):
-        slot = generator.randrange(position)
-        if slot < capacity:
-            buffer[slot].copy_(row)
-    return buffer, total
+        buffer = torch.empty((0, last), dtype=storage_dtype)
+    elif buffer.dtype != storage_dtype:
+        buffer = buffer.to(storage_dtype)
+
+    total_seen = seen
+    for chunk in _iter_flat_chunks(rows_detached, _RESERVOIR_CHUNK_ROWS):
+        # Convert only one bounded chunk at a time so a large calibration batch
+        # never materializes a full CPU FP32 copy.
+        chunk = chunk.to(device="cpu", dtype=storage_dtype)
+        count = chunk.shape[0]
+        if count == 0:
+            continue
+        if buffer.shape[0] < capacity:
+            take = min(capacity - buffer.shape[0], count)
+            if take:
+                buffer = torch.cat((buffer, chunk[:take]), dim=0)
+            start = take
+            seen_after_fill = total_seen + take
+        else:
+            start = 0
+            seen_after_fill = total_seen
+        if start < count:
+            # Algorithm R draws from all rows seen through the current row.
+            # Drawing against the end of the batch biases the sample and
+            # changes it on rechunking. Batch the slot writes after the RNG
+            # loop; later rows in the same chunk overwrite earlier ones.
+            last_write = {}
+            for offset, row_index in enumerate(range(start, count)):
+                slot = generator.randrange(seen_after_fill + offset + 1)
+                if slot < capacity:
+                    last_write[slot] = row_index
+            if last_write:
+                slots = torch.tensor(list(last_write.keys()), dtype=torch.long)
+                indices = torch.tensor(list(last_write.values()), dtype=torch.long)
+                buffer[slots] = chunk[indices]
+        total_seen += count
+    return buffer, total_seen
 
 
 def signround_train(
@@ -254,11 +477,16 @@ def signround_train(
 
     The teacher output ``activations @ weight.T`` is detached.  Each iteration
     samples a batch without replacement, computes MSE between the teacher and
-    quantized linear outputs, and applies a linear-decayed SignSGD step.
-    Best-snapshot selection scores the initial grid, every pre-update state,
-    and the final post-update state on fixed rows (up to ``iters + 1``
-    candidates). The final state must also pass the full-reservoir guard before
-    replacing the best pre-update snapshot.
+    quantized linear outputs, and applies a linear-decayed SignSGD step.  Best-
+    snapshot selection scores the initial grid, every pre-update state, and the
+    final post-update state on fixed rows (up to ``iters + 1`` candidates). The
+    final state must also pass the full-reservoir guard before replacing the
+    best pre-update snapshot.
+
+    Output rows are decoded and backpropagated in bounded chunks so the
+    transient dequantization, error and autograd planes stay bounded by
+    ``_SOLVER_CHUNK_ELEMENTS``; the calibration reservoir is streamed to the
+    compute device only for the sampled batch and the full-reservoir guards.
     """
 
     if weight.dim() != 2 or activations.dim() != 2:
@@ -281,12 +509,15 @@ def signround_train(
     max_abs_value = FitLimits.for_dtype(replay_dtype or weight.dtype).max_abs_value
     work_dtype = torch.float64 if weight.dtype is torch.float64 else torch.float32
     device = weight.device
-    w = weight.detach().to(dtype=work_dtype)
-    x = activations.detach().to(device=device, dtype=work_dtype)
-    if not bool(torch.isfinite(w).all() & torch.isfinite(x).all()):
+    source_weight = weight.detach()
+    source_activations = activations.detach()
+    if not _isfinite_in_chunks(source_weight, work_dtype) or not _isfinite_in_chunks(
+        source_activations, work_dtype
+    ):
         raise ValueError("SignRound requires finite weights and calibration rows.")
     if dead_columns is None:
-        dead = ~x.any(dim=0)
+        any_columns = _columns_any_in_chunks(source_activations, work_dtype, columns)
+        dead = (~any_columns).to(device=device)
     else:
         dead = dead_columns.to(device=device, dtype=torch.bool)
         if dead.shape != (columns,):
@@ -296,120 +527,277 @@ def signround_train(
             )
     if bool(dead.all()):
         dead = torch.zeros_like(dead)
-    if bool(dead.any()):
-        # Calibration-dead columns carry no signal and must not set the
-        # group's clipping bounds. The existing zero-anchored bounds make a
-        # neutralized column equivalent to excluding it from the range.
-        w = w.clone()
-        w.masked_fill_(dead.unsqueeze(0), 0.0)
+    dead_any = bool(dead.any())
+    if rows == 0:
+        # The full-plane solver computed a NaN mean for an empty weight.
+        raise ValueError("SignRound initial calibration loss is non-finite.")
 
-    v = torch.zeros_like(w, requires_grad=True)
+    v = torch.zeros((rows, columns), dtype=work_dtype, device=device, requires_grad=True)
     max_scale = torch.zeros((rows, groups), dtype=work_dtype, device=device, requires_grad=True)
     min_scale = torch.zeros_like(max_scale, requires_grad=True)
     parameters = (v, max_scale, min_scale)
-    best = (
-        tuple(torch.zeros_like(parameter) for parameter in parameters)
-        if use_best_mse
-        else tuple(parameter.detach() for parameter in parameters)
-    )
+    best = None if use_best_mse else tuple(parameter.detach() for parameter in parameters)
     best_score = float("inf")
     best_step = 0
     completed_steps = 0
+    sign_v = torch.empty((rows, columns), dtype=_SIGN_BUFFER_DTYPE, device=device)
+    sign_max = torch.empty((rows, groups), dtype=_SIGN_BUFFER_DTYPE, device=device)
+    sign_min = torch.empty_like(sign_max)
 
     generator = torch.Generator(device="cpu").manual_seed(seed)
-    sample_count = x.shape[0]
+    sample_count = source_activations.shape[0]
     autocast = (
         torch.autocast(device_type=device.type, enabled=False)
         if torch.amp.is_autocast_available(device.type)
         else contextlib.nullcontext()
     )
-
-    def decode(values):
-        return _signround_qdq(
-            w, *values, bits=bits, group_size=group_size, scale_dtype=scale_dtype,
-            max_abs_value=max_abs_value,
-        )
+    total_elements = max(1, rows * columns)
+    chunk_count = max(
+        1, (total_elements + _SOLVER_CHUNK_ELEMENTS - 1) // _SOLVER_CHUNK_ELEMENTS
+    )
+    chunk_count = min(chunk_count, _SOLVER_MAX_CHUNKS)
+    chunk_rows = max(1, (rows + chunk_count - 1) // chunk_count)
+    bounds = [
+        (start, min(rows, start + chunk_rows)) for start in range(0, rows, chunk_rows)
+    ]
 
     with autocast:
         if sample_count > batch_size:
-            score_rows = x[torch.randperm(sample_count, generator=generator)[:batch_size].to(device)]
+            score_indices = torch.randperm(sample_count, generator=generator)[:batch_size]
+            score_rows = source_activations[score_indices.to(source_activations.device)].to(
+                device=device, dtype=work_dtype
+            )
+            score_rows_are_full = False
         else:
-            score_rows = x
+            score_rows = source_activations.to(device=device, dtype=work_dtype)
+            score_rows_are_full = True
+        denom_score = float(score_rows.shape[0] * rows)
         for step in range(iters):
             if sample_count > batch_size:
-                indices = torch.randperm(sample_count, generator=generator)[:batch_size].to(device)
-                batch = x[indices]
+                indices = torch.randperm(sample_count, generator=generator)[:batch_size]
+                batch = source_activations[indices.to(source_activations.device)].to(
+                    device=device, dtype=work_dtype
+                )
             else:
-                batch = x
-
-            error = decode(parameters)[0] - w
-            loss = (batch @ error.T).square().mean()
-            with torch.no_grad():
-                if step == 0:
-                    initial_loss = float((x @ error.T).square().mean().item())
-                    if not math.isfinite(initial_loss):
-                        raise ValueError("SignRound initial calibration loss is non-finite.")
-                if not math.isfinite(float(loss.item())):
-                    break
-                if use_best_mse:
-                    score = float((score_rows @ error.T).square().mean().item())
-                    if score < best_score:
-                        best_score = score
-                        best_step = step
-                        for saved, parameter in zip(best, parameters):
-                            saved.copy_(parameter)
-
-            del error
-            loss.backward()
-            del loss
+                batch = score_rows
+            denom_batch = float(batch.shape[0] * rows)
+            need_initial = step == 0
+            x_eval = None
+            denom_x = 1.0
+            if need_initial:
+                x_eval = (
+                    score_rows
+                    if score_rows_are_full
+                    else source_activations.to(device=device, dtype=work_dtype)
+                )
+                denom_x = float(sample_count * rows)
+            loss_total = torch.zeros((), dtype=work_dtype, device=device)
+            score_total = (
+                torch.zeros((), dtype=work_dtype, device=device)
+                if use_best_mse
+                else None
+            )
+            initial_total = (
+                torch.zeros((), dtype=work_dtype, device=device) if need_initial else None
+            )
+            for start, stop in bounds:
+                weight_chunk = _weight_chunk(
+                    source_weight, start, stop, work_dtype, device, dead_any, dead
+                )
+                # Each slice is a leaf view; the update runs after all chunks
+                # have produced their signs, so no graph survives the mutation.
+                v_chunk = v[start:stop].detach().requires_grad_(True)
+                max_chunk = max_scale[start:stop].detach().requires_grad_(True)
+                min_chunk = min_scale[start:stop].detach().requires_grad_(True)
+                loss_value, score_value, initial_value = _signround_chunk_grads(
+                    weight_chunk,
+                    v_chunk,
+                    max_chunk,
+                    min_chunk,
+                    batch,
+                    score_rows if use_best_mse else None,
+                    x_eval,
+                    bits=bits,
+                    group_size=group_size,
+                    scale_dtype=scale_dtype,
+                    max_abs_value=max_abs_value,
+                    denom_batch=denom_batch,
+                    denom_score=denom_score,
+                    denom_x=denom_x,
+                    sign_v_slice=sign_v[start:stop],
+                    sign_max_slice=sign_max[start:stop],
+                    sign_min_slice=sign_min[start:stop],
+                    compute_score=use_best_mse,
+                    compute_initial=need_initial,
+                )
+                loss_total.add_(loss_value)
+                if score_total is not None:
+                    score_total.add_(score_value)
+                if initial_total is not None:
+                    initial_total.add_(initial_value)
+                del weight_chunk, v_chunk, max_chunk, min_chunk
+            loss_value = float(loss_total.item())
+            if need_initial:
+                initial_loss = float(initial_total.item())
+                if not score_rows_are_full:
+                    x_eval = None
+                if not math.isfinite(initial_loss):
+                    raise ValueError("SignRound initial calibration loss is non-finite.")
+            if not math.isfinite(loss_value):
+                break
+            if use_best_mse:
+                score = float(score_total.item())
+                if score < best_score:
+                    best_score = score
+                    best_step = step
+                    if best is None:
+                        best = tuple(torch.zeros_like(parameter) for parameter in parameters)
+                    for saved, parameter in zip(best, parameters):
+                        saved.copy_(parameter)
             lr_t = float(learning_rate) * (1.0 - step / float(iters))
             with torch.no_grad():
-                for parameter in parameters:
-                    if parameter.grad is not None:
-                        signround_parameter_step(parameter, parameter.grad, lr_t)
-                        parameter.grad = None
+                for start, stop in bounds:
+                    v[start:stop].add_(sign_v[start:stop].to(v.dtype), alpha=-lr_t)
+                    max_scale[start:stop].add_(
+                        sign_max[start:stop].to(max_scale.dtype), alpha=-lr_t
+                    )
+                    min_scale[start:stop].add_(
+                        sign_min[start:stop].to(min_scale.dtype), alpha=-lr_t
+                    )
                 max_scale.clamp_(-1.0, 0.0)
                 min_scale.clamp_(-1.0, 0.0)
             completed_steps += 1
 
         with torch.no_grad():
-            selected = None
+            selected = False
             if use_best_mse and completed_steps > 0:
-                candidate = decode(parameters)
-                error = candidate[0] - w
-                score = float((score_rows @ error.T).square().mean().item())
-                if score < best_score:
-                    final_loss = score if score_rows is x else float((x @ error.T).square().mean().item())
-                    # A final update that fails the guard must leave the earlier winner eligible.
+                candidate_score_total = torch.zeros((), dtype=work_dtype, device=device)
+                for start, stop in bounds:
+                    weight_chunk = _weight_chunk(
+                        source_weight, start, stop, work_dtype, device, dead_any, dead
+                    )
+                    dequant, _, _, _ = _decode_chunk(
+                        weight_chunk,
+                        v[start:stop],
+                        max_scale[start:stop],
+                        min_scale[start:stop],
+                        bits=bits,
+                        group_size=group_size,
+                        scale_dtype=scale_dtype,
+                        max_abs_value=max_abs_value,
+                    )
+                    error = dequant - weight_chunk
+                    candidate_score_total.add_(
+                        (score_rows @ error.T).square().sum() / denom_score
+                    )
+                    del weight_chunk, dequant, error
+                candidate_score = float(candidate_score_total.item())
+                if candidate_score < best_score:
+                    if score_rows_are_full:
+                        final_loss = candidate_score
+                    else:
+                        x_eval = source_activations.to(device=device, dtype=work_dtype)
+                        full_total = torch.zeros((), dtype=work_dtype, device=device)
+                        for start, stop in bounds:
+                            weight_chunk = _weight_chunk(
+                                source_weight, start, stop, work_dtype, device, dead_any, dead
+                            )
+                            dequant, _, _, _ = _decode_chunk(
+                                weight_chunk,
+                                v[start:stop],
+                                max_scale[start:stop],
+                                min_scale[start:stop],
+                                bits=bits,
+                                group_size=group_size,
+                                scale_dtype=scale_dtype,
+                                max_abs_value=max_abs_value,
+                            )
+                            error = dequant - weight_chunk
+                            full_total.add_(
+                                (x_eval @ error.T).square().sum()
+                                / float(sample_count * rows)
+                            )
+                            del weight_chunk, dequant, error
+                        final_loss = float(full_total.item())
+                        x_eval = None
                     if final_loss <= initial_loss:
-                        selected = candidate
+                        selected = True
                         best = tuple(parameter.detach() for parameter in parameters)
                         best_step = completed_steps
                         best_loss = final_loss
-                del candidate, error
-            if selected is None:
+            if not selected:
                 if not use_best_mse:
                     best_step = completed_steps
-                selected = decode(best)
-                best_loss = float((x @ (selected[0] - w).T).square().mean().item())
+                if best is None:
+                    best = tuple(torch.zeros_like(parameter) for parameter in parameters)
+                x_eval = source_activations.to(device=device, dtype=work_dtype)
+                full_total = torch.zeros((), dtype=work_dtype, device=device)
+                for start, stop in bounds:
+                    weight_chunk = _weight_chunk(
+                        source_weight, start, stop, work_dtype, device, dead_any, dead
+                    )
+                    dequant, _, _, _ = _decode_chunk(
+                        weight_chunk,
+                        best[0][start:stop],
+                        best[1][start:stop],
+                        best[2][start:stop],
+                        bits=bits,
+                        group_size=group_size,
+                        scale_dtype=scale_dtype,
+                        max_abs_value=max_abs_value,
+                    )
+                    error = dequant - weight_chunk
+                    full_total.add_(
+                        (x_eval @ error.T).square().sum() / float(sample_count * rows)
+                    )
+                    del weight_chunk, dequant, error
+                best_loss = float(full_total.item())
+                x_eval = None
                 if use_best_mse and (not math.isfinite(best_loss) or best_loss > initial_loss):
                     best = tuple(torch.zeros_like(parameter) for parameter in parameters)
                     best_step = 0
-                    selected = decode(best)
                     best_loss = initial_loss
+                if use_best_mse:
+                    v = max_scale = min_scale = parameters = None
             if not math.isfinite(best_loss):
                 raise ValueError("SignRound final calibration loss is non-finite.")
+            sign_v = sign_max = sign_min = None
+            if selected:
+                v = max_scale = min_scale = parameters = None
 
-    qdq, scale, zero, codes = selected
+            qdq = torch.empty((rows, columns), dtype=work_dtype, device=device)
+            scales = torch.empty((rows, groups), dtype=work_dtype, device=device)
+            zeros = torch.empty_like(scales)
+            codes = torch.empty((rows, columns), dtype=torch.int32, device=device)
+            for start, stop in bounds:
+                weight_chunk = _weight_chunk(
+                    source_weight, start, stop, work_dtype, device, dead_any, dead
+                )
+                dequant, scale, zero, chunk_codes = _decode_chunk(
+                    weight_chunk,
+                    best[0][start:stop],
+                    best[1][start:stop],
+                    best[2][start:stop],
+                    bits=bits,
+                    group_size=group_size,
+                    scale_dtype=scale_dtype,
+                    max_abs_value=max_abs_value,
+                )
+                qdq[start:stop] = dequant
+                scales[start:stop] = scale
+                zeros[start:stop] = zero
+                codes[start:stop] = chunk_codes.to(torch.int32)
+                del weight_chunk, dequant, scale, zero, chunk_codes
+
     g_idx = torch.arange(columns, dtype=torch.int32, device=device) // effective_group
     return SignRoundResult(
         quantized_weight=qdq,
-        scales=scale,
-        zeros=zero,
+        scales=scales,
+        zeros=zeros,
         v=best[0],
         max_scale=best[1],
         min_scale=best[2],
-        codes=codes.to(torch.int32),
+        codes=codes,
         best_loss=best_loss,
         best_step=best_step,
         steps=completed_steps,
@@ -432,7 +820,98 @@ class SignRound(GPTQ):
         self._signround_rows: Optional[torch.Tensor] = None
         self._signround_seen = 0
         self._signround_generator = random.Random(qcfg.seed)
+        self._signround_energy_partials: Dict[torch.device, torch.Tensor] = {}
+        self._signround_energy_counts: Dict[torch.device, int] = {}
+        self._signround_energy_ready: Dict[torch.device, Optional[torch.cuda.Event]] = {}
         self.signround_diagnostics = None
+
+    def _signround_diagonal_capture(self) -> bool:
+        """Whether only the per-column input energy is needed for this module."""
+
+        return (
+            isinstance(self.module, nn.Linear)
+            and not isinstance(self.module, (nn.Embedding, nn.Conv1d, nn.Conv2d))
+            and getattr(self.qcfg, "magr", None) is None
+            and getattr(self, "_drq_capture", None) is None
+            and getattr(self.qcfg.hessian, "staging_dtype", torch.float32) == torch.float32
+        )
+
+    def _add_diagonal_batch(
+        self,
+        inp: torch.Tensor,
+        row_weights: Optional[torch.Tensor],
+    ) -> None:
+        """Accumulate only ``sum(x^2)`` per input column for SignRound."""
+
+        if not self._hessian_capture_enabled:
+            return
+        total_rows = _flat_row_count(inp)
+        source_device = torch.device(get_device(inp))
+        row_scale = None
+        if row_weights is not None:
+            if (
+                not torch.is_tensor(row_weights)
+                or row_weights.ndim != 1
+                or row_weights.numel() != total_rows
+            ):
+                raise ValueError(
+                    "MoEQuant AGQ: row_weights must be a 1-D tensor with one entry per "
+                    f"calibration row; got {type(row_weights).__name__} for {total_rows} rows."
+                )
+            if not torch.isfinite(row_weights).all():
+                raise ValueError("MoEQuant AGQ: row_weights must be finite.")
+            if bool((row_weights < 0).any()):
+                raise ValueError("MoEQuant AGQ: row_weights must be non-negative.")
+            if float(row_weights.sum().item()) <= 0.0 or total_rows == 0:
+                return
+            row_scale = torch.sqrt(row_weights.to(device=source_device, dtype=torch.float32))
+        elif total_rows == 0:
+            return
+
+        energy = None
+        offset = 0
+        for chunk in _iter_flat_chunks(inp, _ENERGY_CHUNK_ROWS):
+            count = chunk.shape[0]
+            if count == 0:
+                continue
+            material = chunk.to(dtype=torch.float32) if chunk.dtype != torch.float32 else chunk
+            if row_scale is not None:
+                material = material * row_scale[offset : offset + count].unsqueeze(1)
+            chunk_energy = material.square().sum(dim=0)
+            energy = chunk_energy if energy is None else energy + chunk_energy
+            offset += count
+        if energy is None:
+            return
+        if energy.shape[0] < self.columns:
+            energy = torch.cat(
+                (energy, energy.new_zeros(self.columns - energy.shape[0])), dim=0
+            )
+        elif energy.shape[0] > self.columns:
+            energy = energy[: self.columns]
+
+        with self.lock:
+            self._check_capture_valid()
+            self.fwd_counter += 1
+            existing = self._signround_energy_partials.get(source_device)
+            if existing is None:
+                self._signround_energy_partials[source_device] = energy
+                self._signround_energy_counts[source_device] = total_rows
+            else:
+                ready = self._signround_energy_ready.get(source_device)
+                if ready is not None:
+                    if existing.device.type == "cuda":
+                        torch.cuda.current_stream(existing.device).wait_event(ready)
+                    else:
+                        ready.synchronize()
+                existing.add_(energy)
+                self._signround_energy_counts[source_device] += total_rows
+            event = self._cuda_event_for(source_device)
+            if event is not None:
+                event.record(torch.cuda.current_stream(source_device))
+            self._signround_energy_ready[source_device] = event
+            self.nsamples += total_rows
+            self._hessian_dirty = True
+            self._hessian_state.capture_failed = False
 
     def add_batch(
         self,
@@ -441,22 +920,54 @@ class SignRound(GPTQ):
         batch_index: Optional[int] = None,
         row_weights: Optional[torch.Tensor] = None,
     ):
-        super().add_batch(inp, out, batch_index=batch_index, row_weights=row_weights)
-        if isinstance(self.module, (nn.Embedding, nn.Conv1d, nn.Conv2d)):
-            return
+        if self._signround_diagonal_capture():
+            self._add_diagonal_batch(inp, row_weights)
+        else:
+            super().add_batch(inp, out, batch_index=batch_index, row_weights=row_weights)
+            if isinstance(self.module, (nn.Embedding, nn.Conv1d, nn.Conv2d)):
+                return
         if row_weights is not None:
             # MoE affinity weighting changes the Hessian objective; the plain
             # SignRound sample does not weight rows.
             return
-        rows = inp.reshape(-1, inp.shape[-1])
         with torch.inference_mode(False), self.lock:
             self._signround_rows, self._signround_seen = _reservoir_update(
                 self._signround_rows,
                 self._signround_seen,
-                rows,
+                inp,
                 int(self.qcfg.calibration_rows),
                 self._signround_generator,
             )
+
+    def _captured_hessian_diagonal(self, device: torch.device) -> Optional[torch.Tensor]:
+        if not self._signround_diagonal_capture() or not self._signround_energy_partials:
+            return super()._captured_hessian_diagonal(device)
+        device = torch.device(device)
+        with self.lock:
+            self._check_capture_valid()
+            total_samples = sum(self._signround_energy_counts.values())
+            if total_samples == 0:
+                return None
+            diagonal = torch.zeros(self.columns, dtype=torch.float32, device=device)
+            for partial_device in ordered_partial_devices(self._signround_energy_partials):
+                partial = self._signround_energy_partials[partial_device]
+                ready = self._signround_energy_ready.get(torch.device(partial_device))
+                if ready is not None:
+                    if device.type == "cuda":
+                        torch.cuda.current_stream(device).wait_event(ready)
+                    else:
+                        ready.synchronize()
+                if partial.device != device or partial.dtype != torch.float32:
+                    partial = safe_move_to(partial, device, dtype=torch.float32)
+                diagonal.add_(partial, alpha=2.0 / float(total_samples))
+            return diagonal
+
+    def release_hessian_state(self) -> None:
+        super().release_hessian_state()
+        with self.lock:
+            self._signround_energy_partials.clear()
+            self._signround_energy_counts.clear()
+            self._signround_energy_ready.clear()
 
     def free(self):
         super().free()
@@ -497,14 +1008,15 @@ class SignRound(GPTQ):
         def solve():
             # The looper runs in inference mode, while training needs autograd.
             with torch.inference_mode(False), torch.enable_grad():
-                weight = (
-                    self.clone_module(device=device)
-                    if module_copy is None
-                    else safe_move_to(module_copy, device)
-                )
+                if module_copy is None:
+                    weight = self.module.weight.data
+                    if weight.device != device:
+                        weight = safe_move_to(weight, device)
+                else:
+                    weight = safe_move_to(module_copy, device)
                 return signround_train(
                     weight[:, :self._original_columns],
-                    safe_move_to(rows, device),
+                    rows,
                     bits=int(self.qcfg.bits),
                     group_size=int(self.qcfg.group_size),
                     iters=int(self.qcfg.iters),

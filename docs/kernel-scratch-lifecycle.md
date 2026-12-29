@@ -5719,6 +5719,140 @@ width; the PairSwap peak is bounded by chunking. The
 `test_admmq_solve_workspace_is_bounded_by_row_chunks` and
 `test_pairswap_workspace_bounds_large_pair_batches` fail on the unmodified base
 (12.02x and 13.04x matrix bytes) and pass after the change (8.89x and 5.92x).
+## SignRound calibration and solver scratch
+
+SignRound is a GPTQ-family weight-only quantizer whose calibration loop only
+needs the per-column input energy to identify dead columns and a bounded
+uniform reservoir of calibration rows. The previous implementation inherited
+GPTQ's full `[columns, columns]` Hessian capture for every linear layer,
+widened each captured batch to CPU FP32 before reservoir sampling, cloned the
+module weight into a full FP32 plane, and ran the solver over full
+`[rows, columns]` dequantization, error and gradient planes. The calibration
+capture and solver now keep those transient planes bounded without changing
+exported codes, scales, zeros or best-snapshot selection.
+
+### Capture lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full Gram and batch-wide FP32 reservoir"]
+        A1["add_batch on Linear"] --> H1["GPTQ process_batch"]
+        H1 --> G1["X^T X partial<br/>FP32 [C, C] per layer"]
+        A1 --> R1["rows.to CPU FP32<br/>whole calibration batch"]
+        R1 --> B1["Algorithm R reservoir"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: column energy and streamed reservoir"]
+        A2["SignRound.add_batch"] --> E2["512-row chunks<br/>sum x^2 per column"]
+        E2 --> V2["FP32 [C] energy vector"]
+        A2 --> R2["256-row chunks to CPU<br/>keep FP16 or BF16 precision"]
+        R2 --> B2["Algorithm R reservoir"]
+        E2 -. "magr, DRQ, non-Linear or staged Hessian" .-> F2["GPTQ full capture fallback"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class F2 failure
+```
+
+The diagonal capture keeps one FP32 vector per source device, waits on the
+same stream events as GPTQ capture, and reduces with GPTQ's `2 / total_samples`
+weighting. It is only used for plain `nn.Linear` modules with default FP32
+Hessian staging and without MagR or DRQ, which still require the full Gram.
+SmoothMSE fallback and the dead-column mask read the same reduced diagonal.
+
+### Solver lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD["Old: full-size planes per iteration"]
+        W0["weight -> FP32 [R, C]"] --> D0["decode [R, C]"]
+        D0 --> X0["error [R, C]"]
+        X0 --> G0["autograd graph<br/>rounded, codes, sub, dequant, error"]
+        G0 --> S0["full gradient [R, C]"]
+        S0 --> P0["SignSGD update"]
+    end
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW["New: row-chunked decode and sign buffer"]
+        W1["weight [R, C] in source dtype"] --> C1["row chunk [r, C]<br/>cast to work dtype"]
+        C1 --> D1["decode [r, C]"]
+        D1 --> L1["batch projection and chunk loss"]
+        L1 --> G1["autograd.grad for chunk"]
+        G1 --> S1["FP16 sign buffer [R, C]"]
+        S1 --> P1["chunked SignSGD update"]
+        P1 --> B1["lazy best snapshot copy"]
+        D1 --> F1["chunked final decode<br/>direct INT32 codes"]
+        L1 -. "non-finite loss" .-> X1["break before update"]
+        W1 -. "empty output rows" .-> X2["ValueError"]
+    end
+    classDef failure fill:#fee2e2,stroke:#b91c1c,color:#7f1d1d
+    class X1,X2 failure
+```
+
+Each chunk targets 4M elements and the solver caps at eight chunks, so a large
+layer keeps at most one bounded chunk's decode, error and autograd planes live.
+The calibration reservoir stays on CPU and only sampled batches and the
+step-zero/final full-reservoir guards materialize `x` on the compute device.
+The final selected weights and INT32 codes are filled chunk by chunk into
+preallocated output tensors; no full float-code plane is materialized before
+the INT32 cast. The best snapshot is allocated lazily on the first improving
+step and holds only the solver parameters.
+
+### Measurement and contract
+
+Peak is the additional process RSS (`VmHWM`) or `torch.cuda.max_memory_allocated()`
+delta above the caller's weight and calibration inputs; latency is the median
+of three interleaved A/B rounds on the same host. CPU runs use four Torch
+threads on a shared host. CUDA runs use an idle NVIDIA GeForce RTX 4090
+(GPU 3, 0% utilization and 1 MiB before and after every run; GPU 0 was shared
+by another worker and was not used), torch 2.15.0+cu132.
+
+| Case | Peak before | Peak after | Latency before | Latency after |
+| --- | --- | --- | --- | --- |
+| CPU 2048x2048 FP32, 128 rows, 10 iters | 126.9 MiB | 101.9 MiB | 501.6 ms | 550.2 ms |
+| CPU 4096x4096 FP16, 256 rows, 5 iters | 645.5 MiB | 326.6 MiB | 1987.0 ms | 1812.2 ms |
+| CPU SignRound task 4096x4096 FP16, 512 rows, 2 iters | 635.4 MiB | 337.9 MiB | 1188.0 ms | 1075.2 ms |
+| CPU `add_batch` 4096 columns, 4096 rows, capacity 512 | 79.6 MiB | 15.1 MiB | 67.5 ms | 4.3 ms |
+| CUDA 2048x2048 FP16, 128 rows, 2 iters | 154.4 MiB | 125.7 MiB | 13.7 ms | 19.1 ms |
+| CUDA 4096x4096 FP16, 256 rows, 10 iters | 617.3 MiB | 336.9 MiB | 74.6 ms | 82.2 ms |
+| CUDA 4096x11008 FP16, 512 rows, 3 iters | 1658.9 MiB | 665.5 MiB | 67.6 ms | 57.2 ms |
+| CUDA SignRound task 4096x4096 FP16, 512 rows, 2 iters | 625.3 MiB | 306.0 MiB | 355.9 ms | 314.0 ms |
+| CUDA `add_batch` 4096 columns, 4096 rows, capacity 512 | 72.1 MiB | 8.0 MiB | 77.6 ms | 78.5 ms |
+
+The largest reduction comes from removing the per-layer `[C, C]` Hessian
+partials and the full FP32 weight copy; the solver's remaining peak is mostly
+the required `v`/best snapshot and output `quantized_weight`/`codes` planes.
+Some solver shapes pay 10-40% more latency for chunked autograd (CPU
+2048x2048, CUDA 2048x2048 and CUDA 4096x4096 with 10 iterations), while the
+CPU 4096x4096 solver, CUDA 4096x11008 solver and both end-to-end SignRound task
+rows are faster.
+
+The regressions live in
+[tests/test_signround_memory.py](../tests/test_signround_memory.py). On the
+unmodified base commit `8ebf7ce83`, the capture-size, reservoir-precision,
+reservoir-streaming, reservoir-ordering, solve-precision, CPU peak and CUDA
+peak tests fail, as does the updated CPU-reservoir OOM retry assertion in
+[tests/test_signround.py](../tests/test_signround.py); the weighted-energy,
+reference-parity, boundary, empty and FP64-oracle tests pass on both trees.
+
+Contracts:
+
+- A plain linear SignRound capture retains only a per-column FP32 input-energy
+  vector, never an `[C, C]` Hessian partial; the dead-column mask and the
+  SmoothMSE fallback energy are derived from that same vector.
+- The reservoir stores calibration rows on CPU in the source FP16/BF16 dtype
+  when possible, streams captures in bounded row chunks, and preserves the
+  Algorithm R draw order and row values across batch or chunk boundaries.
+- The solver never allocates a full FP32 weight copy or full-plane decode,
+  error and autograd scratch; its per-chunk planes target 4M elements and the
+  chunk count is capped at eight.
+- The solver retains only one FP16 sign buffer and one lazily allocated best
+  snapshot; final `quantized_weight` and INT32 `codes` are filled chunk-wise
+  without materializing a full float-code plane.
 
 ## Contracts
 
@@ -5839,6 +5973,10 @@ width; the PairSwap peak is bounded by chunking. The
   input and output gradient when its hook fires. Multi-call projections and
   reentrant checkpoint graphs keep the sum-then-square path, and finiteness is
   validated on the final Fisher instead of every intermediate plane.
+- SignRound linear calibration keeps only a per-column FP32 input-energy vector
+  and a CPU reservoir in source precision; the solver's decode, error and
+  autograd planes are chunk-bounded, no full FP32 weight copy is retained, and
+  the final weights and INT32 codes are filled chunk-wise.
 - SINQ quantization scratch is call-local and bounded: Sinkhorn reuses one
   normalized buffer, CUDA `torch.std` chunks independent axes only when every
   slice keeps the vectorized output-lane floor, codebook fitting streams into
