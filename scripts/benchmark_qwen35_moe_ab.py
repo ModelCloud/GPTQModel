@@ -327,7 +327,7 @@ def _single_case_main(args: argparse.Namespace) -> int:
     from model_test import BACKEND
     from test_qwen3_5_moe import TestQwen3_5Moe
 
-    from gptqmodel import DEBUG_ON, CalibrationConfig, GPTQModel
+    from gptqmodel import DEBUG_ON, CalibrationConfig, EagerAttn, Flash2Attn, GPTQModel
     from gptqmodel.looper.module_looper import StopMainLoop
     from gptqmodel.models.ports.runtime import is_flash_attn_2_available
     from gptqmodel.quantization.config import VramStrategy
@@ -436,9 +436,9 @@ def _single_case_main(args: argparse.Namespace) -> int:
 
             load_kwargs: Dict[str, Any] = {}
             if self.USE_FLASH_ATTN and is_flash_attn_2_available():
-                load_kwargs["attn_implementation"] = "flash_attention_2"
+                load_kwargs["attn"] = Flash2Attn()
             else:
-                load_kwargs["attn_implementation"] = "eager"
+                load_kwargs["attn"] = EagerAttn()
 
             torch_fused_backend = self._torch_fused_backend()
             device_map = {"": "cpu"} if self.LOAD_BACKEND == torch_fused_backend else "auto"
@@ -496,7 +496,7 @@ def _single_case_main(args: argparse.Namespace) -> int:
                     "quant_layers": args.quant_layers,
                     "stop_after_layer": self.STOP_AFTER_LAYER,
                     "dtype": str(args.dtype),
-                    "attn_implementation": load_kwargs["attn_implementation"],
+                    "attn_implementation": load_kwargs["attn"].implementation,
                     "vram_strategy": self.VRAM_STRATEGY.value,
                     "dense_vram_strategy": getattr(self, "DENSE_VRAM_STRATEGY", None).value if getattr(self, "DENSE_VRAM_STRATEGY", None) is not None else None,
                     "dense_vram_strategy_devices": getattr(self, "DENSE_VRAM_STRATEGY_DEVICES", None),

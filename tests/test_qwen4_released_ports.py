@@ -14,7 +14,7 @@ from tokenizers import AddedToken, Tokenizer, decoders
 from tokenizers.models import BPE, WordLevel
 from tokenizers.pre_tokenizers import ByteLevel, Whitespace
 
-from gptqmodel import GPTQModel
+from gptqmodel import EagerAttn, GPTQModel
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.qwen4 import Qwen4MoeQModel, Qwen4QModel
 from gptqmodel.models.ports.qwen4 import Qwen4Config, Qwen4ForCausalLM, Qwen4ForConditionalGeneration, Qwen4TextConfig
@@ -495,7 +495,7 @@ def test_qwen4_awq_plain_quantization_packs_the_decoder(moe, expected_count, tmp
     TokenizersBackend(tokenizer_object=backend, unk_token="0", pad_token="0").save(tmp_path)
     quantize_config = AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False, fallback=None)
     model = GPTQModel.load(
-        str(tmp_path), quant=quantize_config, dtype=torch.float16, backend=BACKEND.AWQ_TORCH, attn_implementation="eager",
+        str(tmp_path), quant=quantize_config, dtype=torch.float16, backend=BACKEND.AWQ_TORCH, attn=EagerAttn(),
     )
     planned = {name for block in model.simple_layer_modules(config, quantize_config) for name in block}
     expected = {

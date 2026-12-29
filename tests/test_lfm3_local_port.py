@@ -12,7 +12,7 @@ from tokenizers.models import WordLevel
 from torch import nn
 from transformers import AutoModelForCausalLM, Lfm3Config, Lfm3ForCausalLM, PreTrainedTokenizerFast
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.lfm3 import LFM3QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config as VendoredLfm3Config
@@ -113,7 +113,7 @@ def test_public_native_load_ignores_auto_map_and_converts_gate(tmp_path, monkeyp
     assert type(config) is VendoredLfm3Config
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     wrapper = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu",
-                            dtype=torch.float32, attn_implementation="eager")
+                            dtype=torch.float32, attn=EagerAttn())
     assert type(wrapper) is LFM3QModel
     assert type(wrapper.model) is VendoredLfm3ForCausalLM
     conv_keys = []
@@ -248,7 +248,7 @@ def test_public_awq_quantizes_every_linear_and_roundtrips(tmp_path, kv_heads, bi
                                                              use_attention_gate=gate_and_sandwich,
                                                              use_sandwich_norm=gate_and_sandwich))
     wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
-                            backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager")
+                            backend=BACKEND.TORCH, dtype=torch.float16, attn=EagerAttn())
     excluded = {key: value.to(torch.float16).clone() for key, value in reference.state_dict().items()
                 if any(name in key for name in (".g_proj.", ".conv.conv.", "norm.weight"))}
     rows = [torch.tensor([[4, 5, 6, 7, 4, 5, 7, 6, 4]]), torch.tensor([[5, 7, 4, 6, 5, 4, 6, 7, 5]])]
@@ -278,7 +278,7 @@ def test_public_awq_quantizes_every_linear_and_roundtrips(tmp_path, kv_heads, bi
     wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-                           attn_implementation="eager")
+                           attn=EagerAttn())
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(**calibration[0], use_cache=False).logits,
                                    logits, rtol=0, atol=0)
@@ -308,7 +308,7 @@ def test_gptq_save_declares_definition_excluded_gate_for_plain_hf(tmp_path):
     qcfg = GPTQConfig(device="cpu", bits=4, group_size=16)
     wrapper = GPTQModel.load(
         str(tmp_path), quant=qcfg, backend=BACKEND.TORCH,
-        dtype=torch.float16, attn_implementation="eager",
+        dtype=torch.float16, attn=EagerAttn(),
     )
     calibration = [
         {"input_ids": torch.tensor([[4, 5, 6, 7, 4, 5]]), "attention_mask": torch.ones(1, 6, dtype=torch.long)}

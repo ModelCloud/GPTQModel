@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -136,7 +136,7 @@ def test_quantization_round_trip_preserves_exclusions(
             quant=quantize_config,
             dtype=torch.float16,
             backend=backend,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         )
         expected = _expected_packed()
         excluded = _excluded_snapshot(wrapper, expected)

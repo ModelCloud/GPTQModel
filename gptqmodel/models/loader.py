@@ -2610,7 +2610,8 @@ def _accepted_quantized_load_kwargs(cls, consumed):
         # not offered as close-match suggestions.
         pass
     accepted.discard("token")
-    accepted.add("auth")
+    accepted.discard(ATTN_IMPLEMENTATION)
+    accepted.update({"auth", "attn"})
     return accepted
 
 

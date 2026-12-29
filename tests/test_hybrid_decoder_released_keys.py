@@ -8,7 +8,7 @@ from safetensors.torch import save_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
@@ -193,7 +193,7 @@ def _load_lazy_checkpoint(tmp_path, source):
     config = GPTQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=True,
                         offload_to_disk_path=str(tmp_path / "offload"))
     wrapper = GPTQModel.load(str(source), quant=config, dtype=torch.float16,
-                             backend=BACKEND.TORCH, attn_implementation="eager")
+                             backend=BACKEND.TORCH, attn=EagerAttn())
     assert wrapper.checkpoint_source is not None
     return wrapper
 

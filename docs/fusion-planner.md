@@ -762,14 +762,14 @@ calibration fixture for comparing execution, not a model-quality claim:
 
 ```python
 import torch
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import EagerAttn, CalibrationConfig, GPTQModel
 from gptqmodel.quantization import AWQConfig
 from gptqmodel.utils.backend import BACKEND
 
 qcfg = AWQConfig(bits=4, group_size=128, sym=True, desc_act=False,
                  offload_to_disk=False)
 model = GPTQModel.load(src="/path/to/Llama-3.2-1B-Instruct", quant=qcfg, device="cuda:0",
-                       dtype=torch.float16, fuse=False, attn_implementation="eager")
+                       dtype=torch.float16, fuse=False, attn=EagerAttn())
 text = ("The capital of France is Paris. Science and mathematics explain the "
         "natural world. Good software tests verify every important result. ")
 model.quantize(CalibrationConfig(dataset=[text * 12 for _ in range(16)], batch_size=1),

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
@@ -37,7 +37,7 @@ def test_llama32_1b_fusion_save_reload(method, path, backend, tmp_path):
         # Marlin kernel, so the kernel assertion below cannot hold on ROCm.
         pytest.skip("Real 1B acceptance test requires an NVIDIA CUDA build")
     model = GPTQModel.load(path, backend=backend, device="cuda:0",
-                          dtype=torch.float16, attn_implementation="eager")
+                          dtype=torch.float16, attn=EagerAttn())
     assert model._fusion_plan is None
     assert model.quantize_config.bits == 4 and model.quantize_config.group_size == 128
     assert model.quantize_config.sym and not model.quantize_config.desc_act
@@ -102,7 +102,7 @@ def test_llama32_1b_fusion_save_reload(method, path, backend, tmp_path):
     gc.collect()
     torch.cuda.empty_cache()
     reloaded = GPTQModel.load(str(destination), backend=backend, device="cuda:0", fuse=True,
-                             dtype=torch.float16, attn_implementation="eager")
+                             dtype=torch.float16, attn=EagerAttn())
     reloaded_plan = reloaded.fuse()
     assert len(reloaded_plan.groups) == group_count  # Explicit opt-in after load.
     with torch.inference_mode():
@@ -135,7 +135,7 @@ def test_tiny_llama_fusion_after_fresh_quantization(tmp_path, automatic):
                          offload_to_disk=False)
     options = {"fuse": True} if automatic else {}
     model = GPTQModel.load(str(source), quant=qcfg, device="cuda:0", dtype=torch.float16, **options,
-                          attn_implementation="eager")
+                          attn=EagerAttn())
     assert not model.quantized
     assert model._fusion_plan is None
     model.quantize(CalibrationConfig(dataset=["a b c d " * 16, "d c b a " * 16]), backend=BACKEND.GPTQ_TORCH)
@@ -155,7 +155,7 @@ def test_tiny_llama_fusion_after_fresh_quantization(tmp_path, automatic):
     destination = tmp_path / "quantized"
     model.save(str(destination))
     reloaded = GPTQModel.load(str(destination), backend=BACKEND.GPTQ_TORCH, device="cuda:0",
-                             dtype=torch.float16, attn_implementation="eager")
+                             dtype=torch.float16, attn=EagerAttn())
     assert reloaded._fusion_plan is None
     reloaded_plan = reloaded.fuse()
     assert len(reloaded_plan.groups) == 2

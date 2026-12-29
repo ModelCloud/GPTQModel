@@ -11,7 +11,7 @@ import pytest
 import torch
 from transformers import AutoConfig, PreTrainedConfig
 
-from gptqmodel import GPTQModel
+from gptqmodel import EagerAttn, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP_CASEFOLD, check_and_get_model_definition
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.utils.loading import (
@@ -721,7 +721,7 @@ def test_public_missing_model_type_uses_only_declared_architecture_and_retries(l
         monkeypatch.setenv(BYPASS_ENV, bypass)
     options = {
         "subfolder": "nested", "local_files_only": True, "trust_remote_code": trust,
-        "device": "cpu", "dtype": torch.float32, "attn_implementation": "eager",
+        "device": "cpu", "dtype": torch.float32, "attn": EagerAttn(),
     }
     selected = load_model_config(root, subfolder="nested", trust_remote_code=trust)
     assert type(selected) is type(reference.config)

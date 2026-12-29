@@ -71,12 +71,12 @@ def test_packed_differential_decode(packed, device, tmp_path):
 )
 @torch.inference_mode()
 def test_switch_sdpa_and_cached_padding(packed, device):
-    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel import BACKEND, GPTQModel, SDPAttn
     from gptqmodel_torch import load_checkpoint
 
     actual = load_checkpoint(packed, device=device, dtype=torch.float16)
     expected = GPTQModel.load(
-        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="sdpa"
+        str(packed), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=SDPAttn()
     ).model.eval()
     ids = torch.tensor([[0, 1, 8, 3], [1, 4, 10, 9]], device=device)
     for impl in ("sdpa", "eager"):

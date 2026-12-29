@@ -14,7 +14,7 @@ from tokenizers.models import BPE, WordLevel
 from torch.nn import functional as F
 from transformers import AutoTokenizer
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.minicpm import MiniCPMGPTQ
 from gptqmodel.models.ports.minicpm import MiniCPMConfig, MiniCPMForCausalLM
 from gptqmodel.models.ports.runtime import TokenizersBackend
@@ -188,7 +188,7 @@ def test_public_loader_ignores_all_checkpoint_code(tmp_path, monkeypatch, trust,
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is MiniCPMConfig
     loaded = GPTQModel.load(str(tmp_path), quant=None, trust_remote_code=trust,
-                            device="cpu", dtype=torch.float32, attn_implementation="eager")
+                            device="cpu", dtype=torch.float32, attn=EagerAttn())
     assert isinstance(loaded, MiniCPMGPTQ)
     assert type(loaded.model) is MiniCPMForCausalLM
     assert type(loaded.model.config) is MiniCPMConfig
@@ -213,7 +213,7 @@ def test_released_moe_router_gate_key_loads_into_canonical_router(tmp_path):
     assert not any(".mlp.router." in name for name in released)
     save_file(released, str(source / "model.safetensors"))
     loaded = GPTQModel.load(
-        str(source), quant=None, device="cpu", dtype=torch.float32, attn_implementation="eager"
+        str(source), quant=None, device="cpu", dtype=torch.float32, attn=EagerAttn()
     )
     assert hasattr(loaded.model.model.layers[0].mlp, "router")
     assert not hasattr(loaded.model.model.layers[0].mlp, "gate")
@@ -274,7 +274,7 @@ def test_legacy_architecture_conflict_fails_before_code_and_repairs(tmp_path, mo
     payload.pop("model_type")
     path.write_text(json.dumps(payload))
     first = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32,
-                           trust_remote_code=True, attn_implementation="eager")
+                           trust_remote_code=True, attn=EagerAttn())
     broken = dict(payload, architectures=architectures)
     path.write_text(json.dumps(broken))
     with pytest.raises(ValueError, match="architectures"):
@@ -284,7 +284,7 @@ def test_legacy_architecture_conflict_fails_before_code_and_repairs(tmp_path, mo
     assert not marker.exists()
     path.write_text(json.dumps(payload))
     repaired = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32,
-                              trust_remote_code=True, attn_implementation="eager")
+                              trust_remote_code=True, attn=EagerAttn())
     assert type(repaired.model) is MiniCPMForCausalLM
     ids = torch.tensor([[2, 4, 7, 6]])
     with torch.no_grad():
@@ -323,7 +323,7 @@ def test_legacy_sentencepiece_bpe_is_not_rewritten_as_mistral_bytelevel(tmp_path
     loaded = load_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
     assert loaded.encode(text, add_special_tokens=False) == expected
     public = GPTQModel.load(str(tmp_path), quant=None, device="cpu", dtype=torch.float32,
-                           trust_remote_code=False, attn_implementation="eager")
+                           trust_remote_code=False, attn=EagerAttn())
     assert public.tokenizer.encode(text, add_special_tokens=False) == expected
     ids = torch.tensor([expected])
     with torch.no_grad():
@@ -548,7 +548,7 @@ def test_tied_checkpoint_public_load_and_save_keep_one_exact_owner(tmp_path, moe
             source.save(destination)
             for asset in (tmp_path / "source").glob("*token*.json"):
                 shutil.copyfile(asset, destination / asset.name)
-        loaded = GPTQModel.load(str(destination), device="cpu", dtype=dtype, attn_implementation="eager")
+        loaded = GPTQModel.load(str(destination), device="cpu", dtype=dtype, attn=EagerAttn())
         assert loaded.model.lm_head.weight is loaded.model.model.token_embedding.weight
         for name, value in loaded.model.state_dict().items():
             torch.testing.assert_close(value, source.state_dict()[name], atol=0, rtol=0)
@@ -571,7 +571,7 @@ def test_subfolder_bad_safetensors_repair_and_same_path_retry(tmp_path, dtype):
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor"):
         GPTQModel.load(str(tmp_path), subfolder="nested", device="cpu", dtype=dtype)
     (nested / "model.safetensors").write_bytes(original)
-    loaded = GPTQModel.load(str(tmp_path), subfolder="nested", device="cpu", dtype=dtype, attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), subfolder="nested", device="cpu", dtype=dtype, attn=EagerAttn())
     ids = torch.tensor([[2, 4, 5]])
     with torch.no_grad():
         torch.testing.assert_close(loaded.model(ids).logits, source.to(dtype)(ids).logits, atol=0, rtol=0)

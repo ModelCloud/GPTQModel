@@ -22,7 +22,7 @@ from transformers import (
     PreTrainedConfig,
 )
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, EagerAttn, GPTQModel
 from gptqmodel.models import loader as model_loader
 from gptqmodel.models import local as model_local
 from gptqmodel.models.auto import MODEL_MAP, MODEL_MAP_CASEFOLD
@@ -400,7 +400,7 @@ def test_quantized_reload_retains_once_normalized_wrapper(tmp_path, monkeypatch,
         str(tmp_path),
         dtype=torch.float16,
         trust_remote_code=True,
-        attn_implementation="eager",
+        attn=EagerAttn(),
         quant=AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False),
         backend=BACKEND.TORCH,
     )
@@ -424,7 +424,7 @@ def test_quantized_reload_retains_once_normalized_wrapper(tmp_path, monkeypatch,
             device="cpu",
             dtype=torch.float16,
             backend=BACKEND.TORCH,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         )
         assert len(normalized) == 1
         assert loaded.tokenizer is normalized[0]

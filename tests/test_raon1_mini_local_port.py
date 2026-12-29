@@ -538,7 +538,7 @@ def test_mxfp8_byte_exponents_independent_oracle_mutation_and_no_retained_dense_
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_compressed_model_two_exact_safetensors_cycles(tmp_path, dtype):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
 
     model = _model(dtype=dtype, quantization_config=MX)
     state = {k: v.clone() for k, v in model.state_dict().items()}
@@ -549,7 +549,7 @@ def test_compressed_model_two_exact_safetensors_cycles(tmp_path, dtype):
             path = tmp_path / str(cycle)
             model.save(path)
             _write_tokenizer(path)
-            loaded = GPTQModel.load(str(path), device="cpu", dtype=dtype, attn_implementation="eager")
+            loaded = GPTQModel.load(str(path), device="cpu", dtype=dtype, attn=EagerAttn())
             model = loaded.model
             _assert_tensors(model.state_dict(), state)
             torch.testing.assert_close(model(ids).logits, expected)
@@ -557,7 +557,7 @@ def test_compressed_model_two_exact_safetensors_cycles(tmp_path, dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_compressed_source_quantize_materializes_dense_experts(tmp_path, dtype):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
     from gptqmodel.utils.backend import BACKEND
@@ -566,7 +566,7 @@ def test_compressed_source_quantize_materializes_dense_experts(tmp_path, dtype):
     path = tmp_path / "source"
     model.save(path)
     _write_tokenizer(path)
-    loaded = GPTQModel.load(str(path), device="cpu", dtype=dtype, attn_implementation="eager")
+    loaded = GPTQModel.load(str(path), device="cpu", dtype=dtype, attn=EagerAttn())
     ids = torch.tensor([[1, 3, 7, 9]])
     loaded.quantize_config = AWQConfig(bits=4, group_size=-1, sym=False, device="cpu", fallback=None)
     calibration = torch.tensor([[1, 3, 7, 9, 11, 13, 17, 19, 21, 23, 25, 27]])
@@ -619,7 +619,7 @@ def test_invalid_or_unimplemented_source_policies_fail_closed(settings):
 @pytest.mark.parametrize("layout", ["hybrid", "reverse", "rda", "mla"])
 @pytest.mark.parametrize("offload", [False, True])
 def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, layout, offload):
-    from gptqmodel import GPTQModel
+    from gptqmodel import EagerAttn, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
     from gptqmodel.utils.backend import BACKEND
@@ -637,7 +637,7 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    wrapped = GPTQModel.load(str(source), quant=cfg, dtype=torch.float16, attn_implementation="eager")
+    wrapped = GPTQModel.load(str(source), quant=cfg, dtype=torch.float16, attn=EagerAttn())
     ids = torch.tensor([[1, 4, 7, 12, 9, 6, 13, 17]])
     linear_names = {
         name
@@ -701,7 +701,7 @@ def test_public_awq_all_projections_pack_infer_and_two_exact_reloads(tmp_path, l
             target = tmp_path / f"packed{cycle}"
             wrapped.save(str(target))
             wrapped = GPTQModel.load(
-                str(target), device="cpu", backend=BACKEND.AWQ_TORCH, dtype=torch.float16, attn_implementation="eager"
+                str(target), device="cpu", backend=BACKEND.AWQ_TORCH, dtype=torch.float16, attn=EagerAttn()
             )
             _assert_tensors(wrapped.model.state_dict(), state)
             torch.testing.assert_close(wrapped.model(ids).logits, expected, atol=0, rtol=0)

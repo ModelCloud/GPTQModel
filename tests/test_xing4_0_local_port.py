@@ -8,7 +8,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel
 from gptqmodel.models.definitions.xing4_0 import Xing4_0QModel
 from gptqmodel.models.ports.xing4_0.configuration_xing4_0 import Xing4_0Config
 from gptqmodel.models.ports.xing4_0.modeling_xing4_0 import Xing4_0ForCausalLM
@@ -204,7 +204,7 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     expected, marker = checkpoint(tmp_path / "source")
     loaded = GPTQModel.load(str(tmp_path / "source"), trust_remote_code=trust, dtype=torch.float32,
-                           device="cpu", attn_implementation="eager", code_revision="untrusted")
+                           device="cpu", attn=EagerAttn(), code_revision="untrusted")
     assert type(loaded.model) is Xing4_0ForCausalLM
     assert type(loaded.model.config) is Xing4_0Config
     assert type(loaded.tokenizer.tokenizer) is Xing4_0Tokenizer
@@ -227,7 +227,7 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
         loaded.model.save(destination)
         loaded.tokenizer.save(destination)
         loaded = GPTQModel.load(str(destination), dtype=torch.float32, device="cpu", trust_remote_code=trust,
-                               attn_implementation="eager")
+                               attn=EagerAttn())
     assert not marker.exists()
 
 
@@ -292,7 +292,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
     save_file(load_file(payload) | extra, payload, metadata={"format": "pt"})
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
     wrapper = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH,
-                            dtype=torch.float16, attn_implementation="eager")
+                            dtype=torch.float16, attn=EagerAttn())
     targets = {name for name, module in source.named_modules() if isinstance(module, torch.nn.Linear)
                and name.startswith("model.layers.") and not name.endswith(".router")}
     # Scale search folds into the decoder norms and compensates the router
@@ -358,7 +358,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
         for key, value in extra.items():
             torch.testing.assert_close(saved[key], value, rtol=0, atol=0)
         wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-                                attn_implementation="eager")
+                                attn=EagerAttn())
         assert {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)} == targets
         assert set(wrapper.model.state_dict()) == set(state)
         for name, value in wrapper.model.state_dict().items():
@@ -554,7 +554,7 @@ def test_no_native_mapping_and_public_actual_release_vocabulary_text_forward(tmp
     assert "xing4_0" not in CONFIG_MAPPING_NAMES
     assert "xing4_0" not in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
     source, marker = checkpoint(tmp_path, tiny_model(vocab_size=131072))
-    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, attn=EagerAttn())
     tokens = loaded.tokenizer("Hello 世界", return_tensors="pt")
     assert tokens["input_ids"].tolist() == [[29864, 34912]]
     with torch.no_grad():

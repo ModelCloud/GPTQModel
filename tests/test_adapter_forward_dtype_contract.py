@@ -20,7 +20,7 @@ import torch
 from safetensors.torch import save_file
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from gptqmodel import BACKEND, GPTQModel
+from gptqmodel import BACKEND, EagerAttn, GPTQModel
 from gptqmodel.adapter.adapter import AdapterCache, Lora
 from gptqmodel.quantization import RTNConfig
 from gptqmodel.quantization.config import CalibrationConfig
@@ -320,7 +320,7 @@ def fp32_adapter_gptq_checkpoint(tmp_path_factory):
         ),
         backend=BACKEND.TORCH,
         dtype=torch.bfloat16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
@@ -347,7 +347,7 @@ def _load_fp32_adapter_model(checkpoint, adapter):
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.bfloat16,
-        attn_implementation="eager",
+        attn=EagerAttn(),
     )
 
 

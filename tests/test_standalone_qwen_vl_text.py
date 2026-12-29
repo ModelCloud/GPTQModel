@@ -21,7 +21,7 @@ from safetensors.torch import load_file, save_file
     ids=lambda case: "-".join(case),
 )
 def packed(tmp_path_factory, request):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
+    from gptqmodel import BACKEND, CalibrationConfig, EagerAttn, GPTQModel, ShardConfig
     from gptqmodel.models.ports.native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLTextConfig
     from gptqmodel.models.ports.native.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLTextModel
     from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLTextConfig
@@ -90,7 +90,7 @@ def packed(tmp_path_factory, request):
             quant=quant,
             backend=BACKEND.TORCH,
             dtype=torch.float16,
-            attn_implementation="eager",
+            attn=EagerAttn(),
         )
         ids = torch.randint(3, 96, (4, 24))
         native.quantize(
@@ -114,10 +114,10 @@ def run(mode, checkpoint, device, destination):
         with pytest.raises(NotImplementedError, match="trained LM head"):
             model.continuous_dispatch()
     else:
-        from gptqmodel import BACKEND, GPTQModel
+        from gptqmodel import BACKEND, EagerAttn, GPTQModel
 
         model = GPTQModel.load(
-            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn_implementation="eager"
+            str(checkpoint), backend=BACKEND.TORCH, device=device, dtype=torch.float16, attn=EagerAttn()
         ).model.eval()
     tokens = torch.tensor([[3, 9, 4, 7, 10, 11, 6]], device=device)
     pos = torch.arange(tokens.size(-1), device=device)[None]

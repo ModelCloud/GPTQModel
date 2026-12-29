@@ -7,12 +7,15 @@ Example: ``GPTQModel.load(path, backend=MarlinConfig(fp32=False))``.
 
 from .utils.backend import BACKEND
 from .utils.backend_config import (
+    AttnConfig,
     AwqGemmConfig,
     AwqTorchConfig,
     AwqTritonConfig,
     BackendConfig,
     BitsAndBytesConfig,
+    EagerAttn,
     EXL3CUDAConfig,
+    Flash2Attn,
     GGUFCPPConfig,
     GGUFCUDAConfig,
     GGUFTorchConfig,
@@ -20,6 +23,7 @@ from .utils.backend_config import (
     ParoCUDAConfig,
     ParoTritonConfig,
     RuntimeConfig,
+    SDPAttn,
     SwordfishConfig,
     TorchConfig,
     TTBlockFloatConfig,
@@ -30,4 +34,5 @@ __all__ = [
     "BACKEND", "BackendConfig", "MarlinConfig", "TorchConfig", "AwqTorchConfig", "AwqGemmConfig",
     "AwqTritonConfig", "SwordfishConfig", "GGUFTorchConfig", "GGUFCPPConfig", "GGUFCUDAConfig",
     "ParoCUDAConfig", "ParoTritonConfig", "BitsAndBytesConfig", "TTBlockFloatConfig", "EXL3CUDAConfig", "RuntimeConfig",
+    "AttnConfig", "EagerAttn", "Flash2Attn", "SDPAttn",
 ]
