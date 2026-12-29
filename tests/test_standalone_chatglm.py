@@ -57,6 +57,8 @@ def test_chatglm_released_checkpoint_inventory(ratio, layers, vocab, eps, digest
     shapes, packed = _source_shapes(model)
     assert len(packed) == 4 * layers
     shapes.update(dict.fromkeys(model.auxiliary_tensor_keys, (32,)))
+    # The pinned inventory predates the post-attention layer norm rename.
+    shapes = {k.replace(".post_attn_layernorm.", ".post_attention_layernorm."): v for k, v in shapes.items()}
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == digest
     with pytest.raises(ValueError, match="two-axis"):
         decoder_class(config)({**config, "position_encoding_2d": True, "inner_hidden_size": 16384})

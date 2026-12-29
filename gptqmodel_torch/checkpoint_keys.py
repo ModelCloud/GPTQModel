@@ -13,12 +13,15 @@ CHATGLM_FUSED_GATE_UP_ALIASES = (".mlp.dense_h_to_4h.", ".mlp.up.")
 
 
 def chatglm_checkpoint_key_for_load(name):
+    name = name.replace("transformer.embedding.word_embeddings.", "transformer.embedding.token_embedding.")
+    name = name.replace(".post_attention_layernorm.", ".post_attn_layernorm.")
     for source in CHATGLM_FUSED_GATE_UP_ALIASES:
         name = name.replace(source, CHATGLM_FUSED_GATE_UP)
     return name
 
 
 def chatglm_checkpoint_key_for_save(name):
+    name = name.replace(".post_attn_layernorm.", ".post_attention_layernorm.")
     return name.replace(
         "transformer.embedding.token_embedding.", "transformer.embedding.word_embeddings."
     ).replace(CHATGLM_FUSED_GATE_UP, CHATGLM_FUSED_GATE_UP_ALIASES[0])
