@@ -228,15 +228,17 @@ This avoids allocating a temporary pair for every name and tensor handle.
 During the sort, up to 4,096 distinct path components share parsed sort keys.
 The cache is released when sorting finishes, before tensor loading begins.
 Each lookup returns the parsed key directly. A missing component invokes
-the parser and enters the cache if capacity remains.
+the parser and enters the cache if capacity remains. Once full, the cache
+converts new numeric indices directly without retaining them.
 
 ```mermaid
 flowchart LR
-    A[Path component] -->|Before| B[Check cache and branch for each part]
-    A -->|Now| C[Look up parsed component]
-    C -->|Miss| D[Parse and cache if space remains]
-    C -->|Hit| E[Reuse tuple]
+    A[Cache miss] -->|Before| B[General component parser]
+    A -->|Now| C{Full cache and numeric index?}
+    C -->|Yes| D[Convert index directly]
+    C -->|No| E[Parse and cache if space remains]
 ```
+
 If no direct rename changes a lookup key, the dtype planner reads the
 original checkpoint mapping. It still records the load order so stateful
 renames run once.
