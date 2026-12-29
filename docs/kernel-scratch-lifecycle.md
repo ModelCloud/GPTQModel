@@ -3950,6 +3950,254 @@ formulation bitwise.
 | Runtime contract | `SUPPORTS_GRAPH_CAPTURE` and compile levels unchanged; compiled CPU grad tests pass; no new environment switch or global state |
 | Selectability | Existing `backend=` selections and `dequantize_model` paths unchanged; forced dense fallback remains `backend="gptq_torch"` for unsupported shapes |
 
+## CDQuant and ReCast quantization scratch
+
+CDQuant and ReCast quantize one projection at a time, so their transient peak
+is set by the solver and grid-search planes rather than retained weights. Four
+quantization-time allocations dominated that peak:
+
+1. CDQuant `_build_owc_candidates` materialized separate quotient, rounded-code,
+   decoded-grid and residual planes for every clipping candidate and every
+   group. `_initial_gamma_indices` and `_refine_gamma_indices` then allocated a
+   second full candidate plane to multiply a residual by itself.
+2. CDQuant's damping path built `hessian + lam * torch.eye(columns)` in
+   `cdquant_gradient`, `_recompute_gradient`, `_cd_steps`, `_bcd_steps` and the
+   FP64 near-tie checks. That expression materialized an identity matrix, a
+   scaled copy and a sum beside the Hessian. `_objective_pair` also rebuilt the
+   `[rows, columns]` residual twice per call, once for the gradient and once for
+   the projection.
+3. `solve_cdquant_weight` collected every row chunk in lists and concatenated
+   them with `torch.cat`, holding a full work-dtype decode beside the output
+   cast. `CDQuant.quantize_weight` evaluated
+   `work_weight * (work_weight @ hessian)` as full FP64 planes to obtain one
+   scalar calibration energy.
+4. ReCast `initialize_recast_grid` converted each candidate code plane to
+   `int64` and back to the work dtype, and allocated quotient, decoded, squared
+   and weighted-error planes for every `(zero, ratio)` pair while keeping
+   `best_codes` in `int64`. `finalize_recast_quantization` converted the weight
+   and Hessian and then `fixed_grid_gptq` cloned them again; the Hessian clone
+   stayed live through `torch.linalg.inv` and `cholesky_upper`; signed tail
+   groups padded codes through `torch.cat`; and the packed/decode intermediates
+   stayed live while the FP32 decoded weight was allocated.
+
+The optimized paths keep the same arithmetic order, candidate order and
+selection ties. They reuse bounded work buffers in place, clone a damped
+Hessian once without an identity matrix, write row chunks directly into
+preallocated outputs, and compute FP64 energy and projection sums over bounded
+row chunks. No scratch is retained on a task, layer or module after the call.
+
+### Old and new tensor lifecycle
+
+```mermaid
+flowchart LR
+    subgraph OLD_CD["Before: CDQuant per-candidate and full-plane staging"]
+        direction TB
+        W0["weight row chunk"] --> Q0["quotient plane"]
+        Q0 --> C0["rounded code plane<br/>int64 or work dtype"]
+        C0 --> D0["decoded grid plane"]
+        D0 --> R0["residual plane"]
+        R0 --> E0["separate product plane<br/>for initial error"]
+        R0 --> U0["error plane then u plane"]
+        H0["Hessian"] --> M0["identity matrix<br/>scaled identity then sum"]
+        M0 --> G0["damped matrix"]
+        CH0["row chunk results"] --> L0["chunk lists"]
+        L0 --> CAT0["torch.cat work decode"]
+        CAT0 --> CAST0["cast to output dtype"]
+        EW0["FP64 work weight"] --> EP0["FP64 matmul and product planes"]
+    end
+    style Q0 fill:#ffccc7,stroke:#cf1322
+    style D0 fill:#ffccc7,stroke:#cf1322
+    style E0 fill:#ffccc7,stroke:#cf1322
+    style M0 fill:#ffccc7,stroke:#cf1322
+    style CAT0 fill:#ffccc7,stroke:#cf1322
+    style EP0 fill:#ffccc7,stroke:#cf1322
+```
+
+```mermaid
+flowchart LR
+    subgraph NEW_CD["After: bounded CDQuant row chunks"]
+        direction TB
+        W1["weight row chunk"] --> Q1["one residual buffer<br/>divide, round and clamp in place"]
+        Q1 --> C1["uint8 codes"]
+        Q1 --> R1["decoded then residual in place"]
+        R1 --> E1["product multiplied in place"]
+        R1 --> U1["u plane reused by refinement"]
+        H1["Hessian"] --> M1["clone plus diagonal add"]
+        M1 --> G1["damped matrix"]
+        S1["scales and codes"] --> O1["one residual plane<br/>for loss and projection"]
+        CH1["row chunk"] --> OUT1["preallocated packed, grid and output"]
+        CH1 --> P1["bounded FP64 projection chunk"]
+        W1 --> EN1["bounded FP64 energy chunk"]
+    end
+    style Q1 fill:#d9f7be,stroke:#237804
+    style O1 fill:#d9f7be,stroke:#237804
+    style P1 fill:#d9f7be,stroke:#237804
+    style EN1 fill:#d9f7be,stroke:#237804
+```
+
+```mermaid
+flowchart LR
+    subgraph OLD_RC["Before: ReCast candidate staging and duplicate ownership"]
+        direction TB
+        W0["weight group"] --> Q0["quotient plane"]
+        Q0 --> C0["int64 candidate codes"]
+        C0 --> D0["decoded work plane"]
+        D0 --> E0["residual, square and weighted planes"]
+        C0 --> B0["best codes in int64"]
+        B0 --> OUT0["codes_out int64"]
+        F0["finalize weight and Hessian"] --> CV0["to work dtype"]
+        CV0 --> CL0["fixed_grid_gptq clone"]
+        CL0 --> INV0["inverse and Cholesky factor<br/>Hessian clone still live"]
+        T0["signed tail codes"] --> CAT0["padding tensor and torch.cat"]
+        PACK0["packed codes and scales"] --> DEC0["decode while work planes live"]
+    end
+    style Q0 fill:#ffccc7,stroke:#cf1322
+    style C0 fill:#ffccc7,stroke:#cf1322
+    style E0 fill:#ffccc7,stroke:#cf1322
+```
+
+The two diagrams above describe the same boundary: candidate staging and the
+finalize handoff. The new finalize path clones the mutable work inputs once,
+releases the Hessian before the Cholesky factor, pads signed tails into one
+preallocated buffer, and releases packing intermediates before decoding.
+
+```mermaid
+flowchart LR
+    subgraph NEW_RC["After: ReCast reused buffers and single ownership"]
+        direction TB
+        W1["weight group"] --> Q1["reused quotient buffer<br/>round and clamp in place"]
+        Q1 --> D1["reused decoded buffer"]
+        D1 --> E1["reused error buffer"]
+        Q1 --> B1["best codes in work dtype<br/>convert once per group"]
+        B1 --> OUT1["codes_out int64"]
+        F1["owned weight and Hessian clones"] --> INV1["Hessian released before factor"]
+        INV1 --> FAC1["inverse then Cholesky factor"]
+        T1["signed tail codes"] --> PAD1["preallocated padded buffer<br/>copy real columns"]
+        PACK1["packed codes and scales"] --> REL1["release work and code planes"]
+        REL1 --> DEC1["decode into result"]
+    end
+    style Q1 fill:#d9f7be,stroke:#237804
+    style PAD1 fill:#d9f7be,stroke:#237804
+    style REL1 fill:#d9f7be,stroke:#237804
+```
+
+| Tensor / plane | Before | After |
+| --- | --- | --- |
+| CDQuant candidate quotient, code, decoded and residual | Separate full candidate planes per group; `int64`/work conversion at assembly | One in-place residual buffer per group; `uint8` codes stored once |
+| CDQuant initial error product | `(product * residual)` allocated a second candidate plane | `product.mul_(residual)` reuses the product plane |
+| CDQuant refinement score | `((h @ block) * h)` and `(h * u_block)` each allocated a candidate plane | Product and linear planes reused in place |
+| CDQuant damped Hessian | `hessian + lam * torch.eye(columns)` allocated identity, scaled identity and sum | One clone with `diagonal().add_(lam)`; no copy when `lam == 0` |
+| CDQuant objective pair | Gradient call built a residual, then projection rebuilt `a`, `b` and `e` | One residual plane feeds loss and projection; `a`/`b` temporaries are released first |
+| CDQuant solver row chunks | Chunk lists retained, then `torch.cat` decoded in work dtype and cast | Preallocated packed, scales, offsets and output buffers filled per chunk |
+| CDQuant FP64 projection and energy | Full work-dtype decode cast and full FP64 product planes | Bounded row chunks (`_PROJECTION_CHUNK_ELEMENT_BUDGET`, `_ENERGY_CHUNK_ELEMENT_BUDGET`) |
+| ReCast grid candidate codes | Per-candidate `int64` conversion, quotient, decoded and error planes | Reused work buffers; best codes stay in work dtype until one per-group `int64` conversion |
+| ReCast finalize work inputs | `to(work)` then a second clone inside `fixed_grid_gptq` | One owned clone per mutable input; scales/zeros read-only |
+| ReCast Hessian and Cholesky | Hessian clone stayed live while `inv` and `cholesky_upper` allocated their results | Hessian released before the Cholesky factor; inverse released after factorization |
+| ReCast signed tail padding | Padding tensor plus `torch.cat` full copy | Preallocated padded buffer with real columns copied once |
+| ReCast decode handoff | Work and code planes stayed live through decode | Packing intermediates released before decode |
+| Retained state | No quantization scratch retained | Unchanged: no scratch or expanded weight cache retained |
+
+### Measured impact
+
+Measured on the shared host CPU (`AMD Eng Sample: 100-000001458-01`, 640
+logical CPUs, Torch `2.15.0+cu132`, `torch.set_num_threads(8)`), with wall and
+CPU times synchronized across repeated runs. Peak is the live-storage probe
+peak for one call; latency is the median of repeated calls after warmup. The
+host was shared with other workers, so latency includes host scheduling noise.
+
+```bash
+# Base worktree at 9b473d5e6e7bdce24dde677451d943606a9c0a16:
+cd <base-tree>
+PYTHONPATH=<base-tree> CUDA_VISIBLE_DEVICES="" \
+  /root/venv/bin/python \
+  tests/benchmark/bench_cdquant_recast_quant_memory.py \
+  --threads 8 --save /tmp/cdquant_recast_base.pt
+
+# This branch:
+cd <branch-tree>
+PYTHONPATH=<branch-tree> CUDA_VISIBLE_DEVICES="" \
+  /root/venv/bin/python \
+  tests/benchmark/bench_cdquant_recast_quant_memory.py \
+  --threads 8 --load /tmp/cdquant_recast_base.pt
+```
+
+The `--load` run prints bitwise parity for every payload field. All
+`codes`/`scales`/`offsets`/`quantized_weight` fields matched bitwise, and the
+`relative` statistic matched exactly in every row.
+
+| Scenario (CPU, 8 threads) | Peak before | Peak after | Peak change | Wall before | Wall after | Wall change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ReCast grid init, 128 x 1024, 4-bit asymmetric, group -1, FP32 | 5.51 MiB | **4.01 MiB** | -1.50 MiB (-27.3%) | 0.1550 s | 0.0726 s | -53.2% |
+| ReCast GPTQ finalize, 512 x 513, 2-bit signed, group 128, FP32 | 12.62 MiB | **7.85 MiB** | -4.77 MiB (-37.8%) | 0.0308 s | 0.0285 s | -7.6% |
+| CDQuant solve, 128 x 512, 2-bit, group -1, OWC only, FP32 | 41.96 MiB | **30.08 MiB** | -11.88 MiB (-28.3%) | 0.0340 s | 0.0134 s | -60.6% |
+| CDQuant energy path, 2048 x 1024, 2-bit, group 128, gamma 2 | 124.55 MiB | **80.50 MiB** | -44.05 MiB (-35.4%) | 0.1083 s | 0.0870 s | -19.7% |
+| CDQuant default path, 64 x 512, 2-bit, group 128, gamma 50, CD/BCD 4 | 15.12 MiB | **14.42 MiB** | -0.70 MiB (-4.6%) | 0.1947 s | 0.1678 s | -13.8% |
+
+The last row's latency is the median of five alternating base/candidate
+invocations with the same command (`--scenarios cdquant_default`), because the
+single-pair host noise floor was about ±10% on this small shape; CPU-time
+medians moved from 1.528 s to 1.344 s (-12.0%). For every other row the
+latency medians come from the same paired `--save`/`--load` run.
+
+The same script also ran the paired scenarios on one CUDA device
+(`CUDA_VISIBLE_DEVICES=0`, NVIDIA GeForce RTX 4090, Torch `2.15.0+cu132`, shared
+device). The probe peak and CUDA `max_memory_allocated - baseline` peak agree
+except where cuBLAS workspace or allocator granularity adds a fixed few MiB:
+
+```bash
+cd <base-tree>
+PYTHONPATH=<base-tree> CUDA_VISIBLE_DEVICES=0 \
+  /root/venv/bin/python \
+  tests/benchmark/bench_cdquant_recast_quant_memory.py \
+  --device cuda --threads 8 --save /tmp/cdquant_recast_gpu_base.pt
+
+cd <branch-tree>
+PYTHONPATH=<branch-tree> CUDA_VISIBLE_DEVICES=0 \
+  /root/venv/bin/python \
+  tests/benchmark/bench_cdquant_recast_quant_memory.py \
+  --device cuda --threads 8 --load /tmp/cdquant_recast_gpu_base.pt
+```
+
+| Scenario (RTX 4090) | Probe peak before | Probe peak after | CUDA peak before | CUDA peak after | Wall before | Wall after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ReCast grid init, 128 x 1024, 4-bit asymmetric | 5.51 MiB | **4.01 MiB** | 5.51 MiB | **4.01 MiB** | 0.0632 s | 0.0669 s |
+| ReCast GPTQ finalize, 512 x 513, 2-bit signed | 12.62 MiB | **7.85 MiB** | 14.21 MiB | **13.19 MiB** | 0.0425 s | 0.0407 s |
+| CDQuant solve, 128 x 512, 2-bit, group -1 | 41.96 MiB | **30.08 MiB** | 41.96 MiB | **38.07 MiB** | 2.20 ms | 2.12 ms |
+| CDQuant energy path, 2048 x 1024, gamma 2 | 124.55 MiB | **80.50 MiB** | 124.55 MiB | **82.44 MiB** | 12.51 ms | 18.28 ms |
+| CDQuant default path, 64 x 512, gamma 50, CD/BCD 4 | 15.12 MiB | **14.42 MiB** | 22.50 MiB | 22.55 MiB | 0.300 s | 0.329 s |
+
+The GPU default row's wall time is the median of three alternating base and
+candidate invocations; the single-pair range was 0.296-0.430 s and the GPU was
+shared with other workers. The synthetic small-gamma energy row trades two
+extra bounded row-chunk launches for the 34% CUDA peak reduction; the default
+gamma-50 path does not add row chunks for its 64-row fixture. All GPU payload
+fields matched the base bitwise as well.
+
+The regression tests are in
+[tests/test_cdquant_recast_quant_memory.py](../tests/test_cdquant_recast_quant_memory.py).
+On unmodified base `9b473d5e6e7bdce24dde677451d943606a9c0a16`, five peak-bound
+nodes fail at their intended assertions (for example ReCast grid init 5.51 MiB
+against a 4.8 MB budget, CDQuant solve 21.48 MiB against 19 MB, and CDQuant
+energy 64.28 MiB against 52 MB); all 29 nodes pass after the change. The
+payload tests compare against an independent ReCast scalar/vector reference,
+an independent fixed-grid Schur oracle, a scalar FP64 CDQuant fixture captured
+from the base commit, and an independent packed-code decoder.
+
+### Quantization scratch contract
+
+| Field | Value |
+| --- | --- |
+| Operation | CDQuant OWC/OWC-CD/CD/BCD affine solve and packed payload; ReCast second-moment grid search, fixed-grid GPTQ/RTN encode, FP16 grid rounding and packing |
+| Regimes | Quantization-time solver for every projection; 2/3/4-bit CDQuant, 2/3/4-bit signed/asymmetric and 2-bit ternary ReCast, arbitrary group sizes including `-1` and trailing partial groups; FP32 and FP64 work dtypes |
+| Dispatch domain | Unchanged public entry points: `solve_cdquant_weight`, `CDQuant.quantize_weight`, `initialize_recast_grid`, `finalize_recast_quantization`, `fixed_grid_gptq`; no AUTO or backend selection change |
+| Layouts | Unchanged `cdquant-affine-v1` and `recast-uniform-v1` payloads, bit order, padding, FP16 group grids and signed mirror storage |
+| Numerics | Codes, scales, offsets, zeros and decoded weights are bitwise unchanged against base and independent oracles; only FP64 scalar projection/energy sums may round across row-chunk boundaries within `1e-9` relative tolerance |
+| Determinism | Candidate enumeration, tie order and block partitions unchanged; no new sort or top-k; repeated calls produce identical payloads |
+| Arch coverage | CPU x86-64 and one CUDA RTX 4090 measured for FP32/FP64 work; ROCm not measured; GPU inference kernels unchanged |
+| Resources | CDQuant candidate, decoded and projection planes bounded by row-chunk budgets; ReCast per-candidate planes reuse one group-width work buffer set; no identity matrix, chunk list or full FP64 energy plane is materialized |
+| Runtime contract | Quantization-only, no graph capture or training change; no environment switch, monkeypatch or global cache; scratch released before return |
+| Selectability | n/a: quantization API and payload layout are unchanged |
+
 ## Contracts
 
 - Scratch is never a weight cache.  It is released or reused, never used to
@@ -4046,3 +4294,11 @@ formulation bitwise.
   call and no tile scratch is cached.
 - The casting int4pack custom op releases its widened activation and metadata
   before casting the FP32 product to the output dtype.
+- CDQuant candidate construction reuses one row-chunk residual buffer per
+  group, and solver row chunks write directly into preallocated packed, grid
+  and output buffers; no chunk list, identity-matrix plane or full FP64 energy
+  plane survives the call.
+- ReCast grid initialization reuses one work-buffer set per group and converts
+  best codes once per group; GPTQ finalization owns one clone of its mutable
+  weight and Hessian, releases the Hessian before the Cholesky factor, pads
+  signed tails into one buffer and releases packing planes before decoding.
