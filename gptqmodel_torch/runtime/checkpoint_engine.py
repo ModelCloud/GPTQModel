@@ -666,7 +666,7 @@ def _checkpoint_load_entries(
     state_dict, renamings, converters, base_model_prefix, meta_state_dict, ordered_source_patterns
 ):
     ordered_entries = []
-    for original_key, tensor in sorted(state_dict.items(), key=lambda item: dot_natural_key(item[0])):
+    for original_key in sorted(state_dict, key=dot_natural_key):
         # Stateful renamings still see the checkpoint's original key order.
         source_key = apply_renamings(original_key, renamings)
         target_key, source_pattern = rename_source_key(
@@ -677,7 +677,7 @@ def _checkpoint_load_entries(
                 original_key, (), (), base_model_prefix, meta_state_dict
             )
 
-        entry = original_key, target_key, source_pattern, tensor
+        entry = original_key, target_key, source_pattern, state_dict[original_key]
         if source_pattern in ordered_source_patterns:
             ordered_entries.append((source_key, entry))
         else:

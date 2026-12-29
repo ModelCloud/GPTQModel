@@ -798,3 +798,23 @@ def test_dense_planning_reuses_canonical_checkpoint_mapping():
     assert set(seen[1]) == set(state)
     assert seen[1]["first"] is state["first"]
     assert "old.first" in renamed
+
+
+def test_checkpoint_entries_sort_names_before_reading_values():
+    from collections import UserDict
+
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_load_entries
+
+    reads = []
+
+    class TrackedState(UserDict):
+        def __getitem__(self, key):
+            reads.append(key)
+            return super().__getitem__(key)
+
+    state = TrackedState({"layers.10.weight": 10, "layers.2.weight": 2})
+    entries = _checkpoint_load_entries(state, (), (), None, state.data, set())
+    assert next(entries) == ("layers.2.weight", "layers.2.weight", None, 2)
+    assert reads == ["layers.2.weight"]
+    assert list(entries) == [("layers.10.weight", "layers.10.weight", None, 10)]
+    assert reads == ["layers.2.weight", "layers.10.weight"]
