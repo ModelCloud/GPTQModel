@@ -786,6 +786,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.mobilevit.configuration.MobileViTConfig": ["mobilevit"],
     "gptqmodel.models.ports.swin.configuration.SwinConfig": ["swin"],
     "gptqmodel.models.ports.beit.configuration.BeitConfig": ["beit"],
+    "gptqmodel.models.ports.data2vec_vision.configuration.Data2VecVisionConfig": ["data2vec-vision"],
     "gptqmodel.models.ports.deit.configuration.DeiTConfig": ["deit"],
     "gptqmodel.models.ports.videomae.configuration.VideoMAEConfig": ["videomae"],
     "gptqmodel.models.ports.vivit.configuration.VivitConfig": ["vivit"],

@@ -83,7 +83,7 @@ class BeitForImageClassification(DinoV2ModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.beit = BeitBackbone(config)
+        self.add_module(self.base_model_prefix, BeitBackbone(config))
         self.classifier = nn.Linear(config.hidden_size, config.num_labels)
         self.post_init()
 
@@ -102,7 +102,7 @@ class BeitForImageClassification(DinoV2ModelBase):
     @capture_outputs(tie_last_hidden_states=False)
     def forward(self, pixel_values, labels=None, **kwargs):
         if labels is not None:
-            raise NotImplementedError("BEiT supports classifier inference only")
+            raise NotImplementedError(f"{self.config.model_type} supports classifier inference only")
         if pixel_values.ndim != 4 or pixel_values.shape[1:] != (self.config.channels, self.config.image_size, self.config.image_size):
-            raise ValueError("BEiT requires batched channel-first pixels at the configured image size")
-        return ImageClassifierOutput(logits=self.classifier(self.beit(pixel_values)))
+            raise ValueError(f"{self.config.model_type} requires batched channel-first pixels at the configured image size")
+        return ImageClassifierOutput(logits=self.classifier(self.base_model(pixel_values)))
