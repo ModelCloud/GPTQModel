@@ -17,6 +17,8 @@ from .configuration import DepthAnythingConfig
 
 
 class DinoV2Embeddings(nn.Module):
+    antialias = False
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -36,7 +38,8 @@ class DinoV2Embeddings(nn.Module):
         if grid == (side, side):
             return position
         spatial = position[:, 1:].unflatten(1, (side, side)).permute(0, 3, 1, 2)
-        resized = F.interpolate(spatial.float(), size=grid, mode="bicubic", align_corners=False)
+        resized = F.interpolate(spatial.float(), size=grid, mode="bicubic", align_corners=False,
+                                antialias=self.antialias)
         return torch.cat((position[:, :1], resized.to(position.dtype).flatten(2).transpose(1, 2)), dim=1)
 
     def forward(self, pixel_values, bool_masked_pos=None):

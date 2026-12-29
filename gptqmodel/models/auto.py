@@ -409,7 +409,7 @@ from .definitions.swin import SwinQModel  # noqa: E402
 from .definitions.deit import DeiTQModel  # noqa: E402
 from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
-from .definitions.dinov2 import Dinov2QModel  # noqa: E402
+from .definitions.dinov2 import Dinov2QModel, Dinov2WithRegistersQModel  # noqa: E402
 from .definitions.pp_ocrv5_mobile_rec import PPOCRV5MobileRecQModel  # noqa: E402
 from .definitions.pp_ocrv5_server_rec import PPOCRV5ServerRecQModel  # noqa: E402
 from .definitions.pp_ocrv6_rec import PPOCRV6SmallRecQModel, PPOCRV6TinyRecQModel  # noqa: E402
@@ -558,6 +558,7 @@ MODEL_MAP = {
     "vit": ViTQModel,
     "depth_anything": DepthAnythingQModel,
     "dinov2": Dinov2QModel,
+    "dinov2_with_registers": Dinov2WithRegistersQModel,
     "pp_ocrv5_mobile_rec": PPOCRV5MobileRecQModel,
     "pp_ocrv5_server_rec": PPOCRV5ServerRecQModel,
     "pp_ocrv6_small_rec": PPOCRV6SmallRecQModel,

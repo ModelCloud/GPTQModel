@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **440 registered model types**: **75 qualified** and **365 not
+accounts for all **441 registered model types**: **75 qualified** and **366 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -243,6 +243,7 @@ layout alone does not authorize it.
 | `depth_anything` | `DepthAnythingQModel` | Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified. |
 | `diffllama` | `DiffLlamaQModel` | Definition does not opt this model type into projection fusion. |
 | `dinov2` | `Dinov2QModel` | DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified. |
+| `dinov2_with_registers` | `Dinov2WithRegistersQModel` | DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified. |
 | `doge` | `DogeQModel` | Definition does not opt this model type into projection fusion. |
 | `donut` | `DonutQModel` | Donut keeps separate mBART decoder projections for self-attention, visual memory and the MLP. Projection fusion has not been qualified. |
 | `dory` | `DoryQModel` | Definition does not opt this model type into projection fusion. |

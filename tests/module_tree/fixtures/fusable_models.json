@@ -152,6 +152,10 @@
       "definition": "Dinov2QModel",
       "reason": "DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified."
     },
+    "dinov2_with_registers": {
+      "definition": "Dinov2WithRegistersQModel",
+      "reason": "DINOv2 uses bidirectional patch attention. Projection fusion remains unqualified."
+    },
     "pp_ocrv5_mobile_rec": {
       "definition": "PPOCRV5MobileRecQModel",
       "reason": "PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
