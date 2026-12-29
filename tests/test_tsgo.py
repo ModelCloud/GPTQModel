@@ -514,9 +514,8 @@ def test_stage1_constant_and_all_zero_groups():
     ],
 )
 def test_stage1_literal_one_sided_groups_fall_back_to_affine_grid(weight):
-    # The literal grid [0, beta * span] cannot cover a non-constant group whose
-    # weights all lie on one side of zero. Such groups must use the standard
-    # zero-anchored affine grid instead of collapsing toward zero.
+    # The literal grid excludes negative weights and can truncate strictly
+    # positive ranges. One-sided groups use the standard affine grid.
     columns = weight.shape[1]
     hessian = torch.eye(columns)
     literal = fit_stage1_grid(
