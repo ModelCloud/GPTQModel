@@ -35,7 +35,9 @@ class _MiniCPM5Attention(_Attention):
 
 class _MiniCPM5Experts(_RoutedMLP):
     def router_logits(self, tokens):
-        return fixed_row_projection(tokens, super().router_logits, CUDA_PROJECTION_TILE_ROWS)
+        device_type = tokens.device.type if isinstance(tokens.device.type, str) else "cpu"
+        with torch.autocast(device_type=device_type, enabled=False):
+            return fixed_row_projection(tokens, super().router_logits, CUDA_PROJECTION_TILE_ROWS)
 
 
 class _MiniCPM5Layer(_GroupedQueryExpertLayer):
