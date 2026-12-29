@@ -11,7 +11,7 @@ from native_parity_naming import canonical_name
 from tests.test_native_port_parity import FIXTURES, _class_inputs, _classes, _copy_oracle_state, _flatten, _inputs
 
 
-FAMILIES = ("zamba2", "granitemoehybrid", "nemotron_h")
+FAMILIES = ("zamba2", "granitemoehybrid", "nemotron_h", "falcon_h1")
 DTYPES = (torch.float16, torch.bfloat16)
 
 
