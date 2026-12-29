@@ -732,7 +732,10 @@ def _direct_checkpoint_keys(state_dict):
     for index, name in enumerate(state_dict):
         current = dot_natural_key(name, cache=cache)
         if current < previous:
-            key = partial(dot_natural_key, cache=cache)
+            # Sorting retains a key per name. Tuples avoid spare list capacity.
+            def key(path):
+                return tuple(dot_natural_key(path, cache=cache))
+
             # Bound list shifts and insert equal keys after earlier entries.
             if len(state_dict) - index <= 32 and index >= 64:
                 names = list(state_dict)
@@ -823,7 +826,7 @@ def _checkpoint_load_entries(
             source = exceptions.get(original)
             if source is None:
                 source = after + original[len(before):]
-            return dot_natural_key(source, cache=cache)
+            return tuple(dot_natural_key(source, cache=cache))
 
         ordered_entries.sort(key=sort_key)
         exceptions.clear()
