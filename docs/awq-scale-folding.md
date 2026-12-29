@@ -161,6 +161,16 @@ The tests are in `tests/test_awq_scale_folding.py`; the pre-fold
 `norm -> linear` output and the closed-form folded weights are the two
 independent oracles.
 
+## Activation-fold division
+
+When `prev_op` is a foldable GELU-family activation, `apply_scale` wraps it in
+`ScaledActivation` and `scale_gelu_fc` multiplies the consumer's input columns
+by the scale. `ScaledActivation.forward` divides the activation output in place
+when it is a fresh 3-D tensor with the same dtype and broadcast width and does
+not require grad; mixed dtypes, 2-D broadcasts, aliased activations, and
+training keep the out-of-place formula. The single-plane lifecycle and measured
+peak are in [AWQ Triton GEMV and scaled activation scratch](kernel-scratch-lifecycle.md#awq-triton-gemv-and-scaled-activation-scratch).
+
 ## Contracts
 
 - The gain offset is resolved per module instance, so the same class can be

@@ -2094,6 +2094,104 @@ formulas and independent packed-layout oracles; see
 [tests](../tests/kernels/test_awq_gemv_memory_scratch.py) and the
 [measurement script](../scripts/bench_awq_gemv_memory.py).
 
+## AWQ Triton GEMV and scaled activation scratch
+
+The remaining AWQ Triton scope (`gptqmodel/quantization/awq/modules/triton/gemv.py`,
+`scheduler.py`, and `modules/act.py`) allocates no full-size weight or activation
+scratch except the activation division in `ScaledActivation.forward`.
+`awq_gemv_triton` reads the packed `qweight`, `qzeros`, and `scales` buffers
+directly into bounded `BLOCK_N`/`BLOCK_K` register tiles and allocates only its
+`[M, N]` output; `scheduler.py` caches only bounded `AwqTritonPlan` metadata and
+no tensors. Before this change, `ScaledActivation` computed `self.act(x)` and
+then divided it out-of-place, keeping a second full activation plane alive
+beside the activation output. It now divides the fresh activation output in
+place when the result keeps the output dtype and broadcast shape and does not
+require grad; dtype promotion, 2-D broadcasts, identity/view-returning
+activations, and training keep the out-of-place formula.
+
+### Before
+
+```mermaid
+flowchart LR
+    subgraph OLD["Before: out-of-place division"]
+        X0["x [B, S, H]"] --> A0["self.act(x)<br/>activation plane"]
+        A0 --> D0["out / scales<br/>second full activation plane"]
+        S0["scales [H]"] --> D0
+        D0 --> Y0["return out"]
+    end
+```
+
+### After
+
+```mermaid
+flowchart LR
+    subgraph NEW["After: in-place division on the activation output"]
+        X1["x [B, S, H]"] --> A1["self.act(x)<br/>activation plane"]
+        A1 --> G1{"fresh 3-D output<br/>same dtype<br/>no grad?"}
+        S1["scales [H]"] --> G1
+        G1 -- yes --> I1["out.div_(scales)"]
+        I1 --> Y1["return out"]
+        G1 -- no --> O1["out / scales<br/>out-of-place fallback"]
+        S1 --> O1
+        O1 --> Y1
+    end
+    classDef fallback fill:#fff4ce,stroke:#986800,color:#111
+    class O1 fallback
+```
+
+The packed GEMV path adds no dense plane:
+
+```mermaid
+flowchart LR
+    Q["packed qweight / qzeros / scales"] --> K["_awq_gemv_kernel<br/>BLOCK_N x BLOCK_K register tiles"]
+    X["x [M, K]"] --> K
+    K --> O["output [M, N]"]
+    K -. "no full-size scratch" .-> N["allocator sees only the output"]
+```
+
+### Measurement and contract
+
+Measured on an NVIDIA GeForce RTX 5090 (GPU 2, 32 GiB, shared host) and the
+shared 640-thread AMD CPU host, `torch 2.15.0+cu132`, Triton 3.9.0, FP16, shape
+`(2, 1024, 4096)` (16.00 MiB activation plane). Each arm ran in a fresh process
+on the same checkout; 3 warm-ups, 11 rounds x 20 repetitions, median latency.
+CPU peak is the `torch.profiler` `profile_memory=True` live peak; CUDA peak is
+the `torch.cuda.max_memory_allocated` delta. The host was shared (load average
+55-106); GPU 2 had about 1.2 GiB resident from other workers and 0% utilization
+during the runs. Two CPU runs gave:
+
+| Case | Before peak | After peak | Before median | After median |
+| --- | ---: | ---: | ---: | ---: |
+| CPU `ScaledActivation`, 2x1024x4096 FP16, 8 threads | 32.00 MiB | 16.00 MiB | 7.45-8.11 ms | 0.70-0.96 ms |
+| CUDA `ScaledActivation`, 2x1024x4096 FP16 | 32.00 MiB | 16.00 MiB | 0.023 ms | 0.023 ms |
+| CUDA `awq_gemv_triton`, 4x1024x1024 FP16, group 128 | 0.008 MiB | 0.008 MiB | 0.029 ms | 0.028 ms |
+
+The CPU latency drop comes from removing the 16 MiB allocation and its
+page-fault cost; the arithmetic is unchanged and a warmed allocator measures
+the same compute. The CUDA median is within measurement noise. The GEMV row is
+unchanged and shows only the 8 KiB output allocation.
+
+| Field | Value |
+| --- | --- |
+| Operation | `ScaledActivation.forward` divides a GELU-family activation output by per-channel AWQ scales; `awq_gemv_triton` computes packed 4-bit AWQ GEMV with FP32 accumulation |
+| Regimes | Activation scaling: any decode or prefill `[B, S, H]`; GEMV: `M <= 8` decode and wider rows, group sizes 64/128/full-K; scheduler: plan lookup for `M, N, K, G` |
+| Dispatch domain | No dispatch change: `ScaledActivation` wraps `_is_fold_activation` sources, `AWQ_GEMV_TRITON` remains explicit-only, and scheduler auto/legacy rules are unchanged |
+| Layouts | Scales `[H]`; GEMV `qweight [N, K/8]` int32, `qzeros [N, ceil(groups/8)]` int32, `scales [N, padded_groups]` FP16; output `[M, N]` in input or requested dtype |
+| Numerics | Eager output bitwise equal to the out-of-place formula for FP16/BF16/FP32; mixed-dtype promotion and 2-D broadcasts keep the old result; GEMV accumulation and output dtype unchanged |
+| Determinism | In-place division is elementwise and deterministic; GEMV and scheduler behavior unchanged |
+| Arch coverage | CPU and NVIDIA RTX 5090 (SM120) run; ROCm not run here because no kernel changed |
+| Resources | One activation plane instead of two; GEMV allocates only its output (8 KiB at 4x1024x1024); scheduler holds no tensors |
+| Runtime contract | No host sync or data-dependent branch added; `torch.compile(fullgraph=True)` traces without a graph break; compiled fusion can differ by at most one ULP, as the old formula did |
+| Selectability | No API or dispatch change; AWQ activation folding and explicit `AWQ_GEMV_TRITON` selection are unchanged |
+
+The regression is
+[tests/test_awq_triton_rest_memory.py](../tests/test_awq_triton_rest_memory.py).
+On base commit `13c98f46c` it fails the CPU peak bound (`8,388,608` bytes for a
+`4,194,304`-byte plane) and the CUDA peak bound (`32.00 MiB` for a `16.00 MiB`
+plane), while the 14 parity, alias, gradient, and GEMV controls pass. After the
+change all 16 tests pass. The measurement script is
+[scripts/bench_awq_triton_rest_memory.py](../scripts/bench_awq_triton_rest_memory.py).
+
 ## Legacy AWQ GEMM dequantize-then-GEMM scratch
 
 `AwqGEMMLinear` (`BACKEND.AWQ_GEMM`) keeps its packed `qweight`, `qzeros`,
