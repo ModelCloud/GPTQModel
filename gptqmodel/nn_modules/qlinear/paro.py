@@ -17,7 +17,11 @@ import torch
 from ...adapter.adapter import Adapter, Lora
 from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
-from ...quantization.awq.utils.packing_utils import reverse_awq_order, unpack_awq
+from ...quantization.awq.utils.packing_utils import (
+    dequantize_gemm,
+    reverse_awq_order,
+    unpack_awq,
+)
 from ...utils.backend import BACKEND
 from ...utils.cpu_features import has_avx512_bf16
 from ...utils.kernel import resolve_kernel_config
@@ -67,6 +71,318 @@ _disable_compile = getattr(getattr(torch, "compiler", None), "disable", lambda f
 # backend selection, the constructor, and the packer on one source of truth
 # instead of accepting a width that can only fail later at packing.
 PARO_OUT_FEATURES_ALIGN = 8
+
+# Above this reconstructed-weight size the dense fallback tiles output
+# channels instead of materializing the whole weight.  Below it the extra
+# kernel launches cost more than the peak it would save.
+PARO_DENSE_TILE_THRESHOLD_BYTES = 64 * 1024 * 1024
+PARO_DENSE_TILE_SMALL_ROW_BYTES = 64 * 1024 * 1024
+PARO_DENSE_TILE_LARGE_ROW_BYTES = 32 * 1024 * 1024
+PARO_DENSE_TILE_MID_ROW_BYTES = 64 * 1024 * 1024
+PARO_DENSE_TILE_BUDGET_MAX_COLUMNS = 8192
+PARO_DENSE_TILE_MAX_TILES = 16
+PARO_DENSE_TILE_CAPPED_COLUMNS = 4096
+PARO_DENSE_TILE_SMALL_ROW_MAX = 64
+PARO_DENSE_TILE_PREFILL_ROW_MIN = 512
+PARO_DENSE_TILE_TIGHT_ROW_MIN = 1024
+PARO_DENSE_TILE_WIDE_MIN_COLUMNS = 8192
+PARO_TRITON_DENSE_TILE_MAX_COLUMNS = 8192
+PARO_TRITON_DENSE_TILE_TARGET_BYTES = 64 * 1024 * 1024
+PARO_TRITON_DENSE_TILE_MAX_TILES = 8
+PARO_DENSE_TILE_STREAM_CAST_BYTES = 32 * 1024 * 1024
+
+_PARO_DENSE_ITEMSIZE = {
+    torch.float16: 2,
+    torch.bfloat16: 2,
+    torch.float32: 4,
+    torch.float64: 8,
+}
+
+
+def _next_power_of_two(value: int) -> int:
+    return 1 if value <= 1 else 1 << (value - 1).bit_length()
+
+
+def paro_reconstructed_weight_bytes(
+    in_features: int,
+    out_features: int,
+    dtype: torch.dtype,
+) -> int:
+    """Bytes a full reconstructed dense weight would occupy in ``dtype``."""
+    itemsize = _PARO_DENSE_ITEMSIZE.get(dtype)
+    if itemsize is None or in_features <= 0 or out_features <= 0:
+        return 0
+    return in_features * out_features * itemsize
+
+
+def _budget_tile_columns(
+    in_features: int,
+    out_features: int,
+    dtype: torch.dtype,
+    *,
+    target_bytes: int,
+    max_columns: int,
+    max_tiles: int,
+) -> int:
+    """Largest power-of-two tile that fits ``target_bytes`` per tile.
+
+    Large batches favor wide tiles over many launches, so the width follows a
+    byte budget (capped by ``max_columns``) instead of splitting every wide
+    layer in half.  At least two tiles are used whenever the output width can
+    be split.
+    """
+
+    itemsize = _PARO_DENSE_ITEMSIZE.get(dtype)
+    if itemsize is None or in_features <= 0 or out_features <= 0:
+        return out_features
+    bytes_per_column = in_features * itemsize
+    columns = target_bytes // bytes_per_column if bytes_per_column > 0 else 0
+    if columns < PARO_OUT_FEATURES_ALIGN:
+        columns = PARO_OUT_FEATURES_ALIGN
+    else:
+        columns = 1 << (columns.bit_length() - 1)
+    columns = min(columns, max_columns)
+    columns = max(columns, PARO_OUT_FEATURES_ALIGN)
+    if columns >= out_features:
+        columns = min(
+            _next_power_of_two((out_features + 1) // 2), max_columns
+        )
+        columns = max(columns, PARO_OUT_FEATURES_ALIGN)
+    tiles = (out_features + columns - 1) // columns
+    if tiles > max_tiles:
+        columns = _next_power_of_two(
+            (out_features + max_tiles - 1) // max_tiles
+        )
+        columns = min(columns, max_columns)
+        columns = max(columns, PARO_OUT_FEATURES_ALIGN)
+    return out_features if columns >= out_features else columns
+
+
+def paro_dense_capped_tile_columns(
+    in_features: int,
+    out_features: int,
+    dtype: torch.dtype,
+    *,
+    threshold_bytes: int | None = None,
+    max_columns: int = PARO_DENSE_TILE_CAPPED_COLUMNS,
+) -> int:
+    """Half-width power-of-two tile capped at ``max_columns``.
+
+    Used by the activation-dtype dense batch fallback, where a fixed 4096
+    column cap keeps the tile at 32 MiB or less for the widest real layers
+    without over-splitting narrow ones.
+    """
+
+    threshold_bytes = (
+        PARO_DENSE_TILE_THRESHOLD_BYTES
+        if threshold_bytes is None
+        else threshold_bytes
+    )
+    full_bytes = paro_reconstructed_weight_bytes(
+        in_features, out_features, dtype
+    )
+    if full_bytes <= threshold_bytes:
+        return out_features
+    half = out_features // 2
+    if half < PARO_OUT_FEATURES_ALIGN:
+        return out_features
+    columns = 1 << (half.bit_length() - 1)
+    columns = min(columns, max_columns)
+    columns = max(columns, PARO_OUT_FEATURES_ALIGN)
+    return out_features if columns >= out_features else columns
+
+
+def paro_dense_tile_columns(
+    in_features: int,
+    out_features: int,
+    dtype: torch.dtype,
+    *,
+    threshold_bytes: int | None = None,
+    max_columns: int | None = None,
+    max_tiles: int | None = None,
+    target_bytes: int | None = None,
+) -> int:
+    """Output-channel tile width for a full-weight dense fallback.
+
+    Returns ``out_features`` when the reconstructed weight fits below the
+    threshold or is too narrow to split.  Above the threshold the width is
+    the largest power-of-two column tile that fits ``target_bytes`` in
+    ``dtype``, capped by ``max_columns`` and ``max_tiles``.
+    """
+
+    threshold_bytes = (
+        PARO_DENSE_TILE_THRESHOLD_BYTES
+        if threshold_bytes is None
+        else threshold_bytes
+    )
+    max_tiles = PARO_DENSE_TILE_MAX_TILES if max_tiles is None else max_tiles
+    full_bytes = paro_reconstructed_weight_bytes(
+        in_features, out_features, dtype
+    )
+    if full_bytes <= threshold_bytes:
+        return out_features
+    return _budget_tile_columns(
+        in_features,
+        out_features,
+        dtype,
+        target_bytes=(
+            PARO_DENSE_TILE_MID_ROW_BYTES
+            if target_bytes is None
+            else target_bytes
+        ),
+        max_columns=(
+            PARO_DENSE_TILE_BUDGET_MAX_COLUMNS
+            if max_columns is None
+            else max_columns
+        ),
+        max_tiles=max_tiles,
+    )
+
+
+def paro_triton_dense_tile_columns(
+    in_features: int,
+    out_features: int,
+    dtype: torch.dtype,
+    *,
+    rows: int | None = None,
+    threshold_bytes: int | None = None,
+    max_columns: int | None = None,
+    max_tiles: int | None = None,
+    target_bytes: int | None = None,
+) -> int:
+    """Output-channel tile width for the Triton dense fallback.
+
+    The Triton path only tiles small batches: above
+    ``PARO_DENSE_TILE_SMALL_ROW_MAX`` rows the full weight is decoded once and
+    the matmul owns the wide output, so splitting adds launches without
+    lowering the peak.  Small batches follow a 64 MiB tile budget.
+    """
+
+    threshold_bytes = (
+        PARO_DENSE_TILE_THRESHOLD_BYTES
+        if threshold_bytes is None
+        else threshold_bytes
+    )
+    full_bytes = paro_reconstructed_weight_bytes(
+        in_features, out_features, dtype
+    )
+    if full_bytes <= threshold_bytes:
+        return out_features
+    if rows is not None and rows > PARO_DENSE_TILE_SMALL_ROW_MAX:
+        return out_features
+    return _budget_tile_columns(
+        in_features,
+        out_features,
+        dtype,
+        target_bytes=(
+            PARO_TRITON_DENSE_TILE_TARGET_BYTES
+            if target_bytes is None
+            else target_bytes
+        ),
+        max_columns=(
+            PARO_TRITON_DENSE_TILE_MAX_COLUMNS
+            if max_columns is None
+            else max_columns
+        ),
+        max_tiles=(
+            PARO_TRITON_DENSE_TILE_MAX_TILES
+            if max_tiles is None
+            else max_tiles
+        ),
+    )
+
+
+def paro_dense_fallback_tile_columns(
+    in_features: int,
+    out_features: int,
+    *,
+    activation_dtype: torch.dtype,
+    compute_dtype: torch.dtype,
+    rows: int,
+) -> int:
+    """Tile width for a dense fallback at ``rows`` and its operand dtypes.
+
+    Small batches bound the reconstructed tile at 64 MiB in the compute dtype.
+    Mid-size batches keep the full weight so cuBLAS does not lose its wide-N
+    kernel; larger prefill batches bound the tile by activation-dtype bytes
+    (64 MiB mid, 32 MiB large) so an FP32 reconstruction still uses wide
+    enough output columns to stay efficient.
+    """
+
+    if (
+        paro_reconstructed_weight_bytes(
+            in_features, out_features, compute_dtype
+        )
+        <= PARO_DENSE_TILE_THRESHOLD_BYTES
+    ):
+        return out_features
+    if 0 < rows <= PARO_DENSE_TILE_SMALL_ROW_MAX:
+        return paro_dense_tile_columns(
+            in_features,
+            out_features,
+            compute_dtype,
+            threshold_bytes=0,
+            target_bytes=PARO_DENSE_TILE_SMALL_ROW_BYTES,
+        )
+    if rows < PARO_DENSE_TILE_PREFILL_ROW_MIN:
+        return out_features
+    if (
+        rows < PARO_DENSE_TILE_TIGHT_ROW_MIN
+        and out_features <= PARO_DENSE_TILE_WIDE_MIN_COLUMNS
+    ):
+        # Splitting an 8192-column output into two 4096-column tiles lost
+        # ~3% to the full-width cuBLAS kernel on SM 12.0.
+        return out_features
+    target_bytes = (
+        PARO_DENSE_TILE_LARGE_ROW_BYTES
+        if rows >= PARO_DENSE_TILE_TIGHT_ROW_MIN
+        else PARO_DENSE_TILE_MID_ROW_BYTES
+    )
+    return paro_dense_tile_columns(
+        in_features,
+        out_features,
+        activation_dtype,
+        threshold_bytes=0,
+        target_bytes=target_bytes,
+    )
+
+
+def paro_dense_batch_tile_columns(
+    in_features: int,
+    out_features: int,
+    *,
+    activation_dtype: torch.dtype,
+    rows: int,
+) -> int:
+    """Tile width for the activation-dtype dense batch fallback.
+
+    This path only tiles tiny batches and prefill batches; the mid-size band
+    keeps the full weight so cuBLAS keeps its wide-N kernel.  Tiling always
+    uses the capped half-width column count (at most 4096 columns), which
+    measured well on both tested GPU families.  Prefill batches only tile
+    outputs wider than 8192 columns: splitting an 8192-column output into two
+    4096-column tiles lost ~3% on SM 12.0.
+    """
+
+    if (
+        paro_reconstructed_weight_bytes(
+            in_features, out_features, activation_dtype
+        )
+        <= PARO_DENSE_TILE_THRESHOLD_BYTES
+    ):
+        return out_features
+    if 0 < rows <= PARO_DENSE_TILE_SMALL_ROW_MAX or (
+        rows >= PARO_DENSE_TILE_PREFILL_ROW_MIN
+        and out_features > PARO_DENSE_TILE_WIDE_MIN_COLUMNS
+    ):
+        return paro_dense_capped_tile_columns(
+            in_features,
+            out_features,
+            activation_dtype,
+            threshold_bytes=0,
+        )
+    return out_features
+
 
 # Rotated activations benchmark faster with a shallower K split than generic AWQ.
 _PARO_AWQ_SPLIT_K = 4
@@ -914,15 +1230,15 @@ class ParoLinear(AwqTorchLinear):
         qzeros: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """Dequantize at ``compute_dtype`` and run the wide dense product."""
-        weight = self._dequantize_weight_for_inference(
-            x_flat, dtype=compute_dtype, qweight=qweight, qzeros=qzeros
-        )
         bias = self._bias_for_compute(device=x_flat.device)
         if torch.is_grad_enabled() and (
             x_flat.requires_grad
-            or weight.requires_grad
+            or self.scales.requires_grad
             or (bias is not None and bias.requires_grad)
         ):
+            weight = self._dequantize_weight_for_inference(
+                x_flat, dtype=compute_dtype, qweight=qweight, qzeros=qzeros
+            )
             return linear_wide_bias(
                 x_flat,
                 # AWQ reconstructs [in_features, out_features]; the wide
@@ -931,6 +1247,31 @@ class ParoLinear(AwqTorchLinear):
                 bias,
             )
 
+        rows = x_flat.numel() // self.in_features
+        tile_columns = paro_dense_fallback_tile_columns(
+            self.in_features,
+            self.out_features,
+            activation_dtype=x_flat.dtype,
+            compute_dtype=compute_dtype,
+            rows=rows,
+        )
+        if (
+            self.bits == 4
+            and tile_columns < self.out_features
+            and (bias is None or bias.dim() == 1)
+        ):
+            return self._dense_matmul_tiled(
+                x_flat,
+                compute_dtype,
+                bias,
+                tile_columns,
+                qweight=qweight,
+                qzeros=qzeros,
+            )
+
+        weight = self._dequantize_weight_for_inference(
+            x_flat, dtype=compute_dtype, qweight=qweight, qzeros=qzeros
+        )
         # Inference does not need the extra FP32 result buffer that a separate
         # bias add would allocate.  Keep the same wide operands, release the
         # reconstructed weight before the bias/cast epilogue, and add the bias
@@ -953,6 +1294,82 @@ class ParoLinear(AwqTorchLinear):
             out = out.to(dtype=x_flat.dtype)
         return out.reshape(shape)
 
+    def _dequantize_weight_tile(
+        self,
+        dtype: torch.dtype,
+        *,
+        col_start: int,
+        col_stop: int,
+        scales: torch.Tensor,
+        qweight: Optional[torch.Tensor] = None,
+        qzeros: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Reconstruct one output-column tile of the packed AWQ weight."""
+        pack = 32 // self.bits
+        word_start = col_start // pack
+        word_stop = col_stop // pack
+        packed_weight = self.qweight if qweight is None else qweight
+        packed_zeros = self.qzeros if qzeros is None else qzeros
+        weight = dequantize_gemm(
+            qweight=packed_weight[:, word_start:word_stop],
+            qzeros=packed_zeros[:, word_start:word_stop],
+            scales=scales[:, col_start:col_stop],
+            bits=self.bits,
+            group_size=self.group_size,
+        )
+        if weight.dtype != dtype or not weight.is_contiguous():
+            weight = weight.to(dtype=dtype).contiguous()
+        return weight
+
+    def _dense_matmul_tiled(
+        self,
+        x_flat: torch.Tensor,
+        compute_dtype: torch.dtype,
+        bias: Optional[torch.Tensor],
+        tile_columns: int,
+        *,
+        qweight: Optional[torch.Tensor] = None,
+        qzeros: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Run the wide dense product one output-column tile at a time."""
+        scales = self._scales_for_compute(
+            device=x_flat.device, dtype=compute_dtype
+        )
+        flat_x = x_flat.reshape(-1, x_flat.shape[-1])
+        bias_addend = None if bias is None else fp32_bias_operand(bias)
+        wide_dtype = torch.promote_types(
+            torch.promote_types(flat_x.dtype, compute_dtype), torch.float32
+        )
+        if bias_addend is not None:
+            wide_dtype = torch.promote_types(wide_dtype, bias_addend.dtype)
+            if bias_addend.dtype != wide_dtype:
+                bias_addend = bias_addend.to(wide_dtype)
+        shape = x_flat.shape[:-1] + (self.out_features,)
+        flat_x_wide = flat_x.to(wide_dtype)
+        out = torch.empty(
+            (flat_x.shape[0], self.out_features),
+            dtype=x_flat.dtype,
+            device=x_flat.device,
+        )
+        with fp32_epilogue_context(x_flat.device.type):
+            for start in range(0, self.out_features, tile_columns):
+                stop = min(start + tile_columns, self.out_features)
+                weight = self._dequantize_weight_tile(
+                    compute_dtype,
+                    col_start=start,
+                    col_stop=stop,
+                    scales=scales,
+                    qweight=qweight,
+                    qzeros=qzeros,
+                )
+                tile = torch.mm(flat_x_wide, weight.to(wide_dtype))
+                del weight
+                if bias_addend is not None:
+                    tile.add_(bias_addend[start:stop])
+                out[:, start:stop].copy_(tile)
+                del tile
+        return out.reshape(shape)
+
     def _forward_dense_batch(self, x_2d: torch.Tensor) -> torch.Tensor:
         """Large-row dispatch: dequantize the packed grid, then cuBLAS.
 
@@ -961,8 +1378,35 @@ class ParoLinear(AwqTorchLinear):
         are wide, exactly like ``AwqGEMMLinear`` above its own row threshold.
         The weight exists only for this call and is not retained.
         """
-        weight = self._dequantize_weight_for_inference(x_2d, dtype=x_2d.dtype)
         bias = self._bias_for_compute(device=x_2d.device)
+        if torch.is_grad_enabled() and (
+            x_2d.requires_grad
+            or self.scales.requires_grad
+            or (bias is not None and bias.requires_grad)
+        ):
+            weight = self._dequantize_weight_for_inference(x_2d, dtype=x_2d.dtype)
+            out = torch.mm(x_2d, weight, out_dtype=torch.float32)
+            del weight
+            if bias is not None:
+                bias = bias.float()
+                out = out + bias
+            return out.to(dtype=x_2d.dtype)
+
+        rows = x_2d.shape[0]
+        tile_columns = paro_dense_batch_tile_columns(
+            self.in_features,
+            self.out_features,
+            activation_dtype=x_2d.dtype,
+            rows=rows,
+        )
+        if (
+            self.bits == 4
+            and tile_columns < self.out_features
+            and (bias is None or bias.dim() == 1)
+        ):
+            return self._forward_dense_batch_tiled(x_2d, bias, tile_columns)
+
+        weight = self._dequantize_weight_for_inference(x_2d, dtype=x_2d.dtype)
         out = torch.mm(x_2d, weight, out_dtype=torch.float32)
         # ``torch.mm`` already owns the FP32 result; release the temporary
         # weight before adding the bias and casting so the two full-width
@@ -975,6 +1419,36 @@ class ParoLinear(AwqTorchLinear):
             else:
                 out.add_(bias)
         return out.to(dtype=x_2d.dtype)
+
+    def _forward_dense_batch_tiled(
+        self,
+        x_2d: torch.Tensor,
+        bias: Optional[torch.Tensor],
+        tile_columns: int,
+    ) -> torch.Tensor:
+        """Large-row dense product with one bounded weight tile at a time."""
+        scales = self._scales_for_compute(device=x_2d.device, dtype=x_2d.dtype)
+        bias_fp32 = None if bias is None else bias.float()
+        out = torch.empty(
+            (x_2d.shape[0], self.out_features),
+            dtype=x_2d.dtype,
+            device=x_2d.device,
+        )
+        for start in range(0, self.out_features, tile_columns):
+            stop = min(start + tile_columns, self.out_features)
+            weight = self._dequantize_weight_tile(
+                x_2d.dtype,
+                col_start=start,
+                col_stop=stop,
+                scales=scales,
+            )
+            tile = torch.mm(x_2d, weight, out_dtype=torch.float32)
+            del weight
+            if bias_fp32 is not None:
+                tile.add_(bias_fp32[start:stop])
+            out[:, start:stop].copy_(tile)
+            del tile
+        return out
 
     def _cuda_awq_kernel_supported(self, compute_dtype: torch.dtype) -> bool:
         """Whether the native AWQ GEMM can accept this layer's packed shape.
