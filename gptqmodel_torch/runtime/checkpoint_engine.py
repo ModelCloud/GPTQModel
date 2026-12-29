@@ -663,9 +663,14 @@ def _add_unmatched_checkpoint_key(key: str, model, loading_info) -> None:
         loading_info.unexpected_keys.add(key)
 
 
-def _adds_common_path(renamed_sources):
+def _changes_common_prefix(renamed_sources):
     """A uniform prefix of complete dotted components preserves natural order."""
     original, renamed = next(iter(renamed_sources.items()))
+    if len(original) > len(renamed):
+        prefix = original.removesuffix(renamed)
+        return prefix.endswith(".") and all(
+            key == prefix + source for key, source in renamed_sources.items()
+        )
     prefix = renamed.removesuffix(original)
     return prefix.endswith(".") and all(
         prefix + key == source for key, source in renamed_sources.items()
@@ -699,7 +704,7 @@ def _checkpoint_load_entries(
     # The collection order determines both the stacked row and its shard.
     # Unchanged source names already form a sorted subsequence.
     if renamed_sources and (
-        len(renamed_sources) != len(ordered_entries) or not _adds_common_path(renamed_sources)
+        len(renamed_sources) != len(ordered_entries) or not _changes_common_prefix(renamed_sources)
     ):
         cache = {}
         ordered_entries.sort(key=lambda entry: dot_natural_key(renamed_sources.get(entry[0], entry[0]), cache=cache))
