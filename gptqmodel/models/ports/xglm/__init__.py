@@ -54,18 +54,24 @@ class XGLMConfig(ModelingConfig):
     eos_token_id: int | list[int] = 2
 
 
+class XGLMAttention(BartAttention):
+    def _project_query(self, hidden_states):
+        # The source scales the projected query before the key matmul.
+        return self.q(hidden_states) * self.scaling, 1.0
+
+
 class XGLMDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, idx, *, ffn_dim=None, cross_attention=None, bias=True):
         super().__init__()
         width = config.d_model
         options = {"embed_dim": width, "num_heads": config.attention_heads, "dropout": config.attention_dropout,
                        "is_decoder": True, "bias": bias, "config": config, "layer_idx": idx}
-        self.self_attn = BartAttention(**options, is_causal=True)
+        self.self_attn = XGLMAttention(**options, is_causal=True)
         self.self_attn_layer_norm = nn.LayerNorm(width)
         if cross_attention is None:
             cross_attention = config.add_cross_attention
         if cross_attention:
-            self.cross_attn = BartAttention(**options)
+            self.cross_attn = XGLMAttention(**options)
             self.cross_attn_layer_norm = nn.LayerNorm(width)
         ffn_dim = config.ffn_dim if ffn_dim is None else ffn_dim
         self.up = nn.Linear(width, ffn_dim)
@@ -97,8 +103,8 @@ class XGLMModelBase(NativeModelBase):
     supports_gradient_checkpointing = True
     _can_record_outputs = {
         "hidden_states": XGLMDecoderLayer,
-        "attentions": OutputRecorder(BartAttention, index=1, layer_name="self_attn"),
-        "cross_attentions": OutputRecorder(BartAttention, index=1, layer_name="cross_attn"),
+        "attentions": OutputRecorder(XGLMAttention, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(XGLMAttention, index=1, layer_name="cross_attn"),
     }
 
 
