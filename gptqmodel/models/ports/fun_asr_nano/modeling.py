@@ -9,14 +9,17 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import encoder_eager_attention
 
 from ..model_entry import TypedModelBase
 from ..native.qwen3.modeling_qwen3 import Qwen3Model
 from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
     GenerationMixin,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
+    create_bidirectional_mask,
     slice_logits_to_keep,
 )
 from .checkpoint import normalize_checkpoint
@@ -26,9 +29,13 @@ from .configuration import FunAsrNanoConfig
 class FunAsrNanoAttention(nn.Module):
     def __init__(self, config, input_size, memory_kernel=None):
         super().__init__()
+        self.config = config
         width = config.hidden_size
         self.heads = config.attention_heads
         self.head_dim = width // self.heads
+        self.num_key_value_groups = 1
+        self.is_causal = False
+        self.scaling = self.head_dim ** -0.5
         self.dropout = config.attention_dropout
         self.memory_dropout = config.hidden_dropout
         self.q = nn.Linear(input_size, width)
@@ -40,18 +47,22 @@ class FunAsrNanoAttention(nn.Module):
             if memory_kernel is not None else None
         )
 
-    def forward(self, states, keep):
+    def forward(self, states, attention_mask=None, input_features_mask=None, **kwargs):
         batch, frames, _ = states.shape
         q = self.q(states).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
         k = self.k(states).unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
         values = self.v(states)
         v = values.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
-        context = F.scaled_dot_product_attention(
-            q, k, v, attn_mask=keep[:, None, None, :], dropout_p=self.dropout if self.training else 0.0,
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(
+            self.config._attn_implementation, encoder_eager_attention
         )
-        states = self.out(context.transpose(1, 2).reshape(batch, frames, -1))
+        context, _ = attend(
+            self, q, k, v, attention_mask, scaling=self.scaling,
+            dropout=self.dropout if self.training else 0.0, **kwargs,
+        )
+        states = self.out(context.reshape(batch, frames, -1))
         if self.memory is not None:
-            values = values.masked_fill(~keep[..., None], 0)
+            values = values.masked_fill(~input_features_mask[..., None], 0)
             memory = values + self.memory(values.transpose(1, 2)).transpose(1, 2)
             states = states + F.dropout(memory, self.memory_dropout, self.training)
         return states
@@ -82,8 +93,10 @@ class FunAsrNanoBlock(nn.Module):
         self.attention_residual = input_size == width
         self.dropout = config.hidden_dropout
 
-    def forward(self, states, keep):
-        attended = self.self_attn(self.input_layernorm(states), keep)
+    def forward(self, states, attention_mask=None, input_features_mask=None):
+        attended = self.self_attn(
+            self.input_layernorm(states), attention_mask, input_features_mask
+        )
         attended = F.dropout(attended, self.dropout, self.training)
         hidden = states + attended if self.attention_residual else attended
         return self.final_layernorm(hidden + self.mlp(self.post_attention_layernorm(hidden)))
@@ -92,6 +105,7 @@ class FunAsrNanoBlock(nn.Module):
 class FunAsrNanoEncoder(nn.Module):
     def __init__(self, config):
         super().__init__()
+        self.config = config
         self.input_size = config.input_size
         self.max_frames = config.max_position_embeddings - 1
         self.scale = math.sqrt(config.hidden_size)
@@ -118,14 +132,16 @@ class FunAsrNanoEncoder(nn.Module):
         encoded_positions = torch.cat((positions.sin(), positions.cos()), dim=-1).to(features.dtype)
         states = features * self.scale + encoded_positions
         keep = keep.to(device=states.device, dtype=torch.bool)
+        attention_mask = create_bidirectional_mask(self.config, states, keep)
         for layer in self.layers:
-            states = layer(states, keep)
+            states = layer(states, attention_mask, keep)
         return states
 
 
 class FunAsrNanoAdaptor(nn.Module):
     def __init__(self, audio_config, config):
         super().__init__()
+        self.config = config
         self.up = nn.Linear(audio_config.hidden_size, config.projector_hidden_size)
         self.down = nn.Linear(config.projector_hidden_size, config.hidden_size)
         self.act = ACT2FN[config.projector_hidden_act]
@@ -133,8 +149,9 @@ class FunAsrNanoAdaptor(nn.Module):
 
     def forward(self, states, keep):
         states = self.down(self.act(self.up(states)))
+        attention_mask = create_bidirectional_mask(self.config, states, keep)
         for layer in self.layers:
-            states = layer(states, keep)
+            states = layer(states, attention_mask)
         return states
 
 
@@ -150,12 +167,16 @@ class FunAsrNanoForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = FunAsrNanoConfig
     base_model_prefix = "model"
     _supports_sdpa = True
+    _supports_attention_backend = True
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     input_modalities = ("text", "audio")
     _normalize_checkpoint_state_dict = staticmethod(normalize_checkpoint)
 
     def __init__(self, config):
         super().__init__(config)
+        for subconfig in (config.audio_config, config.adaptor_config, config.text_config):
+            if subconfig._attn_implementation is None:
+                subconfig._attn_implementation = config._attn_implementation
         self.model = FunAsrNanoBackbone(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
