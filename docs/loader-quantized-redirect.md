@@ -183,14 +183,16 @@ flowchart TD
 #### Checkpoint names
 
 Without renaming rules, converters, or a base prefix, the loader uses
-each naturally sorted checkpoint name directly as the target name.
+each naturally sorted checkpoint name directly as the target name. Dense
+dtype planning reads the original mapping before streaming these entries.
+Loads with transforms still retain resolved entries to replay them once.
 
 ```mermaid
 flowchart LR
-    A[Sorted names] -->|Before| B[Run empty transforms]
+    A[Dense dtype planning] -->|Before| B[Buffer every entry]
     A -->|Now| C{Any transforms or prefix?}
     C -->|Yes| D[Resolve target names]
-    C -->|No| E[Reuse source names]
+    C -->|No| E[Plan from original mapping and stream entries]
 ```
 
 The loader adds or removes a nonempty base model prefix only when the
