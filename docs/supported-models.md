@@ -194,6 +194,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [BEiT Base](#beit-base) | `beit` |
 | [DeiT Tiny Distilled](#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](#videomae-video-classification) | `videomae` |
+| [ViViT B/16x2](#vivit-video-classification) | `vivit` |
 | [ViT-MAE Base](#vit-mae-base) | `vit_mae` |
 | [ViT Base](#vit-image-classification) | `vit` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
@@ -1153,6 +1154,32 @@ and packed 24 projections. Set
 `dynamic={r"-:^videomae[.]encoder[.]layers[.][0-7][.]": {}}` in
 `AWQConfig` to use that scope. Measure accuracy on representative clips
 before choosing a configuration.
+
+### ViViT video classification
+
+[ViViT B/16x2 Kinetics-400](https://huggingface.co/google/vivit-b-16x2-kinetics400/tree/8a7171a57f79b9aaa58bc8d977c002a0ea0f0d42)
+uses 32 sampled RGB frames per clip. The processor resizes and crops to
+224 × 224, rescales channels to [−1, 1] and applies the checkpoint's
+normalization. The encoder attends to a class token and 3,136 video tokens
+with learned positions. The classifier returns 400 action scores.
+
+Load the PyTorch ZIP release with
+`GPTQModel.load("google/vivit-b-16x2-kinetics400", device="cpu", convert_bin=True)`.
+DataShoal converts the checkpoint to safetensors for reuse on later loads.
+Call `model.processor(videos=frames, return_tensors="pt")` on your clip
+and pass the resulting dictionary to `model(**inputs).logits`.
+
+For calibration, provide a list of processor output dictionaries with one
+clip per entry. GPTQ and plain AWQ target all 72 linear projections in the
+12 encoder blocks. The tubelet projection, class token, positions, layer
+norms and action classifier stay dense.
+
+On two synthetic motion clips, 4-bit GPTQ with group size 32 retained
+both top predictions. Plain AWQ with the same settings changed one.
+Limiting AWQ to blocks 8–11 with
+`dynamic={r"-:^vivit[.]encoder[.]layers[.][0-7][.]": {}}` retained both
+predictions and packed 24 projections. Evaluate accuracy on representative
+videos before choosing a recipe.
 
 ### ViT-MAE Base
 
