@@ -55,7 +55,7 @@
   | Masked image reconstruction | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) |
   | Image features | [DINOv2 Small with and without registers](docs/supported-models.md#dinov2-small), [ViT-MSN Small](docs/supported-models.md#vit-msn-small) |
   | Video classification | [VideoMAE Base](docs/supported-models.md#videomae-video-classification) |
-  | Image classification | [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
+  | Image classification | [BEiT Base](docs/supported-models.md#beit-base), [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled), [Swin Tiny](docs/supported-models.md#swin-tiny), [SwinV2 Tiny](docs/supported-models.md#swinv2-tiny), [ViT Base](docs/supported-models.md#vit-image-classification) |
   | Semantic segmentation | [SegFormer B0](docs/supported-models.md#segformer-b0) |
   | Monocular depth | [Depth Anything V2 Small](docs/supported-models.md#depth-anything-v2-small), [DPT Large](docs/supported-models.md#dpt-large) |
   | Object detection | [YOLOS Tiny](docs/supported-models.md#yolos-tiny), [D-FINE Nano](docs/supported-models.md#d-fine-nano), [Grounding DINO Tiny](docs/supported-models.md#grounding-dino), [RT-DETR R18](docs/supported-models.md#rt-detr-r18), [RT-DETRv2 R18](docs/supported-models.md#rt-detrv2-r18) |
@@ -604,6 +604,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | [DINOv2 Small](docs/supported-models.md#dinov2-small) | `dinov2` |
 | [DINOv2 Small with registers](docs/supported-models.md#dinov2-small) | `dinov2_with_registers` |
 | [ViT-MSN Small](docs/supported-models.md#vit-msn-small) | `vit_msn` |
+| [BEiT Base](docs/supported-models.md#beit-base) | `beit` |
 | [DeiT Tiny Distilled](docs/supported-models.md#deit-tiny-distilled) | `deit` |
 | [VideoMAE Base](docs/supported-models.md#videomae-video-classification) | `videomae` |
 | [ViT-MAE Base](docs/supported-models.md#vit-mae-base) | `vit_mae` |

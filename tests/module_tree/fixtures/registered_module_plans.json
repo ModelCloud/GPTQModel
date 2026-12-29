@@ -10,6 +10,7 @@
     "audio-spectrogram-transformer": "ASTQModel",
     "swinv2": "Swinv2QModel",
     "swin": "SwinQModel",
+    "beit": "BeitQModel",
     "deit": "DeiTQModel",
     "videomae": "VideoMAEQModel",
     "vit_mae": "ViTMAEQModel",
@@ -1378,6 +1379,17 @@
     },
     "YolosQModel/gptq": {
       "layers": ["vit.encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "BeitQModel/gptq": {
+      "layers": ["beit.encoder.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],

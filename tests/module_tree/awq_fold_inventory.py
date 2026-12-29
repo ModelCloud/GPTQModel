@@ -115,6 +115,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "audio-spectrogram-transformer": {"default": _released("ast/config.json")},
     "swinv2": {"default": _released("swinv2/config.json")},
     "swin": {"default": _released("swin/config.json")},
+    "beit": {"default": _released("beit/config.json")},
     "deit": {"default": _released("deit/config.json")},
     "videomae": {"default": _released("videomae/config.json")},
     "vit_mae": {"default": _released("vit_mae/config.json")},

@@ -784,6 +784,7 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.ast.configuration.ASTConfig": ["audio-spectrogram-transformer"],
     "gptqmodel.models.ports.swinv2.configuration.Swinv2Config": ["swinv2"],
     "gptqmodel.models.ports.swin.configuration.SwinConfig": ["swin"],
+    "gptqmodel.models.ports.beit.configuration.BeitConfig": ["beit"],
     "gptqmodel.models.ports.deit.configuration.DeiTConfig": ["deit"],
     "gptqmodel.models.ports.videomae.configuration.VideoMAEConfig": ["videomae"],
     "gptqmodel.models.ports.vit_mae.configuration.ViTMAEConfig": ["vit_mae"],
