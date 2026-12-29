@@ -1244,3 +1244,53 @@ def test_plain_checkpoint_tensors_skip_distributed_import(monkeypatch):
         assert not _is_dtensor(tensor)
         assert not _is_dtensor(parameter)
     assert not imports
+
+
+def test_checkpoint_assignment_resolves_live_children_once():
+    from gptqmodel_torch.runtime.checkpoint_engine import set_param_for_module
+
+    calls = []
+
+    class Model(nn.Module):
+        def __getattr__(self, name):
+            if name == "child":
+                calls.append(name)
+            return super().__getattr__(name)
+
+    model = Model()
+    first = nn.Linear(2, 2)
+    second = nn.Linear(2, 2)
+    info = SimpleNamespace(missing_keys=set(), mismatched_keys=set())
+    for i, child in enumerate((first, second)):
+        model.child = child
+        set_param_for_module(model, "child.weight", torch.full((2, 2), float(i)), info, None)
+    assert calls == ["child", "child"]
+    torch.testing.assert_close(first.weight, torch.zeros(2, 2))
+    torch.testing.assert_close(second.weight, torch.ones(2, 2))
+
+
+def test_checkpoint_assignment_respects_custom_get_submodule():
+    from gptqmodel_torch.runtime.checkpoint_engine import set_param_for_module
+
+    class Model(nn.Module):
+        def get_submodule(self, target):
+            assert target == "alias"
+            return self.child
+
+    model = Model()
+    model.child = nn.Linear(2, 2)
+    info = SimpleNamespace(missing_keys=set(), mismatched_keys=set())
+    set_param_for_module(model, "alias.weight", torch.ones(2, 2), info, None)
+    torch.testing.assert_close(model.child.weight, torch.ones(2, 2))
+
+
+@pytest.mark.parametrize("path", ["0.absent", "0.weight"])
+def test_checkpoint_owner_preserves_invalid_path_diagnostics(path):
+    from gptqmodel_torch.runtime.checkpoint_engine import _checkpoint_owner
+
+    model = nn.Sequential(nn.Linear(2, 2))
+    with pytest.raises(AttributeError) as expected:
+        model.get_submodule(path)
+    with pytest.raises(AttributeError) as actual:
+        _checkpoint_owner(model, path)
+    assert str(actual.value) == str(expected.value)
