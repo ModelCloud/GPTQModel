@@ -16,3 +16,12 @@ class RTDetrV2QModel(DFineQModel):
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key)
+
+
+class RTDetrQModel(RTDetrV2QModel):
+    loader = LocalModelLoader(
+        config_class="gptqmodel.models.ports.rt_detr_v2.configuration.RTDetrConfig",
+        model_class="gptqmodel.models.ports.rt_detr_v2.modeling.RTDetrForObjectDetection",
+        processor_class="gptqmodel.models.ports.rt_detr_v2.processing.RTDetrV2Processor",
+        checkpoint_key_for_load=checkpoint_key,
+    )

@@ -86,12 +86,12 @@ class RTDetrV2Config(ModelingConfig):
         if (backbone.model_type != "rt_detr_resnet" or backbone.layer_type != "basic"
                 or self.use_timm_backbone or self.use_pretrained_backbone or backbone.downsample_in_first_stage
                 or not self.freeze_backbone_batch_norms):
-            raise ValueError("RT-DETRv2 requires the native basic ResNet-vd backbone with frozen batch norms")
+            raise ValueError("RT-DETR requires the native basic ResNet-vd backbone with frozen batch norms")
         indices = backbone.feature_indices
         if len(backbone.depths) != len(backbone.hidden_sizes) or any(
             not 0 <= index < len(backbone.depths) for index in indices
         ):
-            raise ValueError("RT-DETRv2 has invalid backbone stage indices")
+            raise ValueError("RT-DETR has invalid backbone stage indices")
         widths = tuple(backbone.hidden_sizes[index] for index in indices)
         levels = self.feature_levels
         if (widths != tuple(self.encoder_in_channels) or levels != len(widths)
@@ -100,11 +100,22 @@ class RTDetrV2Config(ModelingConfig):
             raise ValueError("RT-DETRv2 feature levels must match the ResNet, pyramid and decoder widths")
         if (len(self.encode_proj_layers) != 1 or not 0 <= self.encode_proj_layers[0] < levels
                 or not self.with_box_refine or not self.use_focal_loss or self.decoder_method != "default"):
-            raise ValueError("RT-DETRv2 requires one intra-scale stack and bilinear focal detection")
+            raise ValueError("RT-DETR requires one intra-scale stack and bilinear focal detection")
         if (min(self.layers_hidden, self.decoder_layers, self.queries, self.decoder_n_points) < 1
                 or self.encoder_hidden_dim % 4 or self.encoder_hidden_dim % self.attention_heads
                 or self.hidden_size % self.decoder_attention_heads):
-            raise ValueError("RT-DETRv2 requires nonempty layers and compatible attention geometry")
+            raise ValueError("RT-DETR requires nonempty layers and compatible attention geometry")
         if self.eval_size is not None or self.anchor_image_size is not None:
-            raise ValueError("RT-DETRv2 uses dynamic feature positions and anchors for the released layout")
+            raise ValueError("RT-DETR uses dynamic feature positions and anchors for the released layout")
         self.decoder_points = (self.decoder_n_points,) * levels
+
+
+class RTDetrConfig(RTDetrV2Config):
+    """Original RT-DETR scales offsets by a fixed count per feature level."""
+
+    model_type = "rt_detr"
+
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.decoder_offset_scale != 0.5:
+            raise ValueError("RT-DETR uses half-box sampling offsets")
