@@ -105,7 +105,7 @@ class _Layer(nn.Module):
         width, inner = config["hidden_size"], config["intermediate_size"]
         self.attention = _Attention(config, group, index, False)
         if config.get("add_cross_attention"):
-            self.crossattention = _Attention(config, group, index, True)
+            self.cross_attn = _Attention(config, group, index, True)
         self.intermediate = nn.Module()
         self.intermediate.up = packed_linear(config, width, inner, group, True)
         self.output = nn.Module()
@@ -126,7 +126,7 @@ class _Layer(nn.Module):
     def forward(self, x, mask, source, source_mask, cache, rotations, rows=None):
         x = self.attention(x, x, mask, getattr(cache, "self_attention_cache", cache), rotations)
         if source is not None:
-            x = self.crossattention(x, source, source_mask, getattr(cache, "cross_attention_cache", None))
+            x = self.cross_attn(x, source, source_mask, getattr(cache, "cross_attention_cache", None))
         return self.feed_forward(x, rows)
 
     def mlp_update(self, x):

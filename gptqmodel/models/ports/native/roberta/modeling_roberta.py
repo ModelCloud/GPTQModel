@@ -188,7 +188,7 @@ class RobertaLayer(GradientCheckpointingLayer):
         super().__init__()
         self.attention = RobertaAttention(config, is_causal=config.is_decoder, layer_idx=layer_idx)
         if config.add_cross_attention:
-            self.crossattention = RobertaAttention(config, layer_idx=layer_idx, is_cross_attention=True)
+            self.cross_attn = RobertaAttention(config, layer_idx=layer_idx, is_cross_attention=True)
         self.intermediate = RobertaIntermediate(config)
         self.output = RobertaFFNOutput(config, config.intermediate_size)
 
@@ -203,7 +203,7 @@ class RobertaLayer(GradientCheckpointingLayer):
     ):
         hidden = self.attention(hidden_states, attention_mask=attention_mask, cache=cache, **kwargs)
         if encoder_hidden_states is not None:
-            hidden = self.crossattention(
+            hidden = self.cross_attn(
                 hidden,
                 encoder_hidden_states=encoder_hidden_states,
                 encoder_attention_mask=encoder_attention_mask,

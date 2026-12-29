@@ -23,7 +23,7 @@ def test_gpt_bigcode_automatic_cross_attention_cache():
         # The caller can still request a self-only cache; the uncached cross projections
         # provide an independent reference with the exact same weights and input.
         reference = model(ids[:, :3], encoder_hidden_states=encoder, cache=DynamicCache(config=config), use_cache=True)
-        handle = model.transformer.h[0].crossattention.fused_qkv.register_forward_hook(
+        handle = model.transformer.h[0].cross_attn.fused_qkv.register_forward_hook(
             lambda *_: calls.append(1)
         )
         actual = model(ids[:, :3], encoder_hidden_states=encoder, use_cache=True)
@@ -31,7 +31,7 @@ def test_gpt_bigcode_automatic_cross_attention_cache():
         torch.testing.assert_close(actual.logits, reference.logits, rtol=0, atol=0)
         for token_ids in ids[:, 3:].split(1, dim=1):
             reference = model(token_ids, encoder_hidden_states=encoder, cache=reference.cache, use_cache=True)
-            handle = model.transformer.h[0].crossattention.fused_qkv.register_forward_hook(
+            handle = model.transformer.h[0].cross_attn.fused_qkv.register_forward_hook(
                 lambda *_: calls.append(1)
             )
             actual = model(token_ids, encoder_hidden_states=encoder, cache=actual.cache, use_cache=True)

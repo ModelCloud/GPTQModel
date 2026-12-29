@@ -20,9 +20,9 @@ def test_gpt_bigcode_cross_attention_weights_are_explicit_dense_owners():
     block = model.transformer.h[0]
     owned_leaves = {
         name.rsplit(".", 1)[0] for name in block.state_dict()
-        if name.startswith(("crossattention.", "ln_cross_attn."))
+        if name.startswith(("cross_attn.", "ln_cross_attn."))
     }
-    assert owned_leaves == {"crossattention.q", "crossattention.fused_qkv", "crossattention.out", "ln_cross_attn"}
+    assert owned_leaves == {"cross_attn.q", "cross_attn.fused_qkv", "cross_attn.out", "ln_cross_attn"}
 
     ids = torch.tensor([[1, 3, 4, 5]])
     encoder = torch.randn(1, 7, config.n_embd)

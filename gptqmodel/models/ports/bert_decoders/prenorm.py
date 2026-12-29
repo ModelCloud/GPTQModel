@@ -15,7 +15,7 @@ class PreNormLayer(RobertaLayer):
             "roberta-prelayernorm": "LayerNorm",
             "xlm-roberta-xl": "self_attn_layer_norm",
         }[config.model_type]
-        attentions = (self.attention, self.crossattention) if config.add_cross_attention else (self.attention,)
+        attentions = (self.attention, self.cross_attn) if config.add_cross_attention else (self.attention,)
         self.attn_norms = {}
         for name, attention in zip(("self", "cross"), attentions):
             self.attn_norms[name] = attention.output.LayerNorm
@@ -48,7 +48,7 @@ class PreNormLayer(RobertaLayer):
         )
         if encoder_hidden_states is not None:
             hidden_states = self._attend(
-                self.crossattention,
+                self.cross_attn,
                 self.attn_norms["cross"],
                 hidden_states,
                 encoder_attention_mask,

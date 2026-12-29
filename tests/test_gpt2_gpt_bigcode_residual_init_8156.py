@@ -66,7 +66,7 @@ def test_fresh_constructor_scales_attention_out_and_mlp_down(monkeypatch, config
         assert last_std_by_ptr[block.self_attn.fused_qkv.weight.data_ptr()] != pytest.approx(expected_std)
         assert last_std_by_ptr[block.mlp.up.weight.data_ptr()] != pytest.approx(expected_std)
         if extra_kwargs.get("add_cross_attention"):
-            assert last_std_by_ptr[block.crossattention.out.weight.data_ptr()] == pytest.approx(expected_std)
+            assert last_std_by_ptr[block.cross_attn.out.weight.data_ptr()] == pytest.approx(expected_std)
 
 
 def _stock_model(variant):

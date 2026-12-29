@@ -131,7 +131,7 @@ class _Backbone(RobertaModelBase):
             if not config.use_bias:
                 for layer in self.encoder.layer:
                     attentions = (
-                        (layer.attention, layer.crossattention) if config.add_cross_attention else (layer.attention,)
+                        (layer.attention, layer.cross_attn) if config.add_cross_attention else (layer.attention,)
                     )
                     for attention in attentions:
                         for linear in (attention.self.q, attention.self.k, attention.self.v):

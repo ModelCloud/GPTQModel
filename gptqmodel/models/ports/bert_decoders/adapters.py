@@ -49,7 +49,7 @@ class AdapterLayer(RobertaLayer):
         hidden = self._attention(self.attention, hidden_states, attention_mask, cache, **kwargs)
         if encoder_hidden_states is not None:
             hidden = self._attention(
-                self.crossattention,
+                self.cross_attn,
                 hidden,
                 encoder_attention_mask,
                 cache,

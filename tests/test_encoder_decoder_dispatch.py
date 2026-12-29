@@ -140,7 +140,7 @@ def test_standalone_decoder_reuses_request_private_encoder_projections(family):
                 add_cross_attention=True,
             )
         ).eval()
-        key_projection = model.bert.encoder.layer[0].crossattention.self.k
+        key_projection = model.bert.encoder.layer[0].cross_attn.self.k
     elif family == "bart_decoder":
         from gptqmodel.models.ports.native.bart.modeling_bart import BartForCausalLM
 
@@ -171,7 +171,7 @@ def test_standalone_decoder_reuses_request_private_encoder_projections(family):
                 vocab_size=32, n_embd=16, n_head=2, n_layer=1, bos_token_id=1, eos_token_id=2, add_cross_attention=True
             )
         ).eval()
-        key_projection = model.transformer.h[0].crossattention.fused_qkv
+        key_projection = model.transformer.h[0].cross_attn.fused_qkv
 
     prompt = [3, 4]
     sources = [

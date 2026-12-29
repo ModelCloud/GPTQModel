@@ -801,9 +801,9 @@ def test_dense_export_preserves_dense_neighbors_and_cross_attention(tmp_path, fa
     config_path.write_text(json.dumps(config_dict))
     expected[packed_key] = (logical_weight.T if family == "gpt2" else logical_weight).float()
     cross_attention = {
-        f"{block}.crossattention.c_attn": f"{block}.crossattention.fused_qkv",
-        f"{block}.crossattention.q_attn": f"{block}.crossattention.q",
-        f"{block}.crossattention.c_proj": f"{block}.crossattention.out",
+        f"{block}.crossattention.c_attn": f"{block}.cross_attn.fused_qkv",
+        f"{block}.crossattention.q_attn": f"{block}.cross_attn.q",
+        f"{block}.crossattention.c_proj": f"{block}.cross_attn.out",
     }
     for name, tensor in stock.state_dict().items():
         if name != packed_key:

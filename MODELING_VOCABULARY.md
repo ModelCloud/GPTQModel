@@ -335,7 +335,7 @@ forward path use the canonical leaf.
 | Layer stack | `layers`, one `layer` logical segment per physical block | Use the zero-based physical index in `node_path`. |
 | Self-attention container | `self_attn` | Use `self_attn` in both registered and logical paths. |
 | TimeSformer temporal mixing | `time_embedding`, `temporal_layernorm`, `temporal_attn`, `temporal_projection` | Learned frame positions, pre-normalization, attention across frames and a separate residual projection. Spatial attention uses `self_attn`. |
-| Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` is an external spelling only. |
+| Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` and `crossattention` are external spellings only. |
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
 | Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
 | Gated DeltaNet combined projections | `in_proj_qkvz`, `in_proj_ba` | Each key-head group stores query, key, value and output gate rows in `in_proj_qkvz`. The matching `in_proj_ba` group stores update-rate and decay input rows. |
@@ -373,7 +373,7 @@ second container for the same role.
 | Role | Canonical container | Common external containers |
 | --- | --- | --- |
 | Self-attention (text decoder, vision tower, audio tower) | `self_attn` | `self_attention`, `attention`, `attn`, and nested `attn.attention` / `attention.self_attention` |
-| Cross-attention (including encoder-decoder attention) | `cross_attn` | `encoder_attn`, `encoder_attention`, `cross_attention`, and `encoder_attn_layer_norm` for its sibling norm |
+| Cross-attention (including encoder-decoder attention) | `cross_attn` | `crossattention`, `encoder_attn`, `encoder_attention`, `cross_attention`, and `encoder_attn_layer_norm` for its sibling norm |
 | Feed-forward block | `mlp` | `ffn`, `feed_forward`, `feedforward`, `mlp_block`, `ff` |
 | Routed expert population | `experts` | A family-qualified population keeps its qualifier, such as `text_experts` |
 | Shared expert population | `shared_experts` | |

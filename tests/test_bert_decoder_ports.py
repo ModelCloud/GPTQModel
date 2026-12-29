@@ -11,7 +11,7 @@ def _canonical_state(state):
     from gptqmodel_torch.attention_keys import canonicalize_attention_key
     from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
-    return {canonicalize_checkpoint_leaf(canonicalize_attention_key(name)): value for name, value in state.items()}
+    return {canonicalize_checkpoint_leaf(canonicalize_attention_key(name.replace(".crossattention.", ".cross_attn."))): value for name, value in state.items()}
 
 
 @pytest.mark.parametrize(

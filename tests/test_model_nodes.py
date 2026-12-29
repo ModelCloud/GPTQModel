@@ -47,6 +47,7 @@ def test_attention_module_vocabulary():
     models = root / "gptqmodel" / "models"
     definitions = models / "definitions"
     legacy_names = (
+        "crossattention",
         "attention_norm",
         "attention_layernorm",
         "post_attention_residual",

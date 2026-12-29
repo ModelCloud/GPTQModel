@@ -640,8 +640,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -651,8 +651,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -662,8 +662,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -745,8 +745,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -799,8 +799,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -853,8 +853,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -875,8 +875,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -1777,9 +1777,9 @@
         ["attention.ln:!"],
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out"],
-        ["crossattention.ln:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!"],
+        ["cross_attn.ln:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!"],
         ["ln:!"],
         ["intermediate.up"],
         ["output.down"]
@@ -2073,8 +2073,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -2084,8 +2084,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -2096,9 +2096,9 @@
         ["attention.LayerNorm:!"],
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out"],
-        ["crossattention.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!"],
+        ["cross_attn.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!"],
         ["intermediate.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down"]
@@ -2109,8 +2109,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -2120,8 +2120,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -2410,8 +2410,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!"]
       ]
@@ -2422,9 +2422,9 @@
         ["attention.self_attn_layer_norm:!"],
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out"],
-        ["crossattention.self_attn_layer_norm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!"],
+        ["cross_attn.self_attn_layer_norm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!"],
         ["LayerNorm:!"],
         ["intermediate.up"],
         ["output.down"]
@@ -2454,8 +2454,8 @@
       "blocks": [
         ["attention.self.q", "attention.self.k", "attention.self.v"],
         ["attention.output.out", "attention.output.LayerNorm:!"],
-        ["crossattention.self.q:!", "crossattention.self.k:!", "crossattention.self.v:!"],
-        ["crossattention.output.out:!", "crossattention.output.LayerNorm:!"],
+        ["cross_attn.self.q:!", "cross_attn.self.k:!", "cross_attn.self.v:!"],
+        ["cross_attn.output.out:!", "cross_attn.output.LayerNorm:!"],
         ["intermediate.up"],
         ["output.down", "output.LayerNorm:!", "output.adapter_modules:!", "output.adapter_layer_norm:!"]
       ]
@@ -3440,7 +3440,7 @@
         ["self_attn.fused_qkv"],
         ["self_attn.out"],
         ["ln_cross_attn:!"],
-        ["crossattention.q:!", "crossattention.fused_qkv:!", "crossattention.out:!"],
+        ["cross_attn.q:!", "cross_attn.fused_qkv:!", "cross_attn.out:!"],
         ["post_attn_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
