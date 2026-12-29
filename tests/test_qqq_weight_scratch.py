@@ -244,6 +244,7 @@ def test_chunked_fallback_preserves_integer_cancellation(monkeypatch, device):
     torch.testing.assert_close(actual, torch.full_like(actual, 1 / 16), rtol=0, atol=0)
 
 
+@pytest.mark.skipif(not hasattr(torch, "_int_mm"), reason="torch._int_mm is unavailable")
 def test_int_mm_failure_releases_weight_before_fallback(monkeypatch):
     module = _build(in_features=512, out_features=1024, chunked_fallback=True)
     x = torch.randn(3, 512, dtype=torch.float16)
@@ -254,8 +255,11 @@ def test_int_mm_failure_releases_weight_before_fallback(monkeypatch):
     int8_weight = module._int8_weight_for_forward
     decode_chunk = module._weight_chunk_fp32
 
-    def unsupported(*_args):
-        raise NotImplementedError("no integer GEMM for this shape")
+    class UnsupportedIntMM(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            if func is torch.ops.aten._int_mm.default:
+                raise NotImplementedError("no integer GEMM for this shape")
+            return func(*args, **(kwargs or {}))
 
     def track_int8_weight():
         weight = int8_weight()
@@ -269,10 +273,9 @@ def test_int_mm_failure_releases_weight_before_fallback(monkeypatch):
         chunk_refs.append(weakref.ref(chunk.untyped_storage()))
         return chunk
 
-    monkeypatch.setattr(torch, "_int_mm", unsupported, raising=False)
     monkeypatch.setattr(module, "_int8_weight_for_forward", track_int8_weight)
     monkeypatch.setattr(module, "_weight_chunk_fp32", track_fp32_chunk)
-    with torch.inference_mode():
+    with torch.inference_mode(), UnsupportedIntMM():
         first = module(x)
         second = module(x)
     assert len(weight_refs) == 1
