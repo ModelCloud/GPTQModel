@@ -265,6 +265,9 @@ class METHOD(str, Enum):
     # OSTQuant: a calibration-time orthogonal/scaling transformation stage
     # applied before the ordinary GPTQ weight solve. It exports GPTQ packing.
     OSTQUANT = "ostquant"
+    # QESC: EAC-MoE router calibration on top of the ordinary GPTQ expert solve.
+    # It exports GPTQ packing and keeps router weights unquantized.
+    QESC = "qesc"
     # TSGO: two-stage grid optimization over a GPTQ-family affine grid.
     TSGO = "tsgo"
     GGUF = "gguf"
@@ -358,6 +361,9 @@ METHOD_SUPPORTED_BITS: Dict[METHOD, Tuple[int | float, ...]] = {
     # tensors. Pure weight-only 2-bit is not a usable quality point, so it is
     # rejected like ADMM-Q instead of being advertised.
     METHOD.OSTQUANT: (3, 4, 5, 6, 7, 8),
+    # QESC is a router-calibration stage on top of GPTQ; expert widths match
+    # GPTQ's affine group grids.
+    METHOD.QESC: (2, 3, 4, 5, 6, 7, 8),
     # AWQ native GEMM/GEMV kernels require 4 bits.
     # RCO also allocates 2- and 3-bit modules, which only the portable torch
     # kernel (`AwqTorchLinear`, 2-8 bits) can pack and run. Request GEMM plus
@@ -3835,6 +3841,13 @@ QUANT_METHOD_FORMAT_MAPPING = {
         FORMAT.MARLIN,
         FORMAT.BITBLAS,
     },
+    METHOD.QESC: {
+        FORMAT.GPTQ,
+        FORMAT.GPTQ_V2,
+        FORMAT.GPTQ_P,
+        FORMAT.MARLIN,
+        FORMAT.BITBLAS,
+    },
     METHOD.FP8: {
         FORMAT.FP8,
     },
@@ -7244,6 +7257,13 @@ _OST_META_KEYS = (
     "ost_steps", "ost_learning_rate", "ost_scaling_learning_rate", "ost_kl_top", "ost_batch_size",
     "ost_micro_batch_size", "ost_seed", "ost_womi", "ost_neutrality_tol",
 )
+# QESC router-calibration settings. These only change calibration math, so
+# they are persisted under `meta` and lifted back on reload.
+_QESC_META_KEYS = (
+    "qesc_top_k",
+    "qesc_steps",
+    "qesc_variant",
+)
 # Declared `to_dict()` fields that serialize as a fresh JSON list.
 _LIST_SERIALIZED_FIELDS = frozenset(
     {"opt_betas", "vector_lens", "num_centroids", "num_res_centroids", "exp_offsets", "thresholds"}
@@ -7315,6 +7335,7 @@ _SERIALIZED_META_FIELD_NAMES = (
     # OSTQuant transformation schedule. These are calibration settings: the
     # exported tensors are already fused, so they never change inference.
     *_OST_META_KEYS,
+    *_QESC_META_KEYS,
     # EXL3 calibration settings.
     "solver",
     "scale_solver",
@@ -7555,6 +7576,7 @@ _CALIBRATED_METHODS = frozenset(
         METHOD.VQROUND,
         METHOD.TESSERAQ,
         METHOD.OSTQUANT,
+        METHOD.QESC,
         METHOD.TSGO,
         METHOD.QQQ,
         METHOD.AWQ,
@@ -7581,6 +7603,7 @@ _FALLBACK_SMOOTHER_METHODS = frozenset(
         METHOD.SIGNROUND,
         METHOD.VQROUND,
         METHOD.OSTQUANT,
+        METHOD.QESC,
         METHOD.TSGO,
         METHOD.QQQ,
     }
@@ -7777,6 +7800,7 @@ _MSE_APPLIED_COMPONENTS: Dict[METHOD, frozenset] = {
     METHOD.QUANTEASE: frozenset({"norm", "grid_budget"}),
     METHOD.VQROUND: frozenset({"norm", "grid_budget"}),
     METHOD.OSTQUANT: frozenset({"norm", "grid_budget"}),
+    METHOD.QESC: frozenset({"norm", "grid_budget"}),
     METHOD.QQQ: frozenset({"norm", "grid_budget"}),
     METHOD.AWQ: frozenset({"clip_grid_budget"}),
 }
@@ -8327,6 +8351,72 @@ _UNAPPLIED_OPTION_RULES = (
         "gsq",
         lambda value: value not in (None, False),
         "ReCast does not run GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.QESC,
+        "gptaq",
+        lambda value: value is not None,
+        "QESC does not run GPTAQ; remove `gptaq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.QESC,
+        "foem",
+        lambda value: value is not None,
+        "QESC does not run FOEM; remove `foem` or use a GPTQ config.",
+    ),
+    (
+        METHOD.QESC,
+        "rescomp",
+        lambda value: value is not None,
+        "QESC does not run ResComp; remove `rescomp` or use a GPTQ config.",
+    ),
+    (
+        METHOD.QESC,
+        "g2ptq",
+        lambda value: value is not None and value is not False,
+        "QESC does not run G2PTQ; remove `g2ptq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.QESC,
+        "jointq",
+        lambda value: value is not None and value is not False,
+        "QESC does not run JointQ; remove `jointq` or use a GPTQ config.",
+    ),
+    (
+        METHOD.QESC,
+        "magr",
+        lambda value: value is not None,
+        "QESC does not run MagR; remove `magr` or use a GPTQ config.",
+    ),
+    (
+        METHOD.QESC,
+        "qronos",
+        lambda value: value is not None,
+        "QESC does not run Qronos; remove `qronos` or use a GPTQ config.",
+    ),
+    (
+        METHOD.QESC,
+        "moequant",
+        lambda value: value not in (None, False),
+        "QESC does not support MoEQuant; remove `moequant`.",
+    ),
+    (
+        METHOD.QESC,
+        "gsq",
+        _option_enabled,
+        "QESC does not run per-linear GSQ; remove `gsq`.",
+    ),
+    (
+        METHOD.QESC,
+        "gsq_training",
+        _option_enabled,
+        "QESC does not run staged GSQ; remove `gsq_training`.",
+    ),
+    (
+        METHOD.QESC,
+        "mock_quantization",
+        lambda value: value not in (None, False),
+        "QESC does not support mock quantization; remove `mock_quantization`.",
     ),
 )
 
@@ -9370,6 +9460,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 METHOD.SIGNROUND,
                 METHOD.VQROUND,
                 METHOD.OSTQUANT,
+                METHOD.QESC,
                 METHOD.TSGO,
                 METHOD.TESSERAQ,
             )
@@ -13284,6 +13375,138 @@ class KronQConfig(GPTQConfig):
         }
 
 
+@dataclass
+class QescConfig(GPTQConfig):
+    """Configuration for EAC-MoE QESC router calibration with GPTQ experts.
+
+    QESC keeps router weights in their original precision and calibrates them
+    after the attention/MHSA path is quantized. Experts still use the ordinary
+    GPTQ solve and checkpoint layout, so this method exports ``gptq`` tensors.
+    """
+
+    method: METHOD = field(default=METHOD.QESC)
+    format: FORMAT = field(default=FORMAT.GPTQ)
+    # Teacher capture replays the full-precision model before quantization, so
+    # its weights must remain resident rather than being staged from disk.
+    offload_to_disk: bool = field(
+        default=False,
+        metadata={"help": "Offload completed module memory to disk during quantization loop"},
+    )
+    # Router calibration mutates the live router during the first quantized-
+    # prefix replay; device-parallel replicas would calibrate copies instead.
+    auto_forward_data_parallel: bool = field(
+        default=False,
+        metadata={"help": "Replay calibration batches on per-device replicas"},
+    )
+    qesc_top_k: int = field(default=0)
+    qesc_steps: int = field(default=20)
+    qesc_variant: str = field(
+        default="frozen_teacher",
+        metadata={"choices": ["frozen_teacher"]},
+    )
+
+    _METHOD = METHOD.QESC
+    _EXPORT_FORMATS = GPTQ_EXPORT_FORMATS
+    _DEFAULT_DESC_ACT = False
+    _META_FIELDS = _QESC_META_KEYS
+
+    def export_quant_method(self) -> METHOD:
+        return METHOD.GPTQ
+
+    def __post_init__(self):
+        act_group_aware_user_value = self.act_group_aware
+        # Validate bool fields before the QESC-specific overrides below, so a
+        # truthy non-bool (for example "False") cannot silently disable them.
+        self._validate_bool_fields()
+        if self.offload_to_disk:
+            log.warn(
+                "QescConfig: `offload_to_disk` is incompatible with teacher capture; "
+                "disabling disk offload."
+            )
+            self.offload_to_disk = False
+        if self.auto_forward_data_parallel:
+            log.warn(
+                "QescConfig: `auto_forward_data_parallel` is incompatible with live router "
+                "calibration; using serial forward replay."
+            )
+            self.auto_forward_data_parallel = False
+        super().__post_init__()
+        owner = "QescConfig"
+        if isinstance(self.qesc_top_k, bool) or not isinstance(self.qesc_top_k, int) or self.qesc_top_k <= 0:
+            raise ValueError(
+                f"{owner}: `qesc_top_k` must be an explicit positive integer; "
+                f"got {self.qesc_top_k!r}."
+            )
+        if isinstance(self.qesc_steps, bool) or not isinstance(self.qesc_steps, int) or self.qesc_steps <= 0:
+            raise ValueError(
+                f"{owner}: `qesc_steps` must be a positive integer; got {self.qesc_steps!r}."
+            )
+        if self.qesc_variant != "frozen_teacher":
+            raise ValueError(
+                f"{owner}: `qesc_variant` must be 'frozen_teacher'; `shared_w` is a "
+                f"negative control, not a quantization mode. Got {self.qesc_variant!r}."
+            )
+        if self.desc_act:
+            raise ValueError(f"{owner}: `desc_act=True` is not supported; use natural column order.")
+        if self.activation is not None:
+            raise ValueError(f"{owner}: activation quantization is not supported.")
+        if self.rotation is not None:
+            raise ValueError(f"{owner}: `rotation` is not supported.")
+        if self.preprocessors:
+            raise ValueError(f"{owner}: `preprocessors` are not supported.")
+        if self.moe is not None:
+            raise ValueError(
+                f"{owner}: MoE routing overrides are not supported; QESC requires "
+                "native top-k routing for router calibration and expert capture."
+            )
+        if act_group_aware_user_value is None:
+            # Expert GPTQ calibration should use the same default as plain GPTQ.
+            self.act_group_aware = True
+            self._resolve_activation_ordering(self.desc_act, None)
+
+    def _normalize_dynamic_layer_config(
+        self,
+        layer_name: str,
+        layer_dict: Dict[str, Any],
+        *,
+        valid_bit_widths: List[int],
+        checkpoint_format: FORMAT,
+    ) -> None:
+        super()._normalize_dynamic_layer_config(
+            layer_name,
+            layer_dict,
+            valid_bit_widths=valid_bit_widths,
+            checkpoint_format=checkpoint_format,
+        )
+        allowed = {
+            "bits",
+            "group_size",
+            "sym",
+            "damp_percent",
+            "damp_auto_increment",
+            "static_groups",
+            "desc_act",
+            "act_group_aware",
+            "mse",
+            "fallback",
+        }
+        unsupported = sorted(
+            key
+            for key in layer_dict
+            if QUANT_CONFIG_ARG_SYNONYMS.get(key, key) not in allowed
+        )
+        if unsupported:
+            raise ValueError(
+                f"QescConfig: dynamic overrides for layer `{layer_name}` do not support "
+                f"{unsupported}; only GPTQ expert-grid fields may be overridden."
+            )
+        if layer_dict.get("desc_act") not in (None, False):
+            raise ValueError(
+                f"QescConfig: dynamic['{layer_name}'].desc_act=True is not supported; "
+                "use natural column order."
+            )
+
+
 CDQUANT_VALID_BITS: Tuple[int, ...] = tuple(CDQUANT_BITS)
 CDQUANT_DAMPING_SPACES: Tuple[str, ...] = ("weight", "code")
 CDQUANT_SCALE_ROUNDINGS: Tuple[str, ...] = ("stored", "exact")
@@ -15666,6 +15889,7 @@ _METHOD_OR_FORMAT_CONFIG_CLASSES = (
     (METHOD.TSGO, None, TSGOConfig),
     (METHOD.TESSERAQ, None, TesseraQConfig),
     (METHOD.OSTQUANT, None, OstQuantConfig),
+    (METHOD.QESC, None, QescConfig),
     (METHOD.AWQ, None, AWQConfig),
 )
 
@@ -15758,7 +15982,7 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
-    GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
+    GPTQConfig, ADMMQConfig, QuantEaseConfig, SignRoundConfig, VQRoundConfig, TSGOConfig, TesseraQConfig, OstQuantConfig, QescConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
     TetraConfig, LLVQConfig, FITQConfig, CDQuantConfig, KronQConfig, ReCastConfig, FTQConfig, MDBFConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
     TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,

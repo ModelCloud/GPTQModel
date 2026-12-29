@@ -1243,6 +1243,13 @@ def _run_single_subset_pass(
                 progress_total_rows=plan.forward_total_rows,
                 preserve_module_devices=preserve_devices,
             )
+            processor.prepare_subset_forward_capture(
+                layer_module=module,
+                subset=subset,
+                run_forward_batches=run_forward_batches,
+                shared_kv_cache_dict=shared_kv_cache_dict,
+                reuse_kv=reuse_kv,
+            )
             # Build the capture context inside the guarded region so a failing
             # factory cannot strand the installed hooks (#4470).
             capture_context = processor.subset_forward_capture_context(layer_module=module, subset=subset)

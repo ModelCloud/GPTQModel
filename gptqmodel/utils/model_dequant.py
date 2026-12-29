@@ -886,7 +886,7 @@ def detect_format(model_path: Path, config: dict) -> str:
     if (
         config.get("model_type") == "mimo_v2"
         and config.get("mimo_mtp_source_quantization_config")
-        and method in {"gptq", "gptqmodel"}
+        and method in {"gptq", "gptqmodel", "qesc"}
     ):
         # Preserved FP8 predictors do not describe the base model's encoding.
         return "gptq"
@@ -1064,7 +1064,7 @@ def detect_format(model_path: Path, config: dict) -> str:
     if method == "bitsandbytes":
         LOG.debug("Detected bitsandbytes format via method=%s", method)
         return "bitsandbytes"
-    if method in ("gptq", "gptqmodel"):
+    if method in ("gptq", "gptqmodel", "qesc"):
         LOG.debug("Detected GPTQ format via method=%s", method)
         return "gptq"
     if method == "awq":

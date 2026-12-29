@@ -473,6 +473,7 @@ _FACTORY_CONTRACT = {
     "TSGOConfig": (METHOD.TSGO, None, (), None),
     "TesseraQConfig": (METHOD.TESSERAQ, None, (), None),
     "VQRoundConfig": (METHOD.VQROUND, None, (), None),
+    "QescConfig": (METHOD.QESC, None, (), None),
     "AWQConfig": (METHOD.AWQ, None, (), None),
     "CPTCConfig": (METHOD.CPTC, None, (), None),
     "ParoConfig": (METHOD.PARO, FORMAT.PARO, (), None),
@@ -550,6 +551,7 @@ _DECLARED_CONTRACT = {
     ),
     "VQRoundConfig": (METHOD.VQROUND, _GPTQ_FORMATS, False, False, False),
     "OstQuantConfig": (METHOD.OSTQUANT, _GPTQ_FORMATS, False, False, False),
+    "QescConfig": (METHOD.QESC, _GPTQ_FORMATS, False, False, False),
     "AWQConfig": (
         METHOD.AWQ,
         (FORMAT.GEMM, FORMAT.GEMV, FORMAT.GEMV_FAST, FORMAT.MARLIN, FORMAT.BITBLAS, FORMAT.LLM_AWQ),
@@ -593,7 +595,8 @@ def test_declared_contract_covers_every_concrete_class():
 def test_declared_method_formats_and_lifecycle_match_per_class_contract(class_name):
     method, formats, desc_act_default, weight_only, load_only = _DECLARED_CONTRACT[class_name]
     cls = getattr(config_module, class_name)
-    cfg = cls()
+    kwargs = {"qesc_top_k": 4} if class_name == "QescConfig" else {}
+    cfg = cls(**kwargs)
 
     assert cfg.allowed_quant_methods() == (method,)
     assert cfg.supported_export_formats() == formats
@@ -602,7 +605,7 @@ def test_declared_method_formats_and_lifecycle_match_per_class_contract(class_na
     assert cfg.requires_calibration_dataset() is (not weight_only)
     assert cfg.is_load_only() is load_only
     if class_name != "GGUFConfig":  # GGUF `desc_act` is `init=False`
-        assert cls(desc_act=None).desc_act is desc_act_default
+        assert cls(desc_act=None, **kwargs).desc_act is desc_act_default
 
 
 def test_third_party_subclass_method_overrides_still_decide():
@@ -658,6 +661,7 @@ _RESOLUTION_ORDER = (
     ("quantease", None, "QuantEaseConfig"),
     ("signround", None, "SignRoundConfig"),
     ("tsgo", None, "TSGOConfig"),
+    ("qesc", None, "QescConfig"),
     ("tesseraq", None, "TesseraQConfig"),
     ("vqround", None, "VQRoundConfig"),
     ("awq", None, "AWQConfig"),
@@ -680,6 +684,7 @@ _RESOLUTION_CASES = [
         ({"method": "quantease", "format": "gptq"}, "QuantEaseConfig"),
         ({"method": "signround", "format": "gptq"}, "SignRoundConfig"),
         ({"method": "tsgo", "format": "gemm"}, "TSGOConfig"),
+        ({"method": "qesc", "format": "gptq"}, "QescConfig"),
         ({"method": "tesseraq", "format": "gemm"}, "TesseraQConfig"),
         ({"method": "vqround", "format": "gemm"}, "VQRoundConfig"),
         ({"method": "awq", "format": "gptq"}, "AWQConfig"),
@@ -699,6 +704,7 @@ def test_quantize_config_class_resolution_order(payload, expected_name):
 # Non-default constructor kwargs so a reload that drops a class's own
 # normalization (MACaQ `macaq_rotation`, GGUF/BnB/FP8 formats) is visible.
 _SUBCLASS_CONSTRUCTOR_KWARGS = {
+    "QescConfig": {"qesc_top_k": 4},
     "AWQConfig": {"format": FORMAT.GEMV, "sym": False},
     "MacaqConfig": {"rotation": "none"},
     "KronQConfig": {"rotation": "none", "seed": 3},

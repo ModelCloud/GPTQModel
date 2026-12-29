@@ -2022,6 +2022,19 @@ class LoopProcessor:
         """Return the context wrapped around the subset forward."""
         return nullcontext()
 
+    def prepare_subset_forward_capture(
+        self,
+        *,
+        layer_module,
+        subset,
+        run_forward_batches,
+        shared_kv_cache_dict,
+        reuse_kv,
+    ):
+        """Prepare capture state before a subset forward; default is a no-op."""
+        del layer_module, subset, run_forward_batches, shared_kv_cache_dict, reuse_kv
+        return None
+
     def capture_layer_forward_context_during_subset(self) -> bool:
         """Whether a ``capture_layer_context`` processor captures layer IO in subset forwards."""
         return True
