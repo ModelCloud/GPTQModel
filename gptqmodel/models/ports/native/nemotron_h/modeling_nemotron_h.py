@@ -237,4 +237,5 @@ class NemotronHModel(NemotronHModelBase):
 
 class NemotronHForCausalLM(NemotronHModelBase, deepseek.DeepseekV3ForCausalLM):
     decoder_class = NemotronHModel
+    logits_in_fp32 = True
     _tied_weights_keys = {"lm_head.weight": "model.embeddings.weight"}
