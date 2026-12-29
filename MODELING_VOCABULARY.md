@@ -348,6 +348,7 @@ forward path use the canonical leaf.
 | Dynamic convolution generator | `dynamic_conv1d.kernel_generator.input`, `dynamic_conv1d.kernel_generator.output` | Two-stage low-rank projection producing per-channel convolution taps. `input` reduces the hidden width to the generator rank; `output` expands the rank to channel-major, oldest-first taps. The generator is owned by the mixer's convolution, not the attention projections. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
 | Block norms | `input_layernorm`, `post_attention_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
+| Vision transformer residual gains | `attention_scale`, `mlp_scale` | DINOv2 multiplies each branch by a learned channel gain before adding the branch to its residual stream. |
 | Causal waveform mixer gain | `mixer_scale`, `mlp_scale` | Learned per-channel gains applied to the depthwise convolution and feed-forward residuals. The pre-MLP norm is `pre_feedforward_layernorm`. |
 | Norm gate projections | `gate_up_projection`, `gate_down_projection` | Low-rank projections owned by a gated norm. They remain inside the norm container and are never quantized as ordinary block projections. |
 | Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |
@@ -688,6 +689,7 @@ buffer, scaling, or phase plumbing.
 | `text_config`, `vision_config`, `audio_config` | The config of each tower, kept separate from composite-model settings and other towers. |
 | `patches`, `patch_embedding`, `patch_grid` | Image patch geometry at preprocessing/encoding, the dimensions of the learned patch embedding, and the grid consumed by embedding and merging. Share these values between steps when their meanings agree. |
 | `segment_embedding` | Kosmos-2.5 adds a learned embedding for text positions and another for image positions, including the image delimiters. |
+| `reassembly`, `laterals`, `fusion`, `depth_head`, `predicted_depth` | Depth Anything reassembles selected patch tokens into spatial feature maps, projects them to a shared width, and fuses them from coarse to fine before predicting a relative depth map. |
 | `patch_layernorm` | Normalize the vision tokens after patch and learned position embeddings, before the first vision block. |
 | `downsample` | Reduce the vision grid after the encoder, for example with a sequence of strided convolutions. |
 | `patch_size`, `temporal_patch_size` | Spatial patch extent in pixels and temporal patch extent in frames. |

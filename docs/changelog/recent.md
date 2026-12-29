@@ -74,6 +74,9 @@ These changes are on `main`. For a working 7.15 installation, start with the
 - [Audio Flamingo 3](../supported-models.md#audio-flamingo-3) accepts 16 kHz
   audio for text generation. GPTQ and plain AWQ pack its Qwen2 decoder
   while the Whisper encoder and audio projector stay dense.
+- [Depth Anything V2 Small](../supported-models.md#depth-anything-v2-small)
+  estimates relative monocular depth with native image preprocessing and
+  supports 4-bit GPTQ and plain AWQ in its DINOv2 backbone.
 - [Model coverage](../supported-models.md) now includes encoder-decoder
   translation and summarization (Marian, NLLB, LED), document recognition
   (PaddleOCR-VL, TrOCR), image and video understanding (Molmo2, VideoLLaMA3)
