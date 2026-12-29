@@ -26,6 +26,7 @@
     "vit_msn": "ViTMSNQModel",
     "pvt": "PvtQModel",
     "pvt_v2": "PvtV2QModel",
+    "glpn": "GLPNQModel",
     "segformer": "SegformerQModel",
     "depth_anything": "DepthAnythingQModel",
     "dinov2": "Dinov2QModel",
@@ -1376,6 +1377,18 @@
       ]
     },
     "PvtV2QModel/gptq": {
+      "layers": ["encoder.stages.3.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.depthwise:!"],
+        ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "GLPNQModel/gptq": {
       "layers": ["encoder.stages.3.layers"],
       "blocks": [
         ["input_layernorm:!"],

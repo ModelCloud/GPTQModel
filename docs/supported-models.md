@@ -206,6 +206,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | [PVT Tiny](#pvt-tiny) | `pvt` |
 | [PVTv2 B0](#pvtv2-b0) | `pvt_v2` |
 | [SegFormer B0](#segformer-b0) | `segformer` |
+| [GLPN KITTI](#glpn-kitti) | `glpn` |
 | [DPT Large](#dpt-large) | `dpt` |
 | [Depth Anything V2 Small](#depth-anything-v2-small) | `depth_anything` |
 | [CvT-13](#cvt-13) | `cvt` |
@@ -1399,6 +1400,22 @@ mask, = segmenter.processor.post_process_semantic_segmentation(
 Use image processor batches for calibration. GPTQ and plain AWQ pack the
 12 attention and MLP projections in the final stage. The first three stages,
 patch embeddings, depthwise convolutions, norms and segmentation head stay dense.
+
+### GLPN KITTI
+
+[GLPN KITTI](https://huggingface.co/vinvino02/glpn-kitti/tree/e9e84852cb27aa6347db0f98bf86e296505ac014)
+publishes legacy PyTorch ZIP weights. Use
+`model = GPTQModel.load("vinvino02/glpn-kitti", device="cpu", convert_bin=True)`
+to convert them once with DataShoal. Subsequent loads reuse the safetensors.
+
+The processor rounds each RGB image dimension down to a multiple of 32.
+Use `output = model(**model.processor(image))` and
+`model.processor.post_process_depth_estimation(output, [(image.height, image.width)])[0]["predicted_depth"]`
+to restore a depth map to the original image size.
+
+Pass processor outputs as calibration batches. GPTQ and plain AWQ pack the
+18 attention and MLP projections in the final encoder stage. Earlier stages,
+depthwise convolutions, normalization, feature fusion and the depth head stay dense.
 
 ### DPT Large
 

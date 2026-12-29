@@ -421,6 +421,7 @@ from .definitions.vit import ViTQModel  # noqa: E402
 from .definitions.vit_msn import ViTMSNQModel  # noqa: E402
 from .definitions.pvt import PvtQModel  # noqa: E402
 from .definitions.pvt_v2 import PvtV2QModel  # noqa: E402
+from .definitions.glpn import GLPNQModel  # noqa: E402
 from .definitions.segformer import SegformerQModel  # noqa: E402
 from .definitions.depth_anything import DepthAnythingQModel  # noqa: E402
 from .definitions.dpt import DPTQModel  # noqa: E402
@@ -587,6 +588,7 @@ MODEL_MAP = {
     "vit_msn": ViTMSNQModel,
     "pvt": PvtQModel,
     "pvt_v2": PvtV2QModel,
+    "glpn": GLPNQModel,
     "segformer": SegformerQModel,
     "depth_anything": DepthAnythingQModel,
     "dpt": DPTQModel,
