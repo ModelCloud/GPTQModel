@@ -10,7 +10,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, SDPAttn
 from gptqmodel.models.definitions.molmo2 import Molmo2QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.molmo2.configuration import Molmo2Config
@@ -128,7 +128,7 @@ def _inputs(processor):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_molmo2_nested_assets_and_quantized_reload(tiny_release, tmp_path, method):
     source, expected = tiny_release
-    options = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "local_files_only": True}
+    options = {"backend": BACKEND.TORCH, "dtype": torch.bfloat16, "local_files_only": True, "attn": SDPAttn()}
     dense = GPTQModel.load(source.parent, subfolder=source.name, device="cpu", **options)
     for key, weight in dense.model.state_dict().items():
         torch.testing.assert_close(weight, expected.state_dict()[key].to(weight), atol=0, rtol=0)
