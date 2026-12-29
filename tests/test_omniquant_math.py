@@ -331,3 +331,23 @@ def test_ste_matches_forward_quantization_and_passes_gradients():
     assert trainable.grad is not None
     assert torch.isfinite(trainable.grad).all()
     assert bool((trainable.grad.abs() > 0).any())
+
+
+
+def test_omniquant_fp16_bounds_reconstruction_before_and_after_scale_storage():
+    weight = torch.tensor([[-65504.0, 544.0, 0.0, 2.0]], dtype=torch.float16)
+    scale = (65504.0 + 544.0) / 255
+    assert 253 * scale > 65520
+    assert 252 * scale < 65504
+
+    result = fake_quant_weight(weight, bits=8, group_size=-1, replay_dtype=torch.float16)
+
+    torch.testing.assert_close(result.scales, torch.tensor([[scale]]))
+    assert result.zeros.item() == 253
+    assert torch.isfinite(result.quantized.half()).all()
+    torch.testing.assert_close(
+        result.quantized, torch.tensor([[-252 * scale, 2 * scale, 0.0, 0.0]])
+    )
+    stored_scale = result.scales.half()
+    assert torch.isinf(253 * stored_scale).all()
+    assert torch.isfinite(252 * stored_scale).all()

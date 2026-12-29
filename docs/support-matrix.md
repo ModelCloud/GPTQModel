@@ -76,8 +76,8 @@ runtimes consume it as GPTQ. It supports 2–8 bits; see
 
 OmniQuant also exports an ordinary GPTQ checkpoint (`quant_method: gptq`) with
 `method: omniquant` and its calibration settings recorded under `meta`, so
-external runtimes consume it as GPTQ. It supports 2–8 bits for the native
-Llama and Qwen2 decoder definitions; see
+external runtimes can consume it when they support the selected GPTQ layout.
+It supports 2–8 bits for the native Llama and Qwen2 decoder definitions. See
 [OmniQuant](omniquant.md).
 
 VQRound exports an ordinary GPTQ checkpoint with `quant_method: gptq` and

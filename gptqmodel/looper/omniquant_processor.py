@@ -20,7 +20,6 @@ import torch
 import torch.nn as nn
 
 from ..looper.named_module import NamedModule
-from ..models import BaseQModel
 from ..models.module_plan import _model_module_plan
 from ..quantization import FORMAT, METHOD
 from ..quantization.config import QuantizeConfig
@@ -163,7 +162,6 @@ class OmniQuantProcessor(GPTQProcessor):
         self._omni_layer_state: Dict[int, Dict[str, Any]] = {}
         self._omni_results: Dict[str, Dict[str, Any]] = {}
         self._omni_fold_meta: Dict[int, Dict[str, Any]] = {}
-        self._omni_model: Optional[BaseQModel] = None
 
     @classmethod
     def name(cls) -> str:
@@ -604,6 +602,7 @@ class OmniQuantProcessor(GPTQProcessor):
                 low_factor=low,
                 up_factor=up,
                 learn=False,
+                replay_dtype=weight.dtype,
             )
             duration = time.perf_counter() - start
             group_size_mod = int(module_qcfg.group_size)
@@ -626,7 +625,10 @@ class OmniQuantProcessor(GPTQProcessor):
                     .to(device=weight.device, dtype=weight.dtype)
                     .clone()
                 ),
-                "pack_wq": folded.detach().to(device="cpu", dtype=torch.float32).clone(),
+                # Hand off the exact affine reconstruction. The GPTQ packer
+                # otherwise rounds after adding the zero point, which changes
+                # ties when the zero point is odd.
+                "pack_wq": result.quantized.detach().to(device="cpu", dtype=torch.float32).clone(),
                 "q_scales": result.scales.detach().to(device="cpu", dtype=torch.float32).clone(),
                 "q_zeros": result.zeros.detach().to(device="cpu", dtype=torch.float32).clone(),
                 "q_g_idx": g_idx.clone(),
@@ -748,23 +750,6 @@ class OmniQuantProcessor(GPTQProcessor):
             include_linear_biases=False,
         )
 
-    # ------------------------------------------------------------------ finalize
-    def submodule_finalize(self, module: NamedModule, model: BaseQModel, **kwargs):
-        self._omni_model = model
-        super().submodule_finalize(module, model, **kwargs)
-
-    def finalize(self, model: BaseQModel, **kwargs):
-        model.quantized = True
-        from .checkpoint_modules import is_packed_module
-
-        model._quantized_no_module = not any(
-            is_packed_module(child) for child in model.model.modules()
-        )
-        model.quantize_config.method = METHOD.OMNIQUANT
-        model.quantize_config.format = FORMAT.GPTQ
-        # Skip GPTQProcessor.finalize, which rewrites the method to GPTQ.
-        super(GPTQProcessor, self).finalize(model=model, **kwargs)
-
     def _release_run_data(self):
         with self._omni_lock:
             self._omni_clean_inputs = None
@@ -773,7 +758,6 @@ class OmniQuantProcessor(GPTQProcessor):
             self._omni_layer_state.clear()
             self._omni_results.clear()
             self._omni_fold_meta.clear()
-            self._omni_model = None
         super()._release_run_data()
 
 

@@ -20,6 +20,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .quantizer import finite_grid_steps
+
 
 _MIN_SCALE = 1e-5
 _MAX_SCALE = 1e4
@@ -108,6 +110,7 @@ def fake_quant_weight(
     low_factor: Any = None,
     up_factor: Any = None,
     learn: bool = False,
+    replay_dtype: Optional[torch.dtype] = None,
 ) -> FakeQuantResult:
     """Quantize ``weight`` [out, in] on the GPTQ affine grid.
 
@@ -117,7 +120,8 @@ def fake_quant_weight(
     interval is extended to include zero before computing the step and zero
     point (scheme A). This equals the paper's Eq. 2 for groups straddling
     zero; one-sided groups include the origin instead of producing a
-    signed/out-of-range zero point.
+    signed/out-of-range zero point. For FP16 replay, bound the selected
+    code on both the learned grid and the serialized FP16 grid.
     """
 
     if isinstance(bits, bool) or not isinstance(bits, int) or not 2 <= bits <= 8:
@@ -172,6 +176,14 @@ def fake_quant_weight(
         # Straight-through estimator: forward uses the rounded code, while the
         # gradient flows through the continuous ``scaled`` value.
         rounded = scaled + (rounded - scaled).detach()
+    if replay_dtype == torch.float16:
+        with torch.no_grad():
+            # Bound the product on both grids: half precision can round the
+            # stored scale up even when the original replay step fits.
+            stored_scale = scale.to(torch.float16).to(scale.dtype)
+            limit = finite_grid_steps(torch.maximum(scale, stored_scale), torch.finfo(torch.float16).max)
+            limit = limit.index_select(1, group_index)
+        rounded = torch.clamp(rounded, min=-limit, max=limit)
     codes = torch.clamp(rounded + zero_col, min=0.0, max=maxq)
     quantized = scale_col * (codes - zero_col)
 
@@ -488,6 +500,7 @@ class _OmniLinear(nn.Module):
         *,
         bits: int,
         group_size: int,
+        replay_dtype: torch.dtype,
         input_scale_ref: Optional[torch.Tensor] = None,
         input_scale_expand: Optional[Tuple[int, int]] = None,
         output_scale_ref: Optional[torch.Tensor] = None,
@@ -499,6 +512,7 @@ class _OmniLinear(nn.Module):
         self.out_features = linear.out_features
         self.bits = int(bits)
         self.group_size = int(group_size)
+        self.replay_dtype = replay_dtype
         self.register_buffer(
             "weight", linear.weight.detach().to(dtype=torch.float32).clone()
         )
@@ -544,28 +558,21 @@ class _OmniLinear(nn.Module):
 
     def forward(self, x):
         weight, bias = self._weight_bias()
+        low = up = None
         if self._lwc_refs:
             low_raw, up_raw = self._lwc_refs[0]
-            low = torch.sigmoid(low_raw).to(device=weight.device, dtype=torch.float32)
-            up = torch.sigmoid(up_raw).to(device=weight.device, dtype=torch.float32)
-            result = fake_quant_weight(
-                weight,
-                bits=self.bits,
-                group_size=self.group_size,
-                low_factor=low,
-                up_factor=up,
-                learn=True,
-            )
-            weight = result.quantized
-        else:
-            result = fake_quant_weight(
-                weight,
-                bits=self.bits,
-                group_size=self.group_size,
-                learn=True,
-            )
-            weight = result.quantized
-        return F.linear(x, weight, bias)
+            low = torch.sigmoid(low_raw)
+            up = torch.sigmoid(up_raw)
+        result = fake_quant_weight(
+            weight,
+            bits=self.bits,
+            group_size=self.group_size,
+            low_factor=low,
+            up_factor=up,
+            learn=True,
+            replay_dtype=self.replay_dtype,
+        )
+        return F.linear(x, result.quantized, bias)
 
 
 class OmniQuantBlockTrainer:
@@ -612,7 +619,7 @@ class OmniQuantBlockTrainer:
         self._lwc_param_keys: List[str] = []
         self._lwc_targets: Dict[str, Tuple[torch.nn.Parameter, torch.nn.Parameter]] = {}
         self._v_scale_key: Optional[str] = None
-        self._build_trainable_block()
+        self._build_trainable_block(block)
         self.final_loss: float = 0.0
 
     def _register_param(self, key: str, tensor: torch.Tensor, *, lr_kind: str) -> torch.nn.Parameter:
@@ -664,7 +671,7 @@ class OmniQuantBlockTrainer:
                 return path
         return group[0]
 
-    def _build_trainable_block(self) -> None:
+    def _build_trainable_block(self, source: nn.Module) -> None:
         original_targets = {}
         for path, spec in self.targets.items():
             linear = self.block.get_submodule(path)
@@ -753,6 +760,7 @@ class OmniQuantBlockTrainer:
                 linear,
                 bits=int(spec.get("bits", 4)),
                 group_size=int(spec.get("group_size", self.group_size)),
+                replay_dtype=source.get_submodule(path).weight.dtype,
                 input_scale_ref=scale_in[0] if scale_in is not None else None,
                 input_scale_expand=scale_in[1] if scale_in is not None else None,
                 output_scale_ref=scale_out if scale_out is not None else None,
@@ -928,25 +936,16 @@ class OmniQuantBlockTrainer:
                 for index in range(len(inputs)):
                     batch = inputs[index]
                     values = [
-                        tensor.detach()
-                        .to(device=self.device, dtype=torch.get_default_dtype())
-                        if torch.is_tensor(tensor)
-                        and tensor.is_floating_point()
+                        tensor.detach().to(device=self.device, dtype=torch.float32)
+                        if torch.is_tensor(tensor) and tensor.is_floating_point()
                         else tensor
                         for tensor in batch
-                    ]
-                    values = [
-                        value.to(device=self.device, dtype=torch.get_default_dtype())
-                        if torch.is_tensor(value)
-                        and value.is_floating_point()
-                        else value
-                        for value in values
                     ]
                     target = _first_tensor(outputs[index])
                     if target is None:
                         raise RuntimeError("OmniQuant trainer target has no tensor")
                     target = target.detach().to(
-                        device=self.device, dtype=torch.get_default_dtype()
+                        device=self.device, dtype=torch.float32
                     )
                     captured = kwargs_list[index] if index < len(kwargs_list) else {}
                     mask = None

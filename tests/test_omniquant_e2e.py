@@ -249,3 +249,69 @@ def test_omniquant_accelerator_quantize_forward_and_reload(tmp_path, model_type)
     torch.testing.assert_close(
         reloaded_logits.float(), live_cpu_logits.float(), rtol=1e-4, atol=1e-4
     )
+
+
+@pytest.mark.parametrize(
+    ("requested_format", "projection_bits", "saved_format"),
+    [
+        (FORMAT.GPTQ, 4, FORMAT.GPTQ),
+        (FORMAT.GPTQ_V2, 4, FORMAT.GPTQ_V2),
+        (FORMAT.GPTQ, 6, FORMAT.GPTQ_P),
+        (FORMAT.GPTQ, 8, FORMAT.GPTQ),
+    ],
+)
+def test_omniquant_checkpoint_preserves_layout_and_half_step_codes(
+    tmp_path, requested_format, projection_bits, saved_format
+):
+    model_dir = tmp_path / "native"
+    model_dir.mkdir()
+    tokenizer = _build_tiny_fixture(model_dir, "llama")
+    encoded = tokenizer(_TEXTS[0], return_tensors="pt")
+    projection = "model.layers.0.self_attn.q"
+    config = OmniQuantConfig(
+        bits=4,
+        group_size=32,
+        format=requested_format,
+        dynamic={projection: {"bits": projection_bits}},
+        lwc=False,
+        epochs=0,
+        device="cpu",
+    )
+    dtype = torch.float16 if projection_bits == 8 else torch.bfloat16
+    model = GPTQModel.load(str(model_dir), quant=config, dtype=dtype, backend=BACKEND.TORCH)
+    weight = model.model.get_submodule(projection).weight
+    # The first group has step 1 and zero point 1. The two half-step
+    # weights distinguish rounding before and after adding the zero point.
+    with torch.no_grad():
+        weight[0, :32].zero_()
+        weight[0, :5] = weight.new_tensor([-1, (1 << projection_bits) - 2, 0.5, 1.5, 2])
+        # Both endpoint zero points must survive the checkpoint conversion.
+        weight[1, :32].fill_(1)
+        weight[2, :32].fill_(-1)
+        if dtype == torch.float16:
+            weight[3, :32].zero_()
+            weight[3, :2] = weight.new_tensor([-65504, 544])
+    model.quantize(
+        CalibrationConfig(dataset=[dict(encoded)], batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+
+    assert model.quantize_config.format is saved_format
+    save_dir = tmp_path / "quantized"
+    model.save(str(save_dir))
+    saved = json.loads((save_dir / "config.json").read_text(encoding="utf-8"))
+    assert saved["quantization_config"]["format"] == saved_format.value
+
+    reloaded = GPTQModel.load(str(save_dir), device="cpu", dtype=dtype, backend=BACKEND.TORCH)
+    packed = reloaded.model.get_submodule(projection)
+    assert packed.bits == projection_bits
+    assert packed.scales[0, 0].item() == 1
+    zeros = packed.unpack_zero_points()
+    assert zeros[0, :3].tolist() == [1, 0, (1 << projection_bits) - 1]
+    expected = torch.tensor([-1, (1 << projection_bits) - 2, 0, 2, 2], dtype=torch.float32)
+    decoded = packed.dequantize_weight(dtype=torch.float32)
+    torch.testing.assert_close(decoded[:5, 0], expected)
+    if dtype == torch.float16:
+        assert zeros[0, 3].item() == 253
+        assert torch.isfinite(decoded[:32, 3].half()).all()
+        torch.testing.assert_close(decoded[0, 3], -252 * packed.scales[0, 3].float())

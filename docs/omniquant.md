@@ -33,15 +33,21 @@ no reference code was copied.
 
 ```mermaid
 flowchart TD
-    A[GPTQModel.quantize] --> B[OmniQuantProcessor captures clean teacher and noisy inputs]
-    B --> C[Initialize LET scales from clean activation and weight peaks]
-    C --> D[Train LWC factors and LET scales on a float32 block copy]
-    D --> E[Fold LET into norms and folded projection weights]
-    E --> F[Encode with learned LWC and GPTQ affine grid]
-    F --> G[GPTQ packer publishes packed tensors]
-    G --> H[Replay block and refresh noisy stream]
-    H --> I[Save and load standard GPTQ checkpoint]
+    A[GPTQModel.quantize] --> B[Resolve model support and GPTQ layout]
+    B -->|Unsupported model or options| X[Raise before weight mutation]
+    B -->|Supported plan| C[OmniQuantProcessor captures clean targets and noisy inputs]
+    C --> D[OmniQuantBlockTrainer trains LWC and optional LET]
+    D --> E[Fold LET and reconstruct selected GPTQ codes]
+    E --> F[Replay block in the live dtype]
+    E --> G[GPTQProcessor packs the FP32 reconstruction]
+    F -->|Next block| C
+    G --> H[Save with the resolved GPTQ layout]
 ```
+
+| Stage | GPTQ | OmniQuant |
+| --- | --- | --- |
+| Selection | Uses per-projection calibration statistics for a Hessian-based solve | Trains LWC and optional LET against the clean decoder-block output |
+| Packing | Packs the selected affine grid and writes the configured GPTQ layout | Sends the exact FP32 reconstruction of OmniQuant's selected codes through the same packer and retains the configured layout |
 
 ## Grid and single-sided groups
 
@@ -60,7 +66,9 @@ high = max(gamma * group_max, 0)
 For groups that straddle zero, this is identical to Eq. 2. For one-sided groups
 the interval includes the origin so the zero point stays in `[0, 2^N - 1]` and
 the resulting affine grid remains compatible with GPTQ checkpoints. The zero
-point is additionally clamped to the code domain. Partial trailing groups use
+point is additionally clamped to the code domain. For FP16 replay, code
+selection also bounds the decoded weights on both the training grid and the
+grid after FP16 scale storage. Partial trailing groups use
 only their valid columns for the minimum and maximum rather than padding with
 zeros.
 
@@ -90,8 +98,8 @@ layout. `group_size=-1` uses one group per row.
 The following are rejected rather than silently ignored: symmetric grids,
 `desc_act`, LM-head quantization, activation quantization (W4A4 or any
 activation policy), rotation, preprocessors, smoothers, EoRA adapters,
-`mock_quantization`, static groups, activation-group reordering, offload to
-disk, peer-to-peer placement, and the GPTQ-family auxiliary solvers
+`mock_quantization`, static groups, activation-group reordering,
+peer-to-peer placement, and the GPTQ-family auxiliary solvers
 (`gptaq`, `foem`, `rescomp`, `g2ptq`, `jointq`, `moequant`, `qep`, `lpcd`,
 `gsq`, `gsq_training`, `magr`, `qronos`). `offload_to_disk=True` is disabled
 with a warning because block optimization needs resident decoder blocks.
@@ -109,11 +117,12 @@ other layouts are not covered.
 
 ## Storage
 
-The exported checkpoint uses the ordinary GPTQ packing contract and declares
-`quant_method: gptq`, `format: gptq`, and `method: omniquant`. The
-`lwc`, `let`, `epochs`, `lwc_lr`, `let_lr`, `alpha`, and `weight_decay` settings
-are recorded under `meta`. External runtimes therefore consume the weights as
-GPTQ, and inference uses the existing GPTQ kernels.
+The exported checkpoint uses the existing GPTQ packing contract and declares
+`quant_method: gptq` and `method: omniquant`. The default layout is `gptq`.
+The writer preserves the resolved layout, including `gptq_v2` and the
+`gptq_p` layout required by 5-, 6-, and 7-bit groups. The `lwc`, `let`,
+`epochs`, `lwc_lr`, `let_lr`, `alpha`, and `weight_decay` settings are recorded
+under `meta`. External runtimes must support the selected GPTQ layout.
 
 OmniQuant adds no checkpoint payload beyond standard GPTQ. For a projection
 with `N` output rows, `K` input columns, and group size `G`, the W4 payload is
@@ -125,7 +134,7 @@ is about 4.164 bits per weight.
 
 ## Measured quality
 
-The following runs use WikiText-2 test tokens, 4-bit asymmetric weights with
+The initial benchmark at `51744ef177` used WikiText-2 test tokens, 4-bit asymmetric weights with
 `group_size=128`, and `desc_act=False`. Calibration is 8 × 512 tokens from the
 train split, batch size 1; evaluation is 2048 tokens from the test split, with
 512-token windows and stride 256. Every checkpoint is saved and reloaded before
@@ -170,7 +179,7 @@ python scripts/benchmark_quantization_quality_gate.py \
     --omniquant-epochs 80 --omniquant-lwc-lr 0.01 --omniquant-let-lr 0.005 \
     --calibration-tokens 4096 --calibration-seq-len 512 \
     --eval-tokens 2048 --window 512 --stride 256 --max-batches 4 \
-    --positions 32 --max-new-tokens 16
+    --positions 32 --max-new-tokens 16 --save-dir ./quality-checkpoints
 ```
 
 ## Limitations
@@ -182,7 +191,7 @@ python scripts/benchmark_quantization_quality_gate.py \
 - Only the native Llama and Qwen2 decoder definitions are supported. The
   processor requires two plain decoder norms and the standard projection roles.
 - Checkpoint resume, activation policies, rotation, preprocessors, smoothers,
-  LM-head quantization, disk offload, peer-to-peer placement, and the GPTQ-family
+  LM-head quantization, peer-to-peer placement, and the GPTQ-family
   auxiliary solvers are rejected before mutation.
 - Per-layer `dynamic` overrides may change only `bits`. The exported payload is
   standard GPTQ, so all quality benefits come from the calibrated grid and
