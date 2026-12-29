@@ -128,9 +128,25 @@
       "definition": "PPFormulaNetQModel",
       "reason": "PP-FormulaNet's pre-norm mBART decoder fusion with projected SAM vision states remains unqualified."
     },
+    "depth_anything": {
+      "definition": "DepthAnythingQModel",
+      "reason": "Depth Anything uses bidirectional DINOv2 attention. Projection fusion remains unqualified."
+    },
     "pp_ocrv5_mobile_rec": {
       "definition": "PPOCRV5MobileRecQModel",
       "reason": "PP-OCRv5 mobile uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
+    },
+    "pp_ocrv5_server_rec": {
+      "definition": "PPOCRV5ServerRecQModel",
+      "reason": "PP-OCRv5 server uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
+    },
+    "pp_ocrv6_small_rec": {
+      "definition": "PPOCRV6SmallRecQModel",
+      "reason": "PP-OCRv6 small uses fused QKV and noncausal SVTR attention. The SVTR projection fusion remains unqualified."
+    },
+    "pp_ocrv6_tiny_rec": {
+      "definition": "PPOCRV6TinyRecQModel",
+      "reason": "PP-OCRv6 tiny has one quantized temporal projection with no adjacent quantized projections to fuse."
     },
     "blip-2": {
       "definition": "Blip2QModel",
@@ -1891,6 +1907,10 @@
       "definition": "GrinMoeQModel",
       "reason": "Package-owned GRIN-MoE implementation; attention and SparseMixer expert fusion have not been qualified."
     },
+    "grounding-dino": {
+      "definition": "GroundingDinoQModel",
+      "reason": "The phrase-conditioned detector uses separate BERT attention and feed-forward projections. Projection fusion awaits qualification."
+    },
     "helium": {
       "definition": "LlamaQModel",
       "profiles": {
@@ -2352,6 +2372,10 @@
       "definition": "KlearQModel",
       "reason": "Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified."
     },
+    "kyutai_speech_to_text": {
+      "definition": "KyutaiSpeechToTextQModel",
+      "reason": "The audio-conditioned decoder uses split attention projections and a fused gate/up matrix. Whole-model fusion remains unqualified."
+    },
     "laguna": {
       "definition": "LagunaQModel",
       "loader": "AutoModelForCausalLM",
@@ -2675,6 +2699,10 @@
       "definition": "VideoLlama3QModel",
       "reason": "Projection fusion has not been qualified for the VideoLLaMA3 decoder."
     },
+    "hyperclovax_vision_v2": {
+      "definition": "HyperCLOVAXVisionV2QModel",
+      "reason": "HyperCLOVAX text decoder with projected Qwen2.5-VL image and video features. Projection fusion has not been qualified."
+    },
     "video_llava": {
       "definition": "VideoLlavaQModel",
       "reason": "Projection fusion has not been qualified for the Video-LLaVA decoder."
@@ -2977,6 +3005,10 @@
           "parent_type": "gptqmodel.models.ports.native.qwen3_5.modeling_qwen3_5.Qwen3_5MLP"
         }
       ]
+    },
+    "minicpmv4_7": {
+      "definition": "MiniCPMV4_7QModel",
+      "reason": "Native canvas M-RoPE and hybrid Qwen3.5 decoder with plain GPTQ and AWQ execution paths."
     },
     "minimax": {
       "definition": "MiniMaxQModel",
@@ -3449,6 +3481,10 @@
       "definition": "Pix2StructQModel",
       "reason": "The text decoder keeps split projections for its unscaled T5 attention, learned relative bias, and image memory."
     },
+    "nemotron_asr_streaming": {
+      "definition": "NemotronAsrStreamingQModel",
+      "reason": "Cache-aware FastConformer retains split projections for relative-position attention."
+    },
     "parakeet_ctc": {
       "definition": "ParakeetCTCQModel",
       "reason": "FastConformer encoder with relative-position attention. Projection fusion has not been qualified."
@@ -3480,6 +3516,14 @@
     "unispeech-sat": {
       "definition": "UniSpeechSatCTCQModel",
       "reason": "UniSpeech-SAT CTC keeps split projections in its acoustic encoder."
+    },
+    "rt_detr_v2": {
+      "definition": "RTDetrV2QModel",
+      "reason": "RT-DETRv2 adds spatial positions to intra-scale query and key inputs and has no fusion qualification."
+    },
+    "d_fine": {
+      "definition": "DFineQModel",
+      "reason": "D-FINE gives Q and K image position embeddings while V reads image features directly. Its hybrid encoder has no qualified fusion profile."
     },
     "data2vec-audio": {
       "definition": "Data2VecAudioCTCQModel",
@@ -5502,6 +5546,14 @@
       "definition": "VoxtralGPTQ",
       "reason": "Installed native layout does not resolve the definition decoder prefix; needs separate layout validation."
     },
+    "vibevoice_asr": {
+      "definition": "VibeVoiceAsrQModel",
+      "reason": "Audio-conditioned decoder with two dense speech encoders. Fused projections have not been qualified."
+    },
+    "voxtral_realtime": {
+      "definition": "VoxtralRealtimeQModel",
+      "reason": "Audio-conditioned language decoder with delay-gated normalization. Fused projections have not been qualified."
+    },
     "xing4_0": {
       "definition": "Xing4_0QModel",
       "reason": "Package-owned Xing4.0 MLA/hyperconnection dense and routed/shared MoE decoder; fusion executor has not been qualified."
@@ -5553,6 +5605,10 @@
     "aria_text": {
       "definition": "AriaTextQModel",
       "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "audioflamingo3": {
+      "definition": "AudioFlamingo3QModel",
+      "reason": "Whisper-conditioned Qwen2 text decoder. Fusion has not been qualified."
     },
     "axk1": {
       "definition": "AXK1QModel",
@@ -5822,6 +5878,10 @@
       "definition": "MossTranscribeDiarizeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "musicflamingo": {
+      "definition": "MusicFlamingoQModel",
+      "reason": "Whisper-conditioned Qwen2 text decoder with audio rotary time embeddings. Fusion has not been qualified."
+    },
     "musicgen": {
       "definition": "MusicgenCompositeQModel",
       "reason": "Composite multi-codebook audio generator. Fused projection execution has not been qualified."
@@ -5934,6 +5994,10 @@
       "definition": "UdopQModel",
       "reason": "UDOP uses split T5 decoder attention projections with learned relative bias and document encoder memory."
     },
+    "switch_transformers": {
+      "definition": "SwitchTransformersQModel",
+      "reason": "Switch Transformers uses T5 relative-bias cross-attention and capacity-limited expert routing without a qualified fusion profile."
+    },
     "t5": {
       "definition": "T5QModel",
       "reason": "T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory."
@@ -5957,6 +6021,14 @@
     "longt5": {
       "definition": "LongT5QModel",
       "reason": "LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory."
+    },
+    "fsmt": {
+      "definition": "FSMTQModel",
+      "reason": "FSMT uses split post-norm decoder projections and has no fusion qualification."
+    },
+    "vits": {
+      "definition": "VitsQModel",
+      "reason": "VITS retains separate relative key and value terms and uses unfused encoder attention."
     },
     "m2m_100": {
       "definition": "M2M100QModel",

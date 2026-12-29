@@ -193,7 +193,7 @@ class GptOssModelBase(mixtral.MixtralModelBase):
         super()._init_weights(module)
         if isinstance(module, GptOssTopKRouter):
             init.normal_(module.weight, std=self.config.initializer_range)
-            init.zeros_(module.bias)
+            init.normal_(module.bias, std=self.config.initializer_range)
         if isinstance(module, GptOssExperts):
             init.normal_(module.gate_up_proj, std=self.config.initializer_range)
             init.normal_(module.down, std=self.config.initializer_range)

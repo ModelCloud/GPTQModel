@@ -9,15 +9,25 @@ from .configuration_step_robotics import (
     StepRoboticsVisionConfig,
     StepVLConfig,
 )
-from .image_processing_step_robotics import Step3VLImageProcessor
 from .modeling_step_robotics import (
     Step3VL10BForCausalLM,
     Step3VLModel,
     StepRoboticsVisionModel,
     StepVLForConditionalGeneration,
 )
-from .processing_step_robotics import Step3VLProcessor
 from .tokenization_step_robotics import Step3VLTokenizer
+
+
+def __getattr__(name: str):
+    if name == "Step3VLImageProcessor":
+        from .image_processing_step_robotics import Step3VLImageProcessor
+
+        return Step3VLImageProcessor
+    if name == "Step3VLProcessor":
+        from .processing_step_robotics import Step3VLProcessor
+
+        return Step3VLProcessor
+    raise AttributeError(name)
 
 
 __all__ = [

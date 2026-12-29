@@ -122,6 +122,7 @@ from ..utils.calibration import (
     calibration_masked_input_width,
     calibration_position_budget,
     prepare_calibration_dataset,
+    resolve_calibration_mask_kind,
     tokenize_calibration_text,
 )
 from ..utils.device import get_device
@@ -255,6 +256,7 @@ PROCESSOR_METADATA_FILES = (
 _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.GPTQ,
     ProcessorStep.OMNIQUANT,
+    ProcessorStep.QESC,
     ProcessorStep.TWLA,
     ProcessorStep.G2PTQ,
     ProcessorStep.QQQ,
@@ -265,6 +267,7 @@ _DETERMINISTIC_BLAS_PROCESSOR_STEPS = frozenset({
     ProcessorStep.CDQUANT,
     ProcessorStep.KRONQ,
     ProcessorStep.RECAST,
+    ProcessorStep.TESSERAQ,
     ProcessorStep.MACAQ,
     ProcessorStep.NVFP4,
     ProcessorStep.PARO,
@@ -895,12 +898,15 @@ def _calibration_tokens_per_row(qmodel, calibration) -> int:
     longest = 0
     texts: List[str] = []
     chat_rows: List[Any] = []
+    mask_kind = resolve_calibration_mask_kind(rows)
     for row in rows:
         ids = row.get("input_ids") if isinstance(row, Mapping) else row
         length = _sequence_length(ids) if ids is not None else 0
         if length:
             if isinstance(row, Mapping) and row.get("attention_mask") is not None:
-                actual_width = calibration_masked_input_width(ids, row["attention_mask"])
+                actual_width = calibration_masked_input_width(
+                    ids, row["attention_mask"], mask_kind=mask_kind
+                )
                 if actual_width is not None:
                     length = actual_width
             longest = max(longest, length)
@@ -1210,7 +1216,7 @@ log = setup_logger()
 # #6170). GPTQ's TRITON packer is CUDA-only; its portable counterpart is
 # ``TorchLinear``, which reads the same packed layout.
 _IN_SESSION_KERNEL_METHODS = frozenset(
-    {METHOD.AWQ, METHOD.GPTQ, METHOD.QQQ, METHOD.TWLA, METHOD.GGUF}
+    {METHOD.AWQ, METHOD.GPTQ, METHOD.QESC, METHOD.QQQ, METHOD.TWLA, METHOD.GGUF}
 )
 
 
@@ -3626,6 +3632,27 @@ class BaseQModel(nn.Module):
         _reset_peak_vram_stats(vram_devices)
 
         embed_quant_config = self._normalize_embed_quant_config(embed)
+        if self.quantize_config.method == METHOD.QESC:
+            if not self.quantize_config.true_sequential:
+                raise ValueError(
+                    "QESC requires `true_sequential=True` so the attention path is "
+                    "quantized before router calibration."
+                )
+            if embed_quant_config is not None:
+                raise NotImplementedError(
+                    "QESC does not support `embed` quantization; calibrate the "
+                    "decoder routers on an unquantized embedding endpoint."
+                )
+            if calibration.has_attention_sink_exclusion:
+                raise ValueError(
+                    "QESC does not support attention-sink token exclusion; "
+                    "remove the excluding `SinkTokenPolicy` for this run."
+                )
+        if self.quantize_config.method == METHOD.TESSERAQ:
+            if embed_quant_config is not None:
+                raise NotImplementedError("TesseraQ does not support `embed` quantization.")
+            if adapter is not None or self.quantize_config.adapter is not None:
+                raise NotImplementedError("TesseraQ does not support EoRA adapter generation.")
         if embed_quant_config is not None and not self.quantized:
             embed_mode = embed_quant_config.embed_quant_mode
             if (
@@ -4118,7 +4145,14 @@ class BaseQModel(nn.Module):
             deterministic=_needs_deterministic_hessian(run_plan)
             or (run_plan.method == METHOD.CPTC and self.quantize_config.requires_calibration_dataset())
         )
-        with blas_context:
+        precision_context = nullcontext()
+        if self.quantize_config.method == METHOD.QESC:
+            from ..quantization.gptq import native_correction_precision
+
+            precision_context = native_correction_precision(
+                as_torch_device(self.quantize_config.device or CPU)
+            )
+        with blas_context, precision_context:
             if is_ostquant:
                 from ..quantization.ost import apply_ostquant
 
@@ -4314,6 +4348,11 @@ class BaseQModel(nn.Module):
         # without ``__init__`` and have no quantize config, so read it
         # defensively, as the embedding path below already does.
         quantize_config = getattr(self, "quantize_config", None)
+        if getattr(quantize_config, "method", None) == METHOD.QESC:
+            raise NotImplementedError(
+                "QESC does not support `requantize()`; reload the saved QESC "
+                "checkpoint and quantize a fresh model instead."
+            )
         moequant = getattr(quantize_config, "moequant", None)
         if moequant is not None and moequant.ebss is not None:
             raise ValueError(
@@ -4952,9 +4991,20 @@ class BaseQModel(nn.Module):
         # source copy. Other quantizers compute their diff in the source dtype,
         # so they keep the existing release-on-restore behavior.
         self._needs_w_wq_diff = self._has_eora and bool(
-            {ProcessorStep.GPTQ, ProcessorStep.G2PTQ} & set(run_plan.processors)
+            {ProcessorStep.GPTQ, ProcessorStep.G2PTQ, ProcessorStep.QESC}
+            & set(run_plan.processors)
         )
 
+        qesc_teacher_cache = None
+        if self.quantize_config.method == METHOD.QESC:
+            from ..quantization.qesc import collect_qesc_teacher_cache
+
+            qesc_teacher_cache = collect_qesc_teacher_cache(
+                self.model,
+                prepared_dataset,
+                top_k=int(self.quantize_config.qesc_top_k),
+                variant=str(self.quantize_config.qesc_variant),
+            )
         processors = []
         try:
             for step in run_plan.processors:
@@ -4999,6 +5049,8 @@ class BaseQModel(nn.Module):
                     processors.append(factory(**args, backend=run_plan.pack_backend))
                 elif step is ProcessorStep.KRONQ:
                     processors.append(factory(**args, kronq_gradients=kronq_gradients))
+                elif step is ProcessorStep.QESC:
+                    processors.append(factory(**args, teacher_cache=qesc_teacher_cache))
                 elif step in (
                     ProcessorStep.AWQ,
                     ProcessorStep.PARO,
@@ -5060,6 +5112,10 @@ class BaseQModel(nn.Module):
             release_failed_run_processors(processors)
             raise
         finally:
+            if qesc_teacher_cache is not None:
+                from ..quantization.qesc import clear_qesc_teacher_cache
+
+                clear_qesc_teacher_cache(qesc_teacher_cache)
             # OSTQuant may have replaced the fused model with a meta shell
             # backed by a temporary checkpoint. The loop's exit recovery has
             # materialized every module by now, so the temporary payload is no
@@ -6741,6 +6797,21 @@ class BaseQModel(nn.Module):
             return None
         return sliding_window_bidirectional_overlay(window)
 
+    def _build_layer_type_attention_masks(
+        self,
+        *,
+        text_config,
+        layer_types: Sequence[str],
+        hidden_states: torch.Tensor,
+        raw_attention_mask: Optional[torch.Tensor],
+        position_ids: torch.Tensor,
+        source: Mapping[str, Any],
+    ) -> Optional[Mapping[str, Any]]:
+        """Optional port-specific resolver returning per-pattern masks for one batch."""
+
+        del text_config, layer_types, hidden_states, raw_attention_mask, position_ids, source
+        return None
+
     def _build_layer_type_attention_mask(
         self,
         text_config,
@@ -6760,10 +6831,15 @@ class BaseQModel(nn.Module):
             "cache": None,
             "position_ids": position_ids,
         }
-        # "vision" lets only the tokens of one image attend to each other. Image
-        # spans are not known here, so these masks are causal for every row.
+        # "vision" lets only the tokens of one image attend to each other. The
+        # generic builder table has no port-specific image-group rule, so text
+        # stays causal and grouped multimodal inputs fail closed as unsupported.
         bidirectional = getattr(text_config, "use_bidirectional_attention", False)
-        if bidirectional and bidirectional != "vision":
+        if bidirectional == "vision":
+            source = object.__getattribute__(self, "__dict__").get("_layer_type_replay_source")
+            if isinstance(source, Mapping) and source.get("mm_token_type_ids") is not None:
+                return _LAYER_TYPE_MASK_UNSUPPORTED
+        elif bidirectional:
             or_mask_function = self._layer_type_or_mask(layer_type, text_config)
             if or_mask_function is None:
                 return _LAYER_TYPE_MASK_UNSUPPORTED
@@ -6884,17 +6960,33 @@ class BaseQModel(nn.Module):
         # those embeddings would index a rotary table that was never created.
         rope_parameters = getattr(text_config, "rope_parameters", None)
 
+        resolved_masks = self._build_layer_type_attention_masks(
+            text_config=text_config,
+            layer_types=layer_types,
+            hidden_states=hidden_states,
+            raw_attention_mask=raw_attention_mask,
+            position_ids=position_ids,
+            source=source,
+        )
+
         by_type: Dict[str, Dict[str, Any]] = {}
         for layer_type in sorted(set(layer_types)):
             entry: Dict[str, Any] = {}
-            layer_type_mask = self._build_layer_type_attention_mask(
-                text_config=text_config,
-                layer_type=layer_type,
-                hidden_states=hidden_states,
-                raw_attention_mask=raw_attention_mask,
-                position_ids=position_ids,
-            )
-            if layer_type_mask is not _LAYER_TYPE_MASK_UNSUPPORTED:
+            if resolved_masks is not None:
+                layer_type_mask = resolved_masks.get(layer_type, _LAYER_TYPE_MASK_UNSUPPORTED)
+            else:
+                layer_type_mask = self._build_layer_type_attention_mask(
+                    text_config=text_config,
+                    layer_type=layer_type,
+                    hidden_states=hidden_states,
+                    raw_attention_mask=raw_attention_mask,
+                    position_ids=position_ids,
+                )
+            if layer_type_mask is _LAYER_TYPE_MASK_UNSUPPORTED:
+                entry["attention_mask_unsupported"] = True
+            else:
+                if torch.is_tensor(layer_type_mask):
+                    layer_type_mask = move_to(layer_type_mask, device=batch_device)
                 entry["attention_mask"] = layer_type_mask
             # The first declared type already owns the captured rotary tuple, but
             # its mask is still needed: `support_batch_quantize=False` replay
@@ -7082,25 +7174,26 @@ class BaseQModel(nn.Module):
             return
         is_base_type = layer_type == layer_type_kwargs.get("base_type")
 
-        # A `None` layer-0 mask can mean "causal skip" rather than "masks are
-        # disabled", so a later layer type that needs a materialized mask (for
-        # example chunked attention after a full-attention layer 0) must still
-        # receive it. Only skip the write when both sides are `None`.
+        # Distinguish three mask states per layer type: a concrete mask tensor,
+        # an explicit `None` for backend-managed attention, and an unsupported
+        # reconstruction. For unsupported entries, keep a matching base-type
+        # capture intact, but fail closed before replaying a different pattern.
         if "attention_mask" in entry:
             layer_type_mask = entry["attention_mask"]
-            if is_base_type:
-                # The base type's captured mask is discarded by
-                # `support_batch_quantize=False`; apply the rebuilt mask whenever
-                # one exists instead of leaving the layer in full causal mode.
-                if layer_type_mask is not None:
-                    additional_inputs["attention_mask"] = move_to(
-                        layer_type_mask, device=target_device
-                    )
-            elif layer_type_mask is not None or additional_inputs.get("attention_mask") is not None:
-                additional_inputs["attention_mask"] = (
-                    None
-                    if layer_type_mask is None
-                    else move_to(layer_type_mask, device=target_device)
+            if layer_type_mask is None:
+                if additional_inputs.get("attention_mask") is not None:
+                    additional_inputs["attention_mask"] = None
+            else:
+                additional_inputs["attention_mask"] = move_to(
+                    layer_type_mask, device=target_device
+                )
+        elif entry.get("attention_mask_unsupported"):
+            if not is_base_type:
+                raise ValueError(
+                    f"{type(self).__name__}: cannot reconstruct replay attention_mask for "
+                    f"layer type {layer_type!r} (captured base layer type "
+                    f"{layer_type_kwargs.get('base_type')!r}); implement a port-specific "
+                    "mask builder on the model definition."
                 )
         if not is_base_type and "position_embeddings" in entry:
             position_embeddings = entry["position_embeddings"]
@@ -10226,7 +10319,9 @@ class BaseQModel(nn.Module):
             METHOD.VQROUND,
             METHOD.OSTQUANT,
             METHOD.OMNIQUANT,
+            METHOD.QESC,
             METHOD.TSGO,
+            METHOD.TESSERAQ,
             METHOD.GGUF,
             METHOD.FP8,
             METHOD.BITSANDBYTES,
@@ -10248,7 +10343,7 @@ class BaseQModel(nn.Module):
         }:
             log.warn(
                 f"Module Tree AutoCompat: Failed, quant_method={quant_method}, "
-                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/OMNIQUANT/TSGO/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
+                "only support GPTQ/ADMMQ/QUANTEASE/SIGNROUND/VQROUND/OSTQUANT/QESC/OMNIQUANT/TSGO/TESSERAQ/GGUF/FP8/BITSANDBYTES/EXL3/PARO/VPTQ/TETRA/LLVQ/FITQ/CDQUANT/KRONQ/RECAST/FTQ/MDBF/MACAQ/TWLA/NF12/CPTC"
             )
             return None
 

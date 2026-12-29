@@ -9,7 +9,9 @@ feedback use the same Triton kernels to reconstruct all 24 coordinates of each
 packed index. The portable Torch implementation handles CPU and installations
 without Triton. On Apple silicon, `backend="mlx"` (or the automatic MPS
 selection) uses native Metal kernels that unrank the packed shell indices and
-fuse the block dot product for short token batches.
+fuse the block dot product for short token batches. The portable Torch decoder
+shares `TetraLinear.forward`; its transient scratch and release flow are
+documented in [Tetra and LLVQ portable forward scratch](kernel-scratch-lifecycle.md#tetra-and-llvq-portable-forward-scratch).
 
 To search all eleven shell radii, override the LLVQ codebook search:
 

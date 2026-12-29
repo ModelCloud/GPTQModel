@@ -262,6 +262,28 @@ def test_rescomp_rejects_competing_solvers(extra):
         GPTQConfig(bits=4, offload_to_disk=False, rescomp=ResCompConfig(), **extra)
 
 
+@pytest.mark.parametrize("alpha,beta", [(1.0, 0.0), (0.0, 1.0)])
+def test_active_rescomp_rejects_mock_quantization(alpha, beta):
+    with pytest.raises(ValueError, match="mock"):
+        GPTQConfig(
+            bits=4,
+            offload_to_disk=False,
+            mock_quantization=True,
+            rescomp=ResCompConfig(alpha=alpha, beta=beta),
+        )
+
+
+def test_direct_rescomp_task_rejects_mock_quantization_with_zero_coefficients():
+    config = GPTQConfig(
+        bits=4,
+        offload_to_disk=False,
+        mock_quantization=True,
+        rescomp=ResCompConfig(alpha=0.0, beta=0.0),
+    )
+    with pytest.raises(ValueError, match="mock"):
+        ResComp(_named_layer(_SPEC_W0), config)
+
+
 def test_rescomp_rejected_by_other_method_configs():
     with pytest.raises(ValueError, match="rescomp"):
         ADMMQConfig(bits=4, rescomp=ResCompConfig())

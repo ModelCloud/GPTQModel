@@ -1,6 +1,8 @@
 # PEFT LoRA Training and Adapter Loading
 
-GPT-QModel GPTQ/AWQ checkpoints can be loaded through Transformers and fine-tuned with PEFT LoRA. The quantized base weights stay frozen; only the LoRA adapter parameters are trained.
+GPTQ/AWQ checkpoints in Transformers' module layout, such as the Hub's third-party GPTQ exports, can be loaded through Transformers and fine-tuned with PEFT LoRA. The quantized base weights stay frozen; only the LoRA adapter parameters are trained.
+
+Checkpoints that GPT-QModel itself writes use canonical run-time module names (`self_attn.q`, `mlp.gate`) instead of Transformers' (`q_proj`, `gate_proj`), so plain Transformers cannot load them. Load those with `GPTQModel.load`; see [GPT-QModel checkpoints and EoRA adapters](#gpt-qmodel-checkpoints-and-eora-adapters).
 
 Use a current PEFT release together with `optimum>=2.3.0`. Older PEFT/Optimum combinations may warn that the GPT-QModel quantized layer type is unsupported. The FSDP recipe was validated with PEFT `0.21.3.dev0` (main checkout), Optimum 2.3.0, Transformers 5.20.2, and PyTorch 2.14.
 
@@ -9,7 +11,7 @@ The plain-Transformers flow below is upstream's GPTQ/AWQ path: Transformers and 
 For training, select the trainable kernel for the checkpoint's quantization method: `gptq_torch` for GPTQ and `torch_awq` for AWQ. `torch_awq` is the Transformers-facing alias for GPT-QModel's `AWQ_TORCH` kernel. The default inference kernels do not propagate gradients through the quantized layers, so a backward pass will fail.
 
 ```bash
-pip install "gptqmodel[hf]" peft
+pip install gptqmodel 'optimum>=2.3.0' peft
 ```
 
 ## Train a LoRA adapter
@@ -150,6 +152,24 @@ model = PeftModel.from_pretrained(base, adapter_path)
 ```
 
 The adapter remains separate at inference time. This is the supported path for a quantized base model.
+
+## GPT-QModel checkpoints and EoRA adapters
+
+A GPT-QModel checkpoint and the EoRA adapter saved with it use run-time module names: the adapter keys read `base_model.model.model.layers.0.self_attn.v.lora_A.weight` and `target_modules` lists `v`, `gate` and so on. Load the base with `GPTQModel.load` and attach the adapter to its `model.model` with PEFT. PEFT wraps each GPT-QModel quantized layer in its `GPTQLoraLinear` in place, so the GPT-QModel wrapper runs the adapter:
+
+```py
+from peft import PeftModel
+
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load(quant_path)
+PeftModel.from_pretrained(model.model, adapter_path)
+
+tokens = model.generate("The capital of France is")[0]
+print(model.tokenizer.decode(tokens))
+```
+
+`GPTQModel.load(quant_path, adapter=Lora(path=adapter_path, rank=...))` loads the same adapter through GPT-QModel's own adapter path instead. A `dynamic` rule that sets a per-module adapter rank at quantization time must also use run-time names, for example `{r".*\.mlp\.gate$": {"adapter": {"rank": 256}}}`; `.*\.gate_proj.*` matches no module and leaves every rank at the default. `tests/test_eora_peft_runtime_names.py` covers both.
 
 ## Merging the adapter
 

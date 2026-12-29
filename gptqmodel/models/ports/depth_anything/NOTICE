@@ -1,0 +1,7 @@
+Depth Anything native port copyright 2026 ModelCloud.ai, licensed Apache-2.0.
+
+References for checkpoint geometry and validation:
+
+- depth-anything/Depth-Anything-V2-Small-hf at 5426e4f0f36572d16453bbda7a8389317b1bef99
+- Depth Anything V2, arXiv:2406.09414
+- Transformers 5.26.0 Depth Anything, DINOv2, and DPT models for external numerical validation

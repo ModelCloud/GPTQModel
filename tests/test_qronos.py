@@ -9,6 +9,7 @@ import math
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.quantization.qronos import (
     estimate_spectral_norm,
@@ -311,6 +312,50 @@ def test_spectral_norm_restarts_for_null_initial_direction():
     hessian = torch.outer(row, row)
     assert estimate_spectral_norm(hessian) == pytest.approx(row.square().sum().item())
     assert estimate_spectral_norm(torch.zeros_like(hessian)) == 0.0
+
+
+_DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(
+            not torch.cuda.is_available(), reason="accelerator unavailable"
+        ),
+    ),
+]
+
+
+class _ScalarReadRecorder(TorchDispatchMode):
+    def __init__(self):
+        self.reads = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if str(func) == "aten._local_scalar_dense.default":
+            self.reads += 1
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+def test_spectral_norm_does_not_read_scalar_per_power_iteration(device):
+    hessian = torch.eye(128, dtype=torch.float32, device=device) * 2.0
+    recorder = _ScalarReadRecorder()
+    with recorder:
+        got = estimate_spectral_norm(hessian, iterations=20)
+    assert got == pytest.approx(2.0, rel=1e-5)
+    # Only the final scalar result may be read on the host.
+    assert recorder.reads <= 2
+
+
+@pytest.mark.parametrize("device", _DEVICES)
+@pytest.mark.parametrize(
+    ("dtype", "value"),
+    [(torch.float32, 3e38), (torch.float64, 1.5e308)],
+)
+def test_spectral_norm_returns_zero_when_iteration_overflows(
+    device, dtype, value
+):
+    matrix = torch.full((2, 2), value, dtype=dtype, device=device)
+    assert estimate_spectral_norm(matrix, iterations=4) == 0.0
 
 
 def test_qronos_solver_rejects_invalid_inputs():

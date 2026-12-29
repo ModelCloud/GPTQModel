@@ -2,6 +2,7 @@
 """Device-arrival order must not change the Hessian used after a restart."""
 
 from itertools import permutations
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -16,6 +17,9 @@ from gptqmodel.quantization.config import (
     TetraConfig,
     VPTQConfig,
 )
+from gptqmodel.quantization.device_order import ordered_partial_devices
+from gptqmodel.quantization.foem import FOEM
+from gptqmodel.quantization.gptaq import GPTAQ
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.macaq import Macaq
 from gptqmodel.quantization.nvfp4 import NVFP4Task
@@ -117,24 +121,45 @@ def test_hessian_materialization_uses_device_order_not_arrival(
     )
 
     hessian = task.materialize_hessian(torch.device("cpu"))
+    expected = torch.zeros((16, 16), dtype=dtype)
+    for index in range(3):
+        expected.add_(payloads[index])
+    if kind == "qqq":
+        expected.mul_(2.0 / 3.0)
+    elif kind in ("vptq", "tetra"):
+        expected.div_(3.0)
+
     expected_offdiag_tensor = torch.tensor(expected_offdiag, dtype=dtype)
     assert torch.equal(hessian[0, 1], expected_offdiag_tensor), (
         f"{kind} arrival={arrival}: off-diagonal {hessian[0, 1].item()} != "
         f"{expected_offdiag_tensor.item()}"
     )
+    assert torch.equal(hessian.view(torch.uint8), expected.view(torch.uint8))
+    assert getattr(task, partial_attr) == {}
+    if kind == "nvfp4":
+        assert len(getattr(task, count_attr)) == 3
+    else:
+        assert getattr(task, count_attr) == {}
+
+    reused = task.materialize_hessian(torch.device("cpu"))
+    assert torch.equal(reused.view(torch.uint8), expected.view(torch.uint8))
 
 
 @pytest.mark.parametrize("arrival", list(permutations(range(3))))
 def test_qqq_gsq_moment_merge_uses_device_order_not_arrival(arrival, monkeypatch):
-    payloads = []
-    for values in (
-        [[1e20, 1e20], [1e20, 1e20]],
-        [[1e20, -1e20], [-1e20, 1e20]],
-        [[1.0, 1.0], [1.0, 1.0]],
+    hessian_payloads = []
+    cross_payloads = []
+    for h_vals, c_vals in (
+        ([[1e20, 1e20], [1e20, 1e20]], [[1e20, 1e20], [1e20, 1e20]]),
+        ([[1e20, -1e20], [-1e20, 1e20]], [[1e20, -1e20], [-1e20, 1e20]]),
+        ([[1.0, 1.0], [1.0, 1.0]], [[2.0, 2.0], [2.0, 2.0]]),
     ):
-        partial = torch.zeros((4, 4), dtype=torch.float32)
-        partial[:2, :2] = torch.tensor(values, dtype=torch.float32)
-        payloads.append(partial)
+        h_part = torch.zeros((4, 4), dtype=torch.float32)
+        h_part[:2, :2] = torch.tensor(h_vals, dtype=torch.float32)
+        hessian_payloads.append(h_part)
+        c_part = torch.zeros((4, 4), dtype=torch.float32)
+        c_part[:2, :2] = torch.tensor(c_vals, dtype=torch.float32)
+        cross_payloads.append(c_part)
 
     task = QQQ(
         torch.nn.Linear(4, 2, bias=False),
@@ -148,8 +173,8 @@ def test_qqq_gsq_moment_merge_uses_device_order_not_arrival(arrival, monkeypatch
     )
     task._gsq_moments = {
         torch.device(f"cuda:{index}"): (
-            payloads[index],
-            payloads[index],
+            hessian_payloads[index],
+            cross_payloads[index],
             1,
         )
         for index in arrival
@@ -177,10 +202,145 @@ def test_qqq_gsq_moment_merge_uses_device_order_not_arrival(arrival, monkeypatch
     monkeypatch.setattr(gsq_qqq, "refine_qqq_codes", fake_refine)
     task.quantize()
 
-    expected = torch.tensor(1.0, dtype=torch.float32)
-    assert torch.equal(seen["hessian"][0, 1], expected), (
-        f"arrival={arrival}: hessian off-diagonal {seen['hessian'][0, 1].item()} != 1.0"
+    expected_h = hessian_payloads[0] + hessian_payloads[1] + hessian_payloads[2]
+    expected_c = cross_payloads[0] + cross_payloads[1] + cross_payloads[2]
+    assert torch.equal(seen["hessian"][0, 1], torch.tensor(1.0, dtype=torch.float32))
+    assert torch.equal(seen["cross"][0, 1], torch.tensor(2.0, dtype=torch.float32))
+    assert torch.equal(seen["hessian"].view(torch.uint8), expected_h.view(torch.uint8))
+    assert torch.equal(seen["cross"].view(torch.uint8), expected_c.view(torch.uint8))
+    assert task._gsq_moments == {}
+
+
+def test_ordered_partial_devices_orders_by_type_and_numeric_index_and_snapshots():
+    assert ordered_partial_devices({}) == ()
+    partials = {
+        torch.device("cuda:10"): 10,
+        torch.device("cuda:2"): 2,
+        torch.device("cuda:0"): 0,
+        torch.device("cpu"): -1,
+    }
+    ordered = ordered_partial_devices(partials)
+    assert ordered == (
+        torch.device("cpu"),
+        torch.device("cuda:0"),
+        torch.device("cuda:2"),
+        torch.device("cuda:10"),
     )
-    assert torch.equal(seen["cross"][0, 1], expected), (
-        f"arrival={arrival}: cross off-diagonal {seen['cross'][0, 1].item()} != 1.0"
+    for device in ordered:
+        partials.pop(device)
+    assert partials == {}
+
+
+def test_arrival_order_cancellation_control_loses_unit_residual():
+    payloads = [
+        torch.tensor([[1e20, 1e20], [1e20, 1e20]], dtype=torch.float32),
+        torch.tensor([[1e20, -1e20], [-1e20, 1e20]], dtype=torch.float32),
+        torch.ones(2, 2, dtype=torch.float32),
+    ]
+    naive = torch.zeros(2, 2, dtype=torch.float32)
+    for index in (2, 0, 1):
+        naive.add_(payloads[index])
+    assert naive[0, 1].item() == 0.0
+
+    ordered = torch.zeros(2, 2, dtype=torch.float32)
+    for index in (0, 1, 2):
+        ordered.add_(payloads[index])
+    assert ordered[0, 1].item() == 1.0
+
+
+@pytest.mark.parametrize("arrival", list(permutations(range(3))))
+@pytest.mark.parametrize("kind", ["foem", "gptaq"])
+def test_foem_and_gptaq_finalize_use_device_order_for_hessian_and_dxxt(kind, arrival):
+    counts = [2, 2, 4]
+    total = sum(counts)
+    h_payloads = [
+        torch.tensor([[1e20, 1e20], [1e20, 1e20]], dtype=torch.float32),
+        torch.tensor([[1e20, -1e20], [-1e20, 1e20]], dtype=torch.float32),
+        torch.tensor([[1.0, 1.0], [1.0, 1.0]], dtype=torch.float32),
+    ]
+    d_payloads = [
+        torch.tensor([[1e20, 1e20], [1e20, 1e20]], dtype=torch.float32),
+        torch.tensor([[1e20, -1e20], [-1e20, 1e20]], dtype=torch.float32),
+        torch.tensor([[2.0, 2.0], [2.0, 2.0]], dtype=torch.float32),
+    ]
+
+    if kind == "foem":
+        task = object.__new__(FOEM)
+        task._hessian_state = SimpleNamespace(hessian=None, cpu_after_oom=False)
+        task.columns = 2
+        task.gptaq = True
+        task.module = SimpleNamespace(target_device=None)
+        task._foem_device_hessian = {torch.device(f"cuda:{i}"): h_payloads[i] for i in arrival}
+        task._foem_device_dxxT = {torch.device(f"cuda:{i}"): d_payloads[i] for i in arrival}
+        task._foem_device_counts = {torch.device(f"cuda:{i}"): counts[i] for i in arrival}
+        task._finalize_foem_hessian(torch.device("cpu"))
+        assert task._foem_device_hessian == {}
+        assert task._foem_device_dxxT == {}
+        assert task._foem_device_counts == {}
+    else:
+        task = object.__new__(GPTAQ)
+        task._hessian_state = SimpleNamespace(hessian=None, cpu_after_oom=False)
+        task.columns = 2
+        task._use_native_delta = True
+        task.module = SimpleNamespace(target_device=None)
+        task._gptaq_device_hessian = {torch.device(f"cuda:{i}"): h_payloads[i] for i in arrival}
+        task._gptaq_device_dxxT = {torch.device(f"cuda:{i}"): d_payloads[i] for i in arrival}
+        task._gptaq_device_counts = {torch.device(f"cuda:{i}"): counts[i] for i in arrival}
+        task._finalize_gptaq_hessian(torch.device("cpu"))
+        assert task._gptaq_device_hessian == {}
+        assert task._gptaq_device_dxxT == {}
+        assert task._gptaq_device_counts == {}
+
+    expected_h = torch.zeros(2, 2, dtype=torch.float32)
+    expected_d = torch.zeros(2, 2, dtype=torch.float32)
+    for i in range(3):
+        weight = counts[i] / total
+        expected_h.add_(h_payloads[i], alpha=weight)
+        expected_d.add_(d_payloads[i], alpha=weight)
+    assert torch.equal(task.H.view(torch.uint8), expected_h.view(torch.uint8))
+    assert torch.equal(task.dXXT.view(torch.uint8), expected_d.view(torch.uint8))
+    assert task.H[0, 1].item() == pytest.approx(counts[2] / total)
+    assert task.dXXT[0, 1].item() == pytest.approx(2.0 * counts[2] / total)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("kind", ["foem", "gptaq"])
+def test_foem_and_gptaq_implicit_target_uses_ordered_first_device(kind):
+    h_cpu = torch.ones(2, 2, dtype=torch.float32)
+    h_cuda = torch.full((2, 2), 2.0, dtype=torch.float32, device="cuda:0")
+    if kind == "foem":
+        task = object.__new__(FOEM)
+        task._hessian_state = SimpleNamespace(hessian=None, cpu_after_oom=False)
+        task.columns = 2
+        task.gptaq = False
+        task.module = SimpleNamespace(target_device=None)
+        task._foem_device_hessian = {torch.device("cuda:0"): h_cuda, torch.device("cpu"): h_cpu}
+        task._foem_device_dxxT = {}
+        task._foem_device_counts = {torch.device("cuda:0"): 1, torch.device("cpu"): 1}
+        task._finalize_foem_hessian()
+    else:
+        task = object.__new__(GPTAQ)
+        task._hessian_state = SimpleNamespace(hessian=None, cpu_after_oom=False)
+        task.columns = 2
+        task._use_native_delta = False
+        task.module = SimpleNamespace(target_device=None)
+        task._gptaq_device_hessian = {torch.device("cuda:0"): h_cuda, torch.device("cpu"): h_cpu}
+        task._gptaq_device_dxxT = {}
+        task._gptaq_device_counts = {torch.device("cuda:0"): 1, torch.device("cpu"): 1}
+        task._finalize_gptaq_hessian()
+    assert task.H.device == torch.device("cpu")
+
+
+@pytest.mark.parametrize("arrival", list(permutations(range(3))))
+@pytest.mark.parametrize("attr", ["_device_hessian_partials", "_device_embedding_counts"])
+def test_gptq_select_hessian_target_device_uses_device_order(arrival, attr):
+    task = GPTQ(
+        torch.nn.Linear(2, 2, bias=False),
+        QuantizeConfig(group_size=-1, act_group_aware=False),
     )
+    task._final_hessian_device_hint = None
+    setattr(task, attr, {torch.device(f"cuda:{i}"): torch.zeros(2) for i in arrival})
+    assert task._select_hessian_target_device(None) == torch.device("cuda:0")
+    assert task._select_hessian_target_device(torch.device("cuda:2")) == torch.device("cuda:2")
+    task._final_hessian_device_hint = torch.device("cpu")
+    assert task._select_hessian_target_device(None) == torch.device("cpu")

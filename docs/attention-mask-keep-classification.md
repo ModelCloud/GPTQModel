@@ -1,20 +1,30 @@
 # Attention-mask keep classification
 
-`normalize_seq_mask` (`gptqmodel/utils/attn_mask.py:11`) turns every attention
-mask form a model hands a decoder block into one boolean `[B, S]` keep mask
-(`True` = attended). It is the single classifier behind the calibration
-Hessian, the user-supplied calibration mask and the AWQ token-row replay:
+[normalize_seq_mask](../gptqmodel/utils/attn_mask.py) reduces a decoder mask
+to a boolean `[batch, sequence]` grid. True entries contribute calibration
+samples. The same normalization is used for Hessian collection and AWQ replay.
 
-| Consumer | Call site |
+## Choose the convention before splitting rows
+
+Use boolean or integer 0/1 masks for tokenized calibration data. With floating
+masks, [dataset preparation](../gptqmodel/utils/calibration.py) can use other
+rows to distinguish two meanings of zero.
+
+| Numeric input | Meaning of zero |
 | --- | --- |
-| Cached layer-input mask -> GPTQ Hessian | `gptqmodel/looper/forward_executor.py:435` |
-| Staged layer replay -> GPTQ Hessian | `gptqmodel/utils/looper_helpers.py:785` |
-| User calibration `attention_mask` | `gptqmodel/utils/calibration.py:929` |
-| AWQ token-row source structure | `gptqmodel/looper/awq_processor.py:1844` |
-| AWQ packed replay kwargs | `gptqmodel/looper/awq_processor.py:2269` |
-| Definition replay hooks | `gptqmodel/models/base.py:3644`, `:3775`, `gptqmodel/models/definitions/*.py` |
+| Float rows `[0.5, 1.0]` and `[0.0, 0.0]` | The positive entries establish a keep mask. The second row is all padding. |
+| Additive rows `[0.0, -10000.0]` and `[0.0, 0.0]` | Negative entries hide keys. The second row keeps both tokens. |
+| Only zeros, floating point | Defaults to additive. Use a boolean mask to express all padding. |
 
-Introduced by PR #5155 for issue #5134.
+For internal callers, `kind="keep"` tests numeric values with `> 0` and
+`kind="additive"` with `>= 0`. The cache distinguishes conventions and
+expected shapes. A normalized grid that disagrees with `expected_shape`
+raises `MaskShapeError`. A sequence of prefix counts belongs to compression
+replay and cannot replace a user-supplied token mask.
+
+The following sections describe inference when no convention is supplied.
+See [regression cases](../tests/test_calibration_mask_semantics_9465.py) for
+row, column and replay examples.
 
 ## Why the classifier matters
 
@@ -89,7 +99,7 @@ and keeps the existing `torch.where` form, avoiding a host sync per mask.
 | partially padded additive (`0`, `-10000`) | only negatives drop | real masked keys |
 | all-negative additive | all drop | every position is masked |
 | 2-D integer 0/1 all-zero row | all drop | all-padding tokenizer row |
-| 2-D float all-zero | all keep | additive convention; a float 2-D mask is not a 0/1 tokenizer mask |
+| 2-D float all-zero in isolation | all keep | additive default |
 | all-zero rank >= 3 integer | all keep | extended/causal convention; see ambiguity below |
 | bool mask (keep or masked polarity) | unchanged | polarity is owned by the caller |
 | 4-D causal `[B, 1, S, S]` | query axis collapsed with `any` | token kept when any query may attend |

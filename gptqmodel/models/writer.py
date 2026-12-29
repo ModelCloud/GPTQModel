@@ -58,6 +58,7 @@ from ..quantization.config import (
     META_VALUE_URI,
     METHOD,
     MIN_VERSION_WITH_V2,
+    MSEConfig,
     resolve_quant_format,
 )
 from ..reshard import ShardConfig, _detect_layer_prefixes
@@ -640,7 +641,9 @@ def _gptq_explicit_quantized_modules(
         METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.OMNIQUANT,
+        METHOD.QESC,
         METHOD.TSGO,
+        METHOD.TESSERAQ,
     ):
         return None
     if (
@@ -732,7 +735,9 @@ def _gptq_block_name_to_quantize(
         METHOD.VQROUND,
         METHOD.OSTQUANT,
         METHOD.OMNIQUANT,
+        METHOD.QESC,
         METHOD.TSGO,
+        METHOD.TESSERAQ,
     ):
         return None
     extract = getattr(owner, "extract_layers_node", None)
@@ -972,6 +977,10 @@ def _solver_meta(config, *fields: str) -> Optional[Dict[str, Any]]:
     return {**{field: getattr(config, field) for field in fields}, "device": device}
 
 
+def _mse_meta(mse) -> Optional[Any]:
+    return mse.meta_value() if isinstance(mse, MSEConfig) else None
+
+
 def _jointq_meta(config) -> Optional[Any]:
     return None if config is None else config.meta_payload()
 
@@ -992,7 +1001,7 @@ _SAVE_META_FIELDS = (
     (META_FIELD_DAMP_AUTO_INCREMENT, lambda cfg: getattr(cfg, "damp_auto_increment", None)),
     (META_FIELD_STATIC_GROUPS, lambda cfg: getattr(cfg, "static_groups", None)),
     (META_FIELD_TRUE_SEQUENTIAL, lambda cfg: cfg.true_sequential),
-    (META_FIELD_MSE, lambda cfg: getattr(getattr(cfg, "mse", None), "norm", None)),
+    (META_FIELD_MSE, lambda cfg: _mse_meta(getattr(cfg, "mse", None))),
     (META_FIELD_GPTAQ_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "gptaq", None), "alpha")),
     (META_FIELD_FOEM_ENABLED, lambda cfg: _solver_meta(getattr(cfg, "foem", None), "alpha", "beta")),
     (META_FIELD_JOINTQ_ENABLED, lambda cfg: _jointq_meta(getattr(cfg, "jointq", None))),
@@ -1011,6 +1020,8 @@ def _stamp_save_meta(quantize_config) -> None:
 
 def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
     method = getattr(quantize_config, "method", getattr(quantize_config, "quant_method", None))
+    if method == METHOD.QESC:
+        method = METHOD.GPTQ
     return method, resolve_quant_format(quantize_config.format, method)
 
 
@@ -3327,7 +3338,7 @@ def ModelWriter(cls):
 
             _defuse_export_shell(type(self), model)
             _canonicalize_external_checkpoint_filters(self, model, qcfg, self.checkpoint_file_name)
-            if qcfg.method == METHOD.GPTQ:
+            if qcfg.method in (METHOD.GPTQ, METHOD.QESC):
                 _canonicalize_checkpoint_dynamic(self, model, qcfg, self.checkpoint_file_name)
             modules = _select_export_shell_modules(
                 self, model, qcfg, config, checkpoint_dir=src,

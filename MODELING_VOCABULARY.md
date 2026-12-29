@@ -348,6 +348,8 @@ forward path use the canonical leaf.
 | Dynamic convolution generator | `dynamic_conv1d.kernel_generator.input`, `dynamic_conv1d.kernel_generator.output` | Two-stage low-rank projection producing per-channel convolution taps. `input` reduces the hidden width to the generator rank; `output` expands the rank to channel-major, oldest-first taps. The generator is owned by the mixer's convolution, not the attention projections. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
 | Block norms | `input_layernorm`, `post_attention_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
+| Vision transformer residual gains | `attention_scale`, `mlp_scale` | DINOv2 multiplies each branch by a learned channel gain before adding the branch to its residual stream. |
+| Causal waveform mixer gain | `mixer_scale`, `mlp_scale` | Learned per-channel gains applied to the depthwise convolution and feed-forward residuals. The pre-MLP norm is `pre_feedforward_layernorm`. |
 | Norm gate projections | `gate_up_projection`, `gate_down_projection` | Low-rank projections owned by a gated norm. They remain inside the norm container and are never quantized as ordinary block projections. |
 | Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |
 | Position embedding | `position_embedding`, `rotary_embeddings` | Use the first for additive position embeddings and the second for rotary tables. |
@@ -416,10 +418,18 @@ directly on the decoder layer as `up` and `down`, without an `mlp` container.
 That layout is canonical. The published `fc1` / `fc2` spellings stay at the
 checkpoint boundary.
 
-Granite Speech and LASR Conformers use `mlp_before` for the first feed-forward
+Granite Speech, LASR, and Nemotron ASR Streaming Conformers use `mlp_before` for the first feed-forward
 block before self-attention and `mlp` for the half-step block after convolution.
 The audio projector uses `self_attn` for its learned queries and `cross_attn`
 when those queries attend to acoustic frames.
+
+Grounding DINO's bidirectional fusion uses `q_vision` and `k_text` to score
+vision tokens against text tokens. The same scores pool `v_text` into the
+vision stream and `v_vision` into the text stream. Its `vision_scale` and
+`text_scale` are learned channelwise gains on the corresponding residual
+updates. The detector's `query_embedding` stores one content vector per
+object query. The separate `query_position_mlp` projects the sinusoidal
+encoding of the query's current box into the detector width.
 
 ### Tensor ingress mappings
 
@@ -570,6 +580,7 @@ external spelling.
 | `repeat_kv` | Repeat KV heads for grouped-query attention. Use the existing expansion helpers where their layout contract applies. |
 | `attention_mask`, `scores`, `weights`, `context` | Attention visibility or additive bias, pre-softmax scores, normalized attention weights, and the weighted sum of V. Document boolean mask polarity and tensor axis order at each operator boundary. |
 | `relative_buckets`, `relative_attention_bias` | Integer bucket indices derived from query and key positions, and the learned table that maps each bucket to per-head logits. UMT5 owns a separate table in each self-attention layer. |
+| `relative.keys`, `relative.values` | VITS self-attention owns separate vectors for signed token offsets within its configured window. The key changes the content-dependent score. The value contributes to the attention output under the same offset weights. |
 | `relative_position_embedding`, `relative_position_limit`, `relative_keys` | SpeechT5 learns a key vector per clipped signed offset in acoustic frames. The dot product of a scaled query and its relative key adds a content-dependent attention score. |
 | `attend`, `project_output` | Calculate attention context and apply the attention output projection, respectively. |
 | `sliding_attention` | Geometry specific to sliding-window attention. `sliding_window` counts tokens in the window. |
@@ -621,6 +632,11 @@ buffer, scaling, or phase plumbing.
 - `VisionRotaryEmbedding` is the vision-tower shape: it owns only the
   `[seqlen, dim / 2]` outer-product table for patch coordinates and takes
   `(dim, theta)` rather than a config. Vision towers never restate it.
+- For canvas M-RoPE, a `crop` is one contiguous run of visual tokens. A `frame`
+  owns the downscaled `thumbnail` crop and any detail `slices`. The `canvas` is
+  their shared spatial grid in decoder tokens, with `origin` the frame position
+  along the temporal axis. Cache-owned `multimodal_rope_delta` offsets the three
+  rotary axes from the ordinary text position after the multimodal prefill.
 - `inv_freq_persistent` preserves a frequency table supplied by a checkpoint.
   Wav2Vec2-Conformer uses this flag for its rotary release.
 - The config field is `rope_parameters`, keyed by layer type for the pattern
@@ -643,6 +659,8 @@ buffer, scaling, or phase plumbing.
 | `input_layernorm`, `post_attention_layernorm`, `rms_norm_eps` | Norm of the block input, norm at the attention/MLP boundary where used, and epsilon for RMS normalization. |
 | `mlp`, `gate`, `up`, `down` | The feed-forward block and the logical projections used in it. Use `gate_up` for a fused gate/up projection with a defined layout. |
 | `router`, `experts`, `shared_experts`, `experts_per_token` | The routing operation or module, the routed and shared expert populations, and the number of selected experts per token. |
+| `sampling_offsets`, `sampling_weights` | Deformable cross-attention projections that predict xy sample offsets and per-head sample weight logits across feature levels. |
+| `expert_capacity` | Maximum number of accepted token assignments per expert per sequence during a routing call, for Switch Transformers. |
 | `expert_selection` | Settings that control grouped routing. The shared config uses `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, and `scale`. |
 | `ple`, `engram`, `ngram_embedding` | Per-layer embeddings, DeepSeek Engram hashing and embeddings, and Nanbeige n-gram embeddings. Keep each embedding algorithm's geometry under its feature group. |
 | `route`, `expert_output` | Select routed experts and combine their output. Keep routing weights separate from normalized attention weights. |
@@ -680,6 +698,7 @@ buffer, scaling, or phase plumbing.
 | `text_config`, `vision_config`, `audio_config` | The config of each tower, kept separate from composite-model settings and other towers. |
 | `patches`, `patch_embedding`, `patch_grid` | Image patch geometry at preprocessing/encoding, the dimensions of the learned patch embedding, and the grid consumed by embedding and merging. Share these values between steps when their meanings agree. |
 | `segment_embedding` | Kosmos-2.5 adds a learned embedding for text positions and another for image positions, including the image delimiters. |
+| `reassembly`, `laterals`, `fusion`, `depth_head`, `predicted_depth` | Depth Anything reassembles selected patch tokens into spatial feature maps, projects them to a shared width, and fuses them from coarse to fine before predicting a relative depth map. |
 | `patch_layernorm` | Normalize the vision tokens after patch and learned position embeddings, before the first vision block. |
 | `downsample` | Reduce the vision grid after the encoder, for example with a sequence of strided convolutions. |
 | `patch_size`, `temporal_patch_size` | Spatial patch extent in pixels and temporal patch extent in frames. |

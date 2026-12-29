@@ -22,7 +22,7 @@ from datashoal import Dataset as RowStream
 from datashoal.hf_compat import Dataset as HFDataset
 from datashoal.hf_compat import IterableDataset as HFIterableDataset
 
-from .attn_mask import normalize_seq_mask
+from .attn_mask import MaskKind, MaskShapeError, normalize_seq_mask
 from .data import collate_data
 from .logger import setup_logger
 
@@ -315,40 +315,41 @@ def _column_entries(value: Any) -> Optional[List[Any]]:
     return None
 
 
-def _pin_binary_attention_masks(rows: List[Any]) -> List[Any]:
-    """Pin a row collection's float 0/1 attention masks to integers.
+def resolve_calibration_mask_kind(rows: Sequence[Any]) -> Optional[MaskKind]:
+    """Resolve the collection-level mask convention once while row context exists.
 
-    A ``Dataset`` is columnar, so the 0/1-versus-additive convention can be
-    decided from the whole column exactly as ``_columnar_mapping_examples``
-    does for a dict or a ``DataFrame`` (#5368). Splitting into rows first loses
-    that context and an all-padding row is read as an all-zero additive mask
-    that attends everything (#5134, #5506). Pinning the column to ``int64``
-    keeps the per-row normalizer on the 0/1 branch. Positive floating-point
-    entries stay attended even when they are smaller than one.
-
-    Rows without an explicit attention mask do not affect the convention.
-    Collections without a binary 0/1 sentinel are returned unchanged.
+    Returns ``MaskKind.KEEP`` when a collection containing floating-point masks
+    uses the keep convention (so an all-zero float row remains all-padding),
+    ``MaskKind.ADDITIVE`` when all present masks are non-positive float/extended
+    additive masks (preserving the legacy all-zero additive default), or
+    ``None`` to preserve per-row inference and avoid collection-wide scans when
+    no floating-point masks are present.
     """
-
     masks: List[torch.Tensor | None] = []
     has_float_mask = False
     for row in rows:
         mask = row.get("attention_mask") if isinstance(row, Mapping) else None
         if mask is not None:
             try:
-                mask = torch.as_tensor(mask)
-            except (TypeError, ValueError):
-                return rows
+                mask = torch.as_tensor(_unwrap_object_array(mask))
+            except (TypeError, ValueError, RuntimeError):
+                return None
             has_float_mask = has_float_mask or mask.is_floating_point()
         masks.append(mask)
-    if not has_float_mask or not _columnar_attention_mask_is_binary(masks):
-        return rows
-    pinned = []
-    for row, mask in zip(rows, masks):
-        pinned.append(
-            row if mask is None else {**row, "attention_mask": mask.gt(0).to(torch.int64)}
-        )
-    return pinned
+    if not has_float_mask:
+        return None
+    if _columnar_attention_mask_is_binary(masks):
+        return MaskKind.KEEP
+    present = [m for m in masks if m is not None]
+    if present and all(
+        (m.is_floating_point() or m.dim() >= 3)
+        and m.dtype != torch.bool
+        and not m.is_complex()
+        and not bool((m > 0).any())
+        for m in present
+    ):
+        return MaskKind.ADDITIVE
+    return None
 
 
 def _hf_dataset_rows(dataset: Any) -> Optional[List[Any]]:
@@ -781,7 +782,7 @@ def _columnar_attention_mask_is_binary(column) -> bool:
     deciding it per row made a padded row fully attended (#5368).
     """
 
-    saw_one = False
+    saw_positive = False
     for entry in column:
         if entry is None:
             continue
@@ -795,8 +796,8 @@ def _columnar_attention_mask_is_binary(column) -> bool:
             return False
         if bool((values < 0).any()) or bool((values > 1).any()):
             return False
-        saw_one = saw_one or bool((values == 1).any())
-    return saw_one
+        saw_positive = saw_positive or bool((values > 0).any())
+    return saw_positive
 
 
 def _columnar_mapping_examples(mapping: Mapping) -> List[Dict[str, Any]]:
@@ -1047,21 +1048,31 @@ def _calibration_attention_span(row_mask, *, strip_edges=False):
     return 0, len(row_mask)
 
 
-def calibration_masked_input_width(ids, mask):
+def calibration_masked_input_width(
+    ids,
+    mask,
+    *,
+    mask_kind: Optional[MaskKind | str] = None,
+):
     """Measure token rows after removing the usual contiguous edge padding."""
 
     try:
-        ids = torch.as_tensor(ids)
-        mask = torch.as_tensor(mask)
+        ids = torch.as_tensor(_unwrap_object_array(ids))
+        mask = torch.as_tensor(_unwrap_object_array(mask))
         if ids.ndim == 1:
             ids = ids.unsqueeze(0)
         if mask.ndim == 1:
             mask = mask.unsqueeze(0)
-        seq_len = ids.shape[-1] if mask.ndim > 2 else None
-        keep = normalize_seq_mask(mask, seq_len=seq_len)
+        if ids.ndim != 2:
+            return None
+        keep = normalize_seq_mask(
+            mask,
+            kind=mask_kind,
+            expected_shape=(int(ids.shape[0]), int(ids.shape[1])),
+        )
     except (TypeError, ValueError, RuntimeError, IndexError):
         return None
-    if keep is None or ids.ndim != 2 or keep.shape != ids.shape:
+    if keep is None:
         return None
     return max((stop - start for start, stop in map(_calibration_attention_span, keep.tolist())), default=0)
 
@@ -1173,7 +1184,8 @@ def prepare_calibration_dataset(
     # A numpy/pandas-formatted row keeps ``messages``/``tools`` in ``ndarray``/
     # ``Series`` objects that a chat template cannot render as a conversation
     # (#4936). Unwrap them once, for every input shape, before templating.
-    raw_examples = _pin_binary_attention_masks([_to_python_containers(example) for example in raw_examples])
+    raw_examples = [_to_python_containers(example) for example in raw_examples]
+    mask_kind = resolve_calibration_mask_kind(raw_examples)
 
     message_examples = 0
     message_template_name = None
@@ -1227,7 +1239,13 @@ def prepare_calibration_dataset(
             )
         return tensor
 
-    def _normalize_attention_mask(mask_value: Any, ids_tensor: torch.Tensor, idx: int) -> torch.Tensor:
+    def _normalize_attention_mask(
+        mask_value: Any,
+        ids_tensor: torch.Tensor,
+        idx: int,
+        *,
+        row_mask_kind: Optional[MaskKind] = None,
+    ) -> torch.Tensor:
         try:
             mask_tensor = torch.as_tensor(_unwrap_object_array(mask_value))
         except Exception as exc:  # pragma: no cover - defensive
@@ -1242,28 +1260,31 @@ def prepare_calibration_dataset(
         if mask_tensor.ndim == 1:
             mask_tensor = mask_tensor.unsqueeze(0)
 
-        # ``normalize_seq_mask`` owns the additive-versus-0/1 inference,
-        # including the all-zero unpadded extended mask (#5134), so the
-        # layer-replay and user-calibration paths share one rule. Only
-        # decoder replay accepts a rank-2 prefix-count mask, so leave the
-        # rank-2 user mask width intact for the shape check.
-        seq_len = ids_tensor.shape[-1] if mask_tensor.ndim > 2 else None
         try:
-            keep_mask = normalize_seq_mask(mask_tensor, seq_len=seq_len)
+            keep_mask = normalize_seq_mask(
+                mask_tensor,
+                kind=row_mask_kind,
+                expected_shape=(int(ids_tensor.shape[0]), int(ids_tensor.shape[1])),
+            )
+        except MaskShapeError as exc:
+            raise ValueError(
+                f"Quantize: attention_mask shape {exc.actual_shape} does not match input_ids shape "
+                f"{tuple(ids_tensor.shape)} for calibration item {idx}."
+            ) from exc
         except ValueError as exc:
             raise ValueError(
                 f"Quantize: failed to normalize `attention_mask` for calibration item {idx}: {exc}"
             ) from exc
 
-        mask_tensor = keep_mask.to(dtype=torch.long)
-        if mask_tensor.shape != ids_tensor.shape:
-            raise ValueError(
-                f"Quantize: attention_mask shape {tuple(mask_tensor.shape)} does not match input_ids shape "
-                f"{tuple(ids_tensor.shape)} for calibration item {idx}."
-            )
-        return mask_tensor
+        return keep_mask.to(dtype=torch.long)
 
-    def _pack_ids(ids_value: Any, mask_value: Any, idx: int) -> Dict[str, torch.Tensor]:
+    def _pack_ids(
+        ids_value: Any,
+        mask_value: Any,
+        idx: int,
+        *,
+        row_mask_kind: Optional[MaskKind] = None,
+    ) -> Dict[str, torch.Tensor]:
         ids_tensor = _to_2d_long_tensor(ids_value, "input_ids", idx)
 
         # A zero-ROW item (`torch.empty(0, N)`) carries no sample at all and is a
@@ -1279,7 +1300,9 @@ def prepare_calibration_dataset(
         if mask_value is None:
             mask_tensor = torch.ones_like(ids_tensor, dtype=torch.long)
         else:
-            mask_tensor = _normalize_attention_mask(mask_value, ids_tensor, idx)
+            mask_tensor = _normalize_attention_mask(
+                mask_value, ids_tensor, idx, row_mask_kind=row_mask_kind
+            )
 
         return {
             "input_ids": ids_tensor.detach(),
@@ -1366,7 +1389,9 @@ def prepare_calibration_dataset(
             if example.get("input_ids") is not None:
                 if example.get("messages") is not None or example.get("text") is not None:
                     ignored_source_examples += 1
-                processed_examples.append(_pack_ids(example["input_ids"], example.get("attention_mask"), idx))
+                processed_examples.append(
+                    _pack_ids(example["input_ids"], example.get("attention_mask"), idx, row_mask_kind=mask_kind)
+                )
                 continue
             if example.get("messages") is not None:
                 apply_fn, _ = _get_message_template()

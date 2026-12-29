@@ -16,7 +16,7 @@ from torch.nn import parallel as torch_parallel
 
 from .. import DEBUG_ON, DEVICE_THREAD_POOL
 from ..nn_modules.hooked_linear import StopForward
-from ..utils.attn_mask import normalize_seq_mask
+from ..utils.attn_mask import is_compression_count_mask, normalize_seq_mask
 from ..utils.device import get_device
 from ..utils.inspect import get_supported_kwargs
 from ..utils.logger import setup_logger
@@ -783,6 +783,8 @@ def normalize_replay_keep_mask(attention_mask, layer_input):
     if attention_mask is None:
         return None
     seq_len = layer_input[0].shape[1] if layer_input and layer_input[0].ndim >= 2 else None
+    if is_compression_count_mask(attention_mask, seq_len):
+        return normalize_seq_mask(attention_mask, seq_len=seq_len, allow_compression_counts=True)
     return normalize_seq_mask(attention_mask, seq_len=seq_len)
 
 

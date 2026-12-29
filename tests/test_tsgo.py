@@ -503,6 +503,57 @@ def test_stage1_tie_selects_earliest_candidate():
     assert result.scales.item() == pytest.approx(expected, abs=0.0)
 
 
+def test_stage1_keeps_finite_row_winners_when_another_row_overflows():
+    weight = torch.tensor([[0.0, 15360.0], [15360.0, 7680.0]], dtype=torch.float32)
+    hessian = torch.diag(torch.tensor([1e31, 1e34], dtype=torch.float32))
+
+    row0 = fit_stage1_grid(
+        weight[:1],
+        hessian,
+        [(0, 2)],
+        bits=4,
+        sym=False,
+        literal=False,
+        beta_steps=10,
+    )
+    row1 = fit_stage1_grid(
+        weight[1:],
+        hessian,
+        [(0, 2)],
+        bits=4,
+        sym=False,
+        literal=False,
+        beta_steps=10,
+    )
+    combined = fit_stage1_grid(
+        weight,
+        hessian,
+        [(0, 2)],
+        bits=4,
+        sym=False,
+        literal=False,
+        beta_steps=10,
+    )
+
+    assert combined.scales.flatten().tolist() == [1024.0, 962.5]
+    assert torch.equal(combined.scales, torch.cat((row0.scales, row1.scales)))
+    assert torch.equal(combined.zeros, torch.cat((row0.zeros, row1.zeros)))
+
+
+def test_stage1_rejects_row_with_no_finite_candidate():
+    weight = torch.tensor([[0.0, 1e20], [0.0, 1.0]], dtype=torch.float32)
+    with pytest.raises(ValueError, match="no finite grid candidate survived"):
+        fit_stage1_grid(
+            weight,
+            torch.eye(2),
+            [(0, 2)],
+            bits=2,
+            sym=False,
+            literal=False,
+            beta_steps=3,
+        )
+
+
 def test_stage1_value_limit_bounds_decoded_values():
     weight = torch.tensor([[10.0, -10.0, 5.0, -5.0]])
     hessian = torch.eye(4)

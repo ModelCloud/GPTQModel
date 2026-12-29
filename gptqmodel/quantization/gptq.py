@@ -13,7 +13,7 @@ from collections import OrderedDict, defaultdict, deque
 from concurrent.futures import Future
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -27,7 +27,13 @@ from gptqmodel_torch.linalg._gpu_vector_norm import range_safe_vector_norm_rows
 from .._alloc_conf import large_hessian_alloc_hint
 from ..looper.named_module import NamedModule
 from ..quantization import QuantizeConfig
-from ..quantization.config import FallbackStrategy, MSEConfig, SmoothMSE
+from ..quantization.config import (
+    FORMAT,
+    FallbackStrategy,
+    SmoothMSE,
+    mse_search_exponent,
+    mse_uses_input_energy,
+)
 from ..utils.device import get_device
 from ..utils.env import env_flag
 from ..utils.kernel import resolve_kernel_config
@@ -36,7 +42,8 @@ from ..utils.p2p import p2p_all_enabled, safe_move_to
 from ..utils.rocm import quant_blas_backend
 from ..utils.torch_linalg import cholesky_upper
 from .conv_padding import conv_padding_pairs, pad_mode
-from .device_order import device_reduction_key as _device_reduction_key
+from .device_order import ordered_partial_devices as _ordered_partial_devices
+from .drq import DRQCapture, refine_drq
 from .fallback_smooth import (
     affine_fallback_quantize,
     element_saliency_weights,
@@ -64,6 +71,8 @@ from .quantizer import (
     _lane_aligned,
     _neutralize_dead_columns,
     _replace_zero_scale,
+    finite_grid_steps,
+    gptq_storage_scales,
     narrowing_loses_codes,
 )
 
@@ -72,9 +81,23 @@ log = setup_logger()
 
 
 @contextlib.contextmanager
-def native_correction_precision(device: torch.device):
-    """Keep native correction math in FP32, including a CPU allocation retry."""
-    device_types = (device.type,) if device.type == "cpu" else (device.type, "cpu")
+def native_correction_precision(
+    *devices: Optional[Union[torch.device, str]],
+    include_cpu: bool = True,
+):
+    """Keep calibration and solver math in FP32 across the given devices and CPU retries."""
+    device_types = []
+    for device in devices:
+        if device is None:
+            continue
+        if isinstance(device, torch.device):
+            device_type = device.type
+        else:
+            device_type = str(device).strip().split(":", 1)[0]
+        if device_type and device_type not in device_types:
+            device_types.append(device_type)
+    if include_cpu and "cpu" not in device_types:
+        device_types.append("cpu")
     with contextlib.ExitStack() as contexts:
         for device_type in device_types:
             if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(device_type):
@@ -147,6 +170,22 @@ def _finite_value_limit(weight_dtype: torch.dtype) -> Optional[float]:
     """
 
     return FitLimits.for_dtype(weight_dtype).max_abs_value
+
+
+def _column_span(
+    energy: Optional[torch.Tensor], start: int, stop: int
+) -> Optional[torch.Tensor]:
+    """Slice a per-column vector like ``W[:, start:stop]``; ``None`` stays ``None``."""
+
+    return None if energy is None else energy[start:stop]
+
+
+def _gather_columns(
+    energy: Optional[torch.Tensor], order: torch.Tensor
+) -> Optional[torch.Tensor]:
+    """Reorder a per-column vector like ``W[:, order]``; ``None`` stays ``None``."""
+
+    return None if energy is None else energy[order.to(energy.device)]
 
 
 def _fused_code_bounds(
@@ -1381,6 +1420,21 @@ class GPTQ:
         self.qcfg = qcfg if qcfg else QuantizeConfig()  # HF compat will not pass qcfg
         self._validate_act_group_aware_shape()
 
+        drq_cfg = getattr(self.qcfg, "drq", None)
+        self._drq_capture: Optional[DRQCapture] = None
+        self.drq_diagnostics: Optional[Dict[str, Any]] = None
+        if (
+            drq_cfg is not None
+            and not isinstance(self.module, nn.Embedding)
+            and not isinstance(self.module, _ConvNd)
+        ):
+            capacity = int(drq_cfg.search_size) + 2 * int(drq_cfg.check_size)
+            self._drq_capture = DRQCapture(
+                self._original_columns,
+                capacity=capacity,
+                seed=int(drq_cfg.seed),
+            )
+
         self.module_copy = None
         # The block pass publishes its replay/pack handoff here; the processor
         # takes it once after the last calibration forward (#5960).
@@ -1548,6 +1602,7 @@ class GPTQ:
         correction: Optional[torch.Tensor] = None,
         *,
         fit_whole_row: bool = True,
+        energy: Optional[torch.Tensor] = None,
     ) -> Optional[torch.Tensor]:
         """Neutralize dead columns, then fit the grid the block pass reads.
 
@@ -1577,7 +1632,7 @@ class GPTQ:
                 *(() if correction is None else (correction,)),
             )
         if fit_whole_row:
-            self._fit_weight_params(weight)
+            self._fit_weight_params(weight, energy=energy)
         return dead_columns
 
     def _fit_weight_params(
@@ -1585,6 +1640,8 @@ class GPTQ:
         weight: torch.Tensor,
         quantizer: Optional[Quantizer] = None,
         limits: Optional[FitLimits] = None,
+        *,
+        energy: Optional[torch.Tensor] = None,
     ) -> WeightGrid:
         """Fit a weight grid bounded by the dtype the reconstruction narrows to.
 
@@ -1594,10 +1651,35 @@ class GPTQ:
         endpoint outside the dtype's finite range would store ``-inf`` and
         corrupt both replay and packing (#6001, #6012, #6020). Activations are
         never narrowed, so they keep the unconstrained grid.
+
+        ``energy`` is the input energy of exactly the columns in ``weight``, in
+        their current order (see ``_search_energy``). A caller that does not
+        pass it gets an unweighted fit, so a solver that reorders columns
+        cannot silently weight the wrong ones.
         """
 
         target = self.quantizer if quantizer is None else quantizer
-        return target.fit_weight(weight, limits or FitLimits.for_module(self.module))
+        limits = limits or FitLimits.for_module(self.module)
+        if energy is None or not target.perchannel:
+            return target.fit_weight(weight, limits)
+        return target.fit_weight(weight, limits, energy)
+
+    def _search_energy(self, hessian: Optional[torch.Tensor]) -> Optional[torch.Tensor]:
+        """Return each column's input energy for the scale search, or ``None``.
+
+        Read it before dead columns are neutralized: neutralizing writes a
+        placeholder on their diagonal that must not count as input energy.
+        ``None`` keeps the fit unweighted (no calibration Hessian, or a config
+        whose search does not use it).
+        """
+
+        if (
+            hessian is None
+            or not mse_uses_input_energy(self.qcfg)
+            or mse_search_exponent(self.qcfg, True) <= 0.0
+        ):
+            return None
+        return hessian_column_weights(hessian, self.columns)
 
     def shape(self):
         if hasattr(self, "module"):
@@ -1826,6 +1908,13 @@ class GPTQ:
     ):
         if not self._hessian_capture_enabled:
             return
+        if self._drq_capture is not None:
+            if row_weights is not None:
+                raise ValueError(
+                    "DRQ does not support weighted calibration rows "
+                    "(attention-sink weighting or MoEQuant AGQ)."
+                )
+            self._drq_capture.add(inp, batch_index=batch_index)
         if isinstance(self.module, nn.Embedding):
             if row_weights is not None:
                 raise ValueError("MoEQuant AGQ: embedding capture does not accept affinity weights.")
@@ -2634,11 +2723,11 @@ class GPTQ:
                 return torch.device(hint)
 
             if self._device_hessian_partials:
-                partial_device = next(iter(self._device_hessian_partials.keys()))
+                partial_device = _ordered_partial_devices(self._device_hessian_partials)[0]
                 return torch.device(partial_device)
 
             if self._device_embedding_counts:
-                partial_device = next(iter(self._device_embedding_counts.keys()))
+                partial_device = _ordered_partial_devices(self._device_embedding_counts)[0]
                 return torch.device(partial_device)
 
             return torch.device("cpu")
@@ -2681,9 +2770,7 @@ class GPTQ:
                     alpha=float(previous_samples) / float(total_samples),
                 )
 
-            for partial_device in sorted(
-                self._device_hessian_partials, key=_device_reduction_key
-            ):
+            for partial_device in _ordered_partial_devices(self._device_hessian_partials):
                 partial = self._device_hessian_partials[partial_device]
                 event = self._device_hessian_partial_ready.get(
                     torch.device(partial_device)
@@ -2741,7 +2828,7 @@ class GPTQ:
                         diag.mul_(float(previous_samples) / float(total_samples))
                     else:
                         diag.zero_()
-                    for partial_device in sorted(self._device_embedding_counts, key=_device_reduction_key):
+                    for partial_device in _ordered_partial_devices(self._device_embedding_counts):
                         counts = self._device_embedding_counts[partial_device]
                         partial_event = self._device_hessian_partial_ready.get(torch.device(partial_device))
                         if partial_event is not None:
@@ -2886,7 +2973,7 @@ class GPTQ:
                             reduction_staging = torch.empty_like(result_accum)
                 except Exception:
                     reduction_staging = None
-            for partial_device in sorted(self._device_hessian_partials, key=_device_reduction_key):
+            for partial_device in _ordered_partial_devices(self._device_hessian_partials):
                 partial = self._device_hessian_partials[partial_device]
                 partial_device = torch.device(partial_device)
                 partial_event = self._device_hessian_partial_ready.get(partial_device)
@@ -3124,9 +3211,7 @@ class GPTQ:
                     if previous is not source_diag:
                         sources.append(source_diag)
 
-                for partial_device in sorted(
-                    self._device_embedding_counts, key=_device_reduction_key
-                ):
+                for partial_device in _ordered_partial_devices(self._device_embedding_counts):
                     counts = self._device_embedding_counts[partial_device]
                     partial_event = self._device_hessian_partial_ready.get(
                         torch.device(partial_device)
@@ -3183,7 +3268,7 @@ class GPTQ:
                 )
                 if previous is not source_hessian:
                     sources.insert(0, source_hessian)
-            for partial_device in sorted(self._device_hessian_partials, key=_device_reduction_key):
+            for partial_device in _ordered_partial_devices(self._device_hessian_partials):
                 partial = self._device_hessian_partials[partial_device]
                 event = self._device_hessian_partial_ready.get(torch.device(partial_device))
                 if event is not None:
@@ -3216,6 +3301,96 @@ class GPTQ:
     def create_H(self, target_device):
         return torch.zeros((self.columns, self.columns), dtype=torch.float32,
                            device=self._select_hessian_target_device(target_device))
+
+    def _apply_drq(
+        self,
+        Q: torch.Tensor,
+        scale: torch.Tensor,
+        zero: torch.Tensor,
+        g_idx: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        cfg = getattr(self.qcfg, "drq", None)
+        if cfg is None or self._drq_capture is None:
+            return Q, scale
+        try:
+            rows = self._drq_capture.finalize()
+            columns = Q.shape[1]
+            bits = int(self.qcfg.bits)
+            max_code = (1 << bits) - 1
+            group_map = g_idx.to(device=Q.device, dtype=torch.long).reshape(-1)
+            if group_map.numel() != columns:
+                raise ValueError(
+                    f"DRQ: g_idx length {group_map.numel()} does not match {columns}."
+                )
+            scale = scale.to(device=Q.device, dtype=torch.float32)
+            zero = zero.to(device=Q.device, dtype=torch.float32)
+            weight_dtype = self.module.weight.dtype
+            stored_scales = gptq_storage_scales(
+                scale,
+                zero,
+                maxq=max_code,
+                sym=bool(self.qcfg.sym),
+                format_code=getattr(self.qcfg, "format", FORMAT.GPTQ),
+                weight_dtype=weight_dtype,
+                name=f"{self.name}.scales",
+            )
+            zero_cols = zero.index_select(1, group_map)
+
+            def pack_codes(weight: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+                grid_cols = grid.float().index_select(1, group_map)
+                return ((weight.float() + zero_cols * grid_cols) / grid_cols).round().clamp_(0, max_code).long()
+
+            # The base packer recovers codes on the fitted grid. DRQ scores the
+            # resulting codes on the rounded checkpoint grid.
+            codes = pack_codes(Q.to(dtype=weight_dtype), scale)
+            limit = float(torch.finfo(weight_dtype).max)
+            steps = finite_grid_steps(stored_scales.float(), limit).clamp_(max=max_code)
+            zero_int = zero.long()
+            step_int = steps.to(dtype=torch.int64)
+            code_lo = (zero_int - step_int).clamp_(0, max_code)
+            code_hi = (zero_int + step_int).clamp_(0, max_code)
+
+            target = self.clone_module(device=Q.device)
+            if self._tp_pad_cols:
+                target = target[:, : self._original_columns]
+
+            work_dtype = torch.float64 if cfg.dtype == "float64" else torch.float32
+            tolerance = (
+                float(cfg.tolerance)
+                if cfg.tolerance is not None
+                else 0.03
+            )
+            result = refine_drq(
+                weight=target,
+                codes=codes,
+                scales=stored_scales,
+                zeros=zero,
+                g_idx=g_idx,
+                bits=bits,
+                group_size=int(self.qcfg.group_size),
+                rows=rows,
+                alpha=float(cfg.alpha),
+                beta=float(cfg.beta),
+                rounds=int(cfg.rounds),
+                shortlist=int(cfg.shortlist),
+                fractions=(1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 0.5, 1.0),
+                tolerance=tolerance,
+                work_dtype=work_dtype,
+                search_size=int(cfg.search_size),
+                check_size=int(cfg.check_size),
+                seed=int(cfg.seed),
+                code_lo=code_lo,
+                code_hi=code_hi,
+            )
+            replay = result.weight.to(dtype=weight_dtype)
+            if not torch.equal(pack_codes(replay, stored_scales), result.codes):
+                raise ValueError("DRQ: refined codes do not round-trip through the GPTQ packer.")
+            self.drq_diagnostics = dict(result.diagnostics)
+            # Give the base packer the same scale that generated the replay
+            # weight. The FP16 scale is already in its final stored form.
+            return replay, stored_scales
+        finally:
+            self._drq_capture.release()
 
     def _fallback_quantize(
         self,
@@ -3416,6 +3591,7 @@ class GPTQ:
         group_size = effective_group_size if effective_group_size != -1 else self.columns
         g_idx = torch.arange(valid_cols, device=Q.device, dtype=torch.int32) // group_size
 
+        Q, scale = self._apply_drq(Q, scale, zero, g_idx)
         Q = self._narrow_reconstruction(Q)
 
         Q = safe_move_to(Q, self.module.weight.data.device)
@@ -3638,6 +3814,18 @@ class GPTQ:
             self,
             blocksize=128,
     ):
+        with native_correction_precision(
+            getattr(self.module, "target_device", None),
+            self.module.weight.device,
+            None if self.H is None else self.H.device,
+            *self._device_hessian_partials.keys(),
+        ):
+            return self._quantize_guarded(blocksize=blocksize)
+
+    def _quantize_guarded(
+            self,
+            blocksize=128,
+    ):
         config = getattr(self.qcfg, "gsq", None)
         module_name = self._named_module.full_name if self._named_module is not None else self.name
         if getattr(self, "_gsq_active", False) or not gsq_enabled_for(config, module_name):
@@ -3729,7 +3917,7 @@ class GPTQ:
 
         return block_update_available()
 
-    def _mlx_block_fit_spec(self, blocksize):
+    def _mlx_block_fit_spec(self, blocksize, has_energy=False):
         """The grid a block may fit for itself, or ``None`` to keep the caller's fit.
 
         The fit is the only part of the column loop the Metal kernel did not
@@ -3756,9 +3944,7 @@ class GPTQ:
             return None
         if quantizer._maxq_value <= 0:
             return None
-        mse_cfg = getattr(self.qcfg, "mse", None)
-        mse = mse_cfg.norm if isinstance(mse_cfg, MSEConfig) else float(mse_cfg or 0.0)
-        if mse > 0.0:
+        if mse_search_exponent(self.qcfg, has_energy) > 0.0:
             return None
 
         from .mlx_gptq_block import BlockFit
@@ -3792,7 +3978,7 @@ class GPTQ:
             state["zero"].append(target.zero)
             state["now_idx"] += 1
 
-    def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize, correction=None):
+    def _quantize_blocks_mlx(self, W, Q, Hinv, blocksize, correction=None, energy=None):
         """Run the GPTQ block pass with the row-parallel Metal kernel.
 
         Mirrors the eager loop's ordering exactly: processing blocks stop at
@@ -3815,7 +4001,7 @@ class GPTQ:
         group_size = self.qcfg.group_size
         current_group = None
         maxq = self.quantizer._maxq_value
-        fit_spec = self._mlx_block_fit_spec(blocksize)
+        fit_spec = self._mlx_block_fit_spec(blocksize, has_energy=energy is not None)
         grid_state = {"scale": scale, "zero": zero, "now_idx": 1}
         # ``scales``/``zeros`` are unread once the kernel fits the grid itself.
         no_grid = W.new_zeros(W.shape[0]) if fit_spec is not None else None
@@ -3871,7 +4057,10 @@ class GPTQ:
                     current_group = group
                 else:
                     if group != current_group:
-                        self._fit_weight_params(W[:, position : position + group_size])
+                        self._fit_weight_params(
+                            W[:, position : position + group_size],
+                            energy=_column_span(energy, position, position + group_size),
+                        )
                         if group - grid_state["now_idx"] == -1:
                             scale.append(self.quantizer.scale)
                             zero.append(self.quantizer.zero)
@@ -3914,6 +4103,35 @@ class GPTQ:
                 W[:, i2:] -= delta
 
         return scale, zero, loss_total
+
+    @staticmethod
+    def _loss_accumulator(device: torch.device) -> torch.Tensor:
+        # The block sum can exceed FP32 before token normalization. Keep the
+        # scratch buffer in FP32 and widen the accumulator on CPU and CUDA/ROCm.
+        dtype = torch.float64 if device.type in ("cpu", "cuda") else torch.float32
+        return torch.zeros((), dtype=dtype, device=device)
+
+    @staticmethod
+    def _accumulate_block_loss(loss_total: torch.Tensor, losses: torch.Tensor) -> None:
+        if loss_total.dtype != torch.float64:
+            losses.div_(2)
+            loss_total.add_(losses.sum())
+            return
+
+        count = losses.numel()
+        if count == 0:
+            return
+
+        # sum(dtype=float64) allocates a wide copy of the entire block. Scale
+        # the nonnegative scratch in place only if its FP32 sum could overflow.
+        # A power of two preserves ordinary small losses and bounds the scaled
+        # sum to half the FP32 range. Widen and unscale only the block scalar.
+        max_divisor = 2 << (count - 1).bit_length()
+        limit = torch.finfo(losses.dtype).max / max_divisor
+        divisor = losses.amax().gt_(limit).mul_(max_divisor - 1).add_(1)
+        losses.div_(divisor)
+        block_loss = losses.sum().to(dtype=loss_total.dtype).mul_(divisor)
+        loss_total.add_(block_loss, alpha=0.5)
 
     def _normalize_avg_loss(self, loss_sum: float) -> float:
         """Convert the block loss sum to GPTQ's token-normalized average."""
@@ -4060,7 +4278,7 @@ class GPTQ:
 
         # H = self.H.to(device=self.H.device)
 
-        # Capture the NaN-retry diagonal before any activation ordering. The
+        # Capture the retry diagonal before any activation ordering. The mock
         # retry clones ``W`` in natural column order, so a diagonal captured
         # after desc_act/act_group_aware permutation would make ``argsort`` the
         # identity and silently drop act-order from the retried ``g_idx``.
@@ -4069,6 +4287,12 @@ class GPTQ:
             if use_hessian and fallback_configured and not self.qcfg.mock_quantization
             else None
         )
+
+        # ``energy`` follows the natural column order and ``ordered_energy`` the
+        # order the block pass sees, so each fit names the one that matches the
+        # weight it is given.
+        energy = self._search_energy(self.H if use_hessian else None)
+        ordered_energy = energy
 
         # One owner neutralizes calibration-dead columns and then fits the grid
         # this pass reads. Only the ungrouped solve reads the whole-row grid:
@@ -4080,6 +4304,7 @@ class GPTQ:
             hessian=self.H if use_hessian else None,
             correction=qronos_correction,
             fit_whole_row=self.qcfg.group_size == -1,
+            energy=energy,
         )
 
         # g_idx = []
@@ -4093,7 +4318,11 @@ class GPTQ:
             groups = []
             for i in range(0, self.columns, self.qcfg.group_size):
                 quantizer = copy.deepcopy(self.quantizer)
-                self._fit_weight_params(W[:, i: (i + self.qcfg.group_size)], quantizer)
+                self._fit_weight_params(
+                    W[:, i: (i + self.qcfg.group_size)],
+                    quantizer,
+                    energy=_column_span(energy, i, i + self.qcfg.group_size),
+                )
 
                 scale.append(quantizer.scale)
                 zero.append(quantizer.zero)
@@ -4101,6 +4330,7 @@ class GPTQ:
 
         if self.qcfg.desc_act and use_hessian:
             perm = torch.argsort(torch.diag(self.H), descending=True, stable=True)
+            ordered_energy = _gather_columns(energy, perm)
             try:
                 # Allocate the ordered statistics and bounded scratch before
                 # mutating W so the CPU retry starts with natural-order inputs.
@@ -4126,7 +4356,7 @@ class GPTQ:
                     qronos_correction = gather_symmetric_permutation(
                         qronos_correction.to(device=cpu_device), perm
                     )
-                self._fit_weight_params(W)
+                self._fit_weight_params(W, energy=ordered_energy)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
@@ -4154,6 +4384,7 @@ class GPTQ:
             del local_values
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
+            ordered_energy = _gather_columns(energy, final_perm)
             try:
                 # Keep natural-order inputs available until every gather succeeds.
                 H_permuted = gather_symmetric_permutation(self.H, final_perm)
@@ -4178,7 +4409,7 @@ class GPTQ:
                     qronos_correction = gather_symmetric_permutation(
                         qronos_correction.to(device=cpu_device), final_perm
                     )
-                self._fit_weight_params(W)
+                self._fit_weight_params(W, energy=ordered_energy)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
             else:
@@ -4238,7 +4469,7 @@ class GPTQ:
                 W = W.to(device=cpu_device)
                 if qronos_correction is not None:
                     qronos_correction = qronos_correction.to(device=cpu_device)
-                self._fit_weight_params(W)
+                self._fit_weight_params(W, energy=ordered_energy)
                 if self.qcfg.static_groups:
                     scale, zero = _move_static_groups(groups, cpu_device)
                 self._disable_shared_hessian_cache()
@@ -4247,8 +4478,8 @@ class GPTQ:
             Hinv, damp = None, 0.0
 
         # Qronos needs only the first Hessian diagonal for its first code.
-        # The NaN -> mock-quantization retry rebuilds a diagonal matrix from the
-        # natural-order snapshot captured above, then re-runs neutralization and
+        # The mock-quantization retry rebuilds a diagonal matrix from the
+        # natural-order snapshot, then re-runs neutralization and
         # activation ordering so it reproduces the primary column order.
         if Hinv is not None:
             if qronos_correction is not None:
@@ -4280,14 +4511,14 @@ class GPTQ:
                     if dead_columns is not None:
                         W.masked_fill_(dead_columns.to(device=cpu_device).unsqueeze(0), 0.0)
                     if not self.qcfg.static_groups:
-                        self._fit_weight_params(W)
+                        self._fit_weight_params(W, energy=energy)
                     if block_column_perm is not None:
                         W = W[:, block_column_perm.to(device=cpu_device)]
                 else:
                     W = block_input_host
                     block_input_host = None
                     if not self.qcfg.static_groups:
-                        self._fit_weight_params(W)
+                        self._fit_weight_params(W, energy=ordered_energy)
                 if Hinv is not None:
                     Hinv = Hinv.to(device=cpu_device)
                 if qronos_h00 is not None:
@@ -4316,7 +4547,7 @@ class GPTQ:
                         dtype=torch.float32,
                         device=W.device,
                     )
-                    loss_total = torch.zeros((), dtype=torch.float32, device=W.device)
+                    loss_total = self._loss_accumulator(W.device)
                 Q = torch.zeros_like(W)
 
                 fused_block_update = None
@@ -4345,7 +4576,7 @@ class GPTQ:
                     and self._mlx_block_update_supported(W, Hinv, blocksize)
                 ):
                     scale, zero, loss_total = self._quantize_blocks_mlx(
-                        W, Q, Hinv, blocksize
+                        W, Q, Hinv, blocksize, energy=ordered_energy
                     )
                     break
 
@@ -4375,6 +4606,7 @@ class GPTQ:
                                     )
                                     self._fit_weight_params(
                                         W[:, group_start:group_end],
+                                        energy=_column_span(ordered_energy, group_start, group_end),
                                     )
                                     scale.append(self.quantizer.scale)
                                     zero.append(self.quantizer.zero)
@@ -4469,7 +4701,10 @@ class GPTQ:
                                 if block_group_size != -1:
                                     if not self.qcfg.static_groups:
                                         if i1 % block_group_size == 0:
-                                            self._fit_weight_params(W[:, i1 : i1 + block_group_size])
+                                            self._fit_weight_params(
+                                                W[:, i1 : i1 + block_group_size],
+                                                energy=_column_span(ordered_energy, i1, i1 + block_group_size),
+                                            )
                                         if (i1 // block_group_size) - now_idx == -1:
                                             scale.append(self.quantizer.scale)
                                             zero.append(self.quantizer.zero)
@@ -4504,7 +4739,12 @@ class GPTQ:
                                     if self.qcfg.group_size != -1:
                                         if not self.qcfg.static_groups:
                                             if column % self.qcfg.group_size == 0:
-                                                self._fit_weight_params(W[:, column : column + self.qcfg.group_size])
+                                                self._fit_weight_params(
+                                                    W[:, column : column + self.qcfg.group_size],
+                                                    energy=_column_span(
+                                                        ordered_energy, column, column + self.qcfg.group_size
+                                                    ),
+                                                )
                                             if (column // self.qcfg.group_size) - now_idx == -1:
                                                 scale.append(self.quantizer.scale)
                                                 zero.append(self.quantizer.zero)
@@ -4562,7 +4802,12 @@ class GPTQ:
                                 if self.qcfg.group_size != -1:
                                     if not self.qcfg.static_groups:
                                         if (i1 + i) % self.qcfg.group_size == 0:
-                                            self._fit_weight_params(W[:, (i1 + i) : (i1 + i + self.qcfg.group_size)])
+                                            self._fit_weight_params(
+                                                W[:, (i1 + i) : (i1 + i + self.qcfg.group_size)],
+                                                energy=_column_span(
+                                                    ordered_energy, i1 + i, i1 + i + self.qcfg.group_size
+                                                ),
+                                            )
 
                                         if ((i1 + i) // self.qcfg.group_size) - now_idx == -1:
                                             scale.append(self.quantizer.scale)
@@ -4611,8 +4856,7 @@ class GPTQ:
                                     W1[:, i:] -= delta.unsqueeze(1) * Hinv1[i, i:]
 
                         if Hinv is not None:
-                            Losses1.div_(2)
-                            loss_total.add_(Losses1.sum())
+                            self._accumulate_block_loss(loss_total, Losses1)
                             _propagate_block_error(W[:, i2:], Err1, Hinv[i1:i2, i2:])
 
                         del W1, Q1, Err1, Losses1
@@ -4637,17 +4881,17 @@ class GPTQ:
             if self.nsamples != 0:
                 avg_loss = self._normalize_avg_loss(loss_total.item())
 
-                if math.isnan(avg_loss):
+                if not math.isfinite(avg_loss):
                     print("Losses sum item:", loss_total.item())
                     if fallback_configured:
-                        log.info(f"Quantization: Failed due to `NaN` loss for `{self.name}`, use mock quantization retry for `{self.name}`")
+                        log.info(f"Quantization: Failed due to non-finite loss for `{self.name}`, use mock quantization retry for `{self.name}`")
                         del loss_total, loss_scratch, Q, W
                         if retry_hessian_diag is not None:
                             self.H = torch.diag(retry_hessian_diag)
                         self.qcfg.mock_quantization = True
                         return self.quantize(blocksize=blocksize)
                     else:
-                        raise ValueError(f"Quantization: Failed due to `NaN` loss for `{self.name}`, please try increasing calibration data samples or enable fallback=True")
+                        raise ValueError(f"Quantization: Failed due to non-finite loss for `{self.name}`, please try increasing calibration data samples or enable fallback=True")
             else:
                 if fallback_configured:
                     log.warn(f"Quantization: Module `{self.name}` -> using fail safe mode. Please check if calibration data is sufficient.")
@@ -4696,8 +4940,6 @@ class GPTQ:
             Q = Q[:, :valid_cols]
             g_idx = g_idx[:valid_cols]
 
-        Q = self._narrow_reconstruction(Q)
-
         if scale == []:
             scale.append(self.quantizer.scale)
             zero.append(self.quantizer.zero)
@@ -4711,6 +4953,9 @@ class GPTQ:
             zero = self.truncate_last_dim(zero, valid_cols)
 
         scale, zero = self._sanitize_scale_and_log(scale, zero)
+
+        Q, scale = self._apply_drq(Q, scale, zero, g_idx)
+        Q = self._narrow_reconstruction(Q)
 
         if cpu_fallback_used and Q.device != result_device:
             log.info(
@@ -4844,6 +5089,8 @@ class GPTQ:
     def free(self):
         self.release_replay_pack()
         self.release_hessian_state()
+        if self._drq_capture is not None:
+            self._drq_capture.release()
         if hasattr(self, "_H_diag"):
             del self._H_diag
         self._device_embedding_counts.clear()

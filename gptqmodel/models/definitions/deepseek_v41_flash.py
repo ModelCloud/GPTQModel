@@ -21,6 +21,7 @@ from ..local import LocalModelLoader
 
 
 class DeepSeekV41FlashQModel(BaseQModel):
+    owns_weight_dtypes = True
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.deepseek_v41_flash.configuration.DeepSeekV41FlashConfig",
         model_class="gptqmodel.models.ports.deepseek_v41_flash.modeling.DeepSeekV41FlashForCausalLM",

@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from ..model_entry import TypedModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
-from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave
+from ..native.deepseek_v3.modeling_deepseek_v3 import apply_rotary_pos_emb_interleave, yarn_apply_mscale
 from ..native.deepseek_v32.modeling_deepseek_v32 import (
     DeepseekV32Attention,
     DeepseekV32Experts,
@@ -124,14 +124,17 @@ class _IndexedAttention(nn.Module):
 
     def __init__(self, config, idx):
         super().__init__()
+        self.config = config
         self.layer_idx = idx
+        self.attention_dropout = config.attention_dropout
         self.num_heads = config.attention_heads
         self.qk_nope_head_dim = config.qk_nope_head_dim
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
         self.qk_head_dim = config.qk_head_dim
         self.v_head_dim = config.v_head_dim
-        self.scaling = self.qk_head_dim**-0.5
+        self.is_causal = True
+        self.scaling = yarn_apply_mscale(config.rope_parameters, self.qk_head_dim**-0.5)
         self.sinks = nn.Parameter(torch.full((self.num_heads,), config.learnable_sink_init))
         self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
         self.q_a_layernorm = DeepseekV32RMSNorm(config.q_lora_rank, config.projection_norm_eps)
@@ -163,13 +166,26 @@ class _IndexedAttention(nn.Module):
         keys, values = self.expand_kv(kv, kr)
         if self.indexer is not None:
             indices = self.indexer(x, q_latent, embedding, mask[:, 0], positions, cache=cache)
-        selected = torch.zeros((b, t, keys.shape[-2]), dtype=torch.bool, device=x.device).scatter_(
-            -1, indices.long(), True
-        )
+        kv_length = keys.shape[-2]
+        valid = (indices >= 0) & (indices < kv_length)
+        selected = torch.zeros((b, t, kv_length), dtype=torch.int32, device=x.device).scatter_add_(
+            -1, indices.clamp(0, kv_length - 1).long(), valid.int()
+        ).ne(0)
+        if mask is not None:
+            allowed = mask[:, 0]
+            allowed = allowed if allowed.dtype == torch.bool else allowed == 0
+            selected = selected & allowed
         scores = torch.cat([q0, qr], -1) @ keys.transpose(-2, -1) * self.scaling
-        scores = (scores + mask).masked_fill(~selected[:, None], float("-inf"))
-        bins = self.sinks.to(scores.dtype).view(1, -1, 1, 1).expand(b, -1, t, 1)
-        probs = torch.cat((scores, bins), -1).float().softmax(-1)[..., :-1].to(x.dtype)
+        if mask is not None:
+            scores = scores + mask
+        scores = scores.masked_fill(~selected[:, None], torch.finfo(scores.dtype).min)
+        bins = self.sinks.view(1, -1, 1, 1).expand(b, -1, t, 1)
+        logits = torch.cat((scores, bins), -1)
+        logits = logits - logits.amax(dim=-1, keepdim=True)
+        probs = F.softmax(logits, dim=-1, dtype=logits.dtype)[..., :-1]
+        probs = F.dropout(
+            probs, p=self.attention_dropout if self.training else 0.0, training=self.training
+        ).to(values.dtype)
         context = (probs @ values).transpose(1, 2).reshape(b, t, -1)
         return self.out(context * self.gate(x).sigmoid()), indices
 
@@ -354,6 +370,8 @@ class _PatchMerger(nn.Module):
 
 class HYV4VLVisionModel(TypedModelBase):
     config_class = HYV4VLVisionConfig
+    _supports_sdpa = True
+    _supports_attention_backend = True
 
     def __init__(self, config):
         super().__init__(config)

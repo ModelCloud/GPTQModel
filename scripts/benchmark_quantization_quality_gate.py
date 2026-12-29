@@ -57,6 +57,7 @@ from gptqmodel.quantization.config import (
     OmniQuantConfig,
     QEPConfig,
     RTNConfig,
+    TesseraQConfig,
 )
 from gptqmodel_torch.tokenization._framework import load_tokenizer
 
@@ -76,6 +77,7 @@ LPCD_PAIRS = {
 }
 ALL_CONFIGS = (
     "gptq4", "gptq4_desc_act", "gptq3", "gptq4_asym", "rtn4", "rtn4_asym", "awq4", "awq4_sym", "nf12", "nvfp4",
+    "tesseraq4", "tesseraq2",
     "qep4", "lpcd4", "qep_lpcd4", *LPCD_PAIRS, "mdbf",
     "omniquant4", "omniquant3", "omniquant4_lwc", "omniquant4_let",
 )
@@ -120,6 +122,9 @@ def _build_config(
     omniquant_lwc_lr=5e-3,
     omniquant_let_lr=1e-2,
     omniquant_alpha=0.5,
+    tesseraq_thresholds=(0.8, 0.65, 0.5, 0.43, 0.38, 0.34, 0.3, 0.27, 0.24, 0.21, 0.18, 0.15, 0.12, 0.10, 0.08, 0.06, 0.04, 0.02, 0.01, 0.005),
+    tesseraq_iterations=250,
+    tesseraq_batch_size=4,
 ):
     common = {
         "bits": 4,
@@ -201,6 +206,18 @@ def _build_config(
             ),
             BACKEND.AUTO,
         )
+    if name in ("tesseraq4", "tesseraq2"):
+        bits = 4 if name == "tesseraq4" else 2
+        return (
+            TesseraQConfig(
+                **{**common, "bits": bits, "sym": False},
+                thresholds=tuple(tesseraq_thresholds),
+                rounds=len(tesseraq_thresholds),
+                iterations=tesseraq_iterations,
+                batch_size=tesseraq_batch_size,
+            ),
+            BACKEND.GPTQ_TORCH,
+        )
     raise ValueError(f"unknown config {name!r}")
 
 
@@ -262,7 +279,9 @@ def _first_divergence(reference: Sequence[int], candidate: Sequence[int]) -> Opt
 def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[str, Any]:
     qcfg, backend = _build_config(
         name, args.device, mdbf_target_bits=args.mdbf_target_bits, mdbf_admm_steps=args.mdbf_admm_steps,
-        mdbf_admm_reg=args.mdbf_admm_reg, omniquant_epochs=args.omniquant_epochs,
+        mdbf_admm_reg=args.mdbf_admm_reg, tesseraq_thresholds=args.tesseraq_thresholds,
+        tesseraq_iterations=args.tesseraq_iterations, tesseraq_batch_size=args.tesseraq_batch_size,
+        omniquant_epochs=args.omniquant_epochs,
         omniquant_lwc_lr=args.omniquant_lwc_lr, omniquant_let_lr=args.omniquant_let_lr,
         omniquant_alpha=args.omniquant_alpha,
     )
@@ -286,7 +305,15 @@ def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[
     )
     quantize_seconds = time.perf_counter() - started
 
-    with tempfile.TemporaryDirectory(prefix=f"quality-gate-{name}-") as saved:
+    if args.save_dir:
+        saved = str(Path(args.save_dir) / name)
+        Path(saved).mkdir(parents=True, exist_ok=True)
+        cleanup_saved = False
+    else:
+        saved_dir = tempfile.TemporaryDirectory(prefix=f"quality-gate-{name}-")
+        saved = saved_dir.name
+        cleanup_saved = True
+    try:
         started = time.perf_counter()
         model.save(saved)
         save_seconds = time.perf_counter() - started
@@ -311,6 +338,9 @@ def _run_config(name: str, dense, tokenizer, calib_ids, eval_ids, args) -> Dict[
                     "exact_match": token_ids == baseline["token_ids"],
                 }
             )
+    finally:
+        if cleanup_saved:
+            saved_dir.cleanup()
 
     metrics.update(
         {
@@ -335,6 +365,11 @@ def main() -> None:
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--output", default="artifacts/quantization_quality_gate.json")
     parser.add_argument(
+        "--save-dir",
+        type=Path,
+        help="persist quantized checkpoints under this directory instead of a temporary directory",
+    )
+    parser.add_argument(
         "--configs",
         default="gptq4,gptq4_desc_act,gptq3,awq4,awq4_sym,rtn4",
         help=(
@@ -349,6 +384,13 @@ def main() -> None:
     parser.add_argument("--omniquant-lwc-lr", type=float, default=5e-3)
     parser.add_argument("--omniquant-let-lr", type=float, default=1e-2)
     parser.add_argument("--omniquant-alpha", type=float, default=0.5)
+    parser.add_argument(
+        "--tesseraq-thresholds",
+        default="0.8,0.65,0.5,0.43,0.38,0.34,0.3,0.27,0.24,0.21,0.18,0.15,0.12,0.10,0.08,0.06,0.04,0.02,0.01,0.005",
+        help="comma-separated TesseraQ hardening schedule (one entry per round)",
+    )
+    parser.add_argument("--tesseraq-iterations", type=int, default=250)
+    parser.add_argument("--tesseraq-batch-size", type=int, default=4)
     parser.add_argument("--calibration-text", type=Path, help="local calibration text instead of WikiText-2 train")
     parser.add_argument("--eval-text", type=Path, help="separate local evaluation text instead of WikiText-2 test")
     parser.add_argument("--calibration-tokens", type=int, default=2048)
@@ -360,6 +402,9 @@ def main() -> None:
     parser.add_argument("--max-batches", type=int, default=8)
     parser.add_argument("--max-new-tokens", type=int, default=32)
     args = parser.parse_args()
+    args.tesseraq_thresholds = tuple(
+        float(part) for part in args.tesseraq_thresholds.split(",") if part.strip()
+    )
 
     torch.manual_seed(0)
     tokenizer = load_tokenizer(args.model)

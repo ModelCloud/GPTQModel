@@ -33,6 +33,7 @@ from .config import (
                      KronQConfig,
                      ReCastConfig,
                      EBSSConfig,
+                     DRQConfig,
                      EXL3Config,
                      Fallback,
                      FallbackStrategy,
@@ -56,6 +57,7 @@ from .config import (
                      NormType,
                      OstQuantConfig,
                      OmniQuantConfig,
+                     QescConfig,
                      ParoConfig,
                      PreProcessorCode,
                      PreProcessorConfig,
@@ -87,6 +89,7 @@ from .config import (
                      TensorParallelPadderConfig,
                      TWLAConfig,
                      TSGOConfig,
+                     TesseraQConfig,
                      VPTQConfig,
                      TetraConfig,
                      LLVQConfig,
@@ -98,6 +101,12 @@ from .config import (
 )
 from .config import (
                      GSQConfig as GSQConfig,
+)
+from .exl3_solver import (
+                     BestOf,
+                     GoldenSectionScaleSolverConfig,
+                     HeldOut,
+                     LDLQSolverConfig,
 )
 from .admmq import ADMMQ
 from .quantease import QuantEase
@@ -140,6 +149,7 @@ from .protocol import (
                      smoothquant,
 )
 from .quantizer import Quantizer, quantize
+from .recipe import KEEP, DynamicModuleTargeting, RecipeMix, T
 from .rtn import RTN
 from .sinq import SINQ
 from .cdquant import CDQuant

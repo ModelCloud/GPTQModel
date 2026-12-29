@@ -264,6 +264,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.grinmoe.configuration_grinmoe.GRINMoEConfig": [
         "grinmoe"
     ],
+    "gptqmodel.models.ports.grounding_dino.configuration.GroundingDinoConfig": [
+        "grounding-dino"
+    ],
     "gptqmodel.models.ports.hubert.configuration.HubertConfig": [
         "hubert"
     ],
@@ -434,6 +437,18 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.longt5.configuration.LongT5Config": [
         "longt5"
     ],
+    "gptqmodel.models.ports.rt_detr_v2.configuration.RTDetrV2Config": [
+        "rt_detr_v2"
+    ],
+    "gptqmodel.models.ports.d_fine.configuration.DFineConfig": [
+        "d_fine"
+    ],
+    "gptqmodel.models.ports.fsmt.configuration.FSMTConfig": [
+        "fsmt"
+    ],
+    "gptqmodel.models.ports.vits.configuration.VitsConfig": [
+        "vits"
+    ],
     "gptqmodel.models.ports.m2m100.configuration.M2M100Config": [
         "m2m_100"
     ],
@@ -472,6 +487,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.minicpmv.configuration_minicpm.MiniCPMVConfig": [
         "minicpmv"
+    ],
+    "gptqmodel.models.ports.minicpmv4_7.configuration.MiniCPMV4_7Config": [
+        "minicpmv4_7"
     ],
     "gptqmodel.models.ports.minimax_m2.configuration_minimax.MiniMaxText01Config": [
         "minimax"
@@ -661,6 +679,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig": [
         "mllama_text_model"
     ],
+    "gptqmodel.models.ports.kyutai_speech_to_text.configuration.KyutaiSpeechToTextConfig": [
+        "kyutai_speech_to_text"
+    ],
+    "gptqmodel.models.ports.native.nemotron_asr_streaming.configuration.NemotronAsrStreamingConfig": [
+        "nemotron_asr_streaming"
+    ],
     "gptqmodel.models.ports.native.parakeet.configuration_parakeet.ParakeetCTCConfig": [
         "parakeet_ctc"
     ],
@@ -751,8 +775,18 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.pp_formulanet.configuration.PPFormulaNetConfig": [
         "pp_formulanet"
     ],
+    "gptqmodel.models.ports.depth_anything.configuration.DepthAnythingConfig": ["depth_anything"],
     "gptqmodel.models.ports.pp_ocrv5_mobile_rec.configuration.PPOCRV5MobileRecConfig": [
         "pp_ocrv5_mobile_rec"
+    ],
+    "gptqmodel.models.ports.pp_ocrv5_server_rec.configuration.PPOCRV5ServerRecConfig": [
+        "pp_ocrv5_server_rec"
+    ],
+    "gptqmodel.models.ports.pp_ocrv6_rec.configuration.PPOCRV6SmallRecConfig": [
+        "pp_ocrv6_small_rec"
+    ],
+    "gptqmodel.models.ports.pp_ocrv6_rec.configuration.PPOCRV6TinyRecConfig": [
+        "pp_ocrv6_tiny_rec"
     ],
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
@@ -875,6 +909,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.step_robotics.configuration_step_robotics.StepRoboticsConfig": [
         "step_robotics"
     ],
+    "gptqmodel.models.ports.switch_transformers.configuration.SwitchTransformersConfig": [
+        "switch_transformers"
+    ],
     "gptqmodel.models.ports.t5.configuration.MT5Config": [
         "mt5"
     ],
@@ -906,11 +943,26 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.video_llama_3.configuration.VideoLlama3Config": [
         "video_llama_3"
     ],
+    "gptqmodel.models.ports.hyperclovax_vision_v2.configuration.HyperCLOVAXVisionV2Config": [
+        "hyperclovax_vision_v2"
+    ],
     "gptqmodel.models.ports.video_llava.configuration.VideoLlavaConfig": [
         "video_llava"
     ],
     "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
         "vipllava"
+    ],
+    "gptqmodel.models.ports.vibevoice_asr.configuration.VibeVoiceAsrConfig": [
+        "vibevoice_asr"
+    ],
+    "gptqmodel.models.ports.audioflamingo3.configuration.AudioFlamingo3Config": [
+        "audioflamingo3"
+    ],
+    "gptqmodel.models.ports.musicflamingo.configuration.MusicFlamingoConfig": [
+        "musicflamingo"
+    ],
+    "gptqmodel.models.ports.voxtral_realtime.configuration.VoxtralRealtimeConfig": [
+        "voxtral_realtime"
     ],
     "gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config": [
         "wav2vec2"

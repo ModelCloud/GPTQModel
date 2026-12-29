@@ -171,6 +171,21 @@ def test_ternary_reference_bytes_and_rejection():
     ).tolist() == [[2, 2]]
 
 
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(("mode", "byte", "message"), (
+    ("signed", 0x10, "non-zero padding bits"),
+    ("ternary", 9, "partial byte"),
+    ("ternary", 243, "full byte"),
+))
+def test_decode_rejects_invalid_packed_values(device, mode, byte, message):
+    scales = torch.ones((1, 1), device=device, dtype=torch.float16)
+    packed = torch.tensor([[byte]], device=device, dtype=torch.uint8)
+    with pytest.raises(ValueError, match=message):
+        codec.decode_recast_weight(
+            packed, scales, None, in_features=2, group_size=-1, bits=2, mode=mode
+        )
+
+
 def test_payload_bytes_and_bpw():
     signed = codec.recast_payload_bytes(4096, 4096, 128, 2, "signed")
     asym = codec.recast_payload_bytes(4096, 4096, 128, 2, "asymmetric")

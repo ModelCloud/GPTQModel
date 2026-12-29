@@ -1,0 +1,6 @@
+VibeVoice ASR is an independent GPT-QModel implementation.
+The published checkpoint configuration, tensor metadata, and public reference
+outputs define the implemented behavior.
+
+Checkpoint: https://huggingface.co/microsoft/VibeVoice-ASR-HF
+Behavioral test oracle: Transformers 5.26.0 VibeVoice ASR.

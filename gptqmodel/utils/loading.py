@@ -315,6 +315,7 @@ def assert_loaded_model_state(
     ):
         keep_in_fp32 = _compile_keep_in_fp32_matcher(model)
         storage_parameters = _checkpoint_exact_dtype_parameter_names(model)
+        planned = getattr(model, "_planned_storage_dtypes", {})
         dtypes = Counter()
         meta = []
         for name, parameter in named_parameters():
@@ -325,6 +326,10 @@ def assert_loaded_model_state(
                 meta.append(name)
                 continue
             if is_storage:
+                continue
+            if name in planned:
+                if parameter.dtype != planned[name]:
+                    problems.append(f"{name} has dtype {parameter.dtype}, expected {planned[name]}")
                 continue
             if (
                 parameter.dtype is torch.float32

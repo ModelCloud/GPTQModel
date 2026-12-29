@@ -22,19 +22,20 @@ authors' reference repository.
 ResComp is nested inside `GPTQConfig` like `gptaq` and `foem`:
 
 ```python
-from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel import GPTQConfig, Quantize
 from gptqmodel.quantization import ResCompConfig
 
-model = GPTQModel.load(
-    src="Qwen/Qwen3-0.6B",
-    quant=GPTQConfig(
+job = Quantize(
+    GPTQConfig(
         bits=4,
         group_size=128,
         desc_act=False,
         rescomp=ResCompConfig(alpha=1.0, beta=1.0),
     ),
+    model="Qwen/Qwen3-0.6B",
+    data=calibration,
 )
-model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
+run = job.Run()
 ```
 
 `rescomp` accepts a `ResCompConfig`, a plain `dict`, `True` for the defaults,
@@ -98,6 +99,8 @@ chosen codes for the existing GPTQ inference kernels.
 - ResComp requires native activation capture and cannot be combined with
   `gptaq`, `foem`, `qep`, `lpcd`, `g2ptq`, `jointq`, `moequant`, GSQ, ADMM-Q,
   QQQ, TWLA, or OSTQuant.
+- With `mock_quantization`, both coefficients must be zero for any ResComp
+  setting that applies. GPT-QModel then selects plain GPTQ mock mode.
 - Checkpoint resume (`checkpoint=`) requires the correction to be disabled.
 - The authors' `org`/`allw` cross-block variants are approximations of the
   exact per-column update and are not implemented; this implementation uses

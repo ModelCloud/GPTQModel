@@ -30,7 +30,7 @@ from ..utils.logger import setup_logger
 from ..utils.metal_linalg import qr as _metal_qr
 from ..utils.p2p import safe_move_to
 from ..utils.triangular import solve_triangular as _solve_triangular
-from .device_order import device_reduction_key as _device_reduction_key
+from .device_order import ordered_partial_devices as _ordered_partial_devices
 from .gptq import recover_damped_hessian_factor
 from .quantizer import _neutralize_dead_columns
 from .tetra_codec import (
@@ -381,7 +381,7 @@ class Tetra:
             merged = torch.zeros(
                 (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target
             )
-        for device in sorted(self._device_hessian_partials, key=_device_reduction_key):
+        for device in _ordered_partial_devices(self._device_hessian_partials):
             partial = self._device_hessian_partials.pop(device)
             merged.add_(safe_move_to(partial, target, dtype=_HESSIAN_DTYPE))
             del partial

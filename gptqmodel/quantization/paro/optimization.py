@@ -1556,11 +1556,18 @@ def _fold_epoch_loss(
     dtype inside a single kernel. The accumulator is private to the stage loop and
     the first fold allocates with ``copy=True`` so it can never alias the live
     loss, which makes the in-place write invisible to every caller.
+
+    MPS has no float64, so there the fp64 total lives on the host and each step
+    loss is copied to it. The fold is the same binary64 sum; CUDA and CPU keep
+    the device-side accumulator.
     """
     step_loss = loss.detach()
     if accumulator is None:
+        if step_loss.device.type == "mps":
+            # Two steps: the MPS copy path rejects a direct device+dtype change to float64.
+            return step_loss.to(device="cpu").to(dtype=torch.float64)
         return step_loss.to(torch.float64, copy=True)
-    accumulator.add_(step_loss)
+    accumulator.add_(step_loss.to(device=accumulator.device))
     return accumulator
 
 

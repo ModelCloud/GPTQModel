@@ -84,6 +84,8 @@ pangu-alpha = [
 ]
 moses = ["sacremoses>=0.2"]
 roformer = ["rjieba"]
+# Install `requirements/test.txt` as well. It holds the Transformers test oracle,
+# which published metadata must not name (tests/test_wheel_metadata_no_transformers.py).
 test = [
     "pillow>=13.0.0",
     "requests>=2.34.2",
@@ -126,12 +128,6 @@ gguf = [
     "llama-cpp-python>=0.3.37",
     "numpy>=2.4.6; python_version < \"3.12\"",
     "numpy>=2.5.4; python_version >= \"3.12\"",
-]
-hf = [
-    "optimum>=2.3.0",
-]
-eval = [
-    "Evalution>=0.0.22",
 ]
 triton = [
     "triton>=3.8.0; python_version < \"3.15\"",

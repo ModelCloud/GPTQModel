@@ -1,0 +1,5 @@
+FSMT is a GPT-QModel clean-room implementation of the Fairseq translation checkpoint layout.
+The GPT-QModel Marian/BART layers provide post-norm Transformer attention, masking, and caches.
+The tested behavior is defined by Transformers 5.26.0 models/fsmt and by
+facebook/wmt19-en-de revision 857182e5c5204797a05cec7953d6a55b26831552.
+Tokenicer provides the tokenizer and Moses normalization.

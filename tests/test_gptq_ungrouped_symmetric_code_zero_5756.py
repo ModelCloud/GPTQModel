@@ -33,6 +33,7 @@ def _task(weight=WEIGHT, *, group_size=-1, mock=False, fallback=None, quantizer_
         act_group_aware=False,
         mock_quantization=mock,
         fallback=fallback,
+        mse=0,  # the oracle is the full-range grid
     )
     task = GPTQ(layer, qcfg)
     if quantizer_cls is not None:

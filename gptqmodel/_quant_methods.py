@@ -34,8 +34,10 @@ EXPORTED_QUANT_METHOD_NAMES = {
     "signround": "gptq",
     "vqround": "gptq",
     "ostquant": "gptq",
+    "qesc": "gptq",
     "tsgo": "gptq",
     "omniquant": "gptq",
+    "tesseraq": "gptq",
     "sinq": SINQ_EXPORT_QUANT_METHOD,
 }
 

@@ -82,6 +82,16 @@
       }
     }
   },
+  "audioflamingo3": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/audioflamingo3/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "axk1": {
     "default": {
       "layers": {
@@ -520,6 +530,16 @@
       }
     }
   },
+  "d_fine": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/d_fine/config.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
   "data2vec-audio": {
     "default": {
       "layers": {
@@ -684,6 +704,16 @@
       "layers": {
         "language.model.layers": [
         {"layers": "0-29", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa"], "boundary": "self_attn", "feature": "self_attn.q_a_proj", "status": "ok"}, {"source": "self_attn.kv_b_proj", "targets": ["self_attn.out"], "boundary": null, "feature": "self_attn.out", "status": "drop:width"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "depth_anything": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/depth_anything/config.json"},
+      "layers": {
+        "backbone.encoder.layers": [
+        {"layers": "0-11", "groups": []}
         ]
       }
     }
@@ -1469,6 +1499,16 @@
       }
     }
   },
+  "grounding-dino": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/grounding_dino/config.json"},
+      "layers": {
+        "model.text_backbone.encoder.layer": [
+        {"layers": "0-11", "groups": [{"source": "attention.self.v", "targets": ["attention.output.out"], "boundary": null, "feature": "attention.output.out", "status": "ok"}]}
+        ]
+      }
+    }
+  },
   "helium": {
     "default": {
       "layers": {
@@ -1591,6 +1631,16 @@
       "layers": {
         "model.layers": [
         {"layers": "0-31", "groups": [{"source": "input_layernorm", "targets": ["mamba.in_proj"], "boundary": "mamba.in_proj", "feature": "mamba.in_proj", "status": "ok"}, {"#": [0, 0], "each": [{"source": "pre_moe_layernorm", "targets": ["moe.experts.#.gate", "moe.experts.#.up"], "boundary": "moe", "feature": "moe", "status": "ok"}, {"source": "moe.experts.#.up", "targets": ["moe.experts.#.down"], "boundary": null, "feature": "moe.experts.#.down", "status": "ok"}]}]}
+        ]
+      }
+    }
+  },
+  "hyperclovax_vision_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/hyperclovax_vision_v2/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-71", "groups": []}
         ]
       }
     }
@@ -2085,6 +2135,16 @@
       }
     }
   },
+  "kyutai_speech_to_text": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/kyutai_speech_to_text/config.json"},
+      "layers": {
+        "model.layers": [
+        {"layers": "0-47", "groups": []}
+        ]
+      }
+    }
+  },
   "laguna": {
     "default": {
       "layers": {
@@ -2292,6 +2352,16 @@
       "layers": {
         "model.language_model.layers": [
         {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "vibevoice_asr": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vibevoice_asr/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-27", "groups": []}
         ]
       }
     }
@@ -2642,6 +2712,16 @@
       }
     }
   },
+  "minicpmv4_7": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/minicpmv4_7/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "minimax": {
     "default": {
       "layers": {
@@ -2843,6 +2923,16 @@
       }
     }
   },
+  "musicflamingo": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/musicflamingo/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "musicgen": {
     "default": {
       "layers": {
@@ -3011,6 +3101,16 @@
       "layers": {
         "model.language_model.layers": [
           {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
+  "fsmt": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/fsmt/config.json"},
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-5", "groups": []}
         ]
       }
     }
@@ -3293,6 +3393,15 @@
       }
     }
   },
+  "nemotron_asr_streaming": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
   "parakeet_ctc": {
     "default": {
       "layers": {
@@ -3465,6 +3574,34 @@
       "layers": {
         "encoder.layers": [
         {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv5_server_rec": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/pp_ocrv5_server_rec/config.json"},
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv6_small_rec": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "pp_ocrv6_tiny_rec": {
+    "default": {
+      "layers": {
+        "encoder.layers": [
+        {"layers": "0", "groups": []}
         ]
       }
     }
@@ -3917,6 +4054,16 @@
       }
     }
   },
+  "rt_detr_v2": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/rt_detr_v2/r18vd.json"},
+      "layers": {
+        "model.encoder.layers": [
+        {"layers": "0", "groups": []}
+        ]
+      }
+    }
+  },
   "rwkv": {
     "default": {
       "layers": {
@@ -4145,6 +4292,16 @@
       }
     }
   },
+  "switch_transformers": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/switch_transformers/config.json"},
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "t5": {
     "default": {
       "layers": {
@@ -4263,11 +4420,30 @@
       }
     }
   },
+  "vits": {
+    "default": {
+      "spec": {"fixture": "fixtures/ports/vits/mms_tts_eng.json"},
+      "layers": {
+        "text_encoder.encoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "voxtral": {
     "default": {
       "layers": {
         "model.language_model.layers": [
         {"layers": "0-29", "groups": [{"source": "input_layernorm", "targets": ["self_attn.q", "self_attn.k", "self_attn.v"], "boundary": "self_attn", "feature": "self_attn.q", "status": "ok"}, {"source": "post_attention_layernorm", "targets": ["mlp.gate", "mlp.up"], "boundary": "mlp", "feature": "mlp.gate", "status": "ok"}, {"source": "mlp.up", "targets": ["mlp.down"], "boundary": null, "feature": "mlp.down", "status": "ok"}]}
+        ]
+      }
+    }
+  },
+  "voxtral_realtime": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-25", "groups": []}
         ]
       }
     }

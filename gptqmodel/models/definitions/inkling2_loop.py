@@ -580,5 +580,11 @@ class Inkling2LoopQModel(LoopedLayerCaptureMixin, BaseQModel):
         additional_inputs["attention_mask"] = mask_factory(**mask_kwargs)
         return additional_inputs
 
+    def capture_layer_type_replay_kwargs(
+        self, args, kwargs, batch_device, layer_input_kwargs
+    ):
+        # Inkling 2 uses hybrid_sliding/hybrid patterns rebuilt in prepare_layer_replay_kwargs.
+        return layer_input_kwargs
+
 
 __all__ = ["Inkling2LoopQModel"]

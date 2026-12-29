@@ -55,7 +55,7 @@ def test_kronq_tiny_model_quantize_save_reload(tmp_path, device):
         group_size=8,
         desc_act=True,
         alpha=0.25,
-        block_size=8,
+        block_size=13,
         seed=7,
         fisher_samples=1,
         dynamic={r"+:^model\.layers\.0\.self_attn\.q$": {"bits": 2}},

@@ -14,6 +14,7 @@ reference inventories, not a promise that every combination works on every devic
 | [SignRound](signround.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [QuantEase](quantease.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [VQRound](vqround.md)      | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [TesseraQ](tesseraq.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OSTQuant](ostquant.md)    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [TSGO](tsgo.md)            | ✅          | ✅ | ✅ | ✅ | ✅             |
 | [OmniQuant](omniquant.md)  | ✅          | ✅ | ✅ | ✅ | ✅             |
@@ -46,6 +47,7 @@ reference inventories, not a promise that every combination works on every devic
 | JointQ                    | ✅          | ✅ | ✅ | ✅ | ✅             |
 | MagR (GPTQ/RTN preprocessing) | ✅      | ✅ | ✅ | ✅ | ✅             |
 | Qronos                    | ✅          | ✅ | ✅ | ✅ | ✅             |
+| [DRQ](drq.md) (GPTQ/AWQ post-quantization) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | GSQ (GPTQ, AWQ, RTN, QQQ, Paro) | ✅ | Existing format† | Existing format† | Existing format† | Existing format† |
 | [LeapQuant](leapquant.md) (recurrent state) | ✅ | x | x | x | x |
 | [TurboQuant](turboquant.md) (KV cache) | ✅ | x | x | x | x |
@@ -53,7 +55,7 @@ reference inventories, not a promise that every combination works on every devic
 
 `GGUF`, `EXL3`, `Paro`, `VPTQ`, `MACaQ`, `NF12`, and `SINQ` are currently native GPT-QModel quantization/runtime paths. SINQ publishes the non-colliding `gptqmodel_sinq` name because Transformers 5.23's `SinqHfQuantizer` owns the plain `sinq` name with a different `W_q`/`meta` layout; load SINQ checkpoints only with `GPTQModel.load`, and treat 2-bit as experimental. FP8 is load-only: GPT-QModel reads production FP8 checkpoints (transformers `FineGrainedFP8`, DeepSeek/Qwen block scales, NVIDIA ModelOpt, MXFP8, NVFP8) and no longer writes its own FP8 layout, so new checkpoints never publish a `gptqmodel_fp8` alias; legacy checkpoints that carry it remain readable and normalize to `fp8`. The MLX backend does not implement FP8: its invented Metal FP8 kernels and loader were removed, so an FP8 load with `backend="mlx"` raises a `ValueError` pointing at the Torch backend. SGLang loading is limited to `METHOD.GPTQ` with `FORMAT.GPTQ`, `FORMAT.GPTQ_V2`, or `FORMAT.MARLIN`, and `METHOD.AWQ` with `FORMAT.GEMM` or `FORMAT.MARLIN`.
 
-† GSQ preserves the initializer's checkpoint format; it does not add a runtime format.
+† GSQ and DRQ preserve the initializer's checkpoint format; neither adds a runtime format.
 
 ADMM-Q, QuantEase, and SignRound export ordinary GPTQ checkpoints (`quant_method: gptq`)
 with their internal method recorded for provenance, so external runtimes consume
@@ -83,6 +85,12 @@ VQRound exports an ordinary GPTQ checkpoint with `quant_method: gptq` and
 consume it as GPTQ. See [VQRound weight quantization](vqround.md) for the
 supported 2–8 bit settings.
 
+TesseraQ also exports an ordinary GPTQ checkpoint with `quant_method: gptq`
+and `method: tesseraq`. Its progressive-rounding and scale-tuning settings are
+stored under `meta`. It supports 2, 3, and 4 bits, single-device calibration,
+and does not support checkpoint resume, activation quantization, or lm_head
+quantization. See [TesseraQ weight quantization](tesseraq.md).
+
 LeapQuant is not a checkpoint format: it quantizes the linear-attention
 recurrent state at inference time in supported GPT-QModel ports and leaves
 `quant_method` unchanged. See [LeapQuant](leapquant.md).
@@ -104,31 +112,42 @@ writes the standard GPTQ tensors with `quant_method: gptq`. It requires paired
 native calibration inputs and does not support checkpoint resume or W4A
 activation quantization. See [Qronos](qronos.md).
 
+DRQ is also not a checkpoint format: it refines the integer codes of an
+existing GPTQ or AWQ solution on the same grid, writes the same packed
+tensors, and leaves `quant_method` unchanged. Its settings are recorded in
+`meta.drq`. See [DRQ](drq.md).
+
 See [runtime loading](https://github.com/ModelCloud/GPTQModel/wiki/Loading-and-Inference),
 [prompt normalization](runtime-prompt-input-normalization.md), and
 [external-runtime device mapping](external-runtime-device-mapping.md) for integration constraints.
 
 ## Mixed precision and fused modules
 
-Use [`dynamic` rules](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference#dynamic-per-layer-overrides)
+Use a [recipe mix](quantize-api.md#different-settings-for-different-parts), or
+[`dynamic` rules](https://github.com/ModelCloud/GPTQModel/wiki/QuantizeConfig-Reference#dynamic-per-layer-overrides),
 to override individual modules or exclude them from quantization. For vLLM and
 SGLang, a merged module and all its shards must have one compatible precision:
 routed experts merge into `experts`, gate/up projections into `gate_up_proj`,
 and Q/K/V projections into `qkv_proj`.
 
-A rule that excludes only `down_proj` inside an expert can produce a checkpoint
+A rule that excludes only the native `down` projection inside an expert can produce a checkpoint
 that loads natively but fails in an external engine. Match the merged expert
 module and all its children instead:
 
 ```python
-dynamic = {
-    r"-:.*\.20\.mlp\.experts(\.|$)": {},
-    r"+:.*\.18\.mlp\.experts(\.|$)": {"bits": 4, "group_size": 32},
-}
+from gptqmodel import GPTQConfig, KEEP, RecipeMix
+
+mix = (
+    RecipeMix("gptq:int4")
+    .layers([18], experts=GPTQConfig(bits=4, group_size=32))
+    .layers([20], experts=KEEP)
+)
 ```
 
-For sibling projections, use an alternation such as
-`(gate_proj|up_proj|gate_up_proj)`. GPT-QModel warns about incompatible rules
+For native sibling projections, a quantization rule such as
+`r"^model\.layers\.[0-9]+\.mlp\.(gate|up|fused_gate_up)$"` matches split or
+fused gate and up modules in this decoder layout. Confirm the names with the
+[module targeting guide](module-targets.md). GPT-QModel warns about incompatible rules
 before quantization. Keep the default `fallback` enabled for external-engine
 checkpoints: with `fallback=None`, unvisited experts retain their source dtype,
 which can mix precisions inside a merged module.
@@ -137,6 +156,7 @@ which can mix precisions inside a merged module.
 
 | Quant Method | Formats | Backends / Kernels |
 | --- | --- | --- |
+| [`METHOD.TESSERAQ`](tesseraq.md#supported-scope) | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | Use the GPTQ backends below that support the chosen bit width and asymmetric zero points. For 3-bit packing, both linear dimensions must be divisible by 32. |
 | `METHOD.GPTQ` CPU | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | `BACKEND.GPTQ_TORCH_CPU_AVX512` |
 | `METHOD.AWQ` CPU | `FORMAT.GEMM` | `BACKEND.AWQ_TORCH_CPU_AVX512` |
 | `METHOD.GPTQ` Tenstorrent | `FORMAT.GPTQ`, `FORMAT.GPTQ_V2` | `BACKEND.GPTQ_TT_XLA`, `BACKEND.GPTQ_TTNN`, `BACKEND.GPTQ_TT_BF8` (opt-in `bf8_b` conversion) |

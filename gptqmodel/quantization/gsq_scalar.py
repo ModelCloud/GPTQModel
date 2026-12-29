@@ -391,7 +391,13 @@ def refine_gptq_scalar(
         raise ValueError("GSQ candidate bank for one output row exceeds max_candidate_bytes")
     rows_per_chunk = max(1, config.max_candidate_bytes // bytes_per_row)
 
-    with torch.inference_mode(False), torch.enable_grad():
+    from .gptq import native_correction_precision
+
+    with (
+        torch.inference_mode(False),
+        torch.enable_grad(),
+        native_correction_precision(weight.device, hessian.device),
+    ):
         group = g_idx.detach().long().clone()
         factor = _metric_factor(hessian.detach().float())
         refined_weights = []
@@ -761,8 +767,20 @@ def refine_affine_scalar(
     if bytes_per_row > config.max_candidate_bytes:
         raise ValueError("scalar GSQ candidate bank for one output row exceeds max_candidate_bytes")
     rows_per_chunk = max(1, config.max_candidate_bytes // bytes_per_row)
+    from .gptq import native_correction_precision
+
+    stage_devices = (
+        weight.device,
+        None if hessian is None else hessian.device,
+        None if inputs is None else inputs.device,
+        None if cross_moment is None else cross_moment.device,
+    )
     if n > rows_per_chunk:
-        with torch.inference_mode(False), torch.enable_grad():
+        with (
+            torch.inference_mode(False),
+            torch.enable_grad(),
+            native_correction_precision(*stage_devices),
+        ):
             if _metric is None:
                 if hessian is not None:
                     h = hessian.detach().to(device=weight.device, dtype=torch.float32).clone()
@@ -803,7 +821,11 @@ def refine_affine_scalar(
                 weight,
             )
 
-    with torch.inference_mode(False), torch.enable_grad():
+    with (
+        torch.inference_mode(False),
+        torch.enable_grad(),
+        native_correction_precision(*stage_devices),
+    ):
         teacher = target.detach().float().clone()
         groups = g_idx.detach().long().clone()
         base_scales = scales.detach().float().clone()

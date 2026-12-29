@@ -133,7 +133,7 @@ def _restrict_quant_devices_for_method(method: Any, quant_devices: List[torch.de
     except (TypeError, ValueError):
         normalized_method = None
 
-    if normalized_method not in (METHOD.PARO, METHOD.OMNIQUANT) or not quant_devices:
+    if normalized_method not in (METHOD.PARO, METHOD.TESSERAQ, METHOD.OMNIQUANT) or not quant_devices:
         return quant_devices
 
     non_cpu_devices = [device for device in quant_devices if getattr(device, "type", None) != "cpu"]

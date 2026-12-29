@@ -177,13 +177,14 @@ class Inkling2LoopModelBase(TypedModelBase):
 
     def _init_weights(self, module):
         super()._init_weights(module)
+        std = self.config.get_text_config().initializer_range
         if isinstance(module, Inkling2LoopRelativePositionBias):
-            init.normal_(module.proj, mean=0.0, std=0.02)
+            init.normal_(module.proj, mean=0.0, std=std)
         elif isinstance(module, Inkling2LoopExperts):
-            init.normal_(module.fused_gate_up, mean=0.0, std=0.02)
-            init.normal_(module.down, mean=0.0, std=0.02)
+            init.normal_(module.fused_gate_up, mean=0.0, std=std)
+            init.normal_(module.down, mean=0.0, std=std)
         elif isinstance(module, Inkling2LoopTopKRouter):
-            init.normal_(module.weight, mean=0.0, std=0.02)
+            init.normal_(module.weight, mean=0.0, std=std)
             init.zeros_(module.e_score_correction_bias)
         elif isinstance(module, (Inkling2LoopScaledL2Clip, Inkling2LoopLogScaledL2Clip)):
             init.ones_(module.scale)

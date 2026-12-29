@@ -8,8 +8,54 @@ from __future__ import annotations
 import threading
 import weakref
 from collections import OrderedDict
+from enum import Enum
 
 import torch
+
+
+class MaskKind(str, Enum):
+    KEEP = "keep"
+    ADDITIVE = "additive"
+
+
+class MaskShapeError(ValueError):
+    """Raised when a normalized keep mask does not match the expected ``(B, S)`` shape."""
+
+    def __init__(self, actual_shape: tuple[int, ...], expected_shape: tuple[int, int]):
+        self.actual_shape = tuple(int(dim) for dim in actual_shape)
+        self.expected_shape = (int(expected_shape[0]), int(expected_shape[1]))
+        super().__init__(
+            f"attention_mask shape {self.actual_shape} does not match expected shape {self.expected_shape}"
+        )
+
+
+def _coerce_mask_kind(kind: MaskKind | str | None) -> MaskKind | None:
+    if kind is None or isinstance(kind, MaskKind):
+        return kind
+    if isinstance(kind, str):
+        try:
+            return MaskKind(kind)
+        except ValueError as exc:
+            raise ValueError(
+                f"Unsupported mask kind {kind!r}; expected 'keep', 'additive', or None."
+            ) from exc
+    raise TypeError(f"Unsupported mask kind type: {type(kind).__name__}")
+
+
+def _resolve_expected_shape(
+    seq_len: int | None,
+    expected_shape: tuple[int, int] | None,
+) -> tuple[int | None, tuple[int, int] | None]:
+    if expected_shape is None:
+        return seq_len, None
+    if len(expected_shape) != 2:
+        raise ValueError(f"expected_shape must have length 2, got {expected_shape!r}")
+    normalized = (int(expected_shape[0]), int(expected_shape[1]))
+    if seq_len is None:
+        return normalized[1], normalized
+    if int(seq_len) != normalized[1]:
+        raise ValueError(f"seq_len {seq_len} does not match expected_shape {normalized}")
+    return int(seq_len), normalized
 
 
 def position_ids_from_mask(mask: torch.Tensor) -> torch.Tensor:
@@ -38,7 +84,14 @@ _KEEP_MASK_CACHE: "OrderedDict[tuple, tuple[weakref.ReferenceType, torch.Tensor]
 _KEEP_MASK_CACHE_LOCK = threading.Lock()
 
 
-def _keep_mask_cache_key(mask: torch.Tensor, seq_len: int | None) -> tuple:
+def _keep_mask_cache_key(
+    mask: torch.Tensor,
+    seq_len: int | None,
+    *,
+    kind: MaskKind | None = None,
+    expected_shape: tuple[int, int] | None = None,
+    compression: bool = False,
+) -> tuple:
     # The private cached clone is produced asynchronously. A distinct stream
     # cannot read it until that stream has produced its own entry.
     stream = torch.cuda.current_stream(mask.device).cuda_stream if mask.is_cuda else None
@@ -51,6 +104,9 @@ def _keep_mask_cache_key(mask: torch.Tensor, seq_len: int | None) -> tuple:
         mask.device,
         seq_len,
         stream,
+        kind,
+        expected_shape,
+        compression,
     )
 
 
@@ -58,8 +114,19 @@ def _cached_normalize_seq_mask(
     mask: torch.Tensor | dict[str, torch.Tensor | None],
     leaf: torch.Tensor,
     seq_len: int | None,
+    *,
+    kind: MaskKind | None = None,
+    expected_shape: tuple[int, int] | None = None,
+    allow_compression_counts: bool = False,
+    compression: bool = False,
 ) -> torch.Tensor:
-    key = _keep_mask_cache_key(leaf, seq_len)
+    key = _keep_mask_cache_key(
+        leaf,
+        seq_len,
+        kind=kind,
+        expected_shape=expected_shape,
+        compression=compression,
+    )
     with _KEEP_MASK_CACHE_LOCK:
         entry = _KEEP_MASK_CACHE.get(key)
         if entry is not None and entry[0]() is leaf:
@@ -69,7 +136,16 @@ def _cached_normalize_seq_mask(
             # A stale identity (interpreter reuse) or version; drop it.
             del _KEEP_MASK_CACHE[key]
 
-    keep = _normalize_seq_mask(mask, seq_len=seq_len)
+    if kind is None and expected_shape is None and not allow_compression_counts:
+        keep = _normalize_seq_mask(mask, seq_len=seq_len)
+    else:
+        keep = _normalize_seq_mask(
+            mask,
+            seq_len=seq_len,
+            kind=kind,
+            expected_shape=expected_shape,
+            allow_compression_counts=allow_compression_counts,
+        )
     assert keep is not None  # only tensor leaves reach this path
 
     def _evict(ref: weakref.ReferenceType, key: tuple = key) -> None:
@@ -93,7 +169,12 @@ def _cached_normalize_seq_mask(
 
 
 def normalize_seq_mask(
-    mask: torch.Tensor | dict[str, torch.Tensor | None] | None, seq_len: int | None = None,
+    mask: torch.Tensor | dict[str, torch.Tensor | None] | None,
+    seq_len: int | None = None,
+    *,
+    kind: MaskKind | str | None = None,
+    expected_shape: tuple[int, int] | None = None,
+    allow_compression_counts: bool = False,
 ) -> torch.Tensor | None:
     """
     Normalize a variety of HF attention mask formats to a boolean keep-mask [B, S].
@@ -106,6 +187,12 @@ def normalize_seq_mask(
       - [B, T, T] causal masks and [B, H, Q, S] attention grids; a token is
         kept when at least one query in any head may attend to it.
     """
+    resolved_kind = _coerce_mask_kind(kind)
+    seq_len, expected_shape = _resolve_expected_shape(seq_len, expected_shape)
+    is_dict_compression = isinstance(mask, dict) and mask.get("compression") is not None
+    effective_compression = allow_compression_counts and is_compression_count_mask(mask, seq_len)
+    compression = is_dict_compression or effective_compression
+
     leaf: torch.Tensor | None = mask if torch.is_tensor(mask) else None
     if isinstance(mask, dict):
         # Transformers 5.26 compressed attention supplies cumulative valid-token counts.
@@ -115,49 +202,84 @@ def normalize_seq_mask(
     # Inference tensors have no mutation version. A shared cache entry
     # cannot distinguish a later in-place update to the same tensor.
     if leaf is not None and not leaf.is_inference():
-        return _cached_normalize_seq_mask(mask, leaf, seq_len)
+        return _cached_normalize_seq_mask(
+            mask,
+            leaf,
+            seq_len,
+            kind=resolved_kind,
+            expected_shape=expected_shape,
+            allow_compression_counts=effective_compression,
+            compression=compression,
+        )
 
-    return _normalize_seq_mask(mask, seq_len=seq_len)
+    if resolved_kind is None and expected_shape is None and not effective_compression:
+        return _normalize_seq_mask(mask, seq_len=seq_len)
+    return _normalize_seq_mask(
+        mask,
+        seq_len=seq_len,
+        kind=resolved_kind,
+        expected_shape=expected_shape,
+        allow_compression_counts=effective_compression,
+    )
 
 
 def _normalize_seq_mask(
-    mask: torch.Tensor | dict[str, torch.Tensor | None] | None, seq_len: int | None = None,
+    mask: torch.Tensor | dict[str, torch.Tensor | None] | None,
+    seq_len: int | None = None,
+    *,
+    kind: MaskKind | str | None = None,
+    expected_shape: tuple[int, int] | None = None,
+    allow_compression_counts: bool = False,
 ) -> torch.Tensor | None:
+    resolved_kind = _coerce_mask_kind(kind)
+    seq_len, expected_shape = _resolve_expected_shape(seq_len, expected_shape)
+
+    def _finalize(result: torch.Tensor) -> torch.Tensor:
+        result = result.to(dtype=torch.bool)
+        if expected_shape is not None and tuple(result.shape) != expected_shape:
+            raise MaskShapeError(tuple(result.shape), expected_shape)
+        return result
+
     if isinstance(mask, dict):
         # Transformers 5.26 compressed attention supplies cumulative valid-token counts.
         counts = mask.get("compression")
         if counts is not None:
             if seq_len is not None:
                 counts = counts[..., -(seq_len + 1):]
-            return counts.diff(dim=-1) > 0
+            return _finalize(counts.diff(dim=-1) > 0)
         mask = mask["sliding_attention"]
     if mask is None:
         return None
 
-    if is_compression_count_mask(mask, seq_len):
-        return mask.diff(dim=-1) > 0
+    if allow_compression_counts and is_compression_count_mask(mask, seq_len):
+        return _finalize(mask.diff(dim=-1) > 0)
 
     m = mask
     # Convert numeric to bool 'keep' (HF tends to use >0 for keep; extended masks use big negatives for masked)
     if m.dtype != torch.bool:
-        # A floating-point mask (or any rank >= 3 mask) that is entirely zero
-        # is the unpadded extended/additive form: additive masks encode
-        # "attend" as 0 and "masked" as a large negative bias, so an all-zero
-        # mask means "no padding at all". Without this rule the mask has no
-        # negative sentinel, falls through to the 0/1 inference below, and
-        # drops every token -- PanGu-alpha's `(1.0 - mask) * -10000.0` layer
-        # input mask hits exactly this case (#5134). A 2-D integer 0/1 mask
-        # keeps the opposite meaning: an all-zero row is all padding.
-        zero_is_keep = m.is_floating_point() or m.dim() >= 3
-        if m.device.type in {"cuda", "mps"}:
-            has_negative = (m < 0).any()
-            all_zero = ~m.any()
-            additive = has_negative | (all_zero & bool(zero_is_keep))
-            m = torch.where(additive, m >= 0, m > 0)
-        elif torch.any(m < 0) or (zero_is_keep and not bool(m.any())):
+        if resolved_kind is MaskKind.KEEP:
+            m = m > 0
+        elif resolved_kind is MaskKind.ADDITIVE:
             m = m >= 0
         else:
-            m = m > 0
+            # A floating-point mask (or any rank >= 3 mask) that is entirely zero
+            # is the unpadded extended/additive form: additive masks encode
+            # "attend" as 0 and "masked" as a large negative bias, so an all-zero
+            # mask means "no padding at all". Without this rule the mask has no
+            # negative sentinel, falls through to the 0/1 inference below, and
+            # drops every token -- PanGu-alpha's `(1.0 - mask) * -10000.0` layer
+            # input mask hits exactly this case (#5134). A 2-D integer 0/1 mask
+            # keeps the opposite meaning: an all-zero row is all padding.
+            zero_is_keep = m.is_floating_point() or m.dim() >= 3
+            if m.device.type in {"cuda", "mps"}:
+                has_negative = (m < 0).any()
+                all_zero = ~m.any()
+                additive = has_negative | (all_zero & bool(zero_is_keep))
+                m = torch.where(additive, m >= 0, m > 0)
+            elif torch.any(m < 0) or (zero_is_keep and not bool(m.any())):
+                m = m >= 0
+            else:
+                m = m > 0
 
     # Squeeze broadcast dims to reach [B, S]
     if m.dim() == 4:
@@ -185,7 +307,7 @@ def _normalize_seq_mask(
         else:
             raise ValueError(f"Unsupported attention_mask shape: {tuple(mask.shape)}")
 
-    return m.to(dtype=torch.bool)
+    return _finalize(m)
 
 
 def align_single_head_capture(

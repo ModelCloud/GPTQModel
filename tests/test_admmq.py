@@ -1245,7 +1245,11 @@ def test_admmq_beats_rtn_and_is_competitive_with_gptq_on_ill_conditioned_fixture
     quantized_rtn = _rtn_baseline(weight, rtn_cfg)
 
     gptq_layer = _make_layer(weight)
-    gptq_cfg = QuantizeConfig(bits=3, group_size=-1, sym=True, damp_percent=0.01, mse=MSEConfig(norm=2.0))
+    # Compare the solvers on the same grid objective: ADMM-Q's search is unweighted.
+    gptq_cfg = QuantizeConfig(
+        bits=3, group_size=-1, sym=True, damp_percent=0.01,
+        mse=MSEConfig(norm=2.0, input_weighted=False),
+    )
     _, gptq_result = _run_solver(GPTQ, gptq_layer, gptq_cfg, x)
 
     admm_layer = _make_layer(weight)

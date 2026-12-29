@@ -1,0 +1,10 @@
+Independent GPT-QModel implementation by ModelCloud.ai.
+
+Behavioral references
+- NVIDIA Nemotron Speech Streaming EN 0.6B, checkpoint revision
+  ebe59e5a817142986528bbbee5dba8db7b38ed50.
+  https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b
+- Cache-aware Streaming Conformer and FastConformer with NVIDIA NeMo.
+  https://arxiv.org/abs/2312.17279
+- Transformers 5.26.0 Nemotron ASR Streaming, used only as a numerical oracle.
+  https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/nemotron_asr_streaming

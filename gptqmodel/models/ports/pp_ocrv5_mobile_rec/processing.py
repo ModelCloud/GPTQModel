@@ -25,7 +25,7 @@ class PPOCRV5MobileRecImageKwargs(ImagesKwargs, total=False):
 @lru_cache(maxsize=4)
 def _character_provider(characters):
     if not characters or characters[0] != "blank" or len(set(characters)) != len(characters):
-        raise ValueError("PP-OCRv5 requires a unique character list beginning with its CTC blank token")
+        raise ValueError("PP-OCR requires a unique character list beginning with its CTC blank token")
     tokenizer_spec = {
         "version": "1.0",
         "decoder": {"type": "Fuse"},
@@ -59,6 +59,9 @@ class PPOCRV5MobileRecImageProcessor(TorchvisionBackend):
     max_image_width = 3200
     character_list = ()
 
+    def _prepare_recognition_batch(self, batch, *, do_resize, target, resample):
+        return self.resize(batch.float(), target, resample=resample) if do_resize else batch
+
     def _preprocess(
         self, images, *, do_resize, size, resample, do_rescale, rescale_factor, do_normalize,
         image_mean, image_std, do_pad, pad_size, disable_grouping, return_tensors, max_image_width,
@@ -75,8 +78,7 @@ class PPOCRV5MobileRecImageProcessor(TorchvisionBackend):
 
         groups, order = group_images_by_shape(images, disable_grouping=disable_grouping)
         for shape, batch in groups.items():
-            if do_resize:
-                batch = self.resize(batch.float(), target, resample=resample)
+            batch = self._prepare_recognition_batch(batch, do_resize=do_resize, target=target, resample=resample)
             if do_center_crop:
                 batch = self.center_crop(batch, crop_size)
             groups[shape] = self.rescale_and_normalize(
@@ -95,7 +97,7 @@ class PPOCRV5MobileRecImageProcessor(TorchvisionBackend):
         scores = scores.cpu()
         characters = tuple(self.character_list)
         if len(characters) != probabilities.shape[-1]:
-            raise ValueError("PP-OCRv5 character list must match the model's CTC class count")
+            raise ValueError("PP-OCR character list must match the model's CTC class count")
         tokenizer = _character_provider(characters)
         texts = tokenizer.batch_decode(ids.tolist())
         # Tokenicer owns text decoding. Only the confidence calculation uses frame selection here.

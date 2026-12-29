@@ -52,6 +52,14 @@ from ..quantization.config import (
     FallbackStrategy,
     GPTQConfig,
 )
+from ..quantization.exl3_solver import (
+    BestOf,
+    GoldenSectionScaleSolverConfig,
+    LDLQSolverConfig,
+    choose_exl3_solver,
+    normalize_exl3_scale_solver,
+    normalize_exl3_solver,
+)
 from ..quantization.gptq import GPTQ
 from ..utils.device import get_device
 from ..utils.exl3_capture_batch_spool import (
@@ -176,7 +184,6 @@ def routed_expert_owner_devices(qcfg, pool=None) -> list[torch.device]:
     return _expand_family_owner_devices([as_torch_device(configured)])
 
 
-_EXL3_SIGMA_REG = 0.025
 _DEFERRED_RUNTIME_WEIGHT_STATE = "exl3_deferred_runtime_weight"
 _DEFERRED_FINALIZE_WEIGHT_STATE = "exl3_deferred_finalize_weight"
 _OUT_SCALES_TO_ARG = {
@@ -188,10 +195,24 @@ _OUT_SCALES_TO_ARG = {
 
 
 def build_exl3_quant_args(
-    config: EXL3Config, *, bits: int | float, device: torch.device,
+    config: EXL3Config,
+    *,
+    bits: int | float,
+    device: torch.device,
+    solver: Optional[LDLQSolverConfig] = None,
 ) -> Dict[str, object]:
-    """Build the common arguments for one resolved EXL3 projection."""
+    """Build the common arguments for one resolved EXL3 projection.
+
+    ``solver`` names the candidate to use when the config lists several.
+    """
     codebook = config.codebook
+    solver = config.solver if solver is None else solver
+    if isinstance(solver, BestOf):
+        raise ValueError(
+            "EXL3: `BestOf` needs held-out calibration batches, which this solve does not "
+            "capture. Set one `LDLQSolverConfig`."
+        )
+    search = config.scale_solver
     validate_trellis_k(
         bits,
         codebook == "mcg",
@@ -203,8 +224,9 @@ def build_exl3_quant_args(
         "K": bits,
         "devices": [device],
         "apply_out_scales": _OUT_SCALES_TO_ARG.get(config.out_scales, None),
-        "sigma_reg": _EXL3_SIGMA_REG,
-        "seed": 787,
+        "sigma_reg": solver.damping,
+        "seed": solver.seed,
+        "scale_search": (search.low, search.high, search.tol),
     }
     if codebook in EXL3_CODEBOOK_MARKERS:
         quant_args[codebook] = True
@@ -840,6 +862,13 @@ def clone_exllamav3_config_for_module(
         calibration_override = resolved_cfg.get("calibration", None)
         if calibration_override is not None:
             qcfg_clone.calibration = calibration_override
+
+        qcfg_clone.solver = normalize_exl3_solver(
+            resolved_cfg.get("solver", None), base=qcfg_clone.solver
+        )
+        qcfg_clone.scale_solver = normalize_exl3_scale_solver(
+            resolved_cfg.get("scale_solver", None), base=qcfg_clone.scale_solver
+        )
 
     # The rules were normalized against the model defaults. This clone already
     # resolved its module, so its codebook must not reinterpret another rule.
@@ -2198,12 +2227,44 @@ class EXL3Processor(SharedInputCaptureProcessor):
         task = GPTQ(module=module, qcfg=capture_qcfg)
         task.expected_nsamples = getattr(self, "total_calibration_tokens", None)
         task.quantizer.configure(perchannel=True)
+        # ``capture`` keeps every batch, so sample counts, route evidence and the
+        # final solve are the same with and without `BestOf`. The held-out
+        # batches are captured a second time on their own.
+        task.exl3_held_out = None
+        task.exl3_held_out_check = None
+        if isinstance(module_qcfg.solver, BestOf):
+            self._require_best_of_support(module_qcfg.solver, module.full_name)
+            task.exl3_held_out = GPTQ(module=module, qcfg=capture_qcfg)
+            task.exl3_held_out_check = module_qcfg.solver.check
 
         self.tasks[module.name] = {
             "capture": task,
             "qcfg": module_qcfg,
             "fallback": resolved_fallback,
         }
+
+    def _require_best_of_support(self, solver: BestOf, module_full_name: str) -> None:
+        """Reject `BestOf` before calibration when nothing could be held out."""
+
+        batches = int(getattr(self, "num_batches", 0) or 0)
+        if batches < solver.check.every:
+            raise ValueError(
+                f"EXL3 `BestOf` for `{module_full_name}` holds out one calibration batch in "
+                f"{solver.check.every}, but this run has {batches}. Provide more batches (or a "
+                "smaller `batch_size`), raise `HeldOut(fraction=...)`, or set one `LDLQSolverConfig`."
+            )
+        provenance = self._ledger_provenance()
+        if (
+            self._projection_checkpoint_store_for_run(provenance) is not None
+            or self._capture_frontier_store_for_run(provenance) is not None
+            or get_kernel_config().exl3_capture_batch_spool
+        ):
+            # Those stores restore the full Hessian without replaying batches,
+            # so a resumed run would have no held-out part.
+            raise ValueError(
+                f"EXL3 `BestOf` for `{module_full_name}` cannot run with EXL3 projection or "
+                "capture checkpoints: they do not store the held-out Hessian."
+            )
 
     def is_skipped(self, module: NamedModule) -> bool:
         """Reports whether preprocessing omitted this module from EXL3 work."""
@@ -2251,9 +2312,16 @@ class EXL3Processor(SharedInputCaptureProcessor):
             )
             if active_batch_capture is not None:
                 active_batch_capture.capture_expert_input(name, inp[0].data)
-            capture.add_batch(
-                self.calibration_rows(inp[0].data), out.data, batch_index=batch_idx
-            )
+            rows = self.calibration_rows(inp[0].data)
+            capture.add_batch(rows, out.data, batch_index=batch_idx)
+            held_out = getattr(capture, "exl3_held_out", None)
+            if held_out is not None:
+                if batch_idx is None:
+                    raise RuntimeError(
+                        f"EXL3 `BestOf` cannot place an unnumbered calibration batch for `{name}`."
+                    )
+                if capture.exl3_held_out_check.holds_out(batch_idx):
+                    held_out.add_batch(rows, out.data, batch_index=batch_idx)
             del inp, out
 
         return tmp
@@ -2289,21 +2357,28 @@ class EXL3Processor(SharedInputCaptureProcessor):
                 continue
             preferred_device = module.state.get("preferred_quant_device")
             if preferred_device is not None:
-                capture.set_hessian_accumulator_device(
-                    torch.device(preferred_device)
-                )
+                self._set_capture_owner(capture, torch.device(preferred_device))
                 continue
             identity = self._routed_expert_identity(module.full_name)
             devices = routed_expert_owner_devices(
                 self.qcfg, getattr(self, "moe_quant_devices", None)
             )
             if identity is not None and devices:
-                capture.set_hessian_accumulator_device(
-                    devices[identity["expert"] % len(devices)]
+                self._set_capture_owner(
+                    capture, devices[identity["expert"] % len(devices)]
                 )
         return super().begin_shared_input_capture(
             model, subset_names, is_lm_head_module
         )
+
+    @staticmethod
+    def _set_capture_owner(capture: GPTQ, device: torch.device) -> None:
+        """Bind a projection's Hessian accumulators to one device."""
+
+        capture.set_hessian_accumulator_device(device)
+        held_out = getattr(capture, "exl3_held_out", None)
+        if held_out is not None:
+            held_out.set_hessian_accumulator_device(device)
 
     def _shared_input_task(self, name: str):
         entry = self.tasks.get(name)
@@ -2323,6 +2398,8 @@ class EXL3Processor(SharedInputCaptureProcessor):
         # which is what forces GPTQ's shared-input followers to keep a private
         # copy. Sharing the ref-counted accumulator is the zero-copy path.
         follower.share_hessian_state_from(leader)
+        if getattr(follower, "exl3_held_out", None) is not None:
+            follower.exl3_held_out.share_hessian_state_from(leader.exl3_held_out)
 
     def _shared_input_task_signature(self, capture: GPTQ):
         if type(capture) is not GPTQ:
@@ -2334,6 +2411,8 @@ class EXL3Processor(SharedInputCaptureProcessor):
             str(hessian.staging_dtype),
             hessian.chunk_size,
             hessian.chunk_bytes,
+            # Only projections that hold out the same batches can share.
+            getattr(capture, "exl3_held_out_check", None),
         )
 
     def _is_lm_head(self, module: NamedModule) -> bool:
@@ -2353,12 +2432,84 @@ class EXL3Processor(SharedInputCaptureProcessor):
         module: NamedModule,
         module_qcfg: EXL3Config,
         device: torch.device,
+        solver: Optional[LDLQSolverConfig] = None,
     ) -> Dict[str, object]:
         """Builds the argument bundle passed into the EXL3 quantizer."""
 
         return build_exl3_quant_args(
-            module_qcfg, bits=self._target_bits(module, module_qcfg), device=device
+            module_qcfg,
+            bits=self._target_bits(module, module_qcfg),
+            device=device,
+            solver=solver,
         )
+
+    def _choose_solver(
+        self,
+        module: NamedModule,
+        module_qcfg: EXL3Config,
+        capture: GPTQ,
+        *,
+        hessian: torch.Tensor,
+        weight: torch.Tensor,
+        fallback_reason: Optional[str],
+    ) -> tuple[LDLQSolverConfig, dict[str, Any]]:
+        """Resolve `BestOf` for one projection; return the winner and the scores.
+
+        ``hessian`` is the raw ``X^T X`` over every batch, on the solve device.
+        """
+
+        best_of: BestOf = module_qcfg.solver
+        held_out = capture.exl3_held_out
+        total_count = int(capture.nsamples)
+        held_out_count = int(held_out.nsamples)
+        if fallback_reason is not None or not 0 < held_out_count < total_count:
+            # A starved module, or a routed expert whose rows all landed on one
+            # side of the split. There is nothing to compare, so say so.
+            log.warn(
+                f"EXL3: `{module.full_name}` has no usable held-out rows "
+                f"({held_out_count} of {total_count}); using the first `BestOf` candidate."
+            )
+            return best_of.candidates[0], {"scores": None, "held_out_rows": held_out_count}
+
+        held_out_hessian = prepare_exl3_hessian(
+            held_out, target_device=hessian.device, module_full_name=module.full_name
+        )
+
+        def solve(candidate: LDLQSolverConfig, fitted: torch.Tensor) -> torch.Tensor:
+            weight_q, _, _ = quantize_exl3(
+                weight=weight.clone(),
+                H_data={
+                    "H": fitted,
+                    "count": total_count - held_out_count,
+                    "single_use": True,
+                    "finalized": False,
+                },
+                quant_args=self._build_quant_args(
+                    module, module_qcfg, hessian.device, solver=candidate
+                ),
+                return_weight_q=True,
+            )
+            return weight_q
+
+        winner, scores = choose_exl3_solver(
+            best_of, weight=weight, total=hessian, held_out=held_out_hessian, solve=solve
+        )
+        # The per-module table cuts its last column at normal terminal widths.
+        errors = ", ".join(
+            f"damping={candidate.damping:g} seed={candidate.seed}: {score:.6g}"
+            for candidate, score in zip(best_of.candidates, scores)
+        )
+        log.info(
+            f"EXL3: `{module.full_name}` `BestOf` chose damping={winner.damping:g} "
+            f"seed={winner.seed}; held-out errors: {errors}"
+        )
+        return winner, {
+            "scores": [
+                {**candidate.to_dict(), "held_out_error": score}
+                for candidate, score in zip(best_of.candidates, scores)
+            ],
+            "held_out_rows": held_out_count,
+        }
 
     def _quant_input_weight(self, capture: GPTQ, device: torch.device) -> torch.Tensor:
         """Exports the captured dense weight in EXL3's padded quantizer layout.
@@ -2699,7 +2850,15 @@ class EXL3Processor(SharedInputCaptureProcessor):
             task_entry,
             staging_device,
         )
-        quant_args = self._build_quant_args(module, module_qcfg, target_device)
+        solver = module_qcfg.solver
+        solver_choice = None
+        quant_args = self._build_quant_args(
+            module,
+            module_qcfg,
+            target_device,
+            # `BestOf` is resolved below, once the Hessian is on the device.
+            solver=solver.candidates[0] if isinstance(solver, BestOf) else solver,
+        )
         input_weight = self._quant_input_weight(capture, staging_device)
         checkpoint_store = self._projection_checkpoint_store_for_run(provenance)
         checkpoint_request = None
@@ -2721,6 +2880,9 @@ class EXL3Processor(SharedInputCaptureProcessor):
                 "hessian_numerical": EXL3_HESSIAN_NUMERICAL_CONTRACT,
                 "hessian_symmetry": EXL3_HESSIAN_SYMMETRY_CONTRACT,
             }
+            if module_qcfg.scale_solver != GoldenSectionScaleSolverConfig():
+                # Named only when changed, so existing checkpoints still match.
+                quantizer_contract["scale_search"] = list(quant_args["scale_search"])
             checkpoint_request = build_projection_request(
                 module_full_name=module.full_name,
                 layer_index=module.layer_index,
@@ -2763,6 +2925,18 @@ class EXL3Processor(SharedInputCaptureProcessor):
                         copy=True,
                     )
                 torch.cuda.synchronize(target_device)
+                if isinstance(solver, BestOf):
+                    solver, solver_choice = self._choose_solver(
+                        module,
+                        module_qcfg,
+                        capture,
+                        hessian=hessian,
+                        weight=input_weight,
+                        fallback_reason=fallback_reason,
+                    )
+                    quant_args = self._build_quant_args(
+                        module, module_qcfg, target_device, solver=solver
+                    )
                 h_data = {
                     "H": hessian,
                     # A starved module is quantized against the data-free
@@ -2884,6 +3058,8 @@ class EXL3Processor(SharedInputCaptureProcessor):
             "exl3_projection_checkpoint_hit": checkpoint_hit,
             "exl3_execution_result": execution_result,
         }
+        if solver_choice is not None:
+            extra["exl3_solver"] = {**solver.to_dict(), **solver_choice}
 
         if workspace_summary:
             requests = int(workspace_summary.get("requests", 0) or 0)
@@ -2911,11 +3087,14 @@ class EXL3Processor(SharedInputCaptureProcessor):
             module,
             loss=proxy_err,
             nsamples=capture.nsamples,
-            damp=f"{_EXL3_SIGMA_REG:.5f}",
+            damp=f"{quant_args['sigma_reg']:.5f}",
             duration=duration,
             extra=extra,
         )
 
+        held_out = getattr(capture, "exl3_held_out", None)
+        if held_out is not None:
+            held_out.free()
         capture.free()
         del input_weight, out_tensors, stream_payload
         return stat

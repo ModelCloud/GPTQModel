@@ -38,7 +38,7 @@ from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from .config import QuantizeConfig
-from .gptq import GPTQ, _is_memory_allocation_failure
+from .gptq import GPTQ, _is_memory_allocation_failure, native_correction_precision
 from .quantizer import SCALE_STORAGE_FLOOR
 
 
@@ -1039,7 +1039,7 @@ class JointQ(GPTQ):
         quantized, scales, zeros, g_idx, damp, nsamples = result
         # The capture already holds 2 X^T X / n. Keep the reported loss in
         # per-token squared output-error units.
-        with torch.autocast(device_type=hessian.device.type, enabled=False):
+        with native_correction_precision(hessian.device):
             phi = _row_objectives(weight, quantized.float(), hessian)
         avg_loss = 0.5 * phi.sum().item()
         self.jointq_diagnostics.update(dead_columns=int(dead_columns.sum()), avg_loss=avg_loss)
@@ -1067,7 +1067,7 @@ class JointQ(GPTQ):
         try:
             self.H = self._regularized_hessian(hessian, regularization, torch.float32)
             self.module_copy = weight.clone()
-            with torch.autocast(device_type=hessian.device.type, enabled=False):
+            with native_correction_precision(hessian.device):
                 candidate = super().quantize(blocksize=blocksize)
         finally:
             self.H = None
@@ -1080,7 +1080,7 @@ class JointQ(GPTQ):
         solver_weight = safe_move_to(weight, solver_device, dtype=work_dtype)
         # An explicit FP32 solver (including an FP64 fallback) still needs
         # the same quadratic objective when called under model autocast.
-        with torch.autocast(device_type=solver_device.type, enabled=False):
+        with native_correction_precision(hessian.device, solver_device):
             quantized, scales, zeros, g_idx, damp, nsamples = self._refine(
                 solver_weight, solver_hessian, candidate, regularization
             )

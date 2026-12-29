@@ -742,6 +742,11 @@ def configure_native_floatx_source_quantization(
     """
 
     source_format = native_floatx_source_format(config, model_local_path=model_local_path)
+    if source_format is not None and quantize_config.method == METHOD.QESC:
+        raise NotImplementedError(
+            "QESC does not support native floatx source checkpoints; materialize "
+            "or decode the source weights before QESC teacher capture."
+        )
     if source_format is None or quantize_config.method not in (
         METHOD.GPTQ,
         METHOD.ADMMQ,
@@ -750,6 +755,7 @@ def configure_native_floatx_source_quantization(
         METHOD.VQROUND,
         METHOD.TSGO,
         METHOD.OMNIQUANT,
+        METHOD.TESSERAQ,
         METHOD.AWQ,
     ):
         return None
@@ -2129,7 +2135,7 @@ def _select_export_shell_modules(
         # A checkpoint may quantize the input embedding and/or the output head
         # through `dynamic`; keep those so `make_quant` builds their slots (#5207).
         embedding_key_converter = None
-        if qcfg.method == METHOD.GPTQ and qcfg.format in (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
+        if qcfg.method in (METHOD.GPTQ, METHOD.QESC) and qcfg.format in (FORMAT.GPTQ, FORMAT.GPTQ_V2, FORMAT.GPTQ_P):
             embedding_key_converter = _checkpoint_key_converter(owner, model, to_runtime=True)
         input_embed_quantized, output_embed_quantized = is_embeddings_module_quantized(
             model_dir=checkpoint_dir,
@@ -3344,6 +3350,7 @@ def ModelLoader(cls):
             runtime: Optional[RuntimeConfig] = None,
             *,
             convert_bin: bool = False,
+            _dense_dtypes=None,
             **model_init_kwargs,
     ):
         checkpoint_selection = model_init_kwargs.pop(
@@ -3557,6 +3564,8 @@ def ModelLoader(cls):
             # transformers' ``_load_source`` wraps model construction in
             # ``local_torch_dtype`` (a process-global default-dtype window).
             # The helper takes the global-state writer for that call.
+            if _dense_dtypes is not None:
+                hf_model_init_kwargs["_dense_dtypes"] = _dense_dtypes
             model = _load_dense_model(
                 cls.loader,
                 model_local_path,
@@ -3565,6 +3574,8 @@ def ModelLoader(cls):
                 config=config,
                 **hf_model_init_kwargs,
             )
+            if _dense_dtypes is not None and not hasattr(model, "dtypes"):
+                raise ValueError("This model loader cannot apply a dense dtype plan")
             model._model_init_kwargs = hf_model_init_kwargs
             _maybe_print_module_tree(model=model)
             _apply_requested_module_tree(

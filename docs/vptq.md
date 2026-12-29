@@ -28,7 +28,7 @@ The pipeline is:
 
 No. GPT-QModel accumulates the Hessian online while it streams the calibration
 dataset through the model, exactly like GPTQ. You only need to pass a
-calibration dataset to `model.quantize(CalibrationConfig(dataset=...))`; no offline Hessian files are
+calibration dataset as `data=` of [`Quantize`](quantize-api.md); no offline Hessian files are
 required. Quantization without calibration is not supported for VPTQ and
 raises a `ValueError`.
 
@@ -48,8 +48,7 @@ non-finite), so a never-invoked module is never silently zeroed.
 
 ```py
 from datashoal.hf_compat import load_dataset
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-from gptqmodel.quantization import VPTQConfig
+from gptqmodel import BACKEND, Quantize, VPTQConfig
 
 model_id = "meta-llama/Llama-3.2-1B-Instruct"
 quant_path = "Llama-3.2-1B-Instruct-VPTQ"
@@ -67,9 +66,8 @@ qcfg = VPTQConfig(
     num_res_centroids=[-1, 16], # 16-entry residual codebook
 )
 
-model = GPTQModel.load(src=model_id, quant=qcfg)
-model.quantize(CalibrationConfig(dataset=calibration_dataset, batch_size=1), backend=BACKEND.VPTQ_TORCH)
-model.save(dst=quant_path)
+job = Quantize(qcfg, model=model_id, data=calibration_dataset)
+job.Run(backend=BACKEND.VPTQ_TORCH).save(quant_path)
 ```
 
 The default configuration stores 12 main bits plus 4 residual bits per
